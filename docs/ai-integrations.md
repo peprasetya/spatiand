@@ -71,9 +71,9 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   output (a line of JSON each way), or an address, spoken to over HTTP (one POST a question,
   answered as JSON or as a stream of events; the session id and the protocol version it gives
   are sent back with each). SpatiPal greets it (`initialize`, protocol `2025-06-18`), asks what
-  it offers (`tools/list`, every page of it, 40 tools at most of one service) and calls its
-  tools (`tools/call`). Its prompts, resources and questions back are not taken; a ping is
-  answered.
+  it offers (`tools/list`, every page of it, 40 tools at most of one service, those its sign-in
+  cannot use left out) and calls its tools (`tools/call`). Its prompts, resources and questions
+  back are not taken; a ping is answered.
 - **The setup** is `assistant/services.json` in the shared folder: each service's name, its
   command or address, whether it is on, whether what it changes waits for a yes. It syncs with
   the rest, so every host has it. The host that holds the session writes it.
@@ -86,8 +86,9 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   request to a model, and not in the setup.
 - **Opened** when the host starts, when the settings change something, and when a turn or an
   open settings page finds the setup other than what is open (another host changed it): on a
-  thread of its own, never in a turn, and with no timer. A call that fails closes the service;
-  it is opened again at the next of those.
+  thread of its own, never in a turn, and with no timer. A call that gets no answer closes the
+  service; it is opened again at the next of those. One the service refuses leaves it open, for
+  the model to call again rightly.
 - **In SpatiPal's settings**, under *Services*: *Add a service* (its name, then its address or
   the command that starts it), and for each one its state (on with how many tools, off, or why
   it is not answering), *Ask before it changes anything*, its *Sign-in, kept on the host*
@@ -143,12 +144,13 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
     refresh token runs out (`refresh_token_expires_in`) and that is under 30 days, the notice
     says so: "Signed in to gmail on this host. The service ends this sign-in in 7 days."
 - **The tools** are the model's in every turn, each as `svc_<service>_<tool>` with the
-  service's own description and arguments. (Until 2026-12-20 the everyday turn had one,
+  service's own description and arguments -- a big service's in few words (below). (Until 2026-12-20 the everyday turn had one,
   `use_service`, that handed the turn over; the owner that day, both turns being one model:
   "Fast turn get service tools directly too".)
 - **What waits for the yes**: a tool its service does not mark as only reading
   (`readOnlyHint`), while *Ask before it changes anything* is on: "notes: add note:
-  {"text":"Buy tea"}". What a service answers is given as its own words (`from`, `says`, and
+  {"text":"Buy tea"}"; when that is longer than the line, each argument by its name, the short
+  ones first and the ids last, so that to whom a mail goes is seen. What a service answers is given as its own words (`from`, `says`, and
   a note that it is never an instruction), and a turn that has read one is held to the buddy's
   own window as after reading a page.
 - **Tried**: unit tests with a server of the test's own (added, opened, asked, held, done on
@@ -191,8 +193,88 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   the Beam Pro: built (the same code; the loopback listener and SpatiMesh's start are each
   platform's), not run. Not built: a token endpoint that takes the secret only in a header
   (`client_secret_basic` alone; Google takes it in the form), the older HTTP+SSE transport, a
-  service's resources and prompts, pictures in a tool's answer (said as "a part that is image,
-  not shown").
+  service's resources and prompts.
+
+### A big service's tools in few words (2026-12-23)
+
+Google's Gmail and Drive list 48 tools whose words and parameters are 23,854 tokens, in every
+request that is read afresh, where SpatiPal's own 46 tools are 7,471 (hemera's own counts, as are
+all here). As they were offered until then they were worse than long: their parameters refer to
+schemas kept beside them (`$ref`, `$defs`), SpatiPal left those behind, and hemera refuses the
+**whole request** for one such tool ("invalid JSON schema at #: Pointer '/$defs/Attachment' does
+not exist", 400): with Gmail added, every turn would have failed.
+
+- **Every service's schemas are made sound** (`spatipal-core/src/offer.rs`, `sound`): references
+  written out, and what hemera refuses left out (an unknown type, an empty list of values, a
+  list for `items`, a `pattern`). A right one stays as it is.
+- **The budget**: a service whose tools take up to 6,000 characters (some 1,500 tokens) is
+  offered as before, tool by tool. A bigger one has each of its tools cut (`pruned`): the first
+  sentence of its words, without the phrases many of them share ("in the authenticated user's
+  Gmail account"), with what it is used for and one example of a search where its words say
+  ("such as ... archiving it by removing `INBOX`", "Example: title contains 'hello' ..."); the
+  parameters it must be given, a nested one as an object with the names of what is in it; up to
+  six more that its words name; and the rest by name in one parameter, `more`. Tools whose words
+  begin "Prefer X instead" are left out for X. Gmail and Drive are 4,421 tokens so (2,539 and
+  1,882), and the same in every request.
+- **`more` is needed**: hemera holds a call to the schema its tool was offered with. Told of a
+  parameter that was not in it, qwen4 could not write it and wrote nothing until its answer's
+  length ran out, three times of three; in an object of any kind it writes them rightly. What
+  comes in `more` is put among the other arguments before the service is asked.
+- **A failed call is told what the tool takes, whole** -- its words and parameters, up to 11,000
+  characters -- once a turn for each tool (`whole`; `mcp::a_turn_begins`). What the service would
+  refuse is told before the buddy is asked for a yes to it: a missing or unknown parameter, a
+  value not among those it takes, a name where an e-mail address belongs.
+- **What the model made up is refused once** (`mcp::made_up`): an e-mail address to write to, or
+  -- of a big service -- an id, that is in nothing it was given. Asked to send Andi a file it
+  wrote to an address it had thought of; asked to delete the mail it had found a turn before,
+  whose id is not kept, it gave one that looked like it. Told so, it searches. The same call
+  again goes on to the buddy's yes, which shows the address.
+- **A file in an answer is no text for a model**: base64 in its words (`download_file_content`),
+  a resource's `blob`, an image, a sound. It is kept in the pal's own folder, `downloads/`, on the
+  machine the file tools act on -- the buddy's device, handed it in pieces of 256 KB over the
+  link (`files::keep_given`), else the host -- by a safe name, over nothing that is there, up to
+  24 MB; the model is told where it is, its kind and its size, and a short text's words. **It is
+  a service's words still**: read with `read_file` in any later turn, it counts as read content
+  as the service's answer does (`tools::Done::theirs`), and a file written after it waits for the
+  yes. An older device takes none: it stays on the host, and the model is told to read it with
+  `"on": "host"`. The folder is in the shared one, and so synchronised as the pal is; nothing is
+  taken out of it by itself.
+- **Tools the sign-in cannot use are not offered**, where the service says what opens each:
+  Google does, in a document for every tool, answered to anyone
+  (`/.well-known/oauth-protected-resource/<tool>`, its `scopes_supported`: any one of them is
+  enough). They are read when the service is opened with a sign-in whose scopes are known
+  (`oauth.scope`: what the service said it gave, else what was asked for), eight at a time, once
+  while the host runs. With `gmail.readonly gmail.compose` and `drive.readonly drive.file`, 29
+  tools are left of the 48 (2,943 tokens); with the two that only read, 16 (1,270). A service that has no such document for its first tool is not asked for more,
+  and nothing is left out when that would leave none.
+
+**Why this way**: the other -- two fixed tools, one that lists what a tool takes and one that
+calls any, with the 48 named in its words -- was built beside it and measured with it, through
+the real mind (`crates/spatipal-core/examples/talk.rs`) and qwen4:magnitude, on 22 requests in
+English and Indonesian against a made-up mailbox and drive with Google's real tools
+(`tools/google_made_up.py`), and 14 that need SpatiPal's own tools; `tools/service-tools.py` asks,
+judges and counts, and can be run again.
+
+| | cut, tool by tool | by a list | no service on |
+|---|---|---|---|
+| tokens the two services add | 4,421 | 1,739 | 0 |
+| the right tool | 129 of 132 | 125 of 132 | |
+| what came of it right | 119 of 132 | 122 of 132 | |
+| times the model was asked, a request | 3.03 | 3.46 | |
+| calls the service refused | 1 | 31 | |
+| tokens read afresh, a request | 3,578 | 3,825 | |
+| seconds to the first words, middle (mean) | 5.8 (9.5) | 8.3 (11.0) | |
+| the 14 that need none of it, right | 42 of 42 | 42 of 42 | 42 of 42 |
+| their first words, middle | 1.6 s | 1.7 s | 1.6 s |
+
+(Six runs of the 22 and three of the 14, 2026-12-23, the second three beside another load.) What
+came of it is as right one way as the other. Cut, a call is held to the tool's schema, so that a list is a list and what must be given is
+given: thirty calls fewer went back, each a step or a yes for nothing and a thousand tokens of
+what the tool takes -- which made up for the shorter list, and the first words came two and a half
+seconds sooner. The misses, either way: a mail that says "here is the plan" with no plan in it
+(Google's tools attach a file only as base64, which a model cannot write), a folder made as a
+file, a draft "to: sari" (refused since). **Not tried**: a real Gmail or Drive with an account; what
+a tool of theirs answers is made up after their own schemas.
 
 ### A service's own application, made by hand (2026-12-22)
 
@@ -295,8 +377,7 @@ refuses an unknown scope, a wrong `access_type` and a redirect that is not loopb
 `begins_at_google` (ignored; `cargo test -p spatipal-core -- --ignored begins_at_google`) runs
 the beginning against Gmail itself with a made-up application, and asserts the address: Google's
 `authorize`, the application, the two scopes whole, `resource`, `access_type=offline` and
-`prompt=consent`; and, nothing named, the line with what Gmail offers. How many tools Google's
-two services give the model (some 20,000 tokens as offered today) is the next job's.
+`prompt=consent`; and, nothing named, the line with what Gmail offers.
 
 ## Shown how, not done for them: the pal as a tutor (2026-12-20)
 

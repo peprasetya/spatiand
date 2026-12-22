@@ -100,6 +100,11 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               the buddy is at and read back with no application open; writing over a file
               outside it held until the yes; a file kept on the host when asked there; a key
               refused; and a task with nobody in the room writing in the host's own home
+    services  MCP servers the host speaks to: a program and one at an address, held for the yes; the
+              settings worked by presses; signing in with the browser, and as Google's do with an
+              application made by hand; and two big ones, Gmail and Drive with Google's real tools
+              (google_made_up.py): offered in few words, told whole after a failed call, a download
+              kept as a file on the device, what the sign-in may not use left out
     nohost    no host on: asked, SpatiPal says so; no model asked, nothing kept, no listening
     unheard   a host on, and hemera out of reach (a phone with no way to it): told once that what is said
               could not be written down, and why -- in the window, or on the room's card with the
@@ -173,6 +178,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+import google_made_up  # noqa: E402  (Gmail and Drive with Google's real tools, for the case `services`)
 
 sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.abspath(__file__))
@@ -740,7 +746,7 @@ class Hemera:
             index = self.logged
             self.logged += 1
             with open(self.log_path, "a") as f:
-                f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "schema": hashlib.md5(json.dumps(request.get("tools") or [], sort_keys=True).encode()).hexdigest()[:8], "messages": messages}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "schema": hashlib.md5(json.dumps(request.get("tools") or [], sort_keys=True).encode()).hexdigest()[:8], "services": len(json.dumps([t for t in request.get("tools") or [] if t.get("function", {}).get("name", "").startswith("svc_")], ensure_ascii=False, separators=(",", ":"))), "messages": messages}, ensure_ascii=False) + "\n")
         if self.real and self.whole:
             return self.hand_on(handler, body, index)
         if not streamed and messages and str(messages[0].get("content", "")).startswith("You sort what the buddy asks"):
@@ -2479,6 +2485,77 @@ def main():
             everywhere = [pal_said, host_log("elm"), room_said, open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json")).read()]
             check("services: no secret, token or refresh token of its own application's is in a log or in the setup",
                   not any(secret in text for text in everywhere for secret in secrets + ("made-up-google-access", "made-up-google-refresh")))
+
+            # Two big services: Gmail and Drive with the tools Google's real ones list
+            # (google_made_up.py), signed in to -- the drive to read only.
+            stop_host("elm")
+            world = google_made_up.World()
+            both = [google_made_up.Google(which, world, token=f"made-up-{which}-access") for which in ("gmail", "drive")]
+            of = google_made_up.of
+            json.dump([{"name": g.which, "address": g.address, "on": True, "asks": True} for g in both], open(os.path.join(hosts["elm"]["shared"], "assistant", "services.json"), "w"))
+            scopes = {"gmail": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose", "drive": "https://www.googleapis.com/auth/drive.readonly"}
+            json.dump({g.which: {"oauth": {"token_endpoint": "http://127.0.0.1:1/token", "client_id": "rig", "resource": g.address, "scope": scopes[g.which], "access": g.token, "expires": int(time.time()) + 7200}} for g in both}, open(sign_ins, "w"))
+            start_host("elm")
+            began = time.time()
+            while time.time() - began < 60 and not all(f"{g.which} is open" in host_log("elm") for g in both):
+                time.sleep(0.5)
+            opened = [l[l.index("services:"):] for l in host_log("elm").splitlines() if "services:" in l and ("gmail" in l or "drive" in l)]
+            check(f"services: of a big service's tools those the sign-in may not use are left out, by the service's own documents ({opened[-4:]}, {len(both[1].documents)} asked of the drive)",
+                  any("19 of gmail's 30 tools are left out" in l for l in opened) and any("9 of drive's 18 tools are left out" in l for l in opened) and len(both[1].documents) == 18)
+            device("services-big", ["elm"])
+            songs = lambda m: next((re.search(r"kept at (\S+?):? ?(?: on the host.*?)?: text/plain", str(x.get("content", ""))) for x in reversed(m) if "kept at " in str(x.get("content", ""))), None)
+            kept_songs = []
+
+            def read_them(m):
+                return [("call", "read_file", {"path": kept_songs[0] if kept_songs else "none"})]
+
+            def said_songs(m):
+                found = songs(m)
+                kept_songs.extend([found.group(1)] if found else [])
+                return [("text", "Blackbird and Bengawan Solo.")]
+
+            run("services-big", start + ["wait:5"] + talk("answer lena that friday is fine", 16) + ["window:Spati", f"dump:{p('services-big', 'held')}"] + talk("yes", 8)
+                + talk("which songs are in my drive to learn", 14) + talk("write what that file says into songs.md", 12) + ["window:Spati", f"dump:{p('services-big', 'guarded')}"] + talk("yes", 8),
+                script=[lambda m: [("call", "svc_gmail_search_threads", {"query": "from:lena"})],
+                        # Without the message it answers: told what the tool takes, whole; then as it was told, one of the rest in `more`.
+                        next_round(lambda m: [("call", "svc_gmail_reply", {"body": "Friday is fine."})]),
+                        next_round(lambda m: [("call", "svc_gmail_reply", {"body": "Friday is fine.", "messageId": of("t-lena-friday"), "more": {"includeSignature": True}})]),
+                        next_round(lambda m: [("text", "Shall I send it?")]),
+                        # A file's id it was never given, then found; the file is base64, and is kept.
+                        lambda m: [("call", "svc_drive_download_file_content", {"fileId": "1" + "x" * 32})],
+                        next_round(lambda m: [("call", "svc_drive_search_files", {"query": "title contains 'songs'"})]),
+                        next_round(lambda m: [("call", "svc_drive_download_file_content", {"fileId": of("f-songs")})]),
+                        next_round(said_songs),
+                        # Read again in a later turn, it is still the service's words: a file written after it waits.
+                        read_them, next_round(lambda m: [("call", "write_file", {"path": "songs.md", "text": "Blackbird, Bengawan Solo\n"})]), next_round(lambda m: [("text", "Shall I write it?")])],
+                clients=(), environment=here, settings={"continue_hours": 4})
+            r = results["services-big"]
+            first = next((q for q in r["requests"] if q.get("stream") and q.get("tools")), {})
+            theirs = sorted(n for n in first.get("named", []) if n.startswith("svc_"))
+            check(f"services: two big services take few characters of a request, and no more than what they may do ({len(theirs)} tools, {first.get('services')} characters)",
+                  len(theirs) == 20 and 1000 < first.get("services", 0) < 8000 and "svc_gmail_reply" in theirs and "svc_gmail_label_thread" not in theirs and "svc_drive_share_file" not in theirs)
+            check("services: what is offered of them is the same in every request", len({(q.get("schema"), q.get("services")) for q in r["requests"] if q.get("stream") and q.get("tools")}) == 1)
+            given = [str(m.get("content", "")) for q in r["requests"] for m in q.get("messages", []) if m.get("role") == "tool"]
+            whole = {g for g in given if "What it takes, whole:" in g}
+            check(f"services: called without what it must be given, the model was told what the tool takes, whole, once ({[g[:70] for g in whole]})",
+                  len(whole) == 1 and next(iter(whole)).startswith("That did not work: reply has to be given messageId.") and "base64-encoded content of the attachment" in next(iter(whole)))
+            sent = [m for m in world.messages if "SENT" in m["labels"]]
+            check(f"services: on the yes the answer went, in Lena's thread, with what was in `more` ({[(m['threadId'], m['body']) for m in sent]}, {both[0].calls[-1:]})",
+                  len(sent) == 1 and sent[0]["threadId"] == of("t-lena-friday") and sent[0]["body"] == "Friday is fine." and both[0].calls[-1][1].get("includeSignature") is True and "more" not in both[0].calls[-1][1])
+            check(f"services: an id the model was not given is not asked of the service ({[c[1].get('fileId', '')[:6] for c in both[1].calls]})",
+                  any("you were not given the fileId" in g for g in given) and [c[0] for c in both[1].calls] == ["search_files", "download_file_content"])
+            downloads = os.path.join(r["shared"], "assistant", "pals", "pixel", "downloads")
+            there = os.listdir(downloads) if os.path.isdir(downloads) else []
+            coded = base64.b64encode(b"Songs to learn: Blackbird, Bengawan Solo\n").decode()[:40]
+            check(f"services: a file that came as base64 is in the pal's own folder on the buddy's device, and in no request ({there}, {kept_songs})",
+                  there == ["songs.txt"] and open(os.path.join(downloads, "songs.txt")).read().startswith("Songs to learn: Blackbird") and kept_songs == ["~/cfg/apps/assistant/pals/pixel/downloads/songs.txt"]
+                  and not any(coded in json.dumps(q["messages"]) for q in r["requests"]))
+            held = [l for l in host_log("elm").splitlines() if "held for a yes" in l]
+            check(f"services: that file read in a later turn, what is written after it waits for the yes, and is then written ({[l[-60:] for l in held]})",
+                  any("write_file" in l for l in held) and any("Not done yet: writing ~/songs.md" in g for g in given) and os.path.exists(os.path.join(r["home"], "songs.md")))
+            check("services: neither their tokens nor what they said is in a log", not any(w in t for t in (host_log("elm"), open(os.path.join(out, "services-big-spatipal.log"), errors="replace").read()) for w in ("made-up-gmail-access", "made-up-drive-access", "Bengawan")))
+            for g in both:
+                g.stop()
         finally:
             stop_host("elm")
             if web:

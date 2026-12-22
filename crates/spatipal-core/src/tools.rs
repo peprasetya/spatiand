@@ -261,6 +261,9 @@ pub struct Done {
     pub picture: Option<String>,
     pub did: Option<String>,
     pub held: Option<Held>,
+    /// What it brought back is a service's words, whatever the tool's name says: a file one gave
+    /// (`crate::files::keep_given`), read. Read content, as a service's answer is ([`Guard`]).
+    pub theirs: bool,
 }
 
 /// **An action that waits for the buddy's yes**: closing a window, Enter in a terminal. Held
@@ -295,7 +298,7 @@ pub enum HeldKind {
 }
 
 pub(crate) fn done(content: impl Into<String>, did: Option<String>) -> Done {
-    Done { content: content.into(), picture: None, did, held: None }
+    Done { content: content.into(), picture: None, did, held: None, theirs: false }
 }
 
 /// What `ask_buddy` is answered when the host let its question go unanswered: it waited long,
@@ -315,7 +318,7 @@ pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: Hel
         args["window"] = json!(w);
         call.arguments = args.to_string();
     }
-    Done { content: held_words(&what), picture: None, did: None, held: Some(Held { call, what, kind }) }
+    Done { content: held_words(&what), picture: None, did: None, held: Some(Held { call, what, kind }), theirs: false }
 }
 
 /// **What the model is told of an action held for the buddy's yes: first, that it is not done**
@@ -350,14 +353,14 @@ impl Guard {
     /// Whether a call brings back a window's or a page's own words or picture, or a service's
     /// answer: what a file written after it may have been told to say.
     pub fn shows(name: &str) -> bool {
-        matches!(name, "read_window" | "look_at_window") || crate::page::reads(name) || name.starts_with("svc_")
+        matches!(name, "read_window" | "look_at_window") || crate::page::reads(name) || crate::mcp::is(name)
     }
 
     /// Whether a call brings back a window's own words or picture: what it reads is the window's.
     pub fn reads(name: &str) -> bool {
         // The list of windows carries every window's title, which a page sets as it likes.
         // A file's words are the file's, as a window's are the window's.
-        matches!(name, "read_window" | "look_at_window" | "list_windows") || crate::page::reads(name) || crate::files::reads(name) || name.starts_with("svc_")
+        matches!(name, "read_window" | "look_at_window" | "list_windows") || crate::page::reads(name) || crate::files::reads(name) || crate::mcp::is(name)
     }
 }
 
@@ -528,6 +531,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                     picture: Some(format!("data:image/png;base64,{png}")),
                     did: Some("looked at itself".into()),
                     held: None,
+                    theirs: false,
                 },
                 None => done(format!("That did not work: {}.", answer.get("error").and_then(Value::as_str).unwrap_or("there is nobody in the room to be seen by")), None),
             }
@@ -593,6 +597,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                         picture: Some(format!("data:image/png;base64,{png}")),
                         did: Some("looked at what the buddy sees".into()),
                         held: None,
+                        theirs: false,
                     }
                 }
                 // No picture: the room's own reason, for the buddy to be told -- the owner,
@@ -858,7 +863,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
         "learn_word" => learn_word(&store::shared(), &args),
         name if crate::make::is(name) => crate::make::run(call, room),
         // A service of the buddy's, spoken to by the host.
-        name if crate::mcp::is(name) => crate::mcp::run(call, agreed).unwrap_or_else(|| done(format!("There is no tool {name:?}."), None)),
+        name if crate::mcp::is(name) => crate::mcp::run(call, room, agreed).unwrap_or_else(|| done(format!("There is no tool {name:?}."), None)),
         // A page of SpatiMesh's, from the inside.
         name if crate::page::is_page_tool(name) => {
             // A tab opened in a new place is no window's; the rest are about the window resolved.

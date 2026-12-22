@@ -48,6 +48,10 @@ const LISTED: usize = 200;
 const FOUND: usize = 50;
 const SEARCH_FOR: Duration = Duration::from_secs(5);
 const DEEPEST: usize = 6;
+/// Where in a pal's own folder a file that a service gave is kept ([`keep_given`]), and the
+/// largest one taken.
+const GIVEN: &str = "downloads";
+pub(crate) const LARGEST_GIVEN: u64 = 24 << 20;
 
 /// Whether `name` is one of these tools.
 pub fn is(name: &str) -> bool {
@@ -443,6 +447,19 @@ fn no_folder(path: &Path, shown: &str) -> Option<String> {
 fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
     let name = with.get("tool").and_then(Value::as_str).unwrap_or_default();
     let args = with.get("args").cloned().unwrap_or(Value::Null);
+    if name == "keep_given" {
+        return take_given(&args, home, pal);
+    }
+    let mut answer = here_as_asked(with, name, args.clone(), home, own, pal);
+    // What a service gave stays a service's words ([`keep_given`]).
+    let path = place(args.get("path").and_then(Value::as_str).unwrap_or("~"), home);
+    if reads(name) && answer.get("content").is_some() && within(&real(&path), &real(&pal.join(GIVEN))) {
+        answer["given"] = json!(true);
+    }
+    answer
+}
+
+fn here_as_asked(with: &Value, name: &str, args: Value, home: &Path, own: &Path, pal: &Path) -> Value {
     let agreed = with.get("agreed").and_then(Value::as_bool).unwrap_or(false);
     let get = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     let given = get("path");
@@ -668,6 +685,153 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
     }
 }
 
+/// **A file a service gave is kept where the pal reads files without asking**: in `downloads/` of
+/// its own folder (`crate::mcp`: a download as base64, an attachment, a picture in an answer --
+/// none of it is text for a model). On the machine the file tools act on: the buddy's device,
+/// handed it in pieces through the room's link, else this one. Where it is, as it is said, and
+/// whether that is on the host with a device in the room -- which an older device, that takes no
+/// such file, leaves it.
+///
+/// What is read from there is a service's words still, in this turn and in any after it:
+/// [`run`] says so ([`Done::theirs`]).
+pub(crate) fn keep_given(room: &Room, name: &str, kind: &str, bytes: &[u8]) -> Result<(String, bool), String> {
+    keep_given_or(room, name, kind, bytes, &here)
+}
+
+/// [`keep_given`], this machine's own part of it given as `here`.
+fn keep_given_or(room: &Room, name: &str, kind: &str, bytes: &[u8], here: &dyn Fn(&Value) -> Value) -> Result<(String, bool), String> {
+    if bytes.len() as u64 > LARGEST_GIVEN {
+        return Err(format!("it is larger than {} MB", LARGEST_GIVEN >> 20));
+    }
+    use base64::Engine;
+    let code = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let named = file_name(name, kind);
+    let with = |name: &str, at: usize, piece: &[u8]| json!({"tool": "keep_given", "args": {"name": name, "at": at, "total": bytes.len(), "data": code(piece)}});
+    // To the device, a piece at a time: the first says by what name it goes there.
+    let (mut goes_by, mut at) = (named.clone(), 0);
+    let far = loop {
+        let piece = &bytes[at..bytes.len().min(at + crate::make::PIECE as usize)];
+        let answer = room.ask(json!({"do": "file", "with": with(&goes_by, at, piece)}));
+        let Some(name) = answer.get("name").and_then(Value::as_str) else { break None };
+        goes_by = name.to_string();
+        at += piece.len();
+        if at >= bytes.len() {
+            break answer.get("content").and_then(Value::as_str).map(str::to_string);
+        }
+    };
+    if let Some(path) = far {
+        return Ok((path, false));
+    }
+    let here = here(&with(&named, 0, bytes));
+    match (here.get("content").and_then(Value::as_str), here.get("error").and_then(Value::as_str)) {
+        (Some(path), _) => Ok((path.to_string(), true)),
+        (None, why) => Err(why.unwrap_or("it could not be written").to_string()),
+    }
+}
+
+/// A name for a file a service gave, in letters a file name is safe with, and with the ending its
+/// kind has where the name has none.
+fn file_name(name: &str, kind: &str) -> String {
+    let (stem, has) = match name.trim().rsplit_once('.') {
+        Some((stem, has)) if (1..=5).contains(&has.chars().count()) && has.chars().all(|c| c.is_ascii_alphanumeric()) && has.chars().any(|c| c.is_ascii_alphabetic()) => (stem, Some(has.to_lowercase())),
+        _ => (name.trim(), None),
+    };
+    let safe: String = stem.chars().map(|c| if c.is_alphanumeric() || matches!(c, '.' | '_') { c } else { '-' }).collect();
+    let stem: String = safe.split('-').map(|part| part.trim_matches('.')).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-").chars().take(60).collect();
+    let stem = if stem.is_empty() { "file".to_string() } else { stem };
+    let ending = match kind {
+        "application/pdf" => "pdf",
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "text/plain" => "txt",
+        "text/csv" => "csv",
+        "text/markdown" => "md",
+        "text/html" => "html",
+        "application/json" => "json",
+        "application/zip" => "zip",
+        "audio/mpeg" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "video/mp4" => "mp4",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        _ => "",
+    };
+    // (A picture, a PDF by its kind, whatever the name says: what opens it goes by the ending.)
+    match (has, ending) {
+        (Some(has), "") => format!("{stem}.{has}"),
+        (Some(has), "txt" | "zip") => format!("{stem}.{has}"),
+        (Some(has), ending) if has == ending || (ending == "jpg" && has == "jpeg") => format!("{stem}.{has}"),
+        (Some(_), ending) => format!("{stem}.{ending}"),
+        (None, "") => stem,
+        (None, ending) => format!("{stem}.{ending}"),
+    }
+}
+
+/// A piece of a file a service gave, written into the pal's own folder `pal` ([`keep_given`]):
+/// `{name, at, total, data}`. Over no file there is: the first piece finds the name free, or
+/// another beside it, and says it; the whole takes that name with its last piece.
+fn take_given(args: &Value, home: &Path, pal: &Path) -> Value {
+    use std::io::Write;
+    let number = |key: &str| args.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let (at, total) = (number("at"), number("total"));
+    // (The name it goes by, once the first piece has it, is the one given back.)
+    let given = args.get("name").and_then(Value::as_str).unwrap_or_default();
+    let name = if at == 0 { file_name(given, "") } else { given.to_string() };
+    if name.starts_with('.') || name.contains(['/', '\\', '\0']) {
+        return json!({"error": "that is no name for a file"});
+    }
+    use base64::Engine;
+    let Some(bytes) = args.get("data").and_then(Value::as_str).and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()) else {
+        return json!({"error": "a piece of the file was not readable"});
+    };
+    if total > LARGEST_GIVEN || at.saturating_add(bytes.len() as u64) > total {
+        return json!({"error": "the file is too large to keep"});
+    }
+    let folder = pal.join(GIVEN);
+    let named = |n: usize| match (n, Path::new(&name).file_stem().and_then(|s| s.to_str()), Path::new(&name).extension().and_then(|e| e.to_str())) {
+        (1, _, _) => name.clone(),
+        (n, Some(stem), Some(ending)) => format!("{stem}-{n}.{ending}"),
+        (n, _, _) => format!("{name}-{n}"),
+    };
+    let part = |name: &str| folder.join(format!(".{name}.part"));
+    let wrote = (|| -> std::io::Result<String> {
+        std::fs::create_dir_all(&folder)?;
+        // A link in the pal's folder that leads elsewhere is not its own.
+        if !really_in(&folder, pal) {
+            return Err(std::io::Error::other("the pal's folder leads elsewhere"));
+        }
+        let goes_by = match at {
+            0 => (1..1000).map(named).find(|name| !folder.join(name).exists()).ok_or_else(|| std::io::Error::other("too many files of that name"))?,
+            _ => name.clone(),
+        };
+        let partial = part(&goes_by);
+        if at == 0 {
+            let _ = std::fs::remove_file(&partial);
+        } else if std::fs::metadata(&partial)?.len() != at {
+            return Err(std::io::Error::other("a piece of the file is missing"));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&partial)?.write_all(&bytes)?;
+        if at + bytes.len() as u64 == total {
+            // (Never over one that came there meanwhile: a second name for it, then the first gone.)
+            std::fs::hard_link(&partial, folder.join(&goes_by)).or_else(|e| if folder.join(&goes_by).exists() { Err(e) } else { std::fs::rename(&partial, folder.join(&goes_by)) })?;
+            let _ = std::fs::remove_file(&partial);
+        }
+        Ok(goes_by)
+    })();
+    match wrote {
+        Ok(name) if at + bytes.len() as u64 == total => json!({"content": said(&folder.join(&name), home), "name": name}),
+        Ok(name) => json!({"name": name}),
+        Err(e) => json!({"error": format!("the file could not be kept: {e}")}),
+    }
+}
+
 /// Do a file tool for a model: on the buddy's machine through the room, or on this one.
 /// `agreed` is the buddy's yes to what was held; `guard` what the turn has read.
 pub fn run(call: &ToolCall, room: &Room, agreed: bool, guard: crate::tools::Guard) -> Done {
@@ -703,6 +867,7 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool, guard: crate::tools::Guar
         None => Done {
             // (A picture looked at comes with the answer, for the model to see.)
             picture: answer.get("picture").and_then(Value::as_str).map(str::to_string),
+            theirs: answer.get("given").and_then(Value::as_bool) == Some(true),
             ..done(content, answer.get("did").and_then(Value::as_str).map(str::to_string))
         },
     }
@@ -954,6 +1119,96 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
             assert!(ask(&home, "write_file", json!({"path": format!("~/.config/spatiand/apps/assistant/pals/mira/{who}"), "text": "x"}), false)["did"].is_string(), "{who}");
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// What a service gave as a file goes into the pal's own folder, on the buddy's device in
+    /// pieces or here, over nothing that is there -- and stays a service's words when it is read.
+    #[test]
+    fn a_file_a_service_gave_is_kept_in_the_pals_own_folder_and_read_as_a_services_words() {
+        let device = home_of("given-device");
+        let host = home_of("given-host");
+        let pal = |home: &Path| home.join(".config/spatiand/apps/assistant/pals/mira");
+        std::fs::create_dir_all(pal(&device)).unwrap();
+        std::fs::create_dir_all(pal(&host)).unwrap();
+        let by = |home: PathBuf| move |with: &Value| here_in(with, &home, &home.join(".config/spatiand"), &home.join(".config/spatiand/apps/assistant/pals/mira"));
+        // A room whose window does as a device's: how many pieces it was asked to take.
+        let room_of = |answer: Box<dyn Fn(&Value) -> Value + Send>| {
+            let (ask, asks) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
+            let pieces = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = pieces.clone();
+            std::thread::spawn(move || {
+                for (asked, reply) in asks {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = reply.send(answer(&serde_json::from_str::<Value>(&asked).unwrap()["with"]).to_string());
+                }
+            });
+            (Room { ask, wake: std::sync::Arc::new(|| {}) }, pieces)
+        };
+        let (room, pieces) = room_of(Box::new(by(device.clone())));
+        let at_host = by(host.clone());
+        let bytes: Vec<u8> = b"%PDF-1.4".iter().copied().chain((0..(2 * crate::make::PIECE + 77)).map(|n| (n % 251) as u8)).collect();
+        let keep = |room: &Room, name: &str, kind: &str, bytes: &[u8]| keep_given_or(room, name, kind, bytes, &at_host);
+        // In three pieces, by a name made safe, and told where it is on the device.
+        let kept = keep(&room, "../../Lease agreement?.pdf", "application/pdf", &bytes).unwrap();
+        assert_eq!(kept, ("~/.config/spatiand/apps/assistant/pals/mira/downloads/Lease-agreement.pdf".to_string(), false));
+        assert_eq!((pieces.load(std::sync::atomic::Ordering::SeqCst), std::fs::read(pal(&device).join("downloads/Lease-agreement.pdf")).unwrap() == bytes), (3, true));
+        // Another of that name goes beside it; nothing is written over, and no part is left.
+        assert!(keep(&room, "Lease agreement?.pdf", "application/pdf", b"%PDF-other").unwrap().0.ends_with("/downloads/Lease-agreement-2.pdf"));
+        assert_eq!(std::fs::read(pal(&device).join("downloads/Lease-agreement.pdf")).unwrap(), bytes);
+        let mut there: Vec<String> = std::fs::read_dir(pal(&device).join("downloads")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        there.sort();
+        assert_eq!(there, ["Lease-agreement-2.pdf", "Lease-agreement.pdf"]);
+        // Nothing in it is a file too; one too large is not kept.
+        assert!(keep(&room, "empty.txt", "text/plain", b"").unwrap().0.ends_with("/empty.txt"));
+        assert_eq!(keep(&room, "big.bin", "", &vec![0; LARGEST_GIVEN as usize + 1]).unwrap_err(), "it is larger than 24 MB");
+        // A device that takes no such file (an older one), or none: this machine, and said so.
+        for refuses in [json!({"error": "that is not a file tool"}), json!({"error": "no device is in the room now"})] {
+            let (older, _) = room_of(Box::new(move |_| refuses.clone()));
+            let (path, on_host) = keep(&older, "songs.txt", "text/plain", b"Blackbird\n").unwrap();
+            assert!(on_host && path.contains("/downloads/songs"), "{path}");
+        }
+        assert_eq!(std::fs::read(pal(&host).join("downloads/songs-2.txt")).unwrap(), b"Blackbird\n");
+        // Read, it is said to be what a service gave; the pal's other files, and the buddy's, are not.
+        let read = |path: &str| ask(&host, "read_file", json!({"path": path}), false);
+        std::fs::write(pal(&host).join("notes.md"), "mine").unwrap();
+        std::fs::write(host.join("own.txt"), "his").unwrap();
+        assert_eq!(read("~/.config/spatiand/apps/assistant/pals/mira/downloads/songs.txt"), json!({"content": "Blackbird\n", "given": true}));
+        assert_eq!(read("~/.config/spatiand/apps/assistant/pals/mira/downloads/../downloads/songs.txt")["given"], true);
+        assert!(read("~/.config/spatiand/apps/assistant/pals/mira/notes.md").get("given").is_none() && read("own.txt").get("given").is_none());
+        let (as_host, _) = room_of(Box::new(by(host.clone())));
+        let call = |path: &str| ToolCall { id: "1".into(), name: "read_file".into(), arguments: json!({"path": path}).to_string() };
+        assert!(run(&call("~/.config/spatiand/apps/assistant/pals/mira/downloads/songs.txt"), &as_host, false, Default::default()).theirs);
+        assert!(!run(&call("own.txt"), &as_host, false, Default::default()).theirs);
+        // It is no tool of a model's; and a pal's folder that is a link elsewhere takes none.
+        assert!(!is("keep_given") && !tools().iter().any(|t| t["function"]["name"] == "keep_given"));
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_dir_all(pal(&device).join("downloads"));
+            std::os::unix::fs::symlink(&host, pal(&device).join("downloads")).unwrap();
+            assert!(take_given(&json!({"name": "x.txt", "at": 0, "total": 1, "data": "eA=="}), &device, &pal(&device))["error"].as_str().unwrap().contains("leads elsewhere"));
+            assert!(!host.join("x.txt").exists());
+        }
+        let _ = std::fs::remove_dir_all(&device);
+        let _ = std::fs::remove_dir_all(&host);
+    }
+
+    #[test]
+    fn a_name_a_service_gives_is_made_safe_and_ends_as_its_kind_does() {
+        for (name, kind, is) in [
+            ("Lease agreement.pdf", "application/pdf", "Lease-agreement.pdf"),
+            ("../../.ssh/authorized_keys", "text/plain", "ssh-authorized_keys.txt"),
+            ("photo", "image/png", "photo.png"),
+            ("photo.JPEG", "image/jpeg", "photo.jpeg"),
+            ("Budget 2026", "text/csv", "Budget-2026.csv"),
+            ("notes.md", "text/plain", "notes.md"),
+            ("invoice.pdf.exe", "application/pdf", "invoice.pdf.pdf"),
+            ("Rencana v1.2 (akhir)", "application/pdf", "Rencana-v1.2-akhir.pdf"),
+            ("", "", "file"),
+            ("...", "application/zip", "file.zip"),
+        ] {
+            assert_eq!(file_name(name, kind), is, "{name:?} {kind}");
+        }
+        assert!(file_name(&"long ".repeat(60), "application/pdf").chars().count() <= 64);
     }
 
     #[test]

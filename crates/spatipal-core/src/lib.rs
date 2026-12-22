@@ -12,6 +12,7 @@ pub mod files;
 pub mod link;
 pub mod make;
 pub mod mcp;
+mod offer;
 pub mod sign_in;
 pub mod memory;
 pub mod moves;

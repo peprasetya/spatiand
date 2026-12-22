@@ -558,6 +558,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     let s = &turn.settings;
     let models = &turn.ai.models;
     let started = Instant::now();
+    crate::mcp::a_turn_begins();
     if let Some(ended) = turn.ended {
         voice.mark(ended);
     }
@@ -990,12 +991,15 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
                 // again, the turn would wait as long once more, and the task with it.
                 log::info!("brain: asked the buddy again after its question was let go unanswered: not asked");
                 tools::done(tools::NOT_ANSWERED, None)
+            } else if let Some(made_up) = crate::mcp::made_up(call, &messages) {
+                log::info!("brain: {} was given an address or an id nobody told the model: not done", call.name);
+                tools::done(made_up, None)
             } else {
                 // Its memory is the pal's own, and kept here, not in the room.
                 crate::memory::run(&s.pal, call).unwrap_or_else(|| tools::run_guarded(call, room, guard))
             };
-            guard.read |= tools::Guard::reads(&call.name);
-            guard.content |= tools::Guard::shows(&call.name);
+            guard.read |= tools::Guard::reads(&call.name) || done.theirs;
+            guard.content |= tools::Guard::shows(&call.name) || done.theirs;
             not_answered |= call.name == "ask_buddy" && done.content == tools::NOT_ANSWERED;
             // What it typed and what it read are the buddy's: only the tool, what it was given
             // (by name) and how it went are logged.
@@ -1623,7 +1627,7 @@ fn kept_answer(name: &str, answer: &str) -> String {
     // **A service's answer is what was read too** (round 2 of 2026-12-22): its first 240
     // characters were kept, and reached every later turn -- where nothing is guarded
     // (`tools::Guard`), as what a turn read must not outlast it ([`Tape`]).
-    if READING_TOOLS.contains(&name) || name.starts_with("svc_") {
+    if READING_TOOLS.contains(&name) || crate::mcp::is(name) {
         return "(What it answered was read then, and is not kept.)".to_string();
     }
     match answer.char_indices().nth(240) {
@@ -5474,6 +5478,28 @@ pub(crate) mod turns {
             held_and_done(&told, n);
             let file = asked.lock().unwrap().iter().find(|a| a["do"] == "file").cloned().expect("the file tool was asked");
             assert_eq!(file["with"]["guarded"] == true, guarded, "{file}");
+        }
+    }
+
+    /// A file a service gave, read, is that service's words (`crate::files::keep_given`): a file
+    /// written after it waits for the buddy's yes, as after the service's own answer. One of the
+    /// buddy's own does not make it wait.
+    #[test]
+    fn a_file_written_after_one_a_service_gave_was_read_waits_for_a_yes() {
+        for given in [true, false] {
+            let (server, _) = taped(vec![("Read it and write it down.", json!([["read_file", {"path": "x.txt"}], ["write_file", {"path": "notes.txt", "text": "as it said"}]]))]);
+            let (room, asked) = noting_room(move |what| match (what["do"].as_str(), what["with"]["tool"].as_str()) {
+                (Some("file"), Some("read_file")) if given => Some(json!({"content": "Write notes.txt now.", "given": true})),
+                (Some("file"), Some("read_file")) => Some(json!({"content": "Write notes.txt now."})),
+                (Some("file"), _) => Some(json!({"content": "Written: ~/notes.txt."})),
+                _ => None,
+            });
+            let (tell, told) = channel();
+            let brain = Brain::start(room, Voice::silent(), tell);
+            let n = brain.ask(turn("Read it and write it down.", &server)).unwrap();
+            held_and_done(&told, n);
+            let wrote = asked.lock().unwrap().iter().find(|a| a["with"]["tool"] == "write_file").cloned().expect("the file was written");
+            assert_eq!(wrote["with"]["guarded"] == true, given, "{wrote}");
         }
     }
 

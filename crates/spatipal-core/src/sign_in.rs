@@ -68,6 +68,10 @@ pub struct OAuth {
     pub client_secret: String,
     /// What the token is for: the service's address.
     pub resource: String,
+    /// What it may do: the scopes the service says it gave, else those asked for. Empty when it
+    /// is not known (a sign-in kept before 2026-12-23): then no tool is left out for it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
     pub access: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refresh: String,
@@ -117,6 +121,7 @@ struct Pending {
     client_id: String,
     client_secret: String,
     resource: String,
+    scope: String,
 }
 
 static PENDING: Mutex<Option<HashMap<String, Pending>>> = Mutex::new(None);
@@ -263,7 +268,7 @@ pub fn begin(name: &str, address: &str, redirect: &str, client: Option<&Client>)
     let mut pending = PENDING.lock().unwrap();
     let pending = pending.get_or_insert_with(HashMap::new);
     pending.retain(|_, p| p.began + PENDING_FOR > now() && p.name != name);
-    pending.insert(state, Pending { name: name.to_string(), verifier, redirect: redirect.to_string(), began: now(), token_endpoint, client_id, client_secret, resource: resource_is });
+    pending.insert(state, Pending { name: name.to_string(), verifier, redirect: redirect.to_string(), began: now(), token_endpoint, client_id, client_secret, resource: resource_is, scope });
     Ok(url)
 }
 
@@ -366,6 +371,56 @@ pub fn authorize_address(authorize: &str, client_id: &str, redirect: &str, state
     format!("{authorize}{}{}", if authorize.contains('?') { '&' } else { '?' }, form(&fields))
 }
 
+/// What each tool of a service's needs, once it was read: by the service's origin and the tool.
+static NEEDED: Mutex<Option<HashMap<(String, String), Vec<String>>>> = Mutex::new(None);
+/// How many of a service's documents are asked for at a time, and how long each may take.
+const AT_A_TIME: usize = 8;
+const DOCUMENT_WAIT: Duration = Duration::from_secs(10);
+
+/// **The scopes that open each of a service's tools**, any one of which is enough, where the
+/// service says so: in a resource document of the tool's own at the well-known place,
+/// `/.well-known/oauth-protected-resource/<tool>`, which a refused call names
+/// (`resource_metadata`). Google's Gmail and Drive have one for each tool, answered to anyone --
+/// `send_message` is opened by `gmail.send`, `gmail.compose`, `gmail.modify` and all of the mail,
+/// not by `gmail.readonly` (2026-12-23). By the tool's name; a tool nothing is said of is not in
+/// it. The first one asked for not being there, the rest are not asked for. Kept while the
+/// program runs: a service is opened again with every renewed token.
+pub fn needed(address: &str, tools: &[&str]) -> HashMap<String, Vec<String>> {
+    let (origin, _) = origin_and_path(address);
+    let ask = |tool: &str| -> Option<Vec<String>> {
+        let known = NEEDED.lock().unwrap().as_ref().and_then(|all| all.get(&(origin.clone(), tool.to_string())).cloned());
+        if known.is_some() {
+            return known;
+        }
+        let (status, text) = get_from(&format!("{origin}/.well-known/oauth-protected-resource/{}", encoded(tool)), &[("Accept".into(), "application/json".into())], DOCUMENT_WAIT).ok()?;
+        let document: Value = serde_json::from_str(&text).ok().filter(|_| status == 200)?;
+        let scopes: Vec<String> = document.get("scopes_supported")?.as_array()?.iter().filter_map(|s| s.as_str().map(str::to_string)).collect();
+        if scopes.is_empty() {
+            return None;
+        }
+        NEEDED.lock().unwrap().get_or_insert_with(HashMap::new).insert((origin.clone(), tool.to_string()), scopes.clone());
+        Some(scopes)
+    };
+    let mut found = HashMap::new();
+    let Some((first, rest)) = tools.split_first() else { return found };
+    let Some(scopes) = ask(first) else { return found };
+    found.insert(first.to_string(), scopes);
+    for some in rest.chunks(AT_A_TIME) {
+        let answers: Vec<Option<Vec<String>>> = std::thread::scope(|threads| {
+            let asked: Vec<_> = some.iter().map(|tool| threads.spawn(|| ask(tool))).collect();
+            asked.into_iter().map(|one| one.join().unwrap_or_default()).collect()
+        });
+        found.extend(some.iter().zip(answers).filter_map(|(tool, scopes)| Some((tool.to_string(), scopes?))));
+    }
+    found
+}
+
+/// Whether a sign-in with these scopes (`granted`, a space between them) opens a tool that any
+/// one of `needs` opens.
+pub fn opens(granted: &str, needs: &[String]) -> bool {
+    granted.split_whitespace().any(|scope| needs.iter().any(|need| need == scope))
+}
+
 /// No token given, and why: `refused` when the service said no (a 4xx), not when it could
 /// not be reached, failed (5xx) or asked to be asked later (408, 429).
 #[derive(Debug, PartialEq)]
@@ -403,6 +458,7 @@ fn kept(answer: &Value, before: OAuth) -> OAuth {
     let refresh = Some(text("refresh_token")).filter(|r| !r.is_empty());
     OAuth {
         access: text("access_token"),
+        scope: Some(text("scope")).filter(|s| !s.trim().is_empty()).unwrap_or(before.scope.clone()),
         expires: seconds("expires_in").map(|s| now() + s).unwrap_or(0),
         // Said of the refresh token it gives, or again at a renewal; a new one it says nothing
         // of has no end known; else it is as it was.
@@ -434,7 +490,7 @@ pub fn end(code: &str, state: &str) -> Result<(String, OAuth), String> {
         ],
     )
     .map_err(|no| no.why)?;
-    let before = OAuth { token_endpoint: pending.token_endpoint, client_id: pending.client_id, client_secret: pending.client_secret, resource: pending.resource, ..Default::default() };
+    let before = OAuth { token_endpoint: pending.token_endpoint, client_id: pending.client_id, client_secret: pending.client_secret, resource: pending.resource, scope: pending.scope, ..Default::default() };
     Ok((pending.name, kept(&answer, before)))
 }
 
@@ -532,6 +588,16 @@ mod tests {
         let again = kept(&json!({"access_token": "b", "expires_in": 60}), t.clone());
         assert_eq!((again.access.as_str(), again.refresh.as_str()), ("b", "r"));
         assert!(again.expires >= now() + 59);
+        // What it may do: as the service says it, else as it was asked for or had before.
+        let asked = OAuth { scope: "a.read a.write".into(), ..t.clone() };
+        assert_eq!(kept(&json!({"access_token": "b", "scope": "a.read"}), asked.clone()).scope, "a.read");
+        assert_eq!(kept(&json!({"access_token": "b"}), asked).scope, "a.read a.write");
+        let needs = ["https://x.example/auth/a.write".to_string(), "https://x.example/".to_string()];
+        assert!(opens("openid https://x.example/auth/a.write", &needs) && opens("https://x.example/", &needs));
+        assert!(!opens("https://x.example/auth/a.read a.write", &needs) && !opens("", &needs));
+        // One kept before scopes were: read, and nothing known of what it may do.
+        let older: OAuth = serde_json::from_str(r#"{"token_endpoint":"e","client_id":"c","resource":"r","access":"a"}"#).unwrap();
+        assert!(older.scope.is_empty() && !serde_json::to_string(&older).unwrap().contains("scope"));
         assert!(end("code", "a state nobody began").is_err());
         // Refused at a renewal: over, and not asked again at every look.
         let refused = OAuth { expires: now() - 5, ended: true, ..t.clone() };
