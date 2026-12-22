@@ -1163,6 +1163,14 @@ never restarts a host that is running. `tools/get-spatiand-host.sh` is the one l
 the newest from GitHub, checks it against its checksum and runs that installer.
 [install-host.md](install-host.md) is what the person installing reads.
 
+**A development machine's host is that package too** (2026-12-22; the owner: "spatiand host should
+use the same ffmpeg of spatiand"). Until then deepmagpie's own host was a bare `cargo build`, linked
+to Ubuntu's FFmpeg 8 and copied into `~/.local/bin` by hand. `tools/install-host-here.sh` builds the
+package from the tree it is run in (FFmpeg from that tree or, in a worktree, from the main checkout),
+runs its `install.sh`, restarts the host only while no application is open in it, and stops with an
+error unless the host then running has loaded FFmpeg from the package's own `lib/`. Nothing is copied
+over `~/.local/bin/spatiand-host` any more: it is the link to the launcher.
+
 **The system's libraries stay the system's, where it has them.** libva loads the GPU's driver, and
 a driver is loaded only by a libva at least as new as the one it was built for, so the package
 must not bring its own in front of the system's. But a server has none of libgbm, libva, libdrm,

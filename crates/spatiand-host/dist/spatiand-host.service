@@ -10,13 +10,10 @@
 # would have none of that and would need half of it handed back one directive at a time.
 #
 # A release's install.sh puts this in place and starts it (tools/install-host.sh;
-# ~/.local/bin/spatiand-host is its link to the release's launcher, spatiand-host.sh). By hand,
-# from a build of one's own:
-#
-#   install:  cp spatiand-host spatiand-host-config ~/.local/bin/
-#             cp spatiand-host.service ~/.config/systemd/user/
-#             systemctl --user daemon-reload
-#             systemctl --user enable --now spatiand-host
+# ~/.local/bin/spatiand-host is its link to the release's launcher, spatiand-host.sh). From a
+# tree of one's own, tools/install-host-here.sh builds that release and installs it the same
+# way. Not a program built by a bare cargo and copied into ~/.local/bin, as these notes once
+# taught: that one is linked to the computer's own FFmpeg, not to Spatiand's.
 #
 # For it to survive logging out — which is what "24/7" means on a machine nobody is sitting at —
 # the account needs lingering, and that one line is the only part that needs root:
