@@ -334,9 +334,10 @@ class Rig:
         write(self.made_up_browser, RECORDER % ("browser", self.records,
               'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'), 0o755)
         # The host's own opener: after writing down, an address of the web goes on to the system's
-        # xdg-open, which opens the made-up browser; anything else stops here.
+        # xdg-open, which opens the made-up browser; anything else stops here, and one it is to fail at.
         self.real_bin = os.path.join(work, "realbin")
         write(os.path.join(self.real_bin, "xdg-open"), RECORDER % ("host", self.records,
+              'if any("opener-fails" in arg for arg in sys.argv[1:]):\n    sys.exit(4)\n'
               'if sys.argv[1:] and sys.argv[1].startswith(("http://", "https://")):\n'
               '    os.execv("/usr/bin/xdg-open", ["xdg-open"] + sys.argv[1:])\n'
               'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'), 0o755)
@@ -789,6 +790,16 @@ def inside(work, folder, run, only):
             link += "&launched=1"
             records = stays("... and for an application whose launcher has ended, as VS Code's does", link, app="launched")
             check("... in what the host gave that one", records and records[0]["links"] == "here" and records[0]["app"] == "launched", records)
+            mark = rig.log_size(rig.host_log)
+            rig.run("linker", "opener-fails", ["xdg-open", link + "&opener-fails=1"])
+            said = ""
+            for _ in range(50):
+                said = open(rig.host_log, errors="replace").read()[mark:]
+                if "exit status" in said:
+                    break
+                time.sleep(0.1)
+            check("... and one the host's own opener fails at -> the host's log says how it ended and for which application",
+                  any("linker" in line and "ended with exit status: 4" in line for line in said.splitlines()), said)
             rig.device.ask(op="release", port=IN_USE)
         if wanted("way back"):
             stays("a sign-in whose redirect_uri is someapp://x -> the host",

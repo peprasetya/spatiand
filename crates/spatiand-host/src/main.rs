@@ -897,8 +897,15 @@ fn run_host(
             if pid <= 0 {
                 break;
             }
+            let opened_a_link = host.links.as_mut().is_some_and(|links| links.openers.remove(&pid));
             if let Some(app) = host.app_of_pid.remove(&pid) {
                 log::info!("{app} (pid {pid}) exited");
+                // It was the opener first, and then whatever opened the link: this computer's own
+                // `xdg-open`, and with some the browser, until that was closed.
+                let how = <std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(status);
+                if opened_a_link && !how.success() {
+                    log::warn!("what opened {app}'s link here (pid {pid}) ended with {how}");
+                }
                 // One that ended before it showed anything is not on its way any more.
                 if host.starting.get(&app).is_some_and(|(started, _)| *started == pid) {
                     host.starting.remove(&app);
@@ -2101,8 +2108,9 @@ fn links_left(host: &mut state::Host) {
 
 /// Open a link that crossed here: the opener's process, which is the application's from now on.
 fn open_crossed(host: &mut state::Host, crossed: links::Crossed) -> Result<u32, String> {
-    let links = host.links.as_ref().ok_or("this host sends no links")?;
+    let links = host.links.as_mut().ok_or("this host sends no links")?;
     let pid = links.open_here(&crossed, &host.app_of_pid)?.id();
+    links.openers.insert(pid as i32);
     host.app_of_pid.insert(pid as i32, crossed.app);
     Ok(pid)
 }

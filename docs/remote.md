@@ -1358,7 +1358,8 @@ its windows come to the room as that application's. The card says so. It is the 
 sign-in that cannot end on the device: one whose page goes on to an address of the application's
 own (`claude://...`). The device says `LinkHere` itself for a link it cannot open (no SpatiMesh, not
 an address of the web, eight already waiting) or whose way back it cannot have. A link the host no
-longer keeps (sixteen, for this session) is not opened, and the card says that instead.
+longer keeps (sixteen, for this session) is not opened, and the card says that instead. If what it
+was opened with fails, the host's log says how that ended and for which application, and no more.
 
 **A link that never arrived** (2026-12-23) opens on the host. A device that goes to sleep or out of
 reach says nothing: the host only knows when its connection has been silent for fifteen seconds

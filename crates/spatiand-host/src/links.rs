@@ -481,6 +481,8 @@ pub struct Links {
     started: HashMap<String, i32>,
     /// What each was given then, over this process's own environment, for when that process has gone.
     given: HashMap<String, Vec<(OsString, OsString)>>,
+    /// The processes that links were opened here with ([`Links::open_here`]) and that have not ended.
+    pub openers: HashSet<i32>,
     /// The ways back offered to the session, shared with the network thread.
     pub ways: WaysBack,
     /// Whether the session says of each link that it has it (`ClientMessage::Links`'s `says_had`):
@@ -533,6 +535,7 @@ impl Links {
             crossed: VecDeque::new(),
             started: HashMap::new(),
             given: HashMap::new(),
+            openers: HashSet::new(),
             ways: WaysBack::default(),
             says_had: false,
         })
