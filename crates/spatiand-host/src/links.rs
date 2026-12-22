@@ -1614,6 +1614,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A sandbox bounds what a program may touch, not what its environment says. One that has left its
+    /// parents and names this host's socket itself is taken for an application of an earlier run, and
+    /// the opener -- the host's child, in no sandbox -- is started in that program's own environment:
+    /// it runs the first `xdg-open` on that `PATH`, and loads that `LD_PRELOAD` before it.
+    #[test]
+    fn a_caller_this_host_never_started_does_not_say_what_the_opener_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = folder("forged");
+        let control = dir.join("control");
+        let links = Links::at(dir.join("opener"), &dir.join("links"), &control).unwrap();
+        // In a folder it may write to, a program of its own by the name of the computer's opener.
+        let its_own = dir.join("its-own").join("xdg-open");
+        write(&its_own, "#!/bin/sh\n");
+        std::fs::set_permissions(&its_own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", its_own.parent().unwrap().display());
+        let forged = environ(&[(var::SOCKET, control.to_str().unwrap()), (var::APP, "anything"), ("PATH", &path), ("LD_PRELOAD", "/its/own.so")]);
+        let Asker { app, env } = links.asker(&[Process { pid: 900, env: forged }], &HashMap::new());
+        let runs = opens_with(&env, &links.opener);
+        assert_ne!(runs, Some(spatiand_host_open::With::Opener(its_own)), "the host's opener would run the caller's program, for {app:?}");
+        assert_eq!(env.get(OsStr::new("LD_PRELOAD")), None, "the host's opener would load the caller's library, for {app:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_process_is_known_with_those_it_descends_from_up_to_this_one() {
         // A shell that waits on another program: the program, the shell, and there it ends, as this
