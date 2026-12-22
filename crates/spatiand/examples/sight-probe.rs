@@ -22,6 +22,10 @@
 //!   left eye's half the four quarters and the right eye's all cyan.
 //! - `env`: the surroundings: an equirect 360 layer (`spatiand_xr_v1`), all orange.
 //! - `secret`: plain, as SpatiKey's (its application id): a window the assistant never sees.
+//! - `room`: an application that becomes the room and stops being it, as a page's WebXR session
+//!   in SpatiMesh does (`tools/spatipal-e2e.py`, case `roomback`): two plain windows, `sight room
+//!   a` and `sight room b`, then 25 seconds on a third, `sight room`, side by side and made the
+//!   room (`projection`), which 10 seconds later is a window again (`window`, `mono`).
 //!
 //! The title is `sight <kind>`. What it did is said on its standard error. A test client, not
 //! one of Spatiand's applications: it speaks Wayland by hand, to hand the room exactly the
@@ -73,6 +77,8 @@ mod probe {
         /// The room closed the menu (`popup_done`): opened again.
         popup_gone: bool,
         closed: bool,
+        /// The room window of kind `room` has been configured (its xdg surface is 2).
+        room_configured: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -92,10 +98,12 @@ mod probe {
         fn event(state: &mut Self, surface: &xdg_surface::XdgSurface, event: xdg_surface::Event, which: &u32, _: &Connection, _: &QueueHandle<Self>) {
             if let xdg_surface::Event::Configure { serial } = event {
                 surface.ack_configure(serial);
-                if *which == 0 {
-                    state.configured = true;
-                } else {
-                    state.popup_configured = true;
+                match *which {
+                    0 => state.configured = true,
+                    2 => state.room_configured.store(true, std::sync::atomic::Ordering::Release),
+                    // The second plain window of kind `room` (3) is drawn once, as it is made.
+                    3 => {}
+                    _ => state.popup_configured = true,
                 }
             }
         }
@@ -233,7 +241,7 @@ mod probe {
         let surface = compositor.create_surface(&qh, ());
         let xdg = wm.get_xdg_surface(&surface, &qh, 0);
         let toplevel = xdg.get_toplevel(&qh, ());
-        toplevel.set_title(format!("sight {kind}"));
+        toplevel.set_title(if kind == "room" { "sight room a".to_string() } else { format!("sight {kind}") });
         toplevel.set_app_id(if kind == "secret" { SPATIKEY.to_string() } else { format!("sight.{kind}") });
         let xr_surface = matches!(kind.as_str(), "sbs" | "env").then(|| xr.as_ref().expect("spatiand_xr_v1").get_xr_surface(&surface, &qh, ()));
         let _viewport = match (kind.as_str(), xr_surface.as_ref()) {
@@ -251,7 +259,13 @@ mod probe {
         };
         surface.commit();
 
-        let mut state = State { configured: false, popup_configured: false, popup_gone: false, closed: false };
+        let mut state = State {
+            configured: false,
+            popup_configured: false,
+            popup_gone: false,
+            closed: false,
+            room_configured: Default::default(),
+        };
         while !state.configured {
             if queue.blocking_dispatch(&mut state).is_err() {
                 return;
@@ -289,6 +303,66 @@ mod probe {
         });
         surface.commit();
         say(&kind, format!("the window is shown: {}", if kind == "env" { "the surroundings" } else { "640x400" }));
+
+        // Kind `room`: a second window of the same application, then one that becomes the room for
+        // a while and is a window again after.
+        let _second = (kind == "room").then(|| {
+            let second = compositor.create_surface(&qh, ());
+            let second_xdg = wm.get_xdg_surface(&second, &qh, 3);
+            let second_toplevel = second_xdg.get_toplevel(&qh, ());
+            second_toplevel.set_title("sight room b".to_string());
+            second_toplevel.set_app_id("sight.room".to_string());
+            second.commit();
+            // Drawn at once: a configure is waited for only by the first window.
+            let _ = queue.roundtrip(&mut state);
+            let green = shm_buffer(&shm, &qh, (W, H), |_, _| [0, 255, 0]);
+            second.attach(Some(&green), 0, 0);
+            second.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            second.commit();
+            say(&kind, "the second window is shown: sight room b");
+            (second, second_xdg, second_toplevel, green)
+        });
+        if kind == "room" {
+            let configured = state.room_configured.clone();
+            let (compositor, wm, shm, xr, qh, kind) = (compositor.clone(), wm.clone(), shm.clone(), xr.clone(), qh.clone(), kind.clone());
+            let connection = connection.clone();
+            std::thread::spawn(move || {
+                use std::sync::atomic::Ordering;
+                std::thread::sleep(std::time::Duration::from_secs(25));
+                let Some(xr) = xr else {
+                    say(&kind, "no spatiand_xr_v1: nothing becomes the room");
+                    return;
+                };
+                let room = compositor.create_surface(&qh, ());
+                let room_xdg = wm.get_xdg_surface(&room, &qh, 2);
+                let room_toplevel = room_xdg.get_toplevel(&qh, ());
+                room_toplevel.set_title("sight room".to_string());
+                room_toplevel.set_app_id("sight.room".to_string());
+                let room_xr = xr.get_xr_surface(&room, &qh, ());
+                room.commit();
+                let _ = connection.flush();
+                while !configured.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                room_xr.set_eye_layout(spatiand_xr_surface_v1::EyeLayout::SideBySide);
+                room_xr.set_layer(spatiand_xr_surface_v1::Layer::Projection);
+                let eyes = shm_buffer(&shm, &qh, (W * 2, H), |x, y| if x < W { quarters(x, y) } else { [0, 255, 255] });
+                room.attach(Some(&eyes), 0, 0);
+                room.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                room.commit();
+                let _ = connection.flush();
+                say(&kind, "sight room is the room");
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                room_xr.set_layer(spatiand_xr_surface_v1::Layer::Window);
+                room_xr.set_eye_layout(spatiand_xr_surface_v1::EyeLayout::Mono);
+                room.commit();
+                let _ = connection.flush();
+                say(&kind, "sight room is a window again");
+                // Kept for the rest of the run, as an application's window is.
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+                drop((room, room_xdg, room_toplevel, room_xr, eyes));
+            });
+        }
 
         // And a menu, once the window is: opened again whenever it is closed.
         let mut menu: Option<(wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_popup::XdgPopup)> = None;

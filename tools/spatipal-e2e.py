@@ -145,6 +145,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               own picture, and clicked; the view and a recentre refused, and why. Its host -- all it
               has of a mind -- linked there though nobody's windows are taken, told that no glasses
               are on, and told when they are put on and when they come off
+    roomback  an application that becomes the room has its other windows put away while it is, and
+              back after; one the buddy put away before stays away
     sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
               Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
@@ -2952,6 +2954,29 @@ def main():
         check(f"noroom: a recentre is refused at once, and why ({recentred[0][0][:130]!r})", "done only in the room" in recentred[0][0])
         lines = [l.split("assist: ", 1)[1][:100] for l in r["room"].splitlines() if "no picture of the view" in l]
         check(f"noroom: the room said once why it gave no view ({lines})", len(lines) == 1 and "INFO" in [l for l in r["room"].splitlines() if "no picture of the view" in l][0])
+
+    # ---- roomback: an application that becomes the room (a page's WebXR session in SpatiMesh, a
+    # game) has its other windows put away and left out of the window list, and brought back when
+    # it is the room no longer; one the buddy had put away before stays away
+    # (crates/spatiand/examples/sight-probe.rs, kind `room`: windows a and b, then 25 s on a third
+    # that is the room for 10 s). b is put away with the room's pointer from its own menu, turned
+    # to where it was placed, away from the others.
+    if want("roomback"):
+        steps = start + ["window:sight room b", "place:60", "head:60,0", "wait:1", "roombar:more", "roomclick", "wait:1", "roomrow:1", "roomclick", "wait:1", "head:0,0"]
+        steps += ["wait:12", f"view:{p('roomback', 'while-room')}", "wait:12", f"view:{p('roomback', 'after')}"]
+        run("roomback", steps, clients=("sight:room",), settings={"continue_hours": 4})
+        r = results["roomback"]
+        said = [l.split("] ", 1)[-1] for l in r["room"].splitlines() if "sight room" in l and any(w in l for w in ("hiding", "showing", "putting away", "menu: "))]
+        probe = [l for l in open(os.path.join(out, "roomback-sight.log")).read().splitlines() if "sight room" in l]
+        print(f"      (the room said: {said}; the probe: {probe})")
+        rows = [l.split("roomrow: ", 1)[1][:160] for l in r["room"].splitlines() if "roomrow: " in l]
+        hid = [l.split("] ", 1)[-1][:120] for l in r["room"].splitlines() if "window: Hide is asked" in l or "putting away" in l]
+        check(f"roomback: the buddy put b away from its menu before the room was claimed ({hid}; {rows})", bool(hid))
+        check("roomback: the probe became the room and a window again", any("is the room" in l for l in probe) and any("window again" in l for l in probe))
+        hiding = [l for l in said if l.startswith("hiding") and "drawing the room" in l]
+        check(f"roomback: a, and only a, was put away while its application was the room ({hiding})", len(hiding) == 1 and '"sight room a"' in hiding[0])
+        showing = [l for l in said if l.startswith("showing") and "no longer the room" in l]
+        check(f"roomback: a was brought back when it was the room no longer, and b was not ({showing})", len(showing) == 1 and '"sight room a"' in showing[0])
 
     # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
     # test's own (its own home and ports) starts the made-up window, encodes it, and the room

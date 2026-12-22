@@ -41,6 +41,15 @@
 //! `SPATIAND_SNAPSHOT_EYE=right` draws the right eye instead of the left. Rendering both and
 //! comparing them is how a stereoscopic surface is checked without a headset on.
 //!
+//! `SPATIAND_SNAPSHOT_POSES=1` gives the clients that ask for the pose channel a head to draw
+//! for, where this room otherwise says it has none (`unavailable`): the head the run looks with
+//! (`SPATIAND_SNAPSHOT_YAW` and `_PITCH`, then each `head:` step), written into the channel at
+//! every turn of the loop as a session writes the glasses', each sample numbered in its
+//! `reserved` field as a host numbers the viewports it is sent. It is how an application that
+//! draws the two eye views itself -- a page's WebXR session in SpatiMesh, a game through the
+//! OpenXR runtime -- is seen following the head without one. `rview:<path>` in the steps takes
+//! the right eye's picture where `view:` takes the left's.
+//!
 //! `SPATIAND_FIGURE='{"state":"hearing","level":0.7}'` shows the assistant's figure as it asked
 //! for that, with no assistant: how each of its gestures is looked at, since each lasts only as
 //! long as a step of an answer does. It takes everything the assistant's `avatar` asks (the
@@ -129,6 +138,46 @@ fn snapshot_volume() -> Option<crate::volume_shown::Shown> {
     indicator.tell(if percent >= 50.0 { 0.0 } else { 1.0 }, false, changed);
     indicator.tell(percent / 100.0, muted, changed);
     indicator.shown(changed + std::time::Duration::from_secs_f32(age.max(0.0)))
+}
+
+/// The pose channel this room hands out with `SPATIAND_SNAPSHOT_POSES=1`, and the head it is
+/// written with: the run's, moved by `head:` steps.
+#[derive(Default)]
+struct SnapshotPoses {
+    channel: Option<crate::pose::Channel>,
+    waiting: crate::pose::Waiting,
+    written: i64,
+}
+
+thread_local! {
+    static SNAPSHOT_POSES: std::cell::RefCell<SnapshotPoses> = std::cell::RefCell::new(SnapshotPoses::default());
+    /// The head the run looks with, in the room's own frame, and the eyes it is drawn for.
+    static SNAPSHOT_HEAD: std::cell::Cell<(DQuat, StereoConfig)> = std::cell::Cell::new((DQuat::IDENTITY, StereoConfig::default()));
+    /// The eye a picture is drawn for when a step asks for one (`rview:`), over `SPATIAND_SNAPSHOT_EYE`.
+    static SNAPSHOT_EYE: std::cell::Cell<Option<EyeSide>> = const { std::cell::Cell::new(None) };
+}
+
+/// Answer the clients that asked for poses, at a turn of the loop: `unavailable`, as a room with
+/// no head says -- or, with `SPATIAND_SNAPSHOT_POSES=1`, the channel, and the run's head written
+/// into it now (see the top of this file).
+fn snapshot_poses(state: &mut Spatiand) {
+    if std::env::var("SPATIAND_SNAPSHOT_POSES").as_deref() != Ok("1") {
+        crate::pose::refuse(state);
+        return;
+    }
+    SNAPSHOT_POSES.with(|poses| {
+        let mut poses = poses.borrow_mut();
+        let SnapshotPoses { channel, waiting, written } = &mut *poses;
+        let (head, stereo) = SNAPSHOT_HEAD.with(|h| h.get());
+        crate::pose::answer(state, true, stereo.per_eye, channel, waiting);
+        if let Some(channel) = channel.as_mut() {
+            let sample = crate::pose::now_ns();
+            let mut slot = crate::pose::wire_slot(head, DVec3::ZERO, &stereo, sample, sample + 16_000_000);
+            *written += 1;
+            slot.reserved = *written;
+            channel.write_slot(slot);
+        }
+    });
 }
 
 use glam::{DQuat, DVec3};
@@ -248,6 +297,9 @@ pub fn run(
         .unwrap_or_else(|_| "/tmp/spatiand-frame.png".into())
         .into();
     let (width, height) = size_from_env();
+    // The eyes a client asking for poses before the steps' session is made is told of (the pose
+    // channel's `render_size`): this run's, not the glasses' default.
+    SNAPSHOT_HEAD.with(|h| h.set((DQuat::IDENTITY, StereoConfig { per_eye: (width, height), ..Default::default() })));
     let view = View::from_env();
     let yaw_deg: f64 = std::env::var("SPATIAND_SNAPSHOT_YAW")
         .ok()
@@ -673,13 +725,14 @@ pub fn run(
             crate::dmabuf::settle(&mut runtime.state, &mut renderer);
             crate::remote::open_links(&_remotes, &mut runtime.state);
             crate::window::apply_resize_anchors(&mut runtime.state);
+            runtime.state.hide_vr_companions();
             runtime.state.settle_keyboard_focus();
             runtime.state.fit_screen_to_windows();
             // Frame callbacks, because a remote window is a client like any other and will not
             // send a second picture until it is told it may.
             let screen = runtime.state.screen.clone();
             runtime.state.send_frames(&screen, crate::pose::frame_time());
-            crate::pose::refuse(&mut runtime.state);
+            snapshot_poses(&mut runtime.state);
             runtime.state.space.refresh();
             windows = crate::scene::collect_windows(&mut renderer, &runtime.state);
             if !windows.is_empty() {
@@ -704,7 +757,7 @@ pub fn run(
                     while std::time::Instant::now() < until {
                         let screen = runtime.state.screen.clone();
                         runtime.state.send_frames(&screen, crate::pose::frame_time());
-                        crate::pose::refuse(&mut runtime.state);
+                        snapshot_poses(&mut runtime.state);
                         runtime.state.space.refresh();
                         display.dispatch_clients(&mut runtime.state)?;
                         display.flush_clients()?;
@@ -727,7 +780,7 @@ pub fn run(
                             thumbs.frame(&mut runtime.state, &windows);
                             let screen = runtime.state.screen.clone();
                             runtime.state.send_frames(&screen, crate::pose::frame_time());
-                            crate::pose::refuse(&mut runtime.state);
+                            snapshot_poses(&mut runtime.state);
                             runtime.state.space.refresh();
                             display.dispatch_clients(&mut runtime.state)?;
                             display.flush_clients()?;
@@ -743,12 +796,13 @@ pub fn run(
             while std::time::Instant::now() < settle {
                 let screen = runtime.state.screen.clone();
                 runtime.state.send_frames(&screen, crate::pose::frame_time());
-                crate::pose::refuse(&mut runtime.state);
+                snapshot_poses(&mut runtime.state);
                 runtime.state.space.refresh();
                 display.dispatch_clients(&mut runtime.state)?;
                 display.flush_clients()?;
                 event_loop.dispatch(Some(std::time::Duration::from_millis(16)), runtime)?;
                 crate::dmabuf::settle(&mut runtime.state, &mut renderer);
+                runtime.state.hide_vr_companions();
                 runtime.state.settle_keyboard_focus();
                 runtime.state.fit_screen_to_windows();
             }
@@ -855,6 +909,7 @@ pub fn run(
                     // A session settles the keyboard focus every frame, so a pump that stands
                     // in for a session has to do it too -- otherwise the harness can only
                     // ever photograph a window that was clicked.
+                    runtime.state.hide_vr_companions();
                     runtime.state.settle_keyboard_focus();
                     runtime.state.fit_screen_to_windows();
                     windows = crate::scene::collect_windows(&mut renderer, &runtime.state);
@@ -882,7 +937,7 @@ pub fn run(
                             // frame. Without them most toolkits paint once and stop.
                             let screen = runtime.state.screen.clone();
                             runtime.state.send_frames(&screen, crate::pose::frame_time());
-                            crate::pose::refuse(&mut runtime.state);
+                            snapshot_poses(&mut runtime.state);
                             runtime.state.space.refresh();
                             display.dispatch_clients(&mut runtime.state)?;
                             display.flush_clients()?;
@@ -895,6 +950,7 @@ pub fn run(
                     // A session settles the keyboard focus every frame, so a pump that stands
                     // in for a session has to do it too -- otherwise the harness can only
                     // ever photograph a window that was clicked.
+                    runtime.state.hide_vr_companions();
                     runtime.state.settle_keyboard_focus();
                     runtime.state.fit_screen_to_windows();
                         }
@@ -923,7 +979,7 @@ pub fn run(
                             while std::time::Instant::now() < answered {
                                 let screen = runtime.state.screen.clone();
                                 runtime.state.send_frames(&screen, crate::pose::frame_time());
-                                crate::pose::refuse(&mut runtime.state);
+                                snapshot_poses(&mut runtime.state);
                                 runtime.state.space.refresh();
                                 display.dispatch_clients(&mut runtime.state)?;
                                 display.flush_clients()?;
@@ -940,6 +996,7 @@ pub fn run(
                     // A session settles the keyboard focus every frame, so a pump that stands
                     // in for a session has to do it too -- otherwise the harness can only
                     // ever photograph a window that was clicked.
+                    runtime.state.hide_vr_companions();
                     runtime.state.settle_keyboard_focus();
                     runtime.state.fit_screen_to_windows();
                             }
@@ -958,7 +1015,7 @@ pub fn run(
                                 Scripted::Wait(seconds) => settle = *seconds,
                                 Scripted::Thumbs(_, seconds, ..) | Scripted::Fingers(_, _, seconds, _) => settle = *seconds as f32 + 0.6,
                                 Scripted::Resize(.., seconds) => settle = *seconds as f32,
-                                Scripted::Window(_) | Scripted::Dump(_) | Scripted::View(_) => settle = 0.0,
+                                Scripted::Window(_) | Scripted::Dump(_) | Scripted::View(_) | Scripted::RightView(_) => settle = 0.0,
                                 Scripted::Pace(seconds) => {
                                     pace = *seconds;
                                     settle = 0.0;
@@ -1037,6 +1094,7 @@ pub fn run(
                                     | Scripted::Command(_)
                                     | Scripted::Head(..)
                                     | Scripted::View(_)
+                                    | Scripted::RightView(_)
                                     | Scripted::RoomAim(_)
                                     | Scripted::RoomClick
                                     | Scripted::RoomRClick
@@ -1182,7 +1240,7 @@ pub fn run(
                                 let finishing = dictating && dictation.look() != spatiand_shell::keyboard::Dictating::Off;
                                 let screen = runtime.state.screen.clone();
                                 runtime.state.send_frames(&screen, crate::pose::frame_time());
-                                crate::pose::refuse(&mut runtime.state);
+                                snapshot_poses(&mut runtime.state);
                                 runtime.state.space.refresh();
                                 display.dispatch_clients(&mut runtime.state)?;
                                 display.flush_clients()?;
@@ -1190,6 +1248,7 @@ pub fn run(
                                 snap_sound.tick(&mut runtime.state);
                                 crate::dmabuf::settle(&mut runtime.state, &mut renderer);
                                 crate::window::apply_resize_anchors(&mut runtime.state);
+                                runtime.state.hide_vr_companions();
                                 runtime.state.settle_keyboard_focus();
                                 runtime.state.fit_screen_to_windows();
                                 // A turn of a session's loop, for the room's own side.
@@ -2175,6 +2234,8 @@ enum Scripted {
     Head(f64, f64),
     /// `view:<path>`: the room as the left eye sees it now. See [`Session::view`].
     View(String),
+    /// `rview:<path>`: the same, as the right eye sees it.
+    RightView(String),
     /// `roomaim:u,v`, `roomkey:<label>`, `roombubble:<n>`: the room's pointer aimed. See
     /// [`Session::aim`].
     RoomAim(Aimed),
@@ -2193,6 +2254,10 @@ enum Scripted {
     /// directly. The pointer is the one `roommenu` and `wheel` use, kept from step to step.
     /// See [`ray_step`].
     Ray(f64, f64, Option<bool>),
+    /// `clickat:<path>`: `click:` at the `u,v` the file holds when the step is reached -- written
+    /// meanwhile by whatever found where to press (a rig's DevTools driver finding a page's
+    /// button), so that the press is the window system's, as a buddy's is, and not a script's.
+    ClickAt(String),
     /// `place:yaw` or `place:yaw,radius`: the chosen window put `yaw` degrees round from straight
     /// ahead, at `radius` metres or the distance a window opens at -- as a buddy moves one
     /// aside. Windows open in front of the buddy and push what they cover back, so here, with
@@ -2208,6 +2273,7 @@ fn scripted_steps() -> Vec<Scripted> {
             let (what, rest) = step.trim().split_once(':').unwrap_or((step.trim(), ""));
             let n = numbers(rest);
             Some(match (what, n.as_slice()) {
+                ("clickat", _) if !rest.is_empty() => Scripted::ClickAt(rest.to_string()),
                 ("click", [u, v]) => Scripted::Click(*u, *v, crate::pointer::BTN_LEFT),
                 ("rclick", [u, v]) => Scripted::Click(*u, *v, crate::pointer::BTN_RIGHT),
                 // A mouse's back and forward buttons, which both of the Deck's pads pressed and
@@ -2291,6 +2357,7 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("head", [yaw]) => Scripted::Head(*yaw, 0.0),
                 ("head", [yaw, pitch]) => Scripted::Head(*yaw, *pitch),
                 ("view", _) => Scripted::View(rest.to_string()),
+                ("rview", _) => Scripted::RightView(rest.to_string()),
                 ("roomaim", [u, v]) => Scripted::RoomAim(Aimed::View(*u, *v)),
                 ("roomkey", _) if !rest.is_empty() => Scripted::RoomAim(Aimed::Key(rest.to_string())),
                 ("roombubble", [n]) => Scripted::RoomAim(Aimed::Bubble(*n as usize)),
@@ -2493,6 +2560,8 @@ const PRESS_SHOWN: std::time::Duration = std::time::Duration::from_millis(130);
 
 impl Session {
     fn new(yaw: f64, pitch: f64, stereo: StereoConfig) -> Self {
+        let head = DQuat::from_axis_angle(DVec3::Z, yaw.to_radians()) * DQuat::from_axis_angle(DVec3::Y, pitch.to_radians());
+        SNAPSHOT_HEAD.with(|h| h.set((head, stereo)));
         Session {
             yaw,
             pitch,
@@ -2557,6 +2626,11 @@ impl Session {
         let model = crate::menu::model(room.shell);
         room.scene.sync_menu(room.renderer, room.text, model.as_ref(), ppd, self.fov())?;
         let time = self.time_ms();
+        // The room, when an application is drawing it, as every room loop tells the pointer each
+        // frame (`pointer::room`): a ray that meets no window lands in it, so a press there is the
+        // application's -- a WebXR page's select, a game's trigger.
+        let room_now = crate::pointer::room(room.state, self.head(), crate::pose::eye_fovs(&self.stereo)[0]);
+        SESSION_POINTER.with(|p| p.borrow_mut().set_room(room_now));
         SESSION_POINTER.with(|p| p.borrow_mut().menu(room.state, room.shell.menu_is_open(), room.windows, time));
         self.struck.retain(|(_, at)| at.elapsed() < PRESS_SHOWN);
         self.window_tools(room);
@@ -2705,6 +2779,28 @@ impl Session {
                 log::info!("window: {action:?} is asked of window {id}");
                 self.tools.act(room.state, id, action);
             }
+            // The window list's Y and X (an application that is the room has no title bar, so the
+            // list is where it is ended or put away): done as every loop does them.
+            ShellEvent::CloseWindow(id) | ShellEvent::HideWindow { id, .. } => {
+                let window = room.state.space.elements().find(|w| room.state.layout.id_of(w) == Some(id)).cloned();
+                match (window, &event) {
+                    (Some(window), ShellEvent::CloseWindow(_)) => {
+                        log::info!("menu: closing window {id} ({:?})", room.state.title_of(&window));
+                        room.state.close_window(&window);
+                    }
+                    (Some(window), ShellEvent::HideWindow { hidden, .. }) => {
+                        log::info!("menu: {} window {id}", if *hidden { "putting away" } else { "showing" });
+                        if *hidden {
+                            room.state.hide_window(&window);
+                        } else {
+                            room.state.show_window(&window);
+                        }
+                    }
+                    _ => log::info!("menu: no window {id}"),
+                }
+                // The list stays open and is told again what there is, as the loops tell it.
+                room.shell.set_windows(room.state.open_windows());
+            }
             ShellEvent::FocusWindow(id) => {
                 let window = room.state.space.elements().find(|w| room.state.layout.id_of(w) == Some(id)).cloned();
                 if let Some(window) = window {
@@ -2728,12 +2824,20 @@ impl Session {
             Scripted::Command(command) => self.command(*command, room),
             Scripted::Head(yaw, pitch) => {
                 (self.yaw, self.pitch) = (*yaw, *pitch);
+                // The head the pose channel hands out from now (`SPATIAND_SNAPSHOT_POSES`).
+                SNAPSHOT_HEAD.with(|h| h.set((self.head(), self.stereo)));
                 // Where a window opens is where the head looks, as a session refreshes it.
                 room.state.spawn_yaw = yaw.to_radians();
                 room.state.pip_head = Some((self.head(), crate::pip::view_of(&self.stereo)));
                 log::info!("head: looking {yaw} degrees round, {pitch} down");
             }
             Scripted::View(path) => self.view(path, room)?,
+            Scripted::RightView(path) => {
+                SNAPSHOT_EYE.with(|e| e.set(Some(EyeSide::Right)));
+                let taken = self.view(path, room);
+                SNAPSHOT_EYE.with(|e| e.set(None));
+                taken?
+            }
             Scripted::RoomAim(aimed) => self.aim(aimed, room),
             Scripted::RoomClick => self.point(true, room),
             Scripted::RoomRClick => self.secondary(room),
@@ -3218,7 +3322,12 @@ impl Session {
         let battery = crate::low_battery::look_with(snapshot_battery());
         room.scene.sync_status(room.renderer, room.text, &crate::status::line_with(battery), crate::low_battery::is_low(battery), ppd)?;
         let head = self.head();
-        let ray = self.ray().filter(|_| with_pointer);
+        // No pointer drawn over a room that draws its own (`set_cursor_drawn`), where the ray is
+        // on no window, as every room loop leaves it out (`PointerState::room_draws_cursor`).
+        let ray = self.ray().filter(|_| with_pointer).filter(|ray| {
+            crate::pointer::aim(*ray, room.windows).window().is_some()
+                || !SESSION_POINTER.with(|p| p.borrow().room_draws_cursor(ray))
+        });
         // The bar's marks, and the button under the pointer lit, as a loop lights them.
         self.tools.mark(room.windows, room.shell, self.on_screen.as_ref());
         if let Some(aim) = ray.filter(|_| !room.shell.menu_is_open()).map(|ray| crate::pointer::aim(ray, room.windows)) {
@@ -3361,8 +3470,9 @@ fn draw_room(
         // Which eye to draw. Left unless asked otherwise -- and being able to ask is the whole
         // way a stereoscopic surface gets checked without a headset: render both, and the two
         // pictures either differ in the right way or they do not.
-        let side = match std::env::var("SPATIAND_SNAPSHOT_EYE").as_deref() {
-            Ok("right") => EyeSide::Right,
+        let side = match (SNAPSHOT_EYE.with(|e| e.get()), std::env::var("SPATIAND_SNAPSHOT_EYE").as_deref()) {
+            (Some(side), _) => side,
+            (None, Ok("right")) => EyeSide::Right,
             _ => EyeSide::Left,
         };
         let eye = spatiand_render::eye_for(side, orientation, DVec3::ZERO, stereo);
@@ -3875,6 +3985,19 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
             pointer_event(state, windows, *at, Some((*button, true)));
             pointer_event(state, windows, *at, Some((*button, false)));
         }
+        Scripted::ClickAt(path) => {
+            let told = std::fs::read_to_string(path).unwrap_or_default();
+            let n: Vec<f64> = told.trim().split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            match n.as_slice() {
+                [u, v] => {
+                    log::info!("clickat: {u:.4},{v:.4} from {path}");
+                    *at = (*u, *v);
+                    pointer_event(state, windows, *at, Some((crate::pointer::BTN_LEFT, true)));
+                    pointer_event(state, windows, *at, Some((crate::pointer::BTN_LEFT, false)));
+                }
+                _ => log::warn!("clickat: {path} holds no u,v ({told:?})"),
+            }
+        }
         Scripted::Move(u, v) => {
             *at = (*u, *v);
             pointer_event(state, windows, *at, None);
@@ -3915,6 +4038,7 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         | Scripted::Command(_)
         | Scripted::Head(..)
         | Scripted::View(_)
+        | Scripted::RightView(_)
         | Scripted::RoomAim(_)
         | Scripted::RoomClick
         | Scripted::RoomRClick
