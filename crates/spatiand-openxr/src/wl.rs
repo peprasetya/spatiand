@@ -413,9 +413,16 @@ fn dispatch(conn: Connection, mut queue: EventQueue<State>, mut state: State, st
         // SAFETY: a libc call on a struct we own.
         let ready = unsafe { libc::poll(&mut fd, 1, 100) };
         if ready > 0 {
-            if guard.read().is_err() {
-                state.shared.closed.store(true, Ordering::Release);
-                return;
+            match guard.read() {
+                Ok(_) => {}
+                // What came held nothing for a queue: ids given back (`delete_id`) and no more. A
+                // compositor that has gone is a broken pipe instead. Taken for that, a game shown by
+                // a host stood still at its first picture (SpatiQuake, 2026-12-22).
+                Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => {
+                    state.shared.closed.store(true, Ordering::Release);
+                    return;
+                }
             }
         } else {
             drop(guard);
@@ -588,4 +595,39 @@ pub fn probe_render_size() -> Option<(u32, u32)> {
         std::thread::sleep(Duration::from_millis(10));
     }
     unpack(shared.render_size.load(Ordering::Acquire))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    #[test]
+    fn ids_given_back_do_not_close_the_window_and_a_compositor_gone_does() {
+        // The thread as `Link::connect` starts it, with the test for its compositor.
+        let (ours, mut compositor) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(ours).unwrap();
+        let queue = conn.new_event_queue::<State>();
+        let shared = Arc::new(Shared::default());
+        let state = State { shared: shared.clone(), pointer: None };
+        let thread = std::thread::spawn(move || dispatch(conn, queue, state, Arc::new(AtomicBool::new(false))));
+
+        // `wl_display.delete_id(2)` and nothing else: the object, the length and event, the id.
+        let delete_id: Vec<u8> = [1u32, (12 << 16) | 1, 2].iter().flat_map(|word| word.to_ne_bytes()).collect();
+        for _ in 0..5 {
+            compositor.write_all(&delete_id).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(!shared.closed.load(Ordering::Acquire), "ids given back were taken for a closed window");
+        }
+
+        drop(compositor);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !shared.closed.load(Ordering::Acquire) {
+            assert!(Instant::now() < until, "the compositor went and the window stayed open");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        thread.join().unwrap();
+    }
 }
