@@ -104,7 +104,7 @@ pub struct Settings {
     pub name: String,
     /// Who it is, in its own words.
     pub persona: String,
-    /// Its figure: `robot` (built in) or a file in `assistant/characters/`.
+    /// Its figure: [`BUILT_IN`] (Spati's own) or a file in `assistant/characters/`.
     pub character: String,
     /// A voice from hemera's library, by name; when empty, `described`.
     pub voice: String,
@@ -146,11 +146,13 @@ impl Default for Settings {
         Settings {
             on: false,
             pal: String::new(),
-            name: "Pixel".into(),
-            persona: "A cheerful, quick little robot who likes helping and keeps it short.".into(),
-            character: "robot".into(),
+            name: "Spati".into(),
+            persona: "A cheerful, quick little being made of cubes of light, neither he nor she, who likes helping and keeps it short.".into(),
+            character: BUILT_IN.into(),
             voice: String::new(),
-            described: "A friendly young voice, light and warm, speaking at an easy pace.".into(),
+            // Between a man's voice and a woman's: its pitch measured in 24 sentences (170 Hz,
+            // where hemera's man speaks at 135 and its woman at 224), of the 60 descriptions tried.
+            described: "A cheerful, friendly contralto, low and gentle, androgynous, speaking at an easy pace.".into(),
             speech_model: "voxcpm2".into(),
             thinking: "tone".into(),
             continue_hours: 4,
@@ -165,6 +167,46 @@ impl Default for Settings {
             kept: serde_json::Map::new(),
         }
     }
+}
+
+/// The figure Spatiand comes with, among the characters: Spati's.
+pub const BUILT_IN: &str = "spati";
+
+/// The assistant Spatiand came with until 2026-12-22, Pixel, a robot: what its settings were by
+/// themselves, which older builds wrote out into the file.
+const PIXEL: [(&str, &str); 3] = [
+    ("name", "Pixel"),
+    ("persona", "A cheerful, quick little robot who likes helping and keeps it short."),
+    ("described", "A friendly young voice, light and warm, speaking at an easy pace."),
+];
+
+/// In the settings' file, whose they are: written with the first change since Pixel, and the
+/// file's alone, no setting.
+const WHOSE: &str = "built_in";
+
+/// Settings kept while the assistant was Pixel, as Spati's, who took its place. What was Pixel's
+/// by itself goes, and Spati's own is in its stead; what the buddy chose -- another name, words of
+/// their own, a voice -- stays. With a figure of the buddy's own it never was the robot: it keeps
+/// the name, the personality and the voice it had. Once: after it the fields say whose they are,
+/// so that "Pixel" is kept as any name when the buddy gives it.
+fn since_pixel(fields: &mut serde_json::Map<String, serde_json::Value>) {
+    let is = |value: Option<&serde_json::Value>, what: &str| value.and_then(|v| v.as_str()) == Some(what);
+    // The robot, which an older build on another machine may choose at any time.
+    if is(fields.get("character"), "robot") {
+        fields.remove("character");
+    }
+    if fields.contains_key(WHOSE) {
+        return;
+    }
+    let its_own_figure = fields.get("character").and_then(|c| c.as_str()).is_some_and(|c| !c.trim().is_empty() && c != BUILT_IN);
+    for (field, was) in PIXEL {
+        if its_own_figure {
+            fields.entry(field).or_insert_with(|| was.into());
+        } else if is(fields.get(field), was) {
+            fields.remove(field);
+        }
+    }
+    fields.insert(WHOSE.into(), BUILT_IN.into());
 }
 
 impl Settings {
@@ -203,6 +245,7 @@ impl Settings {
 
     fn keep_at(path: &Path, before: &Settings, after: &Settings) -> Result<Settings, String> {
         let mut fields = read_fields(path).map_err(|why| format!("{why} Nothing was saved over them."))?.unwrap_or_default();
+        since_pixel(&mut fields);
         let (was, is) = (serde_json::to_value(before).map_err(|e| e.to_string())?, serde_json::to_value(after).map_err(|e| e.to_string())?);
         let mut changed = false;
         for (name, value) in is.as_object().into_iter().flatten() {
@@ -246,11 +289,14 @@ fn name_of(path: &Path) -> String {
 /// Settings from a file's fields. One field of a kind this build cannot read (a newer build's
 /// idea of it) costs that field, which is then the usual one, not the file.
 fn settings_of(fields: &serde_json::Map<String, serde_json::Value>) -> Settings {
+    let mut fields = fields.clone();
+    since_pixel(&mut fields);
+    fields.remove(WHOSE);
     if let Ok(all) = serde_json::from_value(serde_json::Value::Object(fields.clone())) {
         return all;
     }
     // Something in it does not read: each field by itself, leaving out the ones that do not.
-    let mut good = fields.clone();
+    let mut good = fields;
     good.retain(|name, value| {
         let alone = serde_json::Map::from_iter([(name.clone(), value.clone())]);
         serde_json::from_value::<Settings>(serde_json::Value::Object(alone)).is_ok()
@@ -726,7 +772,7 @@ mod tests {
         let now = Settings::keep_at(&path, &held, &muted).unwrap();
         assert_eq!((now.on, now.name.as_str(), now.spoken), (true, "Nova", false));
         let file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(file, serde_json::json!({"on": true, "name": "Nova", "spoken": false, "newer": {"kept": [1, 2]}}));
+        assert_eq!(file, serde_json::json!({"on": true, "name": "Nova", "spoken": false, "newer": {"kept": [1, 2]}, "built_in": "spati"}));
         // And what is then held is what the file has: the next change undoes nothing of it.
         let named = Settings { persona: "Dry.".into(), ..now.clone() };
         let now = Settings::keep_at(&path, &now, &named).unwrap();
@@ -738,7 +784,61 @@ mod tests {
         assert_eq!((read.on, read.name.as_str(), read.continue_hours, wrong), (true, "Nova", 4, None));
         Settings::keep_at(&path, &read, &Settings { spoken: false, ..read.clone() }).unwrap();
         let file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(file, serde_json::json!({"on": true, "name": "Nova", "continue_hours": "four", "spoken": false}));
+        assert_eq!(file, serde_json::json!({"on": true, "name": "Nova", "continue_hours": "four", "spoken": false, "built_in": "spati"}));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_was_pixels_by_itself_is_spatis_and_what_the_buddy_chose_is_kept() {
+        let dir = scratch("since-pixel");
+        let path = dir.join("assistant.json");
+        let usual = Settings::default();
+        assert_eq!((usual.name.as_str(), usual.character.as_str()), ("Spati", BUILT_IN));
+        assert_eq!(character_path(BUILT_IN), None);
+        assert_eq!(characters().first().map(String::as_str), Some(BUILT_IN));
+        let written = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            Settings::read_at(&path).0
+        };
+        let who = |s: &Settings| [s.name.clone(), s.persona.clone(), s.character.clone(), s.described.clone()];
+        let file = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        let pixels = |field: &str| PIXEL.iter().find(|(f, _)| *f == field).unwrap().1;
+        // Everything written out, as an older build saved it, and never changed: Spati.
+        let all = serde_json::json!({"on": true, "name": pixels("name"), "persona": pixels("persona"), "character": "robot", "described": pixels("described"), "spoken": false});
+        let read = written(&all.to_string());
+        assert_eq!(who(&read), who(&usual));
+        assert_eq!((read.on, read.spoken), (true, false));
+        assert!(read.kept.is_empty(), "{:?}", read.kept);
+        // Reading writes nothing; the first change does, and says whose they are.
+        assert_eq!(file(), all);
+        let now = Settings::keep_at(&path, &read, &Settings { spoken: true, ..read.clone() }).unwrap();
+        assert_eq!(who(&now), who(&usual));
+        assert_eq!(file(), serde_json::json!({"on": true, "spoken": true, "built_in": "spati"}));
+        // Named Pixel by the buddy after that: it is Pixel.
+        let named = Settings::keep_at(&path, &now, &Settings { name: "Pixel".into(), ..now.clone() }).unwrap();
+        assert_eq!((named.name.as_str(), named.character.as_str()), ("Pixel", BUILT_IN));
+        assert_eq!(Settings::read_at(&path).0, named);
+        // The robot chosen on a machine with an older build: the figure in its place, no more.
+        let robot = written(r#"{"name": "Pixel", "character": "robot", "built_in": "spati"}"#);
+        assert_eq!((robot.name.as_str(), robot.character.as_str()), ("Pixel", BUILT_IN));
+        // What the buddy chose of the robot stays theirs.
+        let robo = written(&serde_json::json!({"name": "Robo", "persona": "A grumpy old robot.", "character": "robot", "described": pixels("described"), "voice": "alba"}).to_string());
+        assert_eq!(who(&robo), ["Robo".to_string(), "A grumpy old robot.".into(), BUILT_IN.into(), usual.described.clone()]);
+        assert_eq!(robo.voice, "alba");
+        // With a figure of their own it never was the robot: it is who it was, written out or not.
+        for kept in [r#"{"character": "hero.vrm"}"#.to_string(), serde_json::json!({"character": "hero.vrm", "name": pixels("name")}).to_string()] {
+            let hero = written(&kept);
+            assert_eq!(who(&hero), [pixels("name").to_string(), pixels("persona").into(), "hero.vrm".into(), pixels("described").into()]);
+            let hero = Settings::keep_at(&path, &hero, &Settings { on: true, ..hero.clone() }).unwrap();
+            assert_eq!(hero.name, pixels("name"));
+            // And stays so when it is given Spati's figure later: the name is then the buddy's.
+            let changed = Settings::keep_at(&path, &hero, &Settings { character: BUILT_IN.into(), ..hero.clone() }).unwrap();
+            assert_eq!((changed.name.as_str(), changed.character.as_str()), (pixels("name"), BUILT_IN));
+        }
+        // A new install: no file, then one with what was changed in it.
+        std::fs::remove_file(&path).unwrap();
+        Settings::keep_at(&path, &usual, &Settings { on: true, ..usual.clone() }).unwrap();
+        assert_eq!(file(), serde_json::json!({"on": true, "built_in": "spati"}));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -854,10 +954,10 @@ mod tests {
     }
 }
 
-/// The characters there are: the built-in robot, and the buddy's own figures (`.vrm`, `.glb`)
-/// put in `assistant/characters/`.
+/// The characters there are: Spati's own, and the buddy's own figures (`.vrm`, `.glb`) put in
+/// `assistant/characters/`.
 pub fn characters() -> Vec<String> {
-    let mut all = vec!["robot".to_string()];
+    let mut all = vec![BUILT_IN.to_string()];
     let dir = folder().join("characters");
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -872,7 +972,8 @@ pub fn characters() -> Vec<String> {
     all
 }
 
-/// Where a character's file is, for the room to load.
+/// Where a character's file is, for the room to load: none for the built-in one, which the room
+/// makes by itself.
 pub fn character_path(name: &str) -> Option<PathBuf> {
-    (name != "robot").then(|| folder().join("characters").join(name)).filter(|p| p.is_file())
+    (name != BUILT_IN).then(|| folder().join("characters").join(name)).filter(|p| p.is_file())
 }

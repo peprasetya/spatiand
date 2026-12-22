@@ -2,8 +2,8 @@
 
 A **pal** is a folder you make, outside Spatiand's source, which SpatiPal becomes when it is chosen: a
 name, a personality, a 3D figure that changes clothes and moves, a voice (`docs/spatipal-pals.md` is the
-format, and what SpatiPal and the room do with a pal). **Pixel**, the robot, is built in and is always
-there; every other pal is optional and made by whoever wants one. This kit is for making one.
+format, and what SpatiPal and the room do with a pal). **Spati**, a small being made of cubes of
+light, is built in and is always there; every other pal is optional and made by whoever wants one. This kit is for making one.
 
 The kit is one Blender script, `tools/pal-kit/build.py`, and a made-up sample pal, `tools/pal-kit/sample/`.
 The script builds a **MakeHuman** person -- body, skin, eyes, brows, hair, clothes, face expressions, hair
@@ -75,7 +75,7 @@ first look-up and are harmless.
    chmod 600 ~/.config/spatiand/apps/assistant/pals/arlo/*
    ```
 
-2. In SpatiPal's Settings, **Pal** steps through Pixel and then each pal installed: choose yours. A
+2. In SpatiPal's Settings, **Pal** steps through Spati and then each pal installed: choose yours. A
    pal's files are read again within ten seconds, so editing `persona.md` or `pal.json` needs no restart.
    The folder is shared by spatiand-sync with your other machines, so the pal appears on all of them
    (a file over 64 MiB is not sent: `texture` below keeps a figure small).

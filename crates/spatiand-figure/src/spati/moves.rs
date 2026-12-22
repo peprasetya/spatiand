@@ -180,7 +180,7 @@ const ACTS: &[Act] = &[
     Act { name: "clap", long: 1.8, rate: 30.0, face: Some("happy"), at: clap },
     Act { name: "spin", long: 1.3, rate: 30.0, face: Some("happy"), at: spin },
     Act { name: "nod", long: 1.3, rate: 30.0, face: None, at: nod },
-    Act { name: "shake head", long: 1.5, rate: 30.0, face: None, at: shake },
+    Act { name: "shake_head", long: 1.5, rate: 30.0, face: None, at: shake },
     Act { name: "bow", long: 2.4, rate: 24.0, face: None, at: bow },
     Act { name: "shrug", long: 1.8, rate: 24.0, face: None, at: shrug },
 ];

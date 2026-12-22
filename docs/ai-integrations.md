@@ -256,8 +256,8 @@ room". `spatipal-core/src/make.rs`.
   end picture.
 - **A pal's own photos** (the owner, 2026-12-21: "the pal have its own base photo that it
   can edit with different pose cloth ... the image I can put in the pal folder"). Pictures
-  (PNG, JPEG, WebP) in `photos/` of the pal's folder (`assistant/pals/<pal>/photos/`, Pixel's
-  `pals/pixel/photos/`), each named for what it shows: `base.png`, `face.jpg`. Nothing is
+  (PNG, JPEG, WebP) in `photos/` of the pal's folder (`assistant/pals/<pal>/photos/`, the
+  built-in one's `pals/pixel/photos/`), each named for what it shows: `base.png`, `face.jpg`. Nothing is
   set: with every turn the pal is told its photos by name (`Pack::note`: "Your own photos,
   real pictures of you ..."), and gives one in `from` as `"photo:base.png"`, with
   "yourself" beside it for what it wears and how it stands now. Only a picture in that
@@ -631,7 +631,8 @@ Later the same day:
   the room's controls, notice, the figure, the microphone. A request with no window acts on the
   focused one -- never the assistant's own. Started with the room when switched on, through the
   shell (`--background`).
-- **The figure** (`avatar.rs`): a robot drawn from shapes by default; the buddy's VRM/GLB from
+- **The figure** (`avatar.rs`): a robot drawn from shapes by default (since 2026-12-22 Spati,
+  "Spati, the assistant Spatiand comes with" below); the buddy's VRM/GLB from
   `assistant/characters/` (`figure.rs`); per-eye pictures with depth, laid in as quads; moods from
   SpatiPal. Its voice is placed at it (`audio::VOICE`; on the Deck through the sink its launch
   names). A GLB's vertex colours tint it; a VRM's are left alone, as MToon leaves them. Not
@@ -933,8 +934,8 @@ plan's "moods, animations, outfits" had been built as far as a figure standing s
 - **Pals** (`crates/spatipal/src/pack.rs`): a folder in `assistant/pals/`, chosen in the settings,
   with its name, persona, figure, voice and models over the settings'; its chats its own; a
   private one's words out of the log. Its models get `appearance`, made from what its figure
-  offers (`spatiand_voice::figure`, read the same way by the room). Since 2026-11-20 Pixel is the
-  built-in pal and each pal is wholly its own (below, "Pixel is a pal").
+  offers (`spatiand_voice::figure`, read the same way by the room). Since 2026-11-20 the built-in one is
+  a pal too and each pal is wholly its own (below, "Pixel is a pal"; it is Spati now).
 - For every SpatiPal: the routing counts changing its figure as the quick model's (a change of
   clothes had gone to the larger model, which had to load); a stage direction in an answer
   (`*leans in*`) is not said, and the system message asks for none; a GLB's sparse accessors --
@@ -1630,7 +1631,7 @@ And of their name, earlier the same day: "let the pal ask naturally, and put it 
 not in setting. And each pal may have different memory of me".
 
 - **Where** (`spatipal-core`, `memory.rs`): `assistant/pals/<pal>/memory/` in the shared folder --
-  Pixel's is `pals/pixel/memory/`. `<note>.md` is a note, plain text, 4000 characters at most;
+  the built-in one's is `pals/pixel/memory/`. `<note>.md` is a note, plain text, 4000 characters at most;
   `index.md` has the buddy's name as this pal knows it (`buddy: ...`) and a line for each note
   (`- tea: how they take their tea`); `log.jsonl` is every change with the note as it was before
   and after. All of it can be read and edited by hand: the index is read leniently, and a note

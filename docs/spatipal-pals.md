@@ -10,20 +10,21 @@ when it is chosen -- a name it answers to, who it is, a figure that changes clot
 voice, models of its own. Nothing of any pal is in this repository. This is how a pal is made, what
 SpatiPal and the room do with one, and how one was made on hemera.
 
-**Pixel is a pal too: the built-in one** (the owner, 2026-11-19: "I am thinking the pixel is one
+**Spati is a pal too: the built-in one**, since 2026-12-22 in the place of Pixel, the robot
+Spatiand came with before (below). The owner, 2026-11-19, of Pixel: "I am thinking the pixel is one
 pal... the any other custom figure... if installed... then become selectable... and each pal...
-have it's own [voice] and personality"). It is always there, first; every pal installed is a
-choice beside it.
+have it's own [voice] and personality". The built-in one is always there, first; every pal
+installed is a choice beside it.
 
 ## What a pal is
 
 | | |
 |---|---|
 | Where it is kept | `~/.config/spatiand/apps/assistant/pals/<folder>/`: the folder spatiand-sync shares between the buddy's linked machines, peer to peer, so a pal made on one is on all of them -- the Deck, the Mac, the Beam Pro. **A file over 64 MiB is not sent** (spatiand-sync's limit for a setting; 4 MB until 2026-12-16, a file over 512 KiB travelling in pieces): keep a figure under it, or copy it to each machine. |
-| How it is chosen | SpatiPal's Settings, **Pal**: it steps through Pixel (built in) and then each pal there is. The pal chosen is kept in `assistant.json` (`pal`: its folder, empty for Pixel). |
-| What it is | Its own name (the wake word), personality, figure and voice -- none of them Pixel's -- and its models if it names them, over the AI card's. SpatiPal's own lines (start with the room, show its figure, speak answers, listen for its name, while the larger model thinks, go on in the last chat) are the same whichever pal it is. |
+| How it is chosen | SpatiPal's Settings, **Pal**: it steps through Spati (built in) and then each pal there is. The pal chosen is kept in `assistant.json` (`pal`: its folder, empty for the built-in one). |
+| What it is | Its own name (the wake word), personality, figure and voice -- none of them the built-in one's -- and its models if it names them, over the AI card's. SpatiPal's own lines (start with the room, show its figure, speak answers, listen for its name, while the larger model thinks, go on in the last chat) are the same whichever pal it is. |
 | Its settings | SpatiPal's settings window shows and changes the pal chosen: its name, personality and voice are written into its folder (below, "Its settings, in SpatiPal's window"). |
-| Its chats | Its own. The chat list shows the chats had with the pal chosen; another pal's are not shown, and are still there when that one is chosen again. Pixel's are those SpatiPal had with no pal before there were pals. |
+| Its chats | Its own. The chat list shows the chats had with the pal chosen; another pal's are not shown, and are still there when that one is chosen again. The built-in one's are those SpatiPal had with no pal before there were pals. |
 | Private | `"private": true` keeps what is heard and said out of SpatiPal's log -- only how many letters there were is written -- and its window describes no chat to the room (dictation and the assistant read windows by their descriptions). |
 | Where its words go | To the models on hemera, and nowhere else. Its persona is part of the system message of every turn. |
 | On every platform | The same: SpatiPal and the room's figure renderer are the same code on the Deck, the Mac and the Beam Pro. |
@@ -47,18 +48,18 @@ and leaves the folder as it is.
 
 ### pal.json
 
-Every field may be left out; one left out is the room's own, never Pixel's.
+Every field may be left out; one left out is the room's own, whatever the built-in pal was given.
 
 | Field | |
 |---|---|
 | `name` | What it answers to and calls itself. None: its folder's name. |
 | `persona` | A file in the folder (`persona.md`), read whole; or, when there is no such file, the words themselves. HTML comments (`<!-- ... -->`) in it are its maker's notes and are not given to the model. None: no more than SpatiPal's own first line. |
-| `figure` | Its figure: a file in the folder. None: the room's robot. |
+| `figure` | Its figure: a file in the folder. None, or one that cannot be read: Spati's, with all it can do (below). |
 | `size` | Its figure's height against the room's usual, 0.5 to 3. The room draws a larger figure into a larger picture (512 pixels square to 1024), so it is as sharp. |
-| `voice`, `described` | A voice from hemera's library by name, or one described in words, made into a library voice once (as the settings' is) so that every sentence is the same voice. None: the voice described in words of a SpatiPal never set up ("A friendly young voice, light and warm..."). |
+| `voice`, `described` | A voice from hemera's library by name, or one described in words, made into a library voice once (as the settings' is) so that every sentence is the same voice. None: the voice described in words of a SpatiPal never set up ("A cheerful, friendly contralto, low and gentle..."). |
 | `model`, `large_model` | Its own everyday and larger models; the settings' when left out. |
 | `private` | See above. |
-| `signs` | `false` takes away the robot's lights over its head (listening, writing down, thinking): for a figure whose own animations show what it is doing. |
+| `signs` | `false` takes away the lights over its head (listening, writing down, thinking): for a figure whose own animations show what it is doing. |
 | `options` | Its figure's options in words, by group, for its model: `{"outfit": {"dress": "a short black dress and heels"}}`. |
 | `moves`, `poses` | Its animations in words: `{"wave": "a wave"}`. A move is played once, unless named in `loops`; a pose is held until another is chosen, or none, or the conversation is over (below). An animation in neither is offered as a move, unless it is one the room plays by itself (below). |
 | `loops` | Its moves kept up, done over and over until another is chosen, by name: `["lambada", "salsa"]` (its dances). The rest of its moves are done once. |
@@ -83,33 +84,54 @@ The everyday model is SpatiPal's small one unless the pal names its own; a long 
 once and kept by the server (the system message is the same every turn), so its length costs the
 first answer only.
 
-## Pixel, the built-in pal
+## Spati, the built-in pal
 
-Pixel is what SpatiPal was before there were pals, made a pal like the others
-(`crates/spatipal/src/pack.rs`, `Pack::pixel`): its name, personality, figure and voice are
-SpatiPal's own settings (`assistant.json`'s `name`, `persona`, `character`, `voice`,
-`described`) -- left as they were when pals came, so nothing set before is lost. Its figure is the
-room's robot or a file in `assistant/characters/`, chosen in its settings; one of those that
-offers options or animations gets `appearance` as a pal's does, and a body `make_move`. Its models
-are the AI card's.
+Spati is who SpatiPal is with no pal of the buddy's own: a small being made of cubes of light, with
+Spatiand's glasses and colours and the eyes and the smile of SpatiPal's icon, one corner of its
+head still a few loose cubes. The owner, 2026-12-22: "I am thinking we made a new default
+assistant, neutral gender" -- so neither he nor she, in its shape, in its own words and in its
+voice, which was chosen by measure: 60 descriptions said by hemera, and kept the one that speaks
+midway between a man's pitch and a woman's (170 Hz; hemera's man at 135, its woman at 224).
 
-What it keeps as it is used -- how it looks (`look.json`), the moves and poses made for it
-(`moves/`, `poses/`) -- is in a folder of its own, `assistant/pals/pixel/`, made the buddy's
-alone the first time something is kept there. That folder holds no `pal.json` (Pixel's definition
-is the settings'), and one put there is not read: `pixel` is never the folder of a pal installed.
-In code, each pal's folder is `Pack::dir`, its moves' `Pack::moves_dir()` and its poses'
-`Pack::poses_dir()`, Pixel's included (`Pack::own_dir()` makes Pixel's when first needed).
+- **Its figure is made by the room itself** (`crates/spatiand-figure/src/spati/`: its shape, its
+  face, its moves), as a GLB in memory, read by the same reader as any pal's: no file, nobody
+  else's work, no licence. It has a person's skeleton with short legs, so the poses in words, the
+  moves made from words and a BVH all go on it; 23 animations and 17 expressions of its own; its
+  loose cubes turn into what it is doing (an ear that opens as the buddy speaks, three cubes that
+  hop as it thinks, a ring of them for the larger model, a magnifier, notes, an umbrella). What it
+  offers its model is `spatiand_voice::figure::spati`, in the words of `pack.rs`'s `SPATI_MOVES`,
+  `SPATI_FACES` and `SPATI_COLOURS`; a pal with no figure of its own has the same, in its own words
+  where its `pal.json` gives them.
+- **Its name, personality, figure and voice are SpatiPal's own settings** (`assistant.json`'s
+  `name`, `persona`, `character`, `voice`, `described`; `crates/spatipal-core/src/pack.rs`,
+  `Pack::pixel`). The figure is Spati's (`spati`) or a file in `assistant/characters/`; one of those
+  that offers options or animations gets `appearance` as a pal's does, and a body `make_move`. Its
+  models are the AI card's.
+- **What it keeps as it is used** -- how it looks (`look.json`), its memory, the moves and poses
+  made for it (`moves/`, `poses/`) -- is in a folder of its own, `assistant/pals/pixel/`, made the
+  buddy's alone the first time something is kept there. That folder holds no `pal.json` (the
+  definition is the settings'), and one put there is not read: `pixel` is never the folder of a pal
+  installed. In code, each pal's folder is `Pack::dir`, its moves' `Pack::moves_dir()` and its
+  poses' `Pack::poses_dir()`; `Pack::own_dir()` makes the built-in one's when first needed.
+
+**Pixel, before it.** From its first day SpatiPal was Pixel, a robot of a few round shapes. Where it
+was never changed -- no other name, personality, figure or voice chosen -- it is Spati with the
+update, on every machine; what the buddy did choose is kept as it is, each by itself: a name of
+their own, a personality, a voice, a figure (`store::since_pixel`, once, marked `built_in` in
+`assistant.json`). The folder kept its name, `pixel`, and so did the room's for it and its everyday
+chat's, so nothing it remembers and no place it was put is lost. To have the old name back, it is
+typed in the settings, as any name.
 
 ## Its settings, in SpatiPal's window
 
 The settings window shows the pal chosen, then SpatiPal's own lines:
 
-| Line | Pixel | A pal installed |
+| Line | The built-in one | A pal installed |
 |---|---|---|
-| Pal | "Pixel (built in)"; pressed, the next pal | "Mira (pals/mira)"; "read-only" when its files cannot be written |
+| Pal | "Spati (built in)"; pressed, the next pal | "Mira (pals/mira)"; "read-only" when its files cannot be written |
 | Name (what it answers to) | the settings' | written into its `pal.json` (`name`) |
 | Personality | the settings' | written into its persona's file -- `persona.md`, made for one that had none and named in `pal.json`; one given in `pal.json`'s own words is changed there -- its maker's notes (`<!-- -->`) kept before the words. A private pal's is not on show in the row ("Its own (private)"); pressed, it is there to change |
-| Figure | the room's robot or a file in `assistant/characters/`, stepped through | its folder's file, shown; pressed, where to change it |
+| Figure | Spati's or a file in `assistant/characters/`, stepped through | its folder's file, shown; pressed, where to change it |
 | Voice, Voice described | the settings' | written into its `pal.json` (`voice`, `described`) |
 
 A pal's `pal.json` is written back field by field: every other field kept as it was written, and
@@ -155,7 +177,8 @@ Deck, the Beam Pro and the Mac):
   `beside` and `corner` each its own), and used again next time; **a double press** on it puts it
   back where it stands by itself (that one of the two).
 
-SpatiPal tells the room which pal it is by the avatar's `character` (`pixel`, `pal:<folder>`).
+SpatiPal tells the room which pal it is by the avatar's `character` (`pixel` for the built-in one,
+`pal:<folder>`).
 
 ### Its skeleton
 
@@ -192,6 +215,13 @@ its model to choose: a **move** plays once, then the figure goes back to its sta
 loops until another pose, or none, is chosen -- while it talks, listens, thinks. A move asked for
 in a pose plays, then the pose comes back. A name is matched in any case, and an exporter's
 `Armature|wave` is `wave`.
+
+**And for some kinds of work** (2026-12-22): `search` while it looks something up (a page, a file,
+its memory, a service), `weather` and `music` for a request about those, told by its words in English
+or Indonesian (`crates/spatipal/src/work.rs`). An animation of that name plays in the place of the
+state's while it thinks, works and speaks of it; a figure without one does as for any other work.
+None of the three is offered to its model as a move. **`wave`** is a move like any other, and is also
+done when it is called by its name alone.
 
 ### Poses of its own
 
@@ -241,6 +271,14 @@ the parts it moves and where each points, from its own point of view:
   every pose by name and left to make its own part by part, chose the nearest name instead
   ("look up at the sky" over its shoulder), so it is told to take one of these only by its name,
   and is not given `own_pose` at all.
+
+**A head much wider than its shoulders** (Spati's, a chibi avatar's) and the arms of a grown
+person's pose do not go together: "arms up" put the elbows in the cheeks, "arms folded" the hands
+in the chest. For such a figure -- its head at least 1.4 times as wide as its shoulders -- the room
+keeps the elbows and the hands out of its head and its trunk, the short way
+(`crates/spatiand-figure/src/clear.rs`, 2026-12-22), in the poses of words, the moves made from
+words and the BVHs; its own animations are played as they were made. A figure of a person's build is
+never touched by it: its hands go to its face and its hips as they are meant to.
 
 ### Its options
 
@@ -292,6 +330,19 @@ picture, are all its `hair` (`spatiand_voice::figure::material_name`). A colour 
 dark picture: a material meant to be recoloured is best plain, or its picture grey -- only its
 light and shade -- with its own colour as the material's base colour, which a colour asked for
 then takes the place of (as the doll below).
+
+### What its maker may say in the file
+
+glTF's `extras` (Blender's custom properties, exported with "Custom Properties" ticked), each left
+out by most figures; Spati's own are made with them:
+
+| On | Key | |
+|---|---|---|
+| a mesh | `loose`: true | It flies about the figure and is no part of it: not counted in how tall the figure is. Keep it within a quarter of the figure's height over the head. |
+| a mesh | `overrideBlink`: `["happy"]` | Faces that shut the eyes themselves: no blink over them (a VRM's `overrideBlink` is read too). |
+| a material | `glow`, `gloss`: 0 to 1 | How much of its colour it shows with no light on it, and how brightly the light is seen in it. |
+| an animation | `face`: `"happy"` | The expression it is done with. |
+| an animation | `quiet`: `"attentive"` | For `hearing`: the animation it is while the buddy says nothing. The room goes from that one to this as their voice is louder (Spati's ear opens so). |
 
 ### Not read
 
@@ -396,7 +447,7 @@ animations:
   people put the human avatar, it should just work". The room now gives a body (one it finds arms
   in) that has no animation for what it is doing its arms down by its sides, a little forward
   (`AT_EASE` in `avatar.rs`, words read by `crate::posing`); a pose asked for, a move or its own
-  animations take over as before. Pixel, with no such body, is as it was. Checked on a made-up
+  animations take over as before. (Pixel had no such body.) Checked on a made-up
   MakeHuman man with no animations: SpatiPal's word poses (arms folded, hands on hips, thinking,
   hand on heart, shrug, point, arms up, hands behind the head) and a CMU dance came out right.
 - **One field for the body (2026-12-17).** The owner: "you make animation and pose on different

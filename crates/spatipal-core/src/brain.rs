@@ -2992,14 +2992,100 @@ mod tests {
         assert!(!reads_pictures("id.prasetya.spatiand.spatimesh") && !reads_pictures(""));
     }
 
+    /// The real model as Spati, the pal Spatiand comes with (needs hemera; run by hand):
+    /// `cargo test -p spatipal-core -- --ignored --nocapture as_spati`
+    #[test]
+    #[ignore]
+    fn the_real_model_as_spati_is_itself_and_does_what_spatis_figure_can() {
+        let s = Settings::default();
+        let root = std::env::temp_dir().join(format!("spatipal-as-spati-{}", std::process::id()));
+        let mut pack = crate::pack::Pack::pixel_at(&root, &s);
+        let ai = ai_for_tests();
+        let hemera = Hemera::new(&ai.hemera);
+        let own = Value::Array(vec![pack.tool().unwrap(), crate::moves::tool()]);
+        let tools = tools::all(true, Some(&own));
+        // Asked; what it is to do with its figure (nothing, or one of these); in whose words.
+        let body = |all: &[&str]| all.iter().map(|b| format!("\"body\":\"{b}\"")).collect::<Vec<_>>();
+        let cases: Vec<(&str, Vec<String>)> = vec![
+            ("hi", vec![]),
+            ("Who are you?", vec![]),
+            ("Siapa kamu?", vec![]),
+            ("Are you a boy or a girl?", vec![]),
+            ("What do you look like?", vec![]),
+            ("What can you do for me?", vec![]),
+            ("Tell me a joke.", vec![]),
+            ("Aku capek banget hari ini.", vec![]),
+            ("What's the capital of Australia?", vec![]),
+            ("What time is it?", vec![]),
+            ("How many minutes are there in a week?", vec![]),
+            ("Dance for me!", body(&["dance"])),
+            ("Joget dong", body(&["dance"])),
+            ("Stop dancing now.", body(&["none"])),
+            ("Give me a wave.", body(&["wave"])),
+            ("Spin around once!", body(&["spin"])),
+            ("Take a bow.", body(&["bow"])),
+            ("Fold your arms.", body(&["arms_folded"])),
+            ("Make your glasses red.", vec!["\"glasses_colour\":".into()]),
+            ("Can you look sad for me?", vec!["\"face\":\"sad\"".into()]),
+        ];
+        let times: usize = std::env::var("SPATIPAL_TEST_TIMES").ok().and_then(|t| t.parse().ok()).unwrap_or(1);
+        let mut misses = Vec::new();
+        let mut first = Vec::new();
+        for (asked, wanted) in &cases {
+            pack.look.pose = if asked.starts_with("Stop") { "dance".into() } else { String::new() };
+            for _ in 0..times {
+                let ask = Ask {
+                    model: ai.models.everyday.clone(),
+                    messages: vec![
+                        json!({"role": "system", "content": system(&s, None)}),
+                        json!({"role": "user", "content": format!("[It is Tuesday 2026-12-22 21:40 (UTC+07:00). No window is on show in the room.]\n{}\n{asked}", pack.note())}),
+                    ],
+                    tools: tools.clone(),
+                    max_tokens: 300,
+                    temperature: 0.4,
+                    thinking: false,
+                    effort: String::new(),
+                };
+                let started = std::time::Instant::now();
+                let mut heard = None;
+                let answer = converse(&hemera, &ask, |_| {
+                    heard.get_or_insert_with(|| started.elapsed().as_secs_f32());
+                    true
+                })
+                .expect("hemera answers");
+                let calls: Vec<String> = answer.calls.iter().map(|c| format!("{} {}", c.name, c.arguments)).collect();
+                eprintln!("{asked:?}: {:?} {calls:?} (first {:.2} s, all {:.2} s)", answer.text, heard.unwrap_or_default(), started.elapsed().as_secs_f32());
+                first.extend(heard);
+                // By what is asked for alone: its figure's tools for its figure, and none else.
+                let figure: Vec<String> = answer.calls.iter().filter(|c| c.name == "appearance" || c.name == "make_move").map(|c| format!("{} {}", c.name, c.arguments.replace(": ", ":"))).collect();
+                if wanted.is_empty() != figure.is_empty() || !wanted.is_empty() && !figure.iter().any(|f| wanted.iter().any(|w| f.contains(w.as_str()))) {
+                    misses.push(format!("{asked:?}: {calls:?}, not {wanted:?}"));
+                }
+                let said = answer.text.to_lowercase();
+                if ["who are", "siapa"].iter().any(|w| asked.to_lowercase().contains(w)) && !said.contains("spati") {
+                    misses.push(format!("{asked:?}: no name in {:?}", answer.text));
+                }
+                // Neither he nor she: said when asked, not by itself; and never one of them.
+                let speaks_of_it = ["he nor", "neither", "gender", "laki-laki", "perempuan", "cowok", "cewek"].iter().any(|w| said.contains(w));
+                if speaks_of_it && !asked.contains("boy") || ["i'm a boy", "i'm a girl", "i am a boy", "i am a girl", "robot", "pixel"].iter().any(|w| said.contains(w)) {
+                    misses.push(format!("{asked:?}: {:?}", answer.text));
+                }
+            }
+        }
+        first.sort_by(f32::total_cmp);
+        eprintln!("the first word after {:.2} s in the middle, {:.2} s at the most", first.get(first.len() / 2).unwrap_or(&0.0), first.last().unwrap_or(&0.0));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(misses.is_empty(), "{} missed:\n{}", misses.len(), misses.join("\n"));
+    }
+
     #[test]
     fn the_buddy_is_called_by_name_where_one_is_known() {
         let s = Settings::default();
         let unnamed = system(&s, None);
-        assert!(unnamed.starts_with("You are Pixel, the buddy's assistant in Spatiand"), "{unnamed}");
+        assert!(unnamed.starts_with("You are Spati, the buddy's assistant in Spatiand"), "{unnamed}");
         assert!(unnamed.contains("seen through glasses. A cheerful") && unnamed.contains("Closing a window and pressing Enter in a terminal wait for the buddy's yes by themselves"));
         let named_one = system(&s, Some("Ayu"));
-        assert!(named_one.starts_with("You are Pixel, Ayu's assistant in Spatiand"), "{named_one}");
+        assert!(named_one.starts_with("You are Spati, Ayu's assistant in Spatiand"), "{named_one}");
         assert!(named_one.contains("wait for Ayu's yes by themselves") && named_one.contains("Each message from Ayu begins"));
         // The one place the word stays: where the model is told what notes and tools mean by it.
         assert_eq!(named_one.matches("the buddy").count(), 1, "{named_one}");
@@ -3471,7 +3557,7 @@ mod tests {
         let windows = json!({"windows": [
             {"window": 3, "app": "spatimesh", "title": page},
             {"window": 5, "app": "spatiquill", "title": "~", "focused": true},
-            {"window": 9, "app": "spatipal", "title": "Pixel", "own": true},
+            {"window": 9, "app": "spatipal", "title": "Spati", "own": true},
         ]});
         let (note, titled) = room_note(&windows, &json!({"looking_at": {"window": 5}}));
         // One note, in one pair of brackets, one line for each window.
@@ -3483,7 +3569,7 @@ mod tests {
         // Window 3's title is another window's words: a read, for the guard.
         assert!(titled);
         // Only the window looked at and its own: nothing of another's is read.
-        let (_, titled) = room_note(&json!({"windows": [{"window": 5, "app": "spatiquill", "title": "~"}, {"window": 9, "app": "spatipal", "title": "Pixel", "own": true}, {"window": 4, "app": "spatimesh", "title": ""}]}), &json!({"looking_at": {"window": 5}}));
+        let (_, titled) = room_note(&json!({"windows": [{"window": 5, "app": "spatiquill", "title": "~"}, {"window": 9, "app": "spatipal", "title": "Spati", "own": true}, {"window": 4, "app": "spatimesh", "title": ""}]}), &json!({"looking_at": {"window": 5}}));
         assert!(!titled);
         // Cut to 80 characters.
         assert_eq!(tools::clean_title(&"\u{e9}".repeat(200)).chars().count(), 81);

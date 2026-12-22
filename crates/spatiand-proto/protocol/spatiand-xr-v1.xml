@@ -963,10 +963,15 @@
 
         `{"do": "avatar", ...}` is the assistant's figure, laid over what was
         said of it before (a key left out stays as it was): `path` its file (a
-        GLB or a VRM; none for the room's own robot), `visible`, `state` (what
-        it is doing: idle, listening, checking, attentive, hearing,
-        transcribing, thinking, pondering, working, talking, happy; `mood` for
-        a room older than these), `wave: true` (a wave, each time it is said),
+        GLB or a VRM; none for the room's own, Spati, which the room makes by
+        itself, and which stands in for a file it cannot read), `visible`,
+        `state` (what it is doing: idle, listening, checking, attentive,
+        hearing, transcribing, thinking, pondering, working, talking, happy;
+        `mood` for a room older than these), `doing` (the kind of work it is
+        at -- search, music, weather -- or empty: while it thinks, works and
+        talks, an animation of that name plays in the state's place, for a
+        figure that has one), `wave: true` (its animation `wave`, once each
+        time it is said),
         `size` (0.5 to 3 times its usual height), `signs` (the lights over its
         head, shown unless false), `options` (`{"group": "option"}`: a node
         named `group=option` is shown only while it is the one chosen, and a
@@ -980,10 +985,12 @@
         a VRM expression, or a morph target by its name), `colors`
         (`{"material": "#rrggbb"}`), `motions` (`{"name": file}`: motions made
         from words, played as its animations of those names) and `character`
-        (who the figure is: `pixel`, or `pal:` and the pal's folder). An animation named
-        after the state plays by itself, `idle` standing in for any the figure
-        lacks. A figure's skeleton is posed by the room the same way on every
-        platform (docs/spatipal-pals.md).
+        (who the figure is: `pixel` for the built-in pal, whoever that is --
+        it is Spati since 2026-12-22, and the name stayed -- or `pal:` and the
+        pal's folder). An animation named after the state plays by itself,
+        `idle` standing in for any the figure lacks. A figure's skeleton is
+        posed by the room the same way on every platform
+        (docs/spatipal-pals.md).
 
         Where the figure stands is the room's: beside the assistant's own
         window while that is on show in the view and the place beside it is in

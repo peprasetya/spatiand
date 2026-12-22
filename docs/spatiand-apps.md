@@ -2529,12 +2529,14 @@ pal models. That installed in the SpatiPal."
   each frame and drawn by its own renderer, turned and neared as any object; play and pause (Space),
   a bar to drag along, speed (0.25x to 2x; `[` `]`), over and over or once (L), a frame back and on
   (`,` `.`), and which figure plays it (F, or the figure button's menu): **Neutral** -- built in,
-  a mannequin made in code (`spatiand_figure::neutral`), the figure every motion opens on -- and
-  every pal's figure SpatiPal has installed (`spatiand_figure::pals`: a pal's `pal.json` read for
-  its name and figure's file only, Pixel's `characters/` by file name), each with its first option
+  a mannequin made in code (`spatiand_figure::neutral`), the figure every motion opens on --
+  **Spati**, the assistant's own (since 2026-12-22), and every pal's figure SpatiPal has installed
+  (`spatiand_figure::pals`: a pal's `pal.json` read for its name and figure's file only, the
+  built-in one's `characters/` by file name), each with its first option
   of each group shown (one named none/nude passed over). A GLB or VRM that moves by itself opens
   playing its own animation on its own mesh, and, when its animation is a body's, can be played on
-  the others too.
+  the others too. A figure with a head much wider than its shoulders keeps its arms out of it, as in
+  the room (`spatiand_figure::clear`).
 - **SpatiShelf** (`opening.rs` `kind_to_open`): `.bvh`, `.anim`, `.vrma` are motions by name, with
   their own mark; a `.json` (and an `.anim`, for Unity's) is told at its opening by its first and
   last 8 KB, on every platform the same: a motion goes to SpatiLoupe, anything else as before.

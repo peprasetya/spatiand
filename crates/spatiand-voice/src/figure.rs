@@ -43,7 +43,7 @@ pub fn spati() -> Offers {
         groups: Vec::new(),
         animations: all(&[
             "idle", "listening", "attentive", "hearing", "transcribing", "thinking", "pondering", "working", "talking", "happy", "search", "music", "weather", "wave", "dance", "jump", "cheer", "clap",
-            "spin", "nod", "shake head", "bow", "shrug",
+            "spin", "nod", "shake_head", "bow", "shrug",
         ]),
         expressions: all(&[
             "blink", "blinkLeft", "blinkRight", "happy", "relaxed", "surprised", "sad", "angry", "aa", "ih", "ou", "ee", "oh", "lookUp", "lookDown", "lookLeft", "lookRight",

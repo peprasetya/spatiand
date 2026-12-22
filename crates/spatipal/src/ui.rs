@@ -942,7 +942,7 @@ impl Window {
         }
         match line {
             Line::Pal => {
-                // Pixel, built in, first; then each pal installed.
+                // The built-in one first; then each pal installed.
                 let mut choices = vec![String::new()];
                 choices.extend(view.pals.iter().cloned());
                 if choices.len() == 1 && s.pal.is_empty() {
@@ -1071,6 +1071,9 @@ fn on(b: bool) -> String {
     if b { "On".into() } else { "Off".into() }
 }
 
+/// The figure the room makes by itself, as the settings call it, whatever its pal is named.
+const SPATI: &str = "Spati";
+
 fn value(line: Line, view: &View) -> String {
     let s = view.settings;
     let p = view.pack;
@@ -1078,7 +1081,7 @@ fn value(line: Line, view: &View) -> String {
         Line::Pal => match (p.is_pixel(), s.pal.is_empty()) {
             (true, true) if view.pals.is_empty() => format!("{} (built in; others: docs/spatipal-pals.md)", s.name),
             (true, true) => format!("{} (built in)", s.name),
-            // Chosen, but its folder could not be read: Pixel, until it can.
+            // Chosen, but its folder could not be read: the built-in one, until it can.
             (true, false) => format!("{} cannot be read", s.pal),
             (false, _) if !p.writable => format!("{} (pals/{}, read-only)", s.name, p.folder),
             (false, _) => format!("{} (pals/{})", s.name, p.folder),
@@ -1090,10 +1093,10 @@ fn value(line: Line, view: &View) -> String {
         Line::Persona if !p.is_pixel() && p.about.private => "Its own (private)".into(),
         Line::Persona if s.persona.trim().is_empty() => "None".into(),
         Line::Persona => short(&flat(&s.persona)),
-        Line::Figure if p.is_pixel() => s.character.clone(),
+        Line::Figure if p.is_pixel() => if s.character == crate::store::BUILT_IN { SPATI.into() } else { s.character.clone() },
         Line::Figure => match &p.figure {
             Some(_) => format!("{} (its folder's)", p.about.figure.trim()),
-            None => "The robot (none in its folder)".into(),
+            None => format!("{SPATI} (none in its folder)"),
         },
         Line::Voice => if s.voice.is_empty() { "Described in words".into() } else { s.voice.clone() },
         Line::Described => short(&s.described),
@@ -1417,7 +1420,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pal_is_pixel_first_then_each_installed_and_never_none() {
+    fn the_pal_is_the_built_in_one_first_then_each_installed_and_never_none() {
         let root = pals_root("choice");
         std::fs::create_dir_all(root.join("mira")).unwrap();
         std::fs::write(root.join("mira").join("pal.json"), r#"{"name": "Mira"}"#).unwrap();
@@ -1425,9 +1428,9 @@ mod tests {
         let pixel = crate::pack::Pack::pixel_at(&root, &settings);
         let pals = vec!["mira".to_string()];
         let v = view(&settings, &pixel, &pals, &[]);
-        assert_eq!(value(Line::Pal, &v), "Pixel (built in)");
+        assert_eq!(value(Line::Pal, &v), "Spati (built in)");
         assert!(!LINES.iter().flat_map(|(_, l)| l.iter()).any(|l| value(*l, &v).starts_with("None (")));
-        // Chosen: Pixel, then the pal, then Pixel again.
+        // Chosen: the built-in one, then the pal, then the built-in one again.
         let mut w = Window::new();
         let Some(Want::Keep(s)) = w.choose_line(Line::Pal, &v) else { panic!("the pal line should choose") };
         assert_eq!(s.pal, "mira");
@@ -1437,11 +1440,11 @@ mod tests {
         assert_eq!(value(Line::Pal, &v), "Mira (pals/mira)");
         let Some(Want::Keep(s)) = w.choose_line(Line::Pal, &v) else { panic!("the pal line should choose") };
         assert_eq!(s.pal, "");
-        // Pixel alone: said so, and how to have another.
+        // The built-in one alone: said so, and how to have another.
         let v = view(&settings, &pixel, &[], &[]);
-        assert!(value(Line::Pal, &v).starts_with("Pixel (built in"));
+        assert!(value(Line::Pal, &v).starts_with("Spati (built in"));
         assert!(matches!(w.choose_line(Line::Pal, &v), Some(Want::Note(n)) if n.contains("assistant/pals/")));
-        // A pal chosen whose folder cannot be read: said so; Pixel is what is used meanwhile.
+        // A pal chosen whose folder cannot be read: said so; the built-in one is used meanwhile.
         let gone = Settings { pal: "gone".into(), ..Settings::default() };
         let v = view(&gone, &pixel, &pals, &[]);
         assert_eq!(value(Line::Pal, &v), "gone cannot be read");
@@ -1449,7 +1452,7 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_pals_lines_are_its_own_and_pixels_are_the_settings() {
+    fn an_installed_pals_lines_are_its_own_and_the_built_in_ones_are_the_settings() {
         let root = pals_root("lines");
         let dir = root.join("mira");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1462,7 +1465,7 @@ mod tests {
         let v = view(&shown, &mira, &[], &voices);
         assert_eq!(value(Line::Name, &v), "Mira");
         assert_eq!(value(Line::Voice, &v), "alba");
-        assert_eq!(value(Line::Figure, &v), "The robot (none in its folder)");
+        assert_eq!(value(Line::Figure, &v), "Spati (none in its folder)");
         let mut w = Window::new();
         // Its figure is its folder's; its voice and its words are changed here.
         assert!(matches!(w.choose_line(Line::Figure, &v), Some(Want::Note(n)) if n.contains("assistant/pals/mira")));
@@ -1476,12 +1479,14 @@ mod tests {
         set_text(Line::Persona, &w.edit.text, &mut kept);
         assert_eq!(kept.persona, shown.persona);
         assert_eq!(unflat("a\u{b6}b \u{b6} c"), "a\nb\nc");
-        // Pixel's figure is chosen here, among the room's.
+        // The built-in one's figure is chosen here, among the room's.
         let pixel = crate::pack::Pack::pixel_at(&root, &settings);
-        let characters = vec!["robot".to_string(), "hero.vrm".to_string()];
+        let characters = vec![crate::store::BUILT_IN.to_string(), "hero.vrm".to_string()];
         let v = View { characters: &characters, ..view(&settings, &pixel, &[], &[]) };
-        let Some(Want::Keep(s)) = w.choose_line(Line::Figure, &v) else { panic!("Pixel's figure should step") };
+        assert_eq!(value(Line::Figure, &v), "Spati");
+        let Some(Want::Keep(s)) = w.choose_line(Line::Figure, &v) else { panic!("the built-in one's figure should step") };
         assert_eq!(s.character, "hero.vrm");
+        assert_eq!(value(Line::Figure, &View { settings: &s, ..v }), "hero.vrm");
         let _ = std::fs::remove_dir_all(&root);
     }
 

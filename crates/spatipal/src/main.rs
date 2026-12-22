@@ -18,6 +18,7 @@ mod host;
 mod sign_in;
 mod ui;
 mod voice;
+mod work;
 
 use spatipal_core::{brain, moves, pack, store, warm, watch};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -65,10 +66,10 @@ struct Pal {
     ui: Window,
     /// The settings as used: the pal's (`pack`) over SpatiPal's own.
     settings: Settings,
-    /// SpatiPal's own, as kept in `assistant.json`: Pixel's name, personality, figure and voice
+    /// SpatiPal's own, as kept in `assistant.json`: the built-in pal's name, personality, figure and voice
     /// among them.
     saved: Settings,
-    /// The pal it is -- Pixel, built in, or the one chosen -- and the pals installed.
+    /// The pal it is -- the built-in one, or the one chosen -- and the pals installed.
     pack: pack::Pack,
     pals: Vec<String>,
     /// What the pal keeps in its memory, and its last changes, as the settings show them.
@@ -194,6 +195,9 @@ struct Pal {
     /// once it is heard out).
     state: &'static str,
     finished_at: Option<Instant>,
+    /// The kind of work it is at, and as the figure was last told it.
+    work: work::Work,
+    work_told: &'static str,
     /// When it was last asked something, or last said or did something: a pose or a face held
     /// longer than `pack::HELD_FOR` since is let go. `None`: longer ago than can be told.
     stirred: Option<Instant>,
@@ -2085,7 +2089,7 @@ impl Pal {
 
     /// A move asked for in words (`tools.rs`'s `make_move`): begun, and answered at once.
     fn make_move(&mut self, with: &Value) -> Value {
-        // The pal it is, Pixel too: one whose figure has a body (the robot has none).
+        // The pal it is, the built-in one too: one whose figure has a body.
         let p = &self.pack;
         if p.offers.body.is_empty() {
             return json!({"error": "your figure has no body to move"});
@@ -2288,10 +2292,14 @@ impl Pal {
             (None, _) if self.ears.is_some() => "listening",
             (None, _) => "idle",
         };
-        if state != self.state {
-            self.state = state;
-            self.dirty = true;
-            let _ = self.app.room_ask(&json!({"do": "avatar", "mood": mood_of(state), "state": state}).to_string(), channel().0);
+        // And the kind of work, for a figure with a picture of it (`work`).
+        let heard_out = self.answering.is_none() && !self.voice.busy();
+        let asked = |a: &Answering| self.chats.iter().find(|c| c.id == a.chat).and_then(|c| c.said.iter().rev().find(|s| s.role == "user")).map(|s| s.text.clone()).unwrap_or_default();
+        let work = self.work.at(state, self.answering.as_ref(), heard_out, asked);
+        if (state, work) != (self.state, self.work_told) {
+            self.dirty |= state != self.state;
+            (self.state, self.work_told) = (state, work);
+            let _ = self.app.room_ask(&json!({"do": "avatar", "mood": mood_of(state), "state": state, "doing": work}).to_string(), channel().0);
         }
     }
 
@@ -3255,6 +3263,8 @@ fn main() {
             away: false,
             state: "",
             finished_at: None,
+            work: Default::default(),
+            work_told: "",
             stirred: None,
             interrupted: None,
         };
