@@ -732,15 +732,25 @@ impl Judge {
 /// check the log?" there was heard, over and over, in a silent room (2026-10-30). And not the name
 /// alone: given "Pixel." it left the name out of "Pixel, write a short Python function...".
 ///
+/// **Called with what nobody says to it** ([`READ_BACK`]): given sentences a buddy might say
+/// ("Pixel, buka browser. Pixel, what do you think?"), Whisper wrote them down for clicks and for
+/// noise, sure of them, and a room with nobody speaking asked its pal what it thinks. Of a kite,
+/// it wrote none of 71 sounds that were no words; and with a greeting before the first name, 98 of
+/// 100 calls in ten voices were heard, where 94 were (2026-12-22).
+///
 /// Between them the buddy's own names, the ones that fit best (`names`, ranked): in a sentence
 /// of their own, since Whisper copies a prompt's style as well as its words.
 fn prompt(name: &str, settings: &VoiceSettings, names: &[String]) -> String {
     let indonesian = settings.languages.iter().any(|l| l == "id");
-    let first = if indonesian { format!("{name}, buka browser.") } else { format!("{name}, open the browser.") };
+    let [kite, layangan, sky] = READ_BACK;
+    let (first, second) = if indonesian { (format!("Hei {name}, {layangan}."), format!("{name}, {kite}.")) } else { (format!("Hey {name}, {kite}."), format!("{name}, {sky}.")) };
     let names = spatiand_voice::context::names_sentence(names);
     let names = if names.is_empty() { String::new() } else { format!("{names}. ") };
-    format!("{first} {name}, what do you think? {names}{}", settings.primer())
+    format!("{first} {second} {names}{}", settings.primer())
 }
+
+/// What the name is called with in Whisper's prompt: heard, it is the prompt read back.
+const READ_BACK: [&str; 3] = ["the kite is blue", "layangannya biru", "the sky is wide"];
 
 /// Why this is not something said, if it is not: Whisper writes something for anything it is given.
 ///
@@ -750,6 +760,7 @@ fn prompt(name: &str, settings: &VoiceSettings, names: &[String]) -> String {
 ///   `answer` to what it asked, which may come slowly: "ya..." while thinking it over, up to
 ///   [`SLOW_ANSWER`].
 /// - One sentence over and over, which is how it runs away with a sentence from its prompt.
+/// - What the name is called with in its prompt, and nothing else ([`READ_BACK`]).
 fn made_up(text: &str, seconds: f32, sure: f32, answer: bool) -> Option<&'static str> {
     if is_hallucination(text) {
         return Some("one of Whisper's favourites");
@@ -765,6 +776,9 @@ fn made_up(text: &str, seconds: f32, sure: f32, answer: bool) -> Option<&'static
     let sentences: Vec<&str> = lower.split(['.', '?', '!']).map(str::trim).filter(|s| !s.is_empty()).collect();
     if sentences.iter().any(|s| sentences.iter().filter(|o| o == &s).count() >= 3) {
         return Some("one sentence over and over");
+    }
+    if !sentences.is_empty() && sentences.iter().all(|s| READ_BACK.iter().any(|read| s.ends_with(read))) {
+        return Some("its prompt, read back");
     }
     None
 }
@@ -932,6 +946,19 @@ pub fn not_its_own(text: &str, lately_said: &str) -> Option<String> {
     }
 }
 
+/// What a name may be called with. "Oke Spati" is written "Oks, Spati" and "Oh, Spati" too.
+const GREETINGS: &[&str] = &["hei", "hey", "hai", "hi", "halo", "hallo", "hello", "oke", "ok", "okay", "oks", "oh", "eh", "ya", "yo"];
+
+/// Spati's name, as names are compared, and the other halves of Spatiand's own names, which
+/// Whisper writes apart: "Spati Mesh is slow" is said of SpatiMesh, to nobody (half of 24 sentences
+/// about the applications were written so, in four voices, 2026-12-22).
+const SPATI: &str = "spati";
+const APPLICATIONS: &[&str] = &["and", "mesh", "reel", "real", "quill", "quail", "shelf", "loupe", "loop", "pal", "pol", "key", "world"];
+
+/// Words of their own that Whisper may write for Spati's name: its name when it is called -- after
+/// a greeting, or set apart from what follows -- and else themselves ("Spatial audio is on").
+const FOR_SPATI: &[&str] = &["spatial", "spotty"];
+
 /// Whether `text` begins with `name` (after a greeting, perhaps): the rest of it, if so.
 ///
 /// By sound as well as by letters: Whisper writes "Pixel" as "Piksel" when the sentence around it
@@ -943,7 +970,7 @@ pub fn addressed(text: &str, name: &str) -> Option<String> {
     if wanted.is_empty() {
         return None;
     }
-    const GREETINGS: &[&str] = &["hei", "hey", "hai", "hi", "halo", "hallo", "hello", "oke", "ok", "okay", "eh", "ya", "yo"];
+    let letters = |w: &str| -> String { w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
     let mut at = 0;
     while at < words.len() && GREETINGS.contains(&plain(words[at]).as_str()) && at < 2 {
         at += 1;
@@ -955,7 +982,15 @@ pub fn addressed(text: &str, name: &str) -> Option<String> {
             continue;
         }
         let said: String = words[at..at + n].iter().map(|w| plain(w)).collect();
-        if near(&said, &wanted, n) {
+        let next = words.get(at + n);
+        let apart = next.is_none() || !words[at + n - 1].ends_with(char::is_alphanumeric);
+        // A greeting written with it, in one word ("Okspati"): only before the name itself.
+        let greeted = n == 1 && said.strip_suffix(&wanted).is_some_and(|before| GREETINGS.contains(&before));
+        let for_it = n == 1 && wanted == SPATI && (at > 0 || apart) && FOR_SPATI.contains(&letters(words[at]).as_str());
+        if near(&said, &wanted, n) || greeted || for_it {
+            if wanted == SPATI && !apart && next.is_some_and(|w| APPLICATIONS.contains(&letters(w).as_str())) {
+                return None;
+            }
             let rest = words[at + n..].join(" ");
             let rest = rest.trim_start_matches([',', '.', '!', '?', ':', ';', ' ']).trim().to_string();
             return Some(rest);
@@ -974,15 +1009,15 @@ fn sounded(w: &str) -> String {
     w.replace("ph", "f").replace('x', "ks").replace("ck", "k").replace('q', "k").replace('c', "k").replace('v', "f").replace('z', "s")
 }
 
-/// Near enough to be the name: a letter off, two for a long name said as one word. Said as two
-/// words, only a letter off -- "pick sale" is not "Pixel".
+/// `a` near enough to be the name `b`: a letter off, two for a long name said as one word. Said as
+/// two words, only a letter off -- "pick sale" is not "Pixel".
 fn near(a: &str, b: &str, words: usize) -> bool {
     if a == b {
         return true;
     }
-    let len = a.chars().count().max(b.chars().count());
-    let allowed = if words == 1 && len >= 7 { 2 } else { 1 };
-    len >= 4 && distance(a, b) <= allowed
+    // (By the name's own length: by the longer of the two, "simpati" was a Spati.)
+    let allowed = if words == 1 && b.chars().count() >= 7 { 2 } else { 1 };
+    a.chars().count().max(b.chars().count()) >= 4 && distance(a, b) <= allowed
 }
 
 fn distance(a: &str, b: &str) -> usize {
@@ -1057,6 +1092,26 @@ mod tests {
         assert_eq!(addressed("Pick sale itu murah", "Pixel"), None);
     }
 
+    /// As Whisper wrote what ten voices said, in English and Indonesian (2026-12-22).
+    #[test]
+    fn spatis_name_is_heard_and_not_in_the_names_that_begin_with_it() {
+        let rest = |text: &str| addressed(text, "Spati");
+        for called in ["Spati.", "Hey, Spaati.", "Spa-ti.", "Hey, Spotty!", "Spatial.", "Hei Spati!"] {
+            assert_eq!(rest(called).as_deref(), Some(""), "{called}");
+        }
+        for asked in ["Spati, open the browser.", "Spaati, open the browser.", "Saati, open the browser.", "Oke, Sepati, open the browser.", "Oks, Spati, open the browser.", "Okspati, open the browser.", "Oh, Spati, open the browser.", "Spati open the browser.", "Hey Spatial open the browser.", "Spatial, open the browser."] {
+            assert_eq!(rest(asked).as_deref(), Some("open the browser."), "{asked}");
+        }
+        // Of the applications and the room, and other words: to nobody.
+        for not in ["Spati Mesh is slow today.", "Spaati mesh is slow today.", "Saati Reel is playing the film.", "Spati Real is playing the film.", "Spatimesh is slow today.", "Spatiand needs an update.", "Spatiquil can't open that file.", "SpatiPal is the assistant's app.", "Spatial audio is on in the glasses.", "Spatial computing is the future.", "Spotty connection in here.", "Simpati itu perlu.", "Spageti buat makan malam?", "Seperti biasa, aku pulang jam lima.", "Sepatu aku di mana ya?", "Spotify is playing in the kitchen.", "Patti is coming to the party tonight.", "Party nanti malam jadi nggak?"] {
+            assert_eq!(rest(not), None, "{not}");
+        }
+        // Asked of an application, all the same; and only its name is so: another pal's is not.
+        assert_eq!(rest("Spati, mesh the two parts together.").as_deref(), Some("mesh the two parts together."));
+        assert_eq!(addressed("Nova and the others", "Nova").as_deref(), Some("and the others"));
+        assert_eq!(addressed("Heypixel, open it", "Pixel").as_deref(), Some("open it"));
+    }
+
     #[test]
     fn in_a_conversation_anything_said_is_for_it() {
         let asked = |h: Option<Heard>| match h {
@@ -1074,13 +1129,18 @@ mod tests {
         let both = VoiceSettings::default();
         assert_eq!(
             prompt("Pixel", &both, &[]),
-            format!("Pixel, buka browser. Pixel, what do you think? {}", both.primer())
+            format!("Hei Pixel, layangannya biru. Pixel, the kite is blue. {}", both.primer())
         );
         let english = VoiceSettings { languages: vec!["en".into()], ..Default::default() };
-        assert!(prompt("Pixel", &english, &[]).starts_with("Pixel, open the browser. "));
+        assert!(prompt("Pixel", &english, &[]).starts_with("Hey Pixel, the kite is blue. Pixel, the sky is wide. "));
         // The buddy's names between its name and the way they speak, the best fit last.
         let names = vec!["Spatiand".to_string(), "hemera".to_string()];
-        assert!(prompt("Pixel", &english, &names).contains("what do you think? hemera, Spatiand. Okay, let me"));
+        assert!(prompt("Pixel", &english, &names).contains("the sky is wide. hemera, Spatiand. Okay, let me"));
+        // Read back, it is nobody's; said among other words, it is.
+        for read in ["Pixel, the kite is blue.", "Hei Pixel, layangannya biru. Pixel, the kite is blue.", "the sky is wide"] {
+            assert!(made_up(read, 1.5, 0.98, false).is_some(), "{read}");
+        }
+        assert_eq!(made_up("Pixel, the kite is blue and I like it.", 2.0, 0.9, false), None);
     }
 
     #[test]
