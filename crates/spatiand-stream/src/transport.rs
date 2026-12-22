@@ -227,6 +227,11 @@ fn transport_config() -> Arc<TransportConfig> {
     // depends on.
     config.datagram_send_buffer_size(4 << 20);
     config.datagram_receive_buffer_size(Some(8 << 20));
+    // Several packets handed over as one is for a host's pictures. A phone only receives those, and
+    // with a VPN on (Tailscale) Android refuses it: quinn then sends them one by one, but the ones
+    // refused were the first of the connection, and it was there 1.1 s after they went.
+    #[cfg(target_os = "android")]
+    config.enable_segmentation_offload(false);
     Arc::new(config)
 }
 
