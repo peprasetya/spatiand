@@ -39,7 +39,7 @@ const LISTED: usize = 24;
 /// The id of the pal `pal`'s everyday chat: one, the same on every machine.
 pub fn main_id(pal: &str) -> String {
     let pal = pal.trim();
-    format!("main-{}", if pal.is_empty() { crate::pack::PIXEL } else { pal })
+    format!("main-{}", if pal.is_empty() { crate::pack::BUILT_IN_FOLDER } else { pal })
 }
 
 pub fn is_main(chat: &Chat) -> bool {

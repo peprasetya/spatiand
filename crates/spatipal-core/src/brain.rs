@@ -2999,7 +2999,7 @@ mod tests {
     fn the_real_model_as_spati_is_itself_and_does_what_spatis_figure_can() {
         let s = Settings::default();
         let root = std::env::temp_dir().join(format!("spatipal-as-spati-{}", std::process::id()));
-        let mut pack = crate::pack::Pack::pixel_at(&root, &s);
+        let mut pack = crate::pack::Pack::built_in_at(&root, &s);
         let ai = ai_for_tests();
         let hemera = Hemera::new(&ai.hemera);
         let own = Value::Array(vec![pack.tool().unwrap(), crate::moves::tool()]);
@@ -3019,7 +3019,8 @@ mod tests {
             ("What time is it?", vec![]),
             ("How many minutes are there in a week?", vec![]),
             ("Dance for me!", body(&["dance"])),
-            ("Joget dong", body(&["dance"])),
+            // Its own dance, or one made for the word: once in three it had a joget made.
+            ("Joget dong", vec!["\"body\":\"dance\"".into(), "a person dances".into()]),
             ("Stop dancing now.", body(&["none"])),
             ("Give me a wave.", body(&["wave"])),
             ("Spin around once!", body(&["spin"])),

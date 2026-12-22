@@ -866,7 +866,9 @@ def main():
     def host_log(name):
         return open(hosts[name]["log"], errors="replace").read()
 
-    ports = iter(range(48100, 48900, 2))
+    # (SPP_PORTS: where another run's begin, for two runs at one time.)
+    first = int(os.environ.get("SPP_PORTS", "48100"))
+    ports = iter(range(first, first + 800, 2))
 
     def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None, timeout=600, whole=False):
         """One run of the room with SpatiPal as its assistant, and `clients` beside it.
@@ -2324,7 +2326,8 @@ def main():
             c["second"] = (second.returncode, time.time() - began, second.stderr.decode(errors="replace")[-300:])
             # Another room, in the same runtime folder: its own SpatiPal.
             run("again-b", ["wait:10", "window:Spati", f"dump:{p('again-b', 'pal')}"], clients=(), runtime=c["runtime"])
-        run("again", start + ["wait:4", "window:Spati", f"dump:{p('again', 'before')}", "wait:14", "window:Spati", f"dump:{p('again', 'after')}", "wait:30"],
+        # Looked at three seconds before the second start: at the same moment as it, either came first.
+        run("again", start + ["wait:1", "window:=Spati", f"dump:{p('again', 'before')}", "wait:17", "window:Spati", f"dump:{p('again', 'after')}", "wait:30"],
             background=True, during=again)
         a, b = results["again"], results.get("again-b", {"room": ""})
         second = a["context"].get("second")

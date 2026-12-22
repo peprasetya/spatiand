@@ -17,7 +17,7 @@
 //! The built-in one keeps what changes as it is used -- its look, its memory, the moves made for
 //! it -- in `pals/pixel/`, made the first time something is kept there; it has no `pal.json` (its
 //! definition is the settings'), and one put there is not read. The folder kept Pixel's name, as
-//! [`PIXEL`] says, and is never shown.
+//! [`BUILT_IN_FOLDER`] says, and is never shown.
 //!
 //! The folder is the shared one (`crate::store::shared`), so a pal is on every linked machine --
 //! but a figure of more than 4 MB is not sent (spatiand-sync's limit for a setting). Its persona
@@ -182,14 +182,14 @@ pub fn photos_in(dir: &Path) -> Vec<String> {
 
 /// The folder of the pal chosen as `pal` (`Settings::pal`; none is the built-in one).
 pub fn dir_of(pal: &str) -> PathBuf {
-    root().join(if pal.trim().is_empty() { PIXEL } else { pal.trim() })
+    root().join(if pal.trim().is_empty() { BUILT_IN_FOLDER } else { pal.trim() })
 }
 
 /// The built-in pal's own folder in [`root`]: its look, its memory and its moves, never a pal of
 /// that name. It was Pixel's, whose place Spati took, and is kept by its name -- as the room's
 /// for it ([`Pack::key`]) and its everyday chat's are -- so that what the buddy told it, and where
 /// they put it, are still there, on every machine, an older build's too.
-pub const PIXEL: &str = "pixel";
+pub const BUILT_IN_FOLDER: &str = "pixel";
 
 /// The pals installed, by folder: each folder with a `pal.json` -- the built-in one's own
 /// excepted, which is not among them: it is always there, before them.
@@ -201,7 +201,7 @@ fn folders_in(root: &Path) -> Vec<String> {
     let mut all: Vec<String> = std::fs::read_dir(root)
         .map(|entries| entries.flatten().filter(|e| e.path().join("pal.json").is_file()).filter_map(|e| e.file_name().to_str().map(str::to_string)).collect())
         .unwrap_or_default();
-    all.retain(|f| f != PIXEL);
+    all.retain(|f| f != BUILT_IN_FOLDER);
     all.sort();
     all
 }
@@ -275,7 +275,7 @@ impl Look {
 pub struct Pack {
     /// Its folder in [`root`], by which it is chosen (`Settings::pal`); empty for the built-in one.
     pub folder: String,
-    /// Its own folder: what it keeps of itself is there (the built-in one's is [`PIXEL`]).
+    /// Its own folder: what it keeps of itself is there (the built-in one's is [`BUILT_IN_FOLDER`]).
     pub dir: PathBuf,
     /// What `pal.json` says -- for the built-in one, what its settings say, in the same terms.
     pub about: About,
@@ -298,23 +298,23 @@ pub struct Pack {
 
 impl Pack {
     /// The built-in one: its name, personality, figure and voice as SpatiPal's settings have them.
-    pub fn pixel(s: &Settings) -> Pack {
-        Pack::pixel_at(&root(), s)
+    pub fn built_in(s: &Settings) -> Pack {
+        Pack::built_in_at(&root(), s)
     }
 
     /// The built-in one, with `root` for where pals are kept.
-    pub fn pixel_at(root: &Path, s: &Settings) -> Pack {
+    pub fn built_in_at(root: &Path, s: &Settings) -> Pack {
         let figure = crate::store::character_path(&s.character);
         let mut about = About { name: s.name.clone(), figure: s.character.clone(), voice: s.voice.clone(), described: s.described.clone(), ..Default::default() };
-        let dir = root.join(PIXEL);
-        let offers = offers_of(figure.as_deref(), &mut about, PIXEL);
+        let dir = root.join(BUILT_IN_FOLDER);
+        let offers = offers_of(figure.as_deref(), &mut about, BUILT_IN_FOLDER);
         let mut pack = Pack { folder: String::new(), offers, look: look_in(&dir), dir, about, persona: s.persona.clone(), figure, writable: true, moves: 0, stamps: Vec::new() };
         pack.stamps = pack.stamps_now();
         pack
     }
 
     /// Whether it is the built-in pal.
-    pub fn is_pixel(&self) -> bool {
+    pub fn is_built_in(&self) -> bool {
         self.folder.is_empty()
     }
 
@@ -322,7 +322,7 @@ impl Pack {
     /// called by its folder's.
     pub fn name(&self) -> String {
         match self.about.name.trim() {
-            "" if !self.is_pixel() => self.folder.clone(),
+            "" if !self.is_built_in() => self.folder.clone(),
             name => name.to_string(),
         }
     }
@@ -358,8 +358,8 @@ impl Pack {
 
     /// The pal in `folder` of `root`.
     pub fn load_at(root: &Path, folder: &str) -> Result<Pack, String> {
-        if folder == PIXEL {
-            return Err(format!("{PIXEL} is the built-in pal's own folder, not one for another"));
+        if folder == BUILT_IN_FOLDER {
+            return Err(format!("{BUILT_IN_FOLDER} is the built-in pal's own folder, not one for another"));
         }
         let dir = root.join(folder);
         let about_path = dir.join("pal.json");
@@ -403,7 +403,7 @@ impl Pack {
     /// file (if it is one) and its figure; the built-in one's figure, if it has a file, its
     /// settings being SpatiPal's own.
     fn files(&self) -> Vec<PathBuf> {
-        if self.is_pixel() {
+        if self.is_built_in() {
             return self.figure.iter().cloned().collect();
         }
         let mut files = vec![self.dir.join("pal.json")];
@@ -446,7 +446,7 @@ impl Pack {
     /// pal.
     pub fn over(&self, s: &Settings) -> Settings {
         let mut s = s.clone();
-        if self.is_pixel() {
+        if self.is_built_in() {
             return s;
         }
         let a = &self.about;
@@ -467,7 +467,7 @@ impl Pack {
     /// ([`Self::edit`]).
     pub fn under(&self, edited: &Settings, saved: &Settings) -> Settings {
         let mut s = edited.clone();
-        if !self.is_pixel() {
+        if !self.is_built_in() {
             s.name = saved.name.clone();
             s.persona = saved.persona.clone();
             s.character = saved.character.clone();
@@ -484,7 +484,7 @@ impl Pack {
     /// Written the buddy's alone (0600), through a file beside it; the folder is left as it is.
     /// Whether anything was written. A pal whose files cannot be written is not changed.
     pub fn edit(&mut self, edited: &Settings, shown: &Settings) -> Result<bool, String> {
-        if self.is_pixel() {
+        if self.is_built_in() {
             return Ok(false);
         }
         let mut fields: Vec<(&str, String)> = Vec::new();
@@ -1023,10 +1023,10 @@ impl Pack {
         }
     }
 
-    /// Who it is to the room (the avatar's `character`): [`PIXEL`] for the built-in one, or
+    /// Who it is to the room (the avatar's `character`): [`BUILT_IN_FOLDER`] for the built-in one, or
     /// `pal:<folder>`. The room remembers where the buddy put each one's figure by it.
     pub fn key(&self) -> String {
-        if self.is_pixel() { PIXEL.to_string() } else { format!("pal:{}", self.folder) }
+        if self.is_built_in() { BUILT_IN_FOLDER.to_string() } else { format!("pal:{}", self.folder) }
     }
 
     /// What the room is told of its figure: which file, how large, how it looks now. All of it,
@@ -1101,7 +1101,7 @@ impl Pack {
             )
         };
         // Its own folder, an installed pal's: its own to read and write.
-        let folder = if self.is_pixel() || self.folder == "made-up" { String::new() } else { format!(" [Your own folder, yours to read and write with no asking: {}.]", crate::files::said_here(&self.dir)) };
+        let folder = if self.is_built_in() || self.folder == "made-up" { String::new() } else { format!(" [Your own folder, yours to read and write with no asking: {}.]", crate::files::said_here(&self.dir)) };
         if parts.is_empty() {
             return format!("{body}{photos}{folder}").trim().to_string();
         }
@@ -1337,7 +1337,7 @@ mod tests {
         let root = pals_root("spati");
         installed(&root, "mira", &[("pal.json", r#"{"name": "Mira", "moves": {"dance": "a slow waltz"}, "loops": ["wave"]}"#)]);
         installed(&root, "torn", &[("pal.json", r#"{"name": "Torn", "figure": "torn.glb"}"#), ("torn.glb", "not a figure")]);
-        let built_in = Pack::pixel_at(&root, &Settings::default());
+        let built_in = Pack::built_in_at(&root, &Settings::default());
         let tool = built_in.tool().unwrap();
         let props = &tool["function"]["parameters"]["properties"];
         let does: Vec<&str> = props["body"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
@@ -1647,34 +1647,34 @@ mod tests {
         installed(&root, "mira", &[("pal.json", r#"{"name": "Mira"}"#)]);
         // A pal.json in the built-in one's own folder is not a pal; a folder without one is not
         // either.
-        installed(&root, PIXEL, &[("pal.json", r#"{"name": "Another"}"#)]);
+        installed(&root, BUILT_IN_FOLDER, &[("pal.json", r#"{"name": "Another"}"#)]);
         std::fs::create_dir_all(root.join("notes")).unwrap();
         assert_eq!(folders_in(&root), ["mira"]);
-        assert!(Pack::load_at(&root, PIXEL).is_err());
+        assert!(Pack::load_at(&root, BUILT_IN_FOLDER).is_err());
         // The settings with no pal chosen are the built-in one's, all of them, and nothing is
         // changed by being its.
         let chosen = r#"{"on": true, "pal": "", "name": "Robo", "persona": "A grumpy old robot.", "character": "spati", "voice": "alba", "described": "", "spoken": false, "model": "gemma4:e4b"}"#;
         let saved: Settings = serde_json::from_str(chosen).unwrap();
-        let pixel = Pack::pixel_at(&root, &saved);
-        assert!(pixel.is_pixel() && pixel.writable);
-        assert_eq!(pixel.over(&saved), saved);
-        assert_eq!((pixel.name(), pixel.persona.as_str()), ("Robo".to_string(), "A grumpy old robot."));
+        let spati = Pack::built_in_at(&root, &saved);
+        assert!(spati.is_built_in() && spati.writable);
+        assert_eq!(spati.over(&saved), saved);
+        assert_eq!((spati.name(), spati.persona.as_str()), ("Robo".to_string(), "A grumpy old robot."));
         let mut edited = saved.clone();
         edited.name = "Robby".into();
-        assert_eq!(pixel.under(&edited, &saved), edited);
+        assert_eq!(spati.under(&edited, &saved), edited);
         // Told to the room as itself, with no file, and all of it: size and signs too, which a
         // pal chosen before would otherwise have left there.
-        let room = pixel.figure_request(true);
+        let room = spati.figure_request(true);
         assert_eq!(room["character"], "pixel");
         assert!(room["path"].is_null());
         assert_eq!((room["size"].as_f64(), room["signs"].as_bool()), (Some(1.0), Some(true)));
         // Its own folder, for its look and its moves, made only when first wanted.
-        assert_eq!(pixel.moves_dir(), root.join(PIXEL).join("moves"));
-        let _ = std::fs::remove_dir_all(root.join(PIXEL));
-        assert!(!root.join(PIXEL).exists());
-        assert_eq!(pixel.own_dir().unwrap(), root.join(PIXEL));
+        assert_eq!(spati.moves_dir(), root.join(BUILT_IN_FOLDER).join("moves"));
+        let _ = std::fs::remove_dir_all(root.join(BUILT_IN_FOLDER));
+        assert!(!root.join(BUILT_IN_FOLDER).exists());
+        assert_eq!(spati.own_dir().unwrap(), root.join(BUILT_IN_FOLDER));
         #[cfg(unix)]
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(root.join(PIXEL)).unwrap().permissions()) & 0o777, 0o700);
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(root.join(BUILT_IN_FOLDER)).unwrap().permissions()) & 0o777, 0o700);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1807,7 +1807,7 @@ mod tests {
         for none in [r#"{"on": true, "pal": "", "name": "Pixel"}"#, r#"{"on": true, "name": "Pixel"}"#] {
             let s: Settings = serde_json::from_str(none).unwrap();
             assert!(s.pal.is_empty());
-            assert!(Pack::pixel_at(&root, &s).is_pixel());
+            assert!(Pack::built_in_at(&root, &s).is_built_in());
         }
         let _ = std::fs::remove_dir_all(&root);
     }

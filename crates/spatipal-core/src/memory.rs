@@ -14,7 +14,7 @@
 //! edits on its own, with no question. Every change goes into a change log, so I can see what was
 //! rewritten and undo it." And of their name: "let the pal ask naturally, and put it in its
 //! memory. So not in setting. And each pal may have different memory of me" -- so the name is
-//! here, a pal's own ([`Memory::buddy`]), and Pixel's folder is `pals/pixel/`.
+//! here, a pal's own ([`Memory::buddy`]), and Spati's folder is `pals/pixel/`, its name of old.
 //!
 //! The mind is a host's, so it is the host that writes here; the folder is the shared one, and
 //! reaches every machine. A window undoes a change by asking its host to (`link::Up::Undo`), so
@@ -126,9 +126,9 @@ fn one_line(text: &str, most: usize) -> String {
 }
 
 impl Memory {
-    /// The memory of the pal in `pals/<pal>/` -- of Pixel, the built-in one, for none.
+    /// The memory of the pal in `pals/<pal>/` -- of Spati, the built-in one, for none.
     pub fn of(pal: &str) -> Memory {
-        let pal = if pal.trim().is_empty() { "pixel" } else { pal.trim() };
+        let pal = if pal.trim().is_empty() { crate::pack::BUILT_IN_FOLDER } else { pal.trim() };
         // A test that has not named a folder of its own has no memory: never the buddy's.
         #[cfg(test)]
         if !store::kept_elsewhere() {

@@ -104,7 +104,7 @@ midway between a man's pitch and a woman's (170 Hz; hemera's man at 135, its wom
   where its `pal.json` gives them.
 - **Its name, personality, figure and voice are SpatiPal's own settings** (`assistant.json`'s
   `name`, `persona`, `character`, `voice`, `described`; `crates/spatipal-core/src/pack.rs`,
-  `Pack::pixel`). The figure is Spati's (`spati`) or a file in `assistant/characters/`; one of those
+  `Pack::built_in`). The figure is Spati's (`spati`) or a file in `assistant/characters/`; one of those
   that offers options or animations gets `appearance` as a pal's does, and a body `make_move`. Its
   models are the AI card's.
 - **What it keeps as it is used** -- how it looks (`look.json`), its memory, the moves and poses

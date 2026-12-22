@@ -1308,7 +1308,7 @@ figure... if installed... then become selectable. doesn't that will be simpler..
 have it's own [voice] and personality." -- "The pal become too center in screen." -- "I thought the
 other session just build the 3d model and change needed.. not positioning the 3d model in screen."
 
-- **Pixel is the built-in pal** (`pack::Pack::pixel`), first in SpatiPal's Pal line, where None
+- **Pixel is the built-in pal** (`pack::Pack::built_in`), first in SpatiPal's Pal line, where None
   was: its name, personality, figure and voice are SpatiPal's own settings, left as they were, its
   chats those had with no pal; the choice kept as before, so the one made stays made. Each pal
   installed has its own name, personality, figure and voice -- one its folder leaves out is the
@@ -1791,6 +1791,67 @@ answered, with the narrow access too.
   element covered by another is pressed where it is, as a person would press the cover; double
   and right clicks by element; a file chooser or a new window opened by a press; the Mac and the
   phone, where only the unit tests ran.
+
+### Spati, the assistant Spatiand comes with (2026-12-22)
+
+The owner: "I am thinking we made a new default assistant, neutral gender", in place of Pixel; and,
+shown a sketch of it, "Build spatial as default replace pixel" (read as Spati: the name the sketch
+carried). What it is and what its figure can do is in [spatipal-pals.md](spatipal-pals.md), "Spati,
+the built-in pal". How it came in:
+
+- **Nobody's model.** The figure is drawn by Spatiand's own code each time the room starts
+  (`crates/spatiand-figure/src/spati/`, 93 ms on deepmagpie, once): cubes, glasses, a face, 23
+  animations. Searched for before it was built, 2026-12-22: no assistant called Spati and no figure
+  that looks like it was found. That is a search, not a lawyer's answer.
+- **The same on every machine.** The room's code for it is the core's, and the Beam Pro's and the
+  Mac's rooms compile the same files; there is nothing to install beside the programs.
+- **Pixel's settings become Spati's, once**, where they were never changed
+  (`store::since_pixel`); a name, a personality, a voice or a figure the buddy chose stays. Machines
+  that share their settings may be of two builds for a while: an older one goes on being Pixel with
+  what it finds, and changes nothing back.
+- **Its voice** was chosen by measure, from 60 descriptions said by hemera: 170 Hz, midway between
+  its man's and its woman's.
+- **SpatiPal's list of chats is a little wider**: "Everyday" was cut to "Every..." beside its time.
+- **What it is doing is told in more words** (`work.rs`): beside thinking, working and the rest, the
+  room is told the kind of work -- `search`, `music`, `weather` -- from the tool in use and from
+  what was asked, so that it holds up a magnifier while it looks something up. A pal's figure with
+  an animation of that name does the same; one without goes on as before.
+
+**Its name, heard.** Whisper knows no "Spati", and its prompt is where it learns names. A hundred
+calls in ten voices, half of them Indonesian, and 71 sounds that are no words (clicks, a door, a
+hum, one word shouted), as SpatiPal hears them:
+
+| | calls taken | the name made up from a noise |
+|---|---|---|
+| The prompt as it was ("Spati, buka browser. Spati, can you check the log?") | 87 | 2 |
+| Now: "Hei Spati, layangannya biru. Spati, the kite is blue." | **98** | 1 |
+| English alone, as it was (of 50) | 43 | 2 |
+| English alone, now (of 50) | **50** | 3 |
+| Pixel, as it was | 88 | 0 |
+| Pixel, now | **99** | 0 |
+| Nova (a made-up pal), now | 93 | 0 |
+
+- **What the name is called with in the prompt is something nobody asks**, a kite. Whisper given
+  noise reads its prompt back; "Spati, buka browser" read back was a request, and the guard against
+  it dropped the same words really said (7 of the 13 not taken). What is read back now is dropped by
+  `READ_BACK`, and no one misses it. The rest of what was said is written as well as before: called
+  Pixel, the words after the name came exactly as said in 79 of a hundred before and in 77 now.
+- The word made up from a noise is one shouted "Party!", which Whisper hears as "Spati!" with any
+  prompt. It listens then, and nothing else.
+- **The applications are not it**: "Spati Mesh is slow" is written apart as often as not, and calls
+  nobody (`APPLICATIONS`); "spatial" and "spotty" are its name only after a greeting or set apart.
+  Of 72 sentences that only sound near, 7 wake it (20 with the old rule; Pixel 0).
+- `made_up()`'s other guards, the answers awaited and the follow-ups are as they were.
+
+Tested: `spatiand-figure` (its shape, skeleton, moves), `store.rs` (what was Pixel's), `pack.rs`
+(what it offers), `ears.rs` (its name), `work.rs`; with the real model
+(`the_real_model_as_spati_is_itself_and_does_what_spatis_figure_can`: 20 requests, three times each,
+"who are you", "are you a boy or a girl", a dance, red glasses, a sad face, and plain questions that
+move nothing: 59 of the 60 as wished, and one "joget dong" had a dance made rather than take its own);
+and every case of `tools/spatipal-e2e.py` with it as the pal, but those that need the real model.
+The Mac's room and SpatiPal were type-checked for macOS from deepmagpie, not built or run there. Not
+yet: seen in the glasses, its voice listened to by a person, or its name called by one in a room --
+the voices above are hemera's.
 
 ## Dictation with no room
 

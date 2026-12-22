@@ -1840,7 +1840,7 @@ fn close_the_window(state: &Spatiand, windows: &[crate::scene::WindowQuad]) {
 /// sending: enter, motion in surface pixels, press, release.
 /// The window the harness acts on: the one opened first, or with `SPATIAND_WINDOW=<text>` the first opened whose
 /// title is that text, else contains it — so one of several remote windows can be clicked and photographed, and
-/// SpatiPal's, which is called by its pal's name, "Spati", beside a SpatiQuill.
+/// SpatiPal's, which is called by its pal's name, "Spati", beside a SpatiQuill. `=<text>` is that title alone.
 fn chosen_window<'a>(
     state: &Spatiand,
     windows: &'a [crate::scene::WindowQuad],
@@ -1852,10 +1852,11 @@ fn chosen_window<'a>(
     match std::env::var("SPATIAND_WINDOW") {
         Ok(wanted) => {
             let wanted = wanted.to_lowercase();
+            let (alone, wanted) = wanted.strip_prefix('=').map_or((false, wanted.as_str()), |w| (true, w));
             let titled = |is: fn(&str, &str) -> bool| {
-                windows.iter().filter(|w| state.title_of(&w.window).is_some_and(|t| is(&t.to_lowercase(), &wanted))).min_by_key(opened)
+                windows.iter().filter(|w| state.title_of(&w.window).is_some_and(|t| is(&t.to_lowercase(), wanted))).min_by_key(opened)
             };
-            titled(|t, wanted| t == wanted).or_else(|| titled(|t, wanted| t.contains(wanted)))
+            titled(|t, wanted| t == wanted).or_else(|| if alone { None } else { titled(|t, wanted| t.contains(wanted)) })
         }
         Err(_) => windows.iter().min_by_key(opened),
     }

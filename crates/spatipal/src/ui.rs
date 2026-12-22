@@ -438,8 +438,9 @@ impl Window {
             self.question_shown = Some(shown);
         }
 
-        // The chats, down the left.
-        let side = all.take_left((all.w * 0.26).clamp(260.0, 420.0));
+        // The chats, down the left: "Everyday" whole beside "Today 22:33" in the window as it
+        // opens (at 0.26 of it the name was cut, seen 2026-12-22).
+        let side = all.take_left((all.w * 0.3).clamp(300.0, 440.0));
         all.take_left(24.0);
         let rows: Vec<Row> = view
             .chats
@@ -932,7 +933,7 @@ impl Window {
         let p = view.pack;
         // An installed pal's own lines are its folder's: changed here and written there, unless
         // its files cannot be written; its figure is the file its folder has.
-        if !p.is_pixel() && is_the_pals(line) {
+        if !p.is_built_in() && is_the_pals(line) {
             if line == Line::Figure {
                 return Some(Want::Note(format!("A pal's figure is the file its pal.json names, in assistant/pals/{}: change it there.", p.folder)));
             }
@@ -1078,7 +1079,7 @@ fn value(line: Line, view: &View) -> String {
     let s = view.settings;
     let p = view.pack;
     match line {
-        Line::Pal => match (p.is_pixel(), s.pal.is_empty()) {
+        Line::Pal => match (p.is_built_in(), s.pal.is_empty()) {
             (true, true) if view.pals.is_empty() => format!("{} (built in; others: docs/spatipal-pals.md)", s.name),
             (true, true) => format!("{} (built in)", s.name),
             // Chosen, but its folder could not be read: the built-in one, until it can.
@@ -1090,10 +1091,10 @@ fn value(line: Line, view: &View) -> String {
         Line::Shown => if s.shown { "Shown".into() } else { "Hidden (still listening)".into() },
         Line::Name => s.name.clone(),
         // A private pal's is not on show: pressed, it is there to change.
-        Line::Persona if !p.is_pixel() && p.about.private => "Its own (private)".into(),
+        Line::Persona if !p.is_built_in() && p.about.private => "Its own (private)".into(),
         Line::Persona if s.persona.trim().is_empty() => "None".into(),
         Line::Persona => short(&flat(&s.persona)),
-        Line::Figure if p.is_pixel() => if s.character == crate::store::BUILT_IN { SPATI.into() } else { s.character.clone() },
+        Line::Figure if p.is_built_in() => if s.character == crate::store::BUILT_IN { SPATI.into() } else { s.character.clone() },
         Line::Figure => match &p.figure {
             Some(_) => format!("{} (its folder's)", p.about.figure.trim()),
             None => format!("{SPATI} (none in its folder)"),
@@ -1314,7 +1315,7 @@ mod tests {
         let chats: Vec<Chat> = ["a", "b"].iter().map(|id| Chat { id: id.to_string(), ..Default::default() }).collect();
         let settings = Settings::default();
         let root = pals_root("delete");
-        let pixel = crate::pack::Pack::pixel_at(&root, &settings);
+        let spati = crate::pack::Pack::built_in_at(&root, &settings);
         let view = View {
             chats: &chats,
             current: Some(1),
@@ -1330,7 +1331,7 @@ mod tests {
             voices: &[],
             makers: &[],
             characters: &[],
-            pack: &pixel,
+            pack: &spati,
             pals: &[],
             remembers: "",
             memory: &[],
@@ -1360,9 +1361,9 @@ mod tests {
         let chats: Vec<Chat> = ["a", "b"].iter().map(|id| Chat { id: id.to_string(), ..Default::default() }).collect();
         let settings = Settings::default();
         let root = pals_root("coming");
-        let pixel = crate::pack::Pack::pixel_at(&root, &settings);
+        let spati = crate::pack::Pack::built_in_at(&root, &settings);
         let answering = Answering { turn: 1, chat: "b".into(), text: "So far".into(), ..Default::default() };
-        let mut view = view(&settings, &pixel, &[], &[]);
+        let mut view = view(&settings, &spati, &[], &[]);
         view.chats = &chats;
         view.answering = Some(&answering);
         // Asked in b, and b is open: shown.
@@ -1381,8 +1382,8 @@ mod tests {
         assert!(w.ask_to_forget("a".into()).is_none());
         let settings = Settings::default();
         let root = pals_root("bin");
-        let pixel = crate::pack::Pack::pixel_at(&root, &settings);
-        let view = view(&settings, &pixel, &[], &[]);
+        let spati = crate::pack::Pack::built_in_at(&root, &settings);
+        let view = view(&settings, &spati, &[], &[]);
         assert!(w.input(key(Key::Escape), &view).is_none());
         assert!(w.asking.is_none());
     }
@@ -1425,9 +1426,9 @@ mod tests {
         std::fs::create_dir_all(root.join("mira")).unwrap();
         std::fs::write(root.join("mira").join("pal.json"), r#"{"name": "Mira"}"#).unwrap();
         let settings = Settings::default();
-        let pixel = crate::pack::Pack::pixel_at(&root, &settings);
+        let spati = crate::pack::Pack::built_in_at(&root, &settings);
         let pals = vec!["mira".to_string()];
-        let v = view(&settings, &pixel, &pals, &[]);
+        let v = view(&settings, &spati, &pals, &[]);
         assert_eq!(value(Line::Pal, &v), "Spati (built in)");
         assert!(!LINES.iter().flat_map(|(_, l)| l.iter()).any(|l| value(*l, &v).starts_with("None (")));
         // Chosen: the built-in one, then the pal, then the built-in one again.
@@ -1441,12 +1442,12 @@ mod tests {
         let Some(Want::Keep(s)) = w.choose_line(Line::Pal, &v) else { panic!("the pal line should choose") };
         assert_eq!(s.pal, "");
         // The built-in one alone: said so, and how to have another.
-        let v = view(&settings, &pixel, &[], &[]);
+        let v = view(&settings, &spati, &[], &[]);
         assert!(value(Line::Pal, &v).starts_with("Spati (built in"));
         assert!(matches!(w.choose_line(Line::Pal, &v), Some(Want::Note(n)) if n.contains("assistant/pals/")));
         // A pal chosen whose folder cannot be read: said so; the built-in one is used meanwhile.
         let gone = Settings { pal: "gone".into(), ..Settings::default() };
-        let v = view(&gone, &pixel, &pals, &[]);
+        let v = view(&gone, &spati, &pals, &[]);
         assert_eq!(value(Line::Pal, &v), "gone cannot be read");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1480,9 +1481,9 @@ mod tests {
         assert_eq!(kept.persona, shown.persona);
         assert_eq!(unflat("a\u{b6}b \u{b6} c"), "a\nb\nc");
         // The built-in one's figure is chosen here, among the room's.
-        let pixel = crate::pack::Pack::pixel_at(&root, &settings);
+        let spati = crate::pack::Pack::built_in_at(&root, &settings);
         let characters = vec![crate::store::BUILT_IN.to_string(), "hero.vrm".to_string()];
-        let v = View { characters: &characters, ..view(&settings, &pixel, &[], &[]) };
+        let v = View { characters: &characters, ..view(&settings, &spati, &[], &[]) };
         assert_eq!(value(Line::Figure, &v), "Spati");
         let Some(Want::Keep(s)) = w.choose_line(Line::Figure, &v) else { panic!("the built-in one's figure should step") };
         assert_eq!(s.character, "hero.vrm");
@@ -1523,7 +1524,7 @@ mod tests {
     fn a_service_is_added_turned_signed_in_to_and_removed_at_the_second_press() {
         use spatipal_core::mcp::{Change, Shown};
         let settings = Settings::default();
-        let pack = crate::pack::Pack::pixel(&settings);
+        let pack = crate::pack::Pack::built_in(&settings);
         let mut v = view(&settings, &pack, &[], &[]);
         let services = [Shown { name: "mail".into(), what: "mail.example".into(), on: true, asks: true, tools: 3, trouble: String::new(), signed_in: false }];
         v.services = &services;

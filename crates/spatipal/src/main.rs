@@ -1,6 +1,6 @@
 //! SpatiPal: Spatiand's assistant (`docs/ai-integrations.md`).
 //!
-//! A voice, ears and hands in the room. It hears its name ("Hei Pixel, ..."), answers aloud from
+//! A voice, ears and hands in the room. It hears its name ("Hei Spati, ..."), answers aloud from
 //! where its figure stands, and does what it is asked with the room's windows as the buddy
 //! would -- reads them, looks at them, clicks, scrolls, types -- through the room's assistant
 //! protocol, which the room opens to this process alone. The everyday model is a small one; what
@@ -1818,7 +1818,7 @@ impl Pal {
 
     fn keep(&mut self, settings: Settings) {
         // An installed pal's own lines go into its folder; SpatiPal's settings keep the rest,
-        // and Pixel's own as they are. Pixel's own are SpatiPal's settings.
+        // and Spati's own as they are. Spati's own are SpatiPal's settings.
         let written = match self.pack.edit(&settings, &self.settings) {
             Ok(written) => written,
             Err(why) => {
@@ -1889,7 +1889,7 @@ impl Pal {
         let pal_changed = saved.pal != self.saved.pal;
         self.saved = saved;
         let before = self.settings.clone();
-        // Read again as it is now: another pal, its files just written, or Pixel's settings.
+        // Read again as it is now: another pal, its files just written, or Spati's settings.
         self.load_pack();
         if pal_changed {
             self.held_since_kept();
@@ -1980,11 +1980,11 @@ impl Pal {
         self.pack.ai_over(&self.ai)
     }
 
-    /// The pal chosen in the settings, read -- Pixel, or an installed one; Pixel too while the
+    /// The pal chosen in the settings, read -- Spati, or an installed one; Spati too while the
     /// one chosen cannot be read -- and with it what is said kept out of the log or not.
     fn load_pack(&mut self) {
         self.pack = match self.saved.pal.trim() {
-            "" => pack::Pack::pixel(&self.saved),
+            "" => pack::Pack::built_in(&self.saved),
             folder => match pack::Pack::load(folder) {
                 Ok(p) => {
                     log::info!(
@@ -1999,7 +1999,7 @@ impl Pal {
                 }
                 Err(why) => {
                     self.say_trouble(&format!("The pal {folder} could not be read: {why}"));
-                    pack::Pack::pixel(&self.saved)
+                    pack::Pack::built_in(&self.saved)
                 }
             },
         };
@@ -2057,7 +2057,7 @@ impl Pal {
             return;
         }
         let folder = self.pack.folder.clone();
-        let read = if self.pack.is_pixel() { Ok(pack::Pack::pixel(&self.saved)) } else { pack::Pack::load(&folder) };
+        let read = if self.pack.is_built_in() { Ok(pack::Pack::built_in(&self.saved)) } else { pack::Pack::load(&folder) };
         match read {
             Ok(_) => {
                 log::info!("pal {}: its files changed: read again", self.pack.key());
@@ -2121,7 +2121,7 @@ impl Pal {
             Ok(moves::Asked::Make { ref name, .. }) if self.making.iter().any(|m| &m.name == name) => json!({"error": format!("{name} is being made already: a moment")}),
             Ok(moves::Asked::Make { ask, name, kind }) => {
                 log::info!("making the {} {name}: {}", kind.word(), store::quoted(&ask.prompt));
-                // Kept in the pal's own folder: Pixel's is made now, the buddy's alone, if it
+                // Kept in the pal's own folder: Spati's is made now, the buddy's alone, if it
                 // was not there yet.
                 if let Err(e) = p.own_dir() {
                     return json!({"error": format!("its folder could not be made: {e}")});
@@ -3194,7 +3194,7 @@ fn main() {
             ready: false,
             dirty: true,
             ui: Window::new(),
-            pack: pack::Pack::pixel(&saved),
+            pack: pack::Pack::built_in(&saved),
             settings,
             saved,
             pals: pack::folders(),

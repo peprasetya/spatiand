@@ -112,7 +112,7 @@ def main():
         os.makedirs(shared, exist_ok=True)
         open(os.path.join(config, "spatiand", "prefs.toml"), "w").write('look = "light"\n')
         json.dump({"hemera": "http://127.0.0.1:9", "models": {"everyday": "nobody-1", "larger": "nobody-1"}}, open(os.path.join(shared, "ai.json"), "w"))
-        json.dump({"on": False, "name": "Pixel", "spoken": False, "listening": False, "shown": False}, open(os.path.join(shared, "assistant.json"), "w"))
+        json.dump({"on": False, "name": "Spati", "spoken": False, "listening": False, "shown": False}, open(os.path.join(shared, "assistant.json"), "w"))
         runtime = tempfile.mkdtemp(prefix="iwe-", dir="/tmp")
         os.chmod(runtime, 0o700)
         binary = os.path.join(folder, program)
