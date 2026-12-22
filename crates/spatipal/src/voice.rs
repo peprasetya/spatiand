@@ -118,6 +118,9 @@ struct Shared {
     made_turn: Condvar,
     /// The sentence being made now, to be called off by a hush ([`Voice::hush`]).
     saying: Mutex<Option<Cancel>>,
+    /// The last sentence could not be made into sound; and why, until that is told
+    /// ([`Voice::unsaid`]).
+    unsaid: Mutex<(bool, Option<String>)>,
     /// What wakes the window's thread when the voice starts or stops being heard, or has nothing
     /// more waiting to be said: its Stop and its figure's state follow that, and nothing else
     /// would wake it then.
@@ -163,6 +166,7 @@ impl Voice {
             making: Mutex::new(false),
             made_turn: Condvar::new(),
             saying: Mutex::new(None),
+            unsaid: Mutex::new((false, None)),
             wake: Mutex::new(None),
         });
         let s = shared.clone();
@@ -215,6 +219,12 @@ impl Voice {
     /// say it with ([`Voice::say`]).
     pub fn speaks(&self) -> bool {
         self.shared.spoken.load(Ordering::Relaxed) && self.has_hemera()
+    }
+
+    /// Why what it was to say could not be made into sound: once, when that begins. Then not
+    /// again until a sentence has been said.
+    pub fn unsaid(&self) -> Option<String> {
+        self.shared.unsaid.lock().unwrap().1.take()
     }
 
     /// What it said, or was about to, in the last half minute.
@@ -344,6 +354,7 @@ impl Voice {
             making: Mutex::new(false),
             made_turn: Condvar::new(),
             saying: Mutex::new(None),
+            unsaid: Mutex::new((false, None)),
             wake: Mutex::new(None),
         });
         Voice { lines, sounds, shared }
@@ -425,8 +436,18 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                     let _ = std::fs::write(&path, spatiand_voice::hemera::wav(&pcm, SPEECH_RATE));
                 }
                 let _ = sounds.send(Sound::End(cut));
-                if let Err(why) = result {
-                    log::warn!("voice: {why}");
+                match result {
+                    Ok(()) if cut_since(cut) => {}
+                    Ok(()) => *shared.unsaid.lock().unwrap() = (false, None),
+                    Err(why) => {
+                        log::warn!("voice: {why}");
+                        let mut unsaid = shared.unsaid.lock().unwrap();
+                        if !unsaid.0 {
+                            *unsaid = (true, Some(why));
+                            drop(unsaid);
+                            shared.wake();
+                        }
+                    }
                 }
                 shared.said_one();
             }

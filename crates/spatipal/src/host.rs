@@ -27,7 +27,9 @@ pub struct Host {
 
 /// What the room said of its hosts.
 pub enum Said {
-    Linked { fingerprint: String, name: String, glasses: bool },
+    /// `here`: what this device is called, for the host to be told; empty from a room that does
+    /// not say.
+    Linked { fingerprint: String, name: String, here: String, glasses: bool },
     Unlinked(String),
     /// The glasses were put on this device, or taken off, while there were links.
     Glasses(bool),
@@ -39,9 +41,9 @@ pub enum Said {
 pub fn read(said: &Value) -> Option<Said> {
     let host = said.get("host")?;
     if let Some(fingerprint) = host.get("linked").and_then(Value::as_str) {
-        let name = host.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+        let word = |key: &str| host.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
         let glasses = host.get("glasses").and_then(Value::as_bool).unwrap_or(true);
-        return Some(Said::Linked { fingerprint: fingerprint.to_string(), name, glasses });
+        return Some(Said::Linked { fingerprint: fingerprint.to_string(), name: word("name"), here: word("here"), glasses });
     }
     if let Some(fingerprint) = host.get("unlinked").and_then(Value::as_str) {
         return Some(Said::Unlinked(fingerprint.to_string()));
@@ -154,8 +156,12 @@ impl Hosts {
     }
 }
 
-/// This device's name, as a host is told it.
-pub fn device_name() -> String {
+/// This device's name, as a host is told it: the room's word for it (`here`) -- it knows what a
+/// phone is called, whose system answers "localhost" --, else the system's.
+pub fn device_name(here: &str) -> String {
+    if !here.is_empty() {
+        return here.to_string();
+    }
     let mut buffer = [0u8; 256];
     // SAFETY: a buffer of the length said, which the call fills with a C string.
     let ok = unsafe { libc::gethostname(buffer.as_mut_ptr() as *mut libc::c_char, buffer.len() - 1) } == 0;
@@ -170,7 +176,9 @@ mod tests {
 
     #[test]
     fn the_rooms_words_about_hosts_are_read_and_others_passed_over() {
-        assert!(matches!(read(&json!({"host": {"linked": "ab", "name": "alder", "glasses": false}})), Some(Said::Linked { glasses: false, .. })));
+        assert!(matches!(read(&json!({"host": {"linked": "ab", "name": "alder", "glasses": false}})), Some(Said::Linked { glasses: false, here, .. }) if here.is_empty()));
+        assert!(matches!(read(&json!({"host": {"linked": "ab", "name": "alder", "here": "Beam Pro", "glasses": true}})), Some(Said::Linked { here, .. }) if device_name(&here) == "Beam Pro"));
+        assert!(!device_name("").is_empty());
         assert!(matches!(read(&json!({"host": {"unlinked": "ab"}})), Some(Said::Unlinked(fp)) if fp == "ab"));
         assert!(matches!(read(&json!({"host": {"glasses": false}})), Some(Said::Glasses(false))));
         assert!(matches!(read(&json!({"host": {"from": "ab", "said": {"Holder": {"holder": true}}}})), Some(Said::From(_, Down::Holder { holder: true }))));

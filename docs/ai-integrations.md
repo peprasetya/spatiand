@@ -1760,6 +1760,17 @@ voice's sound, the model that turns words into a move, and the warming of models
 engine on the device, all of them off while no host holds the session. Carrying the sound through
 the host instead is not built.
 
+**A host on, and hemera out of reach** (2026-12-23). A device finds the two by addresses of their
+own: a phone at home with Tailscale off has its host by the home address and not hemera, known by its
+Tailscale one. Nothing said is written down then, its name no more than the rest, and until now
+nothing said so: the figure stood there as if it listened, and only the log had the reason. Now the
+ears tell of the first phrase that is lost, whatever it was about (`ears::Heard::Unwritten`): beside
+its name in the window "cannot hear you", with the reason below; with the window closed the reason is
+on the room's card; and the figure no longer listens. Each phrase is still sent, and the first one
+written down takes it all back: nothing looks for hemera by the clock. A sentence that cannot be made
+into sound is told of in the same way (`Voice::unsaid`), once, and never in place of a reminder's
+card. The rig's case `unheard` has both.
+
 **Long messages** (`spatiand_assist_v1` version 2). A question to the room is one Wayland message,
 some 4000 bytes, and so was what the room tells its assistant. A conversation said whole to a host
 is longer after about ten turns, a picture always: found by the rig's `chords` case, where the

@@ -79,9 +79,11 @@ pub enum Heard {
     Interrupted,
     /// A phrase was heard and let go: not meant for it, not words, or not written.
     LetGo,
-    /// What was said to it could not be written (Whisper or hemera failing): for the window's
-    /// trouble line.
-    Trouble(String),
+    /// What is said cannot be written down, and why: hemera is out of reach, or refuses. Told of
+    /// the first phrase it happens to, whatever that was about -- whether its name was said is just
+    /// what writing it down would have told --, and after that only of what was said to it, once a
+    /// minute. `None`: something was written down again.
+    Unwritten(Option<String>),
 }
 
 /// What the ears are doing.
@@ -328,6 +330,7 @@ pub fn start(
                 next: None,
                 written: None,
                 waiting: None,
+                unwritten: false,
                 troubled: None,
             };
             ears.run(said_rx);
@@ -531,7 +534,9 @@ struct Judge {
     /// A phrase waiting for its job's text: the job, when it began and ended, how long it was,
     /// whether its draft is what is written.
     waiting: Option<(u64, Instant, Instant, f32, bool)>,
-    /// When the window was last told that writing failed: not more than once a minute.
+    /// The last phrase could not be written down ([`Heard::Unwritten`]).
+    unwritten: bool,
+    /// When the window was last told so: not more than once a minute.
     troubled: Option<Instant>,
 }
 
@@ -648,7 +653,8 @@ impl Judge {
         let Some((job, began, ended, seconds, drafted)) = self.waiting.take() else { return true };
         let Some((_, text)) = self.written.take().filter(|(done, _)| *done == job) else { return true };
         log::info!(
-            "ears: {seconds:.1} s of speech written {:.2} s after it ended{}",
+            "ears: {seconds:.1} s of speech {} {:.2} s after it ended{}",
+            if text.is_ok() { "written" } else { "not written," },
             ended.elapsed().as_secs_f32(),
             if drafted { ", from its draft" } else { "" }
         );
@@ -662,6 +668,9 @@ impl Judge {
         let now = if self.hearing { Ear::Hearing } else { Ear::Quiet };
         let called = self.name.lock().unwrap().clone();
         let awaiting = self.conversation.awaiting();
+        if text.is_ok() && std::mem::take(&mut self.unwritten) && !self.tell(Heard::Unwritten(None)) {
+            return false;
+        }
         let text = match text {
             Ok((t, sure)) => match made_up(&t, seconds, sure, awaiting && is_answer(&t, &called)) {
                 None => t,
@@ -676,11 +685,14 @@ impl Judge {
             Err(why) => {
                 log::warn!("ears: {why}");
                 // Said to it -- the microphone's button on, or in the conversation -- and lost:
-                // the buddy is told, not left waiting for an answer.
+                // the buddy is told, not left waiting for an answer. And told once whatever was
+                // said: its name called with hemera out of reach was met with nothing at all, its
+                // figure standing there as if it listened (a phone at home, 2026-12-23).
                 let to_it = self.conversation.hears_all() || self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
-                if to_it && self.troubled.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+                let first = !std::mem::replace(&mut self.unwritten, true);
+                if first || (to_it && self.troubled.is_none_or(|at| at.elapsed() >= Duration::from_secs(60))) {
                     self.troubled = Some(Instant::now());
-                    if !self.tell(Heard::Trouble(format!("What you said could not be written down: {why}"))) {
+                    if !self.tell(Heard::Unwritten(Some(why))) {
                         return false;
                     }
                 }
@@ -1379,6 +1391,51 @@ mod tests {
         assert!(Instant::now() + FOLLOW_UP - Duration::from_millis(100) <= until);
         assert!(Instant::now() + FOLLOW_UP + Duration::from_millis(100) > until);
         assert!(c.open(&voice));
+    }
+
+    /// Hemera out of reach: the buddy is told at the first phrase lost, whatever it was about, and
+    /// not at every one; and again after something was written down.
+    #[test]
+    fn a_phrase_that_cannot_be_written_down_is_told_of_once_until_one_is() {
+        let (heard, told) = channel();
+        let (written_tx, _written) = channel();
+        let settings = VoiceSettings::of(&Default::default());
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let mut judge = Judge {
+            hemera: Hemera::new(""),
+            terms: Arc::new(Mutex::new(spatiand_voice::glossary::Terms::open(&settings))),
+            settings,
+            name: Arc::new(Mutex::new("Spati".into())),
+            voice,
+            conversation: Arc::new(Conversation::new()),
+            stopped: Default::default(),
+            heard,
+            wake: Box::new(|| {}),
+            written_tx,
+            hearing: false,
+            writing: None,
+            next: None,
+            written: None,
+            waiting: None,
+            unwritten: false,
+            troubled: None,
+        };
+        let mut say = |text: Result<&str, &str>| {
+            let now = Instant::now();
+            assert!(judge.judge(text.map(|t| (t.to_string(), 0.9)).map_err(str::to_string), now, now, 2.0));
+            told.try_iter().filter(|h| !matches!(h, Heard::Ear(_) | Heard::LetGo)).collect::<Vec<_>>()
+        };
+        let lost = || Heard::Unwritten(Some("hemera could not be reached".into()));
+        assert_eq!(say(Err("hemera could not be reached")), [lost()], "its name may have been in it");
+        assert!(say(Err("hemera could not be reached")).is_empty(), "told already");
+        let again = say(Ok("Spati, what time is it?"));
+        assert!(matches!(again.as_slice(), [Heard::Unwritten(None), Heard::Asked { text, .. }] if text == "what time is it?"), "{again:?}");
+        // In the conversation now, and lost: told, and for the minute after not again.
+        assert_eq!(say(Err("hemera could not be reached")), [lost()]);
+        assert!(say(Err("hemera could not be reached")).is_empty());
+        assert_eq!(say(Ok("so what did the vet say about the cat")).first(), Some(&Heard::Unwritten(None)));
+        assert!(say(Ok("nothing much")).iter().all(|h| !matches!(h, Heard::Unwritten(_))), "written all along");
     }
 
     #[test]

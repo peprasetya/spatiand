@@ -58,6 +58,10 @@ const HOST_GONE: &str = "The host that was answering is out of reach. What it ha
 /// The owner, 2026-12-19: "No host available, spatipal disabled. I will not make local ai,
 /// especially on beam-pro." The mind is a host's and nowhere else.
 const NO_HOST: &str = "None of your hosts is on. SpatiPal's mind is kept by a host: start Spatiand's host on one of your computers.";
+/// Beside its name in place of "listening for its name", while nothing said is written down.
+const UNHEARD: &str = "cannot hear you \u{2014} what is said could not be written down";
+/// How long the room keeps the card up (`crate::assist::notice` there).
+const CARD_UP: Duration = Duration::from_secs(60);
 
 struct Pal {
     app: App,
@@ -165,6 +169,11 @@ struct Pal {
     mic_by: Option<String>,
     /// The line that says so, in place of "listening".
     mic_in_use: Option<String>,
+    /// What is said cannot be written down, so nothing is heard for as long as the ears are on:
+    /// hemera is out of reach, or refuses (`Heard::Unwritten`).
+    unwritten: bool,
+    /// When the room's card was last given a line of its own ([`Pal::card`]).
+    card_at: Option<Instant>,
     name: Arc<Mutex<String>>,
     /// Wakes the window's thread from any other: the SDK's ([`App::waker`]), which `wait` sleeps on.
     waker: spatiand_app::Waker,
@@ -228,6 +237,7 @@ macro_rules! view {
             listening: $pal.settings.hear_all && $pal.ears.is_some(),
             look: $pal.look,
             status: match $pal.crafting.as_ref().filter(|_| matches!($pal.state, "idle" | "listening" | "checking" | "attentive")).or($pal.mic_in_use.as_ref()) {
+                None if $pal.ears.is_some() && $pal.unwritten && matches!($pal.state, "idle" | "checking") => UNHEARD,
                 Some(line) if $pal.crafting.as_ref() == Some(line) || (($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf && matches!($pal.state, "idle" | "listening" | "checking" | "attentive" | "hearing" | "transcribing")) => line.as_str(),
                 _ => status($pal.state, ($pal.settings.listening || $pal.settings.hear_all) && !$pal.deaf, $pal.settings.hear_all),
             },
@@ -766,6 +776,7 @@ impl Pal {
                     return;
                 };
                 let waker = self.waker.clone();
+                self.unwritten = false;
                 self.ears = Some(ears::start(
                     microphone,
                     VoiceSettings::of(&self.ai).in_folder(&store::shared()),
@@ -800,6 +811,24 @@ impl Pal {
         }
         self.trouble = Some((said, Instant::now()));
         self.dirty = true;
+    }
+
+    /// What went wrong, shown where the buddy is: the window's line, and with the window closed the
+    /// room's card. For what cannot be said aloud, as its voice is hemera's too. Not in place of a
+    /// card that is up: it is a reminder, or what it has made, and is on no other.
+    fn trouble_shown(&mut self, why: &str) {
+        self.say_trouble(why);
+        if self.window.is_none() && !self.away && self.card_at.is_none_or(|at| at.elapsed() >= CARD_UP) {
+            if let Some((line, _)) = self.trouble.clone() {
+                self.card(&line);
+            }
+        }
+    }
+
+    /// A line of its own on the room's card, under its name.
+    fn card(&mut self, line: &str) {
+        self.card_at = Some(Instant::now());
+        let _ = self.app.room_ask(&json!({"do": "notice", "text": format!("{}\n{}", self.settings.name, line)}).to_string(), channel().0);
     }
 
     /// What went wrong with a request, shown -- and said aloud when it was asked aloud
@@ -1206,7 +1235,7 @@ impl Pal {
     fn remind(&mut self, line: &str) {
         log::info!("{}", store::quoted(line));
         self.voice.say(line);
-        let _ = self.app.room_ask(&json!({"do": "notice", "text": format!("{}\n{}", self.settings.name, line)}).to_string(), channel().0);
+        self.card(line);
         // Something it says by itself begins no conversation: what is said after needs its name.
         self.conversation.typed();
     }
@@ -1252,10 +1281,10 @@ impl Pal {
     /// What the room said of its hosts, or passed on from one.
     fn host_said(&mut self, said: host::Said) {
         match said {
-            host::Said::Linked { fingerprint, name, glasses } => {
+            host::Said::Linked { fingerprint, name, here, glasses } => {
                 log::info!("the host {name} is linked");
                 self.hosts.link(fingerprint.clone(), name, glasses);
-                self.to_host(&fingerprint, &Up::Hello { name: host::device_name(), glasses });
+                self.to_host(&fingerprint, &Up::Hello { name: host::device_name(&here), glasses });
             }
             // What a host says unasked goes where the buddy is (`service::State::active`).
             host::Said::Glasses(on) => {
@@ -1630,7 +1659,7 @@ impl Pal {
 
     fn heard(&mut self, heard: Heard) {
         // Said while another application had the microphone: for the people there, not for it.
-        if self.mic_by.is_some() && !matches!(heard, Heard::Ear(_) | Heard::LetGo | Heard::Trouble(_)) {
+        if self.mic_by.is_some() && !matches!(heard, Heard::Ear(_) | Heard::LetGo | Heard::Unwritten(_)) {
             log::info!("heard while another application uses the microphone: not taken");
             return;
         }
@@ -1645,7 +1674,15 @@ impl Pal {
             // The phrase after speaking over it came to nothing: what is heard later is not
             // checked against its voice.
             Heard::LetGo => self.interrupted = None,
-            Heard::Trouble(why) => self.say_trouble(&why),
+            Heard::Unwritten(Some(why)) => {
+                self.unwritten = true;
+                self.trouble_shown(&format!("What you said could not be written down: {why}"));
+            }
+            Heard::Unwritten(None) => {
+                log::info!("what is said is written down again");
+                self.unwritten = false;
+                self.dirty = true;
+            }
             Heard::Called => {
                 let _ = self.app.room_ask(&json!({"do": "avatar", "wave": true}).to_string(), channel().0);
                 // Its name alone: it answers, and listens for what comes next without it --
@@ -2298,8 +2335,10 @@ impl Pal {
     /// conversation lapses.
     fn tend_mood(&mut self) {
         // Only with ears is a follow-up heard: without them -- not listening, or no hemera to
-        // write what is heard -- an answer does not leave it "listening" for more.
-        let engaged = self.ears.is_some() && self.conversation.open(&self.voice);
+        // write what is heard, or one out of reach -- an answer does not leave it "listening" for
+        // more; nor does it stand there listening for its name when nothing said is written down.
+        let hears = self.ears.is_some() && !self.unwritten;
+        let engaged = hears && self.conversation.open(&self.voice);
         let heard_out = self.finished_at.map(|at| self.voice.quiet_at().map_or(at, |q| q.max(at)));
         let state = match (&self.answering, self.ear) {
             _ if self.voice.speaking() => "talking",
@@ -2313,7 +2352,7 @@ impl Pal {
             (None, Ear::Writing) => "checking",
             (None, _) if heard_out.is_some_and(|at| at.elapsed() < Duration::from_millis(1200)) => "happy",
             (None, _) if engaged => "attentive",
-            (None, _) if self.ears.is_some() => "listening",
+            (None, _) if hears => "listening",
             (None, _) => "idle",
         };
         // And the kind of work, for a figure with a picture of it (`work`).
@@ -2563,6 +2602,10 @@ impl Pal {
             if let Ok(voices) = self.lists.try_recv() {
                 self.voices = voices;
                 self.dirty = true;
+            }
+            // A sentence that could not be made into sound: nobody hears that, so it is shown.
+            if let Some(why) = self.voice.unsaid() {
+                self.trouble_shown(&format!("It could not be said aloud: {why}"));
             }
             // Started again: the one running shows its window.
             let asked = self.listener.as_ref().map(instance::Listener::asked).unwrap_or_default();
@@ -3267,6 +3310,8 @@ fn main() {
             deaf: false,
             mic_by: None,
             mic_in_use: None,
+            unwritten: false,
+            card_at: None,
             name,
             waker,
             listener,

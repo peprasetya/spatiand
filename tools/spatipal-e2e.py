@@ -101,6 +101,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               outside it held until the yes; a file kept on the host when asked there; a key
               refused; and a task with nobody in the room writing in the host's own home
     nohost    no host on: asked, SpatiPal says so; no model asked, nothing kept, no listening
+    unheard   a host on, and hemera out of reach (a phone with no way to it): told once that what is said
+              could not be written down, and why -- in the window, or on the room's card with the
+              window closed; heard again when hemera is back. The same of what it cannot say aloud,
+              but never in place of a reminder's card
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
               answered and kept by the host; a second device shown the conversation and going
@@ -683,10 +687,22 @@ class Hemera:
                 if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
                     super().handle_error(request, address)
 
-        self.server = Server(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
-        self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        def serve(port):
+            self.server = Server(("127.0.0.1", port), Handler)
+            self.server.daemon_threads = True
+            self.port = self.server.server_address[1]
+            threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.serve = serve
+        serve(0)
+
+    def away(self):
+        """Out of reach: nobody at its port, as with its machine off or no way to it."""
+        self.server.shutdown()
+        self.server.server_close()
+
+    def back(self):
+        """There again, at the same address."""
+        self.serve(self.port)
 
     def small(self):
         """The model asked, as hemera lists it: with the real one, what the real hemera says of
@@ -1056,6 +1072,24 @@ def main():
                 pass
             time.sleep(0.2)
         return False
+
+    def talking(path, seconds):
+        """A WAV file for the microphone (SPATIAND_LISTEN_WAV): a voice-like sound for a second and
+        a half, a second and a half of quiet, over and over."""
+        import math, random, struct, wave
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            rng = random.Random(7)
+            frames = bytearray()
+            for i in range(16000 * seconds):
+                t = i / 16000
+                on = (t % 3.0) < 1.5
+                v = (0.35 * math.sin(2 * math.pi * 180 * t) * (0.6 + 0.4 * math.sin(2 * math.pi * 4 * t)) + 0.1 * (rng.random() - 0.5)) if on else 0.002 * (rng.random() - 0.5)
+                frames += struct.pack("<h", int(max(-1, min(1, v)) * 32767))
+            w.writeframes(bytes(frames))
+        return path
 
     host_bin = os.path.join(target, "spatiand-host")
     hosts = {}
@@ -2913,21 +2947,7 @@ def main():
     # ---- micuse: while another application records from the microphone, the room gives the
     # assistant none of it, and the window says why it is not listening; after, it hears again.
     if want("micuse"):
-        import math, random, struct, wave
-        spoken = os.path.join(work, "micuse-talk.wav")
-        with wave.open(spoken, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(16000)
-            rng = random.Random(7)
-            frames = bytearray()
-            # A voice-like sound for a second and a half, a second and a half of quiet, for 48 s.
-            for i in range(16000 * 48):
-                t = i / 16000
-                on = (t % 3.0) < 1.5
-                v = (0.35 * math.sin(2 * math.pi * 180 * t) * (0.6 + 0.4 * math.sin(2 * math.pi * 4 * t)) + 0.1 * (rng.random() - 0.5)) if on else 0.002 * (rng.random() - 0.5)
-                frames += struct.pack("<h", int(max(-1, min(1, v)) * 32767))
-            w.writeframes(bytes(frames))
+        spoken = talking(os.path.join(work, "micuse-talk.wav"), 48)
         began = time.time()
         run("micuse", ["wait:16", "window:Spati", f"dump:{p('micuse', 'busy')}", "wait:26", "window:Spati", f"dump:{p('micuse', 'free')}"],
             script=[], clients=(), environment={"SPATIAND_LISTEN_WAV": spoken, "SPATIAND_MIC_USE": "0:Made-up Meeting,24:"}, settings={"listening": True})
@@ -2942,6 +2962,50 @@ def main():
         # (The room's clock is the log's; the stand-in's is this script's: 24 s after the room
         # began to listen is some seconds more after `began`.)
         check(f"micuse: nothing said meanwhile was sent to be written down, and what was said after was (at {heard} s)", bool(heard) and min(heard) > 24)
+
+    # ---- unheard: a host on and hemera out of reach, as on a phone with no way to it: nothing
+    # said can be written down, so its name is not heard either. It says so, once.
+    if want("unheard"):
+        spoken = talking(os.path.join(work, "unheard-talk.wav"), 60)
+
+        def comes_back(c):
+            c["hemera"].away()
+            if log_has(c["pal_log"], "could not be written down"):
+                time.sleep(14)
+            c["hemera"].back()
+
+        # (With its window closed another application is there: the snapshot room runs its steps
+        # once there is a window.)
+        shown = ["wait:10", "window:Spati", f"dump:{p('unheard-window', 'away')}", "wait:22", "window:Spati", f"dump:{p('unheard-window', 'back')}"]
+        for name, steps, clients in (("unheard", start + ["wait:34"], ("quill",)), ("unheard-window", shown, ())):
+            run(name, steps, script=[], clients=clients, environment={"SPATIAND_LISTEN_WAV": spoken}, settings={"listening": True}, background=name == "unheard", during=comes_back)
+            lost = [l for l in results[name]["pal"].splitlines() if "ears: hemera at" in l]
+            told = pal_lines(name, "What you said could not be written down")
+            again = pal_lines(name, "what is said is written down again")
+            check(f"{name}: of {len(lost)} phrases lost the buddy is told once, and why ({[l.split('] ', 1)[-1] for l in told]})", len(lost) >= 2 and len(told) == 1 and "could not be reached" in told[0])
+            check(f"{name}: and it hears again when hemera is back ({len(again)}, {len(results[name]['hemera'].heard_at)} written)", len(again) == 1 and bool(results[name]["hemera"].heard_at))
+        # With its window closed nobody sees the window's line, and its voice is hemera's too.
+        card = [l.split("the card says ", 1)[1] for l in results["unheard"]["room"].splitlines() if "the card says " in l]
+        check(f"unheard: its window closed, the room's card says it ({card})", len(card) == 1 and "could not be written down" in card[0])
+        check("unheard-window: its window open, the card is left alone", "the card says " not in results["unheard-window"]["room"])
+
+        # And its voice, which is hemera's as well (the stand-in has none): told once, not for
+        # every sentence; and never in place of a reminder's card, which is on no other.
+        run("unsaid", start + talk("what is the capital of France?", 5) + ["window:Spati", f"dump:{p('unsaid', 'answered')}"] + talk("and of Italy?", 5),
+            script=[lambda m: [("text", "Paris. It has been so for long.")], lambda m: [("text", "Rome.")]], settings={"spoken": True, "continue_hours": 4})
+        told = pal_lines("unsaid", "It could not be said aloud")
+        check(f"unsaid: of {len([l for l in results['unsaid']['pal'].splitlines() if 'WARN' in l and 'voice: ' in l])} sentences without a sound the buddy is told once, and why ({[l.split('] ', 1)[-1] for l in told]})",
+              len(told) == 1 and "no speech here" in told[0])
+
+        def reminded(c):
+            if log_has(c["pal_log"], "holds the session"):
+                path = os.path.join(c["shared"], "assistant", "reminders.json")
+                open(path + ".tmp", "w").write(json.dumps([{"id": 7, "text": "stretch", "due": int(time.time()) + 3, "done": False}]))
+                os.rename(path + ".tmp", path)
+        run("unsaid-reminder", start + ["wait:20"], script=[], settings={"spoken": True}, background=True, during=reminded)
+        card = [l.split("the card says ", 1)[1] for l in results["unsaid-reminder"]["room"].splitlines() if "the card says " in l]
+        check(f"unsaid-reminder: it could not be said, and its card stays ({len(pal_lines('unsaid-reminder', 'It could not be said aloud'))}, {card})",
+              len(pal_lines("unsaid-reminder", "It could not be said aloud")) == 1 and len(card) == 1 and "stretch" in card[0])
 
     # ---- no host: SpatiPal has no mind of its own. Asked, it says so; nothing is asked of a
     # model, nothing kept, and it does not listen.

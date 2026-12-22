@@ -611,7 +611,8 @@ fn answered(reply: Result<ureq::http::Response<ureq::Body>, ureq::Error>, base: 
     match reply {
         Ok(reply) if reply.status().as_u16() >= 400 => {
             let code = reply.status().as_u16();
-            let said = json_of(reply).ok().and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string));
+            // hemera's own words are the error itself; an engine's behind it, passed on, in it.
+            let said = json_of(reply).ok().and_then(|v| v.pointer("/error/message").or_else(|| v.get("error")).and_then(Value::as_str).map(str::to_string));
             Err(said.unwrap_or_else(|| format!("hemera answered {code}")))
         }
         Ok(reply) => Ok(reply),
@@ -721,6 +722,17 @@ pub fn read_wav(bytes: &[u8]) -> Option<(Vec<i16>, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_is_told_in_the_words_it_came_with() {
+        let said = |status: u16, body: &str| {
+            let reply = ureq::http::Response::builder().status(status).body(ureq::Body::builder().data(body.to_string())).unwrap();
+            answered(Ok(reply), "http://alder:12434").unwrap_err()
+        };
+        assert_eq!(said(404, r#"{"error":"model 'x' not found"}"#), "model 'x' not found");
+        assert_eq!(said(503, r#"{"error":{"code":503,"message":"Loading model"}}"#), "Loading model");
+        assert_eq!(said(500, "oops"), "hemera answered 500");
+    }
 
     #[test]
     fn with_no_address_every_request_fails_at_once_and_says_why() {

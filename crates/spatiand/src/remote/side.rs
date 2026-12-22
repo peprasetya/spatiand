@@ -66,6 +66,12 @@ fn glasses() -> bool {
     super::GLASSES_ON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// What the assistant is told of a host that is linked: which one, and what to tell it of this
+/// device -- what it is called, and whether glasses are on.
+fn linked_with(who: &Fingerprint, name: &str) -> Value {
+    json!({"host": {"linked": who.to_string(), "name": name, "here": crate::system::machine_name(), "glasses": glasses()}})
+}
+
 /// A room that stops says so: its hosts know at once that the buddy has gone from it (a
 /// question asked there then waits for them), not after the link's silence.
 impl Drop for SideLinks {
@@ -169,7 +175,7 @@ impl SideLinks {
                     self.links.insert(link, (who, name.clone()));
                     self.list();
                     self.sides.say(link, Side::Sync(self.settings.hello()));
-                    crate::assist::tell(json!({"host": {"linked": who.to_string(), "name": name, "glasses": glasses()}}));
+                    crate::assist::tell(linked_with(&who, &name));
                 }
                 // Only hosts are dialled.
                 Event::Linked { .. } => {}
@@ -202,7 +208,7 @@ impl SideLinks {
         let glasses = glasses();
         if assistant && !self.assistant {
             for (who, name) in self.links.values() {
-                crate::assist::tell(json!({"host": {"linked": who.to_string(), "name": name, "glasses": glasses}}));
+                crate::assist::tell(linked_with(who, name));
             }
         } else if assistant && glasses != self.glasses {
             crate::assist::tell(json!({"host": {"glasses": glasses}}));
