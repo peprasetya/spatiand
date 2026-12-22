@@ -68,7 +68,16 @@ pub struct HostView {
     /// The host is locked, and shows nothing of its windows until it is unlocked there: how it
     /// is unlocked, in its own words ("Touch ID or its password"). See `spatiand_stream::Held`.
     pub held: Option<String>,
+    /// Links an application on the host asked to open, which the host sent here to be opened in
+    /// SpatiMesh (`HostMessage::OpenLink`), and nothing has opened yet: a few at most
+    /// ([`LINKS_WAITING`]). Taken by the compositor, which starts SpatiMesh; see [`open_links`].
+    pub links: Vec<String>,
 }
+
+/// How many links from one host wait for the compositor at most. It takes them every frame and a
+/// host sends no more than a few in as many seconds (the host's `links`), so this is only ever
+/// reached by a host that went on sending to a session that was not taking them.
+pub(crate) const LINKS_WAITING: usize = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Link {
@@ -321,6 +330,106 @@ fn word(text: String) {
 /// platform: a recording that stopped by itself, and why.
 pub fn room_word(text: String) {
     word(text)
+}
+
+// --- links from a host ---
+
+/// A link a host sent (`HostMessage::OpenLink`), heard on its session's thread: held again to
+/// the rule the host held it to (`spatiand_stream::control::link_may_cross`) -- a link opened on
+/// this device is this device's to judge: never a file of its own, never a program's scheme --
+/// and queued for the compositor, which opens it ([`open_links`]). One refused is said on the card.
+pub(crate) fn link_arrived(host: &str, view: &Mutex<HostView>, url: String) {
+    let said = spatiand_stream::control::link_for_log(&url);
+    let Ok(mut v) = view.lock() else { return };
+    let name = v.name.clone().unwrap_or_else(|| host.to_string());
+    match queue_link(&mut v, url) {
+        Queued::Waiting => {}
+        Queued::OldestLetGo => log::warn!("remote {host}: more links than are being opened; the oldest waiting is let go"),
+        Queued::NotOfTheWeb => {
+            drop(v);
+            log::warn!("remote {host}: it sent a link to {said} to open, which is not an address of the web; not opened");
+            word(format!("A link from {name} was not opened\nIt was not an address of the web, which is all a computer may send here"));
+        }
+    }
+}
+
+/// What became of a link a host sent.
+#[derive(Debug, PartialEq, Eq)]
+enum Queued {
+    Waiting,
+    /// Waiting, and [`LINKS_WAITING`] were already: the oldest of them was let go.
+    OldestLetGo,
+    /// Refused: see `spatiand_stream::control::link_may_cross`.
+    NotOfTheWeb,
+}
+
+fn queue_link(view: &mut HostView, url: String) -> Queued {
+    if !spatiand_stream::control::link_may_cross(&url) {
+        return Queued::NotOfTheWeb;
+    }
+    let full = view.links.len() >= LINKS_WAITING;
+    if full {
+        view.links.remove(0);
+    }
+    view.links.push(url);
+    if full {
+        Queued::OldestLetGo
+    } else {
+        Queued::Waiting
+    }
+}
+
+/// **A link an application on a host asked to open, opened here.** Once a frame, from every
+/// backend that holds hosts, as [`crate::clipboard::exchange`] is: each link a host sent
+/// ([`link_arrived`]) is opened in SpatiMesh as a link a client of the room asks for is
+/// (`own::open_link`: a SpatiMesh that is running takes it as a new tab, else it starts), and
+/// said on the card, because its tab may be in a window out of view. Nothing here moves a window
+/// or focus: SpatiMesh opens it where it opens every other.
+///
+/// The owner, 2026-12-22: "when an app offer to open a link, instead using default browser on the
+/// host, send the link to the running spatiand and open in spatimesh on device".
+pub fn open_links(remotes: &Remotes, state: &mut crate::state::Spatiand) {
+    for (host, links) in remotes.links_said() {
+        let mut opened = Vec::new();
+        let mut refused = None;
+        for url in links {
+            let site = site_of(&url);
+            let answer = crate::own::open_link(state, &url, None);
+            let error = serde_json::from_str::<serde_json::Value>(&answer)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
+            match error {
+                None => {
+                    log::info!("remote {host}: a link to {site} from an application there, opened in SpatiMesh");
+                    opened.push(site);
+                }
+                Some(why) => {
+                    log::warn!("remote {host}: a link to {site} from an application there was not opened: {why}");
+                    refused = Some(why);
+                }
+            }
+        }
+        if let Some(text) = links_word(&host, &opened, refused.as_deref()) {
+            word(text);
+        }
+    }
+}
+
+/// What the card says of the links a host sent that were just opened, or of one refused.
+fn links_word(host: &str, opened: &[String], refused: Option<&str>) -> Option<String> {
+    Some(match (refused, opened) {
+        (Some(why), _) => format!("A link from {host} was not opened\n{}", why.trim_end_matches('.')),
+        (None, []) => return None,
+        (None, [site]) => format!("{host} opened a link in SpatiMesh\n{site}: its tab may be in a window out of view"),
+        (None, many) => format!("{host} opened {} links in SpatiMesh\nTheir tabs may be in a window out of view", many.len()),
+    })
+}
+
+/// A link's host, as it is shown and logged: never the rest of it, which is where a sign-in's code
+/// is.
+fn site_of(url: &str) -> String {
+    let said = spatiand_stream::control::link_for_log(url);
+    said.split_once("://").map(|(_, host)| host.to_string()).unwrap_or(said)
 }
 
 /// What the card says of the hosts, if anything: that one the buddy asked something of is
@@ -586,6 +695,15 @@ impl Remote {
     /// A game there asked for rumble, if one has since the last look.
     fn take_rumble(&self) -> Option<(u16, u16)> {
         self.view.lock().ok()?.rumble.take()
+    }
+
+    /// The links it has sent since the last look, with what it calls itself (or what it was
+    /// added as, before it has said).
+    fn take_links(&self) -> (String, Vec<String>) {
+        match self.view.lock() {
+            Ok(mut v) => (v.name.clone().unwrap_or_else(|| self.host.clone()), std::mem::take(&mut v.links)),
+            Err(_) => (self.host.clone(), Vec::new()),
+        }
     }
 }
 
@@ -893,6 +1011,12 @@ impl Remotes {
             said.extend((local.take)().into_iter().map(|what| (local.name.to_string(), what)));
         }
         said
+    }
+
+    /// Every link the hosts have sent since the last look (`HostMessage::OpenLink`), each with
+    /// the name of the host it came from. See [`open_links`].
+    pub fn links_said(&self) -> Vec<(String, Vec<String>)> {
+        self.hosts.iter().map(Remote::take_links).filter(|(_, links)| !links.is_empty()).collect()
     }
 
     /// Pass on what the session's clipboard has to say.
@@ -1222,6 +1346,41 @@ mod tests {
         held_gone("test-mac");
         assert!(host_notice().contains("no longer connected"));
         *notice_slot() = None;
+    }
+
+    #[test]
+    fn the_card_says_a_hosts_link_was_opened_and_where_it_may_be() {
+        assert_eq!(links_word("deepMagpie", &[], None), None);
+        assert_eq!(
+            links_word("deepMagpie", &["github.com".into()], None).as_deref(),
+            Some("deepMagpie opened a link in SpatiMesh\ngithub.com: its tab may be in a window out of view")
+        );
+        assert!(links_word("deepMagpie", &["a.example".into(), "b.example".into()], None).unwrap().starts_with("deepMagpie opened 2 links in SpatiMesh\n"));
+        assert_eq!(
+            links_word("deepMagpie", &["github.com".into()], Some("SpatiMesh is not installed here.")).as_deref(),
+            Some("A link from deepMagpie was not opened\nSpatiMesh is not installed here")
+        );
+    }
+
+    #[test]
+    fn a_link_from_a_host_waits_for_spatimesh_only_if_it_is_of_the_web() {
+        let mut view = HostView::default();
+        assert_eq!(queue_link(&mut view, "https://example.com/a".into()), Queued::Waiting);
+        // Never a file of this device's, nor a program's own scheme, whatever a host sends.
+        for refused in ["file:///etc/passwd", "file:///home/deck/page.html", "claude://login", "javascript:alert(1)", "https://a.example/ --no-sandbox", ""] {
+            assert_eq!(queue_link(&mut view, refused.into()), Queued::NotOfTheWeb, "{refused:?}");
+        }
+        assert_eq!(view.links, ["https://example.com/a"]);
+        // A few wait, and no more: the oldest goes first.
+        for n in 1..LINKS_WAITING {
+            assert_eq!(queue_link(&mut view, format!("https://example.com/{n}")), Queued::Waiting);
+        }
+        assert_eq!(queue_link(&mut view, "https://example.com/last".into()), Queued::OldestLetGo);
+        assert_eq!(view.links.len(), LINKS_WAITING);
+        assert_eq!(view.links.first().map(String::as_str), Some("https://example.com/1"));
+        assert_eq!(view.links.last().map(String::as_str), Some("https://example.com/last"));
+        // What is shown of one, and logged: its host, never the rest.
+        assert_eq!(site_of("https://accounts.example.com/sign-in?code=SECRET"), "accounts.example.com");
     }
 
     #[test]

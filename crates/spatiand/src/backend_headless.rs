@@ -87,6 +87,7 @@ pub fn run(
             control.serve(&mut runtime.state);
         }
         crate::clipboard::exchange(&mut remotes, &mut runtime.state);
+        crate::remote::open_links(&remotes, &mut runtime.state);
         // Every dmabuf a client offers waits here to be answered, and holds its descriptors
         // until it is. Leaving this out held every picture a host sent for the life of the
         // session: a test run of a few hundred pastes reached the descriptor limit and took

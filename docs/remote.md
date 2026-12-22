@@ -1215,3 +1215,95 @@ serves. See `docs/ai-integrations.md`, "The mind on a host".
 
 `spatiand-host` now ends its loop on SIGTERM and SIGINT rather than being killed by them, so that
 its side links are ended and the other hosts know at once.
+
+## A link opened on a host -- 2026-12-22
+
+The owner, 2026-12-22: "spatiand-host.... when an app offer to open a link, instead using default
+browser on the host, send the link to the running spatiand and open in spatimesh on device". Until
+now an application the host started opened a link in that computer's own browser: one more window
+streamed from there, or one on a screen nobody was looking at.
+
+**What happens to a link.** Every application the host starts is handed `spatiand-host-open`, a
+program beside the host's own (`crates/spatiand-host-open`, the standard library only, so it starts
+on any machine), three ways, by `links::Links::environment` after the catalogue entry's own:
+
+- as `xdg-open`, by a folder of the host's first on `PATH` (`$XDG_RUNTIME_DIR/spatiand-host/links/bin`)
+  holding a link of that name to it: how Electron (Claude), Chromium, Qt outside KDE, Wine and most
+  scripts open a link;
+- as `$BROWSER`, which Python's `webbrowser` and many scripts read first; what it was is kept;
+- as the `Exec` of an entry that stands in for the machine's default browser by its desktop file id,
+  in a folder of the host's first in `XDG_DATA_DIRS` (`.../links/share/applications`): GIO -- GTK,
+  GNOME's applications, Firefox, Java's `Desktop.browse` -- starts the default browser's entry
+  itself and never asks `xdg-open`. The default is found as the MIME applications specification
+  says (the `mimeapps.list` files, the desktop's own first, then the associations and each data
+  folder's `mimeinfo.cache`), again at every launch, so a default changed since is followed. With no
+  browser for a scheme at all, an entry of the host's own stands in.
+
+The opener asks the running host over its control socket, `link <app> <url>`, and the host answers
+`sent` or `here <why>` (`links::decide`). Sent, the session gets `HostMessage::OpenLink` and the
+room opens it in SpatiMesh as it opens a link any client asks for (`own::open_link`: a running
+SpatiMesh takes it as a new tab), and says on the corner card that the host opened a link and on
+which site -- its tab may be in a window out of view. The same shared code on the Deck, the Beam Pro
+and the Mac (`remote::open_links`, one line in each backend's loop). Anything else -- the host keeps
+it, no host answers in a second and a half, what was asked is not one address of the web (a file,
+`mailto:`) -- the opener hands to the machine's own opener exactly as it was asked: the next
+`xdg-open` on `PATH` that is not itself, with `PATH`, `BROWSER` and `XDG_DATA_DIRS` put back as they
+were and `SPATIAND_LINKS_TURN` set. That putting back is what keeps it from going round: a real
+`xdg-open` reads `$BROWSER`, and in a GNOME session asks GIO, which would find the stand-in again;
+reached once more with the turn set the opener does not ask the host, and after three turns it
+gives up with an error. A host that took longer than the opener's patience to answer does not send
+the link afterwards: the opener has already opened it here.
+
+**Which links stay on the host, and why.** A link goes to the device only if all of these hold:
+
+- a session is attached and said it opens links: `ClientMessage::Links { opens }`, said once after
+  its `Hello`, true where SpatiMesh is installed on the device. A session built before it never
+  says it and is never sent a link (an older host passes `Links` over as unknown; an older session
+  is never sent `OpenLink`);
+- it may cross: http or https with something after it, at most 2048 bytes, nothing a command line
+  would split -- `spatiand_stream::control::link_may_cross`, the one rule both ends hold it to. The
+  device asks it again before it opens one, so a host can never have a file of the device's opened,
+  nor a program's scheme; a test in `own.rs` keeps it what SpatiMesh is given of the web from anybody;
+- its own host is not this computer's: `localhost`, `*.localhost`, 127.0.0.0/8, `::1`, 0.0.0.0, in
+  any form a browser reads (`127.1`, `0x7f000001`, percent-encoded, full-width);
+- none of its parameters (in the query or the fragment, percent-decoded once and again while that
+  changes it, three times at most) is a way back to this computer: a loopback address of the web, or
+  an address of any other scheme -- `redirect_uri=http://localhost:PORT/...`,
+  `redirect_uri=claude://...`, `com.example.app:/callback`. That is how a desktop application's
+  sign-in comes back to it, and the sign-in has to end on the computer that asked;
+- no more than five went in the last ten seconds: an application gone wild keeps its links here
+  instead of filling the device with tabs.
+
+**An application whose links should stay on the host**: `SPATIAND_LINKS=here` in its environment
+(Host settings, the application's "Environment"; in `apps.toml`, `env = [["SPATIAND_LINKS", "here"]]`).
+It is given none of the above. The catalogue entry gains no field for it, as the entry is what is
+sent to the session.
+
+**The stand-in entry is a workaround**, named as one: GIO has no way to be told "open links with
+this" for one process but the order of `XDG_DATA_DIRS`, so the host shadows the default browser's
+desktop file id for its applications alone. It cannot shadow an entry in `XDG_DATA_HOME`
+(`~/.local/share/applications`), which GIO reads first: the host says so once in its log, and those
+applications' links stay. The proper alternative is a desktop portal of the host's own
+(`org.freedesktop.portal.OpenURI`) on a session bus of its own for the applications it starts, which
+GIO, GTK 4, Qt 6 and Flatpak would all ask; it is not built.
+
+**Not covered**: Flatpak and Snap applications started by the host (they ask the desktop's portal,
+which the host cannot see); KDE's own applications in a KDE session (KIO opens the browser itself);
+the Mac as a host (its own code; it passes `Links` over); the Mac's session without glasses (2D mode:
+its hosts are the app's own link, `spatiand-mac-core`, which does not say it opens links, so their
+links stay there); a sign-in that returns by a scheme the link itself does not show (the page opens
+`claude://...` later, on the device, where nothing answers it); a program with a browser inside it
+(Chrome, Firestorm's web panels) opens its own links itself.
+
+**[verified]** on deepmagpie, 2026-12-22, by `tools/host-links-e2e.py` (a sealed host on a port of
+its own with a made-up catalogue, default browser and recording `xdg-open`; the headless room as
+the session, its SpatiMesh a stand-in that writes down what it was started with): `xdg-open`,
+Python's `webbrowser` with only `BROWSER` leading to the opener, and `gio open` with only the stand-in
+entry leading to it reached the device, and the made-up browser did not run; a loopback link (by
+`xdg-open` and by `gio`), a `redirect_uri` back to `localhost` or to `someapp://`, a link over 2048
+bytes, `mailto:` and a file (as it was asked), an entry with `SPATIAND_LINKS=here`, no session, a
+session that never says it opens links (`probe-session`) and one with no SpatiMesh stayed on the host,
+in its own opener, once; twenty links at once sent five and kept fifteen, each once; the opener
+asked of a host held still answered on the host within its patience and was not sent later; asked
+with the host stopped, at once; no log carried a link whole. Not tried: from a headset, with the
+real SpatiMesh; the Beam Pro and the Mac (the Android library is compiled, the Mac's not built).

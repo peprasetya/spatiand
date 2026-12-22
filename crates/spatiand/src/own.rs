@@ -125,8 +125,9 @@ fn native_library_dir() -> Option<PathBuf> {
 /// sh, as nothing there may be run itself. On the Mac it is the same browser's Linux UI built for
 /// macOS (docs/spatimesh-mac-port.md), carried in Spatiand.app's Contents/Helpers by make-app.sh,
 /// started with the Deck's switches (third_party/chromium/run.sh). What starts it, its switches to
-/// follow.
-fn chromium_spatimesh() -> Option<String> {
+/// follow. (`None` is a device with no SpatiMesh, which tells its hosts it opens no links: see
+/// `remote::session`.)
+pub(crate) fn chromium_spatimesh() -> Option<String> {
     if cfg!(target_os = "macos") {
         // Contents/MacOS/<this program> -> Contents/Helpers/SpatiMesh.app
         let exe = std::env::current_exe().ok()?;
@@ -368,9 +369,7 @@ pub fn open_own(state: &mut crate::state::Spatiand, program: &str, args: &[Strin
 /// that only names a locked profile, without that, opens the unlocked one used last: patch
 /// 0012.)
 pub fn link_entry(url: &str, profile: Option<&str>) -> Result<AppEntry, String> {
-    let web = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).is_some_and(|rest| !rest.is_empty());
-    let file = url.strip_prefix("file:///").is_some_and(|rest| !rest.is_empty());
-    if !(web && url.len() <= 2048 || file && url.len() <= 8192) || !plain(url) {
+    if !link_address(url) {
         return Err("That is not an address SpatiMesh can be given.".into());
     }
     let start = chromium_spatimesh().ok_or("SpatiMesh is not installed here.")?;
@@ -381,6 +380,16 @@ pub fn link_entry(url: &str, profile: Option<&str>) -> Result<AppEntry, String> 
         icon: None,
         categories: Vec::new(),
     })
+}
+
+/// Whether SpatiMesh is given this address ([`link_entry`]): one of the web of at most 2048
+/// bytes, or `file:` for a file of the buddy's of at most 8192, and [`plain`]. What of it is the
+/// web is the rule a host's link is held to as well (`spatiand_stream::control::link_may_cross`),
+/// which a test below keeps the same.
+fn link_address(url: &str) -> bool {
+    let web = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).is_some_and(|rest| !rest.is_empty());
+    let file = url.strip_prefix("file:///").is_some_and(|rest| !rest.is_empty());
+    (web && url.len() <= 2048 || file && url.len() <= 8192) && plain(url)
 }
 
 /// Nothing in it that a command line could read as anything but one argument.
@@ -1115,6 +1124,47 @@ mod assistant_tests {
         }
         if let Ok(app) = link_entry("http://a.example/", Some("default")) {
             assert!(app.exec.ends_with(" --profile-directory=Default --ask-profile-lock \"http://a.example/\""), "{}", app.exec);
+        }
+    }
+
+    /// A link a host sends (`HostMessage::OpenLink`) is held to one rule at both ends, in
+    /// `spatiand_stream`; this keeps that rule what SpatiMesh is given of the web from anybody --
+    /// and keeps `file:`, which SpatiMesh takes from a client here, from ever crossing.
+    #[test]
+    fn a_link_from_a_host_is_what_spatimesh_takes_of_the_web() {
+        use spatiand_stream::control::{link_may_cross, LINK_LONGEST};
+        let long = |n: usize| format!("https://example.com/{}", "a".repeat(n - "https://example.com/".len()));
+        let cases = [
+            "https://example.com/".to_string(),
+            "http://example.com".to_string(),
+            "https://a.example/pair/Ab-_9?x=1&y=2#z".to_string(),
+            "https://例え.テスト/パス".to_string(),
+            "https://".to_string(),
+            "http://".to_string(),
+            "HTTP://example.com/".to_string(),
+            "https://a.example/ --no-sandbox".to_string(),
+            "https://a.example/\"x".to_string(),
+            "https://a.example/'x".to_string(),
+            "https://a.example/\\x".to_string(),
+            "https://a.example/`x`".to_string(),
+            "https://a.example/\u{7}".to_string(),
+            "https://a.example/\u{a0}".to_string(),
+            "chrome://settings".to_string(),
+            "javascript:alert(1)".to_string(),
+            "mailto:a@example.com".to_string(),
+            "claude://sign-in?code=1".to_string(),
+            String::new(),
+            long(LINK_LONGEST),
+            long(LINK_LONGEST + 1),
+            long(2048),
+            long(2049),
+        ];
+        for url in &cases {
+            assert_eq!(link_may_cross(url), link_address(url), "{url:?}");
+        }
+        // A file is SpatiMesh's to open for a client here, and never a host's.
+        for file in ["file:///home/a/page.html", "file:///etc/passwd"] {
+            assert!(link_address(file) && !link_may_cross(file), "{file}");
         }
     }
 

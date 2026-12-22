@@ -31,6 +31,7 @@ mod compose;
 mod control;
 mod encode;
 mod input;
+mod links;
 mod menus;
 mod microphone;
 mod voice;
@@ -442,6 +443,11 @@ fn run_host(
     } else {
         None
     };
+    // **Links the applications here open, to the device**, where it opens them: only for a host
+    // that shows applications and answers on its own socket -- what the opener asks.
+    if control.is_some() && renderer.is_some() {
+        host.links = links::Links::start(&control::path());
+    }
     // The head, for applications that take the view. Losing it costs those applications their
     // head tracking and nothing else, so a failure is said and survived.
     let mut render_size: Option<std::sync::Arc<std::sync::atomic::AtomicU64>> = None;
@@ -510,7 +516,7 @@ fn run_host(
             Some(app) => {
                 let sound = host.sounds.as_mut().map(|s| s.prepare(app)).unwrap_or_default();
                 let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
-                let launched = apps::launch(app, &host.socket_name, host.x11_display, &sound, pose)?;
+                let launched = apps::launch(app, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut())?;
                 host.app_of_pid.insert(launched.pid as i32, app.id.clone());
                 if let Some(control) = launched.control {
                     appcontrol::watch(&mut host, app.id.clone(), control);
@@ -637,6 +643,8 @@ fn run_host(
                         admitted = false;
                         here = Some(who);
                         here_session = session;
+                        // Whoever this is says for itself whether it opens links.
+                        host.session_opens_links = false;
                         if paired.contains(&who) {
                             log::info!("{} is a session this host knows", who.short());
                             admitted = true;
@@ -702,6 +710,7 @@ fn run_host(
                     FromSession::Left { .. } => {
                         here = None;
                         host.settings_peer = false;
+                        host.session_opens_links = false;
                         attached = false;
                         // What the session was holding goes with it. What was copied here
                         // stays, so a paste between two applications on this machine still
@@ -1067,6 +1076,39 @@ fn run_host(
                         };
                         host.clipboard.session_offered(held, &host.display_handle, &host.seat, host.xwm.as_mut());
                         control.tell(client, "done");
+                    }
+                    // **An application here asks for a link to be opened** (the opener, `links`):
+                    // to the session, for SpatiMesh on the device, or here, and the opener told
+                    // which. Neither the log nor the answer carries the link whole.
+                    control::Asked::Link { client, app, url } => {
+                        // An opener that has stopped waiting has opened it here already (a host
+                        // held up longer than its patience): sent now, it would open twice.
+                        if !control.still_there(client) {
+                            log::info!("{app} gave up waiting for an answer about a link; not sent");
+                            continue;
+                        }
+                        let session = match (attached, host.session_opens_links) {
+                            (false, _) => links::Session::Away,
+                            (true, false) => links::Session::Keeps,
+                            (true, true) => links::Session::Opens,
+                        };
+                        let site = spatiand_stream::control::link_for_log(&url);
+                        let decided = match host.links.as_mut() {
+                            Some(links) => links.ask(&url, session, Instant::now()).map_err(|stays| stays.why()),
+                            None => Err("this host sends no links".to_string()),
+                        };
+                        match (decided, &net) {
+                            (Ok(()), Some(net)) => {
+                                log::info!("{app} opens a link to {site}: sent to the session, for SpatiMesh");
+                                net.send(ToSession::Control(HostMessage::OpenLink { url }));
+                                control.tell(client, "sent");
+                            }
+                            (Ok(()), None) => control.tell(client, "here this host is not serving a session"),
+                            (Err(why), _) => {
+                                log::info!("{app} opens a link to {site} here: {why}");
+                                control.tell(client, &format!("here {why}"));
+                            }
+                        }
                     }
                     control::Asked::Restart { client } => {
                         log::info!("asked to restart; exiting for the service manager");
@@ -1559,7 +1601,7 @@ fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str) -> Result<(),
         sound.push(("SPATIAND_GLASSES".into(), "0".into()));
     }
     let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
-    let launched = apps::launch(entry, &host.socket_name, host.x11_display, &sound, pose)
+    let launched = apps::launch(entry, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut())
         .map_err(|e| format!("could not start {app}: {e}"))?;
     host.app_of_pid.insert(launched.pid as i32, entry.id.clone());
     host.starting.insert(entry.id.clone(), (launched.pid as i32, Instant::now()));
@@ -1859,6 +1901,19 @@ fn said(
                 log::info!("the session {} glasses on", if on { "has" } else { "has no" });
             }
             host.glasses = on;
+        }
+        // Whether it has SpatiMesh to open links in: from now on the links the applications here
+        // open go to it (`links`).
+        Says::Links { opens } => {
+            log::info!(
+                "the session {}",
+                match (opens, host.links.is_some()) {
+                    (true, true) => "opens links: those the applications here open go to it",
+                    (true, false) => "opens links, but this host sends none (no spatiand-host-open beside it)",
+                    (false, _) => "opens no links: those the applications here open open here",
+                }
+            );
+            host.session_opens_links = opens;
         }
         Says::Hello {
             version,

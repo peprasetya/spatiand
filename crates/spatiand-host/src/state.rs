@@ -184,6 +184,12 @@ pub struct Host {
     pub settings: Option<std::sync::Arc<std::sync::Mutex<spatiand_sync::Sync>>>,
     /// Whether the session attached now keeps them.
     pub settings_peer: bool,
+    /// Links the applications here open, sent to the device where it opens them (`links`): `None`
+    /// where the opener is not beside this program, or nothing is shown from here.
+    pub links: Option<crate::links::Links>,
+    /// Whether the session attached now said it opens links (`ClientMessage::Links`). False until
+    /// it says so, and again when it goes or another comes.
+    pub session_opens_links: bool,
     /// The event loop, which serving an X11 selection needs in order to wait on a pipe.
     pub loop_handle: smithay::reexports::calloop::LoopHandle<'static, Host>,
     /// Windows that have appeared or gone since the last time anyone looked.
@@ -333,6 +339,8 @@ impl Host {
             out: None,
             settings: None,
             settings_peer: false,
+            links: None,
+            session_opens_links: false,
             loop_handle: loop_handle.clone(),
             arrived: Vec::new(),
             departed: Vec::new(),

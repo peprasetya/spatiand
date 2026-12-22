@@ -5120,6 +5120,7 @@ dependencies = [
  "serde_json",
  "smithay",
  "spatiand-host-catalog",
+ "spatiand-host-open",
  "spatiand-pad",
  "spatiand-platform",
  "spatiand-proto",
@@ -5155,6 +5156,10 @@ dependencies = [
  "spatiand-platform",
  "spatiand-stream",
 ]
+
+[[package]]
+name = "spatiand-host-open"
+version = "0.1.0"
 
 [[package]]
 name = "spatiand-input"

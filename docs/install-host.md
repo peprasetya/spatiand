@@ -64,11 +64,23 @@ machine in another room — once, with your password:
 
     sudo loginctl enable-linger $USER
 
+Links
+-----
+
+A link an application here opens -- in a chat, a sign-in, a help menu -- opens
+in SpatiMesh on your device, in the glasses, while the device is connected
+and has SpatiMesh; the card in the corner says so. With no device connected
+it opens in this computer's browser, as before, and so do a link to this
+computer itself and a sign-in that comes back to the application here. To
+keep one application's links on this computer, give it `SPATIAND_LINKS=here`
+in Host settings, under its "Environment". Applications installed as Flatpak
+or Snap open theirs here.
+
 What is in the folder
 ---------------------
 
     install.sh, uninstall.sh   install or update it; remove it
-    spatiand-host/             the two programs (bin), FFmpeg (lib), and copies
+    spatiand-host/             the programs (bin), FFmpeg (lib), and copies
                                of the system libraries the host loads, used
                                only on a computer that has not got its own
                                (lib/fallback)

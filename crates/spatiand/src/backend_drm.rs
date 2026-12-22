@@ -1489,6 +1489,7 @@ pub fn run(
                 control.serve(&mut runtime.state);
             }
             crate::clipboard::exchange(&mut remotes, &mut runtime.state);
+            crate::remote::open_links(&remotes, &mut runtime.state);
             if let Some(command) = bluetooth.tick(&mut shell) {
                 if let Err(e) =
                     spatiand_platform::launch(&command, &runtime.state.socket_name, &[])

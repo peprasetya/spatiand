@@ -863,6 +863,7 @@ pub fn run(
             remotes.tick(&mut runtime.display_handle, &mut prefs, &mut shell);
             runtime.state.quiet_hosts = remotes.quiet();
             crate::clipboard::exchange(&mut remotes, &mut runtime.state);
+            crate::remote::open_links(&remotes, &mut runtime.state);
             // The Bluetooth page kept filled while it is open. Adding a device opens the system's
             // own page itself (System Settings' pane, Android's Bluetooth page), so there is no
             // wizard to start here.

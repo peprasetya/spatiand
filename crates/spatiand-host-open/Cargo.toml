@@ -1,0 +1,13 @@
+[package]
+name = "spatiand-host-open"
+description = "What an application started by spatiand-host opens a link with: the link goes to the device in use, to open in SpatiMesh there"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The standard library and nothing else. It is run by whatever an application on the host runs to
+# open a link -- as xdg-open, as $BROWSER, as the default browser's desktop entry -- so it has to
+# start on any machine with no library of the host's beside it. Its library half is the names and
+# the rules the host shares with it (`spatiand-host`'s `links`).
+[dependencies]

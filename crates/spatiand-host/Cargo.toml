@@ -16,6 +16,9 @@ spatipal-host = { path = "../spatipal-host" }
 # The pose ring's layout and its writer, shared with the session. See `pose`.
 spatiand-proto = { path = "../spatiand-proto" }
 spatiand-host-catalog = { path = "../spatiand-host-catalog" }
+# What the applications here open links with, which this host hands them: its variables' names and
+# rules, shared (`links`). The standard library only, so it costs nothing.
+spatiand-host-open = { path = "../spatiand-host-open" }
 spatiand-platform = { path = "../spatiand-platform" }
 # The gamepad applications here are played with: the same device the session makes locally.
 spatiand-pad = { path = "../spatiand-pad" }

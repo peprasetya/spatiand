@@ -61,10 +61,12 @@ FFMPEG_SOURCE="${SPATIAND_FFMPEG_SOURCE:-$FFMPEG/../../src/ffmpeg-$FFMPEG_VERSIO
 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 
-# The host, and the settings window it offers first. Two goes: cargo gives one set of features to
-# everything built in one go, and the window's toolkit asks for the system's libwayland, which
-# the host does not use (tools/check-own-wayland.sh).
-PACKAGES="spatiand-host spatiand-host-config"
+# The host, the settings window it offers first, and what the applications it starts open links
+# with (spatiand-host-open: the standard library only, beside the host in bin/, where the host
+# looks for it). A go each: cargo gives one set of features to everything built in one go, and the
+# window's toolkit asks for the system's libwayland, which the host does not use
+# (tools/check-own-wayland.sh).
+PACKAGES="spatiand-host spatiand-host-config spatiand-host-open"
 
 echo "== checking what goes in =="
 command -v bwrap >/dev/null || die "no bwrap (bubblewrap) to enter the root with"
@@ -219,7 +221,7 @@ Libraries of $ROOT_NAME -- spatiand-host/lib/fallback/
 
 $(sed 's/^/    /' "$TARGET/fallback.list")
 
-Rust crates in the two programs: crate, version, licence
+Rust crates in the programs: crate, version, licence
     Each under the licence it declares (where it offers a choice, "OR", under any one of them),
     from crates.io as Cargo.lock pins them, with rsmpeg patched (third_party/rsmpeg, MIT). Their
     licence texts: licences/rust-crates.txt.
@@ -236,7 +238,7 @@ Spatiand: https://github.com/peprasetya/spatiand, commit $COMMIT
     https://github.com/peprasetya/spatiand/tree/$COMMIT
 Every path below is in that tree.
 
-The programs (spatiand-host/bin: spatiand-host, spatiand-host-config)
+The programs (spatiand-host/bin: spatiand-host, spatiand-host-config, spatiand-host-open)
     Rust $RUST_VERSION (rust-toolchain.toml), with the crates Cargo.lock pins, built by
     tools/make-host-release.sh inside $ROOT_NAME (glibc $GLIBC):
     cargo build --release --locked -p <each of $PACKAGES>, against the FFmpeg below, with

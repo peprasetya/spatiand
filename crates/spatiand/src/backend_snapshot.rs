@@ -658,6 +658,7 @@ pub fn run(
             display.flush_clients()?;
             event_loop.dispatch(Some(std::time::Duration::from_millis(16)), runtime)?;
             crate::dmabuf::settle(&mut runtime.state, &mut renderer);
+            crate::remote::open_links(&_remotes, &mut runtime.state);
             crate::window::apply_resize_anchors(&mut runtime.state);
             runtime.state.settle_keyboard_focus();
             runtime.state.fit_screen_to_windows();

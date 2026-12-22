@@ -47,11 +47,17 @@
 //! ← text <the bytes, escaped>       see spatiand_stream::keys::escape
 //! → offer some text                 hold this text as if a session had announced it
 //! ← done
+//!
+//! → link claude https://...          an application here asks for a link to be opened (what
+//! ← sent | here <why>                spatiand-host-open asks): sent to the session, to open in
+//!                                    SpatiMesh on the device, or to be opened here, and why
 //! ```
 //!
-//! The last three exist for tests that copy in one application and paste in another across
-//! machines: nobody can do that by hand forty times, and it only means something done through
-//! the compositor's own seat and its own paste path.
+//! `clipboard` and `offer` exist for tests that copy in one application and paste in another
+//! across machines: nobody can do that by hand forty times, and it only means something done
+//! through the compositor's own seat and its own paste path. `link` is how every application this
+//! host starts opens a link (see `links`): the application's catalogue id, then the link, which
+//! has no space in it.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -87,6 +93,9 @@ pub enum Asked {
     /// Put this text on the clipboard as a session would by announcing it, with no session
     /// needed: for trying a paste here by an application of either protocol.
     Offer { client: u64, text: String },
+    /// An application here asks for a link to be opened: send it to the session, or say why not.
+    /// See `links`.
+    Link { client: u64, app: String, url: String },
 }
 
 /// Where the socket is.
@@ -142,6 +151,21 @@ impl Control {
         self.clients.lock().ok()?.get(&client)?.try_clone().ok()
     }
 
+    /// Whether a client is still there to be answered: it has not hung up. Looked at without
+    /// waiting and without taking anything it said. For a question whose asker gives up after a
+    /// while (`link`): one answered after it has gone is not acted on, as it has already been done
+    /// another way.
+    pub fn still_there(&self, client: u64) -> bool {
+        use std::os::fd::AsRawFd;
+        let Ok(clients) = self.clients.lock() else { return false };
+        let Some(stream) = clients.get(&client) else { return false };
+        let mut byte = 0u8;
+        // SAFETY: a peek of at most one byte into a byte of this frame, on a socket this holds open.
+        let seen = unsafe { libc::recv(stream.as_raw_fd(), (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+        // Nothing waiting is a client still there; none at all, a hang-up.
+        seen > 0 || (seen < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock)
+    }
+
     /// Say one line to one client. A client that has gone is not an error.
     pub fn tell(&self, client: u64, line: &str) {
         if let Ok(mut clients) = self.clients.lock() {
@@ -187,6 +211,15 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
                         "restart" => Asked::Restart { client },
                         "clipboard" => Asked::Clipboard { client },
                         "offer" if !rest.is_empty() => Asked::Offer { client, text: rest },
+                        // The link is the last word, as it has no space in it; the application's
+                        // id, before it, is only for the log.
+                        "link" => match rest.rsplit_once(' ') {
+                            Some((app, url)) if !url.is_empty() => Asked::Link { client, app: app.trim().to_string(), url: url.to_string() },
+                            _ => {
+                                tell_now(&clients, client, "failed link <application> <address>");
+                                continue;
+                            }
+                        },
                         "input" => match parse_input(&rest) {
                             Ok((window, input)) => Asked::Input { client, window, input },
                             Err(why) => {

@@ -147,6 +147,17 @@ pub enum ClientMessage {
     ///
     /// Last, and must stay so: a host built before it passes it over.
     NoticePress {},
+    /// Whether this session opens links: `opens` when SpatiMesh is on this device. Said once,
+    /// after `Hello`, to every host. A host that has heard `opens` sends this session the links
+    /// its applications ask to open ([`HostMessage::OpenLink`]) instead of opening them in its
+    /// own browser, where nobody is looking; a session that never says it -- one built before it
+    /// -- is sent none.
+    ///
+    /// The owner, 2026-12-22: "when an app offer to open a link, instead using default browser on
+    /// the host, send the link to the running spatiand and open in spatimesh on device".
+    ///
+    /// After `NoticePress`, and last: a host built before it passes it over.
+    Links { opens: bool },
 }
 
 /// What the host sends.
@@ -289,6 +300,54 @@ pub enum HostMessage {
         inside: (i32, i32, i32, i32),
         beside: Vec<(i32, i32, i32, i32)>,
     },
+    /// **A link an application here asked to open**, for the session to open in SpatiMesh on
+    /// the device. Only ever said to a session that has said [`ClientMessage::Links`] with
+    /// `opens`, so one built before it is never sent a message it would pass over without a
+    /// word -- its links open here as before. Only a link that [may cross](link_may_cross), and
+    /// the session asks that again before it opens one: never a file, never another scheme.
+    ///
+    /// A link carries what signs somebody in as often as not: neither end writes one whole into
+    /// its log, only its scheme and host.
+    ///
+    /// After `Part`, and last: a session built before it reports it as unknown.
+    OpenLink { url: String },
+}
+
+/// The longest link that crosses from a host to a session: the most SpatiMesh is given of one
+/// (the room's `own::link_entry`).
+pub const LINK_LONGEST: usize = 2048;
+
+/// Whether a link may go from a host to the session to be opened there
+/// ([`HostMessage::OpenLink`]): an address of the web -- `http://` or `https://` with something
+/// after it -- of at most [`LINK_LONGEST`] bytes, with nothing in it that a command line could
+/// take for more than one argument (no white space or control character, no quote of either
+/// kind, no backslash or backtick).
+///
+/// One rule for both ends: the host asks it before it sends a link, and the session again
+/// before it opens one, so that a host can never have a file of the device's opened, nor a
+/// program's own scheme. It is what SpatiMesh takes of the web from anybody (the room's
+/// `own::link_entry`), and a test there holds the two together.
+pub fn link_may_cross(url: &str) -> bool {
+    let web = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .is_some_and(|rest| !rest.is_empty());
+    web && url.len() <= LINK_LONGEST
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\' | '\'' | '`'))
+}
+
+/// A link as it may be written in a log: its scheme and its host, never the rest, which is
+/// where a sign-in's code is.
+pub fn link_for_log(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return "an address with no scheme".into();
+    };
+    let scheme: String = scheme.chars().take(16).filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')).collect();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Who signs in is not the host: a name and password before the `@` are left out.
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host: String = host.chars().take(80).filter(|c| !c.is_whitespace() && !c.is_control()).collect();
+    format!("{scheme}://{host}")
 }
 
 /// What is in the way of a host's windows being shown.
@@ -735,6 +794,7 @@ mod tests {
             ClientMessage::Menu(MenuAsk::Choose { row: 2, level: Some(7) }),
             ClientMessage::Menu(MenuAsk::Back),
             ClientMessage::NoticePress {},
+            ClientMessage::Links { opens: true },
         ];
         for message in client {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -798,6 +858,7 @@ mod tests {
             HostMessage::Held(Held::Locked { unlock: "Touch ID or its password".into() }),
             HostMessage::Held(Held::No),
             HostMessage::Notice { text: "Messages\nLunch at one?".into() },
+            HostMessage::OpenLink { url: "https://example.com/sign-in".into() },
         ];
         for message in host {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -911,6 +972,96 @@ mod tests {
         let press = crate::to_bytes(&ClientMessage::NoticePress {}).unwrap();
         let menu = crate::to_bytes(&ClientMessage::Menu(MenuAsk::Back)).unwrap();
         assert_eq!(press[0], menu[0] + 1);
+    }
+
+    #[test]
+    fn whether_a_session_opens_links_and_a_link_to_open_survive_the_wire() {
+        for message in [ClientMessage::Links { opens: true }, ClientMessage::Links { opens: false }] {
+            let bytes = crate::to_bytes(&message).unwrap();
+            assert_eq!(crate::from_bytes::<ClientMessage>(&bytes).unwrap(), message);
+        }
+        let link = HostMessage::OpenLink { url: "https://github.com/peprasetya/spatiand/pull/7?tab=files#top".into() };
+        let bytes = crate::to_bytes(&link).unwrap();
+        assert_eq!(crate::from_bytes::<HostMessage>(&bytes).unwrap(), link);
+        // As the Mac's host hands what a session says to its app, and as its app would write one.
+        assert_eq!(serde_json::to_string(&ClientMessage::Links { opens: true }).unwrap(), r#"{"Links":{"opens":true}}"#);
+        assert_eq!(
+            serde_json::from_str::<HostMessage>(r#"{"OpenLink":{"url":"https://example.com/"}}"#).unwrap(),
+            HostMessage::OpenLink { url: "https://example.com/".into() }
+        );
+    }
+
+    #[test]
+    fn links_are_messages_an_older_peer_passes_over() {
+        // Each after the last variant an older build knows: a tag it has not got.
+        let links = crate::to_bytes(&ClientMessage::Links { opens: true }).unwrap();
+        let press = crate::to_bytes(&ClientMessage::NoticePress {}).unwrap();
+        assert_eq!(links[0], press[0] + 1);
+        let open = crate::to_bytes(&HostMessage::OpenLink { url: "https://example.com/".into() }).unwrap();
+        let part = crate::to_bytes(&HostMessage::Part {
+            window: WindowId(1),
+            from: 0,
+            source: (0, 0, 1, 1),
+            across: (1, 1),
+            inside: (0, 0, 1, 1),
+            beside: vec![],
+        })
+        .unwrap();
+        assert_eq!(open[0], part[0] + 1);
+        // And a tag one past what an end knows is an error there, not something else: what an
+        // older end does with these two (the host's `listen_control`, the session's
+        // `link::hear`) is to say so and read the next message.
+        let mut unknown = links.clone();
+        unknown[0] += 1;
+        assert!(crate::from_bytes::<ClientMessage>(&unknown).is_err());
+        let mut unknown = open.clone();
+        unknown[0] += 1;
+        assert!(crate::from_bytes::<HostMessage>(&unknown).is_err());
+    }
+
+    #[test]
+    fn only_a_link_of_the_web_may_cross() {
+        for (url, crosses) in [
+            ("https://example.com/", true),
+            ("http://example.com", true),
+            ("https://example.com/a?b=c&d=e#f", true),
+            ("https://example.com/caf%C3%A9", true),
+            ("https://例え.テスト/パス", true),
+            ("https://", false),
+            ("http://", false),
+            ("HTTPS://example.com/", false),
+            ("file:///home/buddy/page.html", false),
+            ("file:///etc/passwd", false),
+            ("mailto:someone@example.com", false),
+            ("claude://login?code=1", false),
+            ("javascript:alert(1)", false),
+            ("ftp://example.com/", false),
+            ("example.com", false),
+            ("", false),
+            ("https://example.com/a b", false),
+            ("https://example.com/a\tb", false),
+            ("https://example.com/a\nb", false),
+            ("https://example.com/a\u{0}b", false),
+            ("https://example.com/\"", false),
+            ("https://example.com/'", false),
+            ("https://example.com/\\", false),
+            ("https://example.com/`", false),
+        ] {
+            assert_eq!(link_may_cross(url), crosses, "{url:?}");
+        }
+        let longest = format!("https://example.com/{}", "a".repeat(LINK_LONGEST - "https://example.com/".len()));
+        assert_eq!(longest.len(), LINK_LONGEST);
+        assert!(link_may_cross(&longest));
+        assert!(!link_may_cross(&format!("{longest}a")));
+    }
+
+    #[test]
+    fn a_link_in_a_log_is_its_scheme_and_host() {
+        assert_eq!(link_for_log("https://accounts.example.com/o/oauth2?code=SECRET&state=x#token"), "https://accounts.example.com");
+        assert_eq!(link_for_log("http://user:password@example.com:8080/path"), "http://example.com:8080");
+        assert_eq!(link_for_log("https://[::1]:3000/cb?code=SECRET"), "https://[::1]:3000");
+        assert_eq!(link_for_log("mailto:someone@example.com"), "an address with no scheme");
+        assert!(!link_for_log("https://example.com?code=SECRET").contains("SECRET"));
     }
 
     #[test]

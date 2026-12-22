@@ -438,6 +438,11 @@ async fn serve(
         // And what it offered of its windows' menus: it says again, window by window.
         super::menu::forget_host(&config.host);
         say(&out, ClientMessage::Glasses { on: super::GLASSES_ON.load(std::sync::atomic::Ordering::Relaxed) });
+        // **Whether this device opens links**: with SpatiMesh here, a host that knows of it sends
+        // the links its applications ask to open, to be opened in SpatiMesh (`OpenLink` below),
+        // where they used to open in that computer's own browser, on a screen nobody was looking
+        // at. One that does not know of it passes this over and opens them there, as before.
+        say(&out, ClientMessage::Links { opens: crate::own::chromium_spatimesh().is_some() });
         // Spatiand's applications' settings, the same here and there: what this machine has,
         // said first; a host that knows of it answers, one that does not ignores it.
         let mut settings = spatiand_sync::Sync::open_default();
@@ -607,6 +612,9 @@ async fn serve(
                                     }
                                 }
                                 HostMessage::Notice { text } => super::host_notice_said(&config.host, text),
+                                // A link an application there asked to open, for SpatiMesh here;
+                                // opened by the compositor (`super::open_links`).
+                                HostMessage::OpenLink { url } => super::link_arrived(&config.host, view, url),
                                 // The host is locked, or no longer: its tab in the launcher
                                 // says so for as long as it is, and the card while the buddy
                                 // is waiting for something of it.

@@ -30,13 +30,14 @@ pub fn launch(
     x11_display: Option<u32>,
     sound: &[(String, String)],
     pose: Option<std::os::fd::BorrowedFd<'_>>,
+    links: Option<&mut crate::links::Links>,
 ) -> std::io::Result<Launched> {
     let mut command = Command::new(&app.exec);
     command.args(&app.args);
     if let Some(dir) = &app.workdir {
         command.current_dir(dir);
     }
-    for (key, value) in environment(app, wayland_display, x11_display) {
+    for (key, value) in environment(app, wayland_display, x11_display, links) {
         command.env(key, value);
     }
     // Where its sound goes: its own sink, see `audio`. After the catalogue's environment, so
@@ -114,11 +115,13 @@ fn keep_across_exec(fd: i32) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Everything a launched application is told.
+/// Everything a launched application is told. `links`, where this host sends links to the
+/// device, adds how its links get here (`links::Links::environment`).
 pub fn environment(
     app: &App,
     wayland_display: &str,
     x11_display: Option<u32>,
+    links: Option<&mut crate::links::Links>,
 ) -> Vec<(String, String)> {
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("WAYLAND_DISPLAY".into(), wayland_display.into());
@@ -177,6 +180,12 @@ pub fn environment(
     for (key, value) in &app.env {
         env.insert(key.clone(), value.clone());
     }
+    // **Its links, to the device.** After the entry's own, because it goes in front of the `PATH`
+    // and `XDG_DATA_DIRS` the application will finally have, and leaves alone a `BROWSER` the
+    // entry chose. An entry with `SPATIAND_LINKS=here` is given none of it. See `links`.
+    if let Some(links) = links {
+        links.environment(app, &mut env, &|key| std::env::var(key).ok());
+    }
     let mut env: Vec<(String, String)> = env.into_iter().collect();
     env.sort();
     env
@@ -189,7 +198,7 @@ mod tests {
     #[test]
     fn with_an_x_server_it_is_offered_and_wayland_still_preferred() {
         let app = App::new("firestorm", "Firestorm", "/opt/firestorm");
-        let env = environment(&app, "wayland-1", Some(3));
+        let env = environment(&app, "wayland-1", Some(3), None);
         let get = |k: &str| {
             env.iter()
                 .find(|(key, _)| key == k)
@@ -203,7 +212,7 @@ mod tests {
 
     #[test]
     fn nothing_waits_for_the_desktops_portal() {
-        let env = environment(&App::new("editor", "Editor", "/usr/bin/editor"), "wayland-1", None);
+        let env = environment(&App::new("editor", "Editor", "/usr/bin/editor"), "wayland-1", None, None);
         for (key, value) in [
             ("GTK_USE_PORTAL", "0"),
             ("GDK_DEBUG", "no-portals"),
@@ -217,7 +226,7 @@ mod tests {
     #[test]
     fn a_vr_application_hears_the_pad_without_the_keyboard() {
         let get = |app: &App, k: &str| {
-            environment(app, "wayland-1", Some(1))
+            environment(app, "wayland-1", Some(1), None)
                 .into_iter()
                 .find(|(key, _)| key == k)
                 .map(|(_, v)| v)
@@ -234,7 +243,7 @@ mod tests {
     #[test]
     fn a_launch_points_the_application_at_this_compositor() {
         let app = App::new("thing", "Thing", "/usr/bin/thing");
-        let env = environment(&app, "wayland-7", None);
+        let env = environment(&app, "wayland-7", None, None);
         let get = |k: &str| {
             env.iter()
                 .find(|(key, _)| key == k)
@@ -253,7 +262,7 @@ mod tests {
     #[test]
     fn an_application_is_told_whether_it_has_two_eyes_to_draw() {
         let get = |app: &App| {
-            environment(app, "wayland-1", None)
+            environment(app, "wayland-1", None, None)
                 .iter()
                 .find(|(key, _)| key == "SPATIAND_EYES")
                 .map(|(_, v)| v.clone())
@@ -279,7 +288,7 @@ mod tests {
             args: vec!["-c".into(), script],
             ..App::new("probe", "Probe", "/bin/sh")
         };
-        let launched = launch(&app, "wayland-probe", None, &[], Some(ro.as_fd())).expect("launched");
+        let launched = launch(&app, "wayland-probe", None, &[], Some(ro.as_fd()), None).expect("launched");
         let mut status = 0;
         // SAFETY: waiting on a child this test just started.
         unsafe { libc::waitpid(launched.pid as i32, &mut status, 0) };
@@ -314,12 +323,46 @@ mod tests {
     }
 
     #[test]
+    fn a_launched_application_finds_the_opener_first_for_its_links() {
+        // Through a real launch: what the program has across exec, whatever the host's own PATH.
+        let dir = std::env::temp_dir().join(format!("spatiand-host-apps-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let opener = dir.join("spatiand-host-open");
+        std::fs::write(&opener, "#!/bin/sh\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut links = crate::links::Links::at(opener.clone(), &dir.join("links"), &dir.join("control")).unwrap();
+        let bin = dir.join("links/bin");
+        let app = App {
+            args: vec![
+                "-c".into(),
+                format!(
+                    r#"[ "$(command -v xdg-open)" = "{bin}/xdg-open" ] && [ "$BROWSER" = "{opener}" ] && [ "$SPATIAND_LINKS_APP" = probe ] && case "$XDG_DATA_DIRS" in "{share}:"*) true;; *) false;; esac"#,
+                    bin = bin.display(),
+                    opener = opener.display(),
+                    share = dir.join("links/share").display()
+                ),
+            ],
+            ..App::new("probe", "Probe", "/bin/sh")
+        };
+        let launched = launch(&app, "wayland-probe", None, &[], None, Some(&mut links)).expect("launched");
+        let mut status = 0;
+        // SAFETY: waiting on a child this test just started.
+        unsafe { libc::waitpid(launched.pid as i32, &mut status, 0) };
+        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0, "the opener was not what it found");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_entry_can_override_anything_it_is_given() {
         let app = App {
             env: vec![("QT_QPA_PLATFORM".into(), "xcb".into())],
             ..App::new("thing", "Thing", "/usr/bin/thing")
         };
-        let env = environment(&app, "wayland-1", None);
+        let env = environment(&app, "wayland-1", None, None);
         assert!(env.contains(&("QT_QPA_PLATFORM".into(), "xcb".into())));
     }
 }

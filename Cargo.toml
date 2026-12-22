@@ -14,6 +14,7 @@ members = [
     "crates/spatiand-stream",
     "crates/spatiand-mac-core",
     "crates/spatiand-host",
+    "crates/spatiand-host-open",
     "crates/spatiand-host-catalog",
     "crates/spatiand-host-config",
     "crates/spatiand-video",

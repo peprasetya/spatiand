@@ -61,6 +61,7 @@ jobs:
         run: |
           . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null
           cargo test -p spatiand-host --locked
+          cargo test -p spatiand-host-open --locked
           sh tools/check-own-wayland.sh target/debug/spatiand-host
           cargo check -p spatiand-host-config --locked
           for script in tools/install-host.sh tools/uninstall-host.sh tools/get-spatiand-host.sh crates/spatiand-host/dist/spatiand-host.sh; do
