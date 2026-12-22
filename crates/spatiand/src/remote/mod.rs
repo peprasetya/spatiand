@@ -85,7 +85,8 @@ pub struct LinkToOpen {
 
 /// How many links from one host wait for the compositor at most. It takes them every frame and a
 /// host sends no more than a few in as many seconds (the host's `links`), so this is only ever
-/// reached by a host that went on sending to a session that was not taking them.
+/// reached by a host that went on sending to a session that was not taking them -- a room that
+/// waits for a display to show itself on. The host then opens the rest itself.
 pub(crate) const LINKS_WAITING: usize = 8;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -357,9 +358,9 @@ pub(crate) fn link_arrived(host: &str, view: &Mutex<HostView>, link: LinkToOpen)
     let name = v.name.clone().unwrap_or_else(|| host.to_string());
     match queue_link(&mut v, link) {
         Queued::Waiting => true,
-        Queued::OldestLetGo => {
-            log::warn!("remote {host}: more links than are being opened; the oldest waiting is let go");
-            true
+        Queued::Full => {
+            log::warn!("remote {host}: more links than are being opened here; the one to {said} is opened there instead");
+            false
         }
         Queued::NotOfTheWeb => {
             drop(v);
@@ -374,8 +375,8 @@ pub(crate) fn link_arrived(host: &str, view: &Mutex<HostView>, link: LinkToOpen)
 #[derive(Debug, PartialEq, Eq)]
 enum Queued {
     Waiting,
-    /// Waiting, and [`LINKS_WAITING`] were already: the oldest of them was let go.
-    OldestLetGo,
+    /// Refused: [`LINKS_WAITING`] of its host's wait already.
+    Full,
     /// Refused: see `spatiand_stream::control::link_may_cross`.
     NotOfTheWeb,
 }
@@ -384,16 +385,11 @@ fn queue_link(view: &mut HostView, link: LinkToOpen) -> Queued {
     if !spatiand_stream::control::link_may_cross(&link.url) {
         return Queued::NotOfTheWeb;
     }
-    let full = view.links.len() >= LINKS_WAITING;
-    if full {
-        view.links.remove(0);
+    if view.links.len() >= LINKS_WAITING {
+        return Queued::Full;
     }
     view.links.push(link);
-    if full {
-        Queued::OldestLetGo
-    } else {
-        Queued::Waiting
-    }
+    Queued::Waiting
 }
 
 /// **A link an application on a host asked to open, opened here.** Once a frame, from every
@@ -1433,14 +1429,15 @@ mod tests {
             assert_eq!(queue_link(&mut view, link(9, refused)), Queued::NotOfTheWeb, "{refused:?}");
         }
         assert_eq!(view.links, [link(0, "https://example.com/a")]);
-        // A few wait, and no more: the oldest goes first.
+        // A few wait, and no more: the rest are their host's to open, which has only just sent them.
+        // (Nothing takes them while the room waits for a display to show itself on, say.)
+        let view = Mutex::new(view);
+        let arrives = |n: u32| link_arrived("test-links", &view, link(n, &format!("https://example.com/{n}")));
         for n in 1..LINKS_WAITING as u32 {
-            assert_eq!(queue_link(&mut view, link(n, &format!("https://example.com/{n}"))), Queued::Waiting);
+            assert!(arrives(n), "{n} waits");
         }
-        assert_eq!(queue_link(&mut view, link(99, "https://example.com/last")), Queued::OldestLetGo);
-        assert_eq!(view.links.len(), LINKS_WAITING);
-        assert_eq!(view.links.first().map(|l| l.id), Some(1));
-        assert_eq!(view.links.last().map(|l| l.url.as_str()), Some("https://example.com/last"));
+        assert!(!arrives(20) && !arrives(21), "the host is told to open these");
+        assert_eq!(view.lock().unwrap().links.iter().map(|l| l.id).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7], "and none is lost");
         // What is shown of one, and logged: its host, never the rest.
         assert_eq!(site_of("https://accounts.example.com/sign-in?code=SECRET"), "accounts.example.com");
     }
