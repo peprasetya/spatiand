@@ -13,7 +13,8 @@
 //!
 //! Questions arrive while the protocol is being dispatched, where only the room's state is to
 //! hand; they wait in a queue and the backend answers them each frame with [`serve`], where the
-//! renderer, the windows as drawn and the shell are.
+//! renderer, the windows as drawn and the shell are -- in every state the room is in, as it can
+//! be there ([`Shown`]): none waits for a state to pass.
 
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -369,6 +370,7 @@ impl Dispatch<SpatiandAssistV1, Trust> for Spatiand {
             STOP_EARS.store(true, Ordering::Relaxed);
             // Its ways to pages go with it: a window's sign that it is worked with too.
             crate::page::close_all();
+            LEFT.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -507,20 +509,113 @@ fn tend_ears() {
 
 // --- answering ---
 
+/// **What the room shows as it answers its assistant**, which decides what it may be asked to do
+/// there ([`refused`]). Every room loop answers it on every turn: the DRM loop with pads or none
+/// (a PC has a keyboard and a mouse), it and the phone's and the Mac's with a menu of the room's
+/// open or not, and the phone's and the Mac's also with no glasses, where nothing is drawn
+/// ([`waiting`]). Until 2026-12-22 the questions were answered only where a turn read the pads with
+/// no menu holding the pointer, and in the phone's and the Mac's loop not at all without glasses:
+/// they waited for ever on a PC with no pads and on the Mac's desktop in 2D mode, and anywhere for
+/// as long as such a menu was open.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown {
+    /// Where the buddy looks at the room from: a room loop's head, on the glasses or on the waiting
+    /// screen, as ever. None where a loop draws no room at all -- the phone's and the Mac's with no
+    /// glasses, the Mac's desktop in 2D mode, where the Mac shows the windows itself: then no view
+    /// is seen, every window is seen whole, and its own picture is still drawn for the assistant.
+    pub sight: Option<Sight>,
+    /// A menu of the room's own is open, and has the pointer and the keys: no window hears either
+    /// until it closes (`PointerState::menu`, `input_map::MenuKeys`). Not one that asks for text,
+    /// whose state was always served as the room with no menu is, and still is.
+    pub menu: bool,
+}
+
+impl Shown {
+    /// No room at all: a loop with nowhere to draw it.
+    pub const NOTHING: Shown = Shown { sight: None, menu: false };
+}
+
+/// What the assistant is told when it would point, click, scroll, drag, type or press keys while a
+/// menu of the room's is open. The menu has the pointer and the keys then, and no window hears
+/// either until it closes: done all the same, a window behind the menu the buddy is looking at
+/// was pressed or typed into, and the room's pointer, taken from the windows for the menu, knew
+/// nothing of it. Said at once; reading and pictures are answered as ever.
+const MENU_OPEN: &str = "a menu of the room's is open, and has the pointer and the keys: nothing is pointed at, pressed or typed in a window until the buddy closes it";
+
+/// What it is told when it asks for what only the room does -- a window brought forward, hidden,
+/// shown or pinned, the view recentred, the room's own controls, a place on a window pointed out
+/// -- where no room is drawn: none of it would be seen until glasses show the room again, and on
+/// the Mac's desktop the windows are the Mac's to arrange. A window is still closed, and an
+/// application opened.
+const NO_ROOM: &str = "the room is not on show now (no glasses are showing it): that is done only in the room";
+const NO_FIGURE: &str = "your figure is not shown now: the room is not on show (no glasses are showing it)";
+const NO_VIEW: &str = "the room is not on show now (no glasses are showing it), so there is no view to see";
+const NO_SURROUNDINGS: &str = "the room is not on show now (no glasses are showing it), so its surroundings are not seen";
+
+/// **Why a question is not done where the room is now** (`shown`), decided before anything is
+/// done for it -- or none, for one answered there as anywhere. Either way it is answered at once.
+fn refused(asked: &Value, shown: &Shown) -> Option<&'static str> {
+    let what = asked.get("do").and_then(Value::as_str).unwrap_or_default();
+    // A window worked as the buddy works one, by the pointer or the keys: the menu has both.
+    if shown.menu && matches!(what, "click" | "move" | "scroll" | "drag" | "type" | "key") {
+        return Some(MENU_OPEN);
+    }
+    if shown.sight.is_none() {
+        // (A mark taken down is none shown.)
+        let clearing = asked.get("clear").and_then(Value::as_bool) == Some(true) || asked.get("x").is_none();
+        match what {
+            "focus" | "hide" | "show" | "pin" | "unpin" | "recentre" | "control" => return Some(NO_ROOM),
+            "mark" if !clearing => return Some(NO_ROOM),
+            "self" => return Some(NO_FIGURE),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// **Whether anything of the assistant's is to be done**: a question not yet answered, a request
+/// not yet acted on (its microphone to open or close, another application's use of it to tell),
+/// or an answer owed by a deadline of its own -- a close, a link, typing waiting for its field,
+/// the view, its figure, a page's answer or its way's end. A loop that draws no room serves its
+/// assistant only while this is so, on the turns it makes anyway, and otherwise does nothing for
+/// it: no window collected, nothing drawn or read.
+#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
+pub fn waiting() -> bool {
+    questions()
+        || !CLOSING.lock().unwrap().is_empty()
+        || !OPENING.lock().unwrap().is_empty()
+        || !VIEW_OWED.lock().unwrap().is_empty()
+        || !SELF_OWED.lock().unwrap().is_empty()
+        || OWED_TYPING.with(|owed| owed.borrow().is_some())
+        || WANTED_EARS.lock().unwrap().is_some()
+        || STOP_EARS.load(Ordering::Relaxed)
+        || MIC_CHANGED.load(Ordering::Relaxed)
+        || EARS.with(|ears| ears.borrow().as_ref().is_some_and(|ears| ears.gone.load(Ordering::Relaxed)))
+        || crate::page::waiting()
+}
+
+/// Whether questions wait to be answered: what the windows as drawn are wanted for.
+#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
+pub fn questions() -> bool {
+    !ASKED.lock().unwrap().is_empty()
+}
+
 /// Answer what the assistant asked since the last frame. What needs the shell comes back as its
 /// events, for the backend to handle as it handles the buddy's.
 ///
 /// `scene` is what draws the room: a window's picture is drawn by it, as the room draws the
-/// window ([`picture`]).
+/// window ([`picture`]). `shown` is what the room shows now, and what is not done there is
+/// refused with the reason ([`refused`]).
 pub fn serve(
     state: &mut Spatiand,
     shell: Option<&spatiand_shell::Shell>,
     windows: &[crate::scene::WindowQuad],
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
     time_ms: u32,
-    sight: Option<&Sight>,
+    shown: Shown,
     scene: &crate::scene::Scene,
 ) -> Vec<ShellEvent> {
+    let sight = shown.sight.as_ref();
     tend_ears();
     tend_view_owed();
     tend_self_owed();
@@ -533,12 +628,16 @@ pub fn serve(
     }
     // Typing waiting for its window's field goes first, and what was asked after it waits
     // behind it: a key or a click asked next is for the text already typed.
-    if !tend_typing(state, time_ms) {
+    if !tend_typing(state, time_ms, &shown) {
         return events;
     }
     let mut queue: std::collections::VecDeque<Asked> = std::mem::take(&mut *ASKED.lock().unwrap()).into();
     while let Some(asked) = queue.pop_front() {
         let what = asked.str("do").to_string();
+        if let Some(why) = refused(&asked.what, &shown) {
+            asked.refuse(why);
+            continue;
+        }
         match what.as_str() {
             "windows" => {
                 let list = window_list(state, windows);
@@ -639,8 +738,8 @@ pub fn serve(
             }
             // The assistant looks at itself: answered when its figure is next drawn (`crate::avatar`).
             "self" => {
-                let shown = present() && FIGURE.lock().unwrap().as_ref().and_then(|f| f.get("visible")).and_then(Value::as_bool) != Some(false);
-                if shown {
+                let figure_shown = present() && FIGURE.lock().unwrap().as_ref().and_then(|f| f.get("visible")).and_then(Value::as_bool) != Some(false);
+                if figure_shown {
                     SELF_OWED.lock().unwrap().push((asked, std::time::Instant::now()));
                 } else {
                     asked.refuse("your figure is not shown now");
@@ -911,13 +1010,13 @@ pub fn serve(
 
 /// **The assistant runs when it is switched on** (`assistant.json` in the settings every machine
 /// shares, `"on": true`): started with the session, in the background -- its avatar, its ears
-/// and its reminders need no window -- and started again if it goes. Looked at every few seconds.
+/// and its reminders need no window -- and started again if it goes. Looked at every few seconds,
+/// from the frame ([`start_if_switched_on`]); a loop with no frame looks on its events instead.
 ///
 /// Started as the buddy would start it, through the shell, so that each backend gives it what it
 /// gives the assistant: its key, and on the Deck the sink its voice is placed by.
 fn keep_running(_state: &Spatiand, shell: &spatiand_shell::Shell) -> Option<ShellEvent> {
     static LOOKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-    static STARTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     {
         let mut looked = LOOKED.lock().unwrap();
         if looked.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
@@ -925,10 +1024,23 @@ fn keep_running(_state: &Spatiand, shell: &spatiand_shell::Shell) -> Option<Shel
         }
         *looked = Some(std::time::Instant::now());
     }
+    start_if_switched_on(shell).map(ShellEvent::LaunchOwn)
+}
+
+/// When the assistant was last started for being switched on: it is given time to start and say
+/// its key before it is started again.
+static STARTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// **The assistant to start, in the background, if it is switched on and not in the room**: its
+/// entry, as the shell has it, with `--background`. What [`keep_running`] looks at every few
+/// seconds from the frame, and what a loop with no frame to look from -- the phone's and the
+/// Mac's with no glasses, the Mac's desktop in 2D mode -- asks on its events instead: that state
+/// come to, the setting changed ([`SETTING`]), the assistant gone ([`left`]). Never more than once
+/// in 20 seconds.
+pub fn start_if_switched_on(shell: &spatiand_shell::Shell) -> Option<spatiand_shell::AppEntry> {
     if present() || !switched_on() {
         return None;
     }
-    // Given time to start and say its key before it is started again.
     let mut started = STARTED.lock().unwrap();
     if started.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(20)) {
         return None;
@@ -938,12 +1050,24 @@ fn keep_running(_state: &Spatiand, shell: &spatiand_shell::Shell) -> Option<Shel
     *started = Some(std::time::Instant::now());
     let mut background = app.clone();
     background.exec = format!("{} --background", app.exec);
-    Some(ShellEvent::LaunchOwn(background))
+    Some(background)
 }
+
+/// The assistant's setting's file, in the folder every machine shares.
+pub const SETTING: &str = "assistant.json";
+
+/// The assistant has left the room since this was last asked: for a loop with no frame to look
+/// from, to start it again if it is still switched on ([`start_if_switched_on`]).
+#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
+pub fn left() -> bool {
+    LEFT.swap(false, Ordering::Relaxed)
+}
+
+static LEFT: AtomicBool = AtomicBool::new(false);
 
 /// Whether the buddy has switched the assistant on.
 pub fn switched_on() -> bool {
-    let path = spatiand_sync::default_folders().0.join("assistant.json");
+    let path = spatiand_sync::default_folders().0.join(SETTING);
     std::fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -1123,8 +1247,14 @@ thread_local! {
 /// The typing that waits for its window's field, typed and answered once the field is in use
 /// or the wait is over -- looked at as the room answers its questions, each turn: a deadline of
 /// its own, not a timer. False while it still waits.
-fn tend_typing(state: &mut Spatiand, time_ms: u32) -> bool {
+fn tend_typing(state: &mut Spatiand, time_ms: u32, shown: &Shown) -> bool {
     let Some(owed) = OWED_TYPING.with(|owed| owed.borrow_mut().take()) else { return true };
+    // A menu opened meanwhile has the keys: what was asked before it is typed once it has closed,
+    // as it always was, and what was asked after waits behind it.
+    if shown.menu {
+        OWED_TYPING.with(|slot| *slot.borrow_mut() = Some(owed));
+        return false;
+    }
     let seat = state.seat.clone();
     let there = state.space.elements().any(|w| *w == owed.window);
     let has_keys = state.keyboard_target_for(&owed.window).is_some_and(|target| seat.get_keyboard().and_then(|k| k.current_focus()) == Some(target));
@@ -1345,8 +1475,8 @@ fn no_picture(window: Option<usize>, why: &str) {
     }
     said.push((window, why.to_string()));
     let what = window.map_or("the view".to_string(), |w| format!("window {w}"));
-    // Refused by the room's rule, it is no fault.
-    if why == NOT_SEEN || why == VIEW_NOT_SEEN {
+    // Refused by the room's rule, or with no room on show, it is no fault.
+    if [NOT_SEEN, VIEW_NOT_SEEN, NO_VIEW, NO_SURROUNDINGS].contains(&why) {
         log::info!("assist: no picture of {what}: {why}");
     } else {
         log::warn!("assist: no picture of {what}: {why}");
@@ -1718,7 +1848,7 @@ fn seen(
             let why = if secret_in_view {
                 Some(VIEW_NOT_SEEN)
             } else if sight.is_none() {
-                Some("this room draws no view of its own, so its surroundings are not seen")
+                Some(NO_SURROUNDINGS)
             } else {
                 look = Some(FromView::Surroundings);
                 None
@@ -1801,7 +1931,8 @@ fn seen(
         } else if sight.is_some() {
             view = true;
         } else {
-            answer["view_error"] = json!("this room draws no view of its own");
+            no_picture(None, NO_VIEW);
+            answer["view_error"] = json!(NO_VIEW);
         }
     }
     // The surroundings' picture is the view's: given once, as the view, when that is asked too.
@@ -2388,6 +2519,67 @@ mod tests {
         let window = without_the_view(answer(), false, Some(&FromView::Window { rect: [0.0, 1.0, 0.0, 1.0], why: "its own".into() }), "secret");
         assert_eq!((window.get("view_error"), window["looking_at"]["picture_error"].as_str()), (None, Some("its own")));
         assert_eq!(without_the_view(answer(), false, None, "secret"), answer());
+    }
+
+    /// Every question is answered at once wherever the room is: done as ever, or refused with why
+    /// -- with a menu of the room's open, what would work a window by the pointer or the keys; with
+    /// no room on show, what only the room does. Reading and pictures are refused by neither.
+    #[test]
+    fn what_cannot_be_done_where_the_room_is_is_refused_and_all_else_answered() {
+        use super::{refused, Shown, MENU_OPEN, NO_FIGURE, NO_ROOM};
+        let asked = |what: &str| json!({ "do": what, "window": 3, "x": 0.5, "y": 0.5, "text": "hi", "keys": "enter" });
+        let reading = ["windows", "apps", "describe", "picture", "seen", "focused", "target", "page", "page_events", "page_close", "hosts"];
+        let working = ["click", "move", "scroll", "drag", "type", "key"];
+        let rooms_own = ["focus", "hide", "show", "pin", "unpin", "recentre", "control", "mark"];
+        let others = ["close", "open_app", "open_link", "avatar", "notice", "host"];
+        let room = Shown { sight: Some(ahead()), menu: false };
+        for what in reading.iter().chain(&working).chain(&rooms_own).chain(&others).chain(&["self"]) {
+            assert_eq!(refused(&asked(what), &room), None, "the room on show: {what}");
+        }
+        let menu = Shown { sight: Some(ahead()), menu: true };
+        for what in working {
+            assert_eq!(refused(&asked(what), &menu), Some(MENU_OPEN), "a menu open: {what}");
+        }
+        for what in reading.iter().chain(&rooms_own).chain(&others).chain(&["self"]) {
+            assert_eq!(refused(&asked(what), &menu), None, "a menu open: {what}");
+        }
+        let nothing = Shown::NOTHING;
+        for what in rooms_own {
+            assert_eq!(refused(&asked(what), &nothing), Some(NO_ROOM), "no room: {what}");
+        }
+        assert_eq!(refused(&asked("self"), &nothing), Some(NO_FIGURE));
+        // A window is still read, pictured, worked, closed and opened with no room on show; a mark
+        // taken down is taken down.
+        for what in reading.iter().chain(&working).chain(&others) {
+            assert_eq!(refused(&asked(what), &nothing), None, "no room: {what}");
+        }
+        assert_eq!(refused(&json!({"do": "mark", "clear": true}), &nothing), None);
+        assert_eq!(refused(&json!({"do": "mark"}), &nothing), None);
+        // Both at once (no loop asks so now): each refused for its own reason.
+        let both = Shown { sight: None, menu: true };
+        assert_eq!((refused(&asked("click"), &both), refused(&asked("pin"), &both), refused(&asked("picture"), &both)), (Some(MENU_OPEN), Some(NO_ROOM), None));
+    }
+
+    /// A loop that draws no room does something for its assistant only while something of its
+    /// waits, and then knows whether it is questions, which the windows are collected for.
+    #[test]
+    fn a_loop_with_no_room_has_work_only_while_something_of_the_assistants_waits() {
+        use super::{questions, waiting, Asked, ASKED, MIC_CHANGED};
+        use std::sync::atomic::Ordering;
+        assert!(!waiting() && !questions(), "nothing asked, nothing owed");
+        let mut ends = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        let (read, write) = unsafe { (<std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(ends[0]), <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(ends[1])) };
+        super::asked(Asked::for_test(json!({"do": "windows"}), write));
+        assert!(waiting() && questions(), "a question");
+        drop(std::mem::take(&mut *ASKED.lock().unwrap()));
+        drop(read);
+        assert!(!waiting() && !questions());
+        // Another application's use of the microphone, for the assistant to be told: no question.
+        MIC_CHANGED.store(true, Ordering::Relaxed);
+        assert!(waiting() && !questions());
+        MIC_CHANGED.store(false, Ordering::Relaxed);
+        assert!(!waiting());
     }
 
     #[test]

@@ -399,6 +399,13 @@ pub fn close_all() {
     ways.clear();
 }
 
+/// Whether a way to a page is open: [`tend`] has a page's answer, or the way's end, to look to
+/// (`crate::assist::waiting`).
+#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
+pub fn waiting() -> bool {
+    !WAYS.lock().unwrap().is_empty()
+}
+
 /// Looked at as the room answers its assistant, each frame: a question a page has not answered
 /// in [`ANSWER_WAIT`] is answered so; a way whose window has gone (`there` says which windows
 /// are), or over which nothing was asked for [`IDLE`], is closed.

@@ -66,6 +66,9 @@ tiny-skia = "0.12"
 jni-sys = "0.4"
 # `media` for AImageReader, `nativewindow` for ANativeWindow and AHardwareBuffer.
 ndk-sys = { version = "0.6", features = ["media", "nativewindow"] }
+# The assistant's setting watched where no frame looks at it (`backend::SettingWatch`), by the
+# folder's events, as SpatiPal's folders are: inotify here, FSEvents on the Mac.
+notify = "9"
 
 # The Deck's features less what needs the Deck: no DRM scanout, GBM, libinput, logind or winit.
 # `backend_drm` stays for its `DrmNode` type, which `dmabuf` names; it opens nothing here.

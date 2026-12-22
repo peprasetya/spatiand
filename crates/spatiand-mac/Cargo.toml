@@ -70,6 +70,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 resvg = "0.51"
 usvg = "0.51"
 tiny-skia = "0.12"
+# The assistant's setting watched where no frame looks at it (`backend::SettingWatch`), by the
+# folder's events, as SpatiPal's folders are: FSEvents here, inotify on the phone.
+notify = "9"
 
 # The Deck's features less what needs the Deck: no scanout, GBM, libinput, logind or winit.
 # `backend_drm` and `xwayland` stay for the types the shared modules name; neither opens

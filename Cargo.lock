@@ -4991,6 +4991,7 @@ dependencies = [
  "libc",
  "log",
  "ndk-sys",
+ "notify",
  "quinn",
  "resvg",
  "serde",

@@ -116,6 +116,12 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     sightscreen  a window on the device's own screen is seen whole, whatever the glasses show of it
     sightshown   a window whose own picture cannot be drawn: its part of what the buddy is shown is
               given, and said to be; out of view, nothing, and why
+    menuopen  the room's settings open, which have the pointer and the keys: a window looked at as
+              ever, a click refused at once and why; closed, the click done
+    menutext  a menu that asks for text open (the AI card's hemera address): a click done, as ever
+    noroom    no room drawn (SPATIAND_SNAPSHOT_NO_ROOM), as with no glasses on the Mac's desktop in
+              2D mode: a window seen whole by its own picture, and clicked; the view and a recentre
+              refused, and why
     sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
               Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
@@ -2734,6 +2740,64 @@ def main():
         check(f"sightshown: out of view, no picture, and why ({given[1][0][:120]!r})", given[1][1] is None and "cannot be drawn" in given[1][0])
         lines = [l for l in r["room"].splitlines() if "no picture of window" in l]
         check(f"sightshown: the room said so once ({len(lines)} lines: {[l.split('assist: ')[-1][:80] for l in lines]})", len(lines) == 1)
+
+    # ---- menuopen: the room's settings open (STEAM, as the buddy opens them), which have the
+    # pointer and the keys: what the pal looks at is answered, and a click it would make is
+    # refused at once, and why -- every question waited for as long as a menu was open, until
+    # 2026-12-22. Closed, the click is done.
+    if want("menuopen"):
+        steps = start + ["wait:4", "window:sight plain", "roommenu:1", "wait:1"] + talk("look at sight plain", 6) + talk("click sight plain", 6)
+        steps += ["window:sight plain", "roommenu:0", "wait:1"] + talk("click sight plain again", 6)
+        script = [lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "I see it.")]),
+                  lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "A menu is open.")]),
+                  lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "Clicked.")])]
+        run("menuopen", steps, script=script, clients=("sight:plain",), settings={"continue_hours": 4})
+        r = results["menuopen"]
+        menus = [l.split("roommenu: ", 1)[1][:60] for l in r["room"].splitlines() if "roommenu: " in l]
+        check(f"menuopen: the room's menu was opened, then closed ({menus})", len(menus) == 2 and menus[0].startswith("opened") and menus[1].startswith("closed"))
+        given = pictures_given("menuopen") + [("", None)]
+        ok, measured = sight_check("plain", given[0][0], given[0][1], "menuopen")
+        check(f"menuopen: with the menu open, a window is looked at as ever ({measured}; told {given[0][0][:90]!r})", ok)
+        clicked = pictures_given("menuopen", "click") + [("", None)] * 2
+        check(f"menuopen: a click with the menu open is refused at once, and why ({clicked[0][0][:150]!r})", "menu of the room's is open" in clicked[0][0])
+        check(f"menuopen: closed, the click is done ({clicked[1][0][:80]!r})", '"done":"click"' in clicked[1][0])
+
+    # ---- menutext: a menu that asks for text open (the AI card's page for hemera's address): the
+    # pal's click is done as it always was in that state -- only a menu that does not ask for text
+    # refuses one (menuopen).
+    if want("menutext"):
+        steps = start + ["wait:4"] + talk("click sight plain", 6)
+        script = [lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "Clicked.")])]
+        run("menutext", steps, script=script, clients=("sight:plain",), environment={"SPATIAND_VIEW": "ai", "SPATIAND_VIEW_PAGE": "hemera's address>"}, settings={"continue_hours": 4})
+        r = results["menutext"]
+        opened = [l.split("snapshot: ", 1)[1][:40] for l in r["room"].splitlines() if "snapshot: Ai at" in l]
+        check(f"menutext: the AI card was open, asking for hemera's address ({opened})", bool(opened))
+        clicked = pictures_given("menutext", "click") + [("", None)]
+        check(f"menutext: the click is done ({clicked[0][0][:80]!r})", '"done":"click"' in clicked[0][0])
+
+    # ---- noroom: no room drawn (SPATIAND_SNAPSHOT_NO_ROOM: the room answers as the phone's and the
+    # Mac's loop does with no glasses, as on the Mac's desktop in 2D mode): a window is still seen
+    # whole, by its own picture, and clicked; the view and what only the room does (a recentre)
+    # are refused at once, and why.
+    if want("noroom"):
+        steps = start + ["wait:4"] + talk("look at sight plain", 6) + talk("look at everything in view", 6)
+        steps += talk("click sight plain", 6) + talk("recentre the room", 6)
+        script = [lambda m: [call("look_at_window", window=sight_window(m, "plain"))], next_round(lambda m: [("text", "I see it.")]),
+                  lambda m: [call("look_at_window", view=True)], next_round(lambda m: [("text", "There is no view.")]),
+                  lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "Clicked.")]),
+                  lambda m: [call("recentre")], next_round(lambda m: [("text", "Not without the room.")])]
+        run("noroom", steps, script=script, clients=("sight:plain",), environment={"SPATIAND_SNAPSHOT_NO_ROOM": "1"}, settings={"continue_hours": 4})
+        r = results["noroom"]
+        given = pictures_given("noroom") + [("", None)] * 2
+        ok, measured = sight_check("plain", given[0][0], given[0][1], "noroom")
+        check(f"noroom: a window is seen whole, as made ({measured}; told {given[0][0][:90]!r})", ok and "all of it" in given[0][0])
+        check(f"noroom: the view is not, and the pal is told why ({given[1][0][-150:]!r})", "is not on show now" in given[1][0] and "no view to see" in given[1][0])
+        clicked = pictures_given("noroom", "click") + [("", None)]
+        check(f"noroom: a window is clicked ({clicked[0][0][:80]!r})", '"done":"click"' in clicked[0][0])
+        recentred = pictures_given("noroom", "recentre") + [("", None)]
+        check(f"noroom: a recentre is refused at once, and why ({recentred[0][0][:130]!r})", "done only in the room" in recentred[0][0])
+        lines = [l.split("assist: ", 1)[1][:100] for l in r["room"].splitlines() if "no picture of the view" in l]
+        check(f"noroom: the room said once why it gave no view ({lines})", len(lines) == 1 and "INFO" in [l for l in r["room"].splitlines() if "no picture of the view" in l][0])
 
     # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
     # test's own (its own home and ports) starts the made-up window, encodes it, and the room

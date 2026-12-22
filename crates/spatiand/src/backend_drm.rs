@@ -2903,6 +2903,11 @@ pub fn run(
                 // A menu takes the pointer away. Anything held has to be let go, or the client
                 // underneath is left believing a drag is still running.
                 pointers.release_all(&mut runtime.state, time_ms);
+                // **The assistant is answered while it is up** (`crate::assist`): what it asks to
+                // read or see as ever, and a window it would point at, press or type in refused
+                // at once, and why -- the menu has the pointer and the keys. Its questions waited
+                // here, unanswered, for as long as the menu was open.
+                pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, crate::assist::Shown { sight: Some(crate::assist::Sight { orientation, stereo }), menu: true }, &scene));
             } else {
                 // A drag in progress owns the window and ignores everything else.
                 match pointers.drag {
@@ -3474,7 +3479,7 @@ pub fn run(
                     // What a client asked the room to start (a link for SpatiMesh): started as
                     // from the launcher, with a place for its sound.
                     pointed_events.extend(runtime.state.own_launches.get_or_insert_with(Vec::new).drain(..).map(ShellEvent::LaunchOwn));
-                    pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, Some(&crate::assist::Sight { orientation, stereo }), &scene));
+                    pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, crate::assist::Shown { sight: Some(crate::assist::Sight { orientation, stereo }), menu: false }, &scene));
                     crate::spatikey::serve(&mut runtime.state, time_ms);
 
                     if !typed
@@ -3748,6 +3753,19 @@ pub fn run(
                             }
                         }
                     }
+                } else if deck_input.is_none() {
+                    // **No controller at all** -- a PC with only a keyboard and a mouse --: what
+                    // the pads' part above does that needs no pad, in its order, done here. What
+                    // was said was never typed, SpatiKey never typed, and the assistant was never
+                    // answered. (Never so on the Deck, whose controller is always there: its turn
+                    // is the pads' part above, as it was.)
+                    dictation.follow(&runtime.state);
+                    if let Some(said) = dictation.tick() {
+                        type_text(&mut runtime.state, &mut shell, &said, time_ms);
+                    }
+                    pointed_events.extend(runtime.state.own_launches.get_or_insert_with(Vec::new).drain(..).map(ShellEvent::LaunchOwn));
+                    pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, crate::assist::Shown { sight: Some(crate::assist::Sight { orientation, stereo }), menu: false }, &scene));
+                    crate::spatikey::serve(&mut runtime.state, time_ms);
                 }
             }
 

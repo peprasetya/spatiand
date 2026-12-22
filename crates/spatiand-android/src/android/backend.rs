@@ -327,6 +327,10 @@ pub fn run(
 
     let mut glasses: Option<Output> = None;
     let mut phone: Option<Output> = None;
+    // Whether the last pass had no glasses to draw into; and the assistant's setting, watched from
+    // the first such pass on (`SettingWatch`).
+    let mut away = false;
+    let mut setting_watch: Option<SettingWatch> = None;
 
     // --- the session ---
     //
@@ -450,10 +454,28 @@ pub fn run(
             }
             runtime.state.space.refresh();
             display.dispatch_clients(&mut runtime.state)?;
+            // **A switched-on assistant is started here too**, where no frame looks every few
+            // seconds as the room's does (`assist::keep_running`): on this state's events, never
+            // on a pass -- the loop just come to it, the setting changed (here, or brought from
+            // another machine: `SettingWatch`), the assistant gone. A pass costs two flags read.
+            let came = !std::mem::replace(&mut away, true);
+            if came && setting_watch.is_none() {
+                setting_watch = SettingWatch::start();
+            }
+            let changed = setting_watch.as_ref().is_some_and(SettingWatch::changed);
+            if came | changed | crate::assist::left() {
+                if let Some(app) = crate::assist::start_if_switched_on(&shell) {
+                    crate::own::launch(&app, &runtime.state.socket_name, &[]);
+                }
+            }
+            // And the assistant answered, as it is in the room: what was asked is in from the
+            // dispatch just made, and what is told it goes out with the flush after.
+            serve_with_no_room(runtime, &mut renderer, &shell, &scene, started.elapsed().as_millis() as u32);
             display.flush_clients()?;
             event_loop.dispatch(Some(Duration::from_millis(if desk { 4 } else { 50 })), runtime)?;
             continue;
         };
+        away = false;
         if !remotes_started && !null_stands_in {
             let local = remotes.local_clipboard.take();
             remotes = crate::remote::Remotes::start(&mut runtime.display_handle, &prefs);
@@ -1731,6 +1753,10 @@ pub fn run(
             }
             if shell.menu_is_open() && !shell.wants_text() {
                 pointers.release_all(&mut runtime.state, time_ms);
+                // **The assistant is answered while it is up**, as on the Deck: what it asks to
+                // read or see as ever, and a window it would point at, press or type in refused at
+                // once, and why. Its questions waited for as long as the menu was open.
+                pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, crate::assist::Shown { sight: Some(crate::assist::Sight { orientation, stereo }), menu: true }, &scene));
             } else {
                 match pointers.drag {
                     Some(Drag::Move { ref window, ref mut yaw_offset, ref mut pitch_offset }) => {
@@ -2038,7 +2064,7 @@ pub fn run(
                     }
                     // The assistant's questions and actions (`crate::assist`); what needs the shell is
                     // done next frame, as a pointer's is.
-                    pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, Some(&crate::assist::Sight { orientation, stereo }), &scene));
+                    pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, crate::assist::Shown { sight: Some(crate::assist::Sight { orientation, stereo }), menu: false }, &scene));
                     crate::spatikey::serve(&mut runtime.state, time_ms);
 
                     if !typed && !shell.wants_text() && right_click && pointers.drag.is_none() && !right_was_down {
@@ -2631,6 +2657,98 @@ pub fn run(
         let _ = x.set_display_mode(DisplayMode::Mono);
     }
     Ok(())
+}
+
+/// **The assistant answered with no room on show** (`assist::Shown::NOTHING`): no glasses -- the
+/// Mac's desktop in 2D mode, where the Mac shows the session's windows itself, or a phone or a Mac
+/// with none. On the pass the loop makes anyway -- every 4 ms in 2D mode, for the windows'
+/// pictures, and every 50 otherwise, to keep the clients answered -- and only while something of
+/// the assistant's waits (`assist::waiting`); else nothing at all is done for it. Its questions
+/// get the windows as a frame has them, and their pictures are drawn from them as a frame draws
+/// them. What the room's shell would do of what it asked is done here: a window closed, an
+/// application opened. The rest is the room's alone, and is refused with the reason.
+///
+/// Until 2026-12-22 nothing here answered it: on the Mac's desktop the assistant could not see,
+/// read or work a window at all, and every question waited until glasses came.
+fn serve_with_no_room(runtime: &mut Runtime, renderer: &mut GlesRenderer, shell: &Shell, scene: &Scene, time_ms: u32) {
+    if !crate::assist::waiting() {
+        return;
+    }
+    let collected = crate::assist::questions();
+    let windows = if collected {
+        crate::dmabuf::settle(&mut runtime.state, renderer);
+        #[cfg(target_os = "android")]
+        super::explicit_sync::wait_for_clients(renderer);
+        crate::scene::collect_windows(renderer, &runtime.state)
+    } else {
+        Vec::new()
+    };
+    for event in crate::assist::serve(&mut runtime.state, Some(shell), &windows, renderer, time_ms, crate::assist::Shown::NOTHING, scene) {
+        match event {
+            ShellEvent::LaunchOwn(app) => crate::own::launch(&app, &runtime.state.socket_name, &[]),
+            ShellEvent::Launch(app) => super::launch_local(&app),
+            ShellEvent::CloseWindow(id) => {
+                let window = runtime.state.space.elements().find(|w| runtime.state.layout.id_of(w) == Some(id)).cloned();
+                if let Some(window) = window {
+                    log::info!("closing {}", runtime.state.display_title(&window));
+                    runtime.state.close_window(&window);
+                }
+            }
+            // (Refused by `assist::serve` with no room on show, and never asked of here.)
+            other => log::warn!("assist: {other:?} is the room's to do, and no room is on show"),
+        }
+    }
+    // As after a frame: pictures taken off the windows' decoders go back to them in time, and
+    // those of windows gone are let go of.
+    if collected {
+        remote_video::end_frame(renderer);
+    }
+}
+
+/// **The assistant's setting, watched** (`assist::SETTING`, in the folder every machine shares),
+/// for the passes with no glasses, which have no frame to look at it from every few seconds as the
+/// room's does (`assist::keep_running`): by the system's own events on the folder -- the `notify`
+/// crate's, as SpatiPal's folders are: inotify on the phone, FSEvents on the Mac --, never by
+/// looking again. Changed here or brought from another machine, a switched-on assistant is
+/// started (`assist::start_if_switched_on`).
+struct SettingWatch {
+    _watcher: notify::RecommendedWatcher,
+    changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SettingWatch {
+    /// The folder watched from now on, or None, said once, where it cannot be: then the setting is
+    /// looked at as the passes with no glasses begin and as the assistant goes, and in the room.
+    fn start() -> Option<SettingWatch> {
+        use notify::Watcher;
+        let folder = spatiand_sync::default_folders().0;
+        let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = changed.clone();
+        let watched = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            // A file only read is no change.
+            if matches!(event.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            if event.paths.iter().any(|p| p.file_name().is_some_and(|name| name == crate::assist::SETTING)) {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        })
+        .and_then(|mut watcher| watcher.watch(&folder, notify::RecursiveMode::NonRecursive).map(|_| watcher));
+        match watched {
+            Ok(watcher) => Some(SettingWatch { _watcher: watcher, changed }),
+            Err(e) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| log::warn!("assist: the assistant's setting cannot be watched in {} ({e}): with no glasses, it is looked at only as that begins and as the assistant goes", folder.display()));
+                None
+            }
+        }
+    }
+
+    /// Whether the setting has changed since this was last asked.
+    fn changed(&self) -> bool {
+        self.changed.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// Draw the phone's touch area: its ground, or the window being shown on it, as large as fits

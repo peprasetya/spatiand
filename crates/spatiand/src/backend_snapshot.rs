@@ -84,6 +84,10 @@
 //! `SPATIAND_SNAPSHOT_MODE=flat` tells clients the buddy sees one picture rather than two
 //! (`spatiand_xr_v1.display_mode`), for looking at what a Spatiand application does in 2D.
 //!
+//! `SPATIAND_SNAPSHOT_NO_ROOM=1` answers the assistant as the phone's and the Mac's loop does
+//! with no glasses -- the Mac's desktop in 2D mode --, where no room is drawn
+//! (`assist::Shown::NOTHING`): no view, every window whole, what only the room does refused.
+//!
 //! `SPATIAND_SNAPSHOT_BATTERY=<percent>[,charging]` draws the status pill with that battery
 //! instead of the machine's own, which a desktop does not have; `none` draws it with none.
 //! A low one going down (`10`, `6`) is watched as a session's is (`crate::low_battery`): the
@@ -1101,7 +1105,16 @@ pub fn run(
                                         scene.prepare_avatar(gl, sight.orientation, &[eye], fov, spatiand_render::pip::Corner::default(), &windows, &std::collections::BTreeMap::new())
                                     });
                                 }
-                                for event in crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, Some(&sight), &scene) {
+                                // As a session's loop answers it: with a menu of the room's holding
+                                // the pointer or not (`roommenu:1`), and -- `SPATIAND_SNAPSHOT_NO_ROOM`
+                                // -- as the phone's and the Mac's loop does with no glasses, with no
+                                // room drawn.
+                                let showing = if std::env::var_os("SPATIAND_SNAPSHOT_NO_ROOM").is_some() {
+                                    crate::assist::Shown::NOTHING
+                                } else {
+                                    crate::assist::Shown { sight: Some(sight), menu: shell.menu_is_open() && !shell.wants_text() }
+                                };
+                                for event in crate::assist::serve(&mut runtime.state, None, &windows, &mut renderer, 0, showing, &scene) {
                                     let window_of = |state: &Spatiand, id: usize| state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned();
                                     match event {
                                         spatiand_shell::ShellEvent::CloseWindow(id) => {

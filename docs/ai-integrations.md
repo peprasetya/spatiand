@@ -1090,6 +1090,32 @@ protocol's notes: the client's own account, which may be more than is on show. T
 protocol's `ask` notes say what `seen` answers; no request was added, so no client's copy of the
 XML needed changing (Chromium's is brought up to date with its next monthly build).
 
+**Answered in every loop and every state** (2026-12-22, a review's finding). The room answered its
+assistant only in the part of a turn that reads the pads, with no menu holding the pointer: on a PC
+with only a keyboard and a mouse never -- nor was what was said typed there, nor did SpatiKey type
+--, anywhere not for as long as such a menu was open, and in the phone's and the Mac's loop not at
+all without glasses: on the Mac's desktop in 2D mode the assistant could not see, read or work a
+window. Now (`assist::Shown`):
+
+- **With pads, a turn is as it was**, call for call. With no controller at all, the same calls --
+  dictation's text, the links asked for, the assistant's, SpatiKey's -- are made at the end of the
+  turn's input.
+- **With a menu of the room's open that does not ask for text**, which has the pointer and the
+  keys, the assistant is answered too: what it reads and looks at as ever, and a click, a drag, a
+  scroll, typing and keys refused at once, and why. A menu that asks for text is served as it
+  always was.
+- **With no glasses**, the phone's and the Mac's loop answers on the pass it makes anyway (every
+  4 ms in 2D mode, 50 otherwise), only while something of the assistant's waits
+  (`assist::waiting`): no view; every window seen whole by its own picture, and still typed into,
+  pressed, closed and opened; what only the room does -- a window brought forward, hidden or
+  pinned, a recentre, its controls, a place pointed out, a look at the figure -- refused, and why.
+  A switched-on assistant is started there on that state's events -- come to, its setting changed
+  (watched: inotify on the phone, FSEvents on the Mac), the assistant gone --, never on a timer.
+  On the Mac's desktop the session's pointer and keyboard are given back to the window the Mac's
+  own are in before its next press, scroll or key (`mac::desk`).
+
+Rig cases `menuopen`, `menutext` and `noroom` (`SPATIAND_SNAPSHOT_NO_ROOM`).
+
 Checked, 2026-11-15:
 
 - **The cause, on the Deck with the real SpatiMesh** (its test room, `tools/chromium-test`, the

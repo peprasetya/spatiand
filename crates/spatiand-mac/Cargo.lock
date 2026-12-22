@@ -3127,6 +3127,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "notify",
  "quinn",
  "resvg",
  "serde",

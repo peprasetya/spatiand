@@ -95,6 +95,8 @@ struct Desk {
     held: Vec<u32>,
     /// The window the keyboard is on, as the app last said.
     keyboard: Option<u32>,
+    /// The window the Mac's pointer was last in, and where in it.
+    pointer_at: Option<(u32, f64, f64)>,
     /// Put aside as the glasses went: not the Mac's until pulled.
     parked: HashSet<u32>,
     /// The one of them the buddy was using.
@@ -350,6 +352,7 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
             Input::Motion(id, x, y) => {
                 let Some(surface) = surface(desk, id) else { continue };
                 let Some(pointer) = state.seat.get_pointer() else { continue };
+                desk.pointer_at = Some((id, x, y));
                 pointer.motion(
                     state,
                     Some((surface, Point::from((0.0, 0.0)))),
@@ -371,6 +374,7 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
                     focus(state, desk, id, &window);
                     // A press elsewhere in a window gives it back the keyboard a place in it had.
                     crate::embed::pressed(state, surface(desk, id).as_ref());
+                    pointer_back(state, desk, id, time());
                 }
                 let Some(pointer) = state.seat.get_pointer() else { continue };
                 let button_state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
@@ -389,6 +393,7 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
                 if (dx, dy) == (0.0, 0.0) {
                     continue;
                 }
+                pointer_back(state, desk, id, time());
                 let Some(pointer) = state.seat.get_pointer() else { continue };
                 let mut frame = AxisFrame::new(time()).source(if wheel { AxisSource::Wheel } else { AxisSource::Finger });
                 if dx != 0.0 {
@@ -408,9 +413,7 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
             }
             Input::Key(id, code, pressed) => {
                 let Some(window) = desk.told.get(&id).map(|t| t.window.clone()) else { continue };
-                if desk.keyboard != Some(id) {
-                    focus(state, desk, id, &window);
-                }
+                focus(state, desk, id, &window);
                 if pressed {
                     if !desk.held.contains(&code) {
                         desk.held.push(code);
@@ -461,6 +464,20 @@ fn surface(desk: &Desk, id: u32) -> Option<smithay::reexports::wayland_server::p
     desk.told.get(&id).and_then(|t| t.window.wl_surface().map(|s| s.into_owned()))
 }
 
+/// **The session's pointer on window `id` again**, where the Mac's pointer last was in it, if
+/// something else has had it since: the assistant pointing in another window (`crate::assist`,
+/// which works a window by the session's own pointer and keys, here as in the room). A press or a
+/// scroll the Mac sends with no movement before it went to that other window.
+fn pointer_back(state: &mut crate::Spatiand, desk: &Desk, id: u32, time: u32) {
+    let (Some(on), Some((at, x, y))) = (surface(desk, id), desk.pointer_at) else { return };
+    let Some(pointer) = state.seat.get_pointer() else { return };
+    if at != id || pointer.current_focus().as_ref() == Some(&on) {
+        return;
+    }
+    pointer.motion(state, Some((on, Point::from((0.0, 0.0)))), &MotionEvent { location: Point::from((x, y)), serial: SERIAL_COUNTER.next_serial(), time });
+    pointer.frame(state);
+}
+
 /// The keyboard to a window, the keys held for the last one let go of first. For the inside of a
 /// place, its host's Mac window is the one the keys come from: the keyboard goes to that window,
 /// and inside it to the place's (`crate::embed::pressed`, as in the room).
@@ -475,6 +492,12 @@ fn focus(state: &mut crate::Spatiand, desk: &mut Desk, id: u32, window: &smithay
         return;
     }
     if desk.keyboard == Some(id) {
+        // Had already -- and given back, with what is held in it still held, if the session gave
+        // it to another window since: the assistant typing into one (`crate::assist`). Its keys
+        // went there.
+        if state.layout.focused_id() != Some(id as usize) {
+            state.focus_window(window);
+        }
         return;
     }
     let time = desk_time(desk.started);
