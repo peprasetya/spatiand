@@ -1270,7 +1270,11 @@ on any machine), three ways, by `links::Links::environment` after the catalogue 
   itself and never asks `xdg-open`. The default is found as the MIME applications specification
   says (the `mimeapps.list` files, the desktop's own first, and a data folder's `defaults.list`,
   which GLib still reads, then the associations and each data folder's `mimeinfo.cache`), again at
-  every launch, so a default changed since is followed. An entry with folders of its own in its
+  every launch, so a default changed since is followed. An entry whose program is not there, or that
+  is no application's, is passed over for the next one, or for one of its id in a later folder, as
+  GIO does (`links::taken`; `Hidden=true` is nothing to it there): a browser that had gone but for
+  its entry was brought back by its stand-in, and the pages of the computer's own that GIO opened
+  with it opened nowhere. An entry with folders of its own in its
   environment (`XDG_CONFIG_HOME`, `XDG_DATA_DIRS`) may have another default: applications that look
   for it in the same places share a stand-in's folder, and any others have one of their own
   (`.../links/share-2`), so that none loses what stands in for its browser when another is started.

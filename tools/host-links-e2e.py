@@ -19,7 +19,7 @@ beside the owner's host and room:
                      system's own xdg-open -- which opens the made-up browser, so "kept on the host"
                      is seen, not assumed. Five applications it starts, "linker", "keeper"
                      (SPATIAND_LINKS=here), "plain" (a home where nobody chose a default browser), "own"
-                     (a home where another one was chosen) and
+                     (a home where another one was chosen, after one that is there no more) and
                      "launched", whose launcher ends as it starts,
                      run the commands they are given: xdg-open, Python's
                      webbrowser and gio are real programs opening links inside an application the
@@ -351,8 +351,11 @@ class Rig:
               "MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n" % self.made_up_browser)
         write(os.path.join(self.sysdata, "applications", "other-browser.desktop"),
               "[Desktop Entry]\nType=Application\nName=Other Browser\nExec=%s %%u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n" % self.made_up_browser)
+        write(os.path.join(self.sysdata, "applications", "gone-browser.desktop"),
+              "[Desktop Entry]\nType=Application\nName=Gone Browser\nExec=/opt/gone-browser/run %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n")
         write(os.path.join(work, "own-config", "mimeapps.list"),
-              "[Default Applications]\nx-scheme-handler/http=other-browser.desktop\nx-scheme-handler/https=other-browser.desktop\n")
+              "[Default Applications]\n" + "".join("%s=gone-browser.desktop;other-browser.desktop\n" % of
+                                                   for of in ("x-scheme-handler/http", "x-scheme-handler/https", "text/html")))
         write(os.path.join(self.sysdata, "applications", "mimeinfo.cache"),
               "[MIME Cache]\ntext/html=madeup-browser.desktop;\nx-scheme-handler/http=madeup-browser.desktop;\n"
               "x-scheme-handler/https=madeup-browser.desktop;\n")
@@ -707,6 +710,16 @@ def inside(work, folder, run, only):
             link = url("gio-own")
             crosses("gio open in an application with folders of its own, whose default browser is another -> the device", link,
                     ["gio", "open", link], env={"PATH": no_links_bin, "BROWSER": None}, app="own")
+            page = os.path.join(work, "own page.html")
+            write(page, "<p>a page of this computer's\n")
+            rig.run("own", "gio-page", ["gio", "open", page], env={"PATH": no_links_bin, "BROWSER": None})
+            for _ in range(30):
+                opened = [r["argv"] for r in rig.seen("browser") if any("own%20page" in a or "own page" in a for a in r["argv"])]
+                if opened:
+                    break
+                time.sleep(0.1)
+            check("... and a page of this computer's in the browser that is there, where the one before it in the list has gone but for its entry",
+                  len(opened) == 1, opened)
             link = url("gio-since")
             crosses("... and still in one that was running when that one was started", link,
                     ["gio", "open", link], env={"PATH": no_links_bin, "BROWSER": None})

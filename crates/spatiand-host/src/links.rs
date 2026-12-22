@@ -763,7 +763,7 @@ fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<St
     let mut has_types = false;
     let mut own = String::new();
     if let Some(original) = original {
-        for (key, value) in desktop_group(&std::fs::read_to_string(original).unwrap_or_default(), "Desktop Entry") {
+        for (key, value) in desktop_group(&entry_text(original), "Desktop Entry") {
             let base = key.split('[').next().unwrap_or_default();
             if matches!(base, "Name" | "GenericName" | "Icon" | "MimeType") {
                 has_name |= key == "Name";
@@ -854,6 +854,112 @@ fn desktop_group(text: &str, group: &str) -> Vec<(String, String)> {
     found
 }
 
+/// An application's entry, as GIO reads it: with any letters that are no UTF-8 in its remarks and
+/// names.
+fn entry_text(path: &Path) -> String {
+    std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
+}
+
+/// **Whether GIO takes the entry `text` for an application's at all** (as GLib 2.88 does in
+/// `g_desktop_app_info_new_from_filename`), with `search` as its `PATH`: its `[Desktop Entry]` comes
+/// first and is of an application, and its `TryExec` and what its `Exec` runs are there, where it
+/// has them. One that is not is passed over for the next. `Hidden=true` is nothing to it here.
+fn taken(text: &str, search: &str) -> bool {
+    let mut first = None;
+    let mut inside = false;
+    let mut said: HashMap<&str, String> = HashMap::new();
+    for line in text.lines().map(str::trim_start).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        if let Some(group) = line.trim_end().strip_prefix('[').and_then(|group| group.strip_suffix(']')) {
+            inside = *first.get_or_insert(group) == group;
+            continue;
+        }
+        match line.split_once('=') {
+            // The last of a key counts, and blanks at the end of a value are its own.
+            Some((key, value)) if !key.is_empty() && first.is_some() => {
+                if inside {
+                    said.insert(key.trim_end(), unescaped(value.trim_start()));
+                }
+            }
+            // A line that is none of these, and it reads nothing of the file.
+            _ => return false,
+        }
+    }
+    let own = |key: &str| said.get(key).map(String::as_str).filter(|value| !value.is_empty());
+    let there = |program: &str| program_there(program, own("Path"), search);
+    first == Some("Desktop Entry")
+        && own("Type") == Some("Application")
+        && own("TryExec").is_none_or(there)
+        && own("Exec").is_none_or(|exec| first_word(exec).is_some_and(|program| there(&program)))
+}
+
+/// A key file's value, its escapes undone.
+fn unescaped(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match (c, if c == '\\' { chars.next() } else { None }) {
+            ('\\', Some('s')) => out.push(' '),
+            ('\\', Some('n')) => out.push('\n'),
+            ('\\', Some('t')) => out.push('\t'),
+            ('\\', Some('r')) => out.push('\r'),
+            ('\\', Some('\\')) => out.push('\\'),
+            ('\\', Some(other)) => out.extend(['\\', other]),
+            ('\\', None) => {}
+            (c, _) => out.push(c),
+        }
+    }
+    out
+}
+
+/// The first word of a command line as a shell reads it; `None` where there is none, or where a
+/// quote in the line is not closed (`g_shell_parse_argv`).
+fn first_word(line: &str) -> Option<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\n' => words.extend(word.take()),
+            '#' if word.is_none() => {
+                chars.by_ref().find(|c| *c == '\n');
+            }
+            '\\' => match chars.next()? {
+                '\n' => {}
+                c => word.get_or_insert_default().push(c),
+            },
+            '\'' | '"' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        end if end == c => break,
+                        '\\' if c == '"' => match chars.next()? {
+                            escaped @ ('"' | '\\' | '`' | '$' | '\n') => word.push(escaped),
+                            other => word.extend(['\\', other]),
+                        },
+                        other => word.push(other),
+                    }
+                }
+            }
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words.into_iter().next()
+}
+
+/// Whether there is a program `name` to run, where GIO looks for one (`g_find_program_for_path`): as
+/// it stands if that is absolute, or else from the entry's own `Path`, and then from each folder of
+/// `search`. One of those that is not absolute itself is somewhere in wherever the application is
+/// then, and is left out.
+fn program_there(name: &str, own: Option<&str>, search: &str) -> bool {
+    use std::os::unix::ffi::OsStringExt;
+    let runs = |file: PathBuf| {
+        file.is_file() && std::ffi::CString::new(file.into_os_string().into_vec()).is_ok_and(|file| unsafe { libc::access(file.as_ptr(), libc::X_OK) } == 0)
+    };
+    // Joined to a folder, an absolute path is itself.
+    own.into_iter().chain(search.split(':')).filter(|dir| name.starts_with('/') || dir.starts_with('/')).any(|dir| runs(Path::new(dir).join(name)))
+}
+
 /// The applications a group lists for `mime`, in order.
 fn listed(text: &str, group: &str, mime: &str) -> Vec<String> {
     desktop_group(text, group)
@@ -873,6 +979,8 @@ pub struct Lookup {
     data_dirs: Vec<PathBuf>,
     /// `XDG_CURRENT_DESKTOP`, lower case: `gnome-mimeapps.list` before `mimeapps.list`.
     desktops: Vec<String>,
+    /// `PATH`, where the program of an entry has to be for the entry to count.
+    path: String,
 }
 
 /// An application's entry, found.
@@ -905,6 +1013,7 @@ impl Lookup {
                 .filter(|d| !d.is_empty())
                 .map(str::to_ascii_lowercase)
                 .collect(),
+            path: get("PATH").unwrap_or_else(|| "/bin:/usr/bin".into()),
         }
     }
 
@@ -932,7 +1041,7 @@ impl Lookup {
         lists
     }
 
-    /// **The default application for `mime`**: the first one installed of those a
+    /// **The default application for `mime`**: the first one installed ([`Lookup::installed`]) of those a
     /// `[Default Applications]` lists for it, in the order the files count; failing that, the first
     /// installed of its associations -- `[Added Associations]`, and each data folder's own
     /// applications after its lists (its `mimeinfo.cache`), less those a `[Removed Associations]`
@@ -962,31 +1071,27 @@ impl Lookup {
         None
     }
 
-    /// Whether a data folder before this one has an entry with this id: GIO then passes over what
-    /// this one says of it.
+    /// Whether a data folder before this one has an entry with this id, be it one that GIO takes or
+    /// not: it then passes over what this one says of it.
     fn hidden_before(&self, id: &str, applications: &Path) -> bool {
         std::iter::once(&self.data_home)
             .chain(&self.data_dirs)
             .map(|dir| dir.join("applications"))
             .take_while(|before| before != applications)
-            .any(|before| id_paths(id).iter().any(|path| before.join(path).is_file()))
+            .any(|before| id_paths(id).iter().any(|path| before.join(path).symlink_metadata().is_ok()))
     }
 
-    /// Where the entry with this desktop file id is -- the first data folder that has it, as an
-    /// application finds it -- unless that one is hidden (`Hidden=true`: deleted, for every folder
-    /// after it too).
+    /// The entry with this desktop file id, as GIO comes to it: that of the first data folder with
+    /// one it takes for an application's ([`taken`]). One whose program is gone is none.
     pub fn installed(&self, id: &str) -> Option<Found> {
         if !id.ends_with(".desktop") || id.contains('/') {
             return None;
         }
-        for (n, dir) in std::iter::once(&self.data_home).chain(&self.data_dirs).enumerate() {
+        std::iter::once(&self.data_home).chain(&self.data_dirs).enumerate().find_map(|(n, dir)| {
             let applications = dir.join("applications");
-            let Some(path) = id_paths(id).into_iter().map(|p| applications.join(p)).find(|p| p.is_file()) else { continue };
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let hidden = desktop_group(&text, "Desktop Entry").iter().any(|(k, v)| k == "Hidden" && v == "true");
-            return (!hidden).then(|| Found { id: id.to_string(), path, in_data_home: n == 0 });
-        }
-        None
+            let path = id_paths(id).into_iter().map(|p| applications.join(p)).find(|p| p.is_file())?;
+            taken(&entry_text(&path), &self.path).then(|| Found { id: id.to_string(), path, in_data_home: n == 0 })
+        })
     }
 }
 
@@ -1308,10 +1413,19 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
+    fn program(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        write(path, "#!/bin/sh\n");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// An installed browser: its entry in `dir`, and its program in `dir`'s `bin`.
     fn browser(dir: &Path, id: &str, name: &str) {
+        let exec = dir.join("bin").join(name);
+        program(&exec);
         write(
             &dir.join("applications").join(id),
-            &format!("[Desktop Entry]\nType=Application\nName={name}\nName[id]={name} (id)\nIcon={name}\nExec=/opt/{name}/{name} %u\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n"),
+            &format!("[Desktop Entry]\nType=Application\nName={name}\nName[id]={name} (id)\nIcon={name}\nExec={} %u\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n", exec.display()),
         );
     }
 
@@ -1366,15 +1480,19 @@ mod tests {
         browser(&dir.join("home/.local/share"), "firefox.desktop", "firefox");
         let found = lookup(&[]).default_for("x-scheme-handler/https").unwrap();
         assert!(found.in_data_home);
-        // Hidden there, it is not installed at all.
+        // No application's there, it is still the default by the next folder's entry; and one that is
+        // hidden is a default to GIO like any other.
         write(&dir.join("home/.local/share/applications/firefox.desktop"), "[Desktop Entry]\nHidden=true\n");
         std::fs::remove_file(config.join("gnome-mimeapps.list")).unwrap();
         write(&config.join("mimeapps.list"), "[Default Applications]\nx-scheme-handler/https=firefox.desktop;chromium.desktop\n");
-        assert_eq!(lookup(&[]).default_for("x-scheme-handler/https").unwrap().id, "chromium.desktop");
+        let found = lookup(&[]).default_for("x-scheme-handler/https").unwrap();
+        assert_eq!((found.id.as_str(), found.in_data_home), ("firefox.desktop", false));
+        write(&dir.join("home/.local/share/applications/firefox.desktop"), "[Desktop Entry]\nType=Application\nHidden=true\n");
+        assert!(lookup(&[]).default_for("x-scheme-handler/https").unwrap().in_data_home);
         // No default: an added association, less what was removed.
         write(&config.join("mimeapps.list"), "[Added Associations]\nx-scheme-handler/http=vendor-browser.desktop;\n[Removed Associations]\nx-scheme-handler/https=chromium.desktop;\n");
         assert_eq!(lookup(&[]).default_for("x-scheme-handler/http").unwrap().id, "vendor-browser.desktop");
-        assert_eq!(lookup(&[]).default_for("x-scheme-handler/https").unwrap().id, "vendor-browser.desktop", "chromium removed, firefox hidden");
+        assert_eq!(lookup(&[]).default_for("x-scheme-handler/https").unwrap().id, "vendor-browser.desktop", "chromium removed, the first folder's firefox after the home's");
         // Nothing at all.
         assert_eq!(lookup(&[]).default_for("x-scheme-handler/gopher"), None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1420,7 +1538,7 @@ mod tests {
         // The stand-in: the same id, name and types as the default, and the opener to run, with the
         // browser's own command for what is not a link.
         let stand_in = std::fs::read_to_string(share.join("applications/firefox.desktop")).unwrap();
-        assert!(stand_in.contains(&format!("Exec=\"{}\" --else /opt/firefox/firefox %u\n", opener.display())), "{stand_in}");
+        assert!(stand_in.contains(&format!("Exec=\"{}\" --else {} %u\n", opener.display(), data.join("bin/firefox").display())), "{stand_in}");
         assert!(stand_in.contains("Name=firefox\n") && stand_in.contains("Name[id]=firefox (id)\n"), "{stand_in}");
         assert!(stand_in.contains("MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n"), "{stand_in}");
 
@@ -1583,6 +1701,88 @@ mod tests {
         assert_eq!(lookup.default_for("x-scheme-handler/https").unwrap().id, "falkon.desktop");
         let cache = stand_in_cache(&lookup, &[("x-scheme-handler/https", "falkon.desktop".into())]);
         assert_eq!(cache, "[MIME Cache]\nx-scheme-handler/http=falkon.desktop;\nx-scheme-handler/https=falkon.desktop;\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A browser taken away by hand, or on a drive that is not there, leaves its entry behind. GIO takes
+    /// no entry whose program is not there, nor one that is not whole, and goes on to the next: what is
+    /// said here of each is what `gio mime` said of it (GLib 2.88.0).
+    #[test]
+    fn a_browser_whose_program_is_gone_is_not_the_default() {
+        let dir = folder("gone");
+        let (data, later) = (dir.join("data"), dir.join("later"));
+        browser(&data, "firefox.desktop", "firefox");
+        browser(&data, "chromium.desktop", "chromium");
+        let bin = data.join("bin");
+        program(&bin.join("a b/there"));
+        program(&bin.join("sub/inner"));
+        write(&bin.join("text"), "");
+        let list = dir.join("home/.config/mimeapps.list");
+        write(&list, "[Default Applications]\nx-scheme-handler/https=firefox.desktop;chromium.desktop\n");
+        let env = environment_in(&dir, &[("PATH", &format!("/usr/bin:{}", bin.display()))]);
+        let dirs = format!("{}:{}", data.display(), later.display());
+        let found = || Lookup::new(&|k| env.get(k).cloned(), Some(&dirs)).default_for("x-scheme-handler/https");
+        let entry = data.join("applications/firefox.desktop");
+        let (b, head) = (bin.display(), "[Desktop Entry]\nType=Application\nName=F\n");
+        for (text, taken) in [
+            (format!("{head}Exec={b}/firefox %u\n"), true),
+            (format!("{head}Exec={b}/gone %u\n"), false),
+            (format!("{head}Exec=firefox %u\n"), true),
+            (format!("{head}Exec=gone %u\n"), false),
+            (format!("{head}Exec={b}/text %u\n"), false),
+            (format!("{head}Exec={b} %u\n"), false),
+            (format!("{head}TryExec={b}/gone\nExec={b}/firefox %u\n"), false),
+            (format!("{head}TryExec={b}/firefox\nExec={b}/gone %u\n"), false),
+            (format!("{head}TryExec=\nExec={b}/firefox %u\n"), true),
+            (format!("{head}TryExec={b}/firefox \nExec={b}/firefox %u\n"), false),
+            // The program is the first word, as a shell has it, of a value as a key file has it.
+            (format!("{head}Exec=\"{b}/a b/there\" %u\n"), true),
+            (format!("{head}Exec='{b}/a b/there' %u\n"), true),
+            (format!("{head}Exec={b}/a\\\\ b/there %u\n"), true),
+            (format!("{head}Exec=\"{b}/a\\sb/there\" %u\n"), true),
+            (format!("{head}Exec={b}/a b/there %u\n"), false),
+            (format!("{head}Exec=env X=1 {b}/gone %u\n"), true),
+            (format!("{head}Exec={b}/firefox \"%u\n"), false),
+            (format!("{head}Exec={b}/firefox # \"%u\n"), true),
+            (format!("{head}Exec={b}/firefox %u \\\\\n"), false),
+            (format!("{head}Exec=\"\" %u\n"), false),
+            (format!("{head}Exec={b}/gone %u\nExec={b}/firefox %u\n"), true),
+            (head.to_string(), true),
+            // From the entry's own folder too.
+            (format!("{head}Path={b}\nExec=sub/inner %u\n"), true),
+            (format!("{head}Path={b}/sub\nExec=inner %u\n"), true),
+            (format!("{head}Exec=inner %u\n"), false),
+            (format!("{head}Path={b}/nowhere\nExec=firefox %u\n"), true),
+            // An application's entry, first in a file that is one.
+            (format!("[Desktop Entry]\nExec={b}/firefox %u\n"), false),
+            (format!("[Desktop Entry]\nType=Link\nExec={b}/firefox %u\n"), false),
+            (format!("[Other]\nx=y\n{head}Exec={b}/firefox %u\n"), false),
+            (format!("# a remark\n\n{head}Exec={b}/firefox %u\n[Other]\nExec={b}/gone\n"), true),
+            (format!("x=y\n{head}Exec={b}/firefox %u\n"), false),
+            (format!("{head}Exec={b}/firefox %u\nnonsense\n"), false),
+            (format!("[Desktop Entry]  \r\n Type = Application\r\n Exec = {b}/firefox %u\r\n"), true),
+            (String::new(), false),
+            (format!("{head}Hidden=true\nExec={b}/firefox %u\n"), true),
+        ] {
+            write(&entry, &text);
+            assert_eq!(found().unwrap().id, if taken { "firefox.desktop" } else { "chromium.desktop" }, "{text}");
+        }
+        // Letters of an older alphabet, in what is not the program, are nothing to it.
+        std::fs::write(&entry, [b"# caf\xe9\n", format!("{head}Exec={b}/firefox %u\n").as_bytes()].concat()).unwrap();
+        assert_eq!(found().unwrap().id, "firefox.desktop");
+        // One it takes in a later folder, under the same id, is the one.
+        browser(&later, "firefox.desktop", "firefox");
+        write(&entry, &format!("{head}Exec={b}/gone %u\n"));
+        assert_eq!(found().unwrap().path, later.join("applications/firefox.desktop"));
+        std::fs::remove_file(&entry).unwrap();
+        std::os::unix::fs::symlink(dir.join("nowhere"), &entry).unwrap();
+        assert_eq!(found().unwrap().path, later.join("applications/firefox.desktop"));
+        // But what a folder's cache says of an id counts only if no folder before it has that at all.
+        std::fs::remove_file(&list).unwrap();
+        write(&later.join("applications/mimeinfo.cache"), "[MIME Cache]\nx-scheme-handler/https=firefox.desktop;\n");
+        assert_eq!(found(), None);
+        std::fs::remove_file(&entry).unwrap();
+        assert_eq!(found().unwrap().path, later.join("applications/firefox.desktop"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
