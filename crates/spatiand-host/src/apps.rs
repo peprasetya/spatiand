@@ -30,14 +30,14 @@ pub fn launch(
     x11_display: Option<u32>,
     sound: &[(String, String)],
     pose: Option<std::os::fd::BorrowedFd<'_>>,
-    links: Option<&mut crate::links::Links>,
+    mut links: Option<&mut crate::links::Links>,
 ) -> std::io::Result<Launched> {
     let mut command = Command::new(&app.exec);
     command.args(&app.args);
     if let Some(dir) = &app.workdir {
         command.current_dir(dir);
     }
-    for (key, value) in environment(app, wayland_display, x11_display, links) {
+    for (key, value) in environment(app, wayland_display, x11_display, links.as_deref_mut()) {
         command.env(key, value);
     }
     // Where its sound goes: its own sink, see `audio`. After the catalogue's environment, so
@@ -92,6 +92,9 @@ pub fn launch(
         command.process_group(0);
     }
     let child = command.spawn()?;
+    if let Some(links) = links {
+        links.given(&app.id, &command);
+    }
     drop(theirs);
     log::info!("launched {} as pid {}", app.id, child.id());
     // The child is deliberately not waited on here: an application outliving a viewer is the

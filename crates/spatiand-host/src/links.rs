@@ -46,6 +46,7 @@
 //! device: the row opens the link here instead). See `docs/remote.md`, "A link opened on a host".
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -468,6 +469,8 @@ pub struct Links {
     /// The process each application was last started as, by catalogue id: whose environment a
     /// link it asked for is opened here in.
     started: HashMap<String, i32>,
+    /// What each was given then, over this process's own environment, for when that process has gone.
+    given: HashMap<String, Vec<(OsString, OsString)>>,
     /// The ways back offered to the session, shared with the network thread.
     pub ways: WaysBack,
 }
@@ -515,6 +518,7 @@ impl Links {
             next_id: 1,
             crossed: VecDeque::new(),
             started: HashMap::new(),
+            given: HashMap::new(),
             ways: WaysBack::default(),
         })
     }
@@ -555,28 +559,37 @@ impl Links {
         self.started.insert(app.to_string(), pid);
     }
 
+    /// What `command`, which starts the application `app`, gives it over this process's own
+    /// environment.
+    pub fn given(&mut self, app: &str, command: &std::process::Command) {
+        let given = command.get_envs().filter_map(|(key, value)| Some((key.to_os_string(), value?.to_os_string()))).collect();
+        self.given.insert(app.to_string(), given);
+    }
+
     /// **A link that crossed, opened here instead**, as it would have been before links went to the
     /// device: this computer's own opener (the opener's pass-through, `SPATIAND_LINKS=here`), in the
     /// environment the application that asked was started with -- its process's own, read from
-    /// `/proc` -- in a process group of its own. `apps` is which application each process the host
-    /// started is; the caller adds the new one to it, so that what it opens belongs to that
+    /// `/proc`, or what it was given if that process has ended, as a launcher's does once the
+    /// application runs -- in a process group of its own. `apps` is which application each process
+    /// the host started is; the caller adds the new one to it, so that what it opens belongs to that
     /// application as a browser it started itself would. Why not, where it cannot be.
     pub fn open_here(&self, crossed: &Crossed, apps: &HashMap<i32, String>) -> Result<std::process::Child, String> {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::process::CommandExt;
-        let pid = self
-            .started
-            .get(&crossed.app)
-            .copied()
-            .filter(|pid| apps.get(pid) == Some(&crossed.app))
-            .ok_or_else(|| format!("{} is no longer running here", crossed.app))?;
-        let environ = std::fs::read(format!("/proc/{pid}/environ")).map_err(|e| format!("{}'s environment could not be read ({e})", crossed.app))?;
+        let pid = self.started.get(&crossed.app).filter(|pid| apps.get(pid) == Some(&crossed.app));
+        let environ = pid.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok()).filter(|environ| !environ.is_empty());
         let mut command = std::process::Command::new(&self.opener);
-        command.arg(&crossed.url).env_clear();
-        for pair in environ.split(|b| *b == 0).filter(|pair| !pair.is_empty()) {
-            if let Some(eq) = pair.iter().position(|b| *b == b'=') {
-                command.env(std::ffi::OsStr::from_bytes(&pair[..eq]), std::ffi::OsStr::from_bytes(&pair[eq + 1..]));
+        command.arg(&crossed.url);
+        if let Some(environ) = environ {
+            command.env_clear();
+            for pair in environ.split(|b| *b == 0).filter(|pair| !pair.is_empty()) {
+                if let Some(eq) = pair.iter().position(|b| *b == b'=') {
+                    command.env(std::ffi::OsStr::from_bytes(&pair[..eq]), std::ffi::OsStr::from_bytes(&pair[eq + 1..]));
+                }
             }
+        } else {
+            let given = self.given.get(&crossed.app).ok_or_else(|| format!("{} was not started by this host", crossed.app))?;
+            command.envs(given.iter().map(|(key, value)| (key, value)));
         }
         // Its words go nowhere: the computer's own xdg-open names the whole address where it finds
         // nothing to open it with, and this host's log would have it.
@@ -1160,10 +1173,18 @@ mod tests {
         let said = std::fs::read_to_string(&told).unwrap();
         // Its words go nowhere, for they can have the whole address in them.
         assert_eq!(said, "https://example.com/sign-in?code=1\nhere\nyes\n/dev/null\n/dev/null\n");
-        // An application that has gone has nothing to open it in.
+        // Its first process has ended, as a launcher's does once the application runs (VS Code's
+        // `code`): what the host gave it at its launch.
         app.kill().unwrap();
         app.wait().unwrap();
-        assert!(links.open_here(&crossed, &HashMap::new()).unwrap_err().contains("no longer running"));
+        links.given("claude", std::process::Command::new("claude").env("THE_APPS_OWN", "given"));
+        let mut opened = links.open_here(&crossed, &HashMap::new()).expect("opened");
+        assert!(opened.wait().unwrap().success());
+        let said = std::fs::read_to_string(&told).unwrap();
+        assert_eq!(said, "https://example.com/sign-in?code=1\nhere\ngiven\n/dev/null\n/dev/null\n");
+        // One this host never started has no environment to open it in.
+        let stranger = Crossed { app: "stranger".into(), ..crossed };
+        assert!(links.open_here(&stranger, &HashMap::new()).unwrap_err().contains("not started by this host"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

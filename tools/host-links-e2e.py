@@ -17,8 +17,9 @@ beside the owner's host and room:
                      browser (an entry in a data folder and the home's mimeapps.list) and a
                      recording xdg-open later on PATH that hands an address of the web on to the
                      system's own xdg-open -- which opens the made-up browser, so "kept on the host"
-                     is seen, not assumed. Three applications it starts, "linker", "keeper"
-                     (SPATIAND_LINKS=here) and "plain" (a home where nobody chose a default browser),
+                     is seen, not assumed. Four applications it starts, "linker", "keeper"
+                     (SPATIAND_LINKS=here) and "plain" (a home where nobody chose a default browser), and
+                     "launched", whose launcher ends as it starts,
                      run the commands they are given: xdg-open, Python's
                      webbrowser and gio are real programs opening links inside an application the
                      host started; a sign-in's made-up listener, and a window of the first two
@@ -358,6 +359,8 @@ class Rig:
                            ("plain", 'env = [["XDG_CONFIG_HOME", "%s"]]\n' % os.path.join(work, "plain-config"))):
             apps.append('[[app]]\nid = "%s"\nname = "%s"\nexec = "%s"\nargs = ["-I", "%s", "%s"]\n%s' % (
                 app, app.title(), sys.executable, os.path.join(work, "app.py"), os.path.join(work, app), extra))
+        apps.append('[[app]]\nid = "launched"\nname = "Launched"\nexec = "/bin/sh"\nargs = ["-c", "%s -I %s %s &"]\n' % (
+            sys.executable, os.path.join(work, "app.py"), os.path.join(work, "launched")))
         write(os.path.join(self.host_home, ".config", "spatiand-host", "apps.toml"), "\n".join(apps))
         write(os.path.join(work, "app.py"), APP)
         self.host_log = os.path.join(work, "host.log")
@@ -590,6 +593,7 @@ def inside(work, folder, run, only):
         rig.launch("linker")
         rig.launch("keeper")
         rig.launch("plain")
+        rig.launch("launched")
 
         # What the application was told.
         env = rig.app_env("linker")
@@ -690,6 +694,9 @@ def inside(work, folder, run, only):
             check("... in the application's environment, by the host's own opener, the room saying why",
                   records and records[0]["links"] == "here" and records[0]["app"] == "linker"
                   and "which is in use on this device" in open(rig.rooms["opens"], errors="replace").read()[mark:], records)
+            link += "&launched=1"
+            records = stays("... and for an application whose launcher has ended, as VS Code's does", link, app="launched")
+            check("... in what the host gave that one", records and records[0]["links"] == "here" and records[0]["app"] == "launched", records)
             rig.device.ask(op="release", port=IN_USE)
         if wanted("way back"):
             stays("a sign-in whose redirect_uri is someapp://x -> the host",

@@ -1327,12 +1327,13 @@ sent a link, and until it is used, the `⋯` menu of that application's windows 
 owner's rule: "New window actions get a menu row, never a header button"): pressed, the device says
 `ClientMessage::LinkHere { id }` and the host opens that link as it would have before all this, by
 its own opener (the opener's pass-through) in the environment the application was started with --
-read from its process -- and belonging to that application, as a browser it started itself would:
+read from its process, or, where that has ended, as a launcher's does once the application runs,
+what the host gave it -- and belonging to that application, as a browser it started itself would:
 its windows come to the room as that application's. The card says so. It is the way out of a
 sign-in that cannot end on the device: one whose page goes on to an address of the application's
 own (`claude://...`). The device says `LinkHere` itself for a link it cannot open (no SpatiMesh, not
 an address of the web) or whose way back it cannot have. A link the host no longer keeps (eight,
-for this session), or whose application has gone, is not opened, and the card says that instead.
+for this session) is not opened, and the card says that instead.
 
 `tools/host-links-e2e.py` photographs the row in the snapshot room, as a window's menu is
 photographed by `tools/window-menu-e2e.py`.

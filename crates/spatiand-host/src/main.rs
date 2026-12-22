@@ -2052,8 +2052,8 @@ fn said(
 /// **A link that crossed, opened on this computer instead** (`ClientMessage::LinkHere`): by this
 /// computer's own opener, in the environment of the application that asked, and belonging to it
 /// -- its windows and its sound are that application's -- as a browser it started itself would be.
-/// Its ways back close. Where it cannot be (the link is not kept, the application has gone) the
-/// session is told why, on its card.
+/// Its ways back close. Where it cannot be (the link is not kept) the session is told why, on its
+/// card.
 fn link_here(host: &mut state::Host, id: u32) {
     let Some(links) = host.links.as_mut() else { return };
     let opened = match links.take(id) {
