@@ -140,9 +140,15 @@ pub fn environment(
     // desktop's session bus, and a toolkit that finds a desktop portal there hands its Open
     // and Save dialogs to it — which opens them on this machine's own screen, where nobody in
     // the headset can see them, and leaves the application waiting on a dialog nobody will
-    // answer. These make GTK 3 and GTK 4 draw their own.
+    // answer. These make GTK 3 and GTK 4 draw their own, and SDL 3 use zenity for its.
     env.insert("GTK_USE_PORTAL".into(), "0".into());
     env.insert("GDK_DEBUG".into(), "no-portals".into());
+    env.insert("SDL_FILE_DIALOG_DRIVER".into(), "zenity".into());
+    // **Nor its colours.** GNOME's programs ask the portal at their start whether the desktop is
+    // dark, and wait for the answer. With nobody logged in at this machine's screen the portal
+    // has no display to start on, and each of them, zenity too, stood still for 25 seconds
+    // before its window came (2026-12-22).
+    env.insert("ADW_DISABLE_PORTAL".into(), "1".into());
     // **One controller, and it is the host's.** SDL refuses Steam's virtual gamepad identity
     // unless told otherwise, and that identity is what the pad here wears — see `spatiand_pad`
     // for the measurement that chose it. The same pair hides any controller plugged into this
@@ -193,6 +199,19 @@ mod tests {
         assert_eq!(get("DISPLAY"), ":3");
         assert!(get("QT_QPA_PLATFORM").starts_with("wayland"));
         assert_eq!(get("SDL_VIDEODRIVER"), "", "SDL chooses for itself");
+    }
+
+    #[test]
+    fn nothing_waits_for_the_desktops_portal() {
+        let env = environment(&App::new("editor", "Editor", "/usr/bin/editor"), "wayland-1", None);
+        for (key, value) in [
+            ("GTK_USE_PORTAL", "0"),
+            ("GDK_DEBUG", "no-portals"),
+            ("SDL_FILE_DIALOG_DRIVER", "zenity"),
+            ("ADW_DISABLE_PORTAL", "1"),
+        ] {
+            assert!(env.iter().any(|(k, v)| k == key && v == value), "{key}");
+        }
     }
 
     #[test]
