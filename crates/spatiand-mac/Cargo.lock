@@ -3207,6 +3207,7 @@ name = "spatiand-platform"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libc",
  "log",
  "serde",
  "tar",
