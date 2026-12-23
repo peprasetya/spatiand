@@ -9,13 +9,15 @@
 //! JSON, as in [`crate`]'s client half; pictures cross as bytes.
 //!
 //! One session at a time and the newest wins, as on the Linux host (see its `net.rs`): the old
-//! connection is closed with `CLOSE_TAKEN_OVER`, and nothing here belongs to a device.
+//! connection is closed with `CLOSE_TAKEN_OVER`, and nothing here belongs to a device. Stopped,
+//! it tells the session so last and waits a moment for it to hang up, as that host does too
+//! (`sp_host_stop`, `spatiand_stream::link::goodbye`).
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -31,17 +33,34 @@ type EventFn = extern "C" fn(*mut c_void, *const c_char);
 /// How long a device not paired yet has to prove the code, once it has connected.
 const PROVING: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Callbacks {
     user: usize,
     event: EventFn,
+    /// Set as the host is stopped (`sp_host_stop`): the app is letting go of what it gave as
+    /// `user`, so it is told nothing from then on -- not even that the session it was told of has
+    /// left -- and a call that is under way ends before the stop goes on.
+    hushed: Arc<RwLock<bool>>,
 }
 
 impl Callbacks {
+    fn new(user: usize, event: EventFn) -> Callbacks {
+        Callbacks { user, event, hushed: Arc::new(RwLock::new(false)) }
+    }
+
     fn say(&self, value: &Value) {
+        let hushed = self.hushed.read().unwrap_or_else(|e| e.into_inner());
+        if *hushed {
+            return;
+        }
         if let Ok(text) = CString::new(value.to_string()) {
             (self.event)(self.user as *mut c_void, text.as_ptr());
         }
+    }
+
+    /// Nothing more is said to the app, and nothing is being said to it when this returns.
+    fn hush(&self) {
+        *self.hushed.write().unwrap_or_else(|e| e.into_inner()) = true;
     }
 }
 
@@ -51,6 +70,9 @@ enum ToSession {
     Video { window: u16, frame: u32, keyframe: bool, captured_us: u64, bytes: Vec<u8> },
     /// A little of one application's sound: signed 16-bit little-endian, interleaved.
     Audio { app: String, channels: u16, pcm: Vec<u8> },
+    /// This host is being stopped: the session is told, and hung up on if it does not hang up itself.
+    /// Dropped once that is done, or at once where there is no session. See [`stop_session`].
+    Stopping(std::sync::mpsc::Sender<()>),
 }
 
 pub struct HostCore {
@@ -68,6 +90,8 @@ pub struct HostCore {
     frames: Mutex<HashMap<u16, u32>>,
     /// SpatiPal's session and the side links, as a Linux host keeps them (`spatipal_host`).
     minder: Option<spatipal_host::Minder>,
+    /// Who is told what happens, as `serve` tells it: hushed as the host is stopped.
+    callbacks: Callbacks,
 }
 
 extern "C" {
@@ -241,14 +265,14 @@ impl HostCore {
         runtime.spawn(serve(
             endpoint,
             outbox,
-            callbacks,
+            callbacks.clone(),
             identity.fingerprint(),
             paired.clone(),
             paired_path.clone(),
             gate.clone(),
             window.clone(),
         ));
-        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), minder })
+        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), minder, callbacks })
     }
 
     fn say(&self, message: HostMessage) {
@@ -272,6 +296,16 @@ impl HostCore {
     }
 }
 
+/// **This host is being stopped**: the session is told so, after everything that was posted for it
+/// before (`HostMessage::Stopping`), and this waits until it has heard it and hung up, twice
+/// [`spatiand_stream::link::GOODBYE`] at most; with nobody in, not at all. A Linux host stops the
+/// same way (`spatiand-host`'s `Net::stop`).
+fn stop_session(out: &UnboundedSender<ToSession>) {
+    let (told, heard) = std::sync::mpsc::channel();
+    let _ = out.send(ToSession::Stopping(told));
+    let _ = heard.recv_timeout(spatiand_stream::link::GOODBYE * 2);
+}
+
 // MARK: the listening
 
 async fn arrival(endpoint: &quinn::Endpoint) -> Option<(quinn::Connection, Fingerprint)> {
@@ -292,6 +326,25 @@ async fn arrival(endpoint: &quinn::Endpoint) -> Option<(quinn::Connection, Finge
     }
 }
 
+/// `until`, with nobody in the session's seat: whatever is posted meanwhile was for a session that
+/// has gone, and is thrown away as it comes, as the next session's start would throw it away -- a
+/// stop with it, which is so answered at once, as there is nobody to tell. Unread, it waited out
+/// its time, as long as a device took to arrive or one waiting to pair to give its code.
+async fn nobody_in<T>(until: impl std::future::Future<Output = T>, outbox: &mut UnboundedReceiver<ToSession>) -> T {
+    tokio::pin!(until);
+    loop {
+        tokio::select! {
+            done = &mut until => return done,
+            posted = outbox.recv() => {
+                if posted.is_none() {
+                    // Nothing more can be posted: `until` alone is left.
+                    return until.await;
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn serve(
     endpoint: quinn::Endpoint,
@@ -308,7 +361,7 @@ async fn serve(
     loop {
         let (connection, who, mut control) = match next.take() {
             Some(n) => n,
-            None => match arrival(&endpoint).await {
+            None => match nobody_in(arrival(&endpoint), &mut outbox).await {
                 Some((connection, who)) => (connection, who, None),
                 None => return,
             },
@@ -322,7 +375,7 @@ async fn serve(
         }}));
         // A device not yet trusted is served nothing until it has proved the code shown here.
         if !known {
-            match prove(&connection, this_host, who, &window, &gate, callbacks).await {
+            match nobody_in(prove(&connection, this_host, who, &window, &gate, callbacks.clone()), &mut outbox).await {
                 Some(stream) => control = Some(stream),
                 None => {
                     connection.close(1u32.into(), b"not paired");
@@ -342,7 +395,7 @@ async fn serve(
         // long as the window stayed open. A paired device takes over at once, as before.
         let mut waiting: Option<(quinn::Connection, Fingerprint, Proving)> = None;
         {
-            let serving = session(&connection, control, &mut outbox, callbacks);
+            let serving = session(&connection, control, &mut outbox, callbacks.clone());
             tokio::pin!(serving);
             let removed = gone(&paired, who);
             tokio::pin!(removed);
@@ -368,7 +421,7 @@ async fn serve(
                             break;
                         }
                         let proving: Proving = Box::pin({
-                            let (arrived, window, gate) = (arrived.clone(), window.clone(), gate.clone());
+                            let (arrived, window, gate, callbacks) = (arrived.clone(), window.clone(), gate.clone(), callbacks.clone());
                             async move { prove(&arrived, this_host, their, &window, &gate, callbacks).await }
                         });
                         waiting = Some((arrived, their, proving));
@@ -392,7 +445,7 @@ async fn serve(
         // The session ended by itself with one still proving the code: it is heard out, and
         // served next if it proves it.
         if let Some((arrived, their, proving)) = waiting.take() {
-            match proving.await {
+            match nobody_in(proving, &mut outbox).await {
                 Some(stream) => {
                     write_down(their, &paired, &paired_path, &gate);
                     next = Some((arrived, their, Some(stream)));
@@ -546,7 +599,7 @@ async fn session(
         let connection = connection.clone();
         async move {
             while let Ok(stream) = connection.accept_uni().await {
-                tokio::spawn(heard(stream, callbacks));
+                tokio::spawn(heard(stream, callbacks.clone()));
             }
         }
     });
@@ -575,6 +628,17 @@ async fn session(
                     }
                     ToSession::Video { window, frame, keyframe, captured_us, bytes } => {
                         send_picture(connection, window, frame, keyframe, captured_us, &bytes);
+                    }
+                    // One built before it knew the word does not hang up, nor one out of reach.
+                    ToSession::Stopping(_told) => {
+                        spatiand_stream::link::goodbye(connection, &mut control).await;
+                        match connection.close_reason() {
+                            Some(quinn::ConnectionError::ApplicationClosed(_)) => {
+                                log::info!("host: the session was told this host is being stopped, and hung up")
+                            }
+                            _ => log::info!("host: the session was told this host is being stopped, and was hung up on"),
+                        }
+                        break;
                     }
                 }
             }
@@ -784,7 +848,7 @@ pub extern "C" fn sp_host_start(identity_dir: *const c_char, port: u16, user: *m
     }
     // SAFETY: a NUL-terminated string, by the contract.
     let dir = PathBuf::from(unsafe { CStr::from_ptr(identity_dir) }.to_string_lossy().into_owned());
-    match HostCore::start(dir, port, Callbacks { user: user as usize, event: on_event }) {
+    match HostCore::start(dir, port, Callbacks::new(user as usize, on_event)) {
         Ok(core) => Box::into_raw(Box::new(core)),
         Err(e) => {
             log::error!("could not start the host: {e}");
@@ -793,17 +857,30 @@ pub extern "C" fn sp_host_start(identity_dir: *const c_char, port: u16, user: *m
     }
 }
 
+/// Stop: the session, if one is in, is told that this host is being stopped and given a moment to
+/// hang up, two seconds at most ([`stopping`]); then the other hosts are told, and everything ends.
+/// Nothing is said to the app from the moment this is called.
 #[no_mangle]
 pub extern "C" fn sp_host_stop(core: *mut HostCore) {
     if !core.is_null() {
         // SAFETY: from `sp_host_start`, freed once.
         let core = unsafe { Box::from_raw(core) };
+        stopping(&core.callbacks, &core.out);
         // The other hosts are told now, and one of them holds SpatiPal's session from here.
         if let Some(minder) = &core.minder {
             minder.stop();
         }
         core.runtime.shutdown_background();
     }
+}
+
+/// The first of a stop: the app is told nothing more, as it is letting go of this host (that the
+/// session left, which it would be told as it hangs up, among the rest); and the device, first of
+/// all else, hears that this host is being stopped ([`stop_session`]). There it lets go of this
+/// host's windows at once and says the host is stopping, where it waited out the link.
+fn stopping(callbacks: &Callbacks, out: &UnboundedSender<ToSession>) {
+    callbacks.hush();
+    stop_session(out);
 }
 
 /// This host's fingerprint, in full. Free with `sp_free_string`.
@@ -980,7 +1057,7 @@ mod tests {
         };
         let address = endpoint.local_addr().unwrap();
         let (_out, outbox) = unbounded_channel();
-        let callbacks = Callbacks { user: 0, event: said_to_nobody };
+        let callbacks = Callbacks::new(0, said_to_nobody);
         // Never written: only a device that proves the code is written down, and none does here.
         let nowhere = std::env::temp_dir().join("spatiand-test-host-paired-never-written.txt");
         runtime.spawn(serve(endpoint, outbox, callbacks, host.fingerprint(), paired, nowhere, gate, window));
@@ -1020,6 +1097,232 @@ mod tests {
         }
         assert!(closed_within(&again, 300).is_none(), "the device that took over was not served");
         drop(another);
+    }
+
+    /// What the app is told, kept in the list `user` is.
+    extern "C" fn kept(user: *mut c_void, text: *const c_char) {
+        // SAFETY: a list that lives as long as the test process (`Rig::start`), and a C string.
+        let told = unsafe { &*(user as *const Mutex<Vec<String>>) };
+        told.lock().unwrap().push(unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned());
+    }
+
+    /// The host's network over the loopback, with one paired device and pairing open, and this test
+    /// standing where the app does: what it posts goes in `out`, and what it is told is kept.
+    struct Rig {
+        runtime: tokio::runtime::Runtime,
+        address: SocketAddr,
+        host: Identity,
+        device: Identity,
+        out: UnboundedSender<ToSession>,
+        callbacks: Callbacks,
+        told: &'static Mutex<Vec<String>>,
+    }
+
+    impl Rig {
+        fn start() -> Rig {
+            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            let host = Identity::new().unwrap();
+            let device = Identity::new().unwrap();
+            let paired = Arc::new(Mutex::new(vec![device.fingerprint()]));
+            let gate = Arc::new(Gate::new(vec![device.fingerprint()]));
+            let window = Arc::new(Mutex::new(Some(Window::open(spatiand_stream::pairing::WINDOW).unwrap())));
+            gate.set_open(true);
+            let endpoint = {
+                let _guard = runtime.enter();
+                spatiand_stream::transport::server("127.0.0.1:0".parse().unwrap(), &host, Trust::Gate(gate.clone())).unwrap()
+            };
+            let address = endpoint.local_addr().unwrap();
+            let (out, outbox) = unbounded_channel();
+            let told: &'static Mutex<Vec<String>> = Box::leak(Box::new(Mutex::new(Vec::new())));
+            let callbacks = Callbacks::new(told as *const Mutex<Vec<String>> as usize, kept);
+            // Never written: only a device that proves the code is written down, and none does here.
+            let nowhere = std::env::temp_dir().join("spatiand-test-host-paired-never-written.txt");
+            runtime.spawn(serve(endpoint, outbox, callbacks.clone(), host.fingerprint(), paired, nowhere, gate, window));
+            Rig { runtime, address, host, device, out, callbacks, told }
+        }
+
+        /// How many times the app has been told something with `what` in it.
+        fn count(&self, what: &str) -> usize {
+            self.told.lock().unwrap().iter().filter(|t| t.contains(what)).count()
+        }
+
+        /// Until the app has been told `what` the `times`th time, five seconds at most.
+        fn told_of(&self, what: &str, times: usize) -> bool {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while self.count(what) < times {
+                if std::time::Instant::now() > until {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            true
+        }
+
+        /// The paired device comes in from `runtime`, and is the session once the app is told so.
+        fn paired_from(&self, runtime: &tokio::runtime::Runtime) -> (quinn::Endpoint, quinn::Connection) {
+            let before = self.count("{\"attached\"");
+            let endpoint = {
+                let _guard = runtime.enter();
+                spatiand_stream::transport::client(&self.device, self.host.fingerprint()).unwrap()
+            };
+            let connection = runtime.block_on(async { endpoint.connect(self.address, "spatiand").unwrap().await.expect("connects") });
+            assert!(self.told_of("{\"attached\"", before + 1), "the paired device was not let in");
+            (endpoint, connection)
+        }
+
+        fn paired_session(&self) -> (quinn::Endpoint, quinn::Connection) {
+            self.paired_from(&self.runtime)
+        }
+
+        /// A device not paired comes in through the open gate, and is proving the code: with nobody
+        /// in, once the app is told it has joined; beside a session, of which the app is told
+        /// nothing, after a moment.
+        fn stranger(&self, alone: bool) -> (quinn::Endpoint, quinn::Connection) {
+            let before = self.count("\"known\":false");
+            let endpoint = {
+                let _guard = self.runtime.enter();
+                spatiand_stream::transport::client_first_contact(&Identity::new().unwrap()).unwrap()
+            };
+            let connection = self.runtime.block_on(async { endpoint.connect(self.address, "spatiand").unwrap().await.expect("connects") });
+            if alone {
+                assert!(self.told_of("\"known\":false", before + 1), "the stranger was not heard of");
+            } else {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            (endpoint, connection)
+        }
+
+        /// The host's control stream as the device sees it, once something is on it.
+        fn control(&self, connection: &quinn::Connection) -> Option<quinn::RecvStream> {
+            self.runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), connection.accept_uni()).await.ok()?.ok()
+            })
+        }
+
+        /// The next message on it; `None` as it ends.
+        fn hear(&self, stream: quinn::RecvStream) -> Option<(HostMessage, quinn::RecvStream)> {
+            self.runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), spatiand_stream::link::hear(stream)).await.ok()?
+            })
+        }
+
+        /// The code it was closed with, if by the host and within five seconds.
+        fn closed_with(&self, connection: &quinn::Connection) -> Option<u32> {
+            let reason = self.runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), connection.closed()).await.ok()
+            })?;
+            match reason {
+                quinn::ConnectionError::ApplicationClosed(closed) => Some(u64::from(closed.error_code) as u32),
+                other => panic!("closed another way: {other}"),
+            }
+        }
+
+        /// The host is stopped as the app stops it (`sp_host_stop`), on a thread of its own as the
+        /// app's would be: how long that took, once it has.
+        fn stop(&self) -> std::thread::JoinHandle<Duration> {
+            let (callbacks, out) = (self.callbacks.clone(), self.out.clone());
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                stopping(&callbacks, &out);
+                started.elapsed()
+            })
+        }
+    }
+
+    fn welcome() -> HostMessage {
+        HostMessage::Welcome { version: spatiand_stream::VERSION, host: "littleotter".into(), reattached: false }
+    }
+
+    /// What a Mac that is stopped says last, after what it said before, and what it waits for: as
+    /// a Linux host (its `net.rs`, `a_host_that_is_stopped_tells_its_session_and_is_heard`).
+    #[test]
+    fn a_mac_host_that_is_stopped_tells_its_session_last_and_is_heard() {
+        use spatiand_stream::link::GOODBYE;
+        // With nobody to tell, at once.
+        let rig = Rig::start();
+        assert!(rig.stop().join().unwrap() < GOODBYE / 2, "with nobody in it waited");
+
+        // Told after what was said before, and heard: the device hangs up, and nothing is waited out.
+        let rig = Rig::start();
+        let (_endpoint, device) = rig.paired_session();
+        rig.out.send(ToSession::Control(welcome())).unwrap();
+        let stopped = rig.stop();
+        let (first, stream) = rig.hear(rig.control(&device).unwrap()).unwrap();
+        let (last, _stream) = rig.hear(stream).unwrap();
+        assert_eq!((first, last), (welcome(), HostMessage::Stopping));
+        device.close(0u32.into(), b"heard");
+        assert!(stopped.join().unwrap() < GOODBYE, "a device that hung up was waited for");
+
+        // One built before it could be told goes on: it hears nothing after it, even what was
+        // posted after, and is hung up on once the time is up -- and the stop waits no longer.
+        let rig = Rig::start();
+        let (_endpoint, older) = rig.paired_session();
+        rig.out.send(ToSession::Control(welcome())).unwrap();
+        let stopped = rig.stop();
+        let (_, stream) = rig.hear(rig.control(&older).unwrap()).unwrap();
+        let (last, stream) = rig.hear(stream).unwrap();
+        assert_eq!(last, HostMessage::Stopping);
+        rig.out.send(ToSession::Control(HostMessage::Catalog { apps: Vec::new() })).unwrap();
+        assert!(rig.hear(stream).is_none(), "something was said after Stopping");
+        assert_eq!(rig.closed_with(&older), Some(0));
+        let waited = stopped.join().unwrap();
+        assert!(waited >= GOODBYE / 2 && waited < GOODBYE * 2, "{waited:?}");
+    }
+
+    /// A device gone without a word -- out of reach, or switched off -- holds the stop a second, no
+    /// more: it is told, nothing answers, and the host hangs up.
+    #[test]
+    fn a_mac_host_stopped_with_its_device_gone_without_a_word_waits_a_second_at_most() {
+        use spatiand_stream::link::GOODBYE;
+        let rig = Rig::start();
+        // The device's end runs on a runtime of its own, ended once it is in: its connection is
+        // still open there, and nothing reads it or answers.
+        let theirs = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let (_endpoint, _connection) = rig.paired_from(&theirs);
+        theirs.shutdown_background();
+        let waited = rig.stop().join().unwrap();
+        assert!(waited >= GOODBYE / 2 && waited < GOODBYE * 2, "{waited:?}");
+    }
+
+    /// With pairing open: one proving the code is not a session, and is told nothing; with only
+    /// it there, the stop does not wait, and beside a session it is the session that is told.
+    #[test]
+    fn a_mac_host_stopped_while_a_device_proves_the_code_tells_only_the_session() {
+        use spatiand_stream::link::GOODBYE;
+        let rig = Rig::start();
+        let (_endpoint, stranger) = rig.stranger(true);
+        assert!(rig.stop().join().unwrap() < GOODBYE / 2, "with one proving the code and nobody in, it waited");
+
+        let rig = Rig::start();
+        let (_endpoint, device) = rig.paired_session();
+        let (_endpoint, beside) = rig.stranger(false);
+        let stopped = rig.stop();
+        let (said, _stream) = rig.hear(rig.control(&device).unwrap()).unwrap();
+        assert_eq!(said, HostMessage::Stopping);
+        device.close(0u32.into(), b"heard");
+        assert!(stopped.join().unwrap() < GOODBYE, "a device that hung up was waited for");
+        let told = rig.runtime.block_on(async { tokio::time::timeout(Duration::from_millis(300), beside.accept_uni()).await });
+        assert!(told.is_err(), "the one proving the code was told something");
+        drop((stranger, beside));
+    }
+
+    /// From the moment it is stopped the app is told nothing more: it is letting go of what it gave
+    /// to be told with. Not even that the session left, which a session that ends otherwise is.
+    #[test]
+    fn a_mac_host_that_is_stopped_tells_the_app_nothing_more() {
+        let rig = Rig::start();
+        let (_endpoint, device) = rig.paired_session();
+        device.close(0u32.into(), b"bye");
+        assert!(rig.told_of("{\"left\"", 1), "a session that ended was not said to have left");
+
+        let (_endpoint, device) = rig.paired_session();
+        let stopped = rig.stop();
+        let (said, _stream) = rig.hear(rig.control(&device).unwrap()).unwrap();
+        assert_eq!(said, HostMessage::Stopping);
+        device.close(0u32.into(), b"heard");
+        stopped.join().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(rig.count("{\"left\""), 1, "the app was told of the session after it was stopped");
     }
 
     #[test]

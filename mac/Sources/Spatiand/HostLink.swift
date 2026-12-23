@@ -18,7 +18,20 @@ final class HostLink {
     /// The session is gone; `refused` if it never got in.
     var onLeft: ((Bool) -> Void)?
 
+    /// The Rust side, until `stop` lets go of it. Pictures and sound are given from threads of their
+    /// own (an encoder holds this link), so it is only ever used under `lock`: one taken before a
+    /// stop is never used after it has been freed.
     private var core: OpaquePointer?
+    private let lock = NSLock()
+
+    /// `body` with the core, under the lock; nothing once the link has been stopped.
+    @discardableResult
+    private func withCore<T>(_ body: (OpaquePointer) -> T) -> T? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let core else { return nil }
+        return body(core)
+    }
 
     init?(identityDir: String, port: UInt16) {
         try? FileManager.default.createDirectory(atPath: identityDir, withIntermediateDirectories: true)
@@ -50,48 +63,60 @@ final class HostLink {
         if core == nil { return nil }
     }
 
-    deinit { if let core { sp_host_stop(core) } }
+    /// **This Mac stops being a host**: a device using it is told so, and given a moment to hang up
+    /// (`sp_host_stop`: two seconds at most, at once with none), and nothing more is heard from it --
+    /// as a Linux host is stopped. Once: after it the link says, sends and hears nothing, and a second
+    /// call, or the `deinit`, does nothing. On the main thread, which it holds for that moment.
+    func stop() {
+        lock.lock()
+        let stopping = core
+        core = nil
+        lock.unlock()
+        if let stopping { sp_host_stop(stopping) }
+    }
+
+    deinit { stop() }
 
     var fingerprint: String {
-        guard let core, let raw = sp_host_fingerprint(core) else { return "" }
-        defer { sp_free_string(raw) }
-        return String(cString: raw)
+        withCore { (core) -> String in
+            guard let raw = sp_host_fingerprint(core) else { return "" }
+            defer { sp_free_string(raw) }
+            return String(cString: raw)
+        } ?? ""
     }
 
     /// Say a `HostMessage`, as the JSON serde reads it.
     func say(_ message: [String: Any]) {
-        guard let core, let data = try? JSONSerialization.data(withJSONObject: message),
+        guard let data = try? JSONSerialization.data(withJSONObject: message),
               let text = String(data: data, encoding: .utf8) else { return }
-        sp_host_say(core, text)
+        withCore { sp_host_say($0, text) }
     }
 
     func video(window: UInt16, keyframe: Bool, capturedMicros: UInt64, _ data: Data) {
-        guard let core else { return }
         data.withUnsafeBytes { raw in
-            if let base = raw.bindMemory(to: UInt8.self).baseAddress {
-                sp_host_video(core, window, keyframe ? 1 : 0, capturedMicros, base, data.count)
-            }
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            withCore { sp_host_video($0, window, keyframe ? 1 : 0, capturedMicros, base, data.count) }
         }
     }
 
     /// Sound of one application, as interleaved 16-bit samples.
     func audio(app: String, channels: Int, _ pcm: Data) {
-        guard let core else { return }
         pcm.withUnsafeBytes { raw in
-            if let base = raw.bindMemory(to: UInt8.self).baseAddress {
-                sp_host_audio(core, app, UInt16(channels), base, pcm.count)
-            }
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            withCore { sp_host_audio($0, app, UInt16(channels), base, pcm.count) }
         }
     }
 
     /// Open pairing and get the code to show here, or close it (nil).
     @discardableResult
     func openPairing(_ open: Bool) -> String? {
-        guard let core, let raw = sp_host_open_pairing(core, open ? 1 : 0) else { return nil }
-        defer { sp_free_string(raw) }
-        return String(cString: raw)
+        withCore { (core) -> String? in
+            guard let raw = sp_host_open_pairing(core, open ? 1 : 0) else { return nil }
+            defer { sp_free_string(raw) }
+            return String(cString: raw)
+        } ?? nil
     }
-    func trust(_ fingerprint: String) { if let core { sp_host_trust(core, fingerprint) } }
-    var pairedCount: Int { core.map { Int(sp_host_paired_count($0)) } ?? 0 }
-    func forgetAll() { if let core { sp_host_forget_all(core) } }
+    func trust(_ fingerprint: String) { withCore { sp_host_trust($0, fingerprint) } }
+    var pairedCount: Int { withCore { Int(sp_host_paired_count($0)) } ?? 0 }
+    func forgetAll() { withCore { sp_host_forget_all($0) } }
 }

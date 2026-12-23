@@ -82,6 +82,25 @@ pub async fn tell(stream: &mut quinn::SendStream, message: &HostMessage) -> Resu
     stream.write_all(&bytes).await.map_err(|e| e.to_string())
 }
 
+/// How long a session is given to hear that its host is being stopped, and to hang up: see
+/// [`goodbye`]. Whoever stops a host waits twice this at most, for the network's own thread too.
+pub const GOODBYE: Duration = Duration::from_secs(1);
+
+/// **A host that is being stopped says so, last** (`HostMessage::Stopping`, on the control stream
+/// after all it said before), and waits for the session to hang up, by which it knows it was heard,
+/// [`GOODBYE`] at most; then it hangs up itself (0, "the host is being stopped"). One built before
+/// it knew the word does not hang up, nor one out of reach: their time runs out. The host's half,
+/// for every host: the Linux one (`spatiand-host`) and the Mac as one (`spatiand-mac-core`).
+pub async fn goodbye(connection: &quinn::Connection, control: &mut quinn::SendStream) {
+    let _ = tokio::time::timeout(GOODBYE, async {
+        if tell(control, &HostMessage::Stopping).await.is_ok() {
+            connection.closed().await;
+        }
+    })
+    .await;
+    connection.close(0u32.into(), b"the host is being stopped");
+}
+
 /// Turn what somebody typed into somewhere to connect: a name or address, with the default
 /// port added when none was given.
 pub async fn resolve(address: &str) -> Result<SocketAddr, String> {

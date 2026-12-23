@@ -66,6 +66,9 @@ typedef struct HostCore sp_host;
 // {"pairing": {"locked": true}} (three wrong codes closed it).
 // Start listening on `port` with the identity in `identity_dir`. NULL if it could not.
 sp_host *sp_host_start(const char *identity_dir, uint16_t port, void *user, sp_event_fn on_event);
+// Stop and free: a device in session is told that this host is being stopped (HostMessage::Stopping)
+// and given a moment to hang up, which this waits for, two seconds at most (at once with none).
+// `on_event` is not called again from the moment this is called, nor is one call still running.
 void sp_host_stop(sp_host *host);
 // This host's fingerprint, in full. Free with sp_free_string.
 char *sp_host_fingerprint(sp_host *host);

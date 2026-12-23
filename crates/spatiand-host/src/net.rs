@@ -769,7 +769,7 @@ async fn way_back(
 const LONGEST_WAIT: std::time::Duration = crate::pair::PAIRING_WINDOW;
 
 /// How long the session is given to hear that this host is being stopped, and to hang up.
-const GOODBYE: std::time::Duration = std::time::Duration::from_secs(1);
+const GOODBYE: std::time::Duration = spatiand_stream::link::GOODBYE;
 
 /// How long one waiting may take to accept what it is told. Its replies are a few dozen bytes;
 /// one that will not take them is not pairing.
@@ -879,13 +879,7 @@ async fn session(
                     }
                     // One built before it knew the word does not hang up, nor one out of reach.
                     ToSession::Stopping(_told) => {
-                        let _ = tokio::time::timeout(GOODBYE, async {
-                            if spatiand_stream::link::tell(&mut control, &HostMessage::Stopping).await.is_ok() {
-                                connection.closed().await;
-                            }
-                        })
-                        .await;
-                        connection.close(0u32.into(), b"the host is being stopped");
+                        spatiand_stream::link::goodbye(connection, &mut control).await;
                         break;
                     }
                     ToSession::Control(message) => {

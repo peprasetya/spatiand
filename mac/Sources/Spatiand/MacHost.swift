@@ -283,7 +283,15 @@ final class MacHost {
         microphoneLook()
     }
 
+    /// This Mac stops being a host: switched off in the menu or the settings, a new port, or the
+    /// app ending (`App.giveEverythingBack`).
     func stop() {
+        // **The device using it is told first** (`HostLink.stop`, a second at most when it does
+        // not answer), as a Linux host tells it before anything else goes: there this Mac's windows
+        // go at once and it is said to be stopping. Letting go of the link told it nothing, and
+        // came only once the encoders had let go of the link too -- at a quit, never: the device
+        // waited for the link to time out.
+        link?.stop()
         Notices.shared.stop(for: .host)
         unlisten()
         closePairing()

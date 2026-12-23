@@ -59,11 +59,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var signalSources: [DispatchSourceSignal] = []
 
-    /// The glasses go back to their ordinary mode and the Mac gets its mouse back, however the app
-    /// is ended: from the menu, by `kill`, or with Ctrl-C.
+    /// The glasses go back to their ordinary mode, the Mac gets its mouse back, and a device using
+    /// this Mac as its host is told it stops, however the app is ended: from the menu (Quit,
+    /// Restart), by `kill` (an install), with Ctrl-C, or by the Mac logging out or shutting down
+    /// (which come here as a Quit).
     func applicationWillTerminate(_ note: Notification) { giveEverythingBack() }
 
     private func giveEverythingBack() {
+        // **The device first** (`MacHost.stop`; once: a second time, the host is not running): told
+        // while all here is still up, it lets go of this Mac's windows at once and says the host is
+        // stopping -- a moment, a second at most where it does not answer. The room's going is this
+        // Mac's own and takes longer (the glasses back to 2D, a recording finished); and should it
+        // not come back, the device has not been left to wait out the link behind it.
+        if MacHost.shared.running { MacHost.shared.stop() }
         Room.shared.stop()
         SystemGestures.swipesOff(false)
     }
@@ -1686,7 +1694,8 @@ if let at = CommandLine.arguments.firstIndex(of: "--serve-host") {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 8) { Notices.shared.onShown?("") }
         }
         print("serving as \(MacHost.shared.address), fingerprint \(MacHost.shared.link?.fingerprint ?? "?")")
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) }
+        // Its time up, it ends as the app does: a session connected is told the host is stopping.
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MacHost.shared.stop(); exit(0) }
     }
     application.run()
 }
