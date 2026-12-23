@@ -42,6 +42,17 @@ impl Room {
     }
 }
 
+/// A session begins, maybe after another in this process, as the phone's can. The windows of that one had numbers
+/// that its own have again, and what still waited for one of them is not to be heard now.
+#[cfg(any(target_os = "macos", target_os = "android", test))]
+pub fn begins() {
+    let mut room = room();
+    room.sinks.clear();
+    let before = std::mem::take(&mut room.kept);
+    drop(room);
+    before.let_go();
+}
+
 /// The sink of each window that has one, by name. The room says so once each of them has been given its place.
 pub fn say(sinks: HashMap<String, String>) {
     let mut room = room();
@@ -297,6 +308,13 @@ mod handed {
             self.news = true;
             NEWS.notify_one();
         }
+
+        /// They wait no longer, and are not heard.
+        pub(super) fn let_go(self) {
+            for Sound(handed) in &self.sounds {
+                handed.lock().unwrap_or_else(PoisonError::into_inner).pieces.clear();
+            }
+        }
     }
 
     /// Asleep while nothing waits, or the room says nothing.
@@ -530,6 +548,22 @@ pub mod tests {
         windows.goes_round();
         tab.feed("spatiand.window.3", &PIECE, 2);
         assert_eq!(heard().1, 480);
+    }
+
+    #[test]
+    fn what_still_waits_as_a_session_ends_is_not_heard_in_the_next() {
+        let mut windows = Windows::none();
+        let (ends, goes_on) = (Sound::new(Player::local()), Sound::new(Player::local()));
+        ends.feed("remote.host.player", &PIECE, 2);
+        goes_on.feed("remote.host.game", &PIECE, 2);
+        drop(ends);
+        begins();
+        windows.goes_round();
+        windows.goes_round();
+        moment();
+        assert_eq!(heard(), (0.0, 0), "it is of the last one");
+        goes_on.feed("remote.host.game", &PIECE, 2);
+        assert_eq!(heard(), (LOUD, 480), "and what comes now is of this one");
     }
 
     #[test]

@@ -215,9 +215,7 @@ pub fn run(
     keyboard.set_frequent(&prefs.emoji_frequent);
     // The keyboard's mic key: what is said is typed (`crate::dictate`).
     let mut dictation = crate::dictate::Dictation::default();
-    // The windows of a session before this one, on the phone in the same process, had numbers that its own have
-    // again.
-    crate::heard::say(Default::default());
+    crate::heard::begins();
     let mut spatial_audio = crate::audio::Audio::new(prefs.spatial_audio, prefs.directness());
     // Spatiand's own applications hand their sound to the session (crate::own::sound), and
     // take the microphone from it (crate::own::mic: SpatiMesh's pages).
