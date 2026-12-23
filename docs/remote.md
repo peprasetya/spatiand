@@ -760,6 +760,13 @@ or as its window had been before:
   window -- is heard as it comes, from its beginning. That is two pictures of the room's later at the most,
   and no time is guessed. (What is left: a window that has not said whose it is, which may take it up to ten
   seconds, is not found for a sound until it has.)
+  - A round counts once the room has looked at its windows, or where there is none to look at, as with no
+    glasses; one that is broken off does not. What that costs: a sound of a new name that begins while the room is
+    built anew, for glasses that have come or gone, is silent until the room is back, and is then at its window.
+    It was in both ears meanwhile. On the Deck that is some four seconds when glasses come, and over ten where they
+    do not offer their wide picture; on the phone and the Mac a moment, and seconds where they do not answer. (By
+    the code, not timed: the four are what the same stages take as the Deck's room starts,
+    `crates/spatiand/src/startup.rs`, and the ten how long it waits for that picture.)
 - *After a pause*: 30 to 40 ms as loud as before the pause, where its window had been muted or turned down
   meanwhile, and so for a sound that went on to another window. It is as its window is from the first sample.
 - *After its window has closed*: what still came of it. Half a second of that is not heard now; an application

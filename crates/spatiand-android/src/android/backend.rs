@@ -341,7 +341,6 @@ pub fn run(
     // One pass per glasses window. The Wayland state -- clients, windows, the layout -- lives
     // in `runtime` and outlives every pass, as it outlives a rebuild on the Deck.
     while shared.running.load(std::sync::atomic::Ordering::Relaxed) {
-        crate::heard::been_round();
         // The old glasses let go of first, then any new ones opened: replugged, the app says
         // both at once, and the other way round closed the glasses just opened -- the world
         // came back as "Plug in your XR glasses".
@@ -485,6 +484,8 @@ pub fn run(
             );
             display.flush_clients()?;
             event_loop.dispatch(Some(Duration::from_millis(if desk { 4 } else { 50 })), runtime)?;
+            // No window has a place here for its sound.
+            crate::heard::been_round();
             continue;
         };
         away = false;
@@ -544,7 +545,6 @@ pub fn run(
         shell.set_recording(false);
 
         while shared.running.load(std::sync::atomic::Ordering::Relaxed) {
-            crate::heard::been_round();
             // A new window, a window taken away, or new glasses: go round again.
             if shared.glasses.generation.load(std::sync::atomic::Ordering::SeqCst) != generation
                 || super::glasses_waiting(shared, hmd.is_some())
@@ -1496,6 +1496,8 @@ pub fn run(
                     }
                 }
             }
+            // Also with spatial audio off, where no window has a sink and all is heard as it comes.
+            crate::heard::been_round();
 
             // For looking at the speaker's knob without a sound to make one: every window is
             // given a speaker at this volume, as though pointed at.

@@ -544,7 +544,6 @@ pub fn run(
     // and its apps be retained while the glasses are unplugged: only the output is torn
     // down and recreated, never the session.
     loop {
-        crate::heard::been_round();
         // Re-open on every rebuild. The device may have just appeared, and a handle from a
         // previous session refers to hardware that has since been unplugged.
         //
@@ -606,6 +605,8 @@ pub fn run(
             log::warn!("no usable connector right now; waiting for one");
             std::thread::sleep(Duration::from_millis(500));
             event_loop.dispatch(Some(Duration::from_millis(50)), runtime)?;
+            // No window has a place here for its sound.
+            crate::heard::been_round();
             continue;
         };
         let (w, h) = mode.size();
@@ -659,6 +660,8 @@ pub fn run(
                 // Almost always "the display just went away". Retry rather than quit.
                 log::warn!("could not create a surface ({e}); retrying");
                 std::thread::sleep(Duration::from_millis(500));
+                // Nor has any here.
+                crate::heard::been_round();
                 continue;
             }
         };
@@ -1082,7 +1085,6 @@ pub fn run(
         let mut app_menu_at: Option<(f64, f64)> = None;
 
         while runtime.state.running {
-            crate::heard::been_round();
             // --- input ---
             //
             // Polled once a frame and read from a snapshot, so the menus, the pointer and the
@@ -2516,6 +2518,7 @@ pub fn run(
                 crate::heard::say(spatial_audio.keyed_sinks());
                 crate::audio::write_sink_map(&spatial_audio.keyed_sinks());
             }
+            crate::heard::been_round();
             // Where every window's sound is, now, and what it is doing. The head has moved
             // since the last frame even if nothing else has, so the aim is unconditional --
             // and cheap when the answer has not changed, because the renderer only fetches

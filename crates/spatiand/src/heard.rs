@@ -22,7 +22,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 struct Room {
     /// The sink of each window that has one, by the name its sound comes under.
     sinks: HashMap<String, String>,
-    /// How often it has begun to go round its windows.
+    /// How often it has been round its windows.
     rounds: u64,
     #[cfg(any(target_os = "macos", target_os = "android", test))]
     kept: handed::Kept,
@@ -50,7 +50,9 @@ pub fn say(sinks: HashMap<String, String>) {
     room.kept.look_again();
 }
 
-/// The room begins to go round its windows, those among them that have opened since the last time.
+/// The room has been round its windows, those among them that have opened since the last time, and has said which
+/// have a sink; or it has none to go round, as with no glasses. This is not for where it sets out: a round that is
+/// left half way, as for glasses that have just come, has not seen them all.
 pub fn been_round() {
     let mut room = room();
     room.rounds += 1;
@@ -81,7 +83,7 @@ pub enum Place {
 #[derive(Default)]
 pub struct Name {
     name: String,
-    /// How often the room had begun to go round when the name came. None once it has seen its window.
+    /// How often the room had been round when the name came. None once it has seen its window.
     since: Option<u64>,
     /// Whether the sound has had a window, under this name or one before it.
     had_one: bool,
@@ -116,7 +118,7 @@ impl Name {
             (self.since, self.had_one, self.without) = (None, true, 0);
             return Place::At(sink.clone());
         }
-        // When the name came the room may have been on its way round, and past the window.
+        // When the name came the room may have been on its way round, and past the window: that one is not enough.
         if self.since.is_some_and(|since| room.rounds < since + 2) {
             return Place::NotYet;
         }
@@ -322,14 +324,10 @@ pub mod tests {
 
         /// As it does with every picture. It says which sinks there are only if they are others.
         pub fn goes_round(&mut self) {
-            been_round();
-            self.says();
-        }
-
-        fn says(&mut self) {
             if std::mem::take(&mut self.unsaid) {
                 say(self.sinks.clone());
             }
+            been_round();
         }
 
         /// How loud the last of what came for a window was, as it was sent.
@@ -363,20 +361,72 @@ pub mod tests {
         let mut windows = Windows::none();
         let sound = Sound::new(Player::local());
         // The room is on its way round as the sound comes, and past the window that has just opened.
-        been_round();
         sound.feed("remote.host.player", &PIECE, 2);
-        windows.says();
-        // A round later it sees the window, and says so at the end of it.
-        been_round();
+        windows.goes_round();
         sound.feed("remote.host.player", &PIECE, 2);
         moment();
         assert_eq!(heard(), (0.0, 0), "nobody knows yet where it belongs");
+        // A round later it sees the window.
         windows.opens("remote.host.player", 1, 0.25);
-        windows.says();
+        windows.goes_round();
         until("it is at its window", || windows.came(1) == LOUD);
         let (loudest, long) = heard();
         assert!(loudest > 0.0 && loudest <= LOUD * 0.25 + 0.001, "{loudest} is heard of it, turned down to a quarter of {LOUD}");
         assert_eq!(long, 960, "all of it is heard");
+    }
+
+    /// The loops of the rooms, which nothing can run without glasses or a screen: they are read. Of each what stands
+    /// in it, line by line, and where it looks at its windows.
+    fn rooms() -> [(Vec<&'static str>, usize); 3] {
+        let deck = (include_str!("backend_drm.rs"), "if sinks_changed {");
+        let phone_and_mac = (include_str!("../../spatiand-android/src/android/backend.rs"), "crate::audio::place_window_sounds(");
+        let snapshots = (include_str!("backend_snapshot.rs"), "crate::audio::place_window_sounds(");
+        [deck, phone_and_mac, snapshots].map(|(room, looks)| {
+            let lines: Vec<_> = room.lines().filter(|line| !line.trim().is_empty() && !line.trim().starts_with("//")).collect();
+            let looks = lines.iter().position(|line| line.trim().starts_with(looks)).expect(looks);
+            (lines, looks)
+        })
+    }
+
+    fn counts(line: &str) -> bool {
+        line.trim() == "crate::heard::been_round();"
+    }
+
+    #[test]
+    fn a_room_that_is_built_anew_has_not_been_round_until_it_has_looked_at_its_windows() {
+        for (room, looks) in rooms() {
+            // Glasses have come or gone: it leaves its pictures and sets out again from the top of its outer loop. So
+            // often it counts from there to where it looks. (Not the passes that end before that: see below.) It may
+            // have to set out twice before it gets there.
+            let too_early = room[..looks].windows(2).filter(|two| counts(two[0]) && two[1].trim() != "continue;").count();
+            let mut windows = Windows::none();
+            let sound = Sound::new(Player::local());
+            sound.feed("remote.host.player", &PIECE, 2);
+            for _ in 0..2 * too_early {
+                been_round();
+            }
+            moment();
+            assert_eq!(heard(), (0.0, 0), "it counts {too_early} times before it has seen a window");
+            windows.opens("remote.host.player", 1, 0.25);
+            windows.goes_round();
+            until("it is at its window", || windows.came(1) == LOUD);
+            assert_eq!(heard().1, 480);
+            // It counts once it has looked, whether a sink is another or not, and also with spatial audio off.
+            let depth = |line: &str| line.len() - line.trim_start().len();
+            let counted = room[looks..].iter().find(|line| counts(line)).expect("it counts");
+            assert!(depth(counted) <= depth(room[looks]), "in what it may pass over: {counted:?}");
+        }
+    }
+
+    #[test]
+    fn a_room_with_no_window_to_look_at_has_been_round() {
+        // With no display on the Deck, and with no glasses on the phone and the Mac. What has no window is heard then.
+        let [(deck, _), (phone_and_mac, _), _] = rooms();
+        for (room, pass) in [(&deck, "no usable connector"), (&deck, "could not create a surface"), (&phone_and_mac, "super::desk_tick(")] {
+            let pass = room.iter().skip_while(|line| !line.contains(pass));
+            let last = pass.take_while(|line| line.trim() != "continue;").last().unwrap();
+            assert!(counts(last), "{last:?}");
+        }
     }
 
     #[test]
