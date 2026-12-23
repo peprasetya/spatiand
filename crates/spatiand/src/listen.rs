@@ -1,4 +1,5 @@
-//! The microphone, for what the room itself listens with: dictation now, the assistant later.
+//! The microphone, for what the room itself listens with -- dictation, the assistant -- and, on the
+//! phone and the Mac, for a page of SpatiMesh's that records (`own::mic`).
 //!
 //! The same devices as a remote host's microphone (`remote/microphone.rs`): `pw-record` on the
 //! default source on Linux, which is whatever the desktop's sound settings chose, and the
@@ -6,7 +7,8 @@
 //! in ten-millisecond pieces on a thread of the capture's. Stopped when dropped.
 //!
 //! `SPATIAND_LISTEN_WAV=<file>` makes a WAV file the microphone, played at its own pace and
-//! followed by a room's quiet: how dictation is tested with nobody there to speak.
+//! followed by a room's quiet: how all of them are tested with nobody there to speak, and with no
+//! microphone opened in anybody's room.
 
 /// What is recording.
 pub struct Microphone {
