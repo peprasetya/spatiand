@@ -1405,13 +1405,11 @@ mod tests {
 
     #[test]
     fn a_link_opened_here_instead_is_opened_in_the_applications_own_environment() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = folder("here");
         // The opener, standing in: what it was started with, written down.
         let opener = dir.join("spatiand-host-open");
         let told = dir.join("told");
-        std::fs::write(&opener, format!("#!/bin/sh\nprintf '%s\\n' \"$1\" \"$SPATIAND_LINKS\" \"$THE_APPS_OWN\" \"$(readlink /proc/$$/fd/1 /proc/$$/fd/2)\" > '{}'\n", told.display())).unwrap();
-        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::apps::stand_in(&opener, &format!("#!/bin/sh\nprintf '%s\\n' \"$1\" \"$SPATIAND_LINKS\" \"$THE_APPS_OWN\" \"$(readlink /proc/$$/fd/1 /proc/$$/fd/2)\" > '{}'\n", told.display()));
         let mut links = Links::at(opener, &dir.join("links"), &dir.join("control")).unwrap();
         // The application, a process of its own with an environment of its own.
         let mut app = std::process::Command::new("sleep").arg("30").env("THE_APPS_OWN", "yes").spawn().unwrap();
