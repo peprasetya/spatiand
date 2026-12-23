@@ -17,11 +17,29 @@ Use:  from scratch_dir import scratch; home = scratch("spatipal-e2e")
 
 What must stay short or in memory stays where it was: an XDG_RUNTIME_DIR and
 its sockets (a socket's path may be 107 bytes at most).
+
+**Nothing a rig starts is handed the session bus of whoever runs it.** A shell
+on deepmagpie has DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus, the
+owner's own, and a rig that copied its environment for a room, a host or an
+application gave them that bus: a test host made itself a monitor of the
+notifications on it (2026-12-24, tools/spatipal-e2e.py), and a test Chromium
+speaks to it by itself -- its notifications to org.freedesktop.Notifications,
+which on deepmagpie is the owner's real host and so his device, media keys,
+portals. The variable is dropped from the rig's own process as this module is
+read, so that it holds for every program a rig starts, with an environment
+made for it or with the rig's own; each rig gives its rooms and hosts a
+runtime folder of their own, so no bus is found by default either. A case
+that wants a bus starts one and names it in the environment it hands on
+(the case `notify` of tools/spatipal-e2e.py). What this does not reach: a
+program a rig starts as a unit of the user's manager (`systemd-run --user
+--unit`, tools/chromium-test), which gets that manager's environment.
 """
 import os
 import shutil
 import sys
 import tempfile
+
+os.environ.pop("DBUS_SESSION_BUS_ADDRESS", None)
 
 DISKS = ["/home/paulus/data/tmp"]
 SHARED = "/media/shared/Linux/App/.scratch"
