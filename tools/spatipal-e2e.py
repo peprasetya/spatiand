@@ -221,6 +221,17 @@ SANDBOX = os.environ.get("SPP_SANDBOX", "--no-sandbox")
 CRQ = os.environ.get("SPP_CRQ", "/media/shared/Linux/App/spatimesh-chromium/test/crq.py")
 
 
+def end(process):
+    """A program this rig started, gone if it still runs."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
 def switches(pid):
     """How often the kernel has let any thread of a process run: woken from a wait, or made to
     give way."""
@@ -1084,6 +1095,11 @@ setTimeout(function () { news.undefinedThing.x = 1; }, 50);
 # ---------------------------------------------------------------------------------------------
 
 def main():
+    # Ended from outside, by a timeout or by whoever started it, it goes as it does by an error: what it
+    # started is stopped, and its folders in /tmp, which is memory, go with it (`atexit`).
+    for asked in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(asked) != signal.SIG_IGN:  # (as `nohup` has it)
+            signal.signal(asked, lambda number, _: sys.exit(128 + number))
     target = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug")
     out = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "target/spatipal-e2e")
     os.makedirs(out, exist_ok=True)
@@ -1242,15 +1258,12 @@ def main():
         # Its runtime folder again, if it was stopped before (`stop_host` takes it away).
         os.makedirs(h["env"]["XDG_RUNTIME_DIR"], mode=0o700, exist_ok=True)
         h["process"] = subprocess.Popen([host_bin, "--port", str(h["port"])], env=h["env"], stdout=open(h["log"], "a"), stderr=subprocess.STDOUT)
+        atexit.register(stop_host, name)
 
     def stop_host(name):
         h = hosts[name]
         if h.get("process"):
-            h["process"].terminate()
-            try:
-                h["process"].wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                h["process"].kill()
+            end(h["process"])
             h["process"] = None
             shutil.rmtree(h["env"]["XDG_RUNTIME_DIR"], ignore_errors=True)
 
@@ -1326,6 +1339,8 @@ def main():
         own_runtime = runtime is None
         runtime = runtime or tempfile.mkdtemp(prefix="spp-", dir="/tmp")
         os.chmod(runtime, 0o700)
+        if own_runtime:
+            atexit.register(shutil.rmtree, runtime, True)
         bindir = os.path.join(work, name, "bin")
         os.makedirs(bindir, exist_ok=True)
         launcher = os.path.join(bindir, "spatipal")
@@ -1414,6 +1429,7 @@ def main():
         started = time.time()
         with open(log, "w") as f:
             room = subprocess.Popen([os.path.join(target, "spatiand")], env=env, stdout=f, stderr=subprocess.STDOUT)
+            atexit.register(end, room)
             context = {"home": home, "shared": shared, "runtime": runtime, "env": env, "hemera": hemera, "log": log, "pal_log": pal_log, "started": started, "room": room}
             if during:
                 threading.Thread(target=during, args=(context,), daemon=True).start()
