@@ -953,6 +953,14 @@ itself holds for a yes: "Built so far", SpatiPal).
 - Speech: `voxcpm2` streamed (`stream_format: sse`, 24 kHz PCM), sentence by sentence as the
   model writes; a voice from hemera's library, or one described in words and **made into a library
   voice once** so that every sentence is the same voice -- below; the mouth from the sound.
+- **Asleep, it is woken by changes only** (since 2026-12-23): its folders and the SDK's (the AI
+  settings', the look's) are watched with `notify`, whose own choice of events takes every file
+  and folder opened and closed in them too. Those were let go, but the watcher's thread was woken
+  for each: some 55 times in ten idle seconds (the rig's `idle`), by other programs' looks at the
+  shared folder -- the roster re-read every two seconds by each that keeps it
+  (`spatiand_sync::roster::watch`), the pals' and characters' folders listed every second or two.
+  Now only changes are asked of the system (`EventKindMask::CORE`: `spatipal_core::watch::watcher`,
+  `spatiand_app::wake`). Those looks themselves are on timers, and are not changed here.
 
 ## Built so far
 

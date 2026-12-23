@@ -102,7 +102,12 @@ impl Watched {
         let changed = Arc::new(AtomicBool::new(false));
         let flag = changed.clone();
         let names: Vec<std::ffi::OsString> = files.iter().filter_map(|f| f.file_name().map(|n| n.to_os_string())).collect();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        // Told of changes only, not of files and folders opened and closed in the folder -- the
+        // shared one, read and listed every few seconds by the room and the host -- each of which
+        // woke the watcher's thread for nothing, some 55 times in ten idle seconds of SpatiPal's
+        // (the review of 2026-12-22).
+        let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+        let watcher = notify::RecommendedWatcher::new(move |event: notify::Result<notify::Event>| {
             // An error -- events lost, the folder gone -- is taken as a change: looked at again.
             let ours = match &event {
                 Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => false,
@@ -114,7 +119,7 @@ impl Watched {
                 flag.store(true, Ordering::Relaxed);
                 waker.wake();
             }
-        });
+        }, config);
         let mut watcher = match watcher {
             Ok(watcher) => watcher,
             Err(e) => {
