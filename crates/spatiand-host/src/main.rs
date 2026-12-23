@@ -536,7 +536,7 @@ fn run_host(
                 let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
                 let key = host.keys.cut(&app.id);
                 let launched = apps::launch(app, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut(), key.as_deref())?;
-                host.app_of_pid.insert(launched.pid as i32, app.id.clone());
+                host.started.insert(launched.pid as i32, app.id.clone());
                 if let Some(links) = host.links.as_mut() {
                     links.started(&app.id, launched.env);
                 }
@@ -927,11 +927,11 @@ fn run_host(
         }
 
         // **Collect applications that have exited.** Without this every one that quit — or
-        // was force-quit — stayed behind as a zombie, and stayed in `app_of_pid`, where a later
+        // was force-quit — stayed behind as a zombie, and stayed in `Host::started`, where a later
         // force-quit would signal whatever process had been given the number since.
         let mut ended = Vec::new();
         if something_has_ended() {
-            ended = collect(host.app_of_pid.keys().chain(host.links.iter().flat_map(|links| &links.openers)).copied());
+            ended = collect(host.started.iter().map(|(pid, _)| pid).chain(host.links.iter().flat_map(|links| &links.openers).copied()));
             if let Some(sounds) = &mut host.sounds {
                 sounds.collect();
             }
@@ -941,7 +941,7 @@ fn run_host(
             // computer's own `xdg-open`, and with some the browser, until that was closed.
             let how = <std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(status);
             let failed_to_open = host.links.as_mut().is_some_and(|links| links.openers.remove(&pid)) && !how.success();
-            if let Some(app) = host.app_of_pid.remove(&pid) {
+            if let Some(app) = host.started.remove(pid) {
                 log::info!("{app} (pid {pid}) exited");
                 if failed_to_open {
                     log::warn!("what opened {app}'s link here (pid {pid}) ended with {how}");
@@ -985,7 +985,7 @@ fn run_host(
         let now_wiring = route::Wiring {
             sinks: host.sounds.as_ref().map(|s| s.sinks()).unwrap_or_default(),
             source: renderer.is_some().then(|| microphone::NODE.to_string()),
-            apps: host.app_of_pid.clone(),
+            apps: host.started.clone(),
         };
         if now_wiring != wiring {
             wiring = now_wiring.clone();
@@ -1539,12 +1539,7 @@ fn run_host(
 /// to the group reaches its children too — a browser's renderers, a game started by its
 /// launcher — and cannot reach the host.
 fn kill_app(host: &mut state::Host, app: &str) -> usize {
-    let groups: Vec<i32> = host
-        .app_of_pid
-        .iter()
-        .filter(|(_, a)| a.as_str() == app)
-        .map(|(pid, _)| *pid)
-        .collect();
+    let groups: Vec<i32> = host.started.iter().filter(|(_, a)| *a == app).map(|(pid, _)| pid).collect();
     for pid in &groups {
         log::warn!("force-quitting {app} (process group {pid})");
         // SAFETY: a signal to a process group this host created.
@@ -1743,7 +1738,7 @@ fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str) -> Result<(),
     let key = host.keys.cut(&entry.id);
     let launched = apps::launch(entry, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut(), key.as_deref())
         .map_err(|e| format!("could not start {app}: {e}"))?;
-    host.app_of_pid.insert(launched.pid as i32, entry.id.clone());
+    host.started.insert(launched.pid as i32, entry.id.clone());
     host.starting.insert(entry.id.clone(), (launched.pid as i32, Instant::now()));
     if let Some(links) = host.links.as_mut() {
         links.started(&entry.id, launched.env);
@@ -2239,7 +2234,7 @@ fn portal_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, 
             links.openers.insert(pid);
             log(format!("{site} is handed to this computer's own opener{} (pid {pid})", app.as_ref().map(|app| format!(", for {app}")).unwrap_or_default()));
             if let Some(app) = app {
-                host.app_of_pid.insert(pid, app);
+                host.started.insert(pid, app);
             }
             true
         }
@@ -2293,7 +2288,7 @@ fn open_crossed(host: &mut state::Host, crossed: links::Crossed) -> Result<u32, 
     let links = host.links.as_mut().ok_or("this host sends no links")?;
     let pid = links.open_here(&crossed)?.id();
     links.openers.insert(pid as i32);
-    host.app_of_pid.insert(pid as i32, crossed.app);
+    host.started.insert(pid as i32, crossed.app);
     Ok(pid)
 }
 

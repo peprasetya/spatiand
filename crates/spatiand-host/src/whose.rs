@@ -17,9 +17,10 @@
 //!
 //! **A process's number is not the process.** It is given back when one ends, and then to another: whoever
 //! has the patience can start programs until a number of their own has gone round to one of an
-//! application's. So a process is known by its number and when it began ([`Process`]), and what is read of
-//! it counts only if it was still there after that ([`line_of`], and `portal::Connected` for the first of
-//! a line, whose number is the bus's word from when it connected).
+//! application's. So a process is known by its number and when it began, what this host started from the
+//! moment that it did ([`Started`]) as well as whoever is asked about ([`Process`]); and what is read of one
+//! counts only if it was still there after that ([`line_of`], and `portal::Connected` for the first of a
+//! line, whose number is the bus's word from when it connected).
 //!
 //! Having the key is worth being taken for that application, and no more. Whatever runs as this account
 //! and in no sandbox can read it in `/proc`, and can do everything else in the application's name too.
@@ -93,6 +94,46 @@ impl Keys {
         }
         self.0.insert(Key(key), app.to_string());
         Some(key.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+}
+
+/// **What this host has started, and which application each of it is**: by its number, and by when it began, which
+/// is read right after the start. One goes from here when this host has collected it, which is when its number
+/// is given back; whoever has that later began later, and is not taken for it, here or where a copy of this is
+/// (`route`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Started(HashMap<i32, (String, Option<u64>)>);
+
+impl Started {
+    /// Just now, and not collected yet.
+    pub fn insert(&mut self, pid: i32, app: String) {
+        self.0.insert(pid, (app, began(pid)));
+    }
+
+    /// It has been collected: which application it was.
+    pub fn remove(&mut self, pid: i32) -> Option<String> {
+        self.0.remove(&pid).map(|(app, _)| app)
+    }
+
+    /// Each by its number, with its application.
+    pub fn iter(&self) -> impl Iterator<Item = (i32, &str)> {
+        self.0.iter().map(|(pid, (app, _))| (*pid, app.as_str()))
+    }
+
+    /// Which application the process is that has this number and began then, if it is one of these.
+    fn is(&self, pid: i32, began: Option<u64>) -> Option<&str> {
+        self.0.get(&pid).filter(|(_, its)| its.is_some() && *its == began).map(|(app, _)| app.as_str())
+    }
+
+    /// Which application a process comes of, by what the kernel says alone: there at once, whatever any of them
+    /// does.
+    pub fn above(&self, pid: i32) -> Option<&str> {
+        let mut app = None;
+        up_from(pid, |_| (), |pid, began, ()| {
+            app = self.is(pid, began);
+            app.is_some()
+        });
+        app
     }
 }
 
@@ -180,22 +221,35 @@ fn in_time_among<T: Send + 'static>(waited_for: &'static Mutex<Vec<i32>>, until:
 /// The process `pid` and those it descends from, nearest first: up to this host itself, or to the first
 /// process of all.
 pub fn line_of(pid: i32) -> Vec<Process> {
-    let (me, until) = (std::process::id() as i32, soon());
-    let mut line: Vec<Process> = Vec::new();
-    let mut next = Some(pid);
-    while let Some(pid) = next.filter(|pid| *pid > 1 && *pid != me && line.len() < GENERATIONS) {
+    let until = soon();
+    // One that is not to be read is known by what it descends from alone.
+    let read = |pid| Process::new(pid, &read_environ(pid, until).unwrap_or_default());
+    let mut line = Vec::new();
+    up_from(pid, read, |_, began, process| {
+        line.push(Process { began, ..process });
+        false
+    });
+    line
+}
+
+/// Go up that line, as far as `is_enough` says: with the number of each, when it began, and what is read of it.
+fn up_from<T>(pid: i32, read: impl Fn(i32) -> T, mut is_enough: impl FnMut(i32, Option<u64>, T) -> bool) {
+    let me = std::process::id() as i32;
+    let (mut next, mut child) = (Some(pid), None);
+    for _ in 0..GENERATIONS {
+        let Some(pid) = next.filter(|pid| *pid > 1 && *pid != me) else { return };
         let (parent, began) = parent_and_began(pid).unzip();
-        // One that is not to be read is known by what it descends from alone.
-        let process = Process { began, ..Process::new(pid, &read_environ(pid, until).unwrap_or_default()) };
+        let read = read(pid);
         // Asked again, now that it is read: one that ends leaves its children to another before it gives
         // its number back, so while it is still the parent it was that process all along.
-        if line.last().is_some_and(|child| parent_and_began(child.pid).is_none_or(|(parent, _)| parent != pid)) {
-            break;
+        if child.is_some_and(|child| parent_and_began(child).is_none_or(|(parent, _)| parent != pid)) {
+            return;
         }
-        line.push(process);
-        next = parent;
+        if is_enough(pid, began, read) {
+            return;
+        }
+        (next, child) = (parent, Some(pid));
     }
-    line
 }
 
 /// Who made the other end of a connection, or listened on the socket that it was made to, as the kernel has
@@ -307,15 +361,11 @@ pub fn everything_here() -> std::io::Result<Vec<(Vec<Process>, String)>> {
 }
 
 /// **Which application of this host's a process is**, by `line`, the process and those it descends from
-/// ([`line_of`]), and `started`, which application each process that this host started is. `None`: it is
-/// nobody's. See the top of this file.
-///
-/// What this host started has its number until this host has heard of its end, and is in `started` until
-/// then. So one of a line that has that number too, and began when it did, is the same.
-pub fn whose(line: &[Process], started: &HashMap<i32, String>, keys: &Keys) -> Option<String> {
-    let began = |pid| parent_and_began(pid).map(|(_, began)| began);
-    let by_descent = line.iter().find_map(|process| started.get(&process.pid).filter(|_| process.began == began(process.pid)));
-    by_descent.or_else(|| line.iter().find_map(|process| keys.0.get(process.key.as_ref()?))).cloned()
+/// ([`line_of`]). `None`: it is nobody's. See the top of this file.
+pub fn whose(line: &[Process], started: &Started, keys: &Keys) -> Option<String> {
+    let by_descent = line.iter().find_map(|process| started.is(process.pid, process.began));
+    let by_key = || line.iter().find_map(|process| keys.0.get(process.key.as_ref()?)).map(String::as_str);
+    by_descent.or_else(by_key).map(str::to_string)
 }
 
 #[cfg(test)]
@@ -328,8 +378,18 @@ mod tests {
         Process::new(pid, &environ)
     }
 
+    /// The same, of one that began then.
+    fn since(began: u64, process: Process) -> Process {
+        Process { began: Some(began), ..process }
+    }
+
+    /// What was started when, and what of.
+    fn started<const N: usize>(these: [(i32, &str, u64); N]) -> Started {
+        Started(these.into_iter().map(|(pid, app, began)| (pid, (app.to_string(), Some(began)))).collect())
+    }
+
     /// Numbers that no process of this machine has: Linux gives none above four million. So nothing is
-    /// found of them in `/proc`, before or after.
+    /// found of them in `/proc`.
     const CLAUDE: i32 = 1_000_000_100;
     const CODE: i32 = 1_000_000_200;
     const ELSE: i32 = 1_000_000_900;
@@ -339,17 +399,17 @@ mod tests {
         let mut keys = Keys::default();
         let (claude, code) = (keys.cut("claude").unwrap(), keys.cut("code").unwrap());
         assert_ne!(claude, code);
-        let started = HashMap::from([(CLAUDE, "claude".to_string()), (CODE, "code".to_string())]);
+        let started = started([(CLAUDE, "claude", 7), (CODE, "code", 9)]);
         let whose = |line: &[Process]| whose(line, &started, &keys);
         let is = |app: &str| Some(app.to_string());
 
         // By descent, whatever is or is not in the environments on the way: a sandbox clears them.
-        assert_eq!(whose(&[with(CLAUDE + 3, &[]), with(CLAUDE + 2, &[]), with(CLAUDE, &[])]), is("claude"));
+        assert_eq!(whose(&[with(CLAUDE + 3, &[]), with(CLAUDE + 2, &[]), since(7, with(CLAUDE, &[]))]), is("claude"));
         // By its key, for one that has left its parents: itself, or what it comes from.
         assert_eq!(whose(&[with(ELSE, &[(KEY, &claude)])]), is("claude"));
         assert_eq!(whose(&[with(ELSE + 1, &[]), with(ELSE, &[(KEY, &code)])]), is("code"));
         // The kernel's word before anything that can be copied, and the nearest before the others.
-        assert_eq!(whose(&[with(CODE + 1, &[(KEY, &claude)]), with(CODE, &[(KEY, &claude)])]), is("code"));
+        assert_eq!(whose(&[with(CODE + 1, &[(KEY, &claude)]), since(9, with(CODE, &[(KEY, &claude)]))]), is("code"));
         assert_eq!(whose(&[with(ELSE + 1, &[(KEY, &claude)]), with(ELSE, &[(KEY, &code)])]), is("claude"));
 
         // Neither: nobody's.
@@ -358,29 +418,37 @@ mod tests {
     }
 
     #[test]
-    fn a_number_that_was_another_processs_before_makes_nobody_an_application() {
-        // What this host started, and one that had its number before it did: began earlier, or not to be
-        // found any more when it was looked at.
+    fn whoever_has_an_applications_number_before_it_or_after_it_is_not_it() {
         let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let pid = child.id() as i32;
-        let started = HashMap::from([(pid, "claude".to_string())]);
-        let whose = |line: &[Process]| whose(line, &started, &Keys::default());
+        let mut started = Started::default();
+        started.insert(pid, "claude".to_string());
+        let by_line = |line: &[Process]| whose(line, &started, &Keys::default());
         let itself = line_of(pid);
-        assert_eq!(whose(&itself), Some("claude".into()));
         let began = itself[0].began.unwrap();
-        assert!(began > 0);
-        for before in [Some(began - 1), None] {
-            let other = Process { began: before, ..itself[0].clone() };
-            assert_eq!(whose(&[other.clone()]), None);
-            assert_eq!(whose(&[with(ELSE, &[]), other]), None);
+        assert_eq!((by_line(&itself), started.above(pid)), (Some("claude".into()), Some("claude")));
+        // The number has gone round, and is a stranger's; or it was somebody's who had gone when it was looked for.
+        for other in [Some(began + 1), Some(began - 1), None] {
+            let other = Process { began: other, ..itself[0].clone() };
+            assert_eq!(by_line(&[other.clone()]), None);
+            assert_eq!(by_line(&[with(ELSE, &[]), other]), None);
         }
-        // It ends, and is the same until this process has heard of it.
+        // Here a stranger has it, of whom the kernel says when it began: later than what was started once.
+        let earlier = self::started([(pid, "claude", began - 1)]);
+        assert_eq!((whose(&itself, &earlier, &Keys::default()), earlier.above(pid)), (None, None));
+
+        // It ends, and is the same for as long as this process has not collected it.
         child.kill().unwrap();
         once(|| std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().contains(") Z ").then_some(()));
-        assert_eq!(line_of(pid)[0].began, Some(began));
-        assert_eq!(whose(&itself), Some("claude".into()));
+        assert_eq!((by_line(&line_of(pid)), started.above(pid)), (Some("claude".into()), Some("claude")));
+        // It asked before it ended, and is still it.
         child.wait().unwrap();
-        assert_eq!(whose(&itself), None);
+        assert_eq!((by_line(&itself), by_line(&line_of(pid)), started.above(pid)), (Some("claude".into()), None, None));
+        assert_eq!((started.remove(pid), started.remove(pid)), (Some("claude".into()), None));
+        assert_eq!(whose(&itself, &started, &Keys::default()), None);
+        // What was collected before it was entered here is nobody, and so is whoever has its number then.
+        started.insert(pid, "claude".to_string());
+        assert_eq!(whose(&[Process { began: None, ..itself[0].clone() }], &started, &Keys::default()), None);
     }
 
     #[test]
@@ -422,10 +490,10 @@ mod tests {
             vec![(KEY, "claude")],
             vec![(KEY, "+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0")],
         ] {
-            assert_eq!(whose(&[with(900, &env)], &HashMap::new(), &keys), None, "{env:?}");
+            assert_eq!(whose(&[with(900, &env)], &Started::default(), &keys), None, "{env:?}");
         }
-        assert_eq!(whose(&[with(900, &[(KEY, &format!("{key}0"))])], &HashMap::new(), &keys), None);
-        assert_eq!(whose(&[with(900, &[(KEY, &key)])], &HashMap::new(), &keys), Some("claude".into()));
+        assert_eq!(whose(&[with(900, &[(KEY, &format!("{key}0"))])], &Started::default(), &keys), None);
+        assert_eq!(whose(&[with(900, &[(KEY, &key)])], &Started::default(), &keys), Some("claude".into()));
         // And it is in no line of the log, whatever is written there of a process.
         assert!(!format!("{:?}", with(900, &[(KEY, &key)])).contains(&key[..8]));
     }
@@ -467,10 +535,10 @@ mod tests {
         let line = once(|| Some(line_of(child.id() as i32)).filter(|line| line.first().is_some_and(|process| process.key.is_some())));
         // It is this process's own, and there its line ends: as the host's would, had it started it.
         assert_eq!(line.len(), 1);
-        assert_eq!(whose(&line, &HashMap::new(), &keys), Some("code".into()));
+        assert_eq!(whose(&line, &Started::default(), &keys), Some("code".into()));
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(whose(&line_of(child.id() as i32), &HashMap::new(), &keys), None);
+        assert_eq!(whose(&line_of(child.id() as i32), &Started::default(), &keys), None);
     }
 
     #[test]

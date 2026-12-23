@@ -116,12 +116,12 @@ pub struct Host {
     /// The window the session has its keyboard on: the one being used, which the bandwidth is
     /// weighted towards. See `crate::budget`.
     pub session_focus: Option<spatiand_stream::WindowId>,
-    /// Which catalogue entry a client belongs to, by process id.
+    /// Which catalogue entry each process that this host started is.
     ///
     /// The host knows what it launched, and a window has to be attributed to an application
     /// the moment it is mapped — the session needs to know which launcher bubble it came from,
     /// and which controller layout to use, before the first frame.
-    pub app_of_pid: HashMap<i32, String>,
+    pub started: whose::Started,
     /// The key each launch was given, for what has left the process it was started as. See `whose`.
     pub keys: whose::Keys,
     /// Applications started and not yet seen: the process each was started as and when, by
@@ -319,7 +319,7 @@ impl Host {
             windows: Vec::new(),
             next_window_id: 1,
             session_focus: None,
-            app_of_pid: HashMap::new(),
+            started: whose::Started::default(),
             keys: whose::Keys::default(),
             starting: HashMap::new(),
             sounds: None,
@@ -513,7 +513,7 @@ impl Host {
     /// nobody's. The one answer to that, for a window, a link the opener asks about and one asked of the
     /// desktop portal.
     pub(crate) fn whose(&self, line: &[whose::Process]) -> Option<String> {
-        whose::whose(line, &self.app_of_pid, &self.keys)
+        whose::whose(line, &self.started, &self.keys)
     }
 
     /// Offer dmabuf in whatever formats this renderer can import.
@@ -582,7 +582,7 @@ impl Host {
     /// here too, by its application's.
     pub fn programs(&self, here: Vec<(Vec<whose::Process>, String)>) -> Vec<(i32, String, String)> {
         let read: HashSet<i32> = here.iter().filter_map(|(line, _)| Some(line.first()?.pid)).collect();
-        let since = self.app_of_pid.iter().filter(|(pid, _)| !read.contains(pid)).map(|(pid, app)| (*pid, app.clone(), app.clone()));
+        let since = self.started.iter().filter(|(pid, _)| !read.contains(pid)).map(|(pid, app)| (pid, app.to_string(), app.to_string()));
         let of_applications = here.into_iter().filter_map(|(line, name)| Some((line.first()?.pid, self.whose(&line)?, name)));
         of_applications.chain(since).collect()
     }
@@ -608,15 +608,6 @@ fn free_id(from: u32, in_use: impl Fn(u32) -> bool) -> u32 {
         id = if id >= LAST { 1 } else { id + 1 };
     }
     id
-}
-
-/// The parent process of a pid, or `None` if it cannot be read.
-pub fn parent_of(pid: i32) -> Option<i32> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    status
-        .lines()
-        .find_map(|line| line.strip_prefix("PPid:"))
-        .and_then(|v| v.trim().parse().ok())
 }
 
 // --- compositor ---

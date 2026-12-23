@@ -424,7 +424,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             // By descent it is this test's own, which no launch is; so only by its key.
-            let whose = crate::whose::whose(&crate::whose::line_of(launched.pid as i32), &HashMap::new(), &keys);
+            let whose = crate::whose::whose(&crate::whose::line_of(launched.pid as i32), &Default::default(), &keys);
             assert_eq!(whose, key.is_some().then(|| "probe".to_string()));
             had.push(has);
             // SAFETY: the process group of a child this test just started, and that child.

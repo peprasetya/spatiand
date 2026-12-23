@@ -1576,7 +1576,7 @@ mod tests {
             let forged =
                 environ(&[(crate::whose::KEY, key), (var::SOCKET, control.to_str().unwrap()), (var::APP, "anything"), ("PATH", &path), ("LD_PRELOAD", "/its/own.so")]);
             let line = [process(900, &forged)];
-            let asks = crate::whose::whose(&line, &HashMap::new(), &keys);
+            let asks = crate::whose::whose(&line, &Default::default(), &keys);
             assert_eq!(asks.as_deref(), app);
             let env = links.env_for(app, &line);
             let runs = opens_with(&env, &links.opener);

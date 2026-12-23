@@ -1789,8 +1789,9 @@ anybody can put anything in an environment. Two things are:
 What can show neither is nobody's: its links stay on the computer and its windows have no row. That is
 so of an application that an earlier run of the host started and that still runs, until it is started
 again; and of a program that the bus or the user's systemd starts for an application, which has neither
-its parents nor its environment. A process is known by its number and by when it began, since its number
-is another's some time after it has ended. An X11 window's process is the one the X server says has
+its parents nor its environment. A process is known by its number and by when it began, what the host
+started as well as whoever is asked about, since its number is another's some time after it has ended; and
+what the host started is forgotten when it has ended. An X11 window's process is the one the X server says has
 connected; the window's own word for it (`_NET_WM_PID`) is taken only where the server cannot say. (Of
 whoever connected, a window's program or the opener, the kernel's word here is the number alone, so it
 is another's where that process has ended and its number has gone round. The portal, which decides more

@@ -41,6 +41,8 @@ use std::time::{Duration, Instant};
 
 use spatiand_pipewire::{Client, Graph, Options};
 
+use crate::whose::Started;
+
 /// How long the session manager is given to join a stream to the device it was sent to, and one that
 /// has just begun to the device it asks for: a stream is in the graph a moment before it is joined to
 /// anything, and most ask for the right one ([`crate::audio`]). It takes a few milliseconds.
@@ -59,8 +61,8 @@ pub struct Wiring {
     pub sinks: HashMap<String, String>,
     /// The node every application here should record from, once there is one.
     pub source: Option<String>,
-    /// Which process belongs to which application, as the host knows it.
-    pub apps: HashMap<i32, String>,
+    /// Which application each process that the host started is.
+    pub apps: Started,
 }
 
 /// What the router has to say.
@@ -185,10 +187,10 @@ impl Watch {
             if stream.name().starts_with("spatiand-host.") {
                 continue;
             }
-            let Some(app) = graph.process_of(stream).and_then(|pid| app_of(pid, &wiring.apps)) else { continue };
+            let Some(app) = graph.process_of(stream).and_then(|pid| wiring.apps.above(pid)) else { continue };
             let records = stream.class() == "Stream/Input/Audio";
             recording |= records;
-            let wanted = if records { wiring.source.as_ref() } else { wiring.sinks.get(&app) };
+            let wanted = if records { wiring.source.as_ref() } else { wiring.sinks.get(app) };
             let Some((wanted, (device, serial))) = wanted.and_then(|name| {
                 let (id, device) = graph.device(name)?;
                 Some((name, (id, device.serial()?)))
@@ -220,29 +222,29 @@ impl Watch {
     }
 }
 
-/// Walk up from a process looking for one the host started, as the compositor does for windows.
-fn app_of(pid: i32, apps: &HashMap<i32, String>) -> Option<String> {
-    let mut pid = pid;
-    for _ in 0..8 {
-        if let Some(app) = apps.get(&pid) {
-            return Some(app.clone());
-        }
-        match crate::state::parent_of(pid) {
-            Some(parent) if parent > 1 => pid = parent,
-            _ => return None,
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use spatiand_pipewire::made_up::{PipeWire, LONG};
     use spatiand_pipewire::{position, Node, Wish};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::LazyLock;
 
     fn node(says: &[(&str, &str)]) -> Node {
         Node { properties: says.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(), ..Node::default() }
+    }
+
+    /// The process of an application that this host has started: some program, that ends with this one. (Whose it is
+    /// is asked of the kernel, and this process itself is the host, and no application's.)
+    fn application() -> i32 {
+        static RUNS: LazyLock<Child> = LazyLock::new(|| Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("it starts"));
+        RUNS.id() as i32
+    }
+
+    fn started(app: &str) -> Started {
+        let mut apps = Started::default();
+        apps.insert(application(), app.to_string());
+        apps
     }
 
     /// Two streams of one process, one playing and one recording, both somewhere else than they belong.
@@ -253,8 +255,8 @@ mod tests {
             (56, node(&[("media.class", "Audio/Sink"), ("node.name", "alsa_output.line"), ("object.serial", "20")])),
             (57, node(&[("media.class", "Audio/Source"), ("node.name", "alsa_input.line"), ("object.serial", "21")])),
             (96, node(&[("media.class", "Audio/Source"), ("node.name", "spatiand-host.microphone"), ("object.serial", "470")])),
-            (80, node(&[("media.class", "Stream/Output/Audio"), ("node.name", "Firestorm"), ("application.process.id", "4242")])),
-            (81, node(&[("media.class", "Stream/Input/Audio"), ("node.name", "Firestorm voice"), ("application.process.id", "4242")])),
+            (80, node(&[("media.class", "Stream/Output/Audio"), ("node.name", "Firestorm"), ("application.process.id", &application().to_string())])),
+            (81, node(&[("media.class", "Stream/Input/Audio"), ("node.name", "Firestorm voice"), ("application.process.id", &application().to_string())])),
         ]
         .into();
         graph.links = [(900, (80, 56)), (901, (57, 81))].into();
@@ -265,7 +267,7 @@ mod tests {
         Wiring {
             sinks: [("firestorm".to_string(), "spatiand-host.firestorm".to_string())].into(),
             source: Some("spatiand-host.microphone".into()),
-            apps: [(4242, "firestorm".to_string())].into(),
+            apps: started("firestorm"),
         }
     }
 
@@ -323,7 +325,7 @@ mod tests {
         stream.properties.insert("client.id".into(), "66".into());
         let mut looks = Looks::with(wiring());
         assert_eq!(looks.told(Some(&graph), 0).0, [(81, 470)]);
-        graph.clients.insert(66, [("application.process.id".to_string(), "4242".to_string())].into());
+        graph.clients.insert(66, [("application.process.id".to_string(), application().to_string())].into());
         assert_eq!(looks.told(Some(&graph), 1).0, [(80, 450)]);
     }
 
@@ -397,7 +399,7 @@ mod tests {
     fn nothing_of_anybody_elses_is_touched() {
         // A stream whose process the host never started belongs to whoever is using this
         // computer, and moving their music into a headset in another room would be rude.
-        let mut looks = Looks::with(Wiring { apps: HashMap::new(), ..wiring() });
+        let mut looks = Looks::with(Wiring { apps: Started::default(), ..wiring() });
         assert_eq!(looks.told(Some(&graph()), 0), (vec![], None));
         assert_eq!(looks.said(), [Word::Met]);
     }
@@ -406,7 +408,6 @@ mod tests {
     fn that_an_application_records_is_heard_as_it_begins() {
         let Some(mut made) = PipeWire::made_up() else { return };
         let router = Router::over(made.options());
-        let me = std::process::id() as i32;
         let until = |word: Word| {
             let end = Instant::now() + LONG;
             while !router.poll().contains(&word) {
@@ -416,9 +417,10 @@ mod tests {
             Instant::now()
         };
         until(Word::Met);
-        router.wire(Wiring { apps: [(me, "dictation".to_string())].into(), ..wiring() });
+        router.wire(Wiring { apps: started("dictation"), ..wiring() });
         let app = Client::start(made.options()).expect("a thread");
-        let wish = Wish { name: "dictates", properties: &[("media.class", "Stream/Input/Audio"), ("node.name", "dictates")], rate: 16_000, positions: &[position::MONO] };
+        let process = application().to_string();
+        let wish = Wish { name: "dictates", properties: &[("media.class", "Stream/Input/Audio"), ("node.name", "dictates"), ("application.process.id", &process)], rate: 16_000, positions: &[position::MONO] };
         // The first takes as long as its connection.
         drop(app.records::<i16>(&wish, |_| {}, |_| {}));
         for _ in 0..5 {
