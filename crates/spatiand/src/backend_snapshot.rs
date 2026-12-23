@@ -2263,6 +2263,10 @@ enum Scripted {
     /// aside. Windows open in front of the buddy and push what they cover back, so here, with
     /// no head to turn, the second window covers the first until one is put aside.
     Place(f64, Option<f64>),
+    /// `places`: every window's place in the room, from the room's own layout, logged as one
+    /// line of JSON: `places: [{"title", "yaw", "pitch" (degrees), "radius", "width" (metres),
+    /// "hidden", "room"}]`.
+    Places,
 }
 
 fn scripted_steps() -> Vec<Scripted> {
@@ -2371,6 +2375,7 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("rayup", [u, v]) => Scripted::Ray(*u, *v, Some(false)),
                 ("place", [yaw]) => Scripted::Place(*yaw, None),
                 ("place", [yaw, radius]) => Scripted::Place(*yaw, Some(*radius)),
+                ("places", []) => Scripted::Places,
                 ("pad", [fingers, deep]) if (1.0..=5.0).contains(fingers) => Scripted::Pad(*fingers as u8, *deep != 0.0),
                 ("window", _) => Scripted::Window(rest.to_string()),
                 _ => {
@@ -4141,6 +4146,25 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
                     log::info!("placed the window {yaw} degrees round, {:.2} m away", placement.radius);
                 }
             }
+        }
+        Scripted::Places => {
+            let places: Vec<serde_json::Value> = state
+                .space
+                .elements()
+                .filter_map(|window| {
+                    let p = state.layout.get(window)?;
+                    Some(serde_json::json!({
+                        "title": state.display_title(window),
+                        "yaw": p.yaw.to_degrees(),
+                        "pitch": p.pitch.to_degrees(),
+                        "radius": p.radius,
+                        "width": p.width,
+                        "hidden": state.layout.is_hidden(window),
+                        "room": Spatiand::is_environment(window),
+                    }))
+                })
+                .collect();
+            log::info!("places: {}", serde_json::Value::Array(places));
         }
         Scripted::Pad(fingers, deep) => pad_press(state, windows, *at, *fingers, *deep),
         Scripted::Clipboard => crate::control::read_clipboard(state, |line| log::info!("clipboard: {line}")),

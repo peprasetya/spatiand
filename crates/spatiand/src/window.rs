@@ -336,6 +336,9 @@ pub struct WindowLayout {
     /// Buffer pixels to a point, for windows whose surface is in pixels of a denser screen: a
     /// Mac's own windows, captured on a Retina display. Not here is one.
     pixels_per_point: HashMap<usize, f64>,
+    /// Windows that are the room ([`Self::set_room`]): no place among the windows, so they move
+    /// none and none moves for them.
+    rooms: HashSet<usize>,
 }
 
 impl WindowLayout {
@@ -350,16 +353,35 @@ impl WindowLayout {
     /// deal with than one you cannot find. `view_yaw` comes from the tracker via
     /// [`crate::state::Spatiand::spawn_yaw`].
     pub fn place(&mut self, window: &Window, view_yaw: f64) -> Placement {
-        let before = self.radii();
-        let placement = self.room_for_new(view_yaw);
-        if let Some(id) = self.id_for(window) {
-            self.moved_back_for = Some((id, before));
+        let id = self.id_for(window);
+        self.place_as(id, view_yaw)
+    }
+
+    fn place_as(&mut self, id: Option<usize>, view_yaw: f64) -> Placement {
+        // One already the room is put where a window would open, and moves none.
+        let placement = if id.is_some_and(|id| self.rooms.contains(&id)) {
+            self.opening(view_yaw)
+        } else {
+            let before = self.radii();
+            let placement = self.room_for_new(view_yaw);
+            if let Some(id) = id {
+                self.moved_back_for = Some((id, before));
+            }
+            placement
+        };
+        if let Some(id) = id {
             self.placements.insert(id, placement);
             if self.focused.is_none() {
                 self.focused = Some(id);
             }
         }
         placement
+    }
+
+    /// Where a window opens looking along `view_yaw`: in the middle of the view, at the standard
+    /// distance.
+    fn opening(&self, view_yaw: f64) -> Placement {
+        Placement { pitch: clamp_pitch(self.view_pitch), yaw: view_yaw, ..Placement::default() }
     }
 
     /// Where a new window goes, looking along `view_yaw`: in the middle of the view, **at the
@@ -371,8 +393,7 @@ impl WindowLayout {
         // are looking, at the distance a window opens at, and only the windows it would be
         // hidden by are moved: those overlapping it no further away than it is go a step
         // behind it; the others stay where they are.
-        let d = Placement::default();
-        let placement = Placement { pitch: clamp_pitch(self.view_pitch), yaw: view_yaw, ..d };
+        let placement = self.opening(view_yaw);
         // What is moved back may in turn be in front of, or level with, another window behind
         // it that it overlaps, which then goes a step behind it too -- so none lands where
         // another already was. One pass, nearest first: a window goes a step behind each
@@ -382,7 +403,7 @@ impl WindowLayout {
         let mut order: Vec<(usize, f64)> = self
             .placements
             .iter()
-            .filter(|(id, p)| !self.hidden.contains(id) && !p.pip)
+            .filter(|(id, p)| !self.hidden.contains(id) && !self.rooms.contains(id) && !p.pip)
             .map(|(id, p)| (*id, p.radius))
             .collect();
         order.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
@@ -409,7 +430,7 @@ impl WindowLayout {
     pub fn bring_to_front(&mut self, window: &Window) {
         let Some(id) = self.id_of(window) else { return };
         let Some(placement) = self.placements.get(&id).copied() else { return };
-        if placement.pip {
+        if placement.pip || self.rooms.contains(&id) {
             return;
         }
         let before = self.radii();
@@ -452,7 +473,7 @@ impl WindowLayout {
     fn overlapping(&self, placement: &Placement, except: Option<usize>) -> Vec<(usize, f64)> {
         self.placements
             .iter()
-            .filter(|(id, p)| Some(**id) != except && !self.hidden.contains(id) && !p.pip)
+            .filter(|(id, p)| Some(**id) != except && !self.hidden.contains(id) && !self.rooms.contains(id) && !p.pip)
             .filter(|(_, p)| overlap(p, placement))
             .map(|(id, p)| (*id, p.radius))
             .collect()
@@ -505,15 +526,22 @@ impl WindowLayout {
             return;
         };
         if let Some(id) = self.ids.remove(&key) {
-            self.placements.remove(&id);
-            self.hidden.remove(&id);
-            self.pinned.retain(|p| *p != id);
-            self.recognised.remove(&id);
-            self.pixels_per_point.remove(&id);
-            self.heights.remove(&id);
-            if self.focused == Some(id) {
-                self.focused = self.placements.keys().copied().next();
-            }
+            self.forget(id);
+        }
+    }
+
+    /// Everything of a window that has gone. What it moved back stays where it is: that rule,
+    /// for a popup opened over a window and closed, is the owner's to make.
+    fn forget(&mut self, id: usize) {
+        self.placements.remove(&id);
+        self.hidden.remove(&id);
+        self.pinned.retain(|p| *p != id);
+        self.recognised.remove(&id);
+        self.pixels_per_point.remove(&id);
+        self.heights.remove(&id);
+        self.rooms.remove(&id);
+        if self.focused == Some(id) {
+            self.focused = self.placements.keys().copied().next();
         }
     }
 
@@ -522,17 +550,86 @@ impl WindowLayout {
         if let Some(id) = self.id_of(window) {
             if hidden {
                 self.hidden.insert(id);
-                if let Some((_, before)) = self.moved_back_for.take_if(|(last, _)| *last == id) {
-                    for (other, radius) in before {
-                        if let Some(p) = self.placements.get_mut(&other).filter(|_| other != id) {
-                            p.radius = radius;
-                        }
-                    }
-                }
+                self.give_back(id);
             } else {
                 self.hidden.remove(&id);
             }
         }
+    }
+
+    /// What placing `id`, or bringing it to the front, moved back goes back where it was, when
+    /// that was the last thing done.
+    fn give_back(&mut self, id: usize) {
+        if let Some((_, before)) = self.moved_back_for.take_if(|(last, _)| *last == id) {
+            for (other, radius) in before {
+                if let Some(p) = self.placements.get_mut(&other).filter(|_| other != id) {
+                    p.radius = radius;
+                }
+            }
+        }
+    }
+
+    /// Say whether a window is the room ([`crate::xr::XrState::is_environment`]: a page's WebXR
+    /// session, a game through the OpenXR runtime, a film's sky), from the commit its layer takes
+    /// effect at. The room has no place among the windows: it moves none, and none is moved for
+    /// it or put behind it.
+    ///
+    /// **It is placed before anything says what it is**, as every new window is, and that moved
+    /// back what it opened over; so when it is the room straight after, that goes back where it
+    /// was at once. A page's WebXR session left the browser's own window 0.3 m further away
+    /// every time: the session's window opened over it, and a window that goes gives nothing
+    /// back.
+    ///
+    /// One that is the room no longer stands where it was put, moving none (`settle`).
+    pub fn set_room(&mut self, window: &Window, room: bool) {
+        if let Some(id) = self.id_of(window) {
+            self.set_room_as(id, room);
+        }
+    }
+
+    fn set_room_as(&mut self, id: usize, room: bool) {
+        if room {
+            if self.rooms.insert(id) {
+                self.give_back(id);
+            }
+        } else if self.rooms.remove(&id) {
+            self.settle(id);
+        }
+    }
+
+    /// Bring a window put away while its application was the room back where it stood, moving
+    /// none (`settle`): the room moved nothing meanwhile, so after a page's WebXR session
+    /// every window stands where it stood before it. (A window the buddy calls back from the list
+    /// comes in front of what is there instead: `bring_to_front`.)
+    pub fn bring_back(&mut self, window: &Window) {
+        if let Some(id) = self.id_of(window) {
+            self.bring_back_as(id);
+        }
+    }
+
+    fn bring_back_as(&mut self, id: usize) {
+        self.hidden.remove(&id);
+        self.settle(id);
+    }
+
+    /// Leave a window where it is unless a window on show stands in its place -- overlaps it,
+    /// less than a step nearer or further -- as one opened meanwhile may; then it goes a step
+    /// behind, as often as it takes. Nothing else moves.
+    fn settle(&mut self, id: usize) {
+        let Some(mut placement) = self.placements.get(&id).copied() else { return };
+        if placement.pip || self.hidden.contains(&id) || self.rooms.contains(&id) {
+            return;
+        }
+        let others = self.overlapping(&placement, Some(id));
+        while let Some(there) = others
+            .iter()
+            .map(|(_, radius)| *radius)
+            .filter(|radius| (radius - placement.radius).abs() < Self::STEP_BACK - 1e-9)
+            .reduce(f64::max)
+        {
+            placement.radius = there + Self::STEP_BACK;
+        }
+        self.placements.insert(id, placement);
     }
 
     pub fn is_hidden(&self, window: &Window) -> bool {
@@ -1228,6 +1325,68 @@ mod tests {
         window_at(&mut layout, 0, 0.0);
         layout.hidden.insert(0);
         assert_eq!(layout.room_for_new(0.0).radius, Placement::default().radius);
+    }
+
+    #[test]
+    fn after_a_page_s_session_every_window_stands_where_it_stood() {
+        // The browser's window, then the assistant's, a little aside and in front of it.
+        let mut layout = WindowLayout::default();
+        layout.place_as(Some(0), 0.0);
+        layout.place_as(Some(1), 0.05);
+        let before = [layout.placements[&0], layout.placements[&1]];
+        // The session's window opens over both, as every new window does, before it says it is
+        // the room: what that moved back goes back then, not when the session ends.
+        layout.place_as(Some(2), 0.0);
+        assert!(layout.placements[&1].radius > before[1].radius, "it moved nothing back");
+        layout.set_room_as(2, true);
+        assert_eq!([layout.placements[&0], layout.placements[&1]], before);
+        // The browser's window put away while its page is the room; the session ends, its window
+        // closes, and the browser's comes back -- behind the assistant's, as it stood.
+        layout.hidden.insert(0);
+        layout.forget(2);
+        layout.bring_back_as(0);
+        assert_eq!([layout.placements[&0], layout.placements[&1]], before);
+    }
+
+    #[test]
+    fn a_plain_window_that_closes_still_gives_nothing_back() {
+        // A popup opened over a window and closed by its page: the owner's rule to make, kept.
+        let mut layout = WindowLayout::default();
+        layout.place_as(Some(0), 0.0);
+        layout.place_as(Some(1), 0.0);
+        layout.forget(1);
+        assert!(layout.placements[&0].radius > Placement::default().radius);
+    }
+
+    #[test]
+    fn the_room_moves_none_and_a_window_back_from_it_takes_no_window_s_place() {
+        let mut layout = WindowLayout::default();
+        layout.place_as(Some(0), 0.0);
+        // Already the room when placed: where a window would open, and nothing moved for it.
+        layout.rooms.insert(1);
+        layout.place_as(Some(1), 0.0);
+        assert_eq!(layout.placements[&0].radius, Placement::default().radius);
+        // A window opened while it is: not put behind the room, nor the room behind it.
+        let room = layout.placements[&1];
+        layout.place_as(Some(2), 0.0);
+        assert_eq!(layout.placements[&1], room);
+        assert_eq!(layout.placements[&2].radius, Placement::default().radius);
+        let windows = [layout.placements[&0], layout.placements[&2]];
+        // A game that leaves the room and goes on in its window: where it was put, which the
+        // window opened meanwhile has, so a step behind those it stands level with.
+        layout.set_room_as(1, false);
+        assert_eq!([layout.placements[&0], layout.placements[&2]], windows);
+        let radii = [windows[0].radius, windows[1].radius];
+        assert!(radii.iter().all(|r| (layout.placements[&1].radius - r).abs() >= WindowLayout::STEP_BACK - 1e-9), "{radii:?}");
+        // A window put away while its application was the room, and one opened where it stood
+        // meanwhile: it comes back a step behind that one, which stays.
+        let mut layout = WindowLayout::default();
+        layout.place_as(Some(0), 0.0);
+        layout.hidden.insert(0);
+        let opened = layout.place_as(Some(1), 0.0);
+        layout.bring_back_as(0);
+        assert_eq!(layout.placements[&1], opened);
+        assert!((layout.placements[&0].radius - opened.radius - WindowLayout::STEP_BACK).abs() < 1e-9);
     }
 
     #[test]

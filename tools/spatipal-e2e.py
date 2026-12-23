@@ -146,7 +146,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               has of a mind -- linked there though nobody's windows are taken, told that no glasses
               are on, and told when they are put on and when they come off
     roomback  an application that becomes the room has its other windows put away while it is, and
-              back after; one the buddy put away before stays away
+              back after; one the buddy put away before stays away; and every window stands where
+              it stood, while the window placed over them is the room and after it has gone
     sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
               Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
@@ -2959,11 +2960,13 @@ def main():
     # game) has its other windows put away and left out of the window list, and brought back when
     # it is the room no longer; one the buddy had put away before stays away
     # (crates/spatiand/examples/sight-probe.rs, kind `room`: windows a and b, then 25 s on a third
-    # that is the room for 10 s). b is put away with the room's pointer from its own menu, turned
-    # to where it was placed, away from the others.
+    # that is the room for 10 s, a window for 5 s, then closed). b is put away with the room's
+    # pointer from its own menu, turned to where it was placed, away from the others. Every window
+    # stands where it stood before -- the assistant's in front, a behind it -- while the third is
+    # the room and after it has gone: the room's own `places`, before, while and after.
     if want("roomback"):
-        steps = start + ["window:sight room b", "place:60", "head:60,0", "wait:1", "roombar:more", "roomclick", "wait:1", "roomrow:1", "roomclick", "wait:1", "head:0,0"]
-        steps += ["wait:12", f"view:{p('roomback', 'while-room')}", "wait:12", f"view:{p('roomback', 'after')}"]
+        steps = start + ["window:sight room b", "place:60", "head:60,0", "wait:1", "roombar:more", "roomclick", "wait:1", "roomrow:1", "roomclick", "wait:1", "head:0,0", "places"]
+        steps += ["wait:12", f"view:{p('roomback', 'while-room')}", "places", "wait:14", f"view:{p('roomback', 'after')}", "places"]
         run("roomback", steps, clients=("sight:room",), settings={"continue_hours": 4})
         r = results["roomback"]
         said = [l.split("] ", 1)[-1] for l in r["room"].splitlines() if "sight room" in l and any(w in l for w in ("hiding", "showing", "putting away", "menu: "))]
@@ -2977,6 +2980,27 @@ def main():
         check(f"roomback: a, and only a, was put away while its application was the room ({hiding})", len(hiding) == 1 and '"sight room a"' in hiding[0])
         showing = [l for l in said if l.startswith("showing") and "no longer the room" in l]
         check(f"roomback: a was brought back when it was the room no longer, and b was not ({showing})", len(showing) == 1 and '"sight room a"' in showing[0])
+        # Each `places` step's windows, by where its line stands among the room's own: before the
+        # room was claimed, while it was, and after the window that was it had gone.
+        lines = r["room"].splitlines()
+        claimed = next((i for i, l in enumerate(lines) if "became the environment" in l), None)
+        freed = next((i for i, l in enumerate(lines) if "the environment is free again" in l), None)
+        places = [(i, {w["title"]: w for w in json.loads(l.split("places: ", 1)[1])}) for i, l in enumerate(lines) if "] places: " in l]
+        stages = {"before": [w for i, w in places if claimed is not None and i < claimed],
+                  "while": [w for i, w in places if claimed is not None and freed is not None and claimed < i < freed],
+                  "after": [w for i, w in places if freed is not None and i > freed and "sight room" not in w]}
+        print(f"      (places: {[(i, {t: (round(w['yaw'], 1), round(w['radius'], 3), w['hidden'], w['room']) for t, w in ws.items()}) for i, ws in places]})")
+        check(f"roomback: the room's places were read before the room was claimed, while it was, and after its window had gone ({[(k, len(v)) for k, v in stages.items()]})", all(stages.values()))
+        if all(stages.values()):
+            before, during, after = stages["before"][-1], stages["while"][0], stages["after"][-1]
+            where = lambda w: (round(w["yaw"], 3), round(w["pitch"], 3), round(w["radius"], 4), round(w["width"], 4))
+            titles = sorted(t for t in before if t in ("sight room a", "sight room b", "Spati"))
+            check(f"roomback: a, b and the assistant's window stand where they stood while the window that was placed over them is the room ({ {t: (where(before[t]), where(during.get(t, before[t]))) for t in titles} })",
+                  len(titles) == 3 and all(t in during and where(during[t]) == where(before[t]) for t in titles))
+            check(f"roomback: and where they stood after it has gone ({ {t: (where(before[t]), where(after.get(t, before[t]))) for t in titles} })",
+                  len(titles) == 3 and all(t in after and where(after[t]) == where(before[t]) for t in titles))
+            check(f"roomback: a, its application the room no longer, is on show again, b still away ({ {t: after[t]['hidden'] for t in titles if t in after} })",
+                  after.get("sight room a", {}).get("hidden") is False and after.get("sight room b", {}).get("hidden") is True)
 
     # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
     # test's own (its own home and ports) starts the made-up window, encodes it, and the room

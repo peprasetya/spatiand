@@ -911,7 +911,8 @@ impl Spatiand {
     ///
     /// And bring them back when it is the room no longer: a page's WebXR session in SpatiMesh ends
     /// and the browser's windows are what the buddy was using, a game leaves its VR mode and goes
-    /// on flat. They used to stay put away, to be found again in the window list.
+    /// on flat. They used to stay put away, to be found again in the window list. They come back
+    /// where they stood, as the room moved no window meanwhile (`WindowLayout::bring_back`).
     pub fn hide_vr_companions(&mut self) {
         let apps = self.room_apps();
         if !self.companions_put_away.is_empty() {
@@ -925,7 +926,7 @@ impl Spatiand {
                     self.companions_put_away.push(window);
                 } else if self.layout.is_hidden(&window) {
                     log::info!("showing {:?} again: its application is no longer the room", self.display_title(&window));
-                    self.show_window(&window);
+                    self.layout.bring_back(&window);
                 }
             }
         }
@@ -1346,6 +1347,14 @@ impl CompositorHandler for Spatiand {
             // A window with no xr object of its own names no place; its first commit still
             // tells a place waiting for SpatiMesh that it will not come (`embed::committed`).
             crate::embed::committed(self, surface, None);
+        }
+        // A window is the room or one of the windows by its layer, from the commit that applies
+        // it: the room has no place among the windows (`WindowLayout::set_room`).
+        {
+            use smithay::wayland::seat::WaylandFocus;
+            if let Some(window) = self.space.elements().find(|w| w.wl_surface().is_some_and(|s| *s == *surface)).cloned() {
+                self.layout.set_room(&window, crate::xr::state_of(surface).is_environment());
+            }
         }
 
         // Popup bookkeeping is keyed on the popup's own surface, not on the root found above:

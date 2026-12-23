@@ -25,7 +25,8 @@
 //! - `room`: an application that becomes the room and stops being it, as a page's WebXR session
 //!   in SpatiMesh does (`tools/spatipal-e2e.py`, case `roomback`): two plain windows, `sight room
 //!   a` and `sight room b`, then 25 seconds on a third, `sight room`, side by side and made the
-//!   room (`projection`), which 10 seconds later is a window again (`window`, `mono`).
+//!   room (`projection`), which 10 seconds later is a window again (`window`, `mono`) and 5 seconds
+//!   after that is closed.
 //!
 //! The title is `sight <kind>`. What it did is said on its standard error. A test client, not
 //! one of Spatiand's applications: it speaks Wayland by hand, to hand the room exactly the
@@ -358,9 +359,16 @@ mod probe {
                 room.commit();
                 let _ = connection.flush();
                 say(&kind, "sight room is a window again");
-                // Kept for the rest of the run, as an application's window is.
+                // Then closed, as a session's window is when its page's session has ended.
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                room_xr.destroy();
+                room_toplevel.destroy();
+                room_xdg.destroy();
+                room.destroy();
+                let _ = connection.flush();
+                say(&kind, "sight room is closed");
                 std::thread::sleep(std::time::Duration::from_secs(3600));
-                drop((room, room_xdg, room_toplevel, room_xr, eyes));
+                drop(eyes);
             });
         }
 
