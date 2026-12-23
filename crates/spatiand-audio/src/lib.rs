@@ -56,7 +56,7 @@ use glam::DVec3;
 /// them apart: [`hrtf::Hrtf`] looks the direction up in measurements taken around a real head,
 /// and [`Panner`] works out what it can from the geometry. The first sounds convincingly
 /// behind you and the second does not, and that is the only difference that reaches a listener.
-pub trait Spatialise: Send {
+pub trait Spatialise: Send + Sync {
     /// Write the filter pair for a sound arriving from `direction` into `out`, in the
     /// listener's own frame: +X ahead, +Y left, +Z up.
     ///

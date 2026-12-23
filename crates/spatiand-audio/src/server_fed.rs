@@ -114,30 +114,14 @@ pub enum Head {
     Reasoned,
 }
 
-/// The one head that every sound is heard with, opened as the engine starts.
-///
-/// To open a measured one takes a quarter of a second. Done as a sound's first piece comes, what comes
-/// meanwhile comes all at once after it, too late to be heard: the first fifth of a second of that sound, and
-/// all of a short one.
-#[derive(Clone)]
-struct OneHead {
-    head: Arc<Mutex<Box<dyn Spatialise>>>,
-    taps: usize,
-}
-
-impl OneHead {
-    fn of(head: Box<dyn Spatialise>) -> OneHead {
-        OneHead { taps: head.taps(), head: Arc::new(Mutex::new(head)) }
-    }
-}
-
-impl Spatialise for OneHead {
+/// A head that several sounds are heard with, each on a thread of its own.
+impl Spatialise for Arc<dyn Spatialise> {
     fn ears_into(&self, direction: glam::DVec3, out: &mut Ears) {
-        self.head.lock().unwrap_or_else(PoisonError::into_inner).ears_into(direction, out);
+        (**self).ears_into(direction, out);
     }
 
     fn taps(&self) -> usize {
-        self.taps
+        (**self).taps()
     }
 }
 
@@ -198,6 +182,8 @@ pub struct Player {
     render: Option<Binaural>,
     /// Which window it was aimed at last, and which of its aims that was.
     aimed: Option<(Slot, u64)>,
+    /// That aim.
+    speakers: Vec<Speaker>,
 }
 
 impl Player {
@@ -224,7 +210,7 @@ impl Player {
             ended: OnceLock::new(),
         });
         now_playing(Some(playing.clone()));
-        Player { playing, render: None, aimed: None }
+        Player { playing, render: None, aimed: None, speakers: Vec::new() }
     }
 
     /// The next of it, interleaved 16-bit, `channels` of it: heard at this slot's window, or as it is
@@ -278,12 +264,19 @@ impl Player {
             render.begins();
         }
         render.set_directness(directness);
-        {
+        // Only copied under the lock: the room says with every picture where a window is, and is not to wait
+        // until all the directions of a film have been looked up.
+        let aimed = {
             let aim = window.aim.lock().unwrap();
-            if aim.times > 0 && self.aimed != Some((slot, aim.times)) {
-                render.aim(&aim.speakers, aim.off_axis);
+            let new = aim.times > 0 && self.aimed != Some((slot, aim.times));
+            if new {
+                self.speakers.clone_from(&aim.speakers);
                 self.aimed = Some((slot, aim.times));
             }
+            new.then_some(aim.off_axis)
+        };
+        if let Some(off_axis) = aimed {
+            render.aim(&self.speakers, off_axis);
         }
         render.set_gain(f32::from_bits(window.gain.load(Ordering::Relaxed)));
         render.set_muted(window.muted.load(Ordering::Relaxed));
@@ -386,7 +379,12 @@ struct Shared {
     one: Mutex<Option<(Slot, Arc<Ring>)>>,
     /// Where the 7.1.4 surround mix goes while a recording wants it. Written only by the callback.
     surround: Mutex<Option<Arc<Ring>>>,
-    head: Mutex<OneHead>,
+    /// The one head that every sound is heard with, opened as the engine starts.
+    ///
+    /// To open a measured one takes a quarter of a second. Done as a sound's first piece comes, what comes
+    /// meanwhile comes all at once after it, too late to be heard: the first fifth of a second of that sound,
+    /// and all of a short one.
+    head: Mutex<Arc<dyn Spatialise>>,
     directness: Mutex<Directness>,
     rate: AtomicU32,
     /// Where to play: the platform's audio device id, or 0 for wherever the system routes it.
@@ -409,7 +407,7 @@ fn shared() -> &'static Shared {
             heard: Mutex::new(None),
             one: Mutex::new(None),
             surround: Mutex::new(None),
-            head: Mutex::new(OneHead::of(Box::new(crate::Panner::new(48_000)))),
+            head: Mutex::new(Arc::new(crate::Panner::new(48_000))),
             directness: Mutex::new(Directness::default()),
             rate: AtomicU32::new(48_000),
             device: AtomicI32::new(0),
@@ -684,10 +682,10 @@ impl Engine {
             },
             Head::Reasoned => None,
         };
-        *shared.head.lock().unwrap() = OneHead::of(match measured {
-            Some(h) => Box::new(h),
-            None => Box::new(crate::Panner::new(rate)),
-        });
+        *shared.head.lock().unwrap() = match measured {
+            Some(h) => Arc::new(h),
+            None => Arc::new(crate::Panner::new(rate)),
+        };
         log::info!("spatial audio: running at {rate} Hz, on {}", device::NAME);
         Engine { rate }
     }
@@ -814,7 +812,7 @@ mod tests {
         let none = Players::default();
         shared().mixer.lock().unwrap_or_else(PoisonError::into_inner).playing = none.now.clone();
         *shared().playing.lock().unwrap_or_else(PoisonError::into_inner) = none;
-        *shared().head.lock().unwrap_or_else(PoisonError::into_inner) = OneHead::of(Box::new(crate::Panner::new(48_000)));
+        *shared().head.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(crate::Panner::new(48_000));
         record_slot(None);
         record_surround(None);
         let engine = Engine { rate: 48_000 };
@@ -913,7 +911,7 @@ mod tests {
         }
         let (engine, _one) = alone();
         let asked = Arc::new(AtomicU32::new(0));
-        *shared().head.lock().unwrap() = OneHead::of(Box::new(Asked(asked.clone())));
+        *shared().head.lock().unwrap() = Arc::new(Asked(asked.clone()));
         let (mut film, mut chime, mut hosts) = (Player::local(), Player::local(), Player::from_afar());
         let mut plays = |slot: Slot, yaw: f64, channels: usize| {
             engine.open(slot, Width::Full);
@@ -1303,7 +1301,7 @@ mod tests {
         let (engine, _one) = alone();
         let (asks, asked) = channel();
         let (go_on, may_go_on) = channel();
-        *shared().head.lock().unwrap() = OneHead::of(Box::new(Slow(asks, Mutex::new(may_go_on))));
+        *shared().head.lock().unwrap() = Arc::new(Slow(asks, Mutex::new(may_go_on)));
         engine.open(1, Width::Full);
         engine.aim(1, place(Layout::Mono, &Stage { yaw: 0.0, pitch: 0.0, half_width: 0.1 }, glam::DQuat::IDENTITY), 0.0);
         let hands_over = std::thread::spawn(|| {
@@ -1316,6 +1314,34 @@ mod tests {
         drop(go_on);
         let _player = hands_over.join().unwrap();
         assert!((0..10).all(|_| is(0, played(PIECE))), "what was handed over as its window closed is heard");
+    }
+
+    #[test]
+    fn neither_the_room_nor_another_window_waits_while_a_direction_is_looked_up() {
+        let (engine, _one) = alone();
+        let (asks, asked) = channel();
+        let (go_on, may_go_on) = channel();
+        *shared().head.lock().unwrap() = Arc::new(Slow(asks, Mutex::new(may_go_on)));
+        let film = |yaw| place(Layout::Surround714, &Stage { yaw, pitch: 0.0, half_width: 0.3 }, glam::DQuat::IDENTITY);
+        for slot in [1, 2] {
+            engine.open(slot, Width::Full);
+            engine.aim(slot, film(0.3), 0.0);
+        }
+        let plays = |slot| std::thread::spawn(move || Player::local().feed(Some(slot), &[0; PIECE * 2], 2));
+        let playing = [plays(1), plays(2)];
+        let soon = Duration::from_secs(20);
+        // Both look a direction up at once, and neither has been told it.
+        let both = (0..2).all(|_| asked.recv_timeout(soon).is_ok());
+        let (says, said) = channel();
+        let room = std::thread::spawn(move || {
+            engine.aim(1, film(0.1), 0.1);
+            let _ = says.send(());
+        });
+        let waits = said.recv_timeout(soon).is_err();
+        drop(go_on);
+        playing.into_iter().chain([room]).for_each(|thread| thread.join().unwrap());
+        assert!(both, "the second waits for the first");
+        assert!(!waits, "the room waits for a sound's lookup");
     }
 
     /// Counts how often a thread takes memory and gives some back.

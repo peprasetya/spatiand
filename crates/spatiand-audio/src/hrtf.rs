@@ -28,6 +28,7 @@
 
 use std::ffi::{c_char, c_float, c_int, c_void, CString};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use glam::DVec3;
 
@@ -111,7 +112,7 @@ type CloseFn = unsafe extern "C" fn(*mut c_void);
 /// Field order is drop order, and it matters: the handle has to be closed with a function
 /// pointer that is only valid while the library is still mapped, so `library` is declared last.
 pub struct Hrtf {
-    easy: *mut c_void,
+    easy: Mutex<Handle>,
     filter: FilterFn,
     close: CloseFn,
     /// Taps in one of the dataset's own impulse responses, before any delay is added.
@@ -129,10 +130,15 @@ impl std::fmt::Debug for Hrtf {
     }
 }
 
-// The handle is only ever touched from whichever thread owns this `Hrtf`, and there is exactly
-// one owner: the renderer that produced it. `libmysofa`'s lookup is read-only on the handle,
-// but it is not documented as thread-safe, so it is deliberately not `Sync`.
-unsafe impl Send for Hrtf {}
+/// The library's own: what it calls an open dataset.
+///
+/// **One thread at a time may ask it.** The library works each answer out in one buffer inside of it, and
+/// copies it out of there (`fir` of `MYSOFA_EASY`, in `mysofa_getfilter_float`; 1.3.5). Two that asked at once
+/// would each have some of the other's.
+struct Handle(*mut c_void);
+
+// SAFETY: the library keeps nothing about the thread that opened it.
+unsafe impl Send for Handle {}
 
 impl Hrtf {
     /// Open a dataset, resampled to `rate`.
@@ -203,7 +209,7 @@ impl Hrtf {
             rate
         );
         Ok(Hrtf {
-            easy,
+            easy: Mutex::new(Handle(easy)),
             filter,
             close,
             taps: taps as usize,
@@ -254,11 +260,12 @@ impl crate::Spatialise for Hrtf {
         // the buffer it belongs -- the delay comes back from the same call that fills it.
         let mut scratch_l = vec![0f32; self.taps];
         let mut scratch_r = vec![0f32; self.taps];
-        // SAFETY: `easy` is live for the lifetime of `self`; both impulse buffers are exactly
-        // the length the library was told to write, and both delays are live floats.
+        let easy = self.easy.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: `easy` is live for the lifetime of `self`, and nobody else asks it now; both impulse buffers
+        // are exactly the length the library was told to write, and both delays are live floats.
         unsafe {
             (self.filter)(
-                self.easy,
+                easy.0,
                 d.x as c_float,
                 d.y as c_float,
                 d.z as c_float,
@@ -268,6 +275,7 @@ impl crate::Spatialise for Hrtf {
                 &mut delay_r,
             );
         }
+        drop(easy);
         // Seconds, per the float flavour of the call -- the short one reports samples, and
         // mixing the two up would put the ears a hundred milliseconds apart.
         let samples =
@@ -303,8 +311,9 @@ fn taper(response: &mut [f32]) {
 
 impl Drop for Hrtf {
     fn drop(&mut self) {
+        let easy = self.easy.get_mut().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: `easy` came from a successful `mysofa_open` and is closed exactly once.
-        unsafe { (self.close)(self.easy) };
+        unsafe { (self.close)(easy.0) };
         // Named so the drop order above is not mistaken for an unused field.
         let _ = &self.library;
     }
@@ -523,6 +532,28 @@ mod tests {
 
     #[test]
     #[ignore = "needs libmysofa and a SOFA dataset"]
+    fn those_that_ask_at_once_each_have_their_own_answer() {
+        // As the sounds of several windows do on the phone and the Mac, of the one head there is.
+        let h = head();
+        let around = |of: usize| (0..360).map(move |a| ((a * of) as f64).to_radians()).map(|a| DVec3::new(a.cos(), a.sin(), 0.1));
+        let alone: Vec<Vec<Ears>> = [7, 11, 13, 17].map(|of| around(of).map(|d| h.ears(d)).collect()).into();
+        std::thread::scope(|threads| {
+            for (of, alone) in [7, 11, 13, 17].into_iter().zip(&alone) {
+                let h = &h;
+                threads.spawn(move || {
+                    for _ in 0..20 {
+                        for (direction, its) in around(of).zip(alone) {
+                            let ears = h.ears(direction);
+                            assert!(ears.left == its.left && ears.right == its.right, "another's, for {direction}");
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "needs libmysofa and a SOFA dataset"]
     fn nearby_directions_give_nearby_filters() {
         // The filters are swapped as the head turns, and a crossfade only hides a small step.
         // If two directions a degree apart returned unrelated filters, every head movement
@@ -567,7 +598,7 @@ mod tests {
             let (mut a, mut b) = (0f32, 0f32);
             unsafe {
                 (h.filter)(
-                    h.easy,
+                    h.easy.lock().unwrap().0,
                     0.3,
                     0.9,
                     0.2,
