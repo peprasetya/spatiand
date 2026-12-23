@@ -916,7 +916,21 @@ def first_difference(earlier, answered, later):
 # service's `svc_...`), and what the chat -- and since round 2 of 2026-12-22 the mind's tape --
 # keeps of each once the turn is over.
 READS = ("read_window", "look_at_window", "list_windows", "read_page", "find_elements", "page_html", "page_console", "browser_tabs", "page_data", "page_script", "page_command", "read_file", "search_files", "list_folder")
-NOT_KEPT = "(What it answered was read then, and is not kept.)"
+
+
+def mind_text(name):
+    """A text of the mind's, `const <name>: &str` in crates/spatipal-core/src/brain.rs of the tree
+    the rig is in, read from there: a copy kept here (NOT_KEPT's) went stale when the mind's
+    changed (master a0d5d87c), and the addson case failed where nothing was wrong. None found,
+    the rig stops and says so."""
+    path = os.path.join(os.path.dirname(here), "crates", "spatipal-core", "src", "brain.rs")
+    found = re.search(r'^\s*(?:pub(?:\([^)]*\))?\s+)?const ' + name + r': &str = ("(?:[^"\\]|\\.)*");', open(path, encoding="utf-8").read(), re.M)
+    if not found:
+        sys.exit(f"tools/spatipal-e2e.py: no `const {name}: &str` in {path}")
+    return json.loads(found.group(1))
+
+
+NOT_KEPT = mind_text("NOT_KEPT")
 
 
 def read_in(request):
