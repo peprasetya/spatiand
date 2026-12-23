@@ -887,7 +887,10 @@ its gone client. The hook between the browser and the platform is `ui/platform_w
 `ui/ozone/platform/wayland/host/spatiand_xr.cc`. Needs `enable_vr=true` (`args.gn`, and the Mac's
 `mac/args-mac-ozone.gn`); without OpenXR the isolated XR service is no longer started for nothing. The room puts a room
 application's other windows away while it is the room and brings them back after (`hide_vr_companions`, in every room
-loop; an application is its process where the system says it, else its Wayland connection: the Mac). Tested
+loop; an application is its process where the system says it, else its Wayland connection: the Mac), and tells them so:
+xdg-shell's toplevel state `suspended` (`Spatiand::tell_away`), with which Chromium takes a window for hidden and its pages
+stop drawing -- all but the page whose session it is, which Chromium keeps visible (`CalculatePageVisibilityState`) -- and
+told the state has gone the moment they are back, they draw at once (the room's log: "drew again N ms after"). Tested
 2026-12-23 in deepmagpie's snapshot room (`SPATIAND_SNAPSHOT_POSES=1`; the night's notes, two passes): both eyes, head
 turns, each picture's own head with its commit, the room's eye size, the permission asked and answered with the room's
 pointer, the pointer's select, every way out, a reload, a GPU process crash and a lost context in a session; the WebXR

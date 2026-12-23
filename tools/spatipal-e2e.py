@@ -164,6 +164,11 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               it stood, while the window placed over them is the room and after it has gone
     windowback  a window that opens over others and closes, as a page's window.open window does:
               the others stand where they stood before it (the room's own places)
+    awayback  a window the room puts away is told so (xdg_toplevel `suspended`) and draws nothing,
+              with its frame callbacks going on; told it is shown again the moment it is back, it
+              draws at once: put away from its menu, shown by the assistant, then put away and
+              brought back as its application is the room and no longer; a client of xdg_wm_base 5
+              is told nothing and draws on
     sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
               Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
@@ -3380,6 +3385,92 @@ def main():
                   len(titles) == 2 and all(during[0][t]["radius"] > before[-1][t]["radius"] and during[0][t]["radius"] > b["radius"] for t in titles))
             check(f"windowback: a and the assistant's window stand where they stood once b has closed ({ {t: (where(before[-1][t]), where(after[-1].get(t, before[-1][t]))) for t in titles} })",
                   len(titles) == 2 and all(t in after[-1] and where(after[-1][t]) == where(before[-1][t]) for t in titles))
+
+    # ---- awayback: a window the room puts away is told so -- xdg_toplevel `suspended`, which
+    # Chromium heeds by drawing nothing -- and told it is shown again the moment it is back, when it
+    # draws at once (crates/spatiand/examples/sight-probe.rs, kind `away`: `sight away a` heeds the
+    # state, `sight away old` binds xdg_wm_base 5 and may not be told it). a is put away from its
+    # own menu, turned to where it was placed, then shown again by the assistant; 5 s later a third
+    # window of the probe's is the room for 12 s, as a page's WebXR session is, which puts a and old
+    # away as its application's other windows and brings them back. Frame callbacks go on all the
+    # while (an X11 game's mirror waits on them). The room's log and the probe's, each second's
+    # count of frame callbacks and pictures.
+    if want("awayback"):
+        steps = start + ["window:sight away a", "place:60", "head:60,0", "wait:3", "roombar:more", "roomclick", "wait:1", "roomrow:1", "roomclick", "wait:4", "head:0,0"]
+        steps += talk("show sight away a", 6) + ["wait:30", "places"]
+        script = [lambda m: [call("window", action="show", window=sight_window(m, "away a"))], next_round(lambda m: [("text", "It is on show again.")])]
+        run("awayback", steps, script=script, clients=("sight:away",), settings={"continue_hours": 4})
+        r = results["awayback"]
+        room = [l.split("] ", 1)[-1] for l in r["room"].splitlines()]
+        probe = open(os.path.join(out, "awayback-sight.log")).read().splitlines()
+        said = [l for l in room if "sight away" in l and any(w in l for w in (" is told ", "drew again", "hiding", "showing", "putting away"))]
+        print(f"      (the room said: {said}; the probe was told: {[l for l in probe if 'told' in l or ' room' in l]})")
+
+        def counts(name):
+            """The probe's seconds for a window: (frame callbacks, pictures, away)."""
+            found = []
+            for l in probe:
+                m = re.search(r"sight-probe " + re.escape(name) + r": (\d+) frame callbacks, (\d+) pictures in [\d.]+ s(, suspended)?$", l)
+                if m:
+                    found.append((int(m.group(1)), int(m.group(2)), bool(m.group(3))))
+            return found
+
+        def told_at(what, after=0):
+            return next((i for i, l in enumerate(room) if i >= after and what in l), None)
+
+        a, old = counts("sight away a"), counts("sight away old")
+        hid = told_at("hiding sight away a")
+        away1 = told_at('"sight away a" is told it is away', hid or 0)
+        check(f"awayback: put away from its menu, a is told it is away at once ({room[hid] if hid is not None else None!r}; {room[away1] if away1 is not None else None!r})",
+              hid is not None and away1 is not None and away1 - hid <= 3)
+        back1 = told_at('"sight away a" is told it is shown again', away1 or 0)
+        claimed = told_at("became the environment", back1 or 0)
+        drew1 = told_at('"sight away a" drew again', back1 or 0)
+        check(f"awayback: shown again by the assistant, a is told so and draws at once ({room[drew1] if drew1 is not None else None!r})",
+              back1 is not None and drew1 is not None and (claimed is None or drew1 < claimed)
+              and int(re.search(r"drew again (\d+) ms", room[drew1]).group(1)) < 1000)
+        runs, current = [], []
+        for c in a:
+            if c[2]:
+                current.append(c)
+            elif current:
+                runs.append(current)
+                current = []
+        if current:
+            runs.append(current)
+        check(f"awayback: away, a draws nothing and is sent its frame callbacks all the while ({[[(f, p) for f, p, _ in run] for run in runs]})",
+              len(runs) == 2 and all(len(run) >= 2 and all(p == 0 and f > 0 for f, p, _ in run[1:]) for run in runs))
+        hiding = [l for l in room if l.startswith("hiding") and "drawing the room" in l]
+        check(f"awayback: its application the room, a and old are put away ({hiding})",
+              claimed is not None and any('"sight away a"' in l for l in hiding) and any('"sight away old"' in l for l in hiding))
+        away2 = told_at('"sight away a" is told it is away', claimed or len(room))
+        freed = told_at("the environment is free again", claimed or len(room))
+        back2 = told_at('"sight away a" is told it is shown again', freed or len(room))
+        drew2 = told_at('"sight away a" drew again', back2 or len(room))
+        check(f"awayback: while it is, a is told it is away; when it is not, a is told it is shown again with its return and draws at once ({[room[i] for i in (away2, back2, drew2) if i is not None]})",
+              None not in (away2, freed, back2, drew2) and away2 < freed < back2 < drew2
+              and int(re.search(r"drew again (\d+) ms", room[drew2]).group(1)) < 1000)
+        check(f"awayback: old, of xdg_wm_base 5, is told nothing ({[l for l in room if 'sight away old' in l and ' is told ' in l]}; the probe: {[l for l in probe if 'sight away old: told' in l]})",
+              not any("sight away old" in l and " is told " in l for l in room) and not any("sight away old: told" in l for l in probe))
+        # Away and on show compared, each second's count for one window against its own: the test
+        # room's pace dips for all windows alike while it takes a picture or answers a step. Which
+        # of old's seconds were away is told by where its lines stand among a's: both are put away
+        # while their application is the room, a's second time away.
+        median = lambda xs: sorted(xs)[len(xs) // 2] if xs else 0
+        a_away = [f for run in runs for f, _, _ in run[1:]]
+        a_shown = [f for f, _, away in a[1:-1] if not away]
+        check(f"awayback: a is sent frame callbacks away as on show (median {median(a_away)}/s away, {median(a_shown)}/s on show; least away {min(a_away, default=0)})",
+              a_away and a_shown and median(a_away) >= 0.8 * median(a_shown) and min(a_away) > 0)
+        told = [i for i, l in enumerate(probe) if "sight away a: told it is" in l]
+        second = told[2:4] if len(told) >= 4 else []
+        old_lines = [(i, int(m.group(2))) for i, l in enumerate(probe) for m in [re.search(r"sight-probe sight away old: (\d+) frame callbacks, (\d+) pictures", l)] if m]
+        old_away = [p for i, p in old_lines[1:-1] if second and second[0] < i < second[1]]
+        old_shown = [p for i, p in old_lines[1:-1] if not (second and second[0] <= i <= second[1])]
+        check(f"awayback: old, put away and told nothing, draws on as on show (median {median(old_away)}/s away, {median(old_shown)}/s on show; least away {min(old_away, default=0)})",
+              old_away and old_shown and median(old_away) >= 0.8 * median(old_shown) and min(old_away) > 0)
+        last = [json.loads(l.split("places: ", 1)[1]) for l in room if l.startswith("places: ")]
+        shown = {w["title"]: w["hidden"] for w in (last[-1] if last else [])}
+        check(f"awayback: a and old are on show at the end ({shown})", shown.get("sight away a") is False and shown.get("sight away old") is False)
 
     # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
     # test's own (its own home and ports) starts the made-up window, encodes it, and the room

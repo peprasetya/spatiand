@@ -594,6 +594,17 @@ solved.
   * **The session may be running with no head tracking at all** (glasses
     unplugged, calibration never run). Nothing about your application should
     depend on the buddy being able to turn their head to find something.
+  * **A window put away is told so, and its frame callbacks go on.** Hidden
+    from its menu or the window list, or put away as the other window of an
+    application that is the room, a window is given xdg-shell's toplevel state
+    `suspended` (to a client of `xdg_wm_base` 6 or later): nothing it draws is
+    seen until it is told the state has gone, which is the moment it is back.
+    Frame callbacks keep coming all the while, as for every window -- an X11
+    game's mirror waits on them -- so a program that draws at each callback
+    draws for nobody unless it heeds the state. Chromium does: its window counts
+    as hidden and its pages stop their animation frames, but for the page that
+    holds a WebXR session, which it keeps visible. `spatiand-app` does not yet:
+    it takes the configure for a `Resized` of the size you have.
 
 ## 8. Should the compositor play the film instead?
 

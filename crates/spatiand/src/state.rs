@@ -207,6 +207,9 @@ pub struct Spatiand {
     /// Windows put away because their application became the room ([`Self::hide_vr_companions`]),
     /// to be brought back when it no longer is.
     pub companions_put_away: Vec<smithay::desktop::Window>,
+    /// Windows told they are shown again ([`Self::tell_away`]), each with when and the picture it
+    /// had then, until its next picture: how long that took is said ([`Self::drew_after_shown`]).
+    shown_again: Vec<(WlSurface, std::time::Instant, Option<smithay::backend::renderer::utils::CommitCounter>)>,
     /// How evenly the window in front is drawing. See [`crate::cadence`].
     pub cadence: crate::cadence::Cadence,
     /// The X11 window manager, once the X server has finished starting.
@@ -443,6 +446,7 @@ impl Spatiand {
             focus_settled: None,
             quiet_hosts: Vec::new(),
             companions_put_away: Vec::new(),
+            shown_again: Vec::new(),
             cadence: Default::default(),
             xwm: None,
             clipboard: crate::clipboard::Board::new(),
@@ -926,7 +930,7 @@ impl Spatiand {
                     self.companions_put_away.push(window);
                 } else if self.layout.is_hidden(&window) {
                     log::info!("showing {:?} again: its application is no longer the room", self.display_title(&window));
-                    self.layout.bring_back(&window);
+                    self.bring_back_window(&window);
                 }
             }
         }
@@ -1117,6 +1121,7 @@ impl Spatiand {
     /// typed into something nobody can see is worse than one that goes nowhere.
     pub fn hide_window(&mut self, window: &smithay::desktop::Window) {
         self.layout.set_hidden(window, true);
+        self.tell_away(window);
         if !self.layout.is_focused(window) {
             return;
         }
@@ -1141,6 +1146,14 @@ impl Spatiand {
     pub fn show_window(&mut self, window: &smithay::desktop::Window) {
         self.layout.set_hidden(window, false);
         self.layout.bring_to_front(window);
+        self.tell_away(window);
+    }
+
+    /// Bring a window put away while its application was the room back where it stood
+    /// (`WindowLayout::bring_back`), and tell it so.
+    pub fn bring_back_window(&mut self, window: &smithay::desktop::Window) {
+        self.layout.bring_back(window);
+        self.tell_away(window);
     }
 
     /// Pin a window to the glass, or let it go back to where it was in the room.
@@ -1152,11 +1165,119 @@ impl Spatiand {
             return;
         }
         self.layout.set_pinned(window, pinned);
+        // Pinned, it is out of hiding.
+        self.tell_away(window);
         log::info!(
             "{} {:?}",
             if pinned { "pinned" } else { "unpinned" },
             self.title_of(window).unwrap_or_default()
         );
+    }
+
+    /// **Tell a window whether it is away** -- put away by the room and shown nowhere else --
+    /// in xdg-shell's own word, the toplevel state `suspended` (version 6). An application that
+    /// heeds it stops drawing: Chromium takes the window for hidden, and its pages with it --
+    /// behind a page's WebXR session the browser's other windows drew their pages at the room's
+    /// rate, unseen -- but for the page that holds the session, which it keeps visible. It is told
+    /// the state has gone the moment it is brought back, so that it draws at once; how long its
+    /// first picture then takes is said ([`Self::drew_after_shown`]).
+    ///
+    /// Told where a window is put away or brought back ([`Self::hide_window`], `show_window`,
+    /// `bring_back_window`, `pin_window`, a window pinned for saying it is picture in picture)
+    /// and where one starts or stops being shown elsewhere ([`Self::shown_elsewhere`]); never on
+    /// a frame. Its frame callbacks go on as every window's (`send_frames`): an X11 game's mirror
+    /// waits on them, and withholding them is not what this is.
+    ///
+    /// Told nothing: an X11 window, which has no such state; a client that bound `xdg_wm_base`
+    /// below version 6, which may not be sent it; and the room's own connection, whose windows
+    /// are a host's, the phone's and the Mac's -- their pictures come from elsewhere, and its
+    /// client takes any configure for a size to pass on ([`away_to_tell`]).
+    pub fn tell_away(&mut self, window: &smithay::desktop::Window) {
+        use smithay::reexports::wayland_server::Resource;
+        use smithay::utils::IsAlive;
+        let toplevel = window.toplevel().filter(|t| t.alive()).cloned();
+        let own = toplevel
+            .as_ref()
+            .and_then(|t| t.wl_surface().client())
+            .is_some_and(|c| c.get_data::<ClientState>().is_some_and(|c| c.own));
+        let told = away_to_tell(
+            toplevel.as_ref().map(|t| t.version()),
+            own,
+            self.layout.is_hidden(window),
+            self.shown_elsewhere(window),
+        );
+        let (Some(away), Some(toplevel)) = (told, toplevel) else { return };
+        let was = toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Suspended));
+        if was == away {
+            return;
+        }
+        // Said with the size the window is, not the size last offered it: a configure's size is
+        // one to be, and a window that chose its own -- the Rust SDK opens a window at its own --
+        // still had the room's first offer pending, took it for a resize, and came back from
+        // being put away 1280 pixels wide where it had been 800. A window full screen or
+        // maximised is the size the room says.
+        let size = window.geometry().size;
+        toplevel.with_pending_state(|s| {
+            if away {
+                s.states.set(xdg_toplevel::State::Suspended);
+            } else {
+                s.states.unset(xdg_toplevel::State::Suspended);
+            }
+            let floating = !s.states.contains(xdg_toplevel::State::Fullscreen) && !s.states.contains(xdg_toplevel::State::Maximized);
+            if floating && size.w > 0 && size.h > 0 {
+                s.size = Some(size);
+            }
+        });
+        // Before its first configure a window is told with that one, which carries whatever is
+        // pending by then.
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+        let surface = toplevel.wl_surface().clone();
+        self.shown_again.retain(|(s, ..)| *s != surface && s.alive());
+        if away {
+            log::info!("{:?} is told it is away (suspended): it is shown nowhere", self.display_title(window));
+        } else {
+            log::info!("{:?} is told it is shown again", self.display_title(window));
+            let drawn = smithay::backend::renderer::utils::with_renderer_surface_state(&surface, |s| s.current_commit());
+            self.shown_again.push((surface, std::time::Instant::now(), drawn));
+        }
+    }
+
+    /// Whether a window put away in the room is still shown somewhere: on a Mac in 2D mode the
+    /// session's windows are the Mac's to show, put away in the room or not (`mac::desk`), and
+    /// none is away. Nothing else reads a hidden window's picture -- the device's own screen, a
+    /// window's recording and the assistant's pictures take the windows on show (`scene`), and
+    /// let go of one that is put away.
+    fn shown_elsewhere(&self, _window: &smithay::desktop::Window) -> bool {
+        #[cfg(target_os = "macos")]
+        if crate::mac::desk::showing() {
+            return true;
+        }
+        false
+    }
+
+    /// Tell every window whether it is away: where what shows them changes for all at once (the
+    /// Mac's 2D mode begun or ended).
+    pub fn tell_all_away(&mut self) {
+        let windows: Vec<smithay::desktop::Window> = self.space.elements().cloned().collect();
+        for window in windows {
+            self.tell_away(&window);
+        }
+    }
+
+    /// The first new picture of a window told it is shown again ([`Self::tell_away`]): how long
+    /// it took is said, once.
+    fn drew_after_shown(&mut self, root: &WlSurface) {
+        use smithay::wayland::seat::WaylandFocus;
+        let Some(at) = self.shown_again.iter().position(|(s, ..)| s == root) else { return };
+        let drawn = smithay::backend::renderer::utils::with_renderer_surface_state(root, |s| s.current_commit());
+        if drawn == self.shown_again[at].2 {
+            return;
+        }
+        let (_, since, _) = self.shown_again.swap_remove(at);
+        let title = self.space.elements().find(|w| w.wl_surface().is_some_and(|s| *s == *root)).map(|w| self.display_title(w));
+        log::info!("{:?} drew again {} ms after it was told it is shown", title.unwrap_or_default(), since.elapsed().as_millis());
     }
 
     /// Whether this window has become the room rather than a thing in it.
@@ -1330,6 +1451,9 @@ impl CompositorHandler for Spatiand {
                 if self.layout.is_focused(&window) {
                     self.cadence.drew(&root, std::time::Instant::now());
                 }
+            }
+            if !self.shown_again.is_empty() {
+                self.drew_after_shown(&root);
             }
         }
 
@@ -1706,6 +1830,8 @@ impl XdgShellHandler for Spatiand {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         // Out of the place it was inside, and its own places' windows asked to close.
         crate::embed::gone(self, surface.wl_surface());
+        // Closed before it drew again: nothing is said of it.
+        self.shown_again.retain(|(s, ..)| s != surface.wl_surface());
         // Resolve to an owned Window before touching `space` again: `elements()` holds an
         // immutable borrow for as long as the iterator chain is alive.
         let window = self
@@ -2407,6 +2533,21 @@ mod screen_tests {
     }
 }
 
+/// The `xdg_wm_base` version from which a toplevel may be told `suspended`.
+const SUSPENDED_SINCE: u32 = 6;
+
+/// What a window is told of being away ([`Spatiand::tell_away`]): `Some(true)` the state
+/// `suspended`, put away and shown nowhere else; `Some(false)` not; `None` nothing at all -- an
+/// X11 window (no xdg toplevel: `version` None), a client that bound `xdg_wm_base` below version
+/// 6, and the room's own connection (`own`).
+fn away_to_tell(version: Option<u32>, own: bool, hidden: bool, shown_elsewhere: bool) -> Option<bool> {
+    let version = version?;
+    if own || version < SUSPENDED_SINCE {
+        return None;
+    }
+    Some(hidden && !shown_elsewhere)
+}
+
 /// An application id without the instance one of Spatiand's own may give after an `@`.
 pub fn plain_app_id(id: &str) -> &str {
     match id.split_once('@') {
@@ -2539,4 +2680,310 @@ mod popup_place_tests {
         assert_eq!((x, w), (11, 1400));
         assert!(y >= 0 && y + h <= WINDOW.1);
     }
+}
+
+#[cfg(test)]
+mod away_tests {
+    //! What a window is told of being put away (`Spatiand::tell_away`): the rule for every kind
+    //! of window, then a room of this process's own with a client of it, to see what is sent.
+    use super::{away_to_tell, ClientState, Spatiand};
+    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface};
+    use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+    #[test]
+    fn a_window_put_away_is_suspended_and_one_on_show_is_not() {
+        assert_eq!(away_to_tell(Some(6), false, true, false), Some(true));
+        assert_eq!(away_to_tell(Some(7), false, true, false), Some(true));
+        assert_eq!(away_to_tell(Some(6), false, false, false), Some(false));
+    }
+
+    #[test]
+    fn a_window_put_away_but_shown_elsewhere_is_not_away() {
+        // The Mac's 2D mode shows the session's windows on its desktop, put away in the room or not.
+        assert_eq!(away_to_tell(Some(6), false, true, true), Some(false));
+    }
+
+    #[test]
+    fn an_old_client_an_x11_window_and_the_rooms_own_are_told_nothing() {
+        assert_eq!(away_to_tell(Some(5), false, true, false), None);
+        assert_eq!(away_to_tell(Some(1), false, false, false), None);
+        // An X11 window has no xdg toplevel to be told with.
+        assert_eq!(away_to_tell(None, false, true, false), None);
+        // A host's, the phone's or the Mac's window, through the room's own client.
+        assert_eq!(away_to_tell(Some(6), true, true, false), None);
+    }
+
+    /// A room with nothing to draw into, as the room starts (`Spatiand::new`), and nothing run
+    /// but what a test asks of it.
+    struct Room {
+        _event_loop: smithay::reexports::calloop::EventLoop<'static, crate::Runtime>,
+        display: smithay::reexports::wayland_server::Display<Spatiand>,
+        state: Spatiand,
+    }
+
+    fn room() -> Room {
+        let event_loop = smithay::reexports::calloop::EventLoop::<'static, crate::Runtime>::try_new().expect("an event loop");
+        let mut display = smithay::reexports::wayland_server::Display::<Spatiand>::new().expect("a display");
+        let state = Spatiand::new(&mut display, &event_loop.handle());
+        Room { _event_loop: event_loop, display, state }
+    }
+
+    /// What a client of the room has been told.
+    #[derive(Default)]
+    struct Seen {
+        globals: Vec<(u32, String, u32)>,
+        /// Each configure of its toplevel: whether it said `suspended`.
+        configures: Vec<bool>,
+        /// And the size each asked for.
+        sizes: Vec<(i32, i32)>,
+    }
+
+    /// A client of the room in this thread, turned by hand ([`turn`]).
+    struct Client {
+        connection: Connection,
+        queue: EventQueue<Seen>,
+        registry: wl_registry::WlRegistry,
+        seen: Seen,
+    }
+
+    impl Client {
+        fn new(room: &mut Room) -> Client {
+            let (server, client) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+            room.display
+                .handle()
+                .insert_client(server, std::sync::Arc::new(ClientState::default()))
+                .expect("the client in the room");
+            let connection = Connection::from_socket(client).expect("a connection");
+            let queue = connection.new_event_queue();
+            let registry = connection.display().get_registry(&queue.handle(), ());
+            let mut client = Client { connection, queue, registry, seen: Seen::default() };
+            turn(room, &mut client);
+            client
+        }
+
+        fn bind<I: Proxy + 'static>(&self, interface: &str, most: u32) -> I
+        where
+            Seen: Dispatch<I, ()>,
+        {
+            let (name, _, version) = self.seen.globals.iter().find(|(_, i, _)| i == interface).cloned().expect("the global");
+            self.registry.bind::<I, (), Seen>(name, version.min(most), &self.queue.handle(), ())
+        }
+
+        /// A toplevel, before anything is committed: the room has it as a window from now.
+        fn toplevel(&self, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel) {
+            let qh = self.queue.handle();
+            let compositor: wl_compositor::WlCompositor = self.bind("wl_compositor", 4);
+            let wm: xdg_wm_base::XdgWmBase = self.bind("xdg_wm_base", xdg_version);
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let toplevel = xdg.get_toplevel(&qh, ());
+            (surface, xdg, toplevel)
+        }
+
+        /// A picture: 4 by 4 pixels in shared memory, attached and committed.
+        fn draw(&self, surface: &wl_surface::WlSurface) {
+            let shm: wl_shm::WlShm = self.bind("wl_shm", 1);
+            // SAFETY: a new descriptor, owned from here.
+            let fd = unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"away-test".as_ptr(), libc::MFD_CLOEXEC)) };
+            let file = std::fs::File::from(fd);
+            file.set_len(64).expect("the picture's memory");
+            let pool = shm.create_pool(file.as_fd(), 64, &self.queue.handle(), ());
+            let buffer = pool.create_buffer(0, 4, 4, 16, wl_shm::Format::Xrgb8888, &self.queue.handle(), ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, 4, 4);
+            surface.commit();
+        }
+    }
+
+    /// What each side has to say, said and answered, a few times over.
+    fn turn(room: &mut Room, client: &mut Client) {
+        for _ in 0..4 {
+            client.connection.flush().expect("the client's requests sent");
+            room.display.dispatch_clients(&mut room.state).expect("the room's dispatch");
+            room.display.flush_clients().expect("the room's events sent");
+            if let Some(guard) = client.queue.prepare_read() {
+                let _ = guard.read();
+            }
+            client.queue.dispatch_pending(&mut client.seen).expect("the client's dispatch");
+        }
+    }
+
+    /// The room's window of the client's newest toplevel.
+    fn newest(room: &Room) -> smithay::desktop::Window {
+        room.state.space.elements().last().cloned().expect("a window in the room")
+    }
+
+    /// A client's window, configured and drawn once: what it was told so far, and its window.
+    fn shown_window(room: &mut Room, client: &mut Client, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel, smithay::desktop::Window) {
+        let (surface, xdg, toplevel) = client.toplevel(xdg_version);
+        turn(room, client);
+        let window = newest(room);
+        surface.commit();
+        turn(room, client);
+        client.draw(&surface);
+        turn(room, client);
+        assert_eq!(client.seen.configures.first(), Some(&false), "its first configure says nothing of being away");
+        (surface, xdg, toplevel, window)
+    }
+
+    #[test]
+    fn a_window_put_away_is_told_it_is_suspended_and_told_it_is_not_when_shown_again() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let before = client.seen.configures.len();
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures.last(), Some(&true), "put away: suspended");
+        assert!(client.seen.configures.len() > before);
+        // Told once: put away again, nothing more is sent.
+        let told = client.seen.configures.len();
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures.len(), told);
+        room.state.show_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures.last(), Some(&false), "shown again: no longer suspended");
+        // Its next picture is the one waited for, and said once.
+        assert_eq!(room.state.shown_again.len(), 1);
+        client.draw(&surface);
+        turn(&mut room, &mut client);
+        assert!(room.state.shown_again.is_empty(), "it drew again");
+    }
+
+    #[test]
+    fn a_window_put_away_and_shown_again_is_asked_to_be_the_size_it_is() {
+        // Not the room's first offer, which is still pending for a window that chose its own size:
+        // the Rust SDK takes a configure's size for a resize, and its window came back resized.
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        assert_eq!(client.seen.sizes.first(), Some(&(1280, 800)), "the room's first offer");
+        let told = client.seen.sizes.len();
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        room.state.show_window(&window);
+        turn(&mut room, &mut client);
+        assert!(client.seen.sizes.len() >= told + 2);
+        assert!(client.seen.sizes[told..].iter().all(|s| *s == (4, 4)), "the size it drew at, 4x4: {:?}", client.seen.sizes);
+    }
+
+    #[test]
+    fn a_window_brought_back_from_the_room_or_pinned_is_told_it_is_not_away() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        // As a page's WebXR session's browser window is put away and brought back.
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        room.state.bring_back_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures.last(), Some(&false));
+        assert!(!room.state.layout.is_hidden(&window));
+        // Pinned to the glass, a window is out of hiding.
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures.last(), Some(&true));
+        room.state.pin_window(&window, true);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures.last(), Some(&false));
+    }
+
+    #[test]
+    fn a_window_put_away_before_its_first_configure_is_told_with_that_one() {
+        // A browser's new window while its page's session is the room is put away as it arrives.
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, _xdg, _toplevel) = client.toplevel(6);
+        turn(&mut room, &mut client);
+        let window = newest(&room);
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        assert!(client.seen.configures.is_empty(), "nothing before its first commit");
+        surface.commit();
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures, [true]);
+    }
+
+    #[test]
+    fn an_old_client_is_sent_nothing_when_its_window_is_put_away_or_shown() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 5);
+        let told = client.seen.configures.len();
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        room.state.show_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures.len(), told, "a client of xdg_wm_base 5 is sent no configure for it");
+        assert!(room.state.shown_again.is_empty());
+    }
+
+    #[test]
+    fn a_window_closed_while_away_or_before_it_drew_again_is_told_nothing_more() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, xdg, toplevel, window) = shown_window(&mut room, &mut client, 6);
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        room.state.show_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(room.state.shown_again.len(), 1);
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        let told = client.seen.configures.len();
+        // Closed while away, then brought back by a room that still holds it.
+        toplevel.destroy();
+        xdg.destroy();
+        surface.destroy();
+        turn(&mut room, &mut client);
+        room.state.show_window(&window);
+        room.state.bring_back_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.configures.len(), told);
+        assert!(room.state.shown_again.is_empty());
+        assert!(room.state.space.elements().next().is_none(), "the window is gone from the room");
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for Seen {
+        fn event(seen: &mut Self, _: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let wl_registry::Event::Global { name, interface, version } = event {
+                seen.globals.push((name, interface, version));
+            }
+        }
+    }
+
+    impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Seen {
+        fn event(_: &mut Self, wm: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                wm.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<xdg_surface::XdgSurface, ()> for Seen {
+        fn event(_: &mut Self, xdg: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                xdg.ack_configure(serial);
+            }
+        }
+    }
+
+    impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Seen {
+        fn event(seen: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_toplevel::Event::Configure { width, height, states } = event {
+                let suspended = u32::from(xdg_toplevel::State::Suspended);
+                seen.configures.push(states.chunks_exact(4).any(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]) == suspended));
+                seen.sizes.push((width, height));
+            }
+        }
+    }
+
+    wayland_client::delegate_noop!(Seen: ignore wl_compositor::WlCompositor);
+    wayland_client::delegate_noop!(Seen: ignore wl_surface::WlSurface);
+    wayland_client::delegate_noop!(Seen: ignore wl_shm::WlShm);
+    wayland_client::delegate_noop!(Seen: ignore wl_shm_pool::WlShmPool);
+    wayland_client::delegate_noop!(Seen: ignore wl_buffer::WlBuffer);
 }

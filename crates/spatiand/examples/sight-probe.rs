@@ -30,6 +30,15 @@
 //! - `second`: a plain window, `sight second a`, then 20 seconds on a second one, `sight second b`,
 //!   opened over it as a page's `window.open` window is and closed 10 seconds later
 //!   (`tools/spatipal-e2e.py`, case `windowback`).
+//! - `away`: two windows that draw a new picture at every frame callback, as an animation does,
+//!   and say each second how many callbacks came and how many pictures they drew, and what
+//!   they are told. `sight away a` binds `xdg_wm_base` 6 and heeds the toplevel state
+//!   `suspended`, as Chromium does: told it, it draws nothing (it still asks for frame
+//!   callbacks); told it has gone, it draws at once. `sight away old`, on a second connection,
+//!   binds `xdg_wm_base` 5, which may not be told it, and draws on. Once `sight away a` has been
+//!   told it is away and then that it is shown again, 5 seconds later a third window, `sight away
+//!   room`, is the room for 12 seconds (side by side, `projection`), then a window again for 5,
+//!   then closed (`tools/spatipal-e2e.py`, case `awayback`).
 //!
 //! The title is `sight <kind>`. What it did is said on its standard error. A test client, not
 //! one of Spatiand's applications: it speaks Wayland by hand, to hand the room exactly the
@@ -43,9 +52,9 @@ mod probe {
     use spatiand_proto::client::{spatiand_xr_surface_v1, spatiand_xr_v1};
     use wayland_client::globals::{registry_queue_init, GlobalListContents};
     use wayland_client::protocol::{
-        wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
     };
-    use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
+    use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle};
     use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1};
     use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
     use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -73,6 +82,7 @@ mod probe {
         (y.round() as u8, u.round() as u8, v.round() as u8)
     }
 
+    #[derive(Default)]
     struct State {
         /// The toplevel's first configure has come and been answered.
         configured: bool,
@@ -83,7 +93,31 @@ mod probe {
         closed: bool,
         /// The room window of kind `room` has been configured (its xdg surface is 2).
         room_configured: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// Kind `away`: what its window was told, and what it drew.
+        away: Away,
     }
+
+    /// One window of kind `away` (its toplevel's user data is [`Watched`]).
+    #[derive(Default)]
+    struct Away {
+        /// The last configure said `suspended`.
+        suspended: bool,
+        /// What a configure said since this was last looked at: `suspended` or not.
+        told: Option<bool>,
+        /// A frame callback has come since the last picture or frame asked for.
+        frame_done: bool,
+        /// A frame callback has been asked for and has not come yet.
+        asked: bool,
+        /// Frame callbacks come and pictures drawn since `since`.
+        callbacks: u32,
+        pictures: u32,
+        since: Option<std::time::Instant>,
+        /// The buffer drawn last: they take turns.
+        turn: usize,
+    }
+
+    /// The user data of a toplevel of kind `away`, whose states are read.
+    struct Watched;
 
     impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
         fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
@@ -118,6 +152,29 @@ mod probe {
         fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
             if let xdg_toplevel::Event::Close = event {
                 state.closed = true;
+            }
+        }
+    }
+
+    /// Kind `away`: whether a configure says `suspended` (9 in xdg-shell's `state`).
+    impl Dispatch<xdg_toplevel::XdgToplevel, Watched> for State {
+        fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &Watched, _: &Connection, _: &QueueHandle<Self>) {
+            match event {
+                xdg_toplevel::Event::Configure { states, .. } => {
+                    let suspended = states.chunks_exact(4).any(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]) == u32::from(xdg_toplevel::State::Suspended));
+                    state.away.told = Some(suspended);
+                }
+                xdg_toplevel::Event::Close => state.closed = true,
+                _ => {}
+            }
+        }
+    }
+
+    impl Dispatch<wl_callback::WlCallback, ()> for State {
+        fn event(state: &mut Self, _: &wl_callback::WlCallback, event: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let wl_callback::Event::Done { .. } = event {
+                state.away.frame_done = true;
+                state.away.asked = false;
             }
         }
     }
@@ -228,6 +285,156 @@ mod probe {
         Ok(buffer)
     }
 
+    /// A window of the application's own that becomes the room for `room_for` seconds, side by
+    /// side and `projection`, then is a window again for `window_for` seconds, then is closed, as
+    /// a page's WebXR session's window is (kinds `room` and `away`). Its xdg surface is 2.
+    #[allow(clippy::too_many_arguments)]
+    fn be_the_room(
+        kind: &str,
+        title: &str,
+        (compositor, wm, shm, xr): (&wl_compositor::WlCompositor, &xdg_wm_base::XdgWmBase, &wl_shm::WlShm, Option<spatiand_xr_v1::SpatiandXrV1>),
+        qh: &QueueHandle<State>,
+        connection: &Connection,
+        configured: &std::sync::atomic::AtomicBool,
+        room_for: u64,
+        window_for: u64,
+    ) {
+        use std::sync::atomic::Ordering;
+        let Some(xr) = xr else {
+            say(kind, "no spatiand_xr_v1: nothing becomes the room");
+            return;
+        };
+        let room = compositor.create_surface(qh, ());
+        let room_xdg = wm.get_xdg_surface(&room, qh, 2);
+        let room_toplevel = room_xdg.get_toplevel(qh, ());
+        room_toplevel.set_title(title.to_string());
+        room_toplevel.set_app_id(format!("sight.{kind}"));
+        let room_xr = xr.get_xr_surface(&room, qh, ());
+        room.commit();
+        let _ = connection.flush();
+        while !configured.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        room_xr.set_eye_layout(spatiand_xr_surface_v1::EyeLayout::SideBySide);
+        room_xr.set_layer(spatiand_xr_surface_v1::Layer::Projection);
+        let eyes = shm_buffer(shm, qh, (W * 2, H), |x, y| if x < W { quarters(x, y) } else { [0, 255, 255] });
+        room.attach(Some(&eyes), 0, 0);
+        room.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        room.commit();
+        let _ = connection.flush();
+        say(kind, format!("{title} is the room"));
+        std::thread::sleep(std::time::Duration::from_secs(room_for));
+        room_xr.set_layer(spatiand_xr_surface_v1::Layer::Window);
+        room_xr.set_eye_layout(spatiand_xr_surface_v1::EyeLayout::Mono);
+        room.commit();
+        let _ = connection.flush();
+        say(kind, format!("{title} is a window again"));
+        // Then closed, as a session's window is when its page's session has ended.
+        std::thread::sleep(std::time::Duration::from_secs(window_for));
+        room_xr.destroy();
+        room_toplevel.destroy();
+        room_xdg.destroy();
+        room.destroy();
+        let _ = connection.flush();
+        say(kind, format!("{title} is closed"));
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+        drop(eyes);
+    }
+
+    /// Kind `away`'s two pictures, which its windows draw in turn: the four quarters, and the
+    /// same at half their brightness.
+    fn away_pictures(shm: &wl_shm::WlShm, qh: &QueueHandle<State>) -> [wl_buffer::WlBuffer; 2] {
+        [shm_buffer(shm, qh, (W, H), quarters), shm_buffer(shm, qh, (W, H), |x, y| quarters(x, y).map(|c| c / 2))]
+    }
+
+    /// Kind `away`: a window's turn after a dispatch. What it was told is said, and heeded where
+    /// it `heeds` (told `suspended` it draws nothing until told the state has gone, and then
+    /// draws at once); at each frame callback it draws its next picture -- away, it only asks for
+    /// the next callback -- and each second it says how many callbacks came and how many pictures
+    /// it drew. Whether it has just been told it is shown again after being away.
+    fn away_turn(name: &str, state: &mut State, surface: &wl_surface::WlSurface, pictures: &[wl_buffer::WlBuffer; 2], qh: &QueueHandle<State>, heeds: bool) -> bool {
+        let mut back = false;
+        let mut draw = false;
+        if let Some(suspended) = state.away.told.take() {
+            if suspended != state.away.suspended {
+                say(name, if suspended { "told it is suspended" } else { "told it is no longer suspended" });
+                back = state.away.suspended && !suspended;
+                state.away.suspended = suspended;
+                draw = back && heeds;
+            }
+        }
+        if std::mem::take(&mut state.away.frame_done) {
+            state.away.callbacks += 1;
+            draw = true;
+        }
+        if draw {
+            if !(heeds && state.away.suspended) {
+                state.away.turn ^= 1;
+                surface.attach(Some(&pictures[state.away.turn]), 0, 0);
+                surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                state.away.pictures += 1;
+            }
+            if !state.away.asked {
+                surface.frame(qh, ());
+                state.away.asked = true;
+            }
+            surface.commit();
+        }
+        let since = *state.away.since.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() >= std::time::Duration::from_secs(1) {
+            say(
+                name,
+                format!(
+                    "{} frame callbacks, {} pictures in {:.1} s{}",
+                    state.away.callbacks,
+                    state.away.pictures,
+                    since.elapsed().as_secs_f64(),
+                    if state.away.suspended { ", suspended" } else { "" }
+                ),
+            );
+            state.away.callbacks = 0;
+            state.away.pictures = 0;
+            state.away.since = Some(std::time::Instant::now());
+        }
+        back
+    }
+
+    /// Kind `away`'s `sight away old`: a client that binds `xdg_wm_base` 5, on a connection of
+    /// its own, drawing at every frame callback for as long as the room is there.
+    fn away_old() {
+        let name = "sight away old";
+        let Ok(connection) = Connection::connect_to_env() else {
+            say("away", "no second connection: there is no sight away old");
+            return;
+        };
+        let Ok((globals, mut queue)) = registry_queue_init::<State>(&connection) else { return };
+        let qh = queue.handle();
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).expect("wl_compositor");
+        let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=5, ()).expect("xdg_wm_base");
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surface, &qh, 0);
+        let toplevel = xdg.get_toplevel(&qh, Watched);
+        toplevel.set_title(name.to_string());
+        toplevel.set_app_id("sight.away".to_string());
+        surface.commit();
+        let mut state = State::default();
+        while !state.configured {
+            if queue.blocking_dispatch(&mut state).is_err() {
+                return;
+            }
+        }
+        say("away", format!("{name} is shown, xdg_wm_base {}", wm.version()));
+        let pictures = away_pictures(&shm, &qh);
+        state.away.frame_done = true;
+        loop {
+            away_turn(name, &mut state, &surface, &pictures, &qh, false);
+            if queue.blocking_dispatch(&mut state).is_err() || state.closed {
+                break;
+            }
+        }
+    }
+
     pub fn main() {
         let kind = std::env::args().nth(1).unwrap_or_else(|| "plain".into());
         let connection = Connection::connect_to_env().expect("a Wayland display to speak to");
@@ -236,7 +443,8 @@ mod probe {
         let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).expect("wl_compositor");
         let subcompositor: wl_subcompositor::WlSubcompositor = globals.bind(&qh, 1..=1, ()).expect("wl_subcompositor");
         let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
-        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=5, ()).expect("xdg_wm_base");
+        // Kind `away` is told `suspended`, which only a client of version 6 may be.
+        let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=if kind == "away" { 6 } else { 5 }, ()).expect("xdg_wm_base");
         let linux_dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1> = globals.bind(&qh, 3..=3, ()).ok();
         // Only the side-by-side window and the surroundings need these: a host's compositor, where
         // a window is started for a room to see it as a host's (case `sightremote`), has neither.
@@ -245,10 +453,11 @@ mod probe {
 
         let surface = compositor.create_surface(&qh, ());
         let xdg = wm.get_xdg_surface(&surface, &qh, 0);
-        let toplevel = xdg.get_toplevel(&qh, ());
+        let toplevel = if kind == "away" { xdg.get_toplevel(&qh, Watched) } else { xdg.get_toplevel(&qh, ()) };
         toplevel.set_title(match kind.as_str() {
             "room" => "sight room a".to_string(),
             "second" => "sight second a".to_string(),
+            "away" => "sight away a".to_string(),
             _ => format!("sight {kind}"),
         });
         toplevel.set_app_id(if kind == "secret" { SPATIKEY.to_string() } else { format!("sight.{kind}") });
@@ -274,6 +483,7 @@ mod probe {
             popup_gone: false,
             closed: false,
             room_configured: Default::default(),
+            away: Default::default(),
         };
         while !state.configured {
             if queue.blocking_dispatch(&mut state).is_err() {
@@ -369,48 +579,20 @@ mod probe {
             let (compositor, wm, shm, xr, qh, kind) = (compositor.clone(), wm.clone(), shm.clone(), xr.clone(), qh.clone(), kind.clone());
             let connection = connection.clone();
             std::thread::spawn(move || {
-                use std::sync::atomic::Ordering;
                 std::thread::sleep(std::time::Duration::from_secs(25));
-                let Some(xr) = xr else {
-                    say(&kind, "no spatiand_xr_v1: nothing becomes the room");
-                    return;
-                };
-                let room = compositor.create_surface(&qh, ());
-                let room_xdg = wm.get_xdg_surface(&room, &qh, 2);
-                let room_toplevel = room_xdg.get_toplevel(&qh, ());
-                room_toplevel.set_title("sight room".to_string());
-                room_toplevel.set_app_id("sight.room".to_string());
-                let room_xr = xr.get_xr_surface(&room, &qh, ());
-                room.commit();
-                let _ = connection.flush();
-                while !configured.load(Ordering::Acquire) {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                room_xr.set_eye_layout(spatiand_xr_surface_v1::EyeLayout::SideBySide);
-                room_xr.set_layer(spatiand_xr_surface_v1::Layer::Projection);
-                let eyes = shm_buffer(&shm, &qh, (W * 2, H), |x, y| if x < W { quarters(x, y) } else { [0, 255, 255] });
-                room.attach(Some(&eyes), 0, 0);
-                room.damage_buffer(0, 0, i32::MAX, i32::MAX);
-                room.commit();
-                let _ = connection.flush();
-                say(&kind, "sight room is the room");
-                std::thread::sleep(std::time::Duration::from_secs(10));
-                room_xr.set_layer(spatiand_xr_surface_v1::Layer::Window);
-                room_xr.set_eye_layout(spatiand_xr_surface_v1::EyeLayout::Mono);
-                room.commit();
-                let _ = connection.flush();
-                say(&kind, "sight room is a window again");
-                // Then closed, as a session's window is when its page's session has ended.
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                room_xr.destroy();
-                room_toplevel.destroy();
-                room_xdg.destroy();
-                room.destroy();
-                let _ = connection.flush();
-                say(&kind, "sight room is closed");
-                std::thread::sleep(std::time::Duration::from_secs(3600));
-                drop(eyes);
+                be_the_room(&kind, "sight room", (&compositor, &wm, &shm, xr), &qh, &connection, &configured, 10, 5);
             });
+        }
+        // Kind `away`: its second window, a client of version 5; and its room, claimed once the
+        // first has been told it is away and then that it is shown again.
+        let mut away = (kind == "away").then(|| {
+            std::thread::spawn(away_old);
+            say(&kind, format!("sight away a is shown, xdg_wm_base {}", wm.version()));
+            state.away.frame_done = true;
+            (away_pictures(&shm, &qh), false)
+        });
+        if let Some((pictures, _)) = away.as_ref() {
+            away_turn("sight away a", &mut state, &surface, pictures, &qh, true);
         }
 
         // And a menu, once the window is: opened again whenever it is closed.
@@ -441,6 +623,18 @@ mod probe {
             // The room gone (the rig's run over): so is this.
             if queue.blocking_dispatch(&mut state).is_err() {
                 break;
+            }
+            if let Some((pictures, claimed)) = away.as_mut() {
+                if away_turn("sight away a", &mut state, &surface, pictures, &qh, true) && !*claimed {
+                    *claimed = true;
+                    let configured = state.room_configured.clone();
+                    let (compositor, wm, shm, xr, qh) = (compositor.clone(), wm.clone(), shm.clone(), xr.clone(), qh.clone());
+                    let connection = connection.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        be_the_room("away", "sight away room", (&compositor, &wm, &shm, xr), &qh, &connection, &configured, 12, 5);
+                    });
+                }
             }
             if state.popup_configured {
                 state.popup_configured = false;

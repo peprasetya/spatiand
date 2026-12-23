@@ -46,6 +46,15 @@ pub fn on() -> bool {
     ON.load(Ordering::SeqCst)
 }
 
+/// Whether 2D mode has begun on the compositor's thread and not yet ended there: from then the
+/// Mac shows the session's windows, put away in the room or not, and none is told it is away
+/// (`Spatiand::tell_away`, asked of every window as this changes).
+static SHOWING: AtomicBool = AtomicBool::new(false);
+
+pub fn showing() -> bool {
+    SHOWING.load(Ordering::SeqCst)
+}
+
 /// What the app says happened to one of the windows it shows. Positions and sizes are in the
 /// window's own pixels, from its top left: the Mac window is as many points as the picture is
 /// pixels.
@@ -171,6 +180,9 @@ pub fn tick(state: &mut crate::Spatiand) -> bool {
         if !desk.was_on {
             desk.was_on = true;
             desk.started = Some(Instant::now());
+            // A window put away in the room is the Mac's to show now: it is away no longer.
+            SHOWING.store(true, Ordering::SeqCst);
+            state.tell_all_away();
             // One picture: the applications draw for a flat screen.
             state.set_display_stereo(false);
             if PARK.swap(false, Ordering::SeqCst) {
@@ -204,6 +216,9 @@ fn leave(state: &mut crate::Spatiand, desk: &mut Desk) {
             ffi::tell_window(Asked::DeskClose, id, 0.0, 0.0, 0.0);
         }
         desk.was_on = false;
+        // And a window put away in the room is away again.
+        SHOWING.store(false, Ordering::SeqCst);
+        state.tell_all_away();
     }
     desk.parked.clear();
     desk.active = None;

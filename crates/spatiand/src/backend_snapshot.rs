@@ -2283,6 +2283,13 @@ enum Scripted {
     /// line of JSON: `places: [{"title", "yaw", "pitch" (degrees), "radius", "width" (metres),
     /// "hidden", "room"}]`.
     Places,
+    /// `drawn`: how many new pictures each window has drawn since the last `drawn` (since it
+    /// came, the first time), and in how many seconds, from the room's own count of a surface's
+    /// pictures -- what a window put away still draws, and how many pictures a second reach the
+    /// room from the one that is the room -- logged as one line of JSON: `drawn: [{"title",
+    /// "pictures", "seconds", "hidden", "away" (told `suspended`: `Spatiand::tell_away`),
+    /// "room"}]`.
+    Drawn,
 }
 
 /// The most a `waitfor:` step waits ([`Scripted::WaitFor`]).
@@ -2396,6 +2403,7 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("place", [yaw]) => Scripted::Place(*yaw, None),
                 ("place", [yaw, radius]) => Scripted::Place(*yaw, Some(*radius)),
                 ("places", []) => Scripted::Places,
+                ("drawn", []) => Scripted::Drawn,
                 ("pad", [fingers, deep]) if (1.0..=5.0).contains(fingers) => Scripted::Pad(*fingers as u8, *deep != 0.0),
                 ("window", _) => Scripted::Window(rest.to_string()),
                 _ => {
@@ -4190,6 +4198,44 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
                 })
                 .collect();
             log::info!("places: {}", serde_json::Value::Array(places));
+        }
+        Scripted::Drawn => {
+            use smithay::backend::renderer::utils::{with_renderer_surface_state, CommitCounter};
+            use smithay::reexports::wayland_server::{backend::ObjectId, Resource};
+            use smithay::wayland::seat::WaylandFocus;
+            thread_local! {
+                /// Each surface's count of pictures at the last `drawn`, and when that was.
+                static DRAWN: std::cell::RefCell<(Option<std::time::Instant>, std::collections::HashMap<ObjectId, CommitCounter>)> = Default::default();
+            }
+            DRAWN.with(|drawn| {
+                let mut drawn = drawn.borrow_mut();
+                let now = std::time::Instant::now();
+                let seconds = drawn.0.map(|then| now.duration_since(then).as_secs_f64());
+                let mut counted = std::collections::HashMap::new();
+                let windows: Vec<serde_json::Value> = state
+                    .space
+                    .elements()
+                    .filter_map(|window| {
+                        let surface = window.wl_surface()?.into_owned();
+                        let count = with_renderer_surface_state(&surface, |s| s.current_commit())?;
+                        let before = drawn.1.get(&surface.id()).copied().unwrap_or_default();
+                        counted.insert(surface.id(), count);
+                        let away = window
+                            .toplevel()
+                            .is_some_and(|t| t.with_pending_state(|s| s.states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Suspended)));
+                        Some(serde_json::json!({
+                            "title": state.display_title(window),
+                            "pictures": count.distance(Some(before)),
+                            "seconds": seconds,
+                            "hidden": state.layout.is_hidden(window),
+                            "away": away,
+                            "room": Spatiand::is_environment(window),
+                        }))
+                    })
+                    .collect();
+                *drawn = (Some(now), counted);
+                log::info!("drawn: {}", serde_json::Value::Array(windows));
+            });
         }
         Scripted::Pad(fingers, deep) => pad_press(state, windows, *at, *fingers, *deep),
         Scripted::Clipboard => crate::control::read_clipboard(state, |line| log::info!("clipboard: {line}")),

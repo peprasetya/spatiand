@@ -126,6 +126,8 @@ pub fn auto_pin(state: &mut Spatiand) {
                 state.title_of(&window).unwrap_or_default()
             );
             state.layout.set_pinned(&window, true);
+            // Pinned, it is out of hiding.
+            state.tell_away(&window);
         }
     }
 }
