@@ -721,7 +721,7 @@ pub(crate) struct Msg {
     pub(crate) cut: bool,
     /// The descriptors that came with it, on a connection that takes them ([`Conn::reading_by`]).
     #[allow(dead_code)]
-    pub(crate) descriptors: Vec<OwnedFd>,
+    pub(crate) descriptors: Vec<Came>,
 }
 
 impl Msg {
@@ -917,14 +917,39 @@ fn unescape(value: &str) -> Vec<u8> {
     out
 }
 
+/// A descriptor that came with a message. **It is somebody else's, and closing one may take as long as they
+/// like.** So where nobody takes it out of this it is given to whoever reads for this connection
+/// ([`Conn::reading_by`]), to be closed where that keeps nobody. The host's alone, as they are.
+#[derive(Debug)]
+pub(crate) struct Came(Option<OwnedFd>, fn(OwnedFd));
+
+#[allow(dead_code)]
+impl Came {
+    pub(crate) fn new(descriptor: OwnedFd, close: fn(OwnedFd)) -> Came {
+        Came(Some(descriptor), close)
+    }
+
+    pub(crate) fn take(mut self) -> Option<OwnedFd> {
+        self.0.take()
+    }
+}
+
+impl Drop for Came {
+    fn drop(&mut self) {
+        if let Some(descriptor) = self.0.take() {
+            self.1(descriptor);
+        }
+    }
+}
+
 /// Reads what has arrived on a stream: how much, and the descriptors that came with it.
-pub(crate) type Reader = fn(&UnixStream, &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)>;
+pub(crate) type Reader = fn(&UnixStream, &mut [u8]) -> io::Result<(usize, Vec<Came>)>;
 
 /// How much is read at once.
 const ROOM: usize = 16 * 1024;
 
 /// Whatever descriptors came the system closes.
-fn read_plainly(mut stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+fn read_plainly(mut stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize, Vec<Came>)> {
     Ok((stream.read(buffer)?, Vec::new()))
 }
 
@@ -942,7 +967,7 @@ pub(crate) struct Conn {
     /// itself, and the system lets nothing sent after a descriptor be read together with it. (No count is
     /// kept of how many a message says it has: whoever got it wrong would have their own taken for the
     /// next one's.)
-    came: Vec<(usize, OwnedFd)>,
+    came: Vec<(usize, Came)>,
 }
 
 impl Conn {
@@ -1028,7 +1053,7 @@ impl Conn {
 
     /// The first `n` bytes of what has arrived, which are of one message, and the descriptors that came
     /// with it.
-    fn take(&mut self, n: usize) -> (Vec<u8>, Vec<OwnedFd>) {
+    fn take(&mut self, n: usize) -> (Vec<u8>, Vec<Came>) {
         let bytes = self.inbox.drain(..n).collect();
         // What a long one has taken is given back.
         if self.inbox.len() < ROOM && self.inbox.capacity() > 16 * ROOM {

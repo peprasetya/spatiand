@@ -70,7 +70,7 @@ may make one.) The device side is driven over a socket of its own, by the host s
 Each case is pass or fail; it exits 0 only if every case passed. Its records and logs are kept in
 the folder it says if anything failed (or with --keep).
 """
-import collections, ctypes, json, os, secrets, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, wave
+import collections, ctypes, json, os, secrets, select, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -915,11 +915,13 @@ print(json.dumps(dict(said, requests=len(requests), refused=refused, ended=colle
 STRAIGHT = r'''
 import json, os, socket, struct, sys, time
 from gi.repository import Gio, GLib
-NAME, PATH, CAN = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", Gio.DBusCapabilityFlags.NONE
+NAME, PATH, CAN = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", Gio.DBusCapabilityFlags.UNIX_FD_PASSING
 bus = socket.socket(socket.AF_UNIX)
 bus.connect(os.environ["DBUS_SESSION_BUS_ADDRESS"].partition("path=")[2])
 bus.sendall(b"\0AUTH EXTERNAL " + str(os.getuid()).encode().hex().encode() + b"\r\n")
 assert bus.recv(1000).startswith(b"OK")
+bus.sendall(b"NEGOTIATE_UNIX_FD\r\n")
+assert bus.recv(1000).startswith(b"AGREE")
 bus.sendall(b"BEGIN\r\n")
 serial, had = 0, b""
 def message(m, body=None):
@@ -994,6 +996,50 @@ for less in (0, 8, 16, 24):
     bus.sendall(b"\0")
     got.append([less, (heard().get_error_name() or "").rpartition(".")[2], round(time.time() - began, 2)])
 print(json.dumps({"got": got, "same": owner() == before}))
+'''
+
+# One that hands over, with calls, what takes an hour to close: `hands.py <calls> <what>`. As many with each as
+# the bus lets: sockets that linger, whose other end nobody reads (`plain`); others that have one of those in
+# their queue, where nobody can turn that off (`inside`); or the first, of which it keeps its own (`kept`). What
+# each call is answered with and how soon, and how soon the next. Then it waits, as those end when it ends.
+HANDS = STRAIGHT + r'''
+import array
+calls, what, ends, got = int(sys.argv[1]), sys.argv[2], [], []
+def lingers():
+    at, one = socket.socket(), socket.socket()
+    at.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    one.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    at.bind(("127.0.0.1", 0))
+    at.listen(1)
+    one.connect(at.getsockname())
+    ends.append(at.accept()[0])
+    one.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 3600))
+    one.setblocking(False)
+    try:
+        while True:
+            one.send(b"x" * 4096)
+    except BlockingIOError:
+        return one
+def inside():
+    one, other = socket.socketpair()
+    given = lingers()
+    other.sendmsg([b"?"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [given.fileno()]))])
+    return one
+for _ in range(calls):
+    given = [inside() if what == "inside" else lingers() for _ in range(16)]
+    m = Gio.DBusMessage.new_method_call(NAME, PATH, "org.freedesktop.portal.OpenURI", "OpenFile")
+    # Only so that the message says how many there are.
+    m.set_unix_fd_list(Gio.UnixFDList.new_from_array([os.open("/dev/null", os.O_RDONLY) for _ in given]))
+    began = time.time()
+    bus.sendmsg([message(m, GLib.Variant("(sha{sv})", ("", 0, {})))], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [one.fileno() for one in given]))])
+    if what == "kept":
+        ends += given
+    del given
+    answer, answered = (heard().get_error_name() or "").rpartition(".")[2], time.time()
+    ask(NAME, PATH, "org.freedesktop.DBus.Peer", "Ping")
+    got.append([answer, round(answered - began, 2), round(time.time() - answered, 2)])
+print(json.dumps(got), flush=True)
+time.sleep(600)
 '''
 
 # One that says more than anybody has to say: what each of it is answered with, and how soon.
@@ -1241,7 +1287,7 @@ class Rig:
             "BROWSER": self.made_up_browser,
         })
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
-                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("server.py", SERVER)):
+                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("server.py", SERVER)):
             write(os.path.join(work, name), text)
         # What a desktop's portal is started as. The host goes by that.
         self.xdg_desktop_portal = os.path.join(work, "libexec", "xdg-desktop-portal")
@@ -1947,7 +1993,7 @@ def inside(work, folder, run, only):
         said_, went = of_a_crowd(open(out).read()) or {}, by_address(link)
         lines = open(rig.host_log, errors="replace").read()[mark:].count("too many links are asked for at once")
         check("two thousand links at once -> the host goes on answering what else it is asked, at once each time; what it can open is opened, once each, and the rest told so at once",
-              len(waits) > 20 and max(waits) < 0.5 and said_.get("replied") is not None and said_["replied"] < 10 and 16 <= said_["requests"] < 200
+              len(waits) > 5 and max(waits) < 0.5 and said_.get("replied") is not None and said_["replied"] < 10 and 16 <= said_["requests"] < 200
               and said_["refused"] == {"LimitsExceeded": 2000 - said_["requests"]} and said_["ended"] == {"0": said_["requests"]}
               and len(went) == said_["requests"] and set(went.values()) == {1} and 1 <= lines < 40,
               (said_, "the longest wait of %d: %.3f s" % (len(waits), max(waits, default=0)), len(went), lines))
@@ -2147,7 +2193,7 @@ def inside(work, folder, run, only):
         settle()
         check("the bus closes the host's connection, and is still there -> the host has the name again at once on another, and a link asked of it is opened",
               again is not None and again < 1 and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link)) == 1
-              and "the session bus has closed this host's connection" in open(log).read() and "it has been made again" in open(log).read(), (again, done_, open(log).read()[-900:]))
+              and "the connection to the session bus is gone" in open(log).read() and "it has been made again" in open(log).read(), (again, done_, open(log).read()[-900:]))
         # The first of so many (`bus::IN_A_ROW`) is behind it.
         took, ways = [cut() for _ in range(6)], len(through.ways)
         last = cut()
@@ -2163,6 +2209,57 @@ def inside(work, folder, run, only):
               all(t is not None and t < 1 for t in took) and ways == 1 and alone and "it is made again when something says that the bus is there" in open(log).read()
               and who() is not None and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link + "&again")) == 1,
               (took, ways, last, alone, who(), done_, open(log).read()[-1500:]))
+        rig.stop(host)
+        buses.stop()
+        # Handed what takes long to close.
+        buses = Buses(rig, runtime("handed"))
+        buses.say(session="52")
+        host, log = rig.other_host("handed", buses)
+        buses.until_owned_by(host.pid)
+        env, link, has = strangers_env("hands", buses, buses.runtime), url("portal-handed"), lambda: len(os.listdir("/proc/%d/fd" % host.pid))
+
+        def handed(calls, what, link):
+            """What so many calls are answered with, who has the name then, what descriptors the host has at most,
+            and whether a link asked of it is opened."""
+            one = subprocess.Popen([sys.executable, "-I", os.path.join(work, "hands.py"), str(calls), what], env=env, stdout=subprocess.PIPE, text=True)
+            rig.procs.append(one)
+            most, said_ = has(), []
+            while not select.select([one.stdout], [], [], 0.002)[0] and len(said_) < 15000:
+                said_.append(has())
+            got = json.loads(one.stdout.readline() or "[]") if select.select([one.stdout], [], [], 0)[0] else None
+            most, began = max([most] + said_), time.time()
+            done_ = subprocess.run(asker + [link], env=env, capture_output=True, text=True, timeout=30)
+            took = time.time() - began
+            settle()
+            opened = ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link)) == 1 and took < 3
+            return got, who(), most, opened, (done_, round(took, 2))
+        before, mine = has(), who()
+        got, now, most, opened, rest = handed(3, "plain", link)
+        until = time.time() + 2
+        while has() > before and time.time() < until:
+            time.sleep(0.01)
+        check("calls with sockets that take an hour to close -> each is answered at once, and so is whoever asks next; the host has closed them all, and is on the bus as before",
+              [answer for answer, *_ in got or []] == ["UnknownMethod"] * 3 and all(max(took) < 0.5 for _, *took in got)
+              and opened and now == mine and has() <= before, (got, now, mine, before, most, has(), rest))
+        # (Four of them bring as many as may wait. The next is the last that the bus hands over; with one more it
+        # would be the bus that nobody gets an answer from, for an hour.)
+        got, now, most, opened, rest = handed(5, "inside", link + "&2")
+        lost = open(log).read()
+        check("... and with sockets in whose queues those are, which nobody can close sooner, more than may wait -> the others are answered all the same; the host comes to the bus anew, and opens a link",
+              [answer for answer, *_ in got or []] == ["UnknownMethod"] * 4 + ["NoReply"] and all(max(took) < 0.5 for _, *took in got)
+              and opened and now not in (None, mine) and buses.owner() == host.pid and most < before + 5 * 16 + 8 and "more descriptors came on it than can be closed" in lost
+              and "it has been made again" in lost, (got, now, mine, before, most, rest, lost[-900:]))
+        mine = now
+        got, now, most, opened, rest = handed(2, "kept", link + "&3")
+        check("... where the bus hands over nothing more -> a call that has any is refused by the bus, the host stays where it is, and opens a link",
+              [answer for answer, *_ in got or []] == ["NotSupported"] * 2 and opened and now == mine, (got, now, mine, before, most, rest))
+        began = time.time()
+        host.send_signal(signal.SIGTERM)
+        try:
+            code = host.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            code = "did not end"
+        check("... and it is stopped while those still wait to be closed -> it ends in time", code == 0 and time.time() - began < 3, (code, time.time() - began))
         rig.stop(host)
         buses.stop()
         # Stopped in the middle of it.

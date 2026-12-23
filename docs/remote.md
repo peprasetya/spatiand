@@ -1902,6 +1902,13 @@ that is in a sandbox. So:
   second the host goes by what the kernel says of that process, which is whose child it is. That holds for
   a window's program too, whose name the main loop asks for, and for `running`. And a client of the
   control socket that does not read its answers is hung up on;
+- *nor does anybody by what they hand over*. A message can bring descriptors, and whoever closes the last of
+  one ends what it stands for, which takes as long as its sender likes: a socket made to linger, a file of a
+  file system of theirs. So another thread closes them, and has a socket not linger first
+  (`crates/spatiand-host/src/closing.rs`). Sixty-four may wait for that. Are there more, the host gives up its
+  connection to the bus and has another at once, which takes none: the bus refuses a call that brings any then,
+  and says who a process is by its number alone, until that connection has ended too. That the bus should
+  refuse them always is no better way: dbus-daemon closes what it refuses itself, and serves nobody meanwhile;
 - *the log names no address whole*, whichever way it came: the host of one of the web, and of any other the
   scheme alone, since what follows `myapp://` is that program's own and may be the code its sign-in waits
   for.
@@ -1959,7 +1966,9 @@ Its limits:
   name is let go of, and a link still waiting then is not opened;
 - a program of this account's that means to can keep the sixty-four places full, so that others' links are
   refused while it does; or have the name taken from the host, which lets it be taken. Links are not
-  opened then, and nothing else of the host's suffers by it.
+  opened then, and nothing else of the host's suffers by it;
+- and it can have dbus-daemon itself stand still, host or no host: by a call to anybody who takes no
+  descriptors, with one that takes long to close. Nobody on that bus is answered then.
 
 **The stand-in entry is a workaround**, named as one: GIO has no way to be told "open links with
 this" for one process but the order of `XDG_DATA_DIRS`, so the host shadows the default browser's

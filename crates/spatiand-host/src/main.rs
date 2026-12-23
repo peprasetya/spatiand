@@ -28,6 +28,7 @@ mod appcontrol;
 mod audio;
 mod away;
 mod clipboard;
+mod closing;
 mod xwayland;
 mod compose;
 mod control;

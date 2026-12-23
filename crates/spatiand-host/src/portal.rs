@@ -674,8 +674,15 @@ impl Watch {
 
     /// The process that made a connection, by the bus's word.
     fn process_of(&mut self, connection: &str) -> Option<Connected> {
-        let m = self.bus.ask(THE_BUS, "GetConnectionCredentials", "s", text(connection), None).ok()?;
-        connected(m).ok()?
+        if self.bus.takes_descriptors {
+            let m = self.bus.ask(THE_BUS, "GetConnectionCredentials", "s", text(connection), None).ok()?;
+            return connected(m).ok()?;
+        }
+        // Without them there is the number alone. (dbus-broker hangs up on whoever asks for the other and has not
+        // said that it takes any.)
+        let m = self.bus.ask(THE_BUS, "GetConnectionUnixProcessID", "s", text(connection), None).ok()?;
+        let pid = holding(&m, "u").and_then(|mut r| r.u32()).ok()?;
+        Some(Connected { pid: i32::try_from(pid).ok()?, itself: None })
     }
 
     /// That process and those it descends from (`whose::line_of`): none, where it has gone.
@@ -735,8 +742,8 @@ impl Watch {
 /// and its number be another's by now.
 struct Connected {
     pid: i32,
-    /// The process itself, whatever has its number: a descriptor, which the bus gives from dbus 1.16 on,
-    /// where the kernel does (6.5). `None` from an older one, where there is the number alone.
+    /// The process itself, whatever has its number: a descriptor, which the bus gives (dbus-daemon from 1.16 on,
+    /// and dbus-broker) where the kernel does (6.5). `None` from an older one, where there is the number alone.
     itself: Option<OwnedFd>,
 }
 
@@ -768,7 +775,7 @@ fn connected(mut m: Msg) -> Result<Option<Connected>, String> {
     let Some(pid) = pid else { return Ok(None) };
     let itself = match descriptor {
         Some(at) if at >= m.descriptors.len() => return Ok(None),
-        Some(at) => Some(m.descriptors.swap_remove(at)),
+        Some(at) => m.descriptors.swap_remove(at).take(),
         None => None,
     };
     Ok(Some(Connected { pid, itself }))
@@ -1028,7 +1035,7 @@ impl Service {
     /// there ([`Door`]). Whether there may be another at once.
     fn go_to_the_bus(&mut self) -> bool {
         let why = |bus: &Bus| bus.gone().map(io::Error::to_string).unwrap_or_default();
-        if self.watch.to_bus.is_lost() {
+        if self.watch.to_bus.is_lost(&self.watch.bus) {
             self.lost = Some(why(&self.watch.bus));
         }
         if self.watch.to_bus.is_due() {
@@ -1055,7 +1062,7 @@ impl Service {
     fn log_the_loss(&mut self, and: &str) {
         let Some(lost) = self.lost.take() else { return };
         if let Some(more) = self.sparing.say(Instant::now()) {
-            log::warn!("portal: the session bus has closed this host's connection ({lost}); {and}{more}");
+            log::warn!("portal: the connection to the session bus is gone ({lost}); {and}{more}");
         }
     }
 
@@ -1100,7 +1107,7 @@ impl Service {
                 Ok(None) => return false,
                 Err(_) => {
                     // Nobody tells of a desktop any more, until there is another ([`Watch::sessions`]).
-                    self.to_look |= self.watch.to_system.is_lost();
+                    self.to_look |= self.watch.to_system.is_lost(&self.watch.system);
                     return false;
                 }
             }
@@ -1799,8 +1806,9 @@ pub fn check() -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::bus::{played, played::{Place, Starting}, IN_A_ROW};
+    use crate::closing;
     use crate::displays::played::Serving;
-    use crate::notifications::{Conn, Target, BUS, BUS_PATH, CALL};
+    use crate::notifications::{encode, Conn, Target, BUS, BUS_PATH, CALL};
     use std::os::unix::net::UnixListener;
     use std::path::Path;
 
@@ -2966,11 +2974,13 @@ mod tests {
         /// What it was asked, and with which flags for a name.
         asked: Vec<String>,
         flags: Vec<u32>,
+        /// Whether the host takes descriptors on this connection.
+        hands_over: bool,
     }
 
     impl Daemon {
         fn on(conn: Conn, id: &'static str, host: &'static str) -> Daemon {
-            Daemon { conn, id, host, has_it: false, theirs: None, environment: None, silent: false, sessions: Arc::default(), asked: Vec::new(), flags: Vec::new() }
+            Daemon { conn, id, host, has_it: false, theirs: None, environment: None, silent: false, sessions: Arc::default(), asked: Vec::new(), flags: Vec::new(), hands_over: true }
         }
 
         /// The system's, on a thread of its own, until the host's end closes.
@@ -3086,7 +3096,12 @@ mod tests {
                     code.u(1);
                     ("u", code)
                 }
+                "GetConnectionUnixProcessID" => {
+                    code.u(std::process::id());
+                    ("u", code)
+                }
                 "GetConnectionCredentials" => {
+                    assert!(self.hands_over);
                     let theirs = self.theirs.filter(|(theirs, _)| first_string(m) == *theirs);
                     ("a{sv}", credentials(theirs.map_or(std::process::id(), |(_, pid)| pid), None))
                 }
@@ -3162,7 +3177,7 @@ mod tests {
     /// test gives out, and with none to come there is no bus.
     fn on_played_buses(to_system: Door, displays: Displays) -> (Portal, impl FnMut(&'static str, &'static str) -> Daemon) {
         let (to, connections) = channel();
-        let to_bus = Door::new(Box::new(move |_| connections.recv().map_err(|_| io::ErrorKind::ConnectionRefused.into())), Vec::new(), on_the_session_bus);
+        let to_bus = Door::new(Box::new(move |_, _| connections.recv().map_err(|_| io::ErrorKind::ConnectionRefused.into())), Vec::new(), true, on_the_session_bus);
         let portal = Portal::on(Watch::new(to_bus, to_system, displays)).unwrap();
         let connect = move |id, host| {
             let (ours, theirs) = played::pair();
@@ -3174,7 +3189,7 @@ mod tests {
 
     /// The way to a bus that is not here.
     fn nowhere() -> Door {
-        Door::new(Box::new(|_| Err(io::ErrorKind::NotFound.into())), Vec::new(), |_, _| Ok(()))
+        Door::new(Box::new(|_, _| Err(io::ErrorKind::NotFound.into())), Vec::new(), false, |_, _| Ok(()))
     }
 
     /// The next link, as the main loop has it.
@@ -3240,7 +3255,7 @@ mod tests {
             let heard = [bus.response(), bus.response()];
             (heard, bus)
         });
-        let mut again = Bus::open(ours, None, None).unwrap();
+        let mut again = Bus::open(ours, true, None, None).unwrap();
         on_the_session_bus(&mut again, None).unwrap();
         stage.service.begin_again(again);
         let (heard, mut bus) = bus.join().unwrap();
@@ -3310,11 +3325,17 @@ mod tests {
         };
         assert!(line().starts_with("\0AUTH EXTERNAL "));
         (&stream).write_all(b"OK 0123456789abcdef\r\n").unwrap();
-        assert_eq!(line(), "NEGOTIATE_UNIX_FD\r\n");
-        (&stream).write_all(b"AGREE_UNIX_FD\r\n").unwrap();
-        assert_eq!(line(), "BEGIN\r\n");
+        let mut next = line();
+        let hands_over = next == "NEGOTIATE_UNIX_FD\r\n";
+        if hands_over {
+            (&stream).write_all(b"AGREE_UNIX_FD\r\n").unwrap();
+            next = line();
+        }
+        assert_eq!(next, "BEGIN\r\n");
         stream.set_nonblocking(true).unwrap();
-        Daemon::on(Conn::over(stream), id, host)
+        let mut bus = Daemon::on(Conn::over(stream), id, host);
+        bus.hands_over = hands_over;
+        bus
     }
 
     #[test]
@@ -3330,6 +3351,7 @@ mod tests {
         std::thread::sleep(A_WHILE);
         let mut listener = started(starting, &at);
         let mut bus = lets_in(&listener, "the first", ":1.1");
+        assert!(bus.hands_over);
         bus.asked("RequestName");
         let first = bus.link("https://one.example/");
         let asked = next(&mut portal);
@@ -3349,6 +3371,76 @@ mod tests {
         let asked = next(&mut portal);
         portal.answer(asked.id, false);
         assert_eq!(bus.response(), (path, 2));
+    }
+
+    #[test]
+    fn a_connection_with_more_on_it_than_can_be_closed_is_given_up_and_the_next_takes_nothing() {
+        let place = Place::new("takes-nothing");
+        std::fs::create_dir_all(&place.0).unwrap();
+        let at = place.0.join("bus");
+        let listener = Arc::new(started(Starting::new(&at), &at));
+        let mut stage = Stage::new();
+        stage.service.watch.to_bus = Door::to(vec![Target::Path(at)], true, on_the_session_bus);
+        // It comes to the bus, and knows there who asks.
+        let comes = |stage: &mut Stage, host| {
+            let listener = listener.clone();
+            let bus = std::thread::spawn(move || {
+                let mut bus = lets_in(&listener, "this bus", host);
+                bus.until(|m| m.member.as_deref().is_some_and(|member| member.starts_with("GetConnection")));
+                bus
+            });
+            assert!(stage.service.go_to_the_bus() && stage.service.ours());
+            assert_eq!(stage.service.watch.process_of(":1.42").map(|asks| asks.pid as u32), Some(std::process::id()));
+            bus.join().unwrap()
+        };
+        let null = std::fs::File::open("/dev/null").unwrap();
+        // Somebody hands over so many: whether that is answered, and whether the connection is still there.
+        let hands_over = |stage: &mut Stage, bus: &mut Daemon, how_many: usize| {
+            let header = Header { path: Some(OBJECT), member: Some("Ping"), sender: Some(":1.66"), ..Header::default() };
+            played::sends_with(&bus.conn, &encode(CALL, 0, 7, &header, "", &[]), &vec![null.as_raw_fd(); how_many]);
+            while let Ok(Some(heard)) = stage.service.watch.bus.next() {
+                if let Heard::Call(m) = heard {
+                    stage.service.call(&m);
+                }
+            }
+            let mut answered = false;
+            while let Ok(Some(m)) = bus.conn.next() {
+                answered |= m.reply_serial == Some(7);
+            }
+            (answered, stage.service.watch.bus.gone().is_none())
+        };
+        // As many as anybody likes, for as long as they can be closed.
+        let _apart = closing::played::apart();
+        let mut bus = comes(&mut stage, ":1.1");
+        assert!(bus.hands_over);
+        for _ in 0..20 {
+            assert_eq!(hands_over(&mut stage, &mut bus, 253), (true, true));
+        }
+        let held_up = closing::played::held_up();
+        for _ in 0..4 {
+            assert_eq!(hands_over(&mut stage, &mut bus, 15), (true, true));
+        }
+        assert_eq!(hands_over(&mut stage, &mut bus, 253), (true, false));
+        assert!(bus.conn.next().is_err(), "the bus hears of it");
+
+        // The next takes none, whatever has become of those. The one after it does again, but not while as many
+        // still wait.
+        drop(held_up);
+        let bus = comes(&mut stage, ":1.2");
+        assert!(!bus.hands_over);
+        let ends = |stage: &mut Stage, bus: Daemon| {
+            drop(bus);
+            assert!(stage.service.watch.bus.next().is_err());
+        };
+        ends(&mut stage, bus);
+        let bus = comes(&mut stage, ":1.3");
+        assert!(bus.hands_over);
+        let _held_up = closing::played::held_up();
+        for _ in 0..100 {
+            closing::later(null.try_clone().unwrap().into());
+        }
+        ends(&mut stage, bus);
+        assert!(!comes(&mut stage, ":1.4").hands_over);
     }
 
     #[test]
@@ -3416,13 +3508,13 @@ mod tests {
     fn to_logind(sessions: &Arc<Mutex<Vec<Session>>>) -> (Door, Arc<Mutex<Option<Conn>>>) {
         let (sessions, last) = (sessions.clone(), Arc::new(Mutex::new(None)));
         let connected = last.clone();
-        let connect = move |_: &dyn Fn(&UnixStream) -> bool| {
+        let connect = move |_, _: &dyn Fn(&UnixStream) -> bool| {
             let (ours, theirs) = played::pair();
             *connected.lock().unwrap() = Some(Conn::over(theirs.stream.try_clone()?));
             Daemon::on(theirs, "that bus", ":1.1").serves(&sessions);
             Ok(ours)
         };
-        (Door::new(Box::new(connect), Vec::new(), on_the_system_bus), last)
+        (Door::new(Box::new(connect), Vec::new(), false, on_the_system_bus), last)
     }
 
     #[test]
@@ -3517,12 +3609,12 @@ mod tests {
         // How often it fails yet.
         let fails = Arc::new(AtomicU32::new(1));
         let left = fails.clone();
-        let to_system = move |_: &dyn Fn(&UnixStream) -> bool| {
+        let to_system = move |_, _: &dyn Fn(&UnixStream) -> bool| {
             let fails = left.try_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok();
             assert!(!fails, "made up, for this test");
             Err(io::ErrorKind::NotFound.into())
         };
-        let (mut portal, mut connect) = on_played_buses(Door::new(Box::new(to_system), Vec::new(), |_, _| Ok(())), Displays::none());
+        let (mut portal, mut connect) = on_played_buses(Door::new(Box::new(to_system), Vec::new(), false, |_, _| Ok(())), Displays::none());
         let mut bus = connect("this bus", ":1.1");
         // The first look, after the last of what the bus is asked to tell of, fails. The name is not asked
         // for, before it is looked at again.

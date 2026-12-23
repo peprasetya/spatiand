@@ -14,9 +14,11 @@
 //! * anything else that is no call is dropped.
 //!
 //! **And nobody can have it do more than it can bear.** A message is read up to [`LONGEST`] and none sent
-//! that is longer; a descriptor that comes with it is closed, but for the bus's own; while an answer is
-//! waited for, [`KEPT`] calls are kept and the rest refused at once; and a question with a time to be
-//! answered in is given up on then, however much else arrives.
+//! that is longer; while an answer is waited for, [`KEPT`] calls are kept and the rest refused at once; and a
+//! question with a time to be answered in is given up on then, however much else arrives. What descriptors
+//! come with a message are closed, but for the bus's own, and not here, as that may take as long as their sender
+//! likes (`closing`). Where more of them wait for it than may, the connection is given up, and the one after it
+//! takes none: then the bus refuses whatever has any.
 //!
 //! **A bus that has gone is come back to when it is there again**, told by the system and by no clock
 //! ([`Door`]).
@@ -32,7 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::notifications::{authenticate, encode, Conn, Header, Msg, Target, BUS, BUS_PATH, CALL, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
+use crate::closing;
+use crate::notifications::{authenticate, encode, Came, Conn, Header, Msg, Target, BUS, BUS_PATH, CALL, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
 
 /// The longest message read whole, and the longest sent. The longest thing asked of this host is a link,
 /// and none longer than an argument of a command (128 KiB) could be opened.
@@ -50,8 +53,10 @@ const LATE: usize = 32;
 pub const IN_A_ROW: u32 = 8;
 const LASTED: Duration = Duration::from_secs(10);
 
-/// How many descriptors are taken with one message. The one that is ever asked for comes alone.
-const DESCRIPTORS: usize = 4;
+/// How many descriptors can come at once: no more are sent together (the kernel's `SCM_MAX_FD`). There has to be
+/// room for all of them, though the one that is ever asked for comes alone. The kernel closes what it has no
+/// room for, and whoever reads waits for that.
+const DESCRIPTORS: usize = 253;
 
 /// A message's flag: its receiver is not to be started for it.
 pub const NO_AUTO_START: u8 = 2;
@@ -119,12 +124,11 @@ fn polled(set: &mut [libc::pollfd], until: Option<Instant>) -> bool {
     }
 }
 
-/// Read from a stream, with the descriptors that come: [`DESCRIPTORS`] at most, and the kernel closes
-/// what is over. None is left open in a program that this host starts.
-fn with_descriptors(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+/// Read from a stream, with the descriptors that come. None is left open in a program that this host starts.
+fn with_descriptors(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize, Vec<Came>)> {
     let mut part = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
     // The one header there can be and what it says, aligned as it wants.
-    let mut control = [0u64; 2 + DESCRIPTORS * size_of::<RawFd>() / size_of::<u64>()];
+    let mut control = [0u64; 2 + (DESCRIPTORS * size_of::<RawFd>()).div_ceil(size_of::<u64>())];
     // SAFETY: a zeroed msghdr is valid, and is filled in below.
     let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
     message.msg_iov = &mut part;
@@ -146,7 +150,7 @@ fn with_descriptors(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize
             if (header.cmsg_level, header.cmsg_type) == (libc::SOL_SOCKET, libc::SCM_RIGHTS) {
                 let first = libc::CMSG_DATA(at).cast::<RawFd>();
                 let how_many = (header.cmsg_len as usize).saturating_sub(first as usize - at as usize) / size_of::<RawFd>();
-                descriptors.extend((0..how_many).map(|n| OwnedFd::from_raw_fd(first.add(n).read_unaligned())));
+                descriptors.extend((0..how_many).map(|n| Came::new(OwnedFd::from_raw_fd(first.add(n).read_unaligned()), closing::later)));
             }
             at = libc::CMSG_NXTHDR(&message, at);
         }
@@ -213,6 +217,10 @@ struct Question {
 pub struct Bus {
     /// Or why there is none.
     conn: Result<Conn, io::Error>,
+    /// Whether the bus was told that this connection takes descriptors.
+    pub takes_descriptors: bool,
+    /// It was given up, for more of them than can be closed.
+    flooded: bool,
     /// No answer is waited for any longer once this has no other end.
     pub over: Option<Arc<UnixStream>>,
     /// Nor while one of these has something to be read: for whoever would go by that sooner than by the
@@ -238,10 +246,11 @@ pub struct Bus {
 
 impl Bus {
     /// Say hello: until `until`, as for [`Bus::ask`].
-    pub fn open(conn: Conn, until: Option<Instant>, over: Option<Arc<UnixStream>>) -> Result<Bus, Failed> {
+    pub fn open(conn: Conn, takes_descriptors: bool, until: Option<Instant>, over: Option<Arc<UnixStream>>) -> Result<Bus, Failed> {
         // Read for as much as is there, and waited for only in `wait`.
         conn.stream.set_nonblocking(true).map_err(Failed::Gone)?;
-        let mut bus = Bus { over, ..Bus::on(Ok(conn), String::new()) };
+        let mut bus = Bus::on(Ok(conn), String::new());
+        (bus.over, bus.takes_descriptors) = (over, takes_descriptors);
         let hello = bus.ask(THE_BUS, "Hello", "", W::default(), until)?;
         bus.me = holding(&hello, "s")?.s()?;
         let id = bus.ask(THE_BUS, "GetId", "", W::default(), until)?;
@@ -257,6 +266,8 @@ impl Bus {
     fn on(conn: Result<Conn, io::Error>, me: String) -> Bus {
         Bus {
             conn: conn.map(|conn| conn.reading_at_most(LONGEST).reading_by(with_descriptors)),
+            takes_descriptors: true,
+            flooded: false,
             over: None,
             unless: Vec::new(),
             serial: 0,
@@ -276,9 +287,13 @@ impl Bus {
         self.conn.as_ref().err()
     }
 
-    /// And there is still none, for this.
+    /// And there is still none, or none any more, for this.
     pub fn is_gone_for(&mut self, why: io::Error) {
-        self.conn = Err(why);
+        if let Ok(Conn { stream, .. }) = std::mem::replace(&mut self.conn, Err(why)) {
+            // At once for the other end. What it still has to be read may have descriptors too.
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            closing::later(stream.into());
+        }
     }
 
     pub fn fd(&self) -> Option<RawFd> {
@@ -463,6 +478,10 @@ impl Bus {
 
     /// One message, and what it is by who sent it.
     fn hear(&mut self) -> io::Result<Option<Heard>> {
+        if self.takes_descriptors && self.conn.is_ok() && closing::behind() {
+            self.flooded = true;
+            self.is_gone_for(io::Error::other("more descriptors came on it than can be closed"));
+        }
         let next = self.conn.as_mut().map_err(|gone| the_same(gone))?.next();
         let mut m = match next {
             Ok(Some(m)) => m,
@@ -474,7 +493,7 @@ impl Bus {
             }
         };
         if !m.from_the_bus() {
-            // Closed: nothing is asked for here with one. Whoever sent them would have this host run out.
+            // Nothing is asked for here with one.
             m.descriptors.clear();
         }
         Ok(Some(match m.kind {
@@ -536,15 +555,21 @@ impl Bus {
     }
 }
 
+impl Drop for Bus {
+    fn drop(&mut self) {
+        self.is_gone_for(io::ErrorKind::NotConnected.into());
+    }
+}
+
 fn the_same(e: &io::Error) -> io::Error {
     io::Error::new(e.kind(), e.to_string())
 }
 
 // --- the way to one ---
 
-/// Goes to a bus, given what says whether its word is waited for any longer
+/// Goes to a bus: with descriptors or without, and given what says whether its word is waited for any longer
 /// (`notifications::authenticate`).
-pub type Connect = Box<dyn FnMut(&dyn Fn(&UnixStream) -> bool) -> io::Result<Conn> + Send>;
+pub type Connect = Box<dyn FnMut(bool, &dyn Fn(&UnixStream) -> bool) -> io::Result<Conn> + Send>;
 
 /// **The way to a bus, which may be away for a while.**
 ///
@@ -560,6 +585,11 @@ pub struct Door {
     connect: Connect,
     /// Where its socket is, if that is a place.
     paths: Vec<PathBuf>,
+    /// Whether its connections take descriptors: but for one after another that was flooded with them, whatever
+    /// has become of those by then, so that nobody has this host lose one connection after the other; and none
+    /// takes any while more of them wait to be closed than may.
+    descriptors: bool,
+    flooded: bool,
     /// What each connection begins with.
     start: fn(&mut Bus, Option<Instant>) -> Result<(), Failed>,
     /// As for a [`Bus`].
@@ -576,8 +606,8 @@ pub struct Door {
 }
 
 impl Door {
-    pub fn new(connect: Connect, paths: Vec<PathBuf>, start: fn(&mut Bus, Option<Instant>) -> Result<(), Failed>) -> Door {
-        Door { connect, paths, start, over: None, due: true, tried: Instant::now(), open: false, lost: 0, appearing: None }
+    pub fn new(connect: Connect, paths: Vec<PathBuf>, descriptors: bool, start: fn(&mut Bus, Option<Instant>) -> Result<(), Failed>) -> Door {
+        Door { connect, paths, descriptors, flooded: false, start, over: None, due: true, tried: Instant::now(), open: false, lost: 0, appearing: None }
     }
 
     /// The way to whichever of these is there, with descriptors or without.
@@ -587,13 +617,13 @@ impl Door {
             Target::Abstract(_) => None,
         };
         let paths = targets.iter().filter_map(place).collect();
-        let connect = move |more: &dyn Fn(&UnixStream) -> bool| {
+        let connect = move |takes_them, more: &dyn Fn(&UnixStream) -> bool| {
             Conn::first_of(&targets, |stream| {
                 stream.set_nonblocking(true)?;
-                authenticate(stream, descriptors, more)
+                authenticate(stream, takes_them, more)
             })
         };
-        Door::new(Box::new(connect), paths, start)
+        Door::new(Box::new(connect), paths, descriptors, start)
     }
 
     /// Something has happened, for which it is worth trying (again).
@@ -615,9 +645,10 @@ impl Door {
         // Before the try, so that nothing falls between the two.
         self.appearing = Appearing::at(&self.paths).map_err(|e| log::warn!("a bus's coming back will not be told of here ({e})")).ok().flatten();
         let over = self.over.clone();
-        let opened = (self.connect)(&|stream| wait_unless(over.as_deref(), &[], stream.as_raw_fd(), until)).map_err(Failed::Gone);
+        let takes_them = self.descriptors && !self.flooded && !closing::behind();
+        let opened = (self.connect)(takes_them, &|stream| wait_unless(over.as_deref(), &[], stream.as_raw_fd(), until)).map_err(Failed::Gone);
         let opened = opened.and_then(|conn| {
-            let mut bus = Bus::open(conn, until, self.over.clone())?;
+            let mut bus = Bus::open(conn, takes_them, until, self.over.clone())?;
             (self.start)(&mut bus, until)?;
             Ok(bus)
         });
@@ -638,10 +669,11 @@ impl Door {
         self.due = self.lost < IN_A_ROW;
     }
 
-    /// There is no connection (any more). Whether there was one, which is lost now: once for each.
-    pub fn is_lost(&mut self) -> bool {
+    /// There is no connection (any more). Whether there was one, this, which is lost now: once for each.
+    pub fn is_lost(&mut self, bus: &Bus) -> bool {
         let lost = std::mem::replace(&mut self.open, false);
         if lost {
+            self.flooded = bus.flooded;
             self.has_lost_one();
         }
         lost
@@ -837,8 +869,13 @@ pub mod played {
 
     /// Send this as a bus does what comes with descriptors: by itself, they with the first of it.
     pub fn sends_with(bus: &Conn, message: &[u8], descriptors: &[RawFd]) {
+        hands_over(&bus.stream, message, descriptors).unwrap();
+    }
+
+    /// The same on any stream.
+    pub fn hands_over(stream: &UnixStream, message: &[u8], descriptors: &[RawFd]) -> io::Result<()> {
         let mut part = libc::iovec { iov_base: message.as_ptr().cast_mut().cast(), iov_len: message.len() };
-        let mut control = [0u64; 32];
+        let mut control = [0u64; 2 + DESCRIPTORS.div_ceil(2)];
         // SAFETY: as in `with_descriptors`, the other way: one header is written, and what it says, into
         // `control`, which has the room.
         let sent = unsafe {
@@ -854,9 +891,13 @@ pub mod played {
             (*header).cmsg_type = libc::SCM_RIGHTS;
             (*header).cmsg_len = libc::CMSG_LEN(size) as _;
             std::ptr::copy_nonoverlapping(descriptors.as_ptr().cast::<u8>(), libc::CMSG_DATA(header), size as usize);
-            libc::sendmsg(bus.stream.as_raw_fd(), &out, 0)
+            libc::sendmsg(stream.as_raw_fd(), &out, 0)
         };
+        if sent < 0 {
+            return Err(io::Error::last_os_error());
+        }
         assert_eq!(sent, message.len() as isize);
+        Ok(())
     }
 
     /// The bus's answer to the question numbered `to`, with a descriptor.
@@ -1077,15 +1118,15 @@ mod tests {
     #[test]
     fn a_descriptor_is_the_messages_it_came_with_and_of_the_bus_alone() {
         use std::io::Read;
-        // One end is sent, and what becomes of it is seen at the other.
+        // One end is sent, as often as is wanted, and what becomes of it is seen at the other.
         let ends = || {
             let (mine, sent) = UnixStream::pair().unwrap();
             mine.set_nonblocking(true).unwrap();
             (mine, sent)
         };
         let closed = |mut mine: &UnixStream| matches!(mine.read(&mut [0]), Ok(0));
-        // Soon, and not at once: a program that another test starts has a copy of all that is open here,
-        // until it becomes that program.
+        // Soon, and not at once: another thread does that, and a program that another test starts has a copy of
+        // all that is open here, until it becomes that program.
         let soon_so = |is: &dyn Fn() -> bool| {
             let until = Instant::now() + Duration::from_secs(10);
             while !is() && Instant::now() < until {
@@ -1100,20 +1141,20 @@ mod tests {
         };
         let mut other_ends = Vec::new();
         let mut with = |message: Vec<u8>, how_many: usize| {
-            let (mine, sent): (Vec<_>, Vec<_>) = (0..how_many).map(|_| ends()).unzip();
-            sends_with(&theirs, &message, &sent.iter().map(|end| end.as_raw_fd()).collect::<Vec<_>>());
+            let (mine, sent) = ends();
+            sends_with(&theirs, &message, &vec![sent.as_raw_fd(); how_many]);
             other_ends.push(mine);
         };
         let without = |message: Vec<u8>| (&theirs.stream).write_all(&message).unwrap();
         // Between those that are whole: one too long in its body, and one in its header, which nobody
-        // knows to have any; and what is over, which nobody counts.
+        // knows to have any. And as many as can be sent at once.
         with(call(1, "/", 9), 1);
         without(call(2, "/", 9));
         with(call(3, "/", 5000), 1);
         with(call(4, &format!("/{}", "a".repeat(5000)), 9), 1);
         without(call(5, "/", 9));
         with(call(6, "/", 9), 1);
-        with(call(7, "/", 9), 3 * DESCRIPTORS);
+        with(call(7, "/", 9), DESCRIPTORS);
         with(call(8, "/", 9), 1);
         let mut heard = Vec::new();
         while let Some(m) = conn.next().unwrap() {
@@ -1123,16 +1164,16 @@ mod tests {
         assert_eq!(came, [(1, 1), (2, 0), (3, 0), (0, 0), (5, 0), (6, 1), (7, DESCRIPTORS), (8, 1)]);
         // Each has its own, and those of what is passed over are closed.
         for (m, n) in [(0, 0), (5, 3), (7, 5)] {
-            let mut its = UnixStream::from(heard[m].descriptors.pop().unwrap());
+            let mut its = UnixStream::from(heard[m].descriptors.pop().unwrap().take().unwrap());
             its.write_all(&[m as u8]).unwrap();
             let mut byte = [9];
-            (&other_ends[n][0]).read_exact(&mut byte).unwrap();
+            (&other_ends[n]).read_exact(&mut byte).unwrap();
             assert_eq!(byte, [m as u8]);
         }
-        assert!(soon_so(&|| closed(&other_ends[1][0]) && closed(&other_ends[2][0])));
-        assert!(soon_so(&|| other_ends[4].iter().filter(|end| closed(end)).count() == 2 * DESCRIPTORS));
+        assert!(soon_so(&|| closed(&other_ends[1]) && closed(&other_ends[2])));
+        assert!(!closed(&other_ends[4]));
         drop(heard);
-        assert!(soon_so(&|| other_ends.iter().flatten().all(closed)));
+        assert!(soon_so(&|| other_ends.iter().all(closed)));
 
         // On a bus, anybody's but its own are closed as they come, however many messages are kept.
         let (mut bus, theirs) = bus();
@@ -1177,6 +1218,21 @@ mod tests {
         let began = Instant::now();
         assert!(matches!(bus.next().unwrap(), Some(Heard::Call(_))));
         assert!(began.elapsed() < Duration::from_millis(500), "closing the caller's lingering descriptor held the portal for {:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_connection_ends_at_once_whatever_was_handed_over_on_it() {
+        // Nobody has read it yet: whoever closes the connection ends that too, and waits as long as it lingers.
+        let _apart = closing::played::apart();
+        let (socket, _other) = closing::played::lingers(2);
+        let (bus, mut theirs) = bus();
+        let header = Header { path: Some("/"), member: Some("M"), sender: Some(":1.9"), ..Header::default() };
+        sends_with(&theirs, &encode(CALL, 0, 7, &header, "", &[]), &[socket.as_raw_fd()]);
+        drop(socket);
+        let began = Instant::now();
+        drop(bus);
+        assert!(theirs.next().is_err(), "the other end hears of it");
+        assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
     }
 
     #[test]

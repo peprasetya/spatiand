@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::bus::{connect_at_once, Folders};
+use crate::closing;
 use crate::notifications::{self, Target};
 use crate::whose;
 
@@ -292,7 +293,10 @@ impl Displays {
                 Err(_) => return Server::new(Whose::Desktops, at),
             }
         };
-        let Some((pid, user)) = whose::peer(&stream) else { return Server::new(Whose::Desktops, at) };
+        let peer = whose::peer(&stream);
+        // And not closed here: whoever is there may have sent something that takes long to close.
+        closing::later(stream.into());
+        let Some((pid, user)) = peer else { return Server::new(Whose::Desktops, at) };
         // Before anything is asked of it by its number.
         let ends = whose::descriptor_of(pid).ok().map(Arc::new);
         // SAFETY: getuid cannot fail and touches no memory.
@@ -459,8 +463,9 @@ pub mod played {
 mod tests {
     use super::played::{until, Serving};
     use super::*;
-    use crate::bus::played::{Place, Starting};
+    use crate::bus::played::{hands_over, Place, Starting};
     use std::io::Read;
+    use std::os::fd::AsRawFd;
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixListener};
 
@@ -565,6 +570,25 @@ mod tests {
         assert!(here.1.told() && here.finds().is_none());
         drop(serving);
         assert!(here.1.known.len() == 1, "what is gone is forgotten");
+    }
+
+    #[test]
+    fn whoever_answers_at_a_display_holds_nobody_with_what_they_hand_over() {
+        let _apart = closing::played::apart();
+        let mut here = Computer::new("hands-over");
+        let listens = UnixListener::bind(here.x()).unwrap();
+        let (socket, _other) = closing::played::lingers(1);
+        // Whoever closes the connection last ends that too, unread as it is. (If it is not too late to send it.)
+        let serves = std::thread::spawn(move || {
+            let (stream, _) = listens.accept().unwrap();
+            let _ = hands_over(&stream, b"?", &[socket.as_raw_fd()]);
+            drop(socket);
+            listens
+        });
+        let began = Instant::now();
+        assert_eq!(here.finds(), Some(here.x()));
+        assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
+        serves.join().unwrap();
     }
 
     #[test]
