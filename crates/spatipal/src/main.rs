@@ -1882,7 +1882,7 @@ impl Pal {
                 }
             }
             // "Stop", "quiet", "diam": only that -- nothing is asked of the model.
-            Heard::Asked { text, .. } if ears::is_hush(&text) => {
+            Heard::Asked { text, .. } if ears::is_hush(&text, &self.settings.name) => {
                 log::info!("told to be quiet ({}): quiet", store::quoted(&text));
                 // A turn's question is let go with the rest: shown on, the next request was taken
                 // as its answer (the review of 2026-12-22). One that waited stays, silent.

@@ -180,6 +180,18 @@ impl Phrases {
         self.building.is_some()
     }
 
+    /// What was fed so far is not the start of what comes next: the next phrase begins from what
+    /// is fed from now, its first window its own (the room's noise as learnt stays). For a stretch
+    /// heard once and fed again from its beginning -- the assistant's ears hear the buddy begin
+    /// over its voice, let it go, and when sure it is them feed it again from where they began:
+    /// kept, the quarter of a second before a phrase (and half a window) were that stretch's own
+    /// end, and the phrase began with its end before its beginning (the review of 2026-12-22).
+    pub fn forget_before(&mut self) {
+        self.pre.clear();
+        self.pending.clear();
+        self.loud_run = 0;
+    }
+
     fn window_done(&mut self, window: &[i16], out: &mut Vec<Cut>) {
         let energy = window.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / window.len() as f64;
         let db = (10.0 * (energy / (32768.0 * 32768.0) + 1e-12).log10()) as f32;
@@ -477,6 +489,26 @@ mod tests {
             phrases += p.feed(&noise(1000, db, &mut seed)).len();
         }
         assert_eq!(phrases, 0);
+    }
+
+    #[test]
+    fn a_stretch_fed_again_from_its_start_begins_with_its_start() {
+        // As the assistant's ears hear the buddy begin over its voice: listened to and let go,
+        // piece by piece, then -- sure it is them -- fed again from where they began. (Pieces of
+        // 100 samples: the last window is left half full.)
+        let mut seed = 7;
+        let mut p = Phrases::new(RATE, 700);
+        let _ = p.listen(&sound(1000, -60.0, &mut seed));
+        let voice = sound(610, -20.0, &mut seed);
+        for piece in voice.chunks(100) {
+            let _ = p.listen(piece);
+            let _ = p.flush();
+        }
+        p.forget_before();
+        let mut phrases = p.feed(&voice);
+        phrases.extend(p.feed(&sound(1500, -60.0, &mut seed)));
+        assert_eq!(phrases.len(), 1);
+        assert!(phrases[0].len() >= voice.len() && phrases[0][..voice.len()] == voice[..], "the phrase begins with what was said first");
     }
 
     #[test]

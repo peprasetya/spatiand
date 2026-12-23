@@ -550,6 +550,44 @@ fn watch_mic_use() {
     });
 }
 
+/// What the room hears, into the assistant's pipe **in whole samples, or a piece not at all**:
+/// the pipe is never waited on (the capture's thread may not wait, and the assistant may be
+/// behind: then what does not fit is not heard), and a piece the pipe took only part of -- one
+/// larger than the pipe's atomic size, as the phone's and the Mac's captures hand over -- has
+/// the rest written first the next time, before anything newer. The assistant reads two bytes
+/// to a sample: the rest dropped, an odd byte out, and every sample after it would have been
+/// noise to it (the review of 2026-12-22).
+#[derive(Default)]
+struct WholeSamples {
+    /// The rest of a piece the pipe took only part of.
+    rest: Vec<u8>,
+}
+
+impl WholeSamples {
+    /// `bytes` after what was left of the last piece -- or, the pipe still full of it, not at
+    /// all. `Err` when the assistant has stopped reading.
+    fn write(&mut self, out: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Result<()> {
+        let full = |e: &std::io::Error| e.kind() == std::io::ErrorKind::WouldBlock;
+        if !self.rest.is_empty() {
+            match out.write(&self.rest) {
+                Ok(n) => drop(self.rest.drain(..n)),
+                Err(e) if full(&e) => return Ok(()),
+                Err(e) => return Err(e),
+            }
+            if !self.rest.is_empty() {
+                return Ok(());
+            }
+        }
+        match out.write(bytes) {
+            Ok(n) => self.rest.extend_from_slice(&bytes[n..]),
+            // Full: the assistant is behind; this much of the room is not heard.
+            Err(e) if full(&e) => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+}
+
 struct Ears {
     _microphone: crate::listen::Microphone,
     /// Set by the sink when the assistant stopped reading.
@@ -571,6 +609,7 @@ fn tend_ears() {
         let raw = std::os::fd::AsRawFd::as_raw_fd(&fd);
         unsafe { libc::fcntl(raw, libc::F_SETFL, libc::fcntl(raw, libc::F_GETFL) | libc::O_NONBLOCK) };
         let mut file = std::fs::File::from(fd);
+        let mut whole = WholeSamples::default();
         let sink: crate::listen::Sink = Box::new(move |samples: &[i16]| {
             if flag.load(Ordering::Relaxed) {
                 return;
@@ -586,11 +625,8 @@ fn tend_ears() {
             let level = ((10.0 * (energy + 1e-10).log10() + 55.0) / 30.0).clamp(0.0, 1.0);
             HEARD_LEVEL.store(level.to_bits(), Ordering::Relaxed);
             let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-            match std::io::Write::write(&mut file, &bytes) {
-                Ok(_) => {}
-                // Full: the assistant is behind; this much of the room is not heard.
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => flag.store(true, Ordering::Relaxed),
+            if whole.write(&mut file, &bytes).is_err() {
+                flag.store(true, Ordering::Relaxed);
             }
         });
         match crate::listen::Microphone::open(spatiand_voice::RATE, sink) {
@@ -2881,6 +2917,62 @@ mod tests {
         assert_eq!(keys_of("f5"), Some((63, false, false, false, false)));
         assert_eq!(keys_of("?"), Some((53, true, false, false, false)));
         assert_eq!(keys_of("ctrl+nothing"), None);
+    }
+
+    /// A pipe that is never waited on, which takes only part of a piece -- an odd number of
+    /// bytes, as a pipe that counts in bytes can -- and the assistant behind it now and then:
+    /// what it reads is whole samples in order, each piece given whole or not at all. (Linux's
+    /// pipes free and fill whole pages, so a piece there is cut only between two samples; a
+    /// stand-in shows what any other would do.)
+    #[test]
+    fn the_assistant_is_given_whole_samples_however_its_pipe_fills() {
+        struct Pipe {
+            read: Vec<u8>,
+            room: usize,
+        }
+        impl std::io::Write for Pipe {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.room == 0 && !bytes.is_empty() {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                let n = bytes.len().min(self.room);
+                self.read.extend_from_slice(&bytes[..n]);
+                self.room -= n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // Each sample one more than the last: a gap is a piece let go, a sample cut in two is
+        // not whole.
+        let mut next = 0u16;
+        let mut piece = |samples: usize| -> Vec<u8> {
+            (0..samples)
+                .flat_map(|_| {
+                    next = next.wrapping_add(1);
+                    next.to_le_bytes()
+                })
+                .collect()
+        };
+        let mut pipe = Pipe { read: Vec::new(), room: 1001 };
+        let mut whole = super::WholeSamples::default();
+        for round in 0..400usize {
+            whole.write(&mut pipe, &piece(160 + round % 7)).unwrap();
+            // The assistant reads an odd amount now and then, sometimes nothing for a while.
+            if round % 5 != 4 && round % 50 < 40 {
+                pipe.room += 333;
+            }
+        }
+        // It catches up: the rest of the last piece goes with the next.
+        pipe.room += 1 << 20;
+        whole.write(&mut pipe, &piece(160)).unwrap();
+        let read = &pipe.read;
+        assert_eq!(read.len() % 2, 0, "whole samples");
+        let samples: Vec<u16> = read.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        let gaps = samples.windows(2).filter(|w| w[1] != w[0].wrapping_add(1)).count();
+        assert!(samples.windows(2).all(|w| w[1] == w[0].wrapping_add(1) || w[1].wrapping_sub(w[0]) > 160), "every sample whole and in order, each gap a piece or more");
+        assert!(gaps > 0 && samples.len() > 30_000, "full at times ({gaps} gaps), and much heard ({} samples)", samples.len());
     }
 
     // --- who has the microphone (`MicJoin`): what the assistant is told, and when ---

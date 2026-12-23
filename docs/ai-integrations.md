@@ -893,7 +893,11 @@ itself holds for a yes: "Built so far", SpatiPal).
 ### Hearing and speaking
 
 - The microphone from the compositor; pauses cut phrases as in dictation; each phrase transcribed.
-  The name at the start, or a follow-up within ~8 s of an answer, makes it the assistant's.
+  The name at the start, or a follow-up within ~8 s of an answer, makes it the assistant's. The
+  room writes it into the assistant's pipe without waiting on it, in whole samples: a piece the
+  pipe took only part of has its rest written first the next time (`assist::WholeSamples`); its
+  rest dropped, an odd byte out would have made every sample after it noise (Linux's pipes cut
+  only between pages, so only a pipe that counts in bytes could; since 2026-12-23).
 - **It hears the buddy over itself, not itself** (since 2026-11-15): its own voice is taken back
   out of the microphone, and speaking over it stops it -- below, "Talking over it".
 - Speech: `voxcpm2` streamed (`stream_format: sse`, 24 kHz PCM), sentence by sentence as the
@@ -1110,8 +1114,11 @@ earliest arrival (`MicClock`, steady, no jumps for a late read). Then:
    **it stops** (`BargeIn`) -- the sentence being made is cut off at hemera, nothing waiting is
    said, and what the room has not played yet is dropped (`Voice::interrupt`, `Stream::clear`);
    the model writing the rest is stopped; what the buddy says is cut from where they began (the
-   last 0.6 s, kept) and is the next request. **Only "stop", "quiet", "shh", "diam", "cukup",
-   "berhenti" and the like** (`ears::is_hush`): it is quiet, and nothing is asked. What is heard
+   last 0.6 s, kept, and fed to the cutter afresh: what the cutter had kept of that same stretch,
+   heard and let go, came before its beginning until 2026-12-23, `Phrases::forget_before`) and is
+   the next request. **Only "stop", "quiet", "shh", "diam", "cukup", "berhenti" and the like**,
+   with the pal's own name or none (`ears::is_hush`; it took "pixel" whatever the pal was called):
+   it is quiet, and nothing is asked. What is heard
    after it stopped is checked against what it had been saying (`ears::not_its_own`): mostly its
    own words (three in four of the longer ones) and it is not asked at all; its own words at the
    start ("...a woman named Mera. Wait, what is the capital of France?") are left out -- a
@@ -2343,6 +2350,36 @@ hum, one word shouted), as SpatiPal hears them:
   nobody (`APPLICATIONS`); "spatial" and "spotty" are its name only after a greeting or set apart.
   Of 72 sentences that only sound near, 7 wake it (20 with the old rule; Pixel 0).
 - `made_up()`'s other guards, the answers awaited and the follow-ups are as they were.
+
+**"Spati, ..." alone, its "S" unheard (2026-12-23).** On the Beam Pro and the desk a made-up voice's
+"Spati, ..." was missed, written "Fatih," and "Fadi,"; "Hey Spati" was heard. Said first, the
+name's "S" is faint (in these voices 12 to 14 dB under its vowel, and its "p" a hush before the
+vowel), and the engine may not hear it: the same 100 calls as above, cut and written as the ears do
+it with their prompt of today (the names of the room's applications in it), came back "Fatih,"
+three times and "Fati," once, all missed; "Spotty" was taken only because it is on a list. So:
+
+- **The name with its "S" unheard is its name when it is called**: "Fatih", "Fati" and "Fadi"
+  are taken as "Spotty" is (`FOR_SPATI`), after a greeting or set apart from what follows. A
+  Fatih spoken of ("Fatih is coming tomorrow") is not taken; one called ("Fadi, ...") is, as if it
+  were Spati: a colleague of that name called by it, with a pause after, is answered.
+- **And a word only near its name is a call only when it is called**, set apart or greeted,
+  where any word a letter off was before: of those 72 near sentences "Spata was a city in Greece"
+  and "Spari tenti malam, jadi enggak?" no longer wake it (5 of 72 do: "Spati" written exactly,
+  and then a piece of an application's name). Its name as it sounds still begins a request
+  however it goes on; a letter written twice is said once ("Spaati", the engine's most frequent
+  spelling). Its plural and possessive ("Pixels", "Spati's") are never it. "Oaks" greets.
+- Measured (`ears.rs`, the ignored `the_speech_engine_on_recordings_as_the_ears_hear_them`, which
+  writes recordings as the ears hear them, and `the_ears_judge_writings`, which judges what was
+  written): of the 100 calls and three more, **97** taken (92 with the rule before); of 71 sounds
+  that are no words and two everyday sentences, none; the four recordings of the install checks
+  ("Hey Spati, ...", 10 requests) and the same with "Hey" cut out, 20 of 20. The 12-22 writings
+  (that morning's prompt): 98 of 100 calls (95 before). Of the six still missed today, two are a
+  name and a request cut apart by a long pause, which the room takes as a call and its follow-up,
+  two a recording with two seconds of the voice model's rumble after "Spati." ("too few words for
+  the time"), and "Fatih Buka Browser." and "Salpati." are not taken.
+- Not measured: a person's voice, the owner's above all -- the voices are hemera's (voxcpm2); the
+  recordings that missed on the devices were not found, and no new ones were made. A recording of
+  the owner saying "Spati, ..." in a room, put through the same two tests, is what would say more.
 
 Tested: `spatiand-figure` (its shape, skeleton, moves), `store.rs` (what was Pixel's), `pack.rs`
 (what it offers), `ears.rs` (its name), `work.rs`; with the real model

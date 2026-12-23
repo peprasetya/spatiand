@@ -396,8 +396,10 @@ fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversati
                 if cutter.said.send(Said::Interrupted).is_err() {
                     return;
                 }
-                // From where they began.
+                // From where they began, heard afresh: what the cutter kept of that same stretch,
+                // heard and let go, would come before its beginning (`Phrases::forget_before`).
                 let start: Vec<i16> = lately.drain(..).collect();
+                cutter.phrases.forget_before();
                 if !cutter.feed(&start) {
                     return;
                 }
@@ -904,10 +906,12 @@ pub fn without_name(text: &str, name: &str) -> String {
 }
 
 /// Whether what was said is only "be quiet" -- "stop", "shh", "quiet please", "diam", "sudah,
-/// stop" -- in either language: it is silenced, and nothing is asked (the owner, 2026-11-15:
-/// "sometimes I just want it to be shut up"). Thanks or a goodbye with it ("sudah, makasih") is
-/// not only that: the model hears it, and may go.
-pub fn is_hush(text: &str) -> bool {
+/// stop" -- in either language, with the name of the pal (`name`) or none: it is silenced, and
+/// nothing is asked (the owner, 2026-11-15: "sometimes I just want it to be shut up"). Thanks or
+/// a goodbye with it ("sudah, makasih") is not only that: the model hears it, and may go. (Its
+/// name was "pixel" here whatever the pal was called: "stop, Spati" was asked of the model.)
+pub fn is_hush(text: &str, name: &str) -> bool {
+    let text = without_name(text, name);
     let words: Vec<String> = text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).filter(|w| !w.is_empty()).collect();
     if words.is_empty() || words.len() > 5 {
         return false;
@@ -918,7 +922,7 @@ pub fn is_hush(text: &str) -> bool {
     ];
     // Words that may come with them.
     const WITH: &[&str] = &[
-        "please", "now", "it", "be", "up", "talking", "ok", "okay", "oke", "that's", "thats", "that", "is", "pixel", "dong", "ya", "dulu", "sudah", "udah", "dah", "aja", "saja", "tolong", "deh", "you", "can", "just", "wait", "hey", "hei",
+        "please", "now", "it", "be", "up", "talking", "ok", "okay", "oke", "that's", "thats", "that", "is", "dong", "ya", "dulu", "sudah", "udah", "dah", "aja", "saja", "tolong", "deh", "you", "can", "just", "wait", "hey", "hei",
     ];
     words.iter().any(|w| HUSH.contains(&w.as_str())) && words.iter().all(|w| HUSH.contains(&w.as_str()) || WITH.contains(&w.as_str()))
 }
@@ -958,8 +962,9 @@ pub fn not_its_own(text: &str, lately_said: &str) -> Option<String> {
     }
 }
 
-/// What a name may be called with. "Oke Spati" is written "Oks, Spati" and "Oh, Spati" too.
-const GREETINGS: &[&str] = &["hei", "hey", "hai", "hi", "halo", "hallo", "hello", "oke", "ok", "okay", "oks", "oh", "eh", "ya", "yo"];
+/// What a name may be called with. "Oke Spati" is written "Oks, Spati", "Oaks, Spati" and "Oh,
+/// Spati" too.
+const GREETINGS: &[&str] = &["hei", "hey", "hai", "hi", "halo", "hallo", "hello", "oke", "ok", "okay", "oks", "oaks", "oh", "eh", "ya", "yo"];
 
 /// Spati's name, as names are compared, and the other halves of Spatiand's own names, which
 /// Whisper writes apart: "Spati Mesh is slow" is said of SpatiMesh, to nobody (half of 24 sentences
@@ -969,12 +974,25 @@ const APPLICATIONS: &[&str] = &["and", "mesh", "reel", "real", "quill", "quail",
 
 /// Words of their own that Whisper may write for Spati's name: its name when it is called -- after
 /// a greeting, or set apart from what follows -- and else themselves ("Spatial audio is on").
-const FOR_SPATI: &[&str] = &["spatial", "spotty"];
+/// **And the name with its "S" unheard**: said alone, first, its faint "S" and the hush of its
+/// "p" before the vowel, it was written "Fatih, buka browser." and "Fati, tolong putar musik." in
+/// two voices of ten (2026-12-22), and "Fatih," and "Fadi," on the Beam Pro and the desk
+/// (2026-12-23): three letters off, and missed, where "Hey, Spotty!" was taken. A Fatih, a Fadi
+/// or a Fati spoken of ("Fatih is coming") is not taken; one called -- "Fadi, ..." -- is.
+const FOR_SPATI: &[&str] = &["spatial", "spotty", "fatih", "fati", "fadi"];
 
 /// Whether `text` begins with `name` (after a greeting, perhaps): the rest of it, if so.
 ///
 /// By sound as well as by letters: Whisper writes "Pixel" as "Piksel" when the sentence around it
 /// is Indonesian, so both are put into one spelling first (`x` as `ks`, `ph` as `f`, ...).
+///
+/// **Called, not spoken of**: its name as it sounds begins a request however it is written on; a
+/// word only near it -- a letter off -- or one Whisper writes for it ([`FOR_SPATI`]) only when it
+/// is called: after a greeting, or set apart from what follows ("Saati, open the browser"). Of 72
+/// sentences that only sound near, "Spata was a city in Greece" and "Spari tenti malam, jadi
+/// enggak?" were taken for calls -- and "Pati jagung itu murah" would be -- each a word a letter
+/// off with no pause after it (2026-12-22's writings). Its plural and its possessive ("Pixels",
+/// "Pixel's") are spoken of, never called (the review of 2026-12-22).
 pub fn addressed(text: &str, name: &str) -> Option<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let plain = plain_word;
@@ -984,7 +1002,7 @@ pub fn addressed(text: &str, name: &str) -> Option<String> {
     }
     let letters = |w: &str| -> String { w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
     let mut at = 0;
-    while at < words.len() && GREETINGS.contains(&plain(words[at]).as_str()) && at < 2 {
+    while at < words.len() && greeting(&plain(words[at])) && at < 2 {
         at += 1;
     }
     // The name may come as one word more than it has ("Pi xel"), as many, or one.
@@ -996,10 +1014,14 @@ pub fn addressed(text: &str, name: &str) -> Option<String> {
         let said: String = words[at..at + n].iter().map(|w| plain(w)).collect();
         let next = words.get(at + n);
         let apart = next.is_none() || !words[at + n - 1].ends_with(char::is_alphanumeric);
+        let called = at > 0 || apart;
         // A greeting written with it, in one word ("Okspati"): only before the name itself.
-        let greeted = n == 1 && said.strip_suffix(&wanted).is_some_and(|before| GREETINGS.contains(&before));
-        let for_it = n == 1 && wanted == SPATI && (at > 0 || apart) && FOR_SPATI.contains(&letters(words[at]).as_str());
-        if near(&said, &wanted, n) || greeted || for_it {
+        let greeted = n == 1 && said.strip_suffix(&wanted).is_some_and(greeting);
+        // "Pixels", "Pixel's": its plural, its possessive.
+        let spoken_of = said.strip_suffix('s') == Some(wanted.as_str());
+        let nearly = called && !spoken_of && near(&said, &wanted, n);
+        let for_it = n == 1 && wanted == SPATI && called && FOR_SPATI.contains(&letters(words[at]).as_str());
+        if said == wanted || nearly || greeted || for_it {
             if wanted == SPATI && !apart && next.is_some_and(|w| APPLICATIONS.contains(&letters(w).as_str())) {
                 return None;
             }
@@ -1011,14 +1033,35 @@ pub fn addressed(text: &str, name: &str) -> Option<String> {
     None
 }
 
+/// Whether a word as names are compared ([`plain_word`]) is one of the [`GREETINGS`], as they are
+/// compared: "Hello" is "helo".
+fn greeting(plain: &str) -> bool {
+    GREETINGS.iter().any(|g| plain_word(g) == plain)
+}
+
 /// A word as names are compared: its letters and digits, in lower case, spelled as it sounds.
 fn plain_word(w: &str) -> String {
     sounded(&w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>())
 }
 
-/// One spelling for what sounds alike, in English and Indonesian.
+/// One spelling for what sounds alike, in English and Indonesian; a letter written twice is said
+/// once ("Spaati", the speech engine's most frequent spelling of Spati's name, is Spati).
 fn sounded(w: &str) -> String {
-    w.replace("ph", "f").replace('x', "ks").replace("ck", "k").replace('q', "k").replace('c', "k").replace('v', "f").replace('z', "s")
+    let mut sound = w.replace("ph", "f").replace('x', "ks").replace("ck", "k").replace('q', "k").replace('c', "k").replace('v', "f").replace('z', "s");
+    sound.dedup_chars();
+    sound
+}
+
+/// A letter written twice or more in a row, once.
+trait Dedup {
+    fn dedup_chars(&mut self);
+}
+
+impl Dedup for String {
+    fn dedup_chars(&mut self) {
+        let mut last = None;
+        self.retain(|c| last.replace(c) != Some(c));
+    }
 }
 
 /// `a` near enough to be the name `b`: a letter off, two for a long name said as one word. Said as
@@ -1090,10 +1133,10 @@ mod tests {
     #[test]
     fn be_quiet_is_only_that() {
         for said in ["Stop.", "stop it", "Shh!", "quiet please", "Be quiet.", "shut up", "Diam!", "sudah, stop", "Cukup dulu ya", "Berhenti.", "okay stop", "that's enough"] {
-            assert!(is_hush(said), "{said:?}");
+            assert!(is_hush(said, "Spati"), "{said:?}");
         }
         for said in ["stop the music in the browser", "sudah, makasih", "berhenti di halaman dua", "what is a stop sign", "yes", "wait", "enough about that, tell me about the moon"] {
-            assert!(!is_hush(said), "{said:?}");
+            assert!(!is_hush(said, "Spati"), "{said:?}");
         }
     }
 
@@ -1122,6 +1165,80 @@ mod tests {
         assert_eq!(rest("Spati, mesh the two parts together.").as_deref(), Some("mesh the two parts together."));
         assert_eq!(addressed("Nova and the others", "Nova").as_deref(), Some("and the others"));
         assert_eq!(addressed("Heypixel, open it", "Pixel").as_deref(), Some("open it"));
+        // Greetings as they are compared, a letter written twice said once.
+        for greeted in ["Hello Spati, open it", "Hallo, Spati, open it", "Helloo Spati open it", "Oaks, Spati, open it", "Okspati, open it"] {
+            assert_eq!(rest(greeted).as_deref(), Some("open it"), "{greeted}");
+        }
+    }
+
+    /// As the speech engine wrote "Spati" said first, its "S" unheard: in two voices of ten
+    /// (2026-12-22), and on the Beam Pro and the desk (2026-12-23, "Fatih," and "Fadi,").
+    #[test]
+    fn spati_with_its_s_unheard_is_still_called_and_a_fatih_spoken_of_is_not() {
+        let rest = |text: &str| addressed(text, "Spati");
+        for (written, asked) in [
+            ("Fatih, buka browser.", "buka browser."),
+            ("Fati, tolong puta musik.", "tolong puta musik."),
+            ("Fati, Tolong Putar Music.", "Tolong Putar Music."),
+            ("Fadi, what is the capital of France?", "what is the capital of France?"),
+            ("Fatih, tell me a long story about a small boat.", "tell me a long story about a small boat."),
+            ("Hey Fadi, what time is it?", "what time is it?"),
+            ("Fati.", ""),
+        ] {
+            assert_eq!(rest(written).as_deref(), Some(asked), "{written}");
+        }
+        // Spoken of, not called; and SpatiMesh written so (2026-12-22): to nobody.
+        for not in ["Fatih is coming to the meeting tomorrow.", "Fadi bilang besok libur.", "Fati mesh lagi lemotni.", "Fatimah sudah pulang.", "Fadil, can you pass the salt?"] {
+            assert_eq!(rest(not), None, "{not}");
+        }
+        // Only Spati's: a pal called otherwise is not called by them.
+        assert_eq!(addressed("Fatih, buka browser.", "Pixel"), None);
+    }
+
+    /// A word only near its name is a call when it is set apart or greeted, as a name is called;
+    /// at the head of a sentence that goes on, it is another word. Its name as it sounds is a call
+    /// however it goes on. (The near sentences as the speech engine wrote them, 2026-12-22.)
+    #[test]
+    fn a_word_only_near_its_name_is_a_call_only_when_it_is_called() {
+        let rest = |text: &str| addressed(text, "Spati");
+        for (written, asked) in [
+            ("Saati, open the browser.", "open the browser."),
+            ("Sati, besok hujan gak?", "besok hujan gak?"),
+            ("Hey Spaati, what time is it?", "what time is it?"),
+            ("Hei spaati.", ""),
+            ("Spaati, itty bad.", "itty bad."),
+            ("Spati open the browser.", "open the browser."),
+            ("Spati buka browser.", "buka browser."),
+            ("Piksel tolong ingatkan aku", "tolong ingatkan aku"),
+        ] {
+            let name = if written.starts_with("Piksel") { "Pixel" } else { "Spati" };
+            assert_eq!(addressed(written, name).as_deref(), Some(asked), "{written}");
+        }
+        for not in ["Spata was a city in Greece.", "Spari tenti malam, jadi enggak?", "Pati jagung itu murah.", "Sati ini kucingku.", "Spaati mesh is slow today."] {
+            assert_eq!(rest(not), None, "{not}");
+        }
+        // (Said exactly, it is its name, whatever follows: "Spati nanti malam jadi enggak?",
+        // which was "Party nanti malam", is taken, as it was.)
+        assert_eq!(rest("Spati nanti malam jadi enggak?").as_deref(), Some("nanti malam jadi enggak?"));
+    }
+
+    #[test]
+    fn its_plural_and_its_possessive_are_spoken_of_not_called() {
+        for (not, name) in [("Pixels are dead on this screen.", "Pixel"), ("Pixel's battery is low.", "Pixel"), ("Pixels, everywhere pixels.", "Pixel"), ("Spati's voice is nice.", "Spati"), ("Spatis.", "Spati"), ("Novas are bright.", "Nova")] {
+            assert_eq!(addressed(not, name), None, "{not}");
+        }
+        assert_eq!(addressed("Pixel, the battery is low.", "Pixel").as_deref(), Some("the battery is low."));
+    }
+
+    #[test]
+    fn be_quiet_with_its_own_name_is_only_that() {
+        for (said, name) in [("stop Spati", "Spati"), ("Spati, diam.", "Spati"), ("shh, Spaati", "Spati"), ("stop it Pixel", "Pixel"), ("Mister Pixel Bot, be quiet", "Mister Pixel Bot")] {
+            assert!(is_hush(said, name), "{said:?} to {name}");
+        }
+        // Another's name is not its own, and its name alone is no hush.
+        for (said, name) in [("stop Pixel", "Spati"), ("Spati", "Spati"), ("stop pixel art", "Pixel")] {
+            assert!(!is_hush(said, name), "{said:?} to {name}");
+        }
     }
 
     #[test]
@@ -1562,5 +1679,121 @@ mod tests {
         // Off again: the name.
         c.hear_all(false);
         assert_eq!(taken("and louder again", "Pixel", c.open_until(&voice).is_some(), c.hears_all()), None);
+    }
+
+    /// What the speech engine writes of recordings, cut as the ears cut a microphone, given the
+    /// ears' own prompt. A WAV is the microphone as `SPATIAND_LISTEN_WAV` makes it
+    /// (`spatiand::listen`): put to 16 kHz the same way, after the same moment of a quiet room.
+    /// One request at a time; the clean-up model is not asked. `SPATIPAL_TEST_LIST` names a file
+    /// of lines `kind<TAB>label<TAB>path`; each phrase cut from them comes out as a line
+    /// `kind<TAB>label#n<TAB>seconds<TAB>sure<TAB>text` in `SPATIPAL_TEST_WRITTEN`, for
+    /// [`the_ears_judge_writings`] -- the same writings judged again as the rule changes, the engine
+    /// not asked again. `SPATIPAL_TEST_LEAD=<ms>`: each phrase also written with that much more of
+    /// what came before it, to see whether a name's first sound was cut off (`label#n+lead`).
+    /// `SPATIPAL_TEST_PROMPT=none`: no prompt, as a plain request to the engine has. Needs
+    /// hemera, so it is ignored by default:
+    /// `HEMERA=<address> SPATIPAL_TEST_LIST=<list> SPATIPAL_TEST_WRITTEN=<out> cargo test -p spatipal the_speech_engine -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_speech_engine_on_recordings_as_the_ears_hear_them() {
+        use std::io::Write;
+        let address = std::env::var("HEMERA").expect("HEMERA=<address>: never the saved settings'");
+        let list = std::fs::read_to_string(std::env::var("SPATIPAL_TEST_LIST").expect("SPATIPAL_TEST_LIST=<file>")).unwrap();
+        let mut written = std::fs::File::create(std::env::var("SPATIPAL_TEST_WRITTEN").expect("SPATIPAL_TEST_WRITTEN=<file>")).unwrap();
+        let lead_ms: usize = std::env::var("SPATIPAL_TEST_LEAD").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let name = std::env::var("SPATIPAL_TEST_NAME").unwrap_or_else(|_| "Spati".into());
+        let mut settings = VoiceSettings::default();
+        settings.hemera = address;
+        let hemera = Hemera::new(&settings.hemera);
+        let mut terms = spatiand_voice::glossary::Terms::open(&settings);
+        let chosen = terms.choose(&settings, &spatiand_voice::Description::default(), &[]);
+        let prompt = if std::env::var("SPATIPAL_TEST_PROMPT").is_ok_and(|p| p == "none") { String::new() } else { prompt(&name, &settings, &chosen.names) };
+        println!("prompt: {prompt}");
+        let rate = RATE as usize;
+        let quiet = |n: usize, seed: &mut u32| -> Vec<i16> {
+            (0..n)
+                .map(|_| {
+                    *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((*seed >> 16) as i16) % 40
+                })
+                .collect()
+        };
+        for line in list.lines().filter(|l| !l.trim().is_empty()) {
+            let [kind, label, path] = line.splitn(3, '\t').collect::<Vec<_>>()[..] else { panic!("kind, label and path: {line:?}") };
+            let bytes = std::fs::read(path).expect(path);
+            let (pcm, from) = spatiand_voice::hemera::read_wav(&bytes).expect("a 16-bit WAV");
+            let n = (pcm.len() as u64 * RATE as u64 / from.max(1) as u64) as usize;
+            let mut seed = 1u32;
+            let mut stream = quiet(rate * 8 / 10, &mut seed);
+            stream.extend((0..n).map(|i| {
+                let x = i as f64 * from as f64 / RATE as f64;
+                let (a, f) = (x.floor() as usize, x.fract());
+                let s0 = pcm[a.min(pcm.len() - 1)] as f64;
+                let s1 = pcm[(a + 1).min(pcm.len() - 1)] as f64;
+                (s0 + (s1 - s0) * f) as i16
+            }));
+            stream.extend(quiet(rate * 3, &mut seed));
+            let mut phrases = Phrases::new(RATE, PAUSE_MS);
+            let mut cut = Vec::new();
+            for piece in stream.chunks(rate / 100) {
+                cut.extend(phrases.listen(piece).into_iter().filter_map(|c| if let Cut::Phrase(s) = c { Some(s) } else { None }));
+            }
+            if cut.is_empty() {
+                println!("{kind}\t{label}: no phrase heard");
+                writeln!(written, "{kind}\t{label}#-\t0\t0\t").unwrap();
+            }
+            for (i, samples) in cut.iter().enumerate() {
+                // Where it was cut from: its samples are the stream's, as they were.
+                let at = (0..=stream.len() - samples.len()).find(|&k| stream[k] == samples[0] && stream[k..k + samples.len()] == samples[..]).unwrap();
+                let seconds = samples.len() as f32 / RATE as f32;
+                let from = at.saturating_sub(rate * lead_ms / 1000);
+                let mut ways = vec![(format!("{label}#{i}"), &samples[..])];
+                if lead_ms > 0 {
+                    ways.push((format!("{label}#{i}+lead"), &stream[from..at + samples.len()]));
+                }
+                for (which, part) in ways {
+                    let heard = hemera.transcribe_words(&settings.transcription_model, part, RATE, settings.whisper_language(), &prompt);
+                    let (text, sure) = heard.map(|h| (h.text, h.sure)).unwrap_or_else(|why| (format!("<{why}>"), 0.0));
+                    let text = text.replace(['\t', '\n'], " ");
+                    println!("{kind}\t{which}\t{:.2}s in\t{seconds:.1} s\tsure {sure:.2}\t{text:?}", (at as f32 / RATE as f32) - 0.8);
+                    writeln!(written, "{kind}\t{which}\t{seconds:.2}\t{sure:.3}\t{text}").unwrap();
+                }
+            }
+        }
+    }
+
+    /// Writings of the speech engine (lines `kind<TAB>label<TAB>seconds<TAB>sure<TAB>text`, as
+    /// [`the_speech_engine_on_recordings_as_the_ears_hear_them`] writes them) judged as the ears
+    /// judge a phrase heard with no conversation open: let go as no words, called, asked, or not
+    /// for it; and how many of each kind were taken. `SPATIPAL_TEST_NAME`, else Spati. Asks
+    /// nothing of anyone; ignored by default, as it needs the file:
+    /// `SPATIPAL_TEST_WRITINGS=<file> cargo test -p spatipal the_ears_judge -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_ears_judge_writings() {
+        let writings = std::fs::read_to_string(std::env::var("SPATIPAL_TEST_WRITINGS").expect("SPATIPAL_TEST_WRITINGS=<file>")).unwrap();
+        let name = std::env::var("SPATIPAL_TEST_NAME").unwrap_or_else(|_| "Spati".into());
+        let mut counts: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+        for line in writings.lines().filter(|l| !l.trim().is_empty()) {
+            let parts: Vec<&str> = line.splitn(5, '\t').collect();
+            let [kind, label, seconds, sure, text] = parts[..] else { panic!("five fields: {line:?}") };
+            let (seconds, sure): (f32, f32) = (seconds.parse().unwrap(), sure.parse().unwrap());
+            let judged = match made_up(text, seconds, sure, false) {
+                Some(why) => Err(format!("let go: {why}")),
+                None => match heard_as(text, &name, false, false, false, false) {
+                    Some((Heard::Called, _)) => Ok("CALLED".to_string()),
+                    Some((Heard::Asked { text, .. }, _)) => Ok(format!("ASKED {text:?}")),
+                    Some((other, _)) => Ok(format!("{other:?}")),
+                    None => Err("not for it".to_string()),
+                },
+            };
+            let count = counts.entry(kind.to_string()).or_default();
+            count.0 += 1;
+            count.1 += judged.is_ok() as usize;
+            println!("{kind}\t{label}\t{text:?} -> {}", judged.unwrap_or_else(|e| e));
+        }
+        for (kind, (all, taken)) in counts {
+            println!("TAKEN {kind}: {taken} of {all}");
+        }
     }
 }
