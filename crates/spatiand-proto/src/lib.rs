@@ -251,8 +251,9 @@ pub mod pose {
         ///
         /// For handing to a process started by the writer rather than one that asked over
         /// Wayland: a program given the writable one could scribble over the poses every other
-        /// program is reading. Reopening through `/proc` is the one way to get a read-only
-        /// descriptor onto a memfd that is still mapped writable here.
+        /// program is reading. Reopening through `/proc` gives a read-only descriptor onto a
+        /// memfd that is still mapped writable here; where that is refused -- an Android app's
+        /// own memfd, by SELinux -- the memfd is sealed against writing instead ([`Ring::sealed`]).
         pub fn read_only(&self) -> Result<std::os::fd::OwnedFd, String> {
             use std::os::fd::{AsRawFd, FromRawFd};
             #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -269,10 +270,32 @@ pub mod pose {
                 libc::shm_open(self.name.as_ptr(), libc::O_RDONLY, 0)
             };
             if raw < 0 {
-                return Err(format!("reopening the pose channel read-only: {}", std::io::Error::last_os_error()));
+                let reopening = std::io::Error::last_os_error();
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                return self
+                    .sealed()
+                    .map_err(|e| format!("reopening the pose channel read-only: {reopening}; sealing it: {e}"));
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                return Err(format!("reopening the pose channel read-only: {reopening}"));
             }
             // SAFETY: open returned a fresh descriptor that is now ours.
             Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) })
+        }
+
+        /// The memfd sealed against writing, and a descriptor onto it to hand out.
+        ///
+        /// `F_SEAL_FUTURE_WRITE`: from now on nobody maps it for writing or writes to it, through
+        /// any descriptor -- this one included -- while the mapping the ring made before the seal
+        /// stays writable, which is all the writer needs. A reader cannot widen its mapping to
+        /// writing either. Linux 5.1 and later: the Beam Pro has 5.10, the Deck 6.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub fn sealed(&self) -> Result<std::os::fd::OwnedFd, String> {
+            use std::os::fd::AsRawFd;
+            // SAFETY: a libc call on a descriptor we own.
+            if unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_FUTURE_WRITE) } < 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            self.fd.try_clone().map_err(|e| e.to_string())
         }
 
         pub fn size(&self) -> u32 {
@@ -456,6 +479,42 @@ pub mod pose {
             // SAFETY: as above -- and it is live, not a copy.
             let seen = unsafe { read_newest(readable as *const u8) }.expect("still the same memory");
             assert_eq!(seen.sample_ns, 8);
+            // SAFETY: unmapping what was mapped above.
+            unsafe { libc::munmap(readable, size) };
+        }
+
+        // Where the room may not reopen its memfd read-only (an Android app: SELinux), the
+        // descriptor handed out is the sealed one: the same guarantees, and the writer goes on.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[test]
+        fn the_sealed_descriptor_sees_the_poses_and_cannot_change_them() {
+            use std::os::fd::AsRawFd;
+            let mut ring = Ring::new(c"test-poses").expect("ring");
+            ring.write(sample(7));
+            let sealed = ring.sealed().expect("sealed descriptor");
+            let size = channel_size();
+            // SAFETY: mapping a descriptor we own; checked against MAP_FAILED below.
+            let writable = unsafe {
+                libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE,
+                           libc::MAP_SHARED, sealed.as_raw_fd(), 0)
+            };
+            assert_eq!(writable, libc::MAP_FAILED, "a client could overwrite the poses");
+            // SAFETY: a write of one byte from a local, on a descriptor we own.
+            let wrote = unsafe { libc::pwrite(sealed.as_raw_fd(), [0u8].as_ptr() as *const libc::c_void, 1, 0) };
+            assert!(wrote < 0, "a client could write over the poses");
+            // SAFETY: as above.
+            let readable = unsafe {
+                libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ, libc::MAP_SHARED, sealed.as_raw_fd(), 0)
+            };
+            assert_ne!(readable, libc::MAP_FAILED);
+            // SAFETY: changing the protection of the mapping made above.
+            let widened = unsafe { libc::mprotect(readable, size, libc::PROT_READ | libc::PROT_WRITE) };
+            assert!(widened < 0, "a client could make its reading mapping writable");
+            // SAFETY: a mapping of `size` bytes of this channel.
+            assert_eq!(unsafe { read_newest(readable as *const u8) }.expect("the same memory").sample_ns, 7);
+            ring.write(sample(8));
+            // SAFETY: as above -- the writer's own mapping, made before the seal, still writes.
+            assert_eq!(unsafe { read_newest(readable as *const u8) }.expect("still the same memory").sample_ns, 8);
             // SAFETY: unmapping what was mapped above.
             unsafe { libc::munmap(readable, size) };
         }
