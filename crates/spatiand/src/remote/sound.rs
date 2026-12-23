@@ -198,9 +198,8 @@ struct Output {
 impl Output {
     fn start(app_id: &str, target: Option<String>, channels: u16) -> Option<Output> {
         let mut command = Command::new("pw-cat");
-        command.args([
+        command.args(spatiand_platform::pipewire::raw("pw-cat")).args([
             "--playback",
-            "--raw",
             "--format",
             "s16",
             "--rate",

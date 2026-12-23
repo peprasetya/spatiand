@@ -34,6 +34,10 @@ ureq = { version = "3.6", optional = true }
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 cpal = "0.18"
 
+# What the system's `pw-cat` knows.
+[target.'cfg(target_os = "linux")'.dependencies]
+spatiand-platform = { path = "../spatiand-platform" }
+
 # Android's decoders draw into an AImageReader's hardware buffers (`mediacodec`), as the
 # compositor's own decoders do (`spatiand-video`'s android.rs).
 [target.'cfg(target_os = "android")'.dependencies]

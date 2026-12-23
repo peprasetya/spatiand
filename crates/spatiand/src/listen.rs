@@ -32,7 +32,8 @@ impl Microphone {
             return play_file(std::path::Path::new(&file), rate, sink);
         }
         let mut child = std::process::Command::new("pw-record")
-            .args(["--raw", "--format", "s16", "--rate", &rate.to_string(), "--channels", "1", "--latency", "20ms"])
+            .args(spatiand_platform::pipewire::raw("pw-record"))
+            .args(["--format", "s16", "--rate", &rate.to_string(), "--channels", "1", "--latency", "20ms"])
             .args(["-P", "{ media.name = \"Spatiand (dictation)\" }", "-"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())

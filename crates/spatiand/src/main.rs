@@ -190,6 +190,9 @@ fn main() {
 
     let backend = std::env::var("SPATIAND_BACKEND").unwrap_or_else(|_| "winit".into());
     log::info!("starting spatiand ({backend} backend)");
+    // Asked here, off the loop that draws for the glasses, and kept: see there.
+    #[cfg(target_os = "linux")]
+    let _ = std::thread::Builder::new().name("pipewire-knows".into()).spawn(|| spatiand_platform::pipewire::raw("pw-cat"));
 
     let mut event_loop: EventLoop<Runtime> =
         EventLoop::try_new().expect("could not create an event loop");

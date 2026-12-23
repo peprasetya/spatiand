@@ -5228,6 +5228,7 @@ dependencies = [
  "png",
  "spatiand-app",
  "spatiand-ffmpeg",
+ "spatiand-platform",
  "ureq",
 ]
 

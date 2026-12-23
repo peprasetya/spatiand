@@ -275,7 +275,8 @@ fn play_once(pcm: &[i16]) -> std::io::Result<()> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut child = Command::new("pw-cat")
-        .args(["--playback", "--raw", "--format", "s16", "--rate", &RATE.to_string(), "--channels", "1", "--latency", "20ms", "-"])
+        .args(spatiand_platform::pipewire::raw("pw-cat"))
+        .args(["--playback", "--format", "s16", "--rate", &RATE.to_string(), "--channels", "1", "--latency", "20ms", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -1632,7 +1632,7 @@ fn check() {
             "  their sound, and the microphone:    {}",
             if !(found("pw-record") && found("pw-cat") && found("pw-dump")) {
                 "no -- PipeWire's pw-record, pw-cat and pw-dump are not all installed"
-            } else if !spatiand_platform::pipewire::knows("pw-cat", &["-P", "{}"]) {
+            } else if !spatiand_platform::pipewire::knows("pw-cat", &["-P", "{}"]).unwrap_or(false) {
                 "no -- this PipeWire is too old, 0.3.52 is the first that can"
             } else {
                 "yes"

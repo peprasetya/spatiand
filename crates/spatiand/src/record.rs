@@ -535,8 +535,7 @@ fn record(
 /// sink is playing rather than a source.
 fn capture(target: &str, monitor: bool, channels: usize, ring: Arc<Ring>) -> Result<Child, String> {
     let mut command = Command::new("pw-record");
-    command.args([
-        "--raw",
+    command.args(spatiand_platform::pipewire::raw("pw-record")).args([
         "--format",
         "f32",
         "--rate",

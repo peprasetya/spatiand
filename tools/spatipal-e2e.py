@@ -3523,12 +3523,15 @@ def main():
         graph = os.path.join(stand_ins, "graph.json")
         open(graph, "w").write("[]")
         open(os.path.join(stand_ins, "host", "pw-dump"), "w").write(f'#!/bin/sh\ncat "{graph}"\n')
-        # The host's own microphone is the real pw-cat, which finds no PipeWire: a line for each start.
+        # The host's own microphone is the real pw-cat, which finds no PipeWire: a line for each start
+        # (and none for when it is only asked what it knows).
         made = os.path.join(stand_ins, "made")
-        open(os.path.join(stand_ins, "host", "pw-cat"), "w").write(f'#!/bin/sh\necho >> "{made}"\nexec /usr/bin/pw-cat "$@"\n')
+        open(os.path.join(stand_ins, "host", "pw-cat"), "w").write(f'#!/bin/sh\ncase "$*" in *--version) ;; *) echo >> "{made}";; esac\nexec /usr/bin/pw-cat "$@"\n')
         open(os.path.join(stand_ins, "device", "pw-record"), "w").write(
             "#!/usr/bin/env python3\n# A room's quiet, 16 kHz mono 16-bit, in real time: what the device's microphone would give.\n"
-            "import random, struct, sys, time\nout, due = sys.stdout.buffer, time.time()\nwhile True:\n"
+            "# Asked for its version, with the options the room means to use, it knows them.\n"
+            "import random, struct, sys, time\nif sys.argv[-1] == '--version': sys.exit(0)\n"
+            "out, due = sys.stdout.buffer, time.time()\nwhile True:\n"
             "    out.write(struct.pack('<160h', *[random.randint(-40, 40) for _ in range(160)]))\n    out.flush()\n"
             "    due += 0.01\n    time.sleep(max(0.0, due - time.time()))\n")
         for tool in ("host/pw-dump", "host/pw-cat", "device/pw-record"):

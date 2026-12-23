@@ -219,8 +219,8 @@ fn record(tx: tokio::sync::mpsc::Sender<Vec<u8>>) -> Result<Recording, String> {
     // thread of its own -- a child's pipe is a blocking read, and blocking here would stop
     // everything else this runtime is doing.
     let mut child = Command::new("pw-record")
+        .args(spatiand_platform::pipewire::raw("pw-record"))
         .args([
-            "--raw",
             "--format",
             RECORDED.0,
             "--rate",

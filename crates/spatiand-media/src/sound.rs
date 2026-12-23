@@ -477,7 +477,8 @@ impl Sound {
         let map = channel_names(channels).join(",");
         let rate = 48_000u32;
         let mut child = std::process::Command::new("pw-cat")
-            .args(["--playback", "--raw", "--format", "f32", "--rate", &rate.to_string(), "--channels", &channels.to_string()])
+            .args(spatiand_platform::pipewire::raw("pw-cat"))
+            .args(["--playback", "--format", "f32", "--rate", &rate.to_string(), "--channels", &channels.to_string()])
             .args(["--channel-map", &map, "--latency", "40ms", "--media-role", "Movie", "-"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())

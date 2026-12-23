@@ -351,9 +351,9 @@ struct Player {
 impl Player {
     fn start() -> Option<Self> {
         let child = Command::new("pw-cat")
+            .args(spatiand_platform::pipewire::raw("pw-cat"))
             .args([
                 "--playback",
-                "--raw",
                 "--format",
                 "s16",
                 "--rate",
