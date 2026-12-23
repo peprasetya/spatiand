@@ -126,6 +126,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     micuse    another application records (SPATIAND_MIC_USE stands in for the system's watcher):
               the room gives the assistant none of the microphone, the window says why; after, it
               hears again
+    callhearing  its name alone with the buddy already speaking again: no "Yes?" over them; its name
+              alone and then quiet: "Yes?"
     talkwhile asked by name, the answer slow to come, and a word to a colleague a moment later
               without the name: not taken, and the answer given as asked
     micmid    the microphone taken in the middle of a phrase and given back before its end: what
@@ -3585,6 +3587,24 @@ def main():
         # began to listen is some seconds more after `began`.)
         check(f"micuse: nothing said meanwhile was sent to be written down, and what was said after was (at {heard} s)", bool(heard) and min(heard) > 24)
 
+    # ---- callhearing: its name alone, and the buddy already speaking again: no "Yes?" over
+    # them -- it said one, over what they went on to say, until 2026-12-23; its name alone, and
+    # then quiet: "Yes?". (Listening off: the ears are the test's hook, no microphone opened.)
+    if want("callhearing"):
+        pipe = heard_pipe("callhearing")
+
+        def called_twice(c):
+            if log_has(c["pal_log"], "holds the session"):
+                time.sleep(1)
+                tell_heard(pipe, "hearing", "called")
+                time.sleep(3)
+                tell_heard(pipe, "quiet", "called")
+        run("callhearing", ["wait:10", "window:Spati", f"dump:{p('callhearing', 'after')}"], script=[], clients=(),
+            pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=called_twice, settings={"spoken": True})
+        yes = [l for l in pal_lines("callhearing", "voice: sentence") if "Ya?" in l or "Yes?" in l]
+        check(f"callhearing: its name with the buddy speaking again, no Yes? over them; then quiet, one ({[l[-40:] for l in yes]}, {len(pal_lines('callhearing', 'test: heard'))} told)",
+              len(yes) == 1 and len(pal_lines("callhearing", "test: heard")) == 4)
+
     # ---- micmid: the microphone taken in the middle of what the buddy says, and given back
     # before its end: what was being heard is forgotten, and what is heard as it comes back is
     # not taken -- it was for whoever had it. Before 2026-12-23 the start was finished with what
@@ -3608,7 +3628,9 @@ def main():
         check(f"micmid: what was being heard when the microphone was taken is forgotten ({len(forgot)})", len(forgot) == 1)
         check(f"micmid: what was heard as it came back is let go ({len(let_go)})", len(let_go) >= 1)
         check(f"micmid: no phrase joined the start before it with what came after (written: {lengths} s)", any(x < 1.8 for x in lengths) and not any(1.8 <= x < 3.6 for x in lengths))
-        check(f"micmid: what was said before and long after is taken ({len(taken)})", len(taken) == 2)
+        # (Before and long after: the first, and the third -- and the fourth, heard since its own
+        # silent voice no longer deafens the ears, item 3 of 2026-12-22's review.)
+        check(f"micmid: what was said before and long after is taken ({len(taken)})", len(taken) >= 2)
 
     # ---- talkwhile: asked by name, the answer slow to come, and a word to a colleague a moment
     # later without the name: not taken -- it replaced the request until 2026-12-23 -- and the

@@ -444,7 +444,8 @@ fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversati
         }
         let at = Instant::now();
         let mut samples: Vec<f32> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
-        let speaking = voice.busy();
+        // Its voice heard, or its echo still in the room: not merely busy (`Voice::audible`).
+        let speaking = voice.audible();
         let blocks = {
             let played = played.lock().unwrap();
             if let Some((room, clock)) = room.as_mut() {
@@ -485,8 +486,8 @@ fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversati
                 }
             }
             if speaking && !over_it {
-                // Its own voice in the room, or about to be: what is heard then is let go unless
-                // it is the buddy over it. Still fed, so the room's noise goes on being learnt.
+                // Its own voice in the room: what is heard then is let go unless it is the buddy
+                // over it. Still fed, so the room's noise goes on being learnt.
                 lately.extend(&clean);
                 while lately.len() > RATE as usize * 6 / 10 {
                     lately.pop_front();
@@ -1651,6 +1652,79 @@ mod tests {
         let phrases = said.iter().filter_map(|s| if let Said::Phrase { samples, .. } = s { Some(samples.len() as f32 / RATE as f32) } else { None }).collect();
         let gone = said.iter().position(|s| matches!(s, Said::Gone)).is_some_and(|g| said.iter().position(|s| matches!(s, Said::Phrase { .. })).is_none_or(|p| g < p));
         (phrases, gone)
+    }
+
+    /// Its voice is the room's only while it is heard and a moment after: not while a sentence is
+    /// being made, nor after a hush of a voice that said nothing.
+    #[test]
+    fn its_voice_is_the_rooms_only_while_it_is_heard() {
+        let voice = Voice::to_nobody();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!voice.audible());
+        voice.hush_and_wait();
+        assert!(!voice.audible(), "hushed while it said nothing");
+        // A line waiting for its sound: busy, and nothing heard.
+        voice.pretend_waiting(true);
+        assert!(voice.busy() && !voice.audible());
+        voice.pretend_waiting(false);
+        // Its sound played: heard while it plays and a moment after, then not.
+        voice.sound_of(1.0);
+        let began = Instant::now();
+        while !voice.speaking() && began.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(voice.speaking() && voice.audible());
+        while voice.speaking() && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(voice.audible(), "its echo may still be in the room");
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!voice.audible());
+    }
+
+    /// The ears as they run, the buddy speaking while a sentence of its own is being made and
+    /// nothing of it is heard yet: what they say is cut and written, as at any other time (it was
+    /// let go: the ears were deaf for as long as the voice was busy). How many phrases were cut.
+    fn heard_while_a_sentence_is_made() -> usize {
+        use std::io::Write;
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        voice.pretend_waiting(true);
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let microphone = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+        let (said_tx, said_rx) = channel();
+        let conversation = Arc::new(Conversation::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let ears = {
+            let (voice, conversation, stopped) = (voice.clone(), conversation.clone(), stopped.clone());
+            std::thread::spawn(move || cut(microphone, voice, conversation, stopped, said_tx, None))
+        };
+        let buddy = SimulatedRoom::voice(1.5, 120.0, 5, RATE);
+        let mut seed = 5u32;
+        let mut room: Vec<i16> = (0..RATE as usize * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((seed >> 16) as i16) % 40
+            })
+            .collect();
+        for (i, s) in buddy.iter().enumerate() {
+            room[RATE as usize + i] += (s * 0.8 * 32768.0) as i16;
+        }
+        let started = Instant::now();
+        for (k, samples) in room.chunks(RATE as usize / 50).enumerate() {
+            if let Some(wait) = (started + Duration::from_secs_f64(k as f64 / 50.0)).checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            writer.write_all(&samples.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
+        drop(writer);
+        ears.join().unwrap();
+        said_rx.try_iter().filter(|s| matches!(s, Said::Phrase { .. })).count()
+    }
+
+    #[test]
+    fn the_buddy_is_heard_while_a_sentence_of_its_own_is_being_made() {
+        assert_eq!(heard_while_a_sentence_is_made(), 1);
     }
 
     #[test]

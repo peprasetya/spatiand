@@ -1832,8 +1832,12 @@ impl Pal {
                 self.here_now();
                 let _ = self.app.room_ask(&json!({"do": "avatar", "wave": true}).to_string(), channel().0);
                 // Its name alone: it answers, and listens for what comes next without it --
-                // attentive, not smiling as after an answer.
-                self.voice.say(if self.ai.dictation.languages.iter().any(|l| l == "id") { "Ya?" } else { "Yes?" });
+                // attentive, not smiling as after an answer. Not while they are speaking again
+                // already: its "Yes?" over what they say next was spoken over (the review of
+                // 2026-12-22); they go on, and it listens.
+                if self.ear != Ear::Hearing {
+                    self.voice.say(if self.ai.dictation.languages.iter().any(|l| l == "id") { "Ya?" } else { "Yes?" });
+                }
                 self.conversation.touch();
                 self.finished_at = None;
             }
@@ -3517,6 +3521,8 @@ fn test_heard(fifo: std::path::PathBuf, heard: Sender<Heard>, wake: impl Fn() + 
             let told = match line.split_once(':') {
                 _ if line == "interrupted" => Heard::Interrupted,
                 _ if line == "called" => Heard::Called,
+                _ if line == "hearing" => Heard::Ear(Ear::Hearing),
+                _ if line == "quiet" => Heard::Ear(Ear::Quiet),
                 Some(("asked", words)) => Heard::Asked { text: words.trim().to_string(), ended: Instant::now(), follow_up: true },
                 Some(("reply", words)) => Heard::Reply { text: words.trim().to_string(), ended: Instant::now() },
                 _ => {

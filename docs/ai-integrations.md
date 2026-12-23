@@ -1119,8 +1119,13 @@ something like screen capture. The priority is what the user see... the hidden t
 or the other application -- become additional information if they are related to the question."
 
 **Talking over it** (`spatiand_voice::echo`, `crates/spatipal/src/ears.rs`). The microphone stays
-open while it speaks. **One design for every platform, in SpatiPal, against the exact samples it
-plays**: each 50 ms slice handed to the room is kept with the moment it is to be heard
+open while it speaks. **What the room says is taken for its voice only while its voice is heard**,
+and a third of a second after (`Voice::audible`): busy and silent -- a sentence being made, a line
+waiting for the model -- the ears hear as at any other time (since 2026-12-23: they were deaf for as
+long as it was busy, and what the buddy went on to say after its name, while its "Yes?" was being
+made, was let go). Its name alone gets no "Yes?" when the buddy is speaking again already: they go
+on, and it listens (the rig's `callhearing`). **One design for every platform, in SpatiPal, against
+the exact samples it plays**: each 50 ms slice handed to the room is kept with the moment it is to be heard
 (`echo::Played`), and the microphone is put on the same timeline by counting its samples from the
 earliest arrival (`MicClock`, steady, no jumps for a late read). Then:
 

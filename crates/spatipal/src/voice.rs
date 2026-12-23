@@ -311,6 +311,16 @@ impl Voice {
         now < self.shared.quiet_at.load(Ordering::Relaxed)
     }
 
+    /// Whether its voice is heard now, or was a moment ago -- its echo may still be in the room:
+    /// the ears take the room for its voice then and only then. Busy and silent -- a sentence
+    /// being made, a line waiting for the model -- they hear it as at any other time: deaf for as
+    /// long as it was busy, what the buddy went on to say after its name, while its "Yes?" was
+    /// being made, was let go (the review of 2026-12-22).
+    pub fn audible(&self) -> bool {
+        let now = self.shared.epoch.elapsed().as_millis() as u64;
+        now < self.shared.quiet_at.load(Ordering::Relaxed) + 350
+    }
+
     /// When the last thing it said will have been heard by, if it said anything: a follow-up
     /// without the name counts from then.
     pub fn quiet_at(&self) -> Option<Instant> {
