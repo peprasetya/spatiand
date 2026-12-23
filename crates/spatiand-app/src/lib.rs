@@ -384,6 +384,8 @@ pub struct App {
     /// When the look was last looked at, only where those files cannot be watched: then once a
     /// second, as before.
     look_checked: Instant,
+    /// The look not read yet: read at the first wait, for what changed while the application started.
+    look_first: bool,
     /// The AI settings' file, read again when it changed: [`Event::AiSettings`].
     ai: ai::Watch,
 }
@@ -408,7 +410,7 @@ impl App {
         let (waker, woken) = wake::pair()?;
         wake::set_first(&waker);
         let watched = vec![woken.fd()];
-        let mut app = App { app_id, wire, queue, gl: None, windows: HashMap::new(), watched, waker, woken, settings: None, look_checked: Instant::now(), ai };
+        let mut app = App { app_id, wire, queue, gl: None, windows: HashMap::new(), watched, waker, woken, settings: None, look_checked: Instant::now(), look_first: true, ai };
         ui::theme::set_dark(look::platform_dark());
         // Once round, so the mode is the compositor's word and not this crate's guess by the
         // time anything is decided on it.
@@ -1025,7 +1027,11 @@ impl App {
         let events = std::mem::take(&mut self.wire.events);
         let mut events = sizes_asked_anew(events, |window| self.wire.shape_of(window).or_else(|| self.windows.get(&window).map(|w| w.0)));
         let changed = self.settings.as_ref().is_some_and(|s| s.changed());
-        let due = self.look_checked.elapsed() >= look::EVERY;
+        // Watched, the look is read when its files change, and at the first wait; it was read
+        // again besides each second that the loop happened to be awake -- by SpatiReel's film,
+        // thirty times in thirty seconds, with nothing changed. Not watched: each second, as before.
+        let due = self.look_checked.elapsed() >= look::EVERY && (!watching || self.look_first);
+        self.look_first = false;
         if changed || due {
             self.look_checked = Instant::now();
             let dark = look::platform_dark();
