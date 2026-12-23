@@ -18,6 +18,7 @@
 //! Only step 3 knows about audio buffers, and only step 2 knows about anything outside the
 //! process. Step 1 is pure and is tested as such.
 
+pub mod cushion;
 pub mod ears;
 pub mod hrtf;
 #[cfg(all(feature = "server", target_os = "linux"))]

@@ -633,23 +633,53 @@ bounds the delay. What remains is a counter for gaps over 250 ms, which are gaps
 **It crackled after a pause** (2026-12-23). What lay in the pipe was what had gathered there while
 `pw-cat` started. The host sends nothing during silence, so after any pause there was nothing left, and
 a `pw-cat` that is given its sound as it arrives never comes to be ahead of it: the rest of a video, and
-whatever an application played within a minute of its last sound, had gaps for as long as it went on. So a
-sound that finds nothing before it begins with 60 ms in hand now, silence as far as it has not come yet;
-what a stall of the link held back counts for that, and is not put off any further. The first sound of a
-`pw-cat` begins with 40, since the rest gathers while it starts, as before: by how long that took, a first
-sound was 44 to 121 ms late, until its first pause. Measured in a room and a host with a PipeWire each, a
-tone of five seconds, three of nothing and twenty more, over the links described under the buddy's
-microphone:
+whatever an application played within a minute of its last sound, had gaps for as long as it went on: 85
+in twenty seconds on a cable, 402 ms of them. So a sound that finds nothing before it begins with 60 ms
+in hand now, silence as far as it has not come yet; what a stall of the link held back counts for that,
+and is not put off any further. The first sound of a `pw-cat` begins with 40, since the rest gathers while
+it starts, as before: by how long that took, a first sound was 44 to 121 ms late, until its first pause.
+On a cable 40 ms do; over the wireless link they left 9 gaps and 50 left 7.
+
+**And a stall of the link put it off for good** (2026-12-23). What had been held back came after all and
+was played as it was, so all that followed was late by as much as had been missed, until the next pause.
+A film's sound has none, and its picture is on time again within two tenths of a second. Now there is
+never more than 150 ms in hand, in the pipe and before it: where there would be, the oldest is left out,
+in whole frames and in one piece, until 60 are left. It never catches up by being played faster. So after
+any stall the sound is at most 90 ms later than it was.
+
+That is what it takes, and no more. What is in hand swings by itself, with how late the link brings each
+piece and with how much is handed over at a time at either end: by up to 60 ms over the wireless link
+(reckoned: 200 sounds with each of 15 such ends), and with less room a sound would be cut without any
+stall. Another 21 ms are a page of stereo that `pw-cat` may have read and not played yet, which cannot be
+seen from here. And the sound falls behind the picture by what it is later than that: ITU-R BT.1359 has
+this noticed from 125 ms on. The picture is late as well, by the link, by its coding and by a frame or two
+of the display, some 40 ms, which is reckoned and not measured on a device. So the sound is behind it by
+25 to 45 ms as a rule, and by some 110 after a stall at the worst.
+
+Measured with `tools/remote-sound-e2e.py`, a room and a host with a PipeWire each: a tone of five seconds,
+three of nothing and twenty more, over the links described under the buddy's microphone; and over one that
+lets nothing pass for 100 ms every three seconds, as where a radio looks for other networks. By itself, and
+beside a window that changes with every frame, some 20 Mbit/s. How late it is, is told once each stall is
+over:
 
 | | gaps in the 20 s, before | missing | later than the application plays it | gaps since | missing | later |
 |---|---|---|---|---|---|---|
-| cable | 85 | 402 ms | 36 ms | none | none | 67 ms |
-| wireless | 29 | 167 ms | 58 ms | 1 | 34 ms | 64, then 96 ms |
-| and stalls | 5 | 301 ms | 87 to 285 ms | 1 | the stall | 294 ms |
+| cable | none | none | 68 ms | none | none | 65 ms |
+| beside the window | none | none | 63 ms | none | none | 67 ms |
+| wireless | none | none | 80 ms | none | none | 85 ms |
+| beside the window | none | none | 74 ms | none | none | 72 ms |
+| 250 ms stalls | 1 | 249 ms | 313 ms | 7 | 1452 ms | 70 to 139 ms |
+| beside the window | 3 | 216 ms | 301 to 307 ms | 8 | 1526 ms | 95 to 149 ms |
+| 100 ms stalls | 2 | 71 ms | 123, then 148 ms | 6 | 357 ms | 69 to 129 ms |
 
-In the five seconds before the pause there were 11 gaps on the wireless link, and none since. On a cable
-40 ms do, over the wireless link they left 9 gaps and 50 left 7. The phone and the Mac wait for 150 ms of
-a sound before they play it, and have not had this.
+**So a stall that comes again is heard again**, each of the seven for some 200 ms. Before, the sound was
+late enough after the first to ride out the others.
+
+It neither drifts nor goes on leaving something out: over ten minutes of the wireless link it stood at 76
+to 77 ms, with one gap of 5 ms; and over ten minutes with 200 stalls there were 200 gaps, one for each and
+202 ms long on average, and it was 95 to 104 ms late by the minute, in the last as in the first. The copy
+that a recording's surround track gets of a sound without a window was 0 ms apart from it, on the cable and
+through seven stalls.
 
 ## Resizing a window resizes the application — 2026-09-20
 
