@@ -2953,7 +2953,35 @@ mod away_tests {
         state: Spatiand,
     }
 
+    /// **What a room needs of its surroundings, where the system has none of it**: a Mac has no
+    /// runtime folder for the room's socket and no keyboard layouts, and the app says where its own
+    /// are before it makes the room (`mac::prepare`, crates/spatiand-mac). The same here, once, for
+    /// what is not said already: without it every test of a room failed on a Mac in
+    /// `Spatiand::new` -- "failed to create keyboard: BadKeymap", then "could not open a wayland
+    /// socket" (2026-12-24, the first time they were run there).
+    #[cfg(target_os = "macos")]
+    fn surroundings() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+                let dir = std::env::temp_dir().join("spatiand-tests-runtime");
+                let _ = std::fs::create_dir_all(&dir);
+                std::env::set_var("XDG_RUNTIME_DIR", &dir);
+            }
+            if std::env::var_os("XKB_CONFIG_ROOT").is_none() {
+                let layouts = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../mac/xkbcommon/out/xkb"));
+                if layouts.join("rules/evdev").exists() {
+                    std::env::set_var("XKB_CONFIG_ROOT", layouts);
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn surroundings() {}
+
     fn room() -> Room {
+        surroundings();
         let event_loop = smithay::reexports::calloop::EventLoop::<'static, crate::Runtime>::try_new().expect("an event loop");
         let mut display = smithay::reexports::wayland_server::Display::<Spatiand>::new().expect("a display");
         let state = Spatiand::new(&mut display, &event_loop.handle());
