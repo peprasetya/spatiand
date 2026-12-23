@@ -363,8 +363,7 @@ pub(crate) fn link_arrived(host: &str, view: &Mutex<HostView>, link: LinkToOpen)
     let said = spatiand_stream::control::link_for_log(&link.url);
     let Ok(mut v) = view.lock() else { return false };
     let name = v.name.clone().unwrap_or_else(|| host.to_string());
-    let left = left_links().iter().filter(|(of, _)| *of == name).map(|(_, links)| links.len()).sum();
-    match queue_link(&mut v, link, left) {
+    match queue_link(&mut v, link, left_of(&name)) {
         Queued::Waiting => true,
         Queued::Full => {
             log::warn!("remote {host}: more links than are being opened here; the one to {said} is opened there instead");
@@ -420,17 +419,41 @@ fn left_links() -> std::sync::MutexGuard<'static, Vec<(String, Vec<LinkToOpen>)>
     LEFT_LINKS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How many wait of the host of this name.
+fn left_of(name: &str) -> usize {
+    left_links().iter().filter(|(of, _)| of == name).map(|(_, links)| links.len()).sum()
+}
+
 /// **A host is being stopped** (`HostMessage::Stopping`): it opens nothing any more, so the links of it
 /// that still wait here are this device's own, to be opened once there is a display, and nobody is told
 /// of them ([`open_links`]). Kept beside the hosts: they outlast the session, a host that is let go of,
-/// and one that is started again, which counts its links from the first once more.
-pub(crate) fn links_are_ours(host: &str, view: &Mutex<HostView>) {
-    let Ok(mut v) = view.lock() else { return };
+/// and one that is started again, which counts its links from the first once more. So are those that did
+/// not wait yet (`asked`: their ports were being asked for), as many as ever may. One more is opened
+/// nowhere, and the card is to say so, with this.
+pub(crate) fn links_are_ours(host: &str, view: &Mutex<HostView>, asked: impl Iterator<Item = LinkToOpen>) -> Option<String> {
+    let mut v = view.lock().ok()?;
+    let name = v.name.clone().unwrap_or_else(|| host.to_string());
+    let left = left_of(&name);
+    let (mut lost, mut reason) = (0, "");
+    for link in asked {
+        let said = spatiand_stream::control::link_for_log(&link.url);
+        reason = match queue_link(&mut v, link, left) {
+            Queued::Waiting => continue,
+            Queued::Full => "Spatiand is being stopped there, and no more of its links can wait here",
+            Queued::NotOfTheWeb => "It was not an address of the web, which is all a computer may send here",
+        };
+        lost += 1;
+        log::warn!("remote {host}: a link to {said} is opened nowhere. {reason}");
+    }
     let links = std::mem::take(&mut v.links);
     if !links.is_empty() {
         log::info!("remote {host}: it is being stopped with {} of its links waiting to be opened here; they will be", links.len());
-        let name = v.name.clone().unwrap_or_else(|| host.to_string());
-        left_links().push((name, links));
+        left_links().push((name.clone(), links));
+    }
+    match lost {
+        0 => None,
+        1 => Some(format!("A link from {name} was not opened\n{reason}")),
+        many => Some(format!("{many} links from {name} were not opened\n{reason}")),
     }
 }
 
@@ -1545,8 +1568,9 @@ mod tests {
         assert!(link_arrived("test-stopped", &view, link(1)));
         links_let_go("test-stopped", &view);
         assert!(left().is_empty(), "the host opens it");
-        assert!(link_arrived("test-stopped", &view, link(1)) && link_arrived("test-stopped", &view, link(2)));
-        links_are_ours("test-stopped", &view);
+        // The port of the second is still being asked for.
+        assert!(link_arrived("test-stopped", &view, link(1)));
+        assert_eq!(links_are_ours("test-stopped", &view, [link(2)].into_iter()), None);
         links_let_go("test-stopped", &view);
         // Started again, it counts from the first: what it sends then are other links, and no more
         // of its wait here than ever may.
@@ -1555,6 +1579,12 @@ mod tests {
         assert_eq!(left(), [link(1), link(2)]);
         assert!(left().is_empty(), "once");
         assert_eq!(view.lock().unwrap().links.len(), sent);
+        // Stopped again, with ports being asked for of more than may wait: nobody opens those, which is said.
+        let said = |lost: &str| Some(format!("{lost} not opened\nSpatiand is being stopped there, and no more of its links can wait here"));
+        let room = (LINKS_WAITING - sent) as u32;
+        assert_eq!(links_are_ours("test-stopped", &view, (20..21 + room).map(link)), said("A link from test-Stopped was"));
+        assert_eq!(links_are_ours("test-stopped", &view, [link(30), link(31)].into_iter()), said("2 links from test-Stopped were"));
+        assert_eq!(left().iter().map(|link| link.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 20, 21]);
     }
 
     #[test]

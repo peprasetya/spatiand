@@ -720,10 +720,10 @@ async fn serve(
                                 // The last it says, and it waits for this end to hang up. A link whose
                                 // ports are being asked for yet waits here as well.
                                 HostMessage::Stopping => {
-                                    for (link, ..) in asked.drain(..) {
-                                        super::link_arrived(&config.host, view, link);
+                                    let asked = asked.drain(..).map(|(link, ..)| link);
+                                    if let Some(lost) = super::links_are_ours(&config.host, view, asked) {
+                                        super::room_word(lost);
                                     }
-                                    super::links_are_ours(&config.host, view);
                                     return Ended::Lost("the host is being stopped".into());
                                 }
                                 HostMessage::Refused { reason, .. } => {

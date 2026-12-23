@@ -1674,15 +1674,16 @@ SpatiMesh only while the host is heard from, by the clock that goes on while it 
 it starts is ended along with it. So it says that it is being stopped, the last of all it sends
 (`HostMessage::Stopping`), and waits for the session to hang up, by which it knows that it was heard;
 for a second at most, as a device built before the word passes it over. The links of it that still wait
-at the device are the device's from then on: opened in SpatiMesh once it has a display, each once,
-whether or not the host is back by then. (A sign-in among them leads nowhere: the application that
-asked for it has gone with the host.) It is also why the windows of a host that is stopped go at once,
-and do not stand still for fifteen seconds first. **Where once cannot be had it is nowhere, rather than
-twice**: a host that is killed, or loses its power, says nothing, and to the device that is a connection
-that was lost -- behind which the host may well live on, and open what waited itself. So after its
-fifteen seconds of silence the device lets go of it. The same holds for a device that is out of reach
-just as the host is stopped, for either end built before this, and for a device whose room is itself
-stopped before it has a display.
+at the device are the device's from then on, and so is one whose ports it is still trying, if there is
+room among the eight: opened in SpatiMesh once it has a display, each once, whether or not the host is
+back by then. (A sign-in among them leads nowhere: the application that asked for it has gone with the
+host.) One that there is no room for is opened by nobody, and the device says so in its log and on the
+card. It is also why the windows of a host that is stopped go at once, and do not stand still for
+fifteen seconds first. **Where once cannot be had it is nowhere, rather than twice**: a host that is
+killed, or loses its power, says nothing, and to the device that is a connection that was lost -- behind
+which the host may well live on, and open what waited itself. So after its fifteen seconds of silence
+the device lets go of it. The same holds for a device that is out of reach just as the host is stopped,
+for either end built before this, and for a device whose room is itself stopped before it has a display.
 
 `tools/host-links-e2e.py` photographs the row in the snapshot room, as a window's menu is
 photographed by `tools/window-menu-e2e.py`.

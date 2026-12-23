@@ -1255,6 +1255,12 @@ def inside(work, folder, run, only):
                   done_["rc"] == 0 and done_["seconds"] < 2.5 and len(rig.with_url("host", link)) == 1, done_)
 
         if wanted("host ends"):
+            def host_comes_back():
+                mark = rig.log_size(rig.host_log)
+                rig.start_host()
+                rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the room to come back", mark)
+                rig.launch_again("linker", "launched")
+
             # What waits at a device as the host itself ends: stopped, as systemd stops it, or killed.
             rig.stop(rig.host)
             rig.start_host()
@@ -1272,10 +1278,21 @@ def inside(work, folder, run, only):
             after = [places(link) for link in links]
             check("links that wait for a room with no display when the host is stopped, and one whose port is being asked for there -> on the device when it has one, each once",
                   took < 3 and before == [in_no_place] * 3 and after == [on_the_device] * 3, {"seconds": round(took, 1), "before": before, "after": after})
-            mark = rig.log_size(rig.host_log)
-            rig.start_host()
-            rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the room to come back", mark)
-            rig.launch_again("linker", "launched")
+            host_comes_back()
+            links = with_no_display("no-room") + [url("no-room-%d" % n) for n in range(6)] + [silent_sign_in("no-room")]
+            for n, link in enumerate(links[2:]):
+                if n == 3:
+                    time.sleep(11)  # it sends five in ten seconds
+                rig.run("linker", "no-room", ["xdg-open", link])
+            mark = rig.log_size(rig.rooms["opens"])
+            rig.stop(rig.host)
+            display_comes()
+            settle()
+            after = [places(link) for link in links]
+            said = [line for line in open(rig.rooms["opens"], errors="replace").read()[mark:].splitlines() if "https://login.example.com" in line]
+            check("... when it is stopped and as many of its links wait there as may -> one whose port is being asked for nowhere, which the device says, and the others there",
+                  after == [on_the_device] * 8 + [in_no_place] and len(said) == 1 and "is opened nowhere" in said[0], {"after": after, "said": said})
+            host_comes_back()
             links = with_no_display("host-killed")
             mark = rig.log_size(rig.rooms["opens"])
             rig.host.kill()
