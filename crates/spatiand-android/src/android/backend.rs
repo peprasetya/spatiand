@@ -2735,16 +2735,22 @@ impl SettingWatch {
         let _ = std::fs::create_dir_all(&folder);
         let changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = changed.clone();
-        let watched = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let Ok(event) = event else { return };
-            // A file only read is no change.
-            if matches!(event.kind, notify::EventKind::Access(_)) {
-                return;
-            }
-            if event.paths.iter().any(|p| p.file_name().is_some_and(|name| name == crate::assist::SETTING)) {
-                flag.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        })
+        // Changes only: a file opened or read in the shared folder (the roster, the AI settings,
+        // read by the room's own threads) woke the watcher's thread for each, to be let go.
+        let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+        let watched = notify::RecommendedWatcher::new(
+            move |event: notify::Result<notify::Event>| {
+                let Ok(event) = event else { return };
+                // A file only read is no change.
+                if matches!(event.kind, notify::EventKind::Access(_)) {
+                    return;
+                }
+                if event.paths.iter().any(|p| p.file_name().is_some_and(|name| name == crate::assist::SETTING)) {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            config,
+        )
         .and_then(|mut watcher| watcher.watch(&folder, notify::RecursiveMode::NonRecursive).map(|_| watcher));
         match watched {
             Ok(watcher) => Some(SettingWatch { _watcher: watcher, changed }),

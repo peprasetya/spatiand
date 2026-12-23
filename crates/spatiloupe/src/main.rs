@@ -269,12 +269,19 @@ fn watch(path: &Path, changed: Tell<()>) -> Option<notify::RecommendedWatcher> {
 }
 
 /// Something that says on `changed` when what it is set to watch changes: not when it is only read.
+/// Only changes are asked of the system: a picture opened and read in the folder -- by this, for
+/// its tiles, or by another program -- woke the watcher's thread for each, to be let go.
 fn watcher(changed: Tell<()>) -> notify::Result<notify::RecommendedWatcher> {
-    notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
-            let _ = changed.send(());
-        }
-    })
+    use notify::Watcher;
+    let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+    notify::RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| {
+            if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
+                let _ = changed.send(());
+            }
+        },
+        config,
+    )
 }
 
 impl Loupe {

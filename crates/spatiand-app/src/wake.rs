@@ -112,7 +112,8 @@ impl Watched {
             let ours = match &event {
                 Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => false,
                 // An event with no path is the watch saying it lost track ("rescan"): looked at.
-                Ok(event) => event.paths.is_empty() || event.paths.iter().any(|p| p.file_name().is_some_and(|n| names.iter().any(|m| m == n))),
+                // So is one that says so with a path, which FSEvents gives as an ancestor's.
+                Ok(event) => event.need_rescan() || event.paths.is_empty() || event.paths.iter().any(|p| p.file_name().is_some_and(|n| names.iter().any(|m| m == n))),
                 Err(_) => true,
             };
             if ours {

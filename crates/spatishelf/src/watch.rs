@@ -102,9 +102,16 @@ pub fn start(changed: impl Fn(Place) -> bool + Send + 'static) -> Watching {
 }
 
 fn run(heard: Receiver<Message>, events: Sender<Message>, changed: impl Fn(Place) -> bool) {
-    let mut watcher = match notify::recommended_watcher(move |e| {
-        let _ = events.send(Message::Event(e));
-    }) {
+    // Told of changes only, never of a file or folder opened, read or closed in a watched one --
+    // a picture read for its tile, by this or any other program -- each of which woke this
+    // watcher's thread and this one, to be let go.
+    let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+    let mut watcher = match notify::RecommendedWatcher::new(
+        move |e| {
+            let _ = events.send(Message::Event(e));
+        },
+        config,
+    ) {
         Ok(w) => Some(w),
         Err(e) => {
             log::warn!("folders will not be watched: {e}");

@@ -108,7 +108,10 @@ impl Minder {
         let m = minder.clone();
         std::thread::Builder::new().name("minder".into()).spawn(move || m.run(events)).map_err(|e| e.to_string())?;
         let (changed, changes) = std::sync::mpsc::channel::<()>();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        // Told of changes only (`spatipal_core::watch::watcher`): a file or folder opened or read
+        // in the shared folder -- the roster read, the folders listed by the room and the host --
+        // woke this watcher's thread for each, some 12 times a second with nothing changing.
+        let watcher = spatipal_core::watch::watcher(move |event: notify::Result<notify::Event>| {
             if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
                 let _ = changed.send(());
             }

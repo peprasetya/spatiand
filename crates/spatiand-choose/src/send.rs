@@ -120,15 +120,21 @@ impl Seen {
         use notify::Watcher;
         let names: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>> = Default::default();
         let heard = names.clone();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let Ok(event) = event else { return };
-            let mut heard = heard.lock().unwrap_or_else(|e| e.into_inner());
-            for path in &event.paths {
-                if let Some(name) = path.file_name() {
-                    heard.insert(name.to_string_lossy().into_owned());
+        // What is made, written, renamed and removed names it; a file only opened or read was
+        // there already, and woke the watcher's thread for nothing (so changes only are asked).
+        let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+        let watcher = notify::RecommendedWatcher::new(
+            move |event: notify::Result<notify::Event>| {
+                let Ok(event) = event else { return };
+                let mut heard = heard.lock().unwrap_or_else(|e| e.into_inner());
+                for path in &event.paths {
+                    if let Some(name) = path.file_name() {
+                        heard.insert(name.to_string_lossy().into_owned());
+                    }
                 }
-            }
-        });
+            },
+            config,
+        );
         let watcher = match watcher {
             Ok(mut watcher) => match watcher.watch(folder, notify::RecursiveMode::NonRecursive) {
                 Ok(()) => Some(watcher),
