@@ -1013,6 +1013,7 @@ pub fn run(
                             let mut settle = pace;
                             match &step {
                                 Scripted::Wait(seconds) => settle = *seconds,
+                                Scripted::WaitFor(_) => settle = WAITED_FOR.as_secs_f32(),
                                 Scripted::Thumbs(_, seconds, ..) | Scripted::Fingers(_, _, seconds, _) => settle = *seconds as f32 + 0.6,
                                 Scripted::Resize(.., seconds) => settle = *seconds as f32,
                                 Scripted::Window(_) | Scripted::Dump(_) | Scripted::View(_) | Scripted::RightView(_) => settle = 0.0,
@@ -1262,7 +1263,16 @@ pub fn run(
                                     text: &mut text,
                                 })?;
                                 if std::time::Instant::now() >= answered && !(finishing && std::time::Instant::now() < gave_up) {
+                                    if let Scripted::WaitFor(path) = &step {
+                                        log::warn!("waitfor: {path} did not come in {} s", WAITED_FOR.as_secs());
+                                    }
                                     break;
+                                }
+                                if let Scripted::WaitFor(path) = &step {
+                                    if std::path::Path::new(path).exists() {
+                                        log::info!("waitfor: {path} is there");
+                                        break;
+                                    }
                                 }
                             }
                             if dictating {
@@ -2259,6 +2269,11 @@ enum Scripted {
     /// meanwhile by whatever found where to press (a rig's DevTools driver finding a page's
     /// button), so that the press is the window system's, as a buddy's is, and not a script's.
     ClickAt(String),
+    /// `waitfor:<path>`: nothing done, until the file is there -- made by a rig when what the
+    /// next step is to follow has happened (an answer kept, say) -- or [`WAITED_FOR`] has gone by.
+    /// A wait long enough on an idle machine was too short on a busy one: a request typed before
+    /// the answer before it was finished stopped that answer (the rig's `addson`, 2026-12-23).
+    WaitFor(String),
     /// `place:yaw` or `place:yaw,radius`: the chosen window put `yaw` degrees round from straight
     /// ahead, at `radius` metres or the distance a window opens at -- as a buddy moves one
     /// aside. Windows open in front of the buddy and push what they cover back, so here, with
@@ -2270,6 +2285,9 @@ enum Scripted {
     Places,
 }
 
+/// The most a `waitfor:` step waits ([`Scripted::WaitFor`]).
+const WAITED_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+
 fn scripted_steps() -> Vec<Scripted> {
     let Ok(raw) = std::env::var("SPATIAND_STEPS") else { return Vec::new() };
     let numbers = |text: &str| -> Vec<f64> { text.split(',').filter_map(|n| n.trim().parse().ok()).collect() };
@@ -2279,6 +2297,7 @@ fn scripted_steps() -> Vec<Scripted> {
             let n = numbers(rest);
             Some(match (what, n.as_slice()) {
                 ("clickat", _) if !rest.is_empty() => Scripted::ClickAt(rest.to_string()),
+                ("waitfor", _) if !rest.is_empty() => Scripted::WaitFor(rest.to_string()),
                 ("click", [u, v]) => Scripted::Click(*u, *v, crate::pointer::BTN_LEFT),
                 ("rclick", [u, v]) => Scripted::Click(*u, *v, crate::pointer::BTN_RIGHT),
                 // A mouse's back and forward buttons, which both of the Deck's pads pressed and
@@ -4174,7 +4193,7 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         }
         Scripted::Pad(fingers, deep) => pad_press(state, windows, *at, *fingers, *deep),
         Scripted::Clipboard => crate::control::read_clipboard(state, |line| log::info!("clipboard: {line}")),
-        Scripted::Wait(_) | Scripted::Pace(_) | Scripted::Dump(_) | Scripted::Window(_) | Scripted::Resize(..) => {}
+        Scripted::Wait(_) | Scripted::WaitFor(_) | Scripted::Pace(_) | Scripted::Dump(_) | Scripted::Window(_) | Scripted::Resize(..) => {}
     }
 }
 

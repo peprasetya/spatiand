@@ -159,7 +159,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     tools/spatipal-e2e.py [target/debug] [out-folder]
 
 SPP_CASES=enter,please runs only those. SPP_MESH=<SpatiMesh's run.sh> for the cases with a page.
-The pictures are to be looked at.
+The pictures are to be looked at. Where a case says so, a request is typed once the answer before it
+is kept (`ask_then`, the room's `waitfor:` step), not after a wait long enough on an idle machine.
 
 Nothing of anyone else's is touched: a home, a settings folder (SPATIAND_APPS_CONFIG) and a runtime
 folder of the test's own, no headset, no input devices; removed after.
@@ -1109,6 +1110,51 @@ def main():
             time.sleep(0.2)
         return False
 
+    def mark(name, what):
+        """A file of the case `name`'s own that a `waitfor:` step of the room waits on, until it is
+        made (`mark_when`) -- an event, not a wait long enough on an idle machine: on a busy one a
+        request typed before the answer before it was finished stopped that answer (`addson`,
+        2026-12-23)."""
+        return os.path.join(work, name, "marks", re.sub(r"\W+", "-", what))
+
+    def mark_when(path, happened, seconds=150):
+        """`path` made once `happened()` is so -- looked at every fifth of a second, `seconds` at
+        most: what a `waitfor:` step waits on. Whether it happened."""
+        until = time.time() + seconds
+        while time.time() < until:
+            if happened():
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "w").close()
+                return True
+            time.sleep(0.2)
+        return False
+
+    def kept_said(shared):
+        """What each chat the host keeps in `shared` holds, in order: its said."""
+        folder = os.path.join(shared, "assistant", "chats")
+        found = []
+        for file in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            try:
+                found.append(json.load(open(os.path.join(folder, file))).get("said", []))
+            except (OSError, ValueError):
+                pass
+        return found
+
+    def answer_kept(shared, asked, times=1):
+        """Whether the request `asked` has been answered `times` times, as the host keeps its chats:
+        the buddy's words, then an answer."""
+        return sum(1 for said in kept_said(shared) for i, s in enumerate(said[:-1]) if s.get("role") == "user" and s.get("text") == asked and said[i + 1].get("role") == "assistant") >= times
+
+    def ask_then(name, text):
+        """`talk`, and then the room waits until the answer to `text` is kept (`mark(name, text)`,
+        made by `answers_marked`), not a fixed time."""
+        return talk(text, 0)[:-1] + [f"waitfor:{mark(name, text)}"]
+
+    def answers_marked(c, name, *asked):
+        """For `ask_then`: each of `asked`, in order, marked once its answer is kept."""
+        for text in asked:
+            mark_when(mark(name, text), lambda: answer_kept(c["shared"], text))
+
     def talking(path, seconds):
         """A WAV file for the microphone (SPATIAND_LISTEN_WAV): a voice-like sound for a second and
         a half, a second and a half of quiet, over and over."""
@@ -1882,15 +1928,33 @@ def main():
     # that one's answer as it came, and what is new -- but the one after the picture (the tape
     # lets the picture go, its words kept) and the one after the stop (which leaves no tape).
     if want("addson"):
+        # **Each request once the answer before it is in** (2026-12-23): the room waits for it to be
+        # kept (`ask_then`, `waitfor:`), not for a time long enough on an idle machine -- with a
+        # build beside it, "bye" was typed before "and now" was answered, and stopped it, and the
+        # case failed where nothing was wrong. So too the reminder said between turns, and the Stop
+        # pressed while the story is told: each once it has happened.
+        reminded, begun, stopped = mark("addson", "reminded"), mark("addson", "begun"), mark("addson", "stopped")
+
         def remind_between(c):
+            host = os.path.join(out, "host-of-addson.log")
+            answers_marked(c, "addson", "hello", "what is open", "close the terminal")
             # Once the yes is done: a reminder due in a moment, written as another machine would.
-            if log_has(os.path.join(out, "host-of-addson.log"), "the buddy agreed to"):
+            if log_has(host, "the buddy agreed to"):
                 path = os.path.join(c["shared"], "assistant", "reminders.json")
                 open(path + ".tmp", "w").write(json.dumps([{"id": 7, "text": "stretch", "due": int(time.time()) + 2, "done": False}]))
                 os.rename(path + ".tmp", path)
-        run("addson", start + talk("hello", 4) + talk("what is open", 5) + talk("close the terminal", 5) + talk("yes", 6) + ["wait:6"]
-            + talk("what time is it", 4) + talk("describe this", 5) + talk("thanks", 4)
-            + talk("tell me a story", 2) + ["window:Spati", "click:0.70,0.928", "wait:3"] + talk("and now", 4) + talk("bye", 4) + ["window:Spati", f"dump:{p('addson', 'after')}"],
+            answers_marked(c, "addson", "yes")
+            mark_when(reminded, lambda: "Reminder: stretch" in open(c["pal_log"], errors="replace").read())
+            answers_marked(c, "addson", "what time is it", "describe this", "thanks")
+            # The story begun -- its first words come -- and then Stop; then what follows it.
+            told = open(host, errors="replace").read().count("first words")
+            mark_when(begun, lambda: open(host, errors="replace").read().count("first words") > told)
+            mark_when(stopped, lambda: "no tape is kept: the turn was stopped" in open(host, errors="replace").read())
+            answers_marked(c, "addson", "and now", "bye")
+        run("addson", start + ask_then("addson", "hello") + ask_then("addson", "what is open") + ask_then("addson", "close the terminal") + ask_then("addson", "yes") + [f"waitfor:{reminded}"]
+            + ask_then("addson", "what time is it") + ask_then("addson", "describe this") + ask_then("addson", "thanks")
+            + talk("tell me a story", 0)[:-1] + [f"waitfor:{begun}", "window:Spati", "click:0.70,0.928", f"waitfor:{stopped}"]
+            + ask_then("addson", "and now") + ask_then("addson", "bye") + ["window:Spati", f"dump:{p('addson', 'after')}"],
             script=[lambda m: [("text", "Hello there.")], lambda m: [call("list_windows")], lambda m: [call("window", action="close", window=quill_n(m))],
                     lambda m: [("text", "Ten past nine.")], lambda m: [("text", "A terminal with a prompt.")], lambda m: [("text", "You're welcome.")],
                     lambda m: [("text", "Once upon a time"), ("sleep", 8), ("text", " there was a pal.")], lambda m: [("text", "Now this.")], lambda m: [("text", "Bye.")]],
