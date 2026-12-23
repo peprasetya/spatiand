@@ -666,11 +666,11 @@ def inside(work, folder, run, only):
               {"done": done_, "device": device, "host": host, "browser": browsed})
 
     # Where a link was opened: on the host, by its opener and in its browser; or on the device.
-    here, there = {"host": 1, "browser": 1, "device": 0}, {"host": 0, "browser": 0, "device": 1}
-    nowhere = dict.fromkeys(here, 0)
+    on_the_host, on_the_device = {"host": 1, "browser": 1, "device": 0}, {"host": 0, "browser": 0, "device": 1}
+    in_no_place = dict.fromkeys(on_the_host, 0)
 
-    def opened(link):
-        return {kind: len(rig.with_url(kind, link)) for kind in here}
+    def places(link):
+        return {kind: len(rig.with_url(kind, link)) for kind in on_the_host}
 
     def rows_said(log):
         """Each `roomrow:` step's list of the menu's rows, with the window the menu is of, in order."""
@@ -931,6 +931,7 @@ def inside(work, folder, run, only):
                   {"device": went, "host": sum(host.values()), "browser": sum(browsed.values()), "done": done_})
         if wanted("held up"):
             time.sleep(11)
+            at_rest(work)
             os.kill(rig.host.pid, signal.SIGSTOP)
             link = url("held-up")
             began = time.time()
@@ -1032,19 +1033,19 @@ def inside(work, folder, run, only):
             rig.run("launched", "lost", ["xdg-open", launched])
             settle()
             sent = open(rig.host_log).read()[mark:].count(": sent to the session, for SpatiMesh")
-            before = [opened(lost), opened(launched)]
+            before = [places(lost), places(launched)]
             for _ in range(300):
                 if open(rig.host_log).read()[mark:].count("never said that it had it") == 2:
                     break
                 time.sleep(0.1)
             settle()
-            after = [opened(lost), opened(launched)]
+            after = [places(lost), places(launched)]
             check("links sent to a device that had gone without a word -> opened on the host once it knows, each once",
-                  sent == 2 and before == [nowhere] * 2 and after == [here] * 2, {"sent": sent, "before": before, "after": after})
+                  sent == 2 and before == [in_no_place] * 2 and after == [on_the_host] * 2, {"sent": sent, "before": before, "after": after})
             check("... each in its application's environment, one of them of an application that has ended itself",
                   [[(r["links"], r["app"]) for r in rig.with_url("host", link)] for link in (lost, launched)] == [[("here", "linker")], [("here", "launched")]],
                   [rig.with_url("host", link) for link in (lost, launched)])
-            check("... and the one that device had is left alone", opened(had) == there, opened(had))
+            check("... and the one that device had is left alone", places(had) == on_the_device, places(had))
             # Another device takes the session over from one that has gone and is not yet known to
             # have: it says that it opens links, but is one built before a session said what it has.
             device = goes_without_a_word()
@@ -1059,7 +1060,7 @@ def inside(work, folder, run, only):
             took = time.time() - asked
             settle()
             check("another device takes over from one that had gone -> the link that one never had is opened on the host, at once and once",
-                  took < 12 and opened(link) == here, {"seconds": round(took, 1), "opened": opened(link)})
+                  took < 12 and places(link) == on_the_host, {"seconds": round(took, 1), "opened": places(link)})
             link = url("older-device")
             mark = rig.log_size(rig.host_log)
             rig.run("linker", "older-device", ["xdg-open", link])
@@ -1068,7 +1069,7 @@ def inside(work, folder, run, only):
             rig.wait_log(rig.host_log, " left", 40, "the end of the older device's session", mark)
             settle()
             check("a device built before it could say what it has -> nothing is opened on the host when its session ends",
-                  opened(link) == nowhere and "never said that it had it" not in open(rig.host_log).read()[mark:], opened(link))
+                  places(link) == in_no_place and "never said that it had it" not in open(rig.host_log).read()[mark:], places(link))
 
         # A room with no display to show itself on -- a phone whose glasses are unplugged, a Deck
         # that makes its displays ready -- goes on with its sessions, and what they bring waits.
@@ -1087,7 +1088,7 @@ def inside(work, folder, run, only):
                 rig.run(app, "waits", ["xdg-open", link])
             settle()
             sent = open(rig.host_log).read()[mark:].count(": sent to the session, for SpatiMesh")
-            assert (sent, [opened(link) for link in links]) == (2, [nowhere] * 2), (sent, [opened(link) for link in links])
+            assert (sent, [places(link) for link in links]) == (2, [in_no_place] * 2), (sent, [places(link) for link in links])
             return links
 
         def display_comes():
@@ -1099,8 +1100,8 @@ def inside(work, folder, run, only):
             had = with_no_display("shown")
             display_comes()
             settle()
-            after = [opened(link) for link in had]
-            check("links that wait for a room with no display -> opened on the device when it has one, each once", after == [there] * 2, after)
+            after = [places(link) for link in had]
+            check("links that wait for a room with no display -> opened on the device when it has one, each once", after == [on_the_device] * 2, after)
             links = with_no_display("taken-over")
             asked = time.time()
             mark = rig.log_size(rig.host_log)
@@ -1108,13 +1109,13 @@ def inside(work, folder, run, only):
             rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the probe session", mark)
             took = time.time() - asked
             settle()
-            before = [opened(link) for link in links]
+            before = [places(link) for link in links]
             display_comes()
             settle()
-            after = [opened(link) for link in links]
+            after = [places(link) for link in links]
             check("... when another device has taken the session over -> on the host, at once, and not on the device as its display comes",
-                  took < 12 and before == [here] * 2 and after == [here] * 2, {"seconds": round(took, 1), "before": before, "after": after})
-            check("... and those the first device was given are left alone", [opened(link) for link in had] == [there] * 2, [opened(link) for link in had])
+                  took < 12 and before == [on_the_host] * 2 and after == [on_the_host] * 2, {"seconds": round(took, 1), "before": before, "after": after})
+            check("... and those the first device was given are left alone", [places(link) for link in had] == [on_the_device] * 2, [places(link) for link in had])
             rig.stop_room(probe)
             rig.stop_room("opens")
             attach()
@@ -1123,22 +1124,22 @@ def inside(work, folder, run, only):
             rig.device.ask(op="signal", name="opens", sig=signal.SIGSTOP)
             rig.wait_log(rig.host_log, "never said that it had it", 30, "the end of the sleeping device's session", mark)
             settle()
-            before = [opened(link) for link in links]
+            before = [places(link) for link in links]
             mark = rig.log_size(rig.host_log)
             display_comes()
             rig.device.ask(op="signal", name="opens", sig=signal.SIGCONT)
             rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the device awake", mark)
             settle()
-            after = [opened(link) for link in links]
+            after = [places(link) for link in links]
             check("... when the device sleeps until its session is over -> on the host, and not on the device as it wakes with a display",
-                  before == [here] * 2 and after == [here] * 2, {"before": before, "after": after})
+                  before == [on_the_host] * 2 and after == [on_the_host] * 2, {"before": before, "after": after})
             links = with_no_display("stopped")
             rig.device.ask(op="signal", name="opens", sig=signal.SIGTERM)
             display_comes()
             rig.device.ask(op="wait", name="opens", timeout=10)
             settle()
-            after = [opened(link) for link in links]
-            check("... when the room is stopped -> on the host, each once", after == [here] * 2, after)
+            after = [places(link) for link in links]
+            check("... when the room is stopped -> on the host, each once", after == [on_the_host] * 2, after)
 
         if wanted("install"):
             got = install_script(rig.host_env["XDG_RUNTIME_DIR"])
@@ -1189,12 +1190,12 @@ def inside(work, folder, run, only):
             rig.stop(rig.host)
             took = time.time() - asked
             settle()
-            before = [opened(link) for link in links]
+            before = [places(link) for link in links]
             display_comes()
             settle()
-            after = [opened(link) for link in links]
+            after = [places(link) for link in links]
             check("links that wait for a room with no display when the host is stopped -> on the device when it has one, each once",
-                  took < 3 and before == [nowhere] * 2 and after == [there] * 2, {"seconds": round(took, 1), "before": before, "after": after})
+                  took < 3 and before == [in_no_place] * 2 and after == [on_the_device] * 2, {"seconds": round(took, 1), "before": before, "after": after})
             mark = rig.log_size(rig.host_log)
             rig.start_host()
             rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the room to come back", mark)
@@ -1205,8 +1206,8 @@ def inside(work, folder, run, only):
             rig.wait_log(rig.rooms["opens"], "2 of its links waiting to be opened here", 30, "the room to give up on the host", mark)
             display_comes()
             settle()
-            after = [opened(link) for link in links]
-            check("... when it is killed, which nobody is told -> nowhere, and so never twice", after == [nowhere] * 2, after)
+            after = [places(link) for link in links]
+            check("... when it is killed, which nobody is told -> nowhere, and so never twice", after == [in_no_place] * 2, after)
             rig.stop_room("opens")
 
         # Over the whole run, sessions that ended with links they had among it.
