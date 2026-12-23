@@ -1916,9 +1916,10 @@ that is in a sandbox. So:
   once, sixteen of them of one process; a line is 257 KB long at most, and no more than that is kept for one
   that does not read. **Whoever goes over that is hung up on**, and an application's link then opens on that
   computer, as where no host answers. With twenty who ask all the time and read nothing, somebody else is
-  answered within a few hundredths of a second, the loop's longest turn is under a millisecond as with nobody
-  asking (four where they have the pairing opened again and again, six where an application is started and
-  ended), and the host is less than twenty megabytes larger;
+  answered within a few hundredths of a second, the loop's longest turn is two milliseconds (six or seven
+  where an application is started and ended), where it is a third of one with nobody asking, and the host is
+  less than twenty megabytes larger. That is on a machine with little else to do: beside others' builds, at a
+  load of fifteen to twenty, two of sixteen such floods had one turn of 34 and of 38 milliseconds in them;
 - *nor does anybody by what they hand over*. A message can bring descriptors, and whoever closes the last of
   one ends what it stands for, which takes as long as its sender likes: a socket made to linger, a file of a
   file system of theirs. So another thread closes them, and has a socket not linger first
