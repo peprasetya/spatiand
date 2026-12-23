@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -55,6 +56,42 @@ pub fn listening_here() -> Option<(Fingerprint, u16)> {
 /// [`RETRY_MOST`]: as a session comes back to its host.
 const RETRY: Duration = Duration::from_secs(2);
 const RETRY_MOST: Duration = Duration::from_secs(30);
+
+/// **How much may wait to be written on one link before the link is let go** (the review of round
+/// 3B, 2026-12-23). Whatever is said on a link waits until the other end has taken it, and nothing
+/// held that back: an end alive enough to answer the link's keep-alives but taking nothing -- or
+/// taking it slower than it is said -- had all of it kept, for as long as it stayed. (One that
+/// answers nothing at all is let go after the link's 15 s of silence, which ends this with it: what
+/// 15 s hold is what was said meanwhile, whatever that was.) A link is let go -- closed with
+/// [`CLOSE_BEHIND`], what waited gone with it, and made again as one that ended is (`RETRY`), its
+/// session and its settings begun afresh -- when what waits on it passes
+///
+/// - [`Bounds::still_most`] while nothing of it has been written for [`Bounds::still`]: an end
+///   that takes nothing;
+/// - [`Bounds::most`] however it goes: an end too slow for what it is told.
+///
+/// Never single messages left out: what an end is told is whole or not at all. Looked at as a
+/// message is said, with no timer: what nobody says more to does not grow.
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    /// 1 GiB: far more than the settings' link says at once -- every file of 512 KiB or less that
+    /// a new machine lacks, at its first link -- so that a link that goes on, however slowly, is
+    /// not let go in the middle of that, again at each new beginning.
+    most: usize,
+    /// 64 MiB: a couple of the largest messages there are (`MAX_CONTROL`, 33 MB).
+    still_most: usize,
+    /// 15 s, as long as the link's own silence.
+    still: Duration,
+}
+
+impl Default for Bounds {
+    fn default() -> Bounds {
+        Bounds { most: 1 << 30, still_most: 64 << 20, still: Duration::from_secs(15) }
+    }
+}
+
+/// The close code of a link let go for what waits on it ([`Bounds`]).
+pub const CLOSE_BEHIND: u32 = 3;
 
 /// One thing said. New kinds go last.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,7 +130,60 @@ pub struct Sides {
     pub listening: Option<SocketAddr>,
 }
 
-type Links = Arc<Mutex<HashMap<u64, UnboundedSender<Side>>>>;
+type Links = Arc<Mutex<HashMap<u64, Queue>>>;
+
+/// A link's way out: what is to be written on it, each message as it goes; how many bytes of them
+/// wait; and since when nothing has been written while something waited ([`Bounds`]).
+#[derive(Clone)]
+struct Queue {
+    say: UnboundedSender<Vec<u8>>,
+    waiting: Arc<AtomicUsize>,
+    /// When the last message was written, or something began to wait: milliseconds since `begun`.
+    moved: Arc<std::sync::atomic::AtomicU64>,
+    begun: std::time::Instant,
+    /// Let go already: nothing more is said on it.
+    gone: Arc<std::sync::atomic::AtomicBool>,
+    connection: quinn::Connection,
+}
+
+impl Queue {
+    fn new(say: UnboundedSender<Vec<u8>>, connection: quinn::Connection) -> Queue {
+        Queue { say, waiting: Default::default(), moved: Default::default(), begun: std::time::Instant::now(), gone: Default::default(), connection }
+    }
+
+    fn now(&self) -> u64 {
+        self.begun.elapsed().as_millis() as u64
+    }
+
+    /// `bytes` to be written -- unless with them more would wait than `bounds` allow: then the link
+    /// is let go instead. Whether it was.
+    fn say(&self, bytes: Vec<u8>, bounds: Bounds) -> bool {
+        if self.gone.load(Ordering::Relaxed) {
+            return true;
+        }
+        let before = self.waiting.fetch_add(bytes.len(), Ordering::Relaxed);
+        if before == 0 {
+            self.moved.store(self.now(), Ordering::Relaxed);
+        }
+        let waiting = before + bytes.len();
+        let still = Duration::from_millis(self.now().saturating_sub(self.moved.load(Ordering::Relaxed)));
+        if waiting > bounds.most || (waiting > bounds.still_most && still >= bounds.still) {
+            if !self.gone.swap(true, Ordering::Relaxed) {
+                log::warn!("side: {} MB waiting to be written on a link, {:.1} s since any of it was taken: let go", waiting >> 20, still.as_secs_f32());
+                self.connection.close(CLOSE_BEHIND.into(), b"too far behind");
+            }
+            return true;
+        }
+        let _ = self.say.send(bytes);
+        false
+    }
+
+    /// `bytes` of what waited were written.
+    fn written(&self, bytes: usize) {
+        self.waiting.fetch_sub(bytes, Ordering::Relaxed);
+        self.moved.store(self.now(), Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone)]
 struct Shared {
@@ -108,6 +198,8 @@ struct Shared {
     /// Every connection there is, to end them all ([`Sides::close`]).
     all: Arc<Mutex<HashMap<u64, quinn::Connection>>>,
     serial: Arc<std::sync::atomic::AtomicU64>,
+    /// How much may wait on one link ([`Bounds`]; less in a test).
+    bounds: Bounds,
 }
 
 impl Shared {
@@ -122,9 +214,14 @@ impl Sides {
     /// admits (a host); without, links are only dialled (a device). What happens comes on the
     /// receiver, and `wake` is called after each.
     pub fn start(identity: &Identity, name: &str, listen: Option<(SocketAddr, Arc<Gate>)>, wake: impl Fn() + Send + Sync + 'static) -> Result<(Sides, Receiver<Event>), String> {
+        Sides::start_with(identity, name, listen, wake, Bounds::default())
+    }
+
+    /// As [`Sides::start`], with `bounds` to what may wait on a link.
+    fn start_with(identity: &Identity, name: &str, listen: Option<(SocketAddr, Arc<Gate>)>, wake: impl Fn() + Send + Sync + 'static, bounds: Bounds) -> Result<(Sides, Receiver<Event>), String> {
         let (events, happened) = channel();
         let (asks, asked) = unbounded_channel();
-        let shared = Shared { identity: identity.clone(), hello: Side::Hello { name: name.to_string(), host: listen.is_some() }, events, wake: Arc::new(wake), links: Links::default(), dialled: Default::default(), all: Default::default(), serial: Default::default() };
+        let shared = Shared { identity: identity.clone(), hello: Side::Hello { name: name.to_string(), host: listen.is_some() }, events, wake: Arc::new(wake), links: Links::default(), dialled: Default::default(), all: Default::default(), serial: Default::default(), bounds };
         let (ready, readied) = channel::<Result<Option<SocketAddr>, String>>();
         std::thread::Builder::new()
             .name("side".into())
@@ -197,8 +294,12 @@ async fn run(mut asked: UnboundedReceiver<Ask>, shared: Shared) {
     while let Some(ask) = asked.recv().await {
         match ask {
             Ask::Say(link, what) => {
-                if let Some(to) = shared.links.lock().unwrap().get(&link) {
-                    let _ = to.send(what);
+                let to = shared.links.lock().unwrap().get(&link).cloned();
+                if let Some(to) = to {
+                    // (Its length counts against what may wait: `Bounds`.)
+                    if let Ok(bytes) = crate::to_bytes(&what) {
+                        to.say(bytes, shared.bounds);
+                    }
                 }
             }
             Ask::Dial(who, address) => {
@@ -297,16 +398,21 @@ async fn doorway(endpoint: quinn::Endpoint, shared: Shared) {
 
 /// One link, for as long as it lasts.
 async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dialled: bool, mut send: quinn::SendStream, mut receive: quinn::RecvStream, shared: &Shared) {
-    let (say, mut to_say) = unbounded_channel::<Side>();
-    let _ = say.send(shared.hello.clone());
+    let (say, mut to_say) = unbounded_channel::<Vec<u8>>();
+    let queue = Queue::new(say, connection.clone());
+    if let Ok(hello) = crate::to_bytes(&shared.hello) {
+        queue.say(hello, shared.bounds);
+    }
     shared.all.lock().unwrap().insert(link, connection.clone());
     let mut up = false;
+    let writer = queue.clone();
     let writing = async {
-        while let Some(what) = to_say.recv().await {
-            let Ok(bytes) = crate::to_bytes(&what) else { continue };
+        while let Some(bytes) = to_say.recv().await {
             if send.write_all(&(bytes.len() as u32).to_le_bytes()).await.is_err() || send.write_all(&bytes).await.is_err() {
                 return;
             }
+            // Written: the other end's to take, no longer this one's to keep.
+            writer.written(bytes.len());
         }
     };
     let reading = async {
@@ -327,7 +433,7 @@ async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dial
             match crate::from_bytes::<Side>(&bytes) {
                 Ok(Side::Hello { name, host }) if !up => {
                     up = true;
-                    shared.links.lock().unwrap().insert(link, say.clone());
+                    shared.links.lock().unwrap().insert(link, queue.clone());
                     shared.happened(Event::Linked { link, who, name, host, dialled });
                 }
                 Ok(_) if !up => return,
@@ -354,6 +460,94 @@ mod tests {
 
     fn next(events: &Receiver<Event>) -> Event {
         events.recv_timeout(Duration::from_secs(10)).expect("nothing happened on the side link")
+    }
+
+    /// A device that says hello on its side link and then takes nothing of what it is told -- its
+    /// connection alive, its keep-alives answered, its stream never read. On a thread of its own;
+    /// how its connection ended comes on the receiver.
+    fn reading_nothing(device: Identity, host: Fingerprint, at: SocketAddr) -> Receiver<quinn::ConnectionError> {
+        let (ended, end) = channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                let endpoint = transport::client_with(&device, vec![host], &[ALPN], "127.0.0.1:0".parse().unwrap()).unwrap();
+                let connection = endpoint.connect(at, transport::CERT_NAME).unwrap().await.unwrap();
+                let (mut send, _never_read) = connection.open_bi().await.unwrap();
+                send.write_all(MAGIC).await.unwrap();
+                let hello = crate::to_bytes(&Side::Hello { name: "stalled".into(), host: false }).unwrap();
+                send.write_all(&(hello.len() as u32).to_le_bytes()).await.unwrap();
+                send.write_all(&hello).await.unwrap();
+                let _ = ended.send(connection.closed().await);
+            });
+        });
+        end
+    }
+
+    /// **A link whose other end takes nothing is let go once what waits on it passes its bound**
+    /// ([`Bounds`]; the review of round 3B, 2026-12-23): a device alive but reading nothing -- or
+    /// slower than it is told -- had everything said to it kept, for as long as it stayed. Shown with
+    /// bounds of 300 KB still (a second) and 4 MB in all, 64 KB at a time, never with a flood: past
+    /// what its stream takes before it is read (some 1.2 MB, quinn's own), it is let go as soon as
+    /// more is said to it a second on, or at once past 4 MB; and it says why. A device that reads is
+    /// told all of it, more than both bounds in all, 64 KB at a time or 2.5 MB at once, and is not.
+    #[test]
+    fn a_link_whose_other_end_takes_nothing_is_let_go_once_what_waits_passes_its_bound() {
+        let bounds = Bounds { most: 4 << 20, still_most: 300_000, still: Duration::from_secs(1) };
+        let (host, stalled, also, reader) = (Identity::new().unwrap(), Identity::new().unwrap(), Identity::new().unwrap(), Identity::new().unwrap());
+        let gate = Arc::new(Gate::new(vec![stalled.fingerprint(), also.fingerprint(), reader.fingerprint()]));
+        let (at_host, host_events) = Sides::start_with(&host, "host", Some(("127.0.0.1:0".parse().unwrap(), gate)), || {}, bounds).unwrap();
+        let listening = at_host.listening.unwrap();
+        let piece = Side::Pal("x".repeat(64 << 10));
+        // The device's connection ends: told why -- or, now and then when it is let go in the middle
+        // of being written to, reset, the host's end of it gone before its word reached the device.
+        let let_go = |ended: Receiver<quinn::ConnectionError>, which: &str| match ended.recv_timeout(Duration::from_secs(10)).expect("the device's connection did not end") {
+            quinn::ConnectionError::ApplicationClosed(closed) => assert_eq!((u64::from(closed.error_code), &closed.reason[..]), (CLOSE_BEHIND as u64, &b"too far behind"[..])),
+            quinn::ConnectionError::Reset => {}
+            other => panic!("{which}: {other:?}"),
+        };
+        // Still: 2.5 MB said to it at once, more than its stream takes and 300 KB more -- kept, for
+        // that is all; a second on, the next word lets it go.
+        let ended = reading_nothing(stalled, host.fingerprint(), listening);
+        let Event::Linked { link, host: false, .. } = next(&host_events) else { panic!("the device is not linked") };
+        for _ in 0..40 {
+            at_host.say(link, piece.clone());
+        }
+        std::thread::sleep(Duration::from_millis(1300));
+        assert!(host_events.try_recv().is_err(), "let go before a second without anything of it taken");
+        at_host.say(link, piece.clone());
+        assert!(matches!(next(&host_events), Event::Unlinked { link: l } if l == link), "not let go");
+        let_go(ended, "still");
+        // Past 4 MB however it goes: at once.
+        let ended = reading_nothing(also, host.fingerprint(), listening);
+        let Event::Linked { link, .. } = next(&host_events) else { panic!("the second device is not linked") };
+        let began = std::time::Instant::now();
+        for _ in 0..90 {
+            at_host.say(link, piece.clone());
+        }
+        assert!(matches!(next(&host_events), Event::Unlinked { link: l } if l == link), "not let go");
+        assert!(began.elapsed() < Duration::from_secs(1), "let go only after {:?}", began.elapsed());
+        let_go(ended, "most");
+        // A device that takes what it is told: 64 KB at a time, a second apart now and then, and
+        // 2.5 MB at once -- never let go.
+        let (at_reader, reader_events) = Sides::start(&reader, "deck", None, || {}).unwrap();
+        at_reader.dial(host.fingerprint(), &format!("127.0.0.1:{}", listening.port() - 1));
+        let Event::Linked { link: reading, .. } = next(&host_events) else { panic!("the reader is not linked") };
+        assert!(matches!(next(&reader_events), Event::Linked { .. }));
+        for n in 0..12 {
+            at_host.say(reading, Side::Pal(format!("{n}{}", "y".repeat(64 << 10))));
+            let Event::Said { said: Side::Pal(got), .. } = next(&reader_events) else { panic!("the reader was not told {n}") };
+            assert!(got.starts_with(&n.to_string()));
+            if n % 4 == 0 {
+                std::thread::sleep(Duration::from_millis(1100));
+            }
+        }
+        for _ in 0..40 {
+            at_host.say(reading, piece.clone());
+        }
+        for n in 0..40 {
+            assert!(matches!(next(&reader_events), Event::Said { said: Side::Pal(_), .. }), "the reader was not told {n} of 40");
+        }
+        assert!(host_events.try_recv().is_err(), "the reader's link was let go");
     }
 
     #[test]

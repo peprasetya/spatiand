@@ -2120,6 +2120,37 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   reminder "at 7" and a daily one said at its hour after the device moved on; offsets of any sign;
   the old ends both ways in `link`); the rig's `timezone` (TZ two hours east for the device's
   SpatiPal alone).
+- **What is kept for an end that does not take it** (the review of round 3B, 2026-12-23; a flood test
+  of another job grew to 117 GB here that day). Three queues were found:
+  - *The side link's* (`spatiand_stream::side`): whatever is said on a link waits until the other end
+    has taken it, and nothing held that back -- an end alive enough to answer the link's keep-alives
+    but taking nothing, or slower than it is told, had all of it kept for as long as it stayed. One
+    that answers nothing is let go after the link's 15 s of silence, and what waited goes with it;
+    what those 15 s hold is whatever was said meanwhile (a new machine's first settings are every
+    file of 512 KiB or less it lacks, at once). **Now a link is let go when what waits on it passes
+    64 MiB with nothing of it written for 15 s, or 1 GiB however it goes** (`side::Bounds`, looked
+    at as something is said: what nobody says more to does not grow) -- closed with `CLOSE_BEHIND`,
+    and made again as one that ended is: its session and settings begin afresh. Never single
+    messages left out. Beside it, quinn holds what is on its way (some 1.2 MB a stream until the other
+    end reads). A link that goes on, however slowly, is let go only past 1 GiB, so that a first link's
+    settings are not cut and begun again and again; past it, it would be -- the proper alternative
+    is the settings' link saying a file only as the other end asks for it, as its large files are.
+    Tried: a unit test with bounds of 300 KB / 1 s and 4 MB and 64 KB at a time (before: a device
+    that read nothing was never let go; now at once past each), and a device that reads being told
+    more than both, never let go.
+  - *The device's questions from the room* (`host::Hosts::waiting`, each a thread waiting on the
+    room's answer): left. A host asks the room one question at a time for a turn and waits 15 s at
+    most (`tools::Room::ask`); the device answers each in 15 s at most, in order; so what waits is
+    about one question for each turn begun in the last 15 s, a few hundred bytes and a thread each.
+    The host's side of it (`State::asked`) is answered or ended likewise.
+  - *The voice's* (`crates/spatipal/src/voice.rs`, the ears' and voice's own, not changed here):
+    left, and named. A sentence is made into sound faster than it is heard (2.5 times alone, 0.6
+    times beside a writing model) and nothing holds the making back, so the sound made and not yet
+    heard grows to some 60 % of one answer's speech -- about 6 MB for the small model's longest
+    answer, more for a larger model's thinking read aloud over many steps. Every hush (Stop, the next
+    request, another device's request) lets all of it go, and each turn cuts the one before. The
+    proper bound is in the voice: make no more than a while ahead of what is heard, waiting on the
+    player's progress.
 - **Where the buddy is** is said by the device when they do something there (`Up::Here`): a press,
   a key, a scroll in its window (once in 5 s at most, looked at as they do it), its name heard, its
   window opened again -- with the glasses as that host was last told them; a change of the glasses
