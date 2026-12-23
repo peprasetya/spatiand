@@ -153,6 +153,21 @@ fn layout_norm(layout: Layout) -> f32 {
     }
 }
 
+/// Where a channel is heard from, of the speakers a window has.
+///
+/// They are the ones of the window's sink, and on the phone and the Mac a sound comes in a layout of its
+/// own: so each of its channels is found by its name, and not by its place in the list. A single channel
+/// is the picture's, and heard from the middle of it.
+fn direction_of(channel: Channel, speakers: &[Speaker]) -> Option<DVec3> {
+    let of = |channel| speakers.iter().find(|s| s.channel == channel).and_then(|s| s.direction);
+    of(channel).or_else(|| match channel {
+        Channel::Mono => {
+            of(Channel::FrontCentre).or_else(|| (of(Channel::FrontLeft)? + of(Channel::FrontRight)?).try_normalize())
+        }
+        _ => None,
+    })
+}
+
 /// One channel: a delay line, and the filters currently pointed at it.
 struct Voice {
     /// Twice the filter length, with every sample written twice, so the inner loop reads a
@@ -401,8 +416,8 @@ impl Binaural {
     /// [`AIM_STEP`] leaves its voice entirely alone.
     pub fn aim(&mut self, speakers: &[Speaker], off_axis: f64) {
         self.dry_target = self.directness.at(off_axis);
-        for (voice, speaker) in self.voices.iter_mut().zip(speakers.iter()) {
-            let Some(direction) = speaker.direction else {
+        for (voice, &channel) in self.voices.iter_mut().zip(self.layout.channels()) {
+            let Some(direction) = direction_of(channel, speakers) else {
                 // A channel with no direction -- the LFE -- is never convolved and never
                 // aimed. It reaches both ears through the plain fold and nothing else.
                 voice.aimed = None;
@@ -660,6 +675,35 @@ mod tests {
         b.render_bed(&input, &mut bed);
         let loudest = bed[bed.len() - 12..].iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(loudest < 1e-3, "{loudest}");
+    }
+
+    #[test]
+    fn a_sound_of_another_layout_than_its_windows_has_each_channel_where_its_speaker_is() {
+        // On the phone and the Mac a window is aimed as 7.1.4, or as stereo where it is a game's, and a
+        // sound comes with as many channels as it has. The window is to the left, above, and half a metre
+        // wide.
+        let at = Stage { yaw: 1.0, pitch: 0.3, half_width: 0.25 };
+        let window = |layout| place(layout, &at, glam::DQuat::IDENTITY);
+        let of = |speakers: &[Speaker], channel| speakers.iter().find(|s| s.channel == channel).unwrap().direction;
+        for (sound, windows) in [
+            (Layout::Mono, Layout::Surround714),
+            (Layout::Mono, Layout::Stereo),
+            (Layout::Stereo, Layout::Surround714),
+            (Layout::Surround51, Layout::Surround714),
+            (Layout::Surround514, Layout::Surround714),
+            (Layout::Surround714, Layout::Surround714),
+        ] {
+            let mut b = Binaural::new(sound, Box::new(Panned), Directness::SPATIAL, RATE);
+            b.aim(&window(windows), 0.0);
+            for (voice, &channel) in b.voices.iter().zip(sound.channels()) {
+                let from = if channel == Channel::Mono { of(&window(Layout::Mono), channel) } else { of(&window(windows), channel) };
+                let apart = match (voice.aimed, from) {
+                    (Some(heard), Some(from)) => heard.angle_between(from).to_degrees(),
+                    (heard, from) => f64::from(u8::from(heard != from)) * 180.0,
+                };
+                assert!(apart < 0.6, "{channel:?} of {sound:?} is heard {apart:.0} degrees from its place in a window of {windows:?}");
+            }
+        }
     }
 
     #[test]
