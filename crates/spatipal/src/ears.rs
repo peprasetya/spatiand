@@ -140,6 +140,8 @@ pub struct Conversation {
     /// When the microphone was the assistant's again, in ms after `epoch`; 0 if it was never
     /// taken, `u64::MAX` while it is somebody else's.
     mic_back: AtomicU64,
+    /// Something said to it is being answered, and not yet heard ([`Conversation::set_answering`]).
+    answering: AtomicBool,
 }
 
 impl Conversation {
@@ -156,7 +158,21 @@ impl Conversation {
             heard_out: AtomicU64::new(0),
             mic_taken: AtomicU64::new(0),
             mic_back: AtomicU64::new(0),
+            answering: AtomicBool::new(false),
         }
+    }
+
+    /// Whether what was said to it is being answered (the window says, as it changes): then,
+    /// until its answer is heard, talk without its name is not part of the conversation, and of
+    /// it only a hush is taken. Asked "what's the weather" by name, it took a word to a colleague
+    /// a second later as the follow-up, and that replaced the request (the review of 2026-12-22;
+    /// the owner, 2026-12-21: "my words I say to my coleagues, writen in the chat").
+    pub fn set_answering(&self, on: bool) {
+        self.answering.store(on, Ordering::Relaxed);
+    }
+
+    fn answering(&self) -> bool {
+        self.answering.load(Ordering::Relaxed)
     }
 
     /// Somebody else has the microphone now -- another application, a host, dictation: the room
@@ -290,6 +306,10 @@ impl Conversation {
         }
         // Muted, and its one follow-up taken: the name again.
         if self.muted.load(Ordering::Relaxed) && self.followed.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Being answered, and the answer not yet heard: what is said now is not its follow-up.
+        if self.answering() && !voice.speaking() {
             return None;
         }
         let at = self.at.load(Ordering::Relaxed);
@@ -774,7 +794,10 @@ impl Judge {
         };
         let in_conversation = self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
         let replying = self.conversation.reply_until(&self.voice).is_some_and(|until| began <= until);
-        let Some((meant, by_name)) = heard_as(&text, &called, in_conversation, self.conversation.hears_all(), awaiting, replying) else {
+        let heard = heard_as(&text, &called, in_conversation, self.conversation.hears_all(), awaiting, replying)
+            // While what was said to it is being answered, a hush without its name is still one.
+            .or_else(|| (self.conversation.answering() && is_hush(&text, &called)).then(|| (Heard::Asked { text: text.trim().to_string(), ended, follow_up: true }, false)));
+        let Some((meant, by_name)) = heard else {
             log::debug!("ears: not for us: {} characters", text.chars().count());
             return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
         };
@@ -1658,6 +1681,57 @@ mod tests {
         // Given back again and again (each change told once): the first time counts.
         conversation.microphone_back();
         assert!(matches!(say(back + Duration::from_millis(800)).as_slice(), [Heard::Asked { .. }]));
+    }
+
+    /// A judge as the ears' own, of a made-up pal "Spati", with nothing to write by.
+    fn judge_of(conversation: &Arc<Conversation>, voice: Voice) -> (Judge, Receiver<Heard>) {
+        let (heard, told) = channel();
+        let (written_tx, _written) = channel();
+        let settings = VoiceSettings::of(&Default::default());
+        let judge = Judge {
+            hemera: Hemera::new(""),
+            terms: Arc::new(Mutex::new(spatiand_voice::glossary::Terms::open(&settings))),
+            settings,
+            name: Arc::new(Mutex::new("Spati".into())),
+            voice,
+            conversation: conversation.clone(),
+            stopped: Default::default(),
+            heard,
+            wake: Box::new(|| {}),
+            written_tx,
+            hearing: false,
+            writing: None,
+            next: None,
+            written: None,
+            waiting: None,
+            unwritten: false,
+            troubled: None,
+        };
+        (judge, told)
+    }
+
+    /// Asked by name, and the answer still being thought of: a word to a colleague just after is
+    /// not its follow-up -- it replaced the request (the review of 2026-12-22) -- but its name and
+    /// a hush still are; once it is answered, follow-ups are as they were.
+    #[test]
+    fn talk_while_its_request_is_answered_is_not_a_follow_up_but_a_hush_is() {
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let conversation = Arc::new(Conversation::new());
+        let (mut judge, told) = judge_of(&conversation, voice);
+        let mut say = |text: &str| {
+            let now = Instant::now();
+            assert!(judge.judge(Ok((text.to_string(), 0.9)), now, now, 2.0));
+            told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect::<Vec<_>>()
+        };
+        assert!(matches!(say("Spati, what is the weather tomorrow?").as_slice(), [Heard::Asked { text, .. }] if text == "what is the weather tomorrow?"));
+        conversation.set_answering(true);
+        assert_eq!(say("yeah I will send it to you later"), [Heard::LetGo], "a word to a colleague");
+        assert!(matches!(say("stop").as_slice(), [Heard::Asked { text, .. }] if text == "stop"), "a hush");
+        assert!(matches!(say("Spati, and the day after?").as_slice(), [Heard::Asked { text, .. }] if text == "and the day after?"), "its name");
+        // Answered: what is said next is a follow-up again.
+        conversation.set_answering(false);
+        assert!(matches!(say("and the day after?").as_slice(), [Heard::Asked { text, follow_up: true, .. }] if text == "and the day after?"));
     }
 
     #[test]

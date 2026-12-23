@@ -2813,6 +2813,9 @@ impl Pal {
             // waits for an answer now.
             self.next_waiting();
             self.tend_awaiting();
+            // The ears know whether something said to it is being answered (`ears::Conversation::
+            // set_answering`): however its turn ended -- done, failed, cut, hushed -- by now.
+            self.conversation.set_answering(self.answering.is_some() && self.turn_spoken);
             self.look_at_moves();
             self.tend_pose();
             self.tend_mood();

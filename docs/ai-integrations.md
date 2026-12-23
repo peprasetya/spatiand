@@ -691,6 +691,12 @@ button, "when off, it should listen to name".
   itself (a reminder, "Your video is ready") begin no such conversation: what is said after
   needs its name, and talk over its voice then does not stop it. Called by its name, both
   are as they were. The microphone's button is unchanged: off, its name is listened for.
+- **Nor while what was said to it is being answered** (since 2026-12-23, `Conversation::
+  set_answering`): asked by its name, the answer still being thought of, a word to a colleague a
+  moment later was its follow-up, and replaced the request. Until its answer is heard, talk
+  without its name is not part of the conversation; of it only a hush is taken ("stop"), and
+  its name still asks anew. With the microphone's button on, everything is heard as before. The
+  rig's `talkwhile`: asked once, the word to a colleague not at all, the answer given.
 - **Tried**: unit tests (a picture seen, a video said to be shown, each kind's app, what is
   no file; the conversation typed and named); the rig's `make` (three pictures each looked
   at with the picture in the request and spoken of, videos and the object announced) and

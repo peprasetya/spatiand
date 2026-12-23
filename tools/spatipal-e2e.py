@@ -126,6 +126,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     micuse    another application records (SPATIAND_MIC_USE stands in for the system's watcher):
               the room gives the assistant none of the microphone, the window says why; after, it
               hears again
+    talkwhile asked by name, the answer slow to come, and a word to a colleague a moment later
+              without the name: not taken, and the answer given as asked
     micmid    the microphone taken in the middle of a phrase and given back before its end: what
               was being heard is forgotten, what is heard as it comes back is not taken, and what
               is said before and long after is
@@ -638,7 +640,8 @@ class Hemera:
         self.loads = []
         self.speech_asked = 0
         # When something heard was sent to be written down, and how long it was, in seconds;
-        # and what it is written as (nothing, unless a case says).
+        # and what it is written as: nothing, unless a case says -- one text for every phrase,
+        # or a list, one for each in turn (and nothing after).
         self.heard_at = []
         self.heard_seconds = []
         self.written = ""
@@ -748,7 +751,8 @@ class Hemera:
                     if riff >= 0 and data > 0:
                         rate = int.from_bytes(body[riff + 24:riff + 28], "little")
                         owner.heard_seconds.append(int.from_bytes(body[data + 4:data + 8], "little") / 2 / max(1, rate))
-                    self.reply(200, {"text": owner.written})
+                    written = owner.written if isinstance(owner.written, str) else (owner.written.pop(0) if owner.written else "")
+                    self.reply(200, {"text": written})
                 elif self.path.startswith("/v1/audio"):
                     owner.on_speech()
                     self.reply(503, {"error": {"message": "no speech here"}})
@@ -3605,6 +3609,27 @@ def main():
         check(f"micmid: what was heard as it came back is let go ({len(let_go)})", len(let_go) >= 1)
         check(f"micmid: no phrase joined the start before it with what came after (written: {lengths} s)", any(x < 1.8 for x in lengths) and not any(1.8 <= x < 3.6 for x in lengths))
         check(f"micmid: what was said before and long after is taken ({len(taken)})", len(taken) == 2)
+
+    # ---- talkwhile: asked by name, the answer slow to come, and a word to a colleague a moment
+    # later without the name: not taken -- it replaced the request until 2026-12-23 -- and the
+    # answer is given as asked.
+    if want("talkwhile"):
+        # A phrase every three seconds, each written in turn as below (the room's time: written at
+        # about 3, 6, 9 s), the answer six seconds coming.
+        spoken = talking(os.path.join(work, "talkwhile-talk.wav"), 18)
+
+        def writes_in_turn(c):
+            c["hemera"].written = ["Spati, what is the weather tomorrow?", "Yeah, I will send it to you later."]
+
+        run("talkwhile", ["wait:16", "window:Spati", f"dump:{p('talkwhile', 'after')}"], script=[lambda m: [("sleep", 6), ("text", "Sunny tomorrow, and warm.")]], clients=(),
+            during=writes_in_turn, environment={"SPATIAND_LISTEN_WAV": spoken}, settings={"listening": True})
+        r = results["talkwhile"]
+        streamed = [user_text(q["messages"][-1]).split("]\n")[-1] for q in r["requests"] if q.get("stream")]
+        check(f"talkwhile: the request was asked once, and the word to a colleague not at all ({streamed})",
+              len(streamed) == 1 and "weather tomorrow" in streamed[0] and not any("send it to you" in t for t in streamed))
+        check(f"talkwhile: the ears let it go ({pal_lines('talkwhile', 'ears: heard')})",
+              len(pal_lines("talkwhile", 'ears: heard "what is the weather tomorrow?"')) == 1 and not pal_lines("talkwhile", "send it to you later"))
+        check(f"talkwhile: and the answer was given whole ({answers('talkwhile')})", any("Sunny tomorrow, and warm." in t for t in answers("talkwhile")))
 
     # ---- unheard: a host on and hemera out of reach, as on a phone with no way to it: nothing
     # said can be written down, so its name is not heard either. It says so, once.
