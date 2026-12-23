@@ -6,10 +6,16 @@
 //! The file: `[{"name": "...", "yes": "yes", "turns": ["any new mail from Lena?", ...]}, ...]`. Each
 //! turn is asked when the one before has ended; what is held for a yes is answered `yes`. A line
 //! of JSON for each turn on standard output: what was asked, the calls, what was held, the
-//! answer, how long it took and what the mind logged of it (the tokens read among it).
+//! answer, how long it took -- to the larger model's being handed it (`handed`), to its first
+//! thought (`thought`), to the first words (`first`) and to the end (`seconds`), in seconds from
+//! the turn's being asked -- and what the mind logged of it, each line after its time in the turn
+//! (the tokens read among it).
 //!
-//! `HEMERA`, `SPATIPAL_MODEL`: whom to ask. **`SPATIAND_APPS_CONFIG` and `HOME` must be a test's
-//! own**: the services, reminders and files are those (it will not run without the first).
+//! `HEMERA`, `SPATIPAL_MODEL`: whom to ask. `TALK_NAME`: the pal's name (Spati's by default) -- a
+//! made-up one for each run, and its system text shares nothing with another run's: the server
+//! reads each model's first request afresh, as it would a new pal's. **`SPATIAND_APPS_CONFIG` and
+//! `HOME` must be a test's own**: the services, reminders and files are those (it will not run
+//! without the first).
 //! `TALK_SEEN=<PNG>:<PNG>:<PNG>`: the letter as the buddy sees it, once something was typed into it,
 //! and the window of an application opened. Nothing is made by hemera but words: a picture asked
 //! for is said to be begun, and is not.
@@ -25,7 +31,13 @@ use spatipal_core::speak::Voice;
 use spatipal_core::store::{self, Said, Settings};
 use spatipal_core::tools::Room;
 
-static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What the mind logged, and when.
+static LOGGED: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
+
+/// What the mind logged since it was last taken, each line after its time from `since`.
+fn logged(since: Instant) -> Vec<String> {
+    std::mem::take(&mut *LOGGED.lock().unwrap()).into_iter().map(|(at, line)| format!("{:.2} {line}", at.saturating_duration_since(since).as_secs_f32())).collect()
+}
 
 struct Kept;
 
@@ -35,7 +47,7 @@ impl log::Log for Kept {
     }
     fn log(&self, record: &log::Record) {
         if record.level() <= log::Level::Info && record.target().starts_with("spatipal") {
-            LOGGED.lock().unwrap().push(record.args().to_string());
+            LOGGED.lock().unwrap().push((Instant::now(), record.args().to_string()));
         }
     }
     fn flush(&self) {}
@@ -112,6 +124,7 @@ fn real_home() -> Option<std::path::PathBuf> {
 }
 
 fn main() {
+    let started = Instant::now();
     let file = std::env::args().nth(1).expect("talk <conversations.json>");
     assert!(std::env::var_os("SPATIAND_APPS_CONFIG").is_some(), "SPATIAND_APPS_CONFIG names a folder of the test's own");
     // **`HOME` a test's own too** (the review of 444043b9): the file tools act on it, and keep
@@ -126,12 +139,15 @@ fn main() {
     let mut ai = spatiand_ai::AiSettings { hemera: std::env::var("HEMERA").expect("HEMERA"), ..Default::default() };
     let model = std::env::var("SPATIPAL_MODEL").unwrap_or_else(|_| "qwen4:magnitude".into());
     (ai.models.everyday, ai.models.larger) = (model.clone(), model);
-    let settings = Settings::default();
+    let mut settings = Settings::default();
+    if let Ok(name) = std::env::var("TALK_NAME") {
+        settings.name = name;
+    }
     let pack = spatipal_core::pack::Pack::built_in(&settings);
     let appearance = pack.tool().map(|tool| json!([tool, spatipal_core::moves::tool()]));
     spatipal_core::mcp::refresh();
     let theirs = spatipal_core::mcp::tools();
-    println!("{}", json!({"services": spatipal_core::mcp::shown().iter().map(|s| json!([s.name, s.tools, s.trouble])).collect::<Vec<_>>(), "offered": theirs.len(), "characters": Value::Array(theirs.clone()).to_string().chars().count(), "tools": theirs, "all": spatipal_core::tools::all(true, appearance.as_ref()), "log": std::mem::take(&mut *LOGGED.lock().unwrap())}));
+    println!("{}", json!({"services": spatipal_core::mcp::shown().iter().map(|s| json!([s.name, s.tools, s.trouble])).collect::<Vec<_>>(), "offered": theirs.len(), "characters": Value::Array(theirs.clone()).to_string().chars().count(), "tools": theirs, "all": spatipal_core::tools::all(true, appearance.as_ref()), "log": logged(started)}));
 
     let seen = std::env::var("TALK_SEEN").unwrap_or_default();
     let seen = seen.split(':').filter(|png| !png.is_empty()).map(|png| base64::engine::general_purpose::STANDARD.encode(std::fs::read(png).expect("TALK_SEEN"))).collect();
@@ -165,6 +181,7 @@ fn main() {
                 history.push(Said { role: "user".into(), text: say.clone(), at: store::now(), ..Default::default() });
                 let number = brain.ask(turn).expect("the brain is there");
                 let (mut held, mut first, mut said, mut trouble) = (Vec::new(), None, None, None);
+                let (mut handed, mut thought) = (None, None);
                 while let Ok((of, told)) = told.recv_timeout(Duration::from_secs(300)) {
                     if of != number {
                         continue;
@@ -172,6 +189,12 @@ fn main() {
                     match told {
                         Told::Text(_) => {
                             first.get_or_insert(began.elapsed().as_secs_f32());
+                        }
+                        Told::HandedOver(_) => {
+                            handed.get_or_insert(began.elapsed().as_secs_f32());
+                        }
+                        Told::Thinking(_) => {
+                            thought.get_or_insert(began.elapsed().as_secs_f32());
                         }
                         Told::Held(what) => held = what,
                         Told::Done(answer) => {
@@ -189,7 +212,7 @@ fn main() {
                 let calls: Vec<Value> = said.iter().flat_map(|s: &Said| &s.calls).map(|c| json!({"name": c.name, "arguments": c.arguments, "answer": c.answer})).collect();
                 println!(
                     "{}",
-                    json!({"conversation": name, "turn": at, "yes": again > 0, "say": say, "calls": calls, "held": held, "text": said.as_ref().map(|s| s.text.clone()), "trouble": trouble, "first": first, "seconds": began.elapsed().as_secs_f32(), "log": std::mem::take(&mut *LOGGED.lock().unwrap())})
+                    json!({"conversation": name, "turn": at, "yes": again > 0, "say": say, "calls": calls, "held": held, "text": said.as_ref().map(|s| s.text.clone()), "trouble": trouble, "handed": handed, "thought": thought, "first": first, "seconds": began.elapsed().as_secs_f32(), "log": logged(began)})
                 );
                 if let Some(said) = said {
                     history.push(said);
