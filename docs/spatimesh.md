@@ -458,7 +458,14 @@ Tried in the Deck build's test room: the SDK's `examples/embed --page file:///..
 place, no tabs, no bar. SpatiLoupe shows its PDFs this way (docs/spatiand-apps.md, "SpatiLoupe's PDFs, shown
 by SpatiMesh's viewer"; `tools/spatiloupe-pdf-e2e.py`); a SpatiMesh without this patch -- the installed
 ones until the 159 build -- takes no notice of `--spatiand-embed` and opens the PDF in a window of its own,
-which SpatiLoupe, its place still empty after 10 s, leaves be and says so.
+which SpatiLoupe, its place still empty after 10 s, leaves be and says so. **Put away with its holder**
+(2026-12-23): the window in a place is told xdg-shell's `suspended` with the window it is in, and that it is
+shown again with it (`Spatiand::tell_away`), and draws again some 40 ms after. Chromium takes the state there --
+`WaylandToplevelWindow::MaybeUpdateOcclusionState` -- but the page in a place's window stays visible
+(`document.visibilityState`, read over DevTools before, during and after): a page that moves drew on at a third
+of its pace while its holder was away, 97 pictures in 9.6 s (`tools/spatiloupe-pdf-e2e.py`, `awaypage`); a PDF,
+which does not move, drew none. The occlusion of a place's toplevel does not reach its page: to be seen to in
+the next build.
 
 **The PDF viewer in the room's own look, and no Google Drive button (patch 0036; 2026-11-27).** The owner,
 of SpatiLoupe's PDFs shown through SpatiMesh with Chromium's own tools: "yes restyle", one design language

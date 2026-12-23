@@ -2578,3 +2578,58 @@ The owner, 2026-12-17, told which formats were left out and why: "Just apply the
   (Blender-made FBX binary, text, skeleton alone, and a model alone, `src/data`), `-p spatishelf`.
 - **Rig**: `tools/motion-view-e2e.py` cases `fbx fbxtext fbxbare npz npy hml pkl unity humanoid
   shelfpkl`, the files made by `tools/motion_samples.py` and `tools/motion_samples_fbx.py` (Blender).
+
+## 2026-12-23: a window put away draws for nobody -- `Event::Away`
+
+The room tells a window it puts away -- hidden from its menu or the window list, or the other window
+of an application that is the room -- xdg-shell's toplevel state `suspended`, and that it has gone
+the moment it is back (`Spatiand::tell_away`, docs/apps.md section 7). Chromium heeded it; the SDK
+read nothing of it, and every application drew on: SpatiReel's film 30 pictures a second, a moving
+picture in SpatiLoupe, SpatiPal while it answered, the poses example at the room's rate. Now:
+
+| | |
+|---|---|
+| `Event::Away { window, away }` | Put away (`true`) or back (`false`), after the size the window is to be drawn at; a window put away before its first configure is `Ready` and then `Away`. |
+| `App::away(window)` | The same, asked at any time. |
+| `App::draw`, `App::show_pixels` | While the window is away: no `paint`, no `fill`, no picture sent -- `draw` says `false` -- but a commit, so that what was said of the window takes effect and a frame callback asked with `ask_frame` comes (one comes only after a commit: a loop that turns on `Event::Frame` turns on). |
+| `Event::Resized` | Never the size the window already is -- its shape where it has one (`set_shape`) -- since the room says a window's size with everything else it says. |
+
+What each application does on a turn besides painting, and so what goes on while it is away:
+
+- **SpatiReel** takes the film's next picture off the decoder at its time -- the reader stops when
+  the pictures' queue is full, and the sound with it -- keeps the film's place, goes on to the next
+  episode at the end. Painting is the SDK's to leave out; its sky is drawn again when it comes back
+  (otherwise only for a new picture), and a list loading is not woken for. It logs where the film
+  is as its window goes and comes. While away a film costs 1.4% of a core where it took 2.3-2.5 on
+  show (master's: 2.4 either way); the GPU's decoding goes on. The player has no way to want no
+  pictures with the sound going on: that would be the player rebuilt -- picture packets kept from
+  the last key frame and not decoded while away, then decoded at once, unseen, up to the sound's
+  time on return, without a seek (a seek clears the sound).
+- **SpatiLoupe** moves only what is to be seen -- a moving picture's frames, an object turning or
+  playing a motion, a fade, the carousel: none is woken for while away, each goes on from where it
+  stood (`next_wait`, `View::next_wake(away)`).
+- **SpatiShelf** draws a folder loading and a copy's progress; the work is the tabs' and the long
+  jobs': not woken for at 33 ms while away. **SpatiKey**: the dots of what it waits for and a
+  one-time code's count, likewise; what `tick` does with time is still woken for.
+- **SpatiPal**, **SpatiQuill** (which reads its tabs' output on) and **spatiand-choose** draw only
+  for what happened, and any event of a window, `Away` too, draws it: unchanged. SpatiPal hears,
+  answers, speaks and tells its reminders whether its window is on show or not.
+- The examples: the notepad, the page and the embed example draw on `Away { away: false }`; poses
+  draws at once then, and logs its frames and pictures every five seconds.
+
+**Measured** in deepmagpie's test room (`tools/spatipal-e2e.py`, case `appsaway`: nine windows put
+away by the assistant and brought back, SpatiPal asked by voice while away through
+`SPATIPAL_TEST_HEARD`, each window's pictures from the room's `drawn`): in 14.5 s away every window
+drew 0 pictures (master's applications: the film 435, the moving picture 374, poses 430, SpatiPal 24
+while it answered); each drew again 16-26 ms after it was back (SpatiPal 50); the film went on 16.0 s
+in 16 s; "Four." was answered while SpatiPal was put away; the poses example's frames came on at
+151-153 in 5 s with nothing drawn. Not heard: the test room's runtime folder has no PipeWire, so the
+film's place is kept by the wall's clock and its sound goes nowhere. Not run on the Deck, the phone
+or the Mac: the phone's applications build, and the Mac type-checks the SDK and the applications
+that bind no FFmpeg (its stub SDK has no C headers for the bindings).
+
+A window inside another's place (`App::embed`, a page of SpatiMesh's in SpatiLoupe) is away with the
+window it is in, and back with it (`tools/spatiloupe-pdf-e2e.py`, cases `away` and `awaypage`; what
+SpatiMesh does with it there: docs/spatimesh.md, patch 0035). Every configure of the room's says the
+size the window is (`Spatiand::keep_size_in_step`): an SDK window of a size of its own was asked for
+the room's first offer, 1280x800, as its focus came and went, and full screen.

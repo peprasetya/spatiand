@@ -603,8 +603,22 @@ solved.
     game's mirror waits on them -- so a program that draws at each callback
     draws for nobody unless it heeds the state. Chromium does: its window counts
     as hidden and its pages stop their animation frames, but for the page that
-    holds a WebXR session, which it keeps visible. `spatiand-app` does not yet:
-    it takes the configure for a `Resized` of the size you have.
+    holds a WebXR session, which it keeps visible. `spatiand-app` does too, for
+    every application of it alike: `Event::Away { window, away }` says it and
+    `App::away(window)` asks it; while a window is away `App::draw` calls no
+    `paint` and `App::show_pixels` no `fill`, and neither sends a picture, but
+    both commit, so that what you said of the window takes effect and a frame
+    callback you asked for still comes. Brought back, draw it at once as it is
+    then -- an application that draws only when something changed draws on
+    `Away { away: false }` -- and go on with everything else meanwhile: a film's
+    pictures are still taken from its decoder at their time, or its sound stops
+    with them. A window inside another's place (`App::embed`) is away with that
+    window and back with it.
+  * **Every configure says the size your window is.** The room keeps the size
+    it proposes in step with the size you draw at, so a configure that tells you
+    of your focus or of being put away asks for the size you have -- which the
+    SDK passes on as no `Resized` at all -- and a window full screen or
+    maximised is the size the room says.
 
 ## 8. Should the compositor play the film instead?
 
