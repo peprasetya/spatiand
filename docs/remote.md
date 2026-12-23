@@ -815,12 +815,12 @@ ahead of the source, however long it went on. Now ten milliseconds of silence go
 that finds nothing left there. Each time the source has run dry the voice is that much further ahead,
 and no more lies before it than this device and this link need.
 
-Measured in the whole path: a room and a host with a PipeWire each, a tone in the device's microphone,
-three applications of the host's that record it in turn (as they come, 10 ms at a time, 1024 samples at
-a time), thirteen seconds each, without the first. The wireless link delays every datagram by 4.5 ms on
-average, exponentially: what the round trips over Wi-Fi above differ by, p50 to p90, all put on the way
-up. The third also holds everything for 250 ms every three seconds. Before and since, with the Deck's
-own loss below cured as well:
+Measured in the whole path, as `tools/remote-sound-e2e.py` does it since: a room and a host with a
+PipeWire each, a tone in the device's microphone, three applications of the host's that record it in
+turn (two take it as it comes, one 10 ms at a time), thirteen seconds each, without the first. The
+wireless link delays every datagram by 4.5 ms on average, exponentially: what the round trips over Wi-Fi
+above differ by, p50 to p90, all put on the way up. The third also holds everything for 250 ms every
+three seconds. Before and since, with the Deck's own loss below cured as well:
 
 | | gaps before | missing | later than on the device | gaps since | missing | later |
 |---|---|---|---|---|---|---|

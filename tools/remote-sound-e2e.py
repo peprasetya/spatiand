@@ -1,0 +1,769 @@
+#!/usr/bin/env python3
+"""A host application's sound on the device, and the device's microphone in an application on the host,
+as they are really heard: the gaps in them, how much is missing, and how late they are.
+
+    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [--links cable,wireless,stalls]
+                              [--seconds 20] [--film] [--show] [--keep]
+
+The folder holds `spatiand` (the room) and `spatiand-host`, of a debug or a release build: here
+`target/debug`, on the Deck `target/release` of the tree its session runs from. Without `sound` or
+`voice` it measures both, over those three links, in five and a half minutes; `sound --links cable`
+takes 40 seconds.
+
+**Nobody's sound, home, host or room is touched**, and nothing here can be heard. It runs in a sandbox
+(bwrap) with process numbers, a network, a /tmp, a /dev and a /run of its own -- so no sound card, no
+PipeWire, no bus, no headset and no controller of this computer's is in reach, nor a host or a room that
+runs already -- with the user's home hidden and all else of the disk read-only. In it are two computers,
+each with a home, a runtime folder and a PipeWire and WirePlumber of its own:
+
+    the host     spatiand-host with a made-up catalogue: an application that plays a tone, and three
+                 that record the microphone as applications do (one asks for nothing, one for 10 ms at
+                 a time, one for 1024 samples)
+    the device   the headless room (no glasses, no input devices), paired with that host; its sound
+                 output is a recorder, its microphone the tone. The application has no window, so its
+                 sound goes to that output as it is, and not by way of the room's placing
+
+The tone's loudness changes every 100 ms after a pattern that does not repeat itself. A gap is where
+there is no tone in what was heard; how late it is, is how far the pattern lies behind the one that was
+played, by the clock both share. The two computers are joined by one of these links, by name:
+
+    cable      nothing is late
+    wireless   each datagram is late by 4.5 ms on average on the way the sound goes (as the round trips
+               over Wi-Fi in docs/remote.md differ), and by 1 ms the other way, in the order sent
+    stalls     the same, and every three seconds nothing passes for 250 ms, then all of it at once
+    scans      the same, for 100 ms: a radio that looks for other networks (only if asked for)
+
+What it prints, a row for each link:
+
+    sound      five seconds of the tone, three of nothing at all, as between two films, and the tone again
+               for --seconds: the gaps in either, and how much later it is heard than it is played. With
+               --film a window beside it changes with every frame, some 20 Mbit/s of pictures
+    voice      --seconds of the microphone in each of the three that record it: how long after it began
+               to record it is there, the gaps in its first second, in which it begins, and after it, how
+               much later it is heard than it was spoken; and what is heard before it of the last recording
+
+How late it is, is told where no stall was, and after each by itself. Then it says what is NOT as it
+should be (LIMITS below; docs/remote.md has what was measured on deepmagpie, under "It crackled after a
+pause" and "the voice is kept a little ahead"). --show adds how late it was every quarter of a second,
+and what the two programs' logs say of sound. It exits 0 if all is as it should be, 1 if something is
+not, and 2 if it could not measure, and says why.
+
+**What it needs**: Linux with bwrap (on SteamOS it is there, Flatpak's), Python 3.10, and PipeWire's own
+programs: pipewire, wireplumber, pw-cat, pw-record, pw-link; and a graphics node (/dev/dri), without which
+the room does not start. Nothing is installed: what is missing is named, and nothing is started. A
+program that is built against Spatiand's FFmpeg finds it as it does otherwise (LD_LIBRARY_PATH is
+passed on). It is a matter of milliseconds: on a computer that is busy building, a gap may be the
+computer's own.
+
+**Its bounds**: all it starts runs under one memory limit of 4 GB (`systemd-run --user --scope`; where
+that is not there it says so and goes on without), ends with it, however it is ended, and is known by
+the sandbox's own process numbers: nothing outside is ever looked for, let alone ended. While it
+measures it writes nothing to a disk, whose slowness would be heard: its logs and what was heard, a few
+megabytes, are in the sandbox's own memory. --keep puts them into a folder of this run's
+(tools/scratch_dir.py: on the share here, the temporary folder on another computer, or
+$SPATIAND_SCRATCH), as does a row that is not as it should be, and it says which; otherwise that folder
+is removed, also when this is ended in the middle (but not by SIGKILL, which nobody sees coming).
+"""
+import argparse, array, contextlib, glob, json, math, os, random, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, not in /tmp's memory)
+
+ME = os.path.join(HERE, os.path.basename(__file__))
+MEMORY = 4  # GB, for all of it together
+RATE = 48000
+# How late a datagram is on average, on the way the sound goes and the other way (ms), and how often
+# nothing passes (s) and for how long (ms).
+LINKS = {"cable": (0, 0, 0, 0), "wireless": (4.5, 1, 0, 0), "stalls": (4.5, 1, 3, 250), "scans": (4.5, 1, 3, 100)}
+RECORDS = {"by itself": [], "10 ms": ["--latency", "10ms"], "1024": ["--latency", "1024"]}
+PAUSE_AT, PAUSE = 5, 3  # s: the application's tone is there for so long, and then away for so long
+# The most of it that may be missing (%, beside what a link's stalls themselves keep), and the latest it may be (ms).
+# (A recording now and then begins with more of the voice in hand than it needs, as much as the host allows, and stays
+# so: 113 ms on the cable where 80 are usual.)
+LIMITS = {("sound", "cable"): (0.5, 110), ("sound", "wireless"): (1.5, 130), ("sound", "stalls"): (1.5, 180), ("sound", "scans"): (1.5, 180),
+          ("voice", "cable"): (0.5, 120), ("voice", "wireless"): (1.5, 130), ("voice", "stalls"): (3, 150), ("voice", "scans"): (3, 150)}
+# And of a recording: what may be missing of its first second, and be heard of the one before it (ms).
+FIRST, LEFT = {"cable": 25, "wireless": 45}, 20
+PORT, THROUGH = 54230, 54240  # the host's, and the link's, in the sandbox's own network
+
+
+# --- outside: the sandbox ---
+
+def asked(args):
+    """What is to be measured, by the command line."""
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("programs", help="the folder of the programs")
+    p.add_argument("what", nargs="*", help="sound, voice: both if neither is named")
+    p.add_argument("--links", default="cable,wireless,stalls")
+    p.add_argument("--seconds", type=int, default=20)
+    for name in ("film", "show", "keep"):
+        p.add_argument("--" + name, action="store_true")
+    a = p.parse_intermixed_args(args)
+    a.links, a.what = a.links.split(","), a.what or ["sound", "voice"]
+    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice"}:
+        p.error("there is no `%s`" % unknown)
+    return a
+
+
+def lacking(programs):
+    """What this computer or the folder has not, that this needs."""
+    out = [p for p in ("bwrap", "pipewire", "wireplumber", "pw-cat", "pw-record", "pw-link") if not shutil.which(p)]
+    if not any(os.access(node, os.R_OK | os.W_OK) for node in glob.glob("/dev/dri/renderD*")):
+        out.append("a graphics node this user may use (/dev/dri/renderD*)")
+    for name in ("spatiand", "spatiand-host"):
+        path = os.path.join(programs, name)
+        if not os.access(path, os.X_OK):
+            out.append(path)
+            continue
+        libraries = subprocess.run(["ldd", path], capture_output=True, text=True).stdout.splitlines()
+        out += ["%s for %s (LD_LIBRARY_PATH?)" % (l.split()[0], name) for l in libraries if "not found" in l]
+    if not out and subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"], capture_output=True).returncode:
+        out.append("leave to make a sandbox (bwrap --unshare-all ends with an error here)")
+    return out
+
+
+def folders_of(programs):
+    """The folders the programs come from, their libraries' too: a home is hidden, and these may be in it."""
+    out = [HERE, programs] + [os.path.realpath(d) for d in os.environ.get("LD_LIBRARY_PATH", "").split(":") if d]
+    for name in ("spatiand", "spatiand-host"):
+        lines = subprocess.run(["ldd", os.path.join(programs, name)], capture_output=True, text=True).stdout.splitlines()
+        out += [os.path.dirname(os.path.realpath(l.split("=> ")[1].split(" (")[0])) for l in lines if "=> /" in l]
+    return list(dict.fromkeys(d for d in out if os.path.isdir(d) and not d.startswith(("/usr/", "/lib"))))
+
+
+def limited():
+    """What puts a command under the memory limit, or nothing where there is no such thing."""
+    os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+    under = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=%dG" % MEMORY, "-p", "MemorySwapMax=0", "--"]
+    try:
+        if subprocess.run(under + ["true"], capture_output=True).returncode == 0:
+            return under
+    except OSError:
+        pass
+    print("no memory limit: there is no `systemd-run --user` here", flush=True)
+    return []
+
+
+def sealed(a):
+    programs = a.programs = os.path.realpath(a.programs)
+    missing = lacking(programs)
+    if missing:
+        print("not measured, for want of: " + "; ".join(missing))
+        return 2
+    ended, run = [], None
+
+    def end(number, _):
+        ended.append(number)
+        if run:
+            run.terminate()
+
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, end)
+    work = tempfile.mkdtemp(prefix="rse-", dir=scratch("remote-sound-e2e"))
+    home = os.path.realpath(os.path.expanduser("~"))
+    box = ["bwrap", "--unshare-all", "--die-with-parent", "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--dev-bind", "/dev/dri", "/dev/dri",
+           "--proc", "/proc", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", home]
+    for folder in folders_of(programs):
+        box += ["--ro-bind", folder, folder]
+    box += ["--bind", work, work, "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8"]
+    if os.environ.get("LD_LIBRARY_PATH"):
+        box += ["--setenv", "LD_LIBRARY_PATH", os.environ["LD_LIBRARY_PATH"]]
+    run = subprocess.Popen(limited() + box + [sys.executable, "-I", ME, "--inside", work, json.dumps(vars(a))])
+    if ended:
+        run.terminate()
+    code = run.wait()
+    if ended or (code == 0 and not a.keep):
+        done(work)
+    else:
+        print("its logs and what was heard:", work)
+    return 128 + ended[0] if ended else code
+
+
+# --- the tone, the recorders and the link: programs of their own, inside ---
+
+def loudness(seconds, pause):
+    """How loud the tone is in each tenth of a second, and never the same for longer than four."""
+    draw, out = random.Random(11), []
+    for _ in range(int(seconds * 10)):
+        out.append(draw.choice([v for v in (9000, 18000) if out[-4:] != [v] * 4]))
+    if pause:
+        out[PAUSE_AT * 10:PAUSE_AT * 10] = [0] * (PAUSE * 10)
+    return out
+
+
+def raw(program):
+    """`--raw`, where PipeWire's programs have it (from 1.4 on)."""
+    return ["--raw"] if subprocess.run([program, "--raw", "--version"], capture_output=True).returncode == 0 else []
+
+
+def play(seconds, pause, properties):
+    """The tone, played by a `pw-cat` that is this process: 1 kHz, a tenth of a second at a time."""
+    out, into = os.pipe()
+    if os.fork() == 0:
+        os.close(out)
+        tenth = {v: array.array("h", [int(v * math.sin(2 * math.pi * i / 48)) for i in range(48)] * 100).tobytes() for v in (0, 9000, 18000)}
+        try:
+            for v in loudness(seconds, pause):
+                os.write(into, tenth[v])  # (a pipe takes less than its size whole)
+        except BrokenPipeError:
+            pass
+        os._exit(0)
+    os.close(into)
+    os.dup2(out, 0)
+    os.execvp("pw-cat", ["pw-cat", "--playback", *raw("pw-cat"), "--format", "s16", "--rate", str(RATE), "--channels", "1",
+                         "-P", "{ %s application.process.id = %d }" % (properties, os.getpid()), "-"])
+
+
+def record(path, more):
+    """Record, and write down for each block when it came and how loud each millisecond of it is."""
+    p = subprocess.Popen(["pw-record", *raw("pw-record"), "--format", "s16", "--rate", str(RATE), "--channels", "1", *more, "-"], stdout=subprocess.PIPE)
+    samples, rest = 0, b""
+    with open(path, "wb", buffering=0) as f:
+        while True:
+            block = os.read(p.stdout.fileno(), 65536)
+            if not block:
+                return
+            now = time.monotonic()
+            rest += block
+            whole = len(rest) // 96
+            a = array.array("h")
+            a.frombytes(rest[:whole * 96])
+            rest = rest[whole * 96:]
+            samples += whole * 48
+            loud = array.array("H", [max(max(a[i:i + 48]), -min(a[i:i + 48])) for i in range(0, whole * 48, 48)])
+            f.write(struct.pack("<dII", now, samples, whole) + loud.tobytes())
+
+
+def film():
+    """A window that changes with every frame, as a film does: 1280 by 720, drawn beforehand, shown one after another."""
+    import mmap
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
+    width, height, count = 1280, 720, 24
+    size = width * height * 4
+    words = lambda *values: b"".join(struct.pack("<I", v) for v in values)
+    text = lambda t: words(len(t) + 1) + t.encode() + b"\0" * (4 - len(t) % 4)
+    held = bytearray()
+
+    def send(to, request, body=b"", fds=()):
+        message = words(to, (8 + len(body)) << 16 | request) + body
+        s.sendmsg([message], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else [])
+
+    def events():
+        while True:
+            while len(held) >= 8 and len(held) >= struct.unpack_from("<I", held, 4)[0] >> 16:
+                of, what = struct.unpack_from("<II", held)
+                body = bytes(held[8:what >> 16])
+                del held[:what >> 16]
+                yield of, what & 0xffff, body
+            data = s.recv(65536)
+            if not data:
+                return
+            held.extend(data)
+
+    # What the host offers, then a window of it: wl_compositor, wl_shm and xdg_wm_base are 4, 5 and 6.
+    send(1, 1, words(2))
+    send(1, 0, words(3))
+    offered, came = {}, events()
+    for of, event, body in came:
+        if of == 3:
+            break
+        if of == 2 and event == 0:
+            offered[body[8:8 + struct.unpack_from("<I", body, 4)[0] - 1].decode()] = struct.unpack_from("<I", body)[0]
+    for i, (name, version) in enumerate((("wl_compositor", 4), ("wl_shm", 1), ("xdg_wm_base", 1))):
+        send(2, 0, words(offered[name]) + text(name) + words(version, 4 + i))
+    surface, window, toplevel, pool, first, frame = 7, 8, 9, 10, 11, 11 + count
+    send(4, 0, words(surface))
+    send(6, 2, words(window, surface))
+    send(window, 1, words(toplevel))
+    send(toplevel, 2, text("a film"))
+    send(surface, 6)
+    fd = os.memfd_create("film")
+    os.ftruncate(fd, size * count)
+    draw = random.Random(3)
+    noise = bytes(draw.getrandbits(8) if i % 4 != 3 else 255 for i in range(width * 8))
+    with mmap.mmap(fd, size * count) as pixels:
+        for n in range(count):
+            # Most of it glides; a band of it is noise that is carried along.
+            glides = bytes(v for x in range(width) for v in ((x + n * 13) * 255 // (width + 400), (x * 3 + n * 40) & 255, 90, 255))
+            for y in range(height):
+                at = (n * 32 + y // 4 * 64) % (width * 4)
+                pixels.write(glides if y > 120 else noise[at:at + width * 4])
+    send(5, 0, words(pool, size * count), [fd])
+    for n in range(count):
+        send(pool, 0, words(first + n, n * size, width, height, width * 4, 1))
+
+    def show(n):
+        send(surface, 3, words(frame))
+        send(surface, 1, words(first + n % count, 0, 0))
+        send(surface, 2, words(0, 0, width, height))
+        send(surface, 6)
+
+    shown = 0
+    for of, event, body in came:
+        if of == 6 and event == 0:
+            send(6, 3, body)
+        elif of == window and event == 0:
+            send(window, 4, body)
+            if not shown:
+                show(shown)
+        elif of == frame:
+            shown += 1
+            show(shown)
+
+
+def relay(stands, down, up, every, long):
+    """The link: the session's datagrams, each as late as the link makes it, in the order sent. Down is to the device."""
+    import heapq, select
+    listen = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    listen.bind(("127.0.0.1", THROUGH))
+    draw = random.Random(7)
+    flows, whose = {}, {}
+    waiting, count, last = [], 0, {}
+    stall = time.monotonic() + every if every else None
+    held = 0.0
+    with open(stands, "w", buffering=1) as said:
+        while True:
+            now = time.monotonic()
+            if stall and now >= stall:
+                held, stall = now + long, stall + every
+                said.write("%f %f\n" % (now, held))
+            while waiting and waiting[0][0] <= now:
+                _, _, out, data, to = heapq.heappop(waiting)
+                try:
+                    out.sendto(data, to)
+                except OSError:
+                    pass  # nobody there yet, or no more
+            soon = min(waiting[0][0] if waiting else now + 1, stall or now + 1) - now
+            for s in select.select([listen, *whose], [], [], max(0.0, soon))[0]:
+                try:
+                    data, sender = s.recvfrom(65536)
+                except OSError:
+                    continue
+                now = time.monotonic()
+                if s is listen:
+                    if sender not in flows:
+                        flows[sender] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        whose[flows[sender]] = sender
+                    way, late, out, to = "up", up, flows[sender], ("127.0.0.1", PORT)
+                else:
+                    way, late, out, to = "down", down, listen, whose[s]
+                count += 1
+                last[way] = max(last.get(way, 0.0), max(now, held) + (draw.expovariate(1 / late) if late else 0.0))
+                heapq.heappush(waiting, (last[way], count, out, data, to))
+
+
+# --- what was heard ---
+
+class Heard:
+    """What one recorder wrote down: millisecond by millisecond, from `start` on, by the clock all of it shares."""
+
+    def __init__(self, path):
+        data, at, blocks, loud = open(path, "rb").read(), 0, [], array.array("H")
+        while at + 16 <= len(data):
+            when, samples, whole = struct.unpack_from("<dII", data, at)
+            at += 16
+            loud.frombytes(data[at:at + 2 * whole])
+            at += 2 * whole
+            blocks.append((when, samples))
+        self.blocks = sorted({b[1] - a[1] for a, b in zip(blocks, blocks[1:])})
+        # A block is had some time after its last sample was, and never before: when each was, goes by the
+        # promptest of the blocks around it. While nothing plays an output stands still, and its samples with it.
+        runs = [[]]
+        for i, (when, samples) in enumerate(blocks):
+            if i and when - blocks[i - 1][0] > (samples - blocks[i - 1][1]) / RATE + 0.1:
+                runs.append([])
+            runs[-1].append((when, samples))
+        times, sample = [], 0
+        for run in runs:
+            some = [min(w - s / RATE for w, s in run[i:i + 20]) for i in range(0, len(run), 20)]
+            for i, (_, samples) in enumerate(run):
+                offset = min(some[max(0, i // 20 - 1):i // 20 + 2])
+                while sample < samples:
+                    sample += 48
+                    times.append(round((offset + sample / RATE) * 1000))
+        self.start = times[0] if times else 0
+        self.loud = [0] * (max(times) - self.start + 1 if times else 0)
+        for t, v in zip(times, loud):
+            if t >= self.start:
+                self.loud[t - self.start] = max(v, self.loud[t - self.start])
+        # A step of the clock's by one leaves a millisecond out: it is as the one before it.
+        there = set(times)
+        for i in range(1, len(self.loud)):
+            if i + self.start not in there and i + self.start - 1 in there:
+                self.loud[i] = self.loud[i - 1]
+        # Where there is a tone, and where it is the louder one, as a bit for each millisecond.
+        top = sorted(v for v in self.loud if v > 200) or [1]
+        middle = (top[len(top) // 10] + top[len(top) * 9 // 10]) / 2
+        self.tone = [v > max(200, middle / 6) for v in self.loud]
+        self.bits = (int("0" + "".join("01"[v] for v in reversed(self.tone)), 2),
+                     int("0" + "".join("01"[v > max(200, middle)] for v in reversed(self.loud)), 2))
+
+
+class Planned:
+    """The tone as it was meant, which began at `began`."""
+
+    def __init__(self, seconds, pause):
+        levels = loudness(seconds, pause)
+        self.on = int("".join(("1" if v else "0") * 100 for v in reversed(levels)), 2)
+        self.high = int("".join(("1" if v > 13000 else "0") * 100 for v in reversed(levels)), 2)
+        self.began = None
+
+
+def behind(heard, plan, at, window, least, most):
+    """How far what was heard from `at` on lies behind the plan as it began at 0: where the two agree, or None where they agree nowhere, or in two places."""
+    on, high = heard
+    mask = (1 << window) - 1
+    on, high = on >> at & mask, high >> at & mask
+    loud = on.bit_count()
+    if loud < window * 0.4:
+        return None
+    agrees = []
+    first = max(0, at - most)
+    part = (1 << most - least + window) - 1
+    plan_on, plan_high = plan.on >> first & part, plan.high >> first & part
+    for by in range(least, most):
+        k = at - by - first
+        if at - by < 0:
+            break
+        p_on, p_high = plan_on >> k & mask, plan_high >> k & mask
+        agrees.append(((on & p_on & ~(high ^ p_high)).bit_count(), -by))
+    best = max(agrees, default=(0, 0))
+    if best[0] < loud * 0.95 or any(abs(by - best[1]) > 60 for agree, by in agrees if agree >= loud * 0.95):
+        return None
+    return -best[1]
+
+
+def lateness(heard, plan, begins, ends, window=1000, step=250, most=700):
+    """How late it is, by the time it was heard at: [(ms, ms late)], for each stretch that is the plan's."""
+    out = []
+    for at in range(max(begins, heard.start), ends - window, step):
+        by = behind(heard.bits, plan, at - heard.start, window, plan.began - heard.start - 50, plan.began - heard.start + most)
+        if by is not None:
+            out.append((at, by - (plan.began - heard.start)))
+    return out
+
+
+def stretches(heard, begins, ends, apart):
+    """Where there is a tone: from the first to the last of it, parted where there is none for longer than `apart` ms."""
+    loud = [i for i in range(max(0, begins - heard.start), min(len(heard.tone), ends - heard.start)) if heard.tone[i]]
+    parts, began = [], None
+    for a, b in zip([None] + loud, loud + [None]):
+        if a is None or (b is not None and b - a > apart):
+            if a is not None:
+                parts.append((began, a + 1))
+            began = b
+        elif b is None:
+            parts.append((began, a + 1))
+    return [(a + heard.start, b + heard.start) for a, b in parts if a is not None]
+
+
+def gaps(heard, begins, ends):
+    out, run = [], 0
+    for t in range(begins, ends):
+        if heard.tone[t - heard.start]:
+            if run:
+                out.append((t - run, run))
+            run = 0
+        else:
+            run += 1
+    return out
+
+
+def as_said(found, long):
+    lost = sum(n for _, n in found)
+    return "%3d gaps, %4d ms (%4.1f %%)%s" % (len(found), lost, 100 * lost / max(1, long), ", longest %d ms" % max(n for _, n in found) if found else "")
+
+
+# --- inside: the two computers ---
+
+def say(*what):
+    print(*what, flush=True)
+
+
+class Computer:
+    """One of the two: a home, a runtime folder, a PipeWire and a WirePlumber."""
+
+    def __init__(self, name):
+        self.home, self.run = "/tmp/" + name, "/run/user/%d/%s" % (os.getuid(), name)
+        self.log = self.home + ".log"
+        for folder in (self.home, self.run):
+            os.makedirs(folder, mode=0o700)
+        self.env = dict(os.environ, HOME=self.home, XDG_RUNTIME_DIR=self.run, RUST_LOG="info")
+
+    def start(self, *argv, log=None, **env):
+        return subprocess.Popen(argv, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=open(log or self.home + ".pipewire.log", "a"), stderr=subprocess.STDOUT)
+
+    def tell(self, *argv, **env):
+        return subprocess.run(argv, env=dict(self.env, **env), stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+
+    def sound(self):
+        self.start("pipewire")
+        for _ in range(500):
+            if os.path.exists(self.run + "/pipewire-0"):
+                break
+            time.sleep(0.02)
+        self.start("wireplumber")
+        time.sleep(1.5)
+
+    def itself(self, *args):
+        return self.start(sys.executable, "-I", ME, *args)
+
+
+def told(log, words, after=0, seconds=40):
+    """Wait until these words are in a log."""
+    until = time.time() + seconds
+    while time.time() < until:
+        if words in open(log, errors="replace").read()[after:]:
+            return
+        time.sleep(0.02)
+    raise SystemExit("not in %s within %d s: %s\n%s" % (log, seconds, words, open(log, errors="replace").read()[-2500:]))
+
+
+class Rig:
+    def __init__(self, programs, seconds, film, show):
+        self.seconds, self.film, self.show, self.room, self.server = seconds, film, show, programs + "/spatiand", programs + "/spatiand-host"
+        self.host, self.device = Computer("host"), Computer("device")
+        self.host.sound()
+        self.device.sound()
+        # The device's own output, and its microphone, with what an application there would hear of it.
+        self.device.itself("--inside-record", "/tmp/out", "-P", "{ media.class = Audio/Sink node.name = out }", "--latency", "10ms")
+        self.long = 120 + 4 * len(LINKS) * (seconds + 40)  # s: more than all of it takes
+        self.device.itself("--inside-play", str(self.long), "", "media.class = Audio/Source node.name = mic node.description = Mic priority.session = 2000")
+        self.mic_began = time.monotonic()
+        time.sleep(0.7)
+        self.device.itself("--inside-record", "/tmp/mic", "--target", "mic", "--latency", "20ms")
+        # The two know each other: the device's identity is one the host's program makes, in a home of its own.
+        maker = Computer("maker")
+        fingerprint = lambda computer: computer.tell(self.server, "--fingerprint").split()[-1]
+        mine = fingerprint(maker)
+        os.makedirs(self.device.home + "/.config/spatiand")
+        for name in ("identity.cert", "identity.key"):
+            shutil.copy(maker.home + "/.config/spatiand-host/" + name, self.device.home + "/.config/spatiand/")
+        self.host.tell(self.server, "--trust", mine)
+        with open(self.device.home + "/.config/spatiand/prefs.toml", "w") as f:
+            f.write('[[remote]]\nhost = "127.0.0.1:%d"\nfingerprint = "%s"\n' % (THROUGH, fingerprint(self.host)))
+        entry = lambda name, *args: '[[app]]\nid = "%s"\nname = "%s"\nexec = "%s"\nargs = %s\n' % (name, name, sys.executable, json.dumps(["-I", ME, *args]))
+        with open(self.host.home + "/.config/spatiand-host/apps.toml", "w") as f:
+            f.write(entry("plays", "--inside-play", str(seconds + PAUSE_AT + 30), "pause", "node.name = the-app") + entry("film", "--inside-film"))
+            for i, more in enumerate(RECORDS.values()):
+                f.write(entry("records-%d" % i, "--inside-record", "/tmp/heard", "--target", "spatiand-host.microphone", *more))
+        open(self.host.log, "w").close()
+        open(self.device.log, "w").close()
+        self.host.start(self.server, "--port", str(PORT), log=self.host.log)
+        told(self.host.log, "listening for a session")
+
+    def ask(self, line):
+        """The host's own control socket, as its settings window and its command line use it."""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(self.host.run + "/spatiand-host/control")
+            s.settimeout(5)
+            s.sendall(line.encode() + b"\n")
+            try:
+                return s.recv(4096).decode().strip()
+            except socket.timeout:
+                return ""
+
+    @contextlib.contextmanager
+    def joined(self, link, voice):
+        """The two, joined by this link, for as long as it is open."""
+        there, back, every, long = LINKS[link]
+        down, up = (back, there) if voice else (there, back)
+        r = subprocess.Popen([sys.executable, "-I", ME, "--inside-relay", "/tmp/stalls", str(down), str(up), str(every), str(long)])
+        after = os.path.getsize(self.host.log)
+        room = self.device.start(self.room, log=self.device.log, SPATIAND_BACKEND="headless", SPATIAND_HMD="null", SPATIAND_INPUT="off", XDG_CONFIG_HOME=self.device.home + "/.config")
+        try:
+            told(self.host.log, "session", after)
+            time.sleep(3)
+            yield
+        finally:
+            room.terminate()
+            room.wait()
+            r.kill()
+            r.wait()
+            time.sleep(1)
+
+    def end(self, *words):
+        """End the programs with these words in their command line. All there are here, are this run's: the sandbox has process numbers of its own."""
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                line = open("/proc/%s/cmdline" % pid, "rb").read().decode(errors="replace").replace("\0", " ")
+                if any(w in line for w in words) and int(pid) != os.getpid():
+                    os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+
+    def sound(self, link):
+        """A row: the application's sound on the device."""
+        with self.joined(link, False):
+            if self.film:
+                self.ask("launch film")
+                time.sleep(4)
+            mark, launched = os.path.getsize(self.device.log), time.monotonic()
+            recorder = self.host.itself("--inside-record", "/tmp/played", "--target", "0", "-P", "{ node.name = ref }", "--latency", "10ms")
+            time.sleep(0.5)
+            if not self.ask("launch plays").startswith("launched"):
+                raise SystemExit("the host did not start the application")
+            for _ in range(400):
+                if "the-app:output_FL" in self.host.tell("pw-link", "-o"):
+                    break
+                time.sleep(0.02)
+            self.host.tell("pw-link", "the-app:output_FL", "ref:input_MONO")
+            told(self.device.log, "sound from", mark, 20)
+            time.sleep(max(0, launched + 1 + PAUSE_AT + PAUSE + self.seconds - time.monotonic()))
+            self.end("node.name = the-app", "node.name = ref", ME + " --inside-film")
+            time.sleep(1)
+            recorder.wait()
+        begun, over = round(launched * 1000), round(time.monotonic() * 1000)
+        plan = Planned(self.seconds + PAUSE_AT + 30, True)
+        self.when(plan, Heard("/tmp/played"), begun, begun + 8000)
+        out = Heard("/tmp/out")
+        parts = stretches(out, begun, over, 1000)
+        if len(parts) != 2:
+            say("%-9s| heard in %d stretches, not 2" % (link, len(parts)))
+            return False
+        late = self.clear(lateness(out, plan, begun, over))
+        self.seen(late)
+        first, then = parts
+        say("%-9s| the first %d s: %s | after the pause, in %d s: %s | later than it is played by %s" % (
+            link, PAUSE_AT, as_said(gaps(out, *first), first[1] - first[0]), round((then[1] - then[0]) / 1000), as_said(gaps(out, *then), then[1] - then[0]),
+            self.later([l for l in late if first[0] <= l[0] < first[1]]) + ", then " + self.later([l for l in late if l[0] >= then[0]])))
+        self.stalled(late, then)
+        return self.held(("sound", link), gaps(out, *then), then, late)
+
+    def voice(self, link):
+        """Three rows: the microphone in each application that records it."""
+        good = True
+        with self.joined(link, True):
+            for i, name in enumerate(RECORDS):
+                app, launched = "records-%d" % i, time.monotonic()
+                if os.path.exists("/tmp/heard"):
+                    os.remove("/tmp/heard")
+                mark = os.path.getsize(self.device.log)
+                if not self.ask("launch " + app).startswith("launched"):
+                    raise SystemExit("the host did not start the application")
+                told(self.device.log, "sending the microphone", mark, 20)
+                sent = round(time.monotonic() * 1000)
+                time.sleep(self.seconds + 1)
+                self.end("/tmp/heard", "--target spatiand-host.microphone")
+                time.sleep(1)
+                begun, over = round(launched * 1000), round(time.monotonic() * 1000)
+                plan = Planned(self.long, False)
+                self.when(plan, Heard("/tmp/mic"), begun, over, round(self.mic_began * 1000) - 200, round(self.mic_began * 1000) + 3000)
+                out = Heard("/tmp/heard")
+                # What begins to be heard before the device can have said it, is left from the recording before.
+                parts = stretches(out, begun, over, 5)
+                old = sum(b - a for a, b in parts if a <= sent + 30)
+                parts = [(a, b) for a, b in parts if a > sent + 30]
+                if not parts:
+                    say("%-9s| %-9s| nothing was heard" % (link, name))
+                    good = False
+                    continue
+                first, last = parts[0][0], parts[-1][1]
+                late = self.clear(lateness(out, plan, first, last))
+                self.seen(late)
+                say("%-9s| %-10s| there after %.1f s | its first second: %s | after that, in %d s: %s | later than on the device by %s" % (
+                    link, name, (first - out.start) / 1000, as_said(gaps(out, first, first + 1000), 1000), round((last - first) / 1000 - 1), as_said(gaps(out, first + 1000, last), last - first - 1000), self.later(late)))
+                if old:
+                    say("%-9s|   and before it, %d ms of what the last one had not taken" % ("", old))
+                if old > LEFT or sum(n for _, n in gaps(out, first, first + 1000)) > FIRST.get(link, 1000):
+                    say("%-9s|   NOT as it should be: how it begins" % "")
+                    good = False
+                good &= self.held(("voice", link), gaps(out, first + 1000, last), (first + 1000, last), late)
+        return good
+
+    def when(self, plan, heard, begins, ends, least=None, most=None):
+        """When the plan began, by what was recorded beside it."""
+        least, most = begins if least is None else least, ends if most is None else most
+        for at in range(max(begins, heard.start), min(ends, heard.start + len(heard.loud)) - 1500, 100):
+            by = behind(heard.bits, plan, at - heard.start, 1500, least - heard.start, most - heard.start)
+            if by is not None:
+                plan.began = heard.start + by
+                return
+        raise SystemExit("what was played cannot be made out")
+
+    def later(self, late):
+        """How late, in words: the least and the most of it."""
+        if not late:
+            return "?"
+        low, high = min(l for _, l in late), max(l for _, l in late)
+        return "%d ms" % high if high - low < 4 else "%d to %d ms" % (low, high)
+
+    def stands(self):
+        """When the link stood still: [(from, until)]."""
+        return [tuple(float(x) * 1000 for x in line.split()) for line in open("/tmp/stalls")]
+
+    def clear(self, late, window=1000):
+        """Those of them that no stall lies in, nor what was held back by one: there the sound is late by two amounts."""
+        stands = self.stands()
+        return [(t, l) for t, l in late if not any(a < t + window and t < b + 300 for a, b in stands)]
+
+    def stalled(self, late, part):
+        """How late it is after each of the link's stalls."""
+        after = [next((l for t, l in late if b < t < b + 1500), None) for _, b in self.stands() if part[0] < b < part[1]]
+        if any(after):
+            say("%-9s|   once a stall is over: %s ms" % ("", " ".join(str(l) for l in after if l is not None)))
+
+    def held(self, which, found, part, late):
+        """Whether a row is as it should be."""
+        share, latest = LIMITS[which]
+        long = part[1] - part[0]
+        stalls = LINKS[which[1]][3] * (long / 1000 / LINKS[which[1]][2] + 1) if LINKS[which[1]][2] else 0
+        lost = sum(n for _, n in found)
+        wrong = []
+        if lost - stalls > long * share / 100:
+            wrong.append("%d ms of it missing, where at most %d may be" % (lost, stalls + long * share / 100))
+        if not late or max(l for _, l in late) > latest:
+            wrong.append("later than %d ms" % latest)
+        if wrong:
+            say("%-9s|   NOT as it should be: %s" % ("", ", ".join(wrong)))
+        return not wrong
+
+    def seen(self, late):
+        if self.show:
+            say("%-9s|   %s" % ("", " ".join("%.2f:%d" % ((t - late[0][0]) / 1000, l) for t, l in late)))
+
+
+def inside(work, a):
+    if os.getppid() != 1:  # what ends programs by their names is for the sandbox alone
+        return "this part is for the sandbox"
+    os.makedirs("/tmp/.X11-unix", mode=0o1777)
+    rig, good = None, True
+    try:
+        rig = Rig(a["programs"], a["seconds"], a["film"], a["show"])
+        for what, title in (("sound", "An application's sound on the device"), ("voice", "The device's microphone in applications on the host")):
+            if what in a["what"]:
+                say(title)
+                for link in a["links"]:
+                    good &= getattr(rig, what)(link)
+        for log in ("host", "device"):
+            for line in open("/tmp/%s.log" % log, errors="replace"):
+                good &= "panicked" not in line
+                if "panicked" in line or (a["show"] and ("sound" in line or "microphone" in line)):
+                    say("   %s: %s" % (log, line.strip()[:220]))
+    except SystemExit as e:
+        say(e)
+        return 2
+    finally:
+        for name in os.listdir("/tmp"):
+            if os.path.isfile("/tmp/" + name) and not name.startswith("."):
+                shutil.copy("/tmp/" + name, work)
+    say("all as it should be" if good else "NOT all as it should be")
+    return 0 if good else 1
+
+
+if __name__ == "__main__":
+    role, args = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
+    if role == "--inside":
+        sys.exit(inside(args[0], json.loads(args[1])))
+    elif role == "--inside-play":
+        play(int(args[0]), bool(args[1]), args[2])
+    elif role == "--inside-record":
+        record(args[0], args[1:])
+    elif role == "--inside-film":
+        film()
+    elif role == "--inside-relay":
+        relay(args[0], float(args[1]) / 1000, float(args[2]) / 1000, float(args[3]), float(args[4]) / 1000)
+    else:
+        sys.exit(sealed(asked(sys.argv[1:])))
