@@ -82,6 +82,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     twodevices  two rooms on one host: the same words from both a moment apart asked once, the second
               told its turn is over; the second's request over the first's answer cuts it, the first told so
     forgotten a chat deleted while it is answered in: its answer stopped, its file gone for good
+    everydaygone  the everyday chat deleted, then talked in again: begun anew, kept by the host, and shown
+              on the device as the host keeps it
     askheld   typing held for a yes, asked about with ask_buddy: a yes does it, a no lets it go
     overask   spoken over while it asks with ask_buddy, then "yes" (SPATIPAL_TEST_HEARD tells what
               the ears would): the turn goes on with the answer Yes, nothing stopped
@@ -1949,6 +1951,29 @@ def main():
         check("forgotten: the host was told the chat is forgotten, and stopped its answer", "a chat is forgotten" in host and "was stopped" in host)
         # (The host's folder is the device's in a case's own run: one look is both.)
         check(f"forgotten: its file is gone, and did not come back when its answer would have ended ({kept_titled('forgotten')})", not any(text in said for said in kept_titled("forgotten").values()))
+
+    if want("everydaygone"):
+        # **The everyday chat deleted, and talked in again** (the review of round 3B, 2026-12-23): it
+        # is begun again under the same id (`topics::main_id`), and what the host keeps of it is the
+        # device's to show -- refused as a chat deleted there, each answer given in it went from the
+        # window as it ended, for as long as SpatiPal ran.
+        first, second = "hello there my dear pal", "what time is it right now please"
+        gone = mark("everydaygone", "gone")
+
+        def deleting(c):
+            answers_marked(c, "everydaygone", first)
+            mark_when(gone, lambda: "a chat is forgotten" in host_said("everydaygone"))
+            answers_marked(c, "everydaygone", second)
+        run("everydaygone", start + ask_then("everydaygone", first) + ["window:Spati", "key:ctrl+111", "wait:0.5", "key:106", "key:28", f"waitfor:{gone}"]
+            + ask_then("everydaygone", second) + ["wait:1", "window:Spati", f"dump:{p('everydaygone', 'after')}"],
+            by_words=[("hello there", lambda m: [("text", "Hello!")]), ("what time", lambda m: [("text", "Ten past nine.")])], during=deleting)
+        on_device = open(results["everydaygone"]["context"]["pal_log"], errors="replace").read()
+        check("everydaygone: the everyday chat was deleted, and the host forgot it", "a chat is forgotten" in host_said("everydaygone"))
+        check(f"everydaygone: talked in again, the host kept it anew ({kept_titled('everydaygone')})", kept_titled("everydaygone") == {"Everyday": [second, "Ten past nine."]})
+        refused = [l[l.find("a chat deleted"):] for l in on_device.splitlines() if "a chat deleted here, as a host has it" in l]
+        # (Taken, the device's copy is the host's -- here the same file, as the case's host and device
+        # share their folder; refused, the window kept the question alone, and its answer went.)
+        check(f"everydaygone: and the device took it as the host has it, its answer shown ({refused[:1]})", not refused)
 
     # ---- 2: a close held, "please" lets it go; held again, "yes" closes it.
     if want("please"):

@@ -1960,7 +1960,9 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   being given in it is stopped and kept nowhere (stopped with `Up::Stop`, what there was of it was
   kept, its file written again, and the chat came back on every device), its file is deleted on the
   host, and the host shows a device that comes no chat whose file has gone. What a host still sends
-  of a chat deleted on the device is not taken there.
+  of a chat deleted on the device is not taken there -- told by its first message: one begun anew
+  under the same id, as the everyday chat always is, is another conversation, and is taken
+  (deleted once, the everyday chat was refused for the rest of the session, 12-23).
 - **Where the buddy is** is said by the device when they do something there (`Up::Here`): a press,
   a key, a scroll in its window (once in 5 s at most, looked at as they do it), its name heard, its
   window opened again -- with the glasses as that host was last told them; a change of the glasses

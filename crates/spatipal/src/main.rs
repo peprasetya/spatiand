@@ -153,8 +153,9 @@ struct Pal {
     /// it whose question no host kept -- the same words asked from another device a moment before
     /// -- takes it out of the chat again: this window does not keep the chat a host has.
     unconfirmed: Option<(u64, String, String)>,
-    /// The chats deleted here this session: what a host still sends of them is not taken.
-    forgotten: std::collections::HashSet<String>,
+    /// The chats deleted here this session, by id, with the first thing said in each: what a host
+    /// still sends of one is not taken ([`deleted_here`]).
+    forgotten: std::collections::HashMap<String, Option<Said>>,
     /// When the hosts were last told that the buddy is here (`Up::Here`) for what they did in the
     /// window: told again only [`HERE_EVERY`] after.
     here_at: Option<Instant>,
@@ -1339,10 +1340,12 @@ impl Pal {
         if chat.id.is_empty() {
             return;
         }
-        if self.forgotten.contains(&chat.id) {
+        if deleted_here(&self.forgotten, &chat) {
             log::info!("a chat deleted here, as a host has it: not taken");
             return;
         }
+        // (One begun anew under its id is another conversation: not refused again.)
+        self.forgotten.remove(&chat.id);
         // The host has the question of the turn it answers here: it kept it.
         if self.unconfirmed.as_ref().is_some_and(|(_, id, text)| *id == chat.id && chat.said.iter().any(|s| s.role == "user" && s.text == *text)) {
             self.unconfirmed = None;
@@ -1952,7 +1955,8 @@ impl Pal {
                 if let (Some(host), true) = (holder, forgets) {
                     self.to_host(&host, &Up::Forget { id: id.clone() });
                 }
-                self.forgotten.insert(id.clone());
+                let first = self.chats.iter().find(|c| c.id == id).and_then(|c| c.said.first().cloned());
+                self.forgotten.insert(id.clone(), first);
                 if let Some(i) = self.chats.iter().position(|c| c.id == id) {
                     self.chats.remove(i).forget();
                     if self.current.as_deref() == Some(id.as_str()) {
@@ -2877,6 +2881,16 @@ fn chats_read_again(held: Vec<Chat>, mut read: Vec<Chat>, current: Option<String
     }
 }
 
+/// **Whether `chat`, as a host has it, is one deleted here** (`forgotten`: by id, with the first
+/// thing said in each): what the host still had of it -- an answer stopped, kept, sent on -- is not
+/// taken. A chat begun anew under the same id is another conversation, and is taken: the everyday
+/// chat's id is always the same (`topics::main_id`), and deleted once, it was refused for the rest of
+/// the session -- each answer given in it went from the window as it ended (the review of round 3B,
+/// 2026-12-23).
+fn deleted_here(forgotten: &std::collections::HashMap<String, Option<Said>>, chat: &Chat) -> bool {
+    forgotten.get(&chat.id).is_some_and(|first| chat.said.is_empty() || chat.said.first() == first.as_ref())
+}
+
 /// The buddy's words `text`, the last of theirs with them, out of `chat`: whether they were there.
 fn taken_out(chat: &mut Chat, text: &str) -> bool {
     match chat.said.iter().rposition(|s| s.role == "user" && s.text == text) {
@@ -3354,6 +3368,28 @@ mod tests {
         // A chat not in the list, or words not in it: nothing changes.
         assert_eq!(moved_out(&mut chats, "gone", "plan my garden", None), None);
         assert!(!taken_out(&mut chats[0], "never said"));
+    }
+
+    /// **A chat deleted here is not taken again as a host has it, but one begun anew under its id
+    /// is** (the review of round 3B, 2026-12-23): the everyday chat deleted, and talked in again
+    /// here or on another device, was refused for the rest of the session.
+    #[test]
+    fn a_chat_deleted_here_is_refused_as_a_host_has_it_and_one_begun_anew_under_its_id_is_not() {
+        let said = |role: &str, text: &str, at: u64| Said { role: role.into(), text: text.into(), at, ..Default::default() };
+        let main = spatipal_core::topics::main_id("");
+        let deleted = Chat { id: main.clone(), said: vec![said("user", "hello there", 100), said("assistant", "Hello!", 101)], ..Default::default() };
+        let forgotten: std::collections::HashMap<String, Option<Said>> = [(main.clone(), deleted.said.first().cloned()), ("topic".to_string(), Some(said("user", "plan my garden", 50)))].into();
+        // What the host still had of it, and more of it: not taken.
+        assert!(deleted_here(&forgotten, &deleted));
+        let mut more = deleted.clone();
+        more.said.push(said("user", "and now", 102));
+        assert!(deleted_here(&forgotten, &more));
+        assert!(deleted_here(&forgotten, &Chat { id: "topic".into(), said: vec![said("user", "plan my garden", 50)], ..Default::default() }));
+        assert!(deleted_here(&forgotten, &Chat { id: main.clone(), ..Default::default() }));
+        // The everyday chat begun anew, here or on another device: taken.
+        assert!(!deleted_here(&forgotten, &Chat { id: main.clone(), said: vec![said("user", "what time is it right now please", 200), said("assistant", "Ten past nine.", 201)], ..Default::default() }));
+        // A chat never deleted here: taken.
+        assert!(!deleted_here(&forgotten, &Chat { id: "other".into(), said: vec![said("user", "hello there", 100)], ..Default::default() }));
     }
 
     #[test]
