@@ -19,6 +19,12 @@ import android.view.inputmethod.InputMethodManager;
  * tap, hold, long press, pinch -- is decided there (spatiand-input's phone.rs), where it is
  * tested. It is also where Android's own keyboard types: what it commits goes to the session as
  * text, and Enter and backspace as keys.
+ *
+ * <p><b>It holds the keys' focus, always.</b> With nothing on the screen focused, Android keeps the
+ * first arrow, Tab, Space, Enter, Home, End or page key after every touch for itself, to choose
+ * something on the screen by ({@code ViewRootImpl.checkForLeavingTouchModeAndConsume}), and a
+ * keyboard's or a pad's press never came to the room: a drop-down opened by a tap here did not go
+ * down (2026-12-23). A view that is focused keeps its focus then, and the key goes on.
  */
 public class TouchArea extends SurfaceView implements SurfaceHolder.Callback {
     public TouchArea(Context context) {
@@ -26,12 +32,21 @@ public class TouchArea extends SurfaceView implements SurfaceHolder.Callback {
         getHolder().addCallback(this);
         setFocusable(true);
         setFocusableInTouchMode(true);
+        // Nothing is chosen on this screen with keys, so nothing shows as chosen.
+        setDefaultFocusHighlightEnabled(false);
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        requestFocus();
     }
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         float w = Math.max(1, getWidth()), h = Math.max(1, getHeight());
         int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN && !isFocused()) requestFocus();
         // One of the phone's apps lent the glasses, flat: the touch area is its touchscreen.
         MainActivity main = MainActivity.running;
         if (main != null && main.flatTouch(e, w, h)) return true;
