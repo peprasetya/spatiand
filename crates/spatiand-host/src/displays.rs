@@ -73,6 +73,8 @@ pub struct Server {
     pub at: PathBuf,
     /// The process that listens there, if it can be told: its number, and its name.
     pub process: Option<(i32, String)>,
+    /// When it began (`whose::began`).
+    pub began: Option<u64>,
     /// That process: this has something to be read as soon as it has ended.
     pub ends: Option<Arc<OwnedFd>>,
     /// Whether this is so for as long as that process is there, or for good where there is none.
@@ -81,7 +83,7 @@ pub struct Server {
 
 impl Server {
     fn new(whose: Whose, at: &Path) -> Server {
-        Server { whose, at: at.into(), process: None, ends: None, stays: false }
+        Server { whose, at: at.into(), process: None, began: None, ends: None, stays: false }
     }
 
     /// Whether what was found of it is still so, without looking again.
@@ -165,7 +167,8 @@ impl Displays {
 
     /// Have the system tell of both folders from now on.
     fn watch(&mut self) {
-        if self.watched.as_ref().is_some_and(|watched| watched.of.iter().all(|(_, folder, was)| inode_at(folder) == *was)) {
+        let still = |watched: &Watched| watched.of.iter().all(|(_, folder, was)| inode_at(folder) == *was);
+        if self.folders.iter().all(Option::is_none) || self.watched.as_ref().is_some_and(still) {
             return;
         }
         let watch = |folders: Folders| {
@@ -226,7 +229,10 @@ impl Displays {
         }
         let folder = self.folders[1].clone().unwrap_or_default();
         named.extend(match value_of("DISPLAY").as_deref().and_then(x_display) {
-            Some(XDisplay::Here(number)) => self.at(&folder.join(format!("X{number}"))).map(Some),
+            Some(XDisplay::Here(number)) => {
+                let at = folder.join(format!("X{number}"));
+                Some(self.at(&at).unwrap_or_else(|| self.without_a_file(&at))).map(Some)
+            }
             Some(XDisplay::Forwarded(port)) => answers_here(port).then_some(None),
             Some(XDisplay::Far) => Some(None),
             None => None,
@@ -243,7 +249,7 @@ impl Displays {
         }
         let has_ended = |server: &Server| server.ends.as_ref().is_some_and(|process| whose::has_ended(process));
         let made = UNIX_EPOCH + Duration::new(file.1.max(0) as u64, file.2 as u32);
-        let asked = |here: &Displays| here.asked(at, SystemTime::now().duration_since(made).unwrap_or_default());
+        let asked = |here: &Displays| here.asked(&Target::Path(at.into()), at, SystemTime::now().duration_since(made).unwrap_or_default());
         let mut server = asked(self);
         if has_ended(&server) {
             // Just now. The socket may have gone with it, or be another's too, of whose end nothing tells.
@@ -255,11 +261,19 @@ impl Displays {
         Some(server)
     }
 
-    /// Who answers there, found by connecting to it. `age` is how long it has been there.
-    fn asked(&self, at: &Path, age: Duration) -> Server {
+    /// The same of an X server whose socket somebody has removed. It has one more, of the same name and with no
+    /// file to it, and applications try that one first.
+    fn without_a_file(&self, at: &Path) -> Server {
+        let name = at.as_os_str().as_encoded_bytes().to_vec();
+        self.asked(&Target::Abstract(name), &Path::new("@").join(at.strip_prefix("/").unwrap_or(at)), SETTLED)
+    }
+
+    /// Who answers there, found by connecting to it. `at` is what the kernel's table calls it, `age` how long
+    /// it has been there.
+    fn asked(&self, to: &Target, at: &Path, age: Duration) -> Server {
         let until = Instant::now() + BEING_MADE;
         let stream = loop {
-            match connect_at_once(&Target::Path(at.into())) {
+            match connect_at_once(to) {
                 Ok(stream) => break stream,
                 Err(e) if e.kind() == ConnectionRefused => {
                     if age < JUST_MADE && Instant::now() < until {
@@ -297,7 +311,7 @@ impl Displays {
         } else {
             Whose::Desktops
         };
-        Server { whose, at: at.into(), process: (pid > 0).then_some((pid, name)), stays: ends.is_some(), ends }
+        Server { whose, at: at.into(), process: (pid > 0).then_some((pid, name)), began: whose::began(pid), stays: ends.is_some(), ends }
     }
 
     /// Whether a server's applications ask on another session bus than this host's, by what it was started
@@ -447,7 +461,8 @@ mod tests {
     use super::*;
     use crate::bus::played::{Place, Starting};
     use std::io::Read;
-    use std::os::unix::net::UnixListener;
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
 
     #[test]
     #[ignore = "started by the tests below, as a display server"]
@@ -532,6 +547,7 @@ mod tests {
         let server = here.1.open().unwrap();
         let (pid, _) = server.process.clone().unwrap();
         assert_eq!((server.whose, &server.at, pid), (Whose::Desktops, &here.wayland(), serving.pid()));
+        assert_eq!(server.began, whose::began(pid));
         let ends = server.ends.unwrap();
         // Nobody is asked again meanwhile.
         assert!(!whose::has_ended(&ends) && here.1.known[&here.wayland()].1.is_so());
@@ -629,6 +645,12 @@ mod tests {
         closed(listens, &at);
         here.1.known.clear();
         assert!(here.named(&[("WAYLAND_DISPLAY", "gamescope-0"), ("XDG_RUNTIME_DIR", run)]).is_empty());
+        // An X server whose socket's file has been removed has another with none.
+        let without_a_file = SocketAddr::from_abstract_name(here.x().as_os_str().as_encoded_bytes()).unwrap();
+        let listens = UnixListener::bind_addr(&without_a_file).unwrap();
+        assert_eq!(here.named(&[("DISPLAY", ":0")]), [("DISPLAY", Some(Whose::Desktops))]);
+        closed(listens, &Path::new("@").join(here.x().strip_prefix("/").unwrap()));
+        assert!(here.named(&[("DISPLAY", ":0")]).is_empty());
         // Another computer's cannot be told; one that comes in by way of this one's loopback can.
         assert_eq!(here.named(&[("DISPLAY", "elsewhere.example:0.0")]), [("DISPLAY", None)]);
         let (forwards, port) = (0..).map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap()).map(|at| (at.local_addr().unwrap().port(), at)).find(|(port, _)| *port >= 6000).map(|(port, at)| (at, port)).unwrap();

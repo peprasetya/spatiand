@@ -226,6 +226,11 @@ fn descends(mut pid: i32, from: i32) -> bool {
     false
 }
 
+/// When a process began, as [`parent_and_began`] has it.
+pub fn began(pid: i32) -> Option<u64> {
+    parent_and_began(pid).map(|(_, began)| began)
+}
+
 /// A process, by a descriptor: that one, whoever has its number after it. It has something to be read once
 /// the process has ended ([`has_ended`]).
 pub fn descriptor_of(pid: i32) -> io::Result<OwnedFd> {

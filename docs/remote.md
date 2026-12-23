@@ -1837,8 +1837,8 @@ interface, with its request's `Response` and `Close`. It passes one other thing 
 
 **A desktop's own portal is never kept from the name** (`portal::decide`). It has the file choosers, the
 screen sharing and the settings of every application there, asks for the name without taking it from
-anybody, and gives up if somebody has it. So the host never takes it from anybody either, lets it be taken,
-and has it only while this user has no desktop open. It looks for a sign of one, for each by itself and in this order, and at the first there is
+anybody, and gives up if somebody has it. So the host lets it be taken, and has it only while this user has
+no desktop open. It looks for a sign of one, for each by itself and in this order, and at the first there is
 it lets go of the name, before it asks anything more:
 
 1. a display server that answers, that this user started, and whose applications ask on this session bus
@@ -1853,7 +1853,15 @@ it lets go of the name, before it asks anything more:
 4. a display that `DISPLAY` or `WAYLAND_DISPLAY` names in the user manager's environment, wherever that is,
    and that answers. The variable stays there after a logout, and alone it is no sign.
 
-None is left: the name is taken again. Somebody else has it: it is theirs, and asked for when they let go.
+None is left: the name is taken again. Somebody else has it: it is theirs, and asked for when they let go --
+but for one, the *portal that a desktop has left behind*. Only a desktop that stops
+`graphical-session.target` has its portal stopped too. LXQt's, XFCE's, and that of a desktop started by
+`startx` or as Debian starts sway goes on for as long as the user manager does, with the name and with nobody
+to see what it asks. The host takes the name from it, which it lets be done, and ends then. The host does so
+only if nothing above says that there is a desktop, logind itself having answered; if the program is
+xdg-desktop-portal, and lets what it was started with be read; if no display that this names answers, whoever
+it is of, but for one whose server began after that portal did (the login screen's, on the number that the
+desktop had); and if it has not itself taken the name from the host, which knew of no desktop then either.
 
 With neither logind nor a user manager to ask, or one of them silent, or gone where it was before -- as each
 is for the moment that its package is upgraded, whoever is logged in -- the name is taken, or kept, only

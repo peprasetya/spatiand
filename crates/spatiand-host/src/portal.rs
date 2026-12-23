@@ -37,8 +37,9 @@
 //! -- nobody says that there is no desktop, and nothing is taken for that ([`Told::of`]).
 //!
 //! The last sign goes: the name is taken again. Somebody else has it: it is theirs, and asked for when they
-//! let go of it. It is asked for so that it can be taken from this host, and never so as to take it from
-//! another.
+//! let go of it. It is asked for so that it can be taken from this host, and not so as to take it from
+//! another; but for one, **the portal that a desktop has left behind** ([`Watch::is_left_behind`]), which
+//! would go on having the name for as long as the user manager runs, and show nobody what it is asked for.
 //!
 //! **By events, with no clock.** The buses tell when a login, the target or the name changes
 //! ([`SESSION_EVENTS`], [`SYSTEM_EVENTS`]); the system tells of a display's socket that is new or gone
@@ -85,8 +86,8 @@ use spatiand_stream::control::{link_for_log, scheme};
 
 use crate::bus::{holding, text, wait, Bus, Door, Failed, Heard, To, LIMITS_EXCEEDED, THE_BUS};
 use crate::displays::{Displays, Server, Whose};
-use crate::notifications::{self, machine_id, Header, Msg, ALLOW_REPLACEMENT, DO_NOT_QUEUE, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
-use crate::whose::{descriptor_of, has_ended, in_time, line_of, soon, Process};
+use crate::notifications::{self, machine_id, Header, Msg, ALLOW_REPLACEMENT, DO_NOT_QUEUE, ERROR, NO_REPLY_EXPECTED, R, REPLACE_EXISTING, RETURN, SIGNAL, W};
+use crate::whose::{began, descriptor_of, has_ended, in_time, line_of, soon, started_with, Process};
 
 /// The portal's name on the session bus, its object, and what is answered there.
 const NAME: &str = "org.freedesktop.portal.Desktop";
@@ -145,6 +146,9 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// How often at most in one look something else is gone by first while the user manager is waited for.
 const PUT_OFF: usize = 3;
 
+/// The program of a desktop's portal.
+const THEIRS: &str = "xdg-desktop-portal";
+
 /// How many links one caller may have waiting to be opened, and all of them together. A person opens
 /// one at a time; the rest are refused at once, and the main loop never hears of them.
 const EACH: usize = 16;
@@ -186,6 +190,8 @@ enum Owner {
     Us,
     /// Somebody else: the program, as the log names it.
     Other(String),
+    /// A desktop's portal, whose desktop is not here any more ([`Watch::is_left_behind`]).
+    LeftBehind(String),
 }
 
 /// What says that this user has a desktop open on this computer, in the order it is asked for.
@@ -224,6 +230,8 @@ struct Look {
 enum Stance {
     /// Ask for it.
     Take,
+    /// Ask for it, though this one has it.
+    TakeFrom(String),
     /// Go on having it.
     Keep,
     /// Let go of it, at once.
@@ -265,7 +273,8 @@ impl std::fmt::Display for Why {
 /// again; see the top of this file.
 fn decide(look: &Look) -> Stance {
     let why = match (&look.owner, &look.login) {
-        (Owner::Other(who), _) => return Stance::Leave(Why::Someone(who.clone())),
+        (Owner::LeftBehind(who), Login::None) => return Stance::TakeFrom(who.clone()),
+        (Owner::Other(who) | Owner::LeftBehind(who), _) => return Stance::Leave(Why::Someone(who.clone())),
         (_, Login::Seen(sign)) => Why::Login(sign.clone()),
         // Nobody to say whether there is a desktop: then only where there is no portal of the
         // computer's own that this could be in the way of.
@@ -532,31 +541,35 @@ impl Watch {
     fn look(&mut self) -> Look {
         self.bus.news = false;
         self.system.news = false;
-        let login = self.login();
-        if matches!(login, Login::Seen(_)) && self.bus.has(NAME) {
-            return Look { owner: Owner::Us, login, startable: false };
+        let (login, sure) = self.login();
+        if matches!(login, Login::Seen(_)) {
+            if self.bus.has(NAME) {
+                return Look { owner: Owner::Us, login, startable: false };
+            }
+            // Whoever took it from this host took it for this desktop.
+            self.bus.robbed_by = None;
         }
-        let owner = self.owner();
+        let owner = self.owner(login == Login::None && sure);
         // Asked only where it decides.
         let startable = login == Login::Unknown && self.startable();
         Look { owner, login, startable }
     }
 
-    /// **Whether a desktop is open here.**
-    fn login(&mut self) -> Login {
+    /// **Whether a desktop is open here**; and, if there is no sign of one, whether logind itself was asked.
+    fn login(&mut self) -> (Login, bool) {
         for _ in 0..PUT_OFF {
             if let Some(login) = self.signs(true) {
                 return login;
             }
         }
-        self.signs(false).unwrap_or(Login::Unknown)
+        self.signs(false).unwrap_or((Login::Unknown, false))
     }
 
     /// **Each sign of a desktop, asked for by itself, and the first there is ends it.** The displays first,
     /// for which nobody has to be waited for. The user manager last: just as a desktop begins it has the most
     /// to do. So with `put_off` it is waited for only until something else can be heard: `None`, for this to
     /// begin again.
-    fn signs(&mut self, put_off: bool) -> Option<Login> {
+    fn signs(&mut self, put_off: bool) -> Option<(Login, bool)> {
         // To each its own. The user manager is not to be late because logind was: its answer would come
         // after all, be news, and have this look again, for as long as logind said nothing.
         let until = || Instant::now() + PATIENCE;
@@ -565,12 +578,12 @@ impl Watch {
         if let Some(server) = self.displays.open() {
             let who = server.process.map_or("a program".into(), |(pid, name)| format!("{} (process {pid})", shown(&name)));
             self.rests_on = server.ends;
-            return Some(Login::Seen(Sign::Display(format!("{who}, {}", shown(&server.at.to_string_lossy())))));
+            return Some((Login::Seen(Sign::Display(format!("{who}, {}", shown(&server.at.to_string_lossy())))), false));
         }
         let sessions = self.sessions(Some(until()));
         if let Told::Yes(sessions) = &sessions {
             if let Some(session) = self.desktop_among(sessions, Some(until())) {
-                return Some(Login::Seen(session));
+                return Some((Login::Seen(session), false));
             }
         }
         let others = self.beside_the_bus().filter(|_| put_off).collect();
@@ -584,19 +597,19 @@ impl Watch {
         self.seen.manager |= self.bus.seen(MANAGER);
         let manager = Told::of(manager, self.seen.manager);
         match &manager {
-            Told::Yes(Manager::Target) => return Some(Login::Seen(Sign::Target)),
+            Told::Yes(Manager::Target) => return Some((Login::Seen(Sign::Target), false)),
             Told::Yes(Manager::Environment(environment)) => {
                 // One that was named to the user manager is this session's, wherever its server is.
                 let named = self.displays.named_by(&|name| value_of(environment, name)).into_iter();
                 let its = |server: &Server| server.whose != Whose::Others;
                 if let Some((variable, server)) = named.into_iter().find(|(_, server)| server.as_ref().is_none_or(its)) {
                     self.rests_on = server.and_then(|server| server.ends);
-                    return Some(Login::Seen(Sign::Named(variable)));
+                    return Some((Login::Seen(Sign::Named(variable)), false));
                 }
             }
             _ => {}
         }
-        Some(unless_silent(&sessions, &manager))
+        Some((unless_silent(&sessions, &manager), matches!(sessions, Told::Yes(_))))
     }
 
     /// The first session with a desktop: from now on this hears of its end.
@@ -613,17 +626,50 @@ impl Watch {
         None
     }
 
-    fn owner(&mut self) -> Owner {
+    /// Who has the name; and with `no_desktop` here, whether that is a desktop's portal all the same.
+    fn owner(&mut self, no_desktop: bool) -> Owner {
         // Followed as it is, it is asked again here with everything else.
         let _ = self.bus.ask_owner(NAME, None);
         match self.bus.owner(NAME).map(str::to_string) {
             None => Owner::Nobody,
             Some(owner) if self.bus.is_me(&owner) => Owner::Us,
-            Some(owner) => Owner::Other(match self.process_of(&owner) {
-                Some(Connected { pid, .. }) => format!("{} (process {pid})", program(pid)),
-                None => "another program".into(),
-            }),
+            Some(owner) => {
+                let Some(process) = self.process_of(&owner) else { return Owner::Other("another program".into()) };
+                let who = format!("{} (process {})", program(process.pid), process.pid);
+                // (Whoever took it from this host, which saw no desktop then either, knows better.)
+                if no_desktop && self.bus.robbed_by.as_ref() != Some(&owner) && self.is_left_behind(&process) {
+                    Owner::LeftBehind(who)
+                } else {
+                    Owner::Other(who)
+                }
+            }
         }
+    }
+
+    /// **Whether a desktop's portal has been left behind by its desktop**, for which there is no sign any more.
+    /// Only the desktops that stop the user manager's [`TARGET`] have it stopped too. Of the others it goes on,
+    /// with the name, and nobody sees what it shows: a link waits there for a choice that nobody can make (seen
+    /// of LXQt and XFCE on 2026-12-23).
+    ///
+    /// To take the name from the portal of a desktop that is there would cost that one its file choosers. So
+    /// this one has to be xdg-desktop-portal, to let its environment be read, and to have no display that
+    /// answers by what that says, whoever has it. One whose server began later than this did is another's: the
+    /// login screen's, on the number that the desktop had.
+    fn is_left_behind(&mut self, portal: &Connected) -> bool {
+        if program(portal.pid) != THEIRS {
+            return false;
+        }
+        let Some(said) = started_with(portal.pid, &["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DISPLAY"], soon()) else { return false };
+        let since = began(portal.pid);
+        // One that cannot be told is taken for its.
+        let is_its = |server: &Option<Server>| server.as_ref().and_then(|server| server.began).zip(since).is_none_or(|(server, portal)| server <= portal);
+        let its = self.displays.named_by(&|name| said.get(name).cloned()).into_iter().map(|(_, server)| server).find(is_its);
+        if let Some(server) = its {
+            // Of whose end this hears, whoever had it started.
+            self.rests_on = server.and_then(|server| server.ends);
+            return false;
+        }
+        portal.is_there()
     }
 
     /// The process that made a connection, by the bus's word.
@@ -1079,6 +1125,17 @@ impl Service {
                 // Somebody was quicker, which the bus says too.
                 Ok(false) | Err(Failed::Gone(_)) => return,
                 Err(failed) => Some(Why::Refused(failed.to_string())),
+            },
+            // But for one that no desktop has any more. It lets this be done, and ends then.
+            Stance::TakeFrom(who) => match self.watch.bus.request(NAME, ALLOW_REPLACEMENT | REPLACE_EXISTING | DO_NOT_QUEUE) {
+                Ok(true) => {
+                    if let Some(more) = self.sparing.say(Instant::now()) {
+                        log::info!("portal: {who} has been left behind by its desktop, and had {NAME} still: it is this host's now{more}");
+                    }
+                    None
+                }
+                Err(Failed::Gone(_)) => return,
+                Ok(false) | Err(_) => Some(Why::Someone(who)),
             },
             Stance::Release(why) => {
                 self.release();
@@ -1733,7 +1790,7 @@ pub fn check() -> Result<(), String> {
         return Ok(());
     }
     match decide(&look) {
-        Stance::Take | Stance::Keep => Ok(()),
+        Stance::Take | Stance::TakeFrom(_) | Stance::Keep => Ok(()),
         Stance::Release(why) | Stance::Leave(why) => Err(why.to_string()),
     }
 }
@@ -1742,6 +1799,7 @@ pub fn check() -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::bus::{played, played::{Place, Starting}, IN_A_ROW};
+    use crate::displays::played::Serving;
     use crate::notifications::{Conn, Target, BUS, BUS_PATH, CALL};
     use std::os::unix::net::UnixListener;
     use std::path::Path;
@@ -1768,6 +1826,12 @@ mod tests {
             let theirs = || Stance::Leave(Why::Someone("xdg-desktop-portal (process 7)".into()));
             for login in [Login::None, Login::Unknown, Login::Seen(session())] {
                 assert_eq!(decide(&look(other(), login, startable)), theirs());
+            }
+            // But for a portal that a desktop has left behind, where it is known that there is none.
+            let left = || Owner::LeftBehind("xdg-desktop-portal (process 7)".into());
+            assert_eq!(decide(&look(left(), Login::None, startable)), Stance::TakeFrom("xdg-desktop-portal (process 7)".into()));
+            for login in [Login::Unknown, Login::Seen(session())] {
+                assert_eq!(decide(&look(left(), login, startable)), theirs());
             }
         }
         // Nobody to say: only where the bus has none of the computer's own to start.
@@ -2817,13 +2881,69 @@ mod tests {
         assert!(stage.service.watch.has_news() && !stage.service.watch.has_news(), "once");
         // It has ended, and nobody has heard of it yet. If logind says all the same that the session goes on,
         // it does, and there is nothing more to be told of by.
-        assert!(matches!(stage.service.watch.login(), Login::Seen(Sign::Session(id, _)) if id == "8"));
+        assert!(matches!(stage.service.watch.login(), (Login::Seen(Sign::Session(id, _)), _) if id == "8"));
         assert!(stage.service.watch.rests_on.is_none());
         leader.wait().unwrap();
         drop(stage);
         // The second time, once more: that session.
         let each = ["ListSessions", "GetAll", "GetAll", "GetAll"];
         assert_eq!(system.join().unwrap().asked, [&each[..], &each[..], &["GetAll"]].concat());
+    }
+
+    /// A desktop's portal, by what it calls itself, with this environment.
+    fn portal_with(called: &str, environment: &[(&str, &str)]) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("sleep");
+        command.arg0(called).arg("30").env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        let portal = command.envs(environment.iter().copied()).spawn().unwrap();
+        // It is started before it is that program: for a moment it has nothing to be read.
+        let end = Instant::now() + Duration::from_secs(10);
+        while std::fs::read(format!("/proc/{}/environ", portal.id())).unwrap().is_empty() {
+            assert!(Instant::now() < end, "it never came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        portal
+    }
+
+    #[test]
+    fn a_desktops_portal_is_left_behind_when_no_display_that_it_knows_answers() {
+        let place = Place::new("left-behind");
+        std::fs::create_dir_all(&place.0).unwrap();
+        let (x, own) = (place.0.join("X7"), place.0.join("wayland-7"));
+        let mut stage = Stage::new();
+        stage.service.watch.displays = Displays::of([Some(place.0.clone()), Some(place.0.clone())], -1, Vec::new(), None);
+        // `meanwhile`, it runs.
+        let mut left_with = |called: &str, environment: &[(&str, &str)], meanwhile: &dyn Fn() -> Option<Serving>| {
+            let mut portal = portal_with(called, environment);
+            let _server = meanwhile();
+            let itself = Connected { pid: portal.id() as i32, itself: Some(itself(&portal)) };
+            let left = stage.service.watch.is_left_behind(&itself);
+            portal.kill().unwrap();
+            portal.wait().unwrap();
+            // Of one that has ended nothing is said.
+            assert!(!stage.service.watch.is_left_behind(&itself));
+            left
+        };
+        // The same number has another server by now, that began after it did: the login screen's.
+        let later = || {
+            std::thread::sleep(Duration::from_millis(50));
+            Some(Serving::at(&x, &[]))
+        };
+        assert!(left_with(THEIRS, &[("DISPLAY", ":7")], &later));
+        std::fs::remove_file(&x).unwrap();
+        let mut left = |called: &str, environment: &[(&str, &str)]| left_with(called, environment, &|| None);
+        let at = own.to_str().unwrap();
+        // None of its own, or one that is not there; and it is no other program that has the name.
+        assert!(left(THEIRS, &[]) && left("/usr/libexec/xdg-desktop-portal", &[("DISPLAY", ":7"), ("WAYLAND_DISPLAY", at)]));
+        assert!(!left("another-portal", &[]) && !left("xdg-desktop-portal-gtk", &[]));
+        // One that answers, and was there before it: this process's.
+        let listens = UnixListener::bind(&x).unwrap();
+        assert!(!left(THEIRS, &[("DISPLAY", ":7")]) && !left(THEIRS, &[("DISPLAY", ":7"), ("WAYLAND_DISPLAY", at)]));
+        assert!(left(THEIRS, &[("DISPLAY", ":8")]) && left(THEIRS, &[("WAYLAND_DISPLAY", at)]));
+        assert!(!left(THEIRS, &[("DISPLAY", "elsewhere.example:7")]), "it cannot be told");
+        drop(listens);
+        let _listens = UnixListener::bind(&own).unwrap();
+        assert!(!left(THEIRS, &[("WAYLAND_DISPLAY", at)]));
     }
 
     /// A bus as the test plays it, at the other end of one connection of the host's: with nobody else on it, but
@@ -2835,19 +2955,22 @@ mod tests {
         host: &'static str,
         /// Whether it has the portal's.
         has_it: bool,
+        /// And if not, who has: a connection, and its process. It lets itself be replaced.
+        theirs: Option<(&'static str, u32)>,
         /// The user manager's environment. It does not run [`TARGET`].
         environment: Option<Vec<String>>,
         /// The user manager says nothing.
         silent: bool,
         /// logind's.
         sessions: Arc<Mutex<Vec<Session>>>,
-        /// What it was asked.
+        /// What it was asked, and with which flags for a name.
         asked: Vec<String>,
+        flags: Vec<u32>,
     }
 
     impl Daemon {
         fn on(conn: Conn, id: &'static str, host: &'static str) -> Daemon {
-            Daemon { conn, id, host, has_it: false, environment: None, silent: false, sessions: Arc::default(), asked: Vec::new() }
+            Daemon { conn, id, host, has_it: false, theirs: None, environment: None, silent: false, sessions: Arc::default(), asked: Vec::new(), flags: Vec::new() }
         }
 
         /// The system's, on a thread of its own, until the host's end closes.
@@ -2897,6 +3020,18 @@ mod tests {
             self.until(|m| m.kind == CALL && m.member.as_deref() == Some(member));
         }
 
+        /// Be the bus for a while: whether the host has asked this of it.
+        fn is_asked(&mut self, member: &str) -> bool {
+            let (end, before) = (Instant::now() + A_WHILE, self.asked.len());
+            loop {
+                match self.conn.next().unwrap() {
+                    Some(m) => self.answer(&m),
+                    None if wait(&[self.conn.stream.as_raw_fd()], libc::POLLIN, Some(end)) => {}
+                    None => return self.asked[before..].iter().any(|asked| asked == member),
+                }
+            }
+        }
+
         fn answer(&mut self, m: &Msg) {
             let member = m.member.as_deref().unwrap_or_default();
             if m.kind != CALL {
@@ -2924,7 +3059,8 @@ mod tests {
             Some(match member {
                 "GetNameOwner" => {
                     let owner = match first_string(m).as_str() {
-                        NAME => self.has_it.then_some(self.host),
+                        NAME if self.has_it => Some(self.host),
+                        NAME => self.theirs.map(|(theirs, _)| theirs),
                         MANAGER => self.environment.is_some().then_some(":1.3"),
                         LOGIND => Some(":1.5"),
                         _ => None,
@@ -2935,12 +3071,25 @@ mod tests {
                 "GetId" => ("s", text(self.id)),
                 "AddMatch" => ("", W::default()),
                 "ListActivatableNames" => ("as", W { b: vec![0; 4], ..W::default() }),
-                "RequestName" | "ReleaseName" => {
-                    self.has_it = member == "RequestName";
+                "RequestName" => {
+                    let mut r = R::new(&m.body, m.big);
+                    r.skip(b"s").unwrap();
+                    let flags = r.u32().unwrap();
+                    self.flags.push(flags);
+                    self.has_it = self.theirs.is_none() || flags & REPLACE_EXISTING != 0;
+                    self.theirs.take_if(|_| self.has_it);
+                    code.u(if self.has_it { 1 } else { 3 });
+                    ("u", code)
+                }
+                "ReleaseName" => {
+                    self.has_it = false;
                     code.u(1);
                     ("u", code)
                 }
-                "GetConnectionCredentials" => ("a{sv}", credentials(std::process::id(), None)),
+                "GetConnectionCredentials" => {
+                    let theirs = self.theirs.filter(|(theirs, _)| first_string(m) == *theirs);
+                    ("a{sv}", credentials(theirs.map_or(std::process::id(), |(_, pid)| pid), None))
+                }
                 _ => return None,
             })
         }
@@ -2989,6 +3138,11 @@ mod tests {
                 w.u(session.leader as u32);
             });
             Some(("a{sv}", body))
+        }
+
+        /// Its word that the portal's name has changed hands.
+        fn changes_hands(&self, was: &str, is: &str) {
+            played::changes_hands(&self.conn, BUS, NAME, was, is);
         }
 
         /// Somebody asks for a link to be opened: the request's object.
@@ -3269,6 +3423,51 @@ mod tests {
             Ok(ours)
         };
         (Door::new(Box::new(connect), Vec::new(), on_the_system_bus), last)
+    }
+
+    #[test]
+    fn a_portal_left_behind_has_the_name_no_longer_than_that_is_seen() {
+        let place = Place::new("takes-it");
+        std::fs::create_dir_all(&place.0).unwrap();
+        let displays = Displays::of([Some(place.0.clone()), Some(place.0.clone())], -1, Vec::new(), None);
+        let (to_system, _) = to_logind(&Arc::default());
+        // A display that is no desktop's of this user's, and that this portal has all the same: the system had
+        // it started for them.
+        let mut server = Serving::at(&place.0.join("X7"), &[(crate::whose::KEY, "0123456789abcdef0123456789abcdef")]);
+        let mut portals: Vec<_> = (0..2).map(|_| portal_with(THEIRS, &[("DISPLAY", ":7")])).collect();
+        let (portal, mut connect) = on_played_buses(to_system, displays);
+        let mut bus = connect("this bus", ":1.1");
+        (bus.environment, bus.theirs) = (Some(vec!["DISPLAY=:7".into()]), Some((":1.77", portals[0].id())));
+        assert!(!bus.is_asked("RequestName") && bus.asked.contains(&"Get".into()));
+        // The display goes, and it is behind.
+        server.is_killed();
+        bus.asked("RequestName");
+        assert_eq!(bus.flags, [ALLOW_REPLACEMENT | REPLACE_EXISTING | DO_NOT_QUEUE]);
+        bus.changes_hands(":1.77", ":1.1");
+
+        // Another takes it from this host, which has seen no desktop: that one is not in anybody's way.
+        (bus.has_it, bus.theirs) = (false, Some((":1.78", portals[1].id())));
+        bus.changes_hands(":1.1", ":1.78");
+        assert!(!bus.is_asked("RequestName") && bus.asked.ends_with(&["GetConnectionCredentials".into()]));
+        // Then there is one; and it goes, and leaves it behind.
+        let mut desktop = Serving::at(&place.0.join("wayland-7"), &[]);
+        assert!(!bus.is_asked("RequestName"));
+        desktop.is_killed();
+        bus.asked("RequestName");
+        assert_eq!(bus.flags.len(), 2);
+
+        // Somebody has it for a while. From nobody it is asked for with no thought of taking it from anybody.
+        bus.changes_hands(":1.78", ":1.1");
+        (bus.has_it, bus.theirs) = (false, None);
+        bus.changes_hands(":1.1", ":1.79");
+        bus.changes_hands(":1.79", "");
+        bus.asked("RequestName");
+        assert_eq!(bus.flags[2], ALLOW_REPLACEMENT | DO_NOT_QUEUE);
+        drop((portal, bus));
+        for portal in &mut portals {
+            portal.kill().unwrap();
+            portal.wait().unwrap();
+        }
     }
 
     #[test]

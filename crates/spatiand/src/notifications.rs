@@ -78,6 +78,9 @@ pub(crate) const SIGNAL: u8 = 4;
 pub(crate) const NO_REPLY_EXPECTED: u8 = 1;
 // RequestName's flags.
 pub(crate) const ALLOW_REPLACEMENT: u32 = 1;
+/// The host's alone, of the desktop portal's (`portal`): the room takes no name from anybody.
+#[allow(dead_code)]
+pub(crate) const REPLACE_EXISTING: u32 = 2;
 pub(crate) const DO_NOT_QUEUE: u32 = 4;
 
 /// The card, by notification id: the room's one card logic (`crate::notices`), shared with the

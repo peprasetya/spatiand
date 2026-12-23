@@ -228,6 +228,10 @@ pub struct Bus {
     questions: VecDeque<Question>,
     /// What arrived while an answer was waited for, in order.
     kept: VecDeque<Heard>,
+    /// This connection lets go of a name, by itself.
+    lets_go: bool,
+    /// Who has last taken one from it that it had not let go of. For whoever sees why to put back.
+    pub robbed_by: Option<String>,
     /// Something has changed that this was asked to tell of. For whoever acts on it to put back.
     pub news: bool,
 }
@@ -261,6 +265,8 @@ impl Bus {
             followed: Vec::new(),
             questions: VecDeque::new(),
             kept: VecDeque::new(),
+            lets_go: false,
+            robbed_by: None,
             news: false,
         }
     }
@@ -334,6 +340,7 @@ impl Bus {
 
     /// Ask for a name that is followed, with these flags. Whether this connection has it now.
     pub fn request(&mut self, name: &'static str, flags: u32) -> Result<bool, Failed> {
+        self.lets_go = false;
         let mut w = text(name);
         w.u(flags);
         let answer = self.ask(THE_BUS, "RequestName", "su", w, None)?;
@@ -347,6 +354,7 @@ impl Bus {
 
     /// Let go of it. Everything sent before this has reached the bus when it answers.
     pub fn release(&mut self, name: &'static str) {
+        self.lets_go = true;
         if self.ask(THE_BUS, "ReleaseName", "s", text(name), None).is_ok() && self.has(name) {
             self.now_has(name, None);
         }
@@ -521,6 +529,9 @@ impl Bus {
         // What this host did itself is no news: taking a name, or letting go of it.
         let own = self.is_me(&is) || (self.is_me(&was) && is.is_empty());
         self.news |= !own && self.followed.iter().any(|followed| followed.name == name && followed.news);
+        if self.is_me(&was) && !std::mem::take(&mut self.lets_go) && !is.is_empty() {
+            self.robbed_by = Some(is.clone());
+        }
         self.now_has(&name, Some(is).filter(|is| !is.is_empty()));
     }
 }
@@ -602,7 +613,7 @@ impl Door {
         self.due = false;
         self.tried = Instant::now();
         // Before the try, so that nothing falls between the two.
-        self.appearing = Appearing::at(&self.paths).map_err(|e| log::warn!("a bus's coming back will not be told of here ({e})")).ok();
+        self.appearing = Appearing::at(&self.paths).map_err(|e| log::warn!("a bus's coming back will not be told of here ({e})")).ok().flatten();
         let over = self.over.clone();
         let opened = (self.connect)(&|stream| wait_unless(over.as_deref(), &[], stream.as_raw_fd(), until)).map_err(Failed::Gone);
         let opened = opened.and_then(|conn| {
@@ -667,7 +678,11 @@ struct Appearing {
 }
 
 impl Appearing {
-    fn at(paths: &[PathBuf]) -> io::Result<Appearing> {
+    /// `None`, where there is no place to look at.
+    fn at(paths: &[PathBuf]) -> io::Result<Option<Appearing>> {
+        if paths.is_empty() {
+            return Ok(None);
+        }
         let folders = Folders::new()?;
         let mut looked_for = Vec::new();
         for path in paths {
@@ -681,7 +696,7 @@ impl Appearing {
                 folder.push(name);
             }
         }
-        Ok(Appearing { folders, looked_for })
+        Ok(Some(Appearing { folders, looked_for }))
     }
 
     /// Whether it has told of any of them. What else happens in those folders is passed over, so much of it

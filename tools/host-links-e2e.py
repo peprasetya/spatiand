@@ -722,8 +722,8 @@ GLib.MainLoop().run()
 '''
 
 # A desktop's own portal, made up: it asks for the name as xdg-desktop-portal does -- to be taken from
-# it, never taking it from another -- and gives up if somebody has it. It writes down that it was
-# started, and each link it is asked for.
+# it, never taking it from another -- and gives up if somebody has it, or takes it. It writes down that it
+# was started, each link it is asked for, and that it lost the name.
 THEIRS = r'''
 import json, os, sys, time
 import dbus, dbus.service, dbus.mainloop.glib
@@ -739,6 +739,11 @@ got = bus.request_name("org.freedesktop.portal.Desktop", dbus.bus.NAME_FLAG_ALLO
 record(started=True, got=got == dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER)
 if got != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
     sys.exit(1)
+def lost(name):
+    if name == "org.freedesktop.portal.Desktop":
+        record(lost=True)
+        os._exit(0)
+bus.add_signal_receiver(lost, "NameLost", "org.freedesktop.DBus")
 class Portal(dbus.service.Object):
     @dbus.service.method("org.freedesktop.portal.OpenURI", in_signature="ssa{sv}", out_signature="o", sender_keyword="sender")
     def OpenURI(self, parent, uri, options, sender):
@@ -1096,7 +1101,7 @@ class Buses:
         self.procs = {}
         services = os.path.join(rig.work, "services-" + os.path.basename(runtime))
         self.session, self.system = ("unix:path=%s/%s" % (runtime, name) for name in ("bus", "system-bus"))
-        self.theirs = [sys.executable, "-I", os.path.join(rig.work, "theirs.py"), self.session, rig.records]
+        self.theirs = [rig.xdg_desktop_portal, "-I", os.path.join(rig.work, "theirs.py"), self.session, rig.records]
         os.makedirs(services)
         if theirs:
             write(os.path.join(services, PORTAL + ".service"), "[D-BUS Service]\nName=%s\nExec=%s\n" % (PORTAL, " ".join(self.theirs)))
@@ -1238,6 +1243,10 @@ class Rig:
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
                            ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("server.py", SERVER)):
             write(os.path.join(work, name), text)
+        # What a desktop's portal is started as. The host goes by that.
+        self.xdg_desktop_portal = os.path.join(work, "libexec", "xdg-desktop-portal")
+        os.makedirs(os.path.dirname(self.xdg_desktop_portal))
+        os.symlink(sys.executable, self.xdg_desktop_portal)
         # What a stranger would have the host run for the computer's opener.
         self.forged_bin = os.path.join(work, "forged-bin")
         write(os.path.join(self.forged_bin, "xdg-open"), RECORDER % ("forged", self.records, ""), 0o755)
@@ -1759,14 +1768,28 @@ def inside(work, folder, run, only):
         check("... the next to ask gets that desktop's own portal, started by the bus, and the host has no part in it",
               ended_with(done_, 0) and len(rig.with_url("theirs", link)) == 1 and theirs not in (None, me)
               and not rig.with_url("host", link) and said("(process %s) has org.freedesktop.portal.Desktop" % theirs, mark), (done_, theirs))
+        mark = rig.log_size(rig.host_log)
         buses.say(session="60", now={"State": "closing"})
         buses.say(session="60", ended=True)
-        time.sleep(1)
-        check("it logs out, its portal still there -> the name is left to that", buses.owner() == theirs, buses.owner())
-        mark = rig.log_size(rig.host_log)
-        os.kill(theirs, signal.SIGTERM)
         again = ours_again()
-        check("... and when that has gone the host takes it again at once", again is not None and again < 1 and said(answers, mark), again)
+        time.sleep(0.1)
+        behind = lambda pid: "xdg-desktop-portal (process %s) has been left behind by its desktop" % pid
+        check("it logs out and leaves its portal behind -> the host takes the name from that at once, and that ends as it hears so",
+              again is not None and again < 1 and said(behind(theirs), mark) and said(answers, mark) and [r["lost"] for r in rig.seen("theirs") if "lost" in r] == [True]
+              and not os.path.exists("/proc/%s" % theirs), (again, theirs, rig.seen("theirs"), open(rig.host_log).read()[mark:]))
+        # Anybody else's program, whatever it is there for, is left alone.
+        buses.say(session="60", now={"Type": "wayland"})
+        buses.until_owned_by(None)
+        other = subprocess.Popen([sys.executable] + buses.theirs[1:])
+        rig.procs.append(other)
+        buses.until_owned_by(other.pid)
+        buses.say(session="60", ended=True)
+        time.sleep(1)
+        left, mark = buses.owner(), rig.log_size(rig.host_log)
+        rig.stop(other)
+        again = ours_again()
+        check("a program that is no desktop's portal has the name as the desktop logs out -> it is left to that, and taken at once when that has gone",
+              left == other.pid and again is not None and again < 1 and said(answers, mark), (left, other.pid, again))
 
         # Each of the other signs, and each way they are told of.
         ways = {}
@@ -1870,12 +1893,13 @@ def inside(work, folder, run, only):
         done_ = rig.run("linker", "again", asker + [link])
         theirs = buses.owner()
         check("... and asked again, the desktop's own portal has it", ended_with(done_, 0) and len(rig.with_url("theirs", link)) == 1 and theirs not in (None, me), (done_, theirs))
-        os.kill(theirs, signal.SIGTERM)
-        buses.until_owned_by(None)
+        time.sleep(5)  # for room in the log, after all these
+        mark = rig.log_size(rig.host_log)
         server.kill()
         again = ours_again()
+        time.sleep(0.1)
         check("... and when that display's server has been killed, told by its end alone, the host has the name again, though the user manager still names it",
-              again is not None and again < 1, (again, buses.owner()))
+              again is not None and again < 1 and said(behind(theirs), mark), (again, buses.owner(), open(rig.host_log).read()[mark:]))
         buses.say(environment=plain)
 
         # logind and the user manager there, and silent.
@@ -2166,7 +2190,7 @@ def inside(work, folder, run, only):
         # Somebody has it already.
         buses = Buses(rig, runtime("second"))
         buses.say(session="52")
-        somebody = subprocess.Popen(buses.theirs)
+        somebody = subprocess.Popen([sys.executable] + buses.theirs[1:])
         rig.procs.append(somebody)
         buses.until_owned_by(somebody.pid)
         # With none of PipeWire's programs to be found: nobody asks this one anything.
