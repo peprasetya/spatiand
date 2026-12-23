@@ -194,6 +194,16 @@ pub fn environment(
     env
 }
 
+/// A program of a test's own, written by a process of its own. One written from here can now and then
+/// not be run ("Text file busy"): another test's child, forked while it was written, has it open for
+/// writing until it has become its own program.
+#[cfg(test)]
+pub fn stand_in(program: &std::path::Path, script: &str) {
+    let write = "printf '%s' \"$1\" > \"$0\" && chmod 755 \"$0\"";
+    let how = Command::new("sh").args(["-c", write]).arg(program).arg(script).status().expect("sh");
+    assert!(how.success(), "{} could not be written", program.display());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

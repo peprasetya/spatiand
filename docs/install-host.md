@@ -31,7 +31,8 @@ applications** it also needs:
     reasons (Fedora: install `mesa-va-drivers-freeworld` from RPM Fusion). An
     NVIDIA card on NVIDIA's own driver has no VA-API encoder, so such a
     computer keeps settings in step and shows no applications.
-  * PipeWire and its tools (`pw-record`, `pw-cat`, `pw-dump`), for sound.
+  * PipeWire **0.3.52 or later** and its tools (`pw-record`, `pw-cat`, `pw-dump`),
+    for sound. Ubuntu 22.04's is older: applications play on that computer itself.
   * Xwayland, for applications that speak only X11.
   * Write access to `/dev/uinput`, for the controller to be a gamepad there.
 

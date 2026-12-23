@@ -23,6 +23,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use spatiand_platform::pipewire::raw;
 use spatiand_stream::audio::{channels_for, frame_bytes, is_silent, positions, RATE};
 use spatiand_stream::App;
 use tokio::sync::mpsc::UnboundedSender;
@@ -161,8 +162,8 @@ impl Sounds {
             positions(channels)
         );
         let mut child = goes_with_the_host(&mut Command::new(self.program))
+            .args(raw(self.program))
             .args([
-                "--raw",
                 "--format",
                 "s16",
                 "--rate",
@@ -311,6 +312,19 @@ mod tests {
         assert_eq!(ended(&sounds), too_early);
         sounds.collect();
         assert_ne!(ended(&sounds), too_early, "not tried");
+    }
+
+    #[test]
+    fn a_sink_is_made_by_a_pw_record_of_before_pipewire_1_4() {
+        // As Ubuntu 24.04 and Debian 12 have it: it ends at an option it does not know, `--raw` too.
+        let older = std::env::temp_dir().join(format!("spatiand-host-older-pw-record-{}", std::process::id()));
+        crate::apps::stand_in(&older, "#!/bin/sh\nfor word; do case $word in --raw) exit 1;; --version) exit 0;; esac; done\nexec sleep 30\n");
+        let (mut sounds, _) = with_a_sink_that_ends("before-it");
+        sounds.program = Box::leak(older.display().to_string().into_boxed_str());
+        assert_eq!(sounds.prepare(&App::new("older", "Older", "/bin/true")).len(), 2);
+        let sink = &mut sounds.sinks.get_mut("older").expect("it is there").1;
+        assert!(matches!(sink.try_wait(), Ok(None)), "it has ended");
+        let _ = std::fs::remove_file(older);
     }
 
     #[test]

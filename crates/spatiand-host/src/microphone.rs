@@ -353,9 +353,8 @@ fn pw_cat(rate: u32, channels: u16) -> Command {
          \"Headset Microphone (Spatiand)\" }}"
     );
     let mut command = Command::new("pw-cat");
-    command.args([
+    command.args(spatiand_platform::pipewire::raw("pw-cat")).args([
         "--playback",
-        "--raw",
         "--format",
         "s16",
         "--rate",
