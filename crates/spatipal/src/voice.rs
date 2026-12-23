@@ -75,6 +75,13 @@ const MOST_AHEAD: f32 = 4.0;
 const SLICE: usize = SPEECH_RATE as usize / 20;
 /// What the room's output already has when it is told to drop the rest: still heard.
 const HEARD_ANYWAY: Duration = Duration::from_millis(30);
+/// **The most sound made ahead of what the room has been handed**, in seconds: no sentence is
+/// begun while there is more ([`wait_for_room`]). Thirty seconds is far more than a sentence takes
+/// to come (some 2 s for 5 s of speech beside a writing model), and 1.4 MB.
+const MOST_MADE: f32 = 30.0;
+/// **How long hemera may say nothing of a sentence** before its failing is hemera not answering,
+/// and what waits behind it is let go: a sentence it refuses fails at once.
+const STALLED: Duration = Duration::from_secs(10);
 
 /// The voice, to be told what to say. Cheap to clone.
 #[derive(Clone)]
@@ -125,6 +132,16 @@ struct Shared {
     /// more waiting to be said: its Stop and its figure's state follow that, and nothing else
     /// would wake it then.
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// **Sound made and not yet handed to the room**, in samples -- on its way to the player, or
+    /// waiting there: counted up as it is made, down as it is handed over or dropped.
+    unheard: AtomicU64,
+    /// The most of it before a sentence waits to be begun ([`MOST_MADE`]; less in a test).
+    most_made: AtomicU64,
+    /// Held while the making waits for room ([`wait_for_room`]); told when there is, and by a hush.
+    room: Mutex<()>,
+    room_made: Condvar,
+    /// How long hemera may say nothing of a sentence ([`STALLED`]; less in a test).
+    stalled: Mutex<Duration>,
 }
 
 impl Shared {
@@ -141,6 +158,22 @@ impl Shared {
             self.wake();
         }
     }
+
+    /// `samples` made are no longer waiting to be handed over -- handed to the room, or dropped:
+    /// the making is told when that leaves room for the next sentence.
+    fn handed(&self, samples: usize) {
+        let most = self.most_made.load(Ordering::Relaxed);
+        let before = self.unheard.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(samples as u64))).unwrap_or(0);
+        if before > most && before.saturating_sub(samples as u64) <= most {
+            let _room = self.room.lock().unwrap();
+            self.room_made.notify_all();
+        }
+    }
+}
+
+/// The samples of `seconds` of speech.
+fn samples_of(seconds: f32) -> u64 {
+    (seconds * SPEECH_RATE as f32) as u64
 }
 
 impl Voice {
@@ -168,6 +201,11 @@ impl Voice {
             saying: Mutex::new(None),
             unsaid: Mutex::new((false, None)),
             wake: Mutex::new(None),
+            unheard: AtomicU64::new(0),
+            most_made: AtomicU64::new(samples_of(MOST_MADE)),
+            room: Mutex::new(()),
+            room_made: Condvar::new(),
+            stalled: Mutex::new(STALLED),
         });
         let s = shared.clone();
         let to_player = sounds.clone();
@@ -245,8 +283,13 @@ impl Voice {
         // on its own thread, for the sentences after. (It held the voice busy -- Stop shown, every
         // phrase heard let go -- for as long as hemera took to make it, minutes with its speech
         // stalled: the room test of 2026-12-09.) Told under the lock the waiter looks under.
-        let _making = self.shared.making.lock().unwrap();
+        let making = self.shared.making.lock().unwrap();
         self.shared.made_turn.notify_all();
+        drop(making);
+        // And the making waiting for room stops waiting: what it was to make is not said.
+        let room = self.shared.room.lock().unwrap();
+        self.shared.room_made.notify_all();
+        drop(room);
         let _ = self.sounds.send(Sound::Cut(cut));
     }
 
@@ -366,6 +409,11 @@ impl Voice {
             saying: Mutex::new(None),
             unsaid: Mutex::new((false, None)),
             wake: Mutex::new(None),
+            unheard: AtomicU64::new(0),
+            most_made: AtomicU64::new(samples_of(MOST_MADE)),
+            room: Mutex::new(()),
+            room_made: Condvar::new(),
+            stalled: Mutex::new(STALLED),
         });
         Voice { lines, sounds, shared }
     }
@@ -387,6 +435,36 @@ impl Voice {
         voice
     }
 
+    /// A voice that says what it is asked through `hemera` -- a stand-in's -- in `voice`, into a
+    /// room where nobody hears it, for tests: its two threads as they run.
+    #[cfg(test)]
+    pub fn speaking_to_nobody(hemera: Hemera, voice: Spoken) -> Voice {
+        struct Nobody;
+        impl Outlet for Nobody {
+            fn push(&mut self, _: &[f32]) {}
+            fn clear(&mut self) {}
+        }
+        let (lines, said) = channel::<Line>();
+        let (sounds, heard) = channel::<Sound>();
+        let unheard = Voice::unheard(true);
+        *unheard.shared.voice.lock().unwrap() = voice;
+        *unheard.shared.hemera.lock().unwrap() = hemera;
+        let shared = unheard.shared.clone();
+        let (s, to_player) = (shared.clone(), sounds.clone());
+        std::thread::spawn(move || speak(said, sounds, s));
+        let s = shared.clone();
+        std::thread::spawn(move || play_into(Nobody, heard, s));
+        Voice { lines, sounds: to_player, shared }
+    }
+
+    /// For tests: the most sound made ahead of what is heard ([`MOST_MADE`]), and how long hemera
+    /// may say nothing of a sentence before its failing is its not answering ([`STALLED`]).
+    #[cfg(test)]
+    pub fn bound_for_test(&self, most_made: f32, stalled: Duration) {
+        self.shared.most_made.store(samples_of(most_made), Ordering::Relaxed);
+        *self.shared.stalled.lock().unwrap() = stalled;
+    }
+
     /// For tests, of [`Voice::to_nobody`]: hushed, and the player has taken it.
     #[cfg(test)]
     pub fn hush_and_wait(&self) {
@@ -403,6 +481,7 @@ impl Voice {
     #[cfg(test)]
     pub fn sound_of(&self, seconds: f32) {
         let cut = self.shared.cuts.load(Ordering::Relaxed);
+        self.shared.unheard.fetch_add((seconds * SPEECH_RATE as f32) as u64, Ordering::Relaxed);
         for sound in [Sound::Begin(seconds, cut), Sound::Pcm(vec![3000; (seconds * SPEECH_RATE as f32) as usize], cut), Sound::End(cut)] {
             self.sounds.send(sound).expect("a player");
         }
@@ -444,6 +523,13 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                     shared.said_one();
                     continue;
                 }
+                // **Made no more than a while ahead of what is heard** (2026-12-24): nothing held
+                // the making back, and the sound made and not yet heard grew with all there was to
+                // say. Not begun while [`MOST_MADE`] waits to be handed over; nothing is let go.
+                if !wait_for_room(&shared, &|| cut_since(cut)) {
+                    shared.said_one();
+                    continue;
+                }
                 if made_under != cut {
                     (made_until, made_under) = (Instant::now(), cut);
                 }
@@ -477,12 +563,18 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                 if cut_since(cut) {
                     cancel.cancel();
                 }
+                let asked = Instant::now();
                 let result = speech::say_until(&hemera, &voice, &said, &cancel, |pcm| {
                     if let Some(k) = kept.as_mut() {
                         k.extend_from_slice(pcm);
                     }
                     made += pcm.len();
-                    !cut_since(cut) && sounds.send(Sound::Pcm(pcm.to_vec(), cut)).is_ok()
+                    if cut_since(cut) {
+                        return false;
+                    }
+                    // (Counted before it goes: the player counts it down as it hands it over.)
+                    shared.unheard.fetch_add(pcm.len() as u64, Ordering::Relaxed);
+                    sounds.send(Sound::Pcm(pcm.to_vec(), cut)).is_ok()
                 });
                 made_until = made_until.max(Instant::now()) + Duration::from_secs_f64(made as f64 / SPEECH_RATE as f64);
                 shared.saying.lock().unwrap().take();
@@ -502,12 +594,40 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                             drop(unsaid);
                             shared.wake();
                         }
+                        // **What waits behind a sentence hemera said nothing of is let go**
+                        // (2026-12-24): with its speech not answering, each sentence waited its
+                        // two minutes and failed, and what was asked meanwhile waited behind it,
+                        // answer after answer -- the voice busy all along, and heard minutes late
+                        // once hemera answered again. Only past [`STALLED`]: one hemera refuses at
+                        // once fails alone. What is asked after is tried afresh.
+                        let stalled = *shared.stalled.lock().unwrap();
+                        if made == 0 && asked.elapsed() >= stalled {
+                            let mut let_go = 0;
+                            while let Ok(Line::Say(..)) = lines.try_recv() {
+                                shared.said_one();
+                                let_go += 1;
+                            }
+                            if let_go > 0 {
+                                log::info!("voice: hemera said nothing of a sentence in {:.0} s: the {let_go} waiting behind it are let go", asked.elapsed().as_secs_f32());
+                            }
+                        }
                     }
                 }
                 shared.said_one();
             }
         }
     }
+}
+
+/// **Room for the next sentence**: while more than [`Shared::most_made`] of what was made waits to
+/// be handed to the room, the making waits -- told by the player as it hands it over, or by a hush
+/// --, whatever is still to be said waiting as words, not as sound. Whether it was not cut meanwhile.
+fn wait_for_room(shared: &Shared, cut: &dyn Fn() -> bool) -> bool {
+    let mut room = shared.room.lock().unwrap();
+    while !cut() && shared.unheard.load(Ordering::Relaxed) > shared.most_made.load(Ordering::Relaxed) {
+        room = shared.room_made.wait(room).unwrap();
+    }
+    !cut()
 }
 
 /// A sentence waits a moment ([`WAIT_FOR_MODEL`]) for a model writing on the GPU it needs to be
@@ -687,7 +807,12 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
         Ok(stream) => play_into(stream, heard, shared),
         Err(e) => {
             log::warn!("voice: no way to be heard: {e}");
-            for _ in heard {}
+            // (Nothing made is heard: it is no longer waiting to be.)
+            for sound in heard {
+                if let Sound::Pcm(pcm, _) = sound {
+                    shared.handed(pcm.len());
+                }
+            }
         }
     }
 }
@@ -732,7 +857,8 @@ fn play_into(mut stream: impl Outlet, heard: Receiver<Sound>, shared: Arc<Shared
         let was_heard = now < heard_by;
         match got {
             Ok(Sound::Wake) => {}
-            Ok(Sound::Begin(_, n) | Sound::Pcm(_, n) | Sound::End(n)) if n < cut_at => {}
+            Ok(Sound::Pcm(pcm, n)) if n < cut_at => shared.handed(pcm.len()),
+            Ok(Sound::Begin(_, n) | Sound::End(n)) if n < cut_at => {}
             Ok(Sound::Begin(seconds, _)) => {
                 (expected, came, first_came, all_came) = (seconds, 0.0, None, false);
                 // Going on from what is playing, there is nothing to hold; else, enough first.
@@ -751,6 +877,7 @@ fn play_into(mut stream: impl Outlet, heard: Receiver<Sound>, shared: Arc<Shared
             Ok(Sound::Cut(n)) => {
                 cut_at = cut_at.max(n);
                 // Not even what the room has yet to play.
+                shared.handed(waiting.len());
                 waiting.clear();
                 stream.clear();
                 // **Quiet already, it stays quiet since when it was** (2026-12-23): a host hushes
@@ -788,6 +915,7 @@ fn play_into(mut stream: impl Outlet, heard: Receiver<Sound>, shared: Arc<Shared
                     heard_by = now;
                 }
                 stream.push(&slice);
+                shared.handed(slice.len());
                 shared.played.lock().unwrap().push(heard_by, &slice, SPEECH_RATE);
                 if let Some(ended) = shared.mark.lock().unwrap().take() {
                     log::info!("voice: first sound {:.2} s after the buddy stopped speaking", ended.elapsed().as_secs_f32());
@@ -1007,6 +1135,119 @@ mod tests {
         // The model done: no wait.
         voice.set_generating(false);
         assert!(waited(Instant::now() + Duration::from_secs(3)) < Duration::from_millis(100));
+    }
+
+    /// A stand-in for hemera's speech: each sentence as `answer` says for its words -- `Ok`, this
+    /// many seconds of sound at once; `Err`, after this many seconds of nothing, an error -- and
+    /// what it was asked, and when.
+    fn speech_stand_in(answer: impl Fn(&str) -> Result<f32, f32> + Send + Sync + 'static) -> (Hemera, Arc<Mutex<Vec<spatipal_core::brain::testing::Heard>>>) {
+        use spatipal_core::brain::testing::{stand_in_replies, Reply};
+        let (server, heard) = stand_in_replies(move |body| {
+            let asked: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            match answer(asked["input"].as_str().unwrap_or_default()) {
+                Ok(seconds) => {
+                    let pcm = vec![0u8; (seconds * SPEECH_RATE as f32) as usize * 2];
+                    Reply::Events(vec![(0, serde_json::json!({"type": "speech.audio.delta", "audio": speech::encode_base64(&pcm)})), (0, serde_json::json!({"type": "speech.audio.done"}))])
+                }
+                Err(after) => Reply::Events(vec![((after * 1000.0) as u64, serde_json::json!({"type": "error", "error": {"message": "the speech engine did not answer"}}))]),
+            }
+        });
+        (Hemera::new(&server), heard)
+    }
+
+    fn named() -> Spoken {
+        Spoken { model: "a-speech-model".into(), name: Some("alba".into()), described: None }
+    }
+
+    /// How much of what was made is still to be heard, now: what the player has, and what is on
+    /// its way to it.
+    fn ahead(voice: &Voice) -> f32 {
+        voice.quiet_at().map(|at| at.saturating_duration_since(Instant::now()).as_secs_f32()).unwrap_or(0.0)
+    }
+
+    /// **What the voice makes is no more than a while ahead of what is heard** (2026-12-24): made
+    /// two and a half times faster than it is heard, and nothing holding the making back, the sound
+    /// made and not yet heard grew with all that was to be said -- some 60 % of an answer's speech,
+    /// more of a larger model's thinking read aloud over many steps. Here twelve sentences of half
+    /// a second come from a speech that makes each at once, with the most made ahead a second: never
+    /// more than that and one sentence is still to be heard, and every one of them is said.
+    #[test]
+    fn the_sound_made_is_no_more_than_a_while_ahead_of_what_is_heard_and_all_of_it_is_said() {
+        let (hemera, asked) = speech_stand_in(|_| Ok(0.5));
+        let voice = Voice::speaking_to_nobody(hemera, named());
+        voice.bound_for_test(1.0, Duration::from_secs(1));
+        for n in 1..=12 {
+            voice.say(&format!("Sentence number {n} of twelve."));
+        }
+        let began = Instant::now();
+        let mut most = 0.0f32;
+        while asked.lock().unwrap().len() < 12 && began.elapsed() < Duration::from_secs(15) {
+            most = most.max(ahead(&voice));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // (The bound, one sentence begun just under it, what the player hands the room ahead of
+        // the ear, and a moment.)
+        assert!(most <= 1.0 + 0.5 + 0.2 + 0.3, "{most:.1} s made ahead of what was heard");
+        // Every sentence was asked for, and is heard out.
+        assert_eq!(asked.lock().unwrap().len(), 12, "not every sentence was said");
+        while voice.busy() && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!voice.busy(), "still busy");
+        // And a hush while the making waits for room lets go of what waits, at once.
+        for n in 1..=12 {
+            voice.say(&format!("Another sentence, number {n}."));
+        }
+        while ahead(&voice) < 1.0 && began.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let before = asked.lock().unwrap().len();
+        voice.hush();
+        let hushed = Instant::now();
+        while voice.busy() && hushed.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!voice.busy(), "a hush left it busy");
+        assert!(asked.lock().unwrap().len() <= before + 1, "made after the hush");
+    }
+
+    /// **What waits behind a sentence hemera said nothing of is let go** (2026-12-24): with its
+    /// speech not answering -- each sentence waits its two minutes, and fails --, what was asked
+    /// meanwhile waited its turn behind it, answer after answer, the voice busy all along, and was
+    /// said minutes late once hemera answered again. Here the first sentence's speech says nothing
+    /// for its while and fails: the four asked meanwhile are let go and asked of nobody, and what is
+    /// said after is tried afresh. One that fails at once -- hemera refusing that sentence -- lets
+    /// go nothing else.
+    #[test]
+    fn the_sentences_waiting_behind_one_hemera_said_nothing_of_are_let_go() {
+        let (hemera, asked) = speech_stand_in(|text| if text.contains("stalls") { Err(1.5) } else if text.contains("refused") { Err(0.0) } else { Ok(0.2) });
+        let voice = Voice::speaking_to_nobody(hemera, named());
+        voice.bound_for_test(30.0, Duration::from_secs(1));
+        let asked_for = |words: &str| asked.lock().unwrap().iter().filter(|h| h.body.contains(words)).count();
+        voice.say("This one stalls.");
+        for n in 1..=4 {
+            voice.say(&format!("Waiting behind it, number {n}."));
+        }
+        let began = Instant::now();
+        while voice.busy() && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!voice.busy(), "still busy with what waited");
+        assert_eq!(asked_for("Waiting behind it"), 0, "what waited behind a sentence hemera said nothing of was asked for");
+        assert!(voice.unsaid().is_some(), "why it was silent is not told");
+        // What is said after is tried afresh.
+        voice.say("And this one is said.");
+        while asked_for("And this one") == 0 && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(asked_for("And this one"), 1);
+        // Refused at once: only that sentence.
+        voice.say("This one is refused.");
+        voice.say("The next is said.");
+        while asked_for("The next is said") == 0 && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(asked_for("The next is said"), 1, "a sentence refused at once let go what came after it");
     }
 
     #[test]

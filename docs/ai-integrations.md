@@ -2170,14 +2170,21 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
     questions, 200 threads, 2026-12-24). Now the SDK waits for every answer on one thread (`poll`, no
     time limit: asleep while nothing is asked), and of the questions not answered the oldest are let
     go past 64, their callers told so.
-  - *The voice's* (`crates/spatipal/src/voice.rs`, the ears' and voice's own, not changed here):
-    left, and named. A sentence is made into sound faster than it is heard (2.5 times alone, 0.6
-    times beside a writing model) and nothing holds the making back, so the sound made and not yet
-    heard grows to some 60 % of one answer's speech -- about 6 MB for the small model's longest
-    answer, more for a larger model's thinking read aloud over many steps. Every hush (Stop, the next
-    request, another device's request) lets all of it go, and each turn cuts the one before. The
-    proper bound is in the voice: make no more than a while ahead of what is heard, waiting on the
-    player's progress.
+  - *The voice's* (`crates/spatipal/src/voice.rs`): a sentence is made into sound faster than it
+    is heard (2.5 times alone, 0.6 times beside a writing model), and nothing held the making back,
+    so the sound made and not yet heard grew with all there was to say -- some 60 % of an answer's
+    speech, about 6 MB for the small model's longest, more for a larger model's thinking read aloud
+    over many steps. **Now no sentence is begun while 30 s of sound made waits to be handed to the
+    room** (2026-12-24, `voice::MOST_MADE`): the making waits, woken by the player as it hands sound
+    over or by a hush, and what is still to be said waits as words; nothing is let go, and at most
+    those 30 s and one sentence's sound are held. And while hemera's speech does not answer -- each
+    sentence waited its two minutes and failed --, what was asked meanwhile waited behind it, answer
+    after answer, the voice busy all along and heard minutes late once hemera answered again: **a
+    sentence hemera said nothing of for 10 s before it failed lets go the sentences waiting behind
+    it** (`voice::STALLED`) -- asked while hemera was not answering, each would wait as long again,
+    and they are in the window already, with why the voice is silent told once. One hemera refuses
+    at once fails alone, and what is asked after is tried afresh. Every hush (Stop, the next request,
+    another device's request) lets all of it go, as before.
 - **Where the buddy is** is said by the device when they do something there (`Up::Here`): a press,
   a key, a scroll in its window (once in 5 s at most, looked at as they do it), its name heard, its
   window opened again -- with the glasses as that host was last told them; a change of the glasses
