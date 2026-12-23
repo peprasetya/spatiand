@@ -489,24 +489,45 @@ pub struct Player {
     lip: f64,
     /// While the platform's decoder makes the pictures: its stream and start, and its thread
     /// (an index into `threads`), for going over to software if it hangs.
-    hardware: Option<(SendPointer<ffi::AVStream>, f64, usize)>,
+    hardware: Option<(Stream, f64, usize)>,
     /// A film on a web server, being fetched.
     remote: Option<crate::fetch::Remote>,
     /// What FFmpeg's own reading is told to give up by.
     interrupt: Arc<Interrupt>,
 }
 
-/// What is opened, owned by the reader thread once it starts.
+/// What is opened, and closed when the last of the film's threads that read of it has ended.
+///
+/// Its reader, which reads on in it, and each decoder, which goes by what it says of a stream as it
+/// begins, and when another track is chosen. The reader used to close it as it ended: where a film was
+/// closed as soon as it was open and the decoder was later to begin than the reader to end, the
+/// program went down (2026-12-23).
 struct Source {
     format: *mut ffi::AVFormatContext,
     video_stream: Option<usize>,
     start: f64,
     /// What `format` reads through, where it is not FFmpeg's own: freed after it.
-    io: Option<crate::fetch::Io>,
+    _io: Option<crate::fetch::Io>,
     /// What `format`'s interrupt callback reads, kept for as long as `format` is.
     _interrupt: Arc<Interrupt>,
 }
+// Only the reader reads on in it, and what it says of its streams is not changed by that.
 unsafe impl Send for Source {}
+unsafe impl Sync for Source {}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        unsafe { ffi::avformat_close_input(&mut self.format) };
+    }
+}
+
+/// A stream of what is opened, which is not closed while anybody has this.
+#[derive(Clone)]
+struct Stream {
+    of: *mut ffi::AVStream,
+    _source: Arc<Source>,
+}
+unsafe impl Send for Stream {}
 
 struct Decoder {
     context: *mut ffi::AVCodecContext,
@@ -916,6 +937,8 @@ impl Player {
                 ended: Condvar::new(),
             });
 
+            let source = Arc::new(Source { format, video_stream, start, _io: io, _interrupt: interrupt.clone() });
+            let held = |stream: &*mut ffi::AVStream| Stream { of: *stream, _source: source.clone() };
             let mut threads = Vec::new();
             let mut hardware = None;
             if let (Some(index), Some((decoder, on_gpu))) = (video_stream, pictures_decoder) {
@@ -937,27 +960,26 @@ impl Player {
                 (info.hints, info.eyes_swapped) = read_hints(stream);
                 info.upright = crate::still::Upright::of(crate::still::side_matrix((*parameters).coded_side_data, (*parameters).nb_coded_side_data));
                 info.hardware = HARDWARE.filter(|_| on_gpu).map(|(_, _, name)| name);
+                let stream = held(&stream);
                 if on_gpu {
-                    hardware = Some((SendPointer(stream), start, threads.len()));
+                    hardware = Some((stream.clone(), start, threads.len()));
                 }
-                let stream = SendPointer(stream);
                 let shared = shared.clone();
                 threads.push(spawn("pictures", shared.clone(), move || decode_pictures(decoder, stream, on_gpu, start, shared, 0)));
             }
             // Every sound stream gets a decoder when it is chosen, not before: see `decode_sound`.
             if audio_stream.is_some() && shared.sound.is_some() {
-                let streams: Vec<SendPointer<ffi::AVStream>> = streams.iter().map(|s| SendPointer(*s)).collect();
+                let streams: Vec<Stream> = streams.iter().map(held).collect();
                 let shared = shared.clone();
                 threads.push(spawn("sound", shared.clone(), move || decode_sound(streams, start, shared)));
             }
             if !info.subtitles.is_empty() {
-                let streams: Vec<SendPointer<ffi::AVStream>> = streams.iter().map(|s| SendPointer(*s)).collect();
+                let streams: Vec<Stream> = streams.iter().map(held).collect();
                 let shared = shared.clone();
                 let frame = (info.width, info.height);
                 threads.push(spawn("words", shared.clone(), move || decode_words(streams, start, frame, shared)));
             }
             {
-                let source = Source { format, video_stream, start, io, _interrupt: interrupt.clone() };
                 let shared = shared.clone();
                 threads.push(spawn("reader", shared.clone(), move || read(source, shared)));
             }
@@ -1231,7 +1253,7 @@ impl Player {
     /// decoder that has had pictures to make and made nothing for a second and a half is left
     /// where it is, and software decodes from where the film is instead.
     fn watch_decoder(&mut self) {
-        let Some((stream, start, thread)) = self.hardware.as_ref().map(|(s, st, t)| (s.0, *st, *t)) else { return };
+        let Some((stream, start, thread)) = self.hardware.as_ref().map(|(s, st, t)| (s.clone(), *st, *t)) else { return };
         let stuck = self.shared.video_alive.lock().unwrap().elapsed() > Duration::from_millis(1500);
         // A decoder with every picture there is room for made is waiting for room, not stuck,
         // however long ago it last made one: a film paused for a minute is not to be taken
@@ -1253,7 +1275,7 @@ impl Player {
         if thread < self.threads.len() {
             drop(self.threads.remove(thread));
         }
-        let decoder = match unsafe { open_decoder(stream, false) } {
+        let decoder = match unsafe { open_decoder(stream.of, false) } {
             Ok((decoder, _)) => decoder,
             Err(e) => {
                 log::warn!("{e}");
@@ -1263,7 +1285,6 @@ impl Player {
         self.info.hardware = None;
         *self.shared.video_alive.lock().unwrap() = Instant::now();
         let shared = self.shared.clone();
-        let stream = SendPointer(stream);
         self.threads.push(spawn("pictures", shared.clone(), move || decode_pictures(decoder, stream, false, start, shared, generation)));
         // From a key frame: the new decoder knows nothing of what the old one was given.
         let at = self.position();
@@ -1386,9 +1407,6 @@ impl Drop for Player {
     }
 }
 
-struct SendPointer<T>(*mut T);
-unsafe impl<T> Send for SendPointer<T> {}
-
 /// One of a film's threads, and whether it has ended.
 struct Thread {
     handle: JoinHandle<()>,
@@ -1410,10 +1428,14 @@ impl Drop for Ending {
 fn spawn(name: &str, shared: Arc<Shared>, run: impl FnOnce() + Send + 'static) -> Thread {
     let done = Arc::new(AtomicBool::new(false));
     let ending = Ending(done.clone(), shared);
+    #[cfg(test)]
+    let late = tests::LATE.get().filter(|_| name != "reader");
     let handle = std::thread::Builder::new()
         .name(format!("film-{name}"))
         .spawn(move || {
             let _ending = ending;
+            #[cfg(test)]
+            late.into_iter().for_each(std::thread::sleep);
             run()
         })
         .expect("a thread");
@@ -1558,8 +1580,8 @@ impl Landed {
 }
 
 /// The reader: the file's packets, sorted into the two queues, and seeks.
-fn read(source: Source, shared: Arc<Shared>) {
-    let Source { mut format, video_stream, start, io, _interrupt } = source;
+fn read(source: Arc<Source>, shared: Arc<Shared>) {
+    let Source { format, video_stream, start, .. } = *source;
     unsafe {
         let mut packet = ffi::av_packet_alloc();
         // A file that keeps no times: found out at its first picture packet.
@@ -1816,8 +1838,6 @@ fn read(source: Source, shared: Arc<Shared>) {
             }
         }
         ffi::av_packet_free(&mut packet);
-        ffi::avformat_close_input(&mut format);
-        drop(io);
     }
 }
 
@@ -1998,13 +2018,13 @@ unsafe fn drawn(frame: *mut ffi::AVFrame, decoder: &Decoder, complained: &mut bo
     image
 }
 
-fn decode_pictures(decoder: Decoder, stream: SendPointer<ffi::AVStream>, _on_gpu: bool, start: f64, shared: Arc<Shared>, generation: u64) {
+fn decode_pictures(decoder: Decoder, stream: Stream, _on_gpu: bool, start: f64, shared: Arc<Shared>, generation: u64) {
     unsafe {
-        let cover = (*stream.0).disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as c_int != 0;
+        let cover = (*stream.of).disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as c_int != 0;
         // A film the container says is interlaced: its pictures are, whatever the decoder says
         // of each (MediaCodec's say nothing). `SPATIAND_MEDIA_DEINTERLACE=0` shows them woven,
         // `=blend` has their fields blended as they are drawn, as where there is no deinterlacer.
-        let order = (*(*stream.0).codecpar).field_order;
+        let order = (*(*stream.of).codecpar).field_order;
         let woven = order != ffi::AV_FIELD_UNKNOWN && order != ffi::AV_FIELD_PROGRESSIVE;
         let asked = std::env::var("SPATIAND_MEDIA_DEINTERLACE");
         let deinterlacing = asked.as_deref() != Ok("0");
@@ -2207,7 +2227,7 @@ fn cannot_be_heard(shared: &Shared, why: &str) {
 /// on a few before it finds its feet, one given what it cannot read fails on all of them.
 const FAILED_PACKETS: u32 = 48;
 
-fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Arc<Shared>) {
+fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
     let Some(sound) = shared.sound.clone() else { return };
     unsafe {
         let mut frame = ffi::av_frame_alloc();
@@ -2257,7 +2277,7 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
             let is_broken = |broken: &Option<(u64, String)>| broken.as_ref().is_some_and(|(stream, _)| *stream == wanted);
             if !is_broken(&broken) && decoder.as_ref().map(|(stream, _)| *stream) != Some(wanted) {
                 let mut why = String::from("it has no such track");
-                decoder = streams.get(wanted as usize).and_then(|stream| match open_decoder(stream.0, false) {
+                decoder = streams.get(wanted as usize).and_then(|stream| match open_decoder(stream.of, false) {
                     Ok((decoder, _)) => Some((wanted, decoder)),
                     Err(e) => {
                         log::warn!("no sound from this track: {e}; the film keeps time without it");
@@ -2408,7 +2428,7 @@ fn decode_sound(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, shared: Ar
 /// and each is small, so nothing here waits for room.
 /// `frame` is the film's picture's size: what a disc's subtitle pictures are placed in where
 /// their decoder does not say the size of the screen they were made for.
-fn decode_words(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, frame: (u32, u32), shared: Arc<Shared>) {
+fn decode_words(streams: Vec<Stream>, start: f64, frame: (u32, u32), shared: Arc<Shared>) {
     unsafe {
         let mut decoder: Option<(u64, Decoder)> = None;
         while !shared.stop.load(Ordering::Relaxed) {
@@ -2422,7 +2442,7 @@ fn decode_words(streams: Vec<SendPointer<ffi::AVStream>>, start: f64, frame: (u3
                 continue;
             }
             if decoder.as_ref().map(|(stream, _)| *stream) != Some(wanted) {
-                decoder = streams.get(wanted as usize).and_then(|stream| open_decoder(stream.0, false).ok()).map(|(decoder, _)| (wanted, decoder));
+                decoder = streams.get(wanted as usize).and_then(|stream| open_decoder(stream.of, false).ok()).map(|(decoder, _)| (wanted, decoder));
             }
             let Some((_, decoder)) = decoder.as_ref() else { continue };
             let mut said: ffi::AVSubtitle = std::mem::zeroed();
@@ -2676,6 +2696,21 @@ mod tests {
             assert!(whole > 2.4, "{heard}: ended {whole:.2} s after it was asked for");
         }
         let _ = std::fs::remove_dir_all(song.parent().unwrap());
+    }
+
+    thread_local! {
+        /// How late the decoders' threads of a film that is opened here begin.
+        pub static LATE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// A film closed as soon as it is open, on a machine so busy that its decoders' threads have not
+    /// begun: its reader closed the file as it ended, and they read of it when they did begin.
+    #[test]
+    fn a_film_closed_before_its_decoders_have_begun_is_open_for_as_long_as_they_read_of_it() {
+        let Some(film) = subtitled("closed-at-once") else { return };
+        LATE.set(Some(Duration::from_millis(200)));
+        drop(open(&film, Heard::Nowhere));
+        let _ = std::fs::remove_dir_all(film.parent().unwrap());
     }
 
     /// A song whose one track has no decoder -- a codec this FFmpeg does not have -- ends at once,
