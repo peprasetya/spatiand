@@ -727,14 +727,52 @@ of its 30 no more is in hand just before its next piece. At 96, one that was hel
 late afterwards instead of 20 to 22, and for 100 ms 100 to 102, with nothing left out; held up for 200 it is
 no later than before, and the 180 that were too late are not heard.
 
+**A blip is louder beside a film for it, which is the owner's to decide.** Sound of two channels is turned
+to two ears at the volume it has; of a wider one every channel is turned down, so that all of them together
+are no louder than two: 5.1 to 0.63 of it, 7.1 to 0.58, 5.1.4 to 0.53, 7.1.4 to 0.5. A blip that was put into
+a film's own channels was turned down with them. As a player of its own it is as loud as it is with no film
+beside it, and so 4.0, 4.8, 5.4 or 6.0 dB louder against that film than before; beside a film in stereo
+nothing has changed. The Deck is as it was: a window there has one sink, and in one of twelve channels, as a
+window of SpatiMesh's has, all that plays is turned down to 0.5, a film or a blip, beside each other or alone.
+To have the old balance on the phone and the Mac, a player would be turned down as the widest one that sounds
+in its window is.
+
 Found with it, on both: the output looked its windows up in a list that every piece of every sound, and the
 room with every picture, held for a moment as well, and where it found it held it played nothing. With two
-sounds and five windows it did so 13 times in two minutes here, 2 ms of every window's sound each time, and
-does so no more. A window's first sound began 230 to 270 ms late and without its first 200 ms, since the
+sounds and five windows it did so 13 times in two minutes here, 2 ms of every window's sound each time. Now
+it always has a list to play, whatever the others are about: one is never changed, another is put in its
+place. A window's first sound began 230 to 270 ms late and without its first 200 ms, since the
 measured head was opened anew for each window as its first piece came; it is opened once, as the engine
-starts, and the sound is heard whole and after 20 ms. And a mono sound was heard from its window's left
-edge, where the middle is its place. **Nobody has listened to it yet**: the phone and the Mac have not had
-it.
+starts, and the sound is heard whole and after 20 ms. A mono sound was heard from its window's left
+edge, where the middle is its place. Two sounds that have no window were written into one queue by two
+threads, and could garble each other; each has its own. And the room's pictures waited while a sound's
+direction was looked up, up to 1.3 ms with four films of 7.1.4 and a head that turns, all on one core; they
+wait for nothing of it now.
+
+**Nothing is heard past its window** (2026-12-24), where a sound was heard as loud as it came, in both ears,
+or as its window had been before:
+
+- *Before its window is known*: 10 to 20 ms whenever a tab of SpatiMesh's that has no window named yet
+  played as another of its windows opened, and whenever a blip came right after the last sound of its name
+  had ended, muted window or not. A sound waits for its window now, 120 ms of it at the most, the newest,
+  until the room has been round all its windows since its name came. What has none by then -- the
+  assistant's voice with no figure, a VR application's own mix, an application that sounds before it opens a
+  window -- is heard as it comes, from its beginning. That is two pictures of the room's later at the most,
+  and no time is guessed. (What is left: a window that has not said whose it is, which may take it up to ten
+  seconds, is not found for a sound until it has.)
+- *After a pause*: 30 to 40 ms as loud as before the pause, where its window had been muted or turned down
+  meanwhile, and so for a sound that went on to another window. It is as its window is from the first sample.
+- *After its window has closed*: what still came of it. Half a second of that is not heard now; an application
+  that plays on without a window is heard as it comes after it.
+- *In a session begun again in the same process*, as the phone's can be: its windows have the numbers of the
+  last one's, which were muted still as those had been, or took a sound of this device's for a host's, 150 ms
+  late. Nothing of a session is left to the next.
+
+Where the sound of each window goes is said in one place for that, `crates/spatiand/src/heard.rs`, on all
+three. On the Deck, whose sinks run on through a pause and settle in it, it is the players of a host's sound
+that ask there, with every piece instead of twice a second, and one whose window has closed ends instead of
+being moved to the default output. **Nobody has listened to any of this yet**: the phone and the Mac have not
+had it.
 
 ## Resizing a window resizes the application — 2026-09-20
 
