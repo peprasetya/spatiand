@@ -929,7 +929,11 @@ itself holds for a yes: "Built so far", SpatiPal).
 ### Hearing and speaking
 
 - The microphone from the compositor; pauses cut phrases as in dictation; each phrase transcribed.
-  The name at the start, or a follow-up within ~8 s of an answer, makes it the assistant's. The
+  The name at the start, or a follow-up within ~8 s of an answer, makes it the assistant's.
+  **What may be taken is put right against the buddy's terms, and only that** (since 2026-12-23,
+  `ears::write`): judged on what Whisper wrote first -- its name, a conversation open, everything
+  heard, an answer awaited -- for putting right may ask the small model about a word, up to four
+  seconds, and it was asked of every phrase, the room's talk to anyone else included. The
   room writes it into the assistant's pipe without waiting on it, in whole samples: a piece the
   pipe took only part of has its rest written first the next time (`assist::WholeSamples`); its
   rest dropped, an odd byte out would have made every sample after it noise (Linux's pipes cut

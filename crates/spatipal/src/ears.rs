@@ -369,7 +369,8 @@ enum Said {
     Interrupted,
     /// What was heard came to nothing, or was its own voice.
     Gone,
-    Draft { job: u64, samples: Vec<i16> },
+    /// What was said so far, as a draft: its job, its samples, and when the phrase began.
+    Draft { job: u64, samples: Vec<i16>, began: Instant },
     Resumed,
     /// A phrase, whole: its job is its draft's when it ended as drafted; `over`, said over its
     /// voice, which went on -- taken only if said with its name.
@@ -588,7 +589,7 @@ impl Cutter {
                 Cut::Draft(samples) => {
                     self.jobs += 1;
                     self.draft = Some(self.jobs);
-                    self.said.send(Said::Draft { job: self.jobs, samples })
+                    self.said.send(Said::Draft { job: self.jobs, samples, began: self.began })
                 }
                 Cut::Resumed => {
                     self.draft = None;
@@ -677,11 +678,11 @@ struct Judge {
     writing: Option<u64>,
     /// Phrases that ended, to be written, in the order they ended: never dropped. (One was, by a
     /// sound after it that came to nothing, or another phrase that ended before its text came:
-    /// the review of 2026-12-22.)
-    queue: VecDeque<(u64, Vec<i16>)>,
+    /// the review of 2026-12-22.) Each with when it began.
+    queue: VecDeque<(u64, Vec<i16>, Instant)>,
     /// The latest draft of the phrase being heard, to be written when Whisper is free: its
     /// pause may be its end. The next draft, the phrase going on or coming to nothing, takes it.
-    draft: Option<(u64, Vec<i16>)>,
+    draft: Option<(u64, Vec<i16>, Instant)>,
     /// The job the phrase being heard was last drafted as, written or being written: its text is
     /// the phrase's if it ends as drafted.
     drafted: Option<u64>,
@@ -727,8 +728,8 @@ impl Judge {
                     self.forget_draft();
                     true
                 }
-                Said::Draft { job, samples } => {
-                    self.draft = Some((job, samples));
+                Said::Draft { job, samples, began } => {
+                    self.draft = Some((job, samples, began));
                     self.drafted = Some(job);
                     self.start_writing();
                     true
@@ -743,8 +744,8 @@ impl Judge {
                     }
                     let have = self.writing == Some(job) || self.written.iter().any(|(j, _)| *j == job);
                     if !have {
-                        let draft = self.draft.take_if(|(j, _)| *j == job);
-                        self.queue.push_back(draft.unwrap_or((job, samples)));
+                        let draft = self.draft.take_if(|(j, ..)| *j == job);
+                        self.queue.push_back(draft.unwrap_or((job, samples, began)));
                     }
                     self.start_writing();
                     if self.waiting.front().is_some_and(|(first, ..)| self.written.iter().any(|(j, _)| j == first)) {
@@ -783,29 +784,16 @@ impl Judge {
         if self.writing.is_some() {
             return;
         }
-        let Some((job, samples)) = self.queue.pop_front().or_else(|| self.draft.take()) else { return };
+        let Some((job, samples, began)) = self.queue.pop_front().or_else(|| self.draft.take()) else { return };
         self.writing = Some(job);
         let hemera = self.hemera.clone();
-        let model = self.settings.transcription_model.clone();
-        let language = self.settings.whisper_language().map(str::to_string);
         let name = self.name.lock().unwrap().clone();
         let (settings, terms) = (self.settings.clone(), self.terms.clone());
+        let (conversation, voice) = (self.conversation.clone(), self.voice.clone());
         let answer = self.written_tx.clone();
         let spawned = std::thread::Builder::new().name("ears-write".into()).spawn(move || {
             let started = Instant::now();
-            // The buddy's own terms, as dictation hears them (`spatiand_voice::glossary`): the
-            // ones said lately and the hand-kept list in the prompt, and what comes back put
-            // right against them. The ears know of no window: nothing fits by what has focus.
-            let focus = spatiand_voice::Description::default();
-            let mut terms = terms.lock().unwrap_or_else(|e| e.into_inner());
-            let chosen = terms.choose(&settings, &focus, &[]);
-            let prompt = prompt(&name, &settings, &chosen.names);
-            let text = hemera.transcribe_words(&model, &samples, RATE, language.as_deref(), &prompt).map(|heard| {
-                // Noise is judged by what Whisper believed of it (`made_up`), and is not worth
-                // putting right.
-                let text = if heard.sure < 0.4 { heard.text.clone() } else { terms.put_right(&hemera, &settings, &chosen, &heard.text, &heard) };
-                (text, heard.sure)
-            });
+            let text = write(&hemera, &settings, &terms, &name, &samples, |text| may_be_taken(text, &name, &conversation, &voice, began));
             log::debug!("ears: job {job} written in {:.2} s", started.elapsed().as_secs_f32());
             let _ = answer.send(Said::Written { job, text });
         });
@@ -937,6 +925,31 @@ impl Judge {
         (self.wake)();
         !gone
     }
+}
+
+/// One phrase written by Whisper, with the ears' prompt and the buddy's own terms as dictation
+/// hears them (`spatiand_voice::glossary`: the ones said lately and the hand-kept list in the
+/// prompt; the ears know of no window, so nothing fits by what has focus) -- **and put right
+/// against them only if it may be taken** (`may`, asked of what Whisper wrote): putting right may
+/// ask the small model about a word, up to four seconds, and it was asked of every phrase heard,
+/// the room's talk to anyone else included (the review of 2026-12-22). Noise -- what Whisper
+/// barely believes (`made_up`) -- is not worth putting right either.
+fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &Mutex<spatiand_voice::glossary::Terms>, name: &str, samples: &[i16], may: impl Fn(&str) -> bool) -> Result<(String, f32), String> {
+    let focus = spatiand_voice::Description::default();
+    let mut terms = terms.lock().unwrap_or_else(|e| e.into_inner());
+    let chosen = terms.choose(settings, &focus, &[]);
+    let prompt = prompt(name, settings, &chosen.names);
+    hemera.transcribe_words(&settings.transcription_model, samples, RATE, settings.whisper_language(), &prompt).map(|heard| {
+        let text = if heard.sure < 0.4 || !may(&heard.text) { heard.text.clone() } else { terms.put_right(hemera, settings, &chosen, &heard.text, &heard) };
+        (text, heard.sure)
+    })
+}
+
+/// Whether what Whisper wrote, of a phrase begun at `began`, may be taken -- as the judge will
+/// have it ([`heard_as`]), on the words as written: its name at its start; or without it,
+/// everything being heard, an answer awaited, or a conversation open when it began.
+fn may_be_taken(text: &str, name: &str, conversation: &Conversation, voice: &Voice, began: Instant) -> bool {
+    addressed(text, name).is_some() || conversation.hears_all() || conversation.awaiting() || conversation.open_until(voice).is_some_and(|until| began <= until)
 }
 
 /// What Whisper is given to lean on: its name as the buddy says it -- calling it, at the start of
@@ -1951,7 +1964,7 @@ mod tests {
         assert_eq!(asked(&heard), ["what time is it?", "and tomorrow?"]);
         // Drafted, the draft taken back as they went on, drafted again and ended so: the second
         // draft's text is the phrase's, the first's is nobody's.
-        let draft = |job| Said::Draft { job, samples: vec![0; RATE as usize] };
+        let draft = |job| Said::Draft { job, samples: vec![0; RATE as usize], began: Instant::now() };
         let heard = judged(vec![Said::Began, draft(1), Said::Resumed, draft(2), phrase(2, true), written(1, "Spati, what"), written(2, "Spati, what time is it?")]);
         assert_eq!(asked(&heard), ["what time is it?"]);
         // Ended as drafted while a phrase before it waits: both, in order.
@@ -2095,6 +2108,51 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         voice.hush_and_wait();
         assert_eq!(conversation.open_until(&voice), until);
+    }
+
+    /// What may be taken is put right against the buddy's terms -- by rule, or with the small
+    /// model asked about a word Whisper was unsure of -- and the room's talk to anyone else is
+    /// not, judged on what Whisper wrote.
+    #[test]
+    fn only_what_may_be_taken_is_put_right() {
+        use spatipal_core::brain::testing::{stand_in_replies, Reply};
+        use std::sync::atomic::AtomicUsize;
+        let written = Arc::new(AtomicUsize::new(0));
+        let counted = written.clone();
+        let (server, asked) = stand_in_replies(move |body| {
+            if body.contains("name=\"file\"") {
+                // Whisper, unsure of one word: a name it could not spell. The first time said
+                // to someone else, the next time to it.
+                let named = counted.fetch_add(1, Ordering::SeqCst) % 2 == 1;
+                let mut words = vec![(" please", 0.95), (" open", 0.95), (" Spazzimesh.", 0.3)];
+                if named {
+                    words.insert(0, (" Spati,", 0.9));
+                }
+                let text: String = words.iter().map(|(w, _)| *w).collect();
+                Reply::Whole(0, serde_json::json!({"text": text, "segments": [{"words": words.iter().map(|(w, p)| serde_json::json!({"word": w, "probability": p})).collect::<Vec<_>>()}]}))
+            } else if body.contains("speech recogniser") {
+                Reply::Whole(0, serde_json::json!({"choices": [{"message": {"content": "Spazzimesh = SpatiMesh"}}]}))
+            } else {
+                Reply::Whole(0, serde_json::json!({"data": []}))
+            }
+        });
+        let settings = VoiceSettings { hemera: server.clone(), ..VoiceSettings::of(&Default::default()) };
+        let hemera = Hemera::new(&server);
+        let terms = Mutex::new(spatiand_voice::glossary::Terms::open(&settings));
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let conversation = Conversation::new();
+        let samples = vec![0i16; RATE as usize];
+        let cleanups = || asked.lock().unwrap().iter().filter(|h| h.body.contains("speech recogniser")).count();
+        let began = Instant::now();
+        let room = write(&hemera, &settings, &terms, "Spati", &samples, |text| may_be_taken(text, "Spati", &conversation, &voice, began)).unwrap();
+        assert_eq!((room.0.as_str(), cleanups()), ("please open Spazzimesh.", 0), "the room's talk: not put right, nobody asked");
+        let to_it = write(&hemera, &settings, &terms, "Spati", &samples, |text| may_be_taken(text, "Spati", &conversation, &voice, began)).unwrap();
+        assert_eq!(to_it.0, "Spati, please open SpatiMesh.", "said to it: put right");
+        // Without its name, in a conversation: put right too.
+        conversation.named();
+        let followed = write(&hemera, &settings, &terms, "Spati", &samples, |text| may_be_taken(text, "Spati", &conversation, &voice, Instant::now())).unwrap();
+        assert_eq!(followed.0, "please open SpatiMesh.");
     }
 
     /// A conversation of voices ends when its time is up with nothing going on; something it
