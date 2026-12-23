@@ -38,7 +38,9 @@ beside the owner's host and room:
                      And **strangers**, which the rig starts and not the host, and which mean harm: one that
                      says it is an application of the host's and brings an opener of its own, one that
                      answers in the bus's place, and some that ask for more, or for longer things, than
-                     anybody has to. And a way to the bus that the rig can cut.
+                     anybody has to: on the bus, and of the host itself, at its own socket, where
+                     another host of its own is asked, which may have a gigabyte of memory and no more. And
+                     a way to the bus that the rig can cut.
                      On the second bus RTKit too, made up, for the threads asked of the portal: it
                      writes down what it is asked and gives nobody a priority. A real PipeWire and its
                      pw-cat ask it, with the settings they are installed with, and what it hears of
@@ -70,7 +72,7 @@ may make one.) The device side is driven over a socket of its own, by the host s
 Each case is pass or fail; it exits 0 only if every case passed. Its records and logs are kept in
 the folder it says if anything failed (or with --keep).
 """
-import collections, ctypes, json, os, secrets, select, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, wave
+import collections, ctypes, json, os, re, resource, secrets, select, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -106,6 +108,9 @@ def sealed(argv):
     and has a third inside its own (none may be made from in there), which it drives too."""
     keep = "--keep" in argv
     argv = [a for a in argv if a != "--keep"]
+    # For each program that is started from here on. One that keeps all it is sent, as this host once did, ends
+    # then by itself, and does not take the memory of everybody else on this computer.
+    resource.setrlimit(resource.RLIMIT_DATA, (4 << 30, 4 << 30))
     # What is running already, for the record: nothing of it is touched, and nothing here can reach
     # it (their own networks, process numbers and runtime folders).
     print("already running here:", subprocess.run(["pgrep", "-a", "spatiand"], capture_output=True, text=True).stdout.strip() or "nothing")
@@ -1021,6 +1026,30 @@ for less in (0, 8, 16, 24):
 print(json.dumps({"got": got, "same": owner() == before}))
 '''
 
+# Some who ask the host itself for more than anybody has to: `flood.py <socket> <seconds> <how many> <what>`. Each
+# says that over and over and reads no answer (`silent`: it says nothing), and comes again when it is hung up on.
+FLOOD = r'''
+import select, socket, sys, threading, time
+at, until, what = sys.argv[1], time.time() + float(sys.argv[2]), sys.argv[4].encode().decode("unicode_escape").replace("MUCH", "a" * 200000).encode()
+def one():
+    while time.time() < until:
+        s, over = socket.socket(socket.AF_UNIX), select.poll()
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        s.settimeout(0.5)
+        try:
+            s.connect(at)
+            while what != b"silent" and time.time() < until:
+                s.sendall(what * (1 + 10000 // len(what)))
+        except OSError:
+            pass
+        over.register(s, 0)
+        while time.time() < until and not over.poll(100):
+            pass
+        s.close()
+for _ in range(int(sys.argv[3])):
+    threading.Thread(target=one).start()
+'''
+
 # One that hands over, with calls, what takes an hour to close: `hands.py <calls> <what>`. As many with each as
 # the bus lets: sockets that linger, whose other end nobody reads (`plain`); others that have one of those in
 # their queue, where nobody can turn that off (`inside`); or the first, of which it keeps its own (`kept`). What
@@ -1310,7 +1339,7 @@ class Rig:
             "BROWSER": self.made_up_browser,
         })
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
-                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("pings.py", PINGS), ("server.py", SERVER)):
+                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("flood.py", FLOOD), ("pings.py", PINGS), ("server.py", SERVER)):
             write(os.path.join(work, name), text)
         # What a desktop's portal is started as. The host goes by that.
         self.xdg_desktop_portal = os.path.join(work, "libexec", "xdg-desktop-portal")
@@ -1394,15 +1423,16 @@ class Rig:
                 break
             time.sleep(0.1)
 
-    def other_host(self, name, buses, more=None):
-        """Another host, on buses of its own: one told otherwise, or on another kind of computer."""
+    def other_host(self, name, buses, more=None, log=None, memory=4 << 30):
+        """Another host, on buses of its own: one told otherwise, or on another kind of computer. It ends where
+        it wants more memory than that."""
         env = self.base_env(os.path.join(self.work, "other-" + name), buses.runtime)
         env.update({k: self.host_env[k] for k in ("PATH", "XDG_DATA_DIRS")})
         env.update(buses.env())
         env.update(more or {})
-        log = os.path.join(self.work, "other-%s.log" % name)
+        log = log or os.path.join(self.work, "other-%s.log" % name)
         self.others += 1
-        host = subprocess.Popen([self.programs["spatiand-host"], "--port", str(PORT + 10 * self.others)], env=env,
+        host = subprocess.Popen(["prlimit", "--data=%d" % memory, self.programs["spatiand-host"], "--port", str(PORT + 10 * self.others)], env=env,
                                 stdout=open(log, "a"), stderr=subprocess.STDOUT)
         self.procs.append(host)
         self.wait_log(log, "portal: links asked of the desktop portal here are", 40, "word of the portal from the host " + name)
@@ -1415,9 +1445,9 @@ class Rig:
         assert server.stdout.readline() == "listens\n", "no display server at " + at
         return server
 
-    def ask(self, line, wait=8):
+    def ask(self, line, wait=8, control=None):
         s = socket.socket(socket.AF_UNIX)
-        s.connect(self.control)
+        s.connect(control or self.control)
         s.settimeout(wait)
         s.sendall(line.encode() + b"\n")
         got = b""
@@ -2368,6 +2398,90 @@ def inside(work, folder, run, only):
               and all(t["by"] == host.pid for t in through["threads"]) and all(t["by"] == t["process"] for t in straight["threads"]), (by_host, by_itself, through, straight))
         buses.stop()
 
+    def flooded():
+        """More asked of the host itself than anybody has to ask, over its own socket, by programs that read no
+        answer. Its main loop, which sends the pictures, goes on as if nobody did."""
+        buses = Buses(rig, "/run/user/%d/flooded" % rig.uid, theirs=False)
+        # Its home and its log in memory: the rig's own folder may be on another computer, which answers when it likes.
+        home = os.path.join(buses.runtime, "home")
+        write(os.path.join(home, ".config", "spatiand-host", "apps.toml"),
+              '[[app]]\nid = "short"\nname = "Short"\nexec = "/bin/sleep"\nargs = ["0.01"]\n')
+        host, log = rig.other_host("flooded", buses, dict(
+            rig.base_env(home, buses.runtime), RUST_LOG="info,spatiand_host=debug", **buses.env()), log=os.path.join(home, "log"), memory=1 << 30)
+        control = os.path.join(buses.runtime, "spatiand-host", "control")
+
+        def turns(mark):
+            return [float(ms) for ms in re.findall(r"the loop's longest turn: ([\d.]+) ms", open(log, errors="replace").read()[mark:])]
+
+        def heartbeat():
+            mark, until = rig.log_size(log), time.time() + 20
+            while not turns(mark) and time.time() < until:
+                time.sleep(0.02)
+
+        def meanwhile(processes, callers, what, seconds=5, turn=50, wait=0.5):
+            """While so many ask so: what somebody else waited for an answer at most, how long the loop's longest
+            turn was, and how much more the host has in memory and open."""
+            if host.poll() is not None:
+                return False, "the host has ended with %s" % host.returncode
+            of = lambda name: int((re.search(name + r":\s+(\d+)", open("/proc/%d/status" % host.pid).read()) or [0, 0])[1])
+            opened = lambda: len(os.listdir("/proc/%d/fd" % host.pid))
+            heartbeat()
+            mark, before, had, waits, until = rig.log_size(log), of("VmRSS"), opened(), [], time.time() + seconds
+            flood = [subprocess.Popen([sys.executable, "-I", os.path.join(work, "flood.py"), control, str(seconds), str(callers), what]) for _ in range(processes)]
+            rig.procs += flood
+            memory = most = 0
+            while time.time() < until:
+                began, answer = time.time(), rig.ask("list", control=control)
+                waits.append(time.time() - began if answer == "end" else 99)
+                memory, most = max(memory, of("VmRSS") - before), max(most, opened() - had)
+                time.sleep(0.005)
+            for one in flood:
+                one.wait(timeout=20)
+            heartbeat()
+            longest = max(turns(mark), default=999)
+            said_ = {"asked": len(waits), "the longest wait": round(max(waits), 3), "the loop's longest turn, ms": longest,
+                     "more memory, MiB": round(memory / 1024, 1), "more open": most}
+            print("      %d x %d %r: %s" % (processes, callers, what[:20], said_))
+            return max(waits) < wait and longest < turn and memory < 64 << 10 and most < 100, said_
+        quiet = meanwhile(0, 0, "")
+        check("nobody asks the host itself for more than there is to ask -> how it is then", quiet[0], quiet)
+        for what, of in (("list\\n", "for a list"), ("running\\n", "for what runs here"), ("type 1 aaaaaaaa\\n", "for keys to be pressed"),
+                         ("offer MUCH\\n", "for a long text to be held"), ("clipboard\\n", "for the clipboard"), ("close x\\n", "for nothing that there is"),
+                         ("MUCH", "for something without an end"), ("silent", "for nothing, and stay")):
+            check("twenty who ask %s, over and over, and read no answer -> somebody else is answered at once, the loop's turns are as short, and the host is no larger" % of,
+                  *meanwhile(4, 5, what))
+        # (With no PipeWire here each start holds the loop for the fifth of a second that it gives the application's
+        # sound to be there, and for as long as the start itself takes, whoever asks for it.)
+        check("... and an application to be started and ended -> somebody else waits for one of those at most",
+              *meanwhile(4, 5, "launch short\\nkill short\\n", turn=1000, wait=1.2))
+        # More of them than there may be, by eight programs.
+        opened, answered = lambda: len(os.listdir("/proc/%d/fd" % host.pid)), lambda: rig.ask("list", control=control) == "end"
+        had, most, until = opened(), 0, time.time() + 3
+        many = [subprocess.Popen([sys.executable, "-I", os.path.join(work, "flood.py"), control, "3", "16", "silent"]) for _ in range(8)]
+        while time.time() < until:
+            most = max(most, opened() - had)
+            time.sleep(0.01)
+        for one in many:
+            one.wait(timeout=20)
+        check("a hundred and twenty-eight who ask for nothing, and stay -> only so many are let in, and when they have gone somebody else is answered",
+              32 < most < 84 and answered(), most)
+        # The host can open nothing more: whoever connects then waits until it can.
+        spent = lambda: sum(map(int, open("/proc/%d/stat" % host.pid).read().rpartition(")")[2].split()[11:13])) / os.sysconf("SC_CLK_TCK")
+        limits = resource.prlimit(host.pid, resource.RLIMIT_NOFILE)
+        resource.prlimit(host.pid, resource.RLIMIT_NOFILE, (3, limits[1]))
+        answered()  # (one more, for which it had the room already as it began to wait for it)
+        got, before = [], spent()
+        asks = threading.Thread(target=lambda: got.append(answered()))
+        asks.start()
+        time.sleep(2)
+        early, busy = list(got), spent() - before
+        resource.prlimit(host.pid, resource.RLIMIT_NOFILE, limits)
+        asks.join(timeout=10)
+        check("the host can open nothing more -> whoever asks is answered when it can again, and it does not wear itself out until then",
+              early == [] and got == [True] and busy < 1, (early, got, busy))
+        rig.stop(host)
+        buses.stop()
+
     def with_a_device():
         """The portal's cases with the room attached: the same links as `xdg-open`'s, asked this way."""
         time.sleep(11)  # what went before is out of the count
@@ -2637,6 +2751,9 @@ def inside(work, folder, run, only):
             check("each of those hosts had displays of its own, which are no desktop's -> the first host had the name all along",
                   rig.buses.owner() == rig.host.pid and "links asked of the desktop portal here" not in open(rig.host_log, errors="replace").read()[mark:],
                   open(rig.host_log, errors="replace").read()[mark:])
+
+        if wanted("flooded"):
+            flooded()
 
         if wanted("memory locked"):
             if os.path.isdir(os.path.join(run, "never")):

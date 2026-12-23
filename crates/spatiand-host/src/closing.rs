@@ -108,7 +108,8 @@ impl Closing {
     }
 }
 
-fn close(descriptor: OwnedFd) {
+/// Close it here, where nobody else waits meanwhile; a socket without lingering.
+pub fn close(descriptor: OwnedFd) {
     let at_once = libc::linger { l_onoff: 0, l_linger: 0 };
     // SAFETY: an option's value, of the size given, read from this frame. (What is no socket has no such option.)
     unsafe { libc::setsockopt(descriptor.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const at_once).cast(), size_of_val(&at_once) as _) };

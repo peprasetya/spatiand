@@ -1903,13 +1903,23 @@ that is in a sandbox. So:
   is known without that, by the kernel's word. For the rest another thread reads it, and after half a second
   goes by the kernel's word alone. **Whoever it is waits for that, and nobody else**: the portal answers
   their call then, and what they ask of the host's Wayland socket, or an X11 window of theirs, is seen to
-  then, while the main loop and the portal's thread go on with everybody else. And a client of the
-  control socket that does not read its answers is hung up on. At most sixty-four are left waiting to be
-  read. While there are that many, **what is known by its key alone is nobody's**: a window that an
-  application then opens which has left its parents (VS Code, a Flatpak) is in no application's bubble, and
-  its links are opened on that computer. So that costs such an application something, and gives nobody
-  anything. They are not counted for each who causes them, since whose such a process is, is what cannot be
-  read;
+  then, while the main loop and the portal's thread go on with everybody else. At most sixty-four are left
+  waiting to be read. While there are that many, **what is known by its key alone is nobody's**: a window
+  that an application then opens which has left its parents (VS Code, a Flatpak) is in no application's
+  bubble, and its links are opened on that computer. So that costs such an application something, and gives
+  nobody anything. They are not counted for each who causes them, since whose such a process is, is what
+  cannot be read;
+- *nor whoever asks at the host's own socket*, which is where `xdg-open` in an application asks
+  (`crates/spatiand-host/src/control.rs`). A question waits with a thread of its asker's own until the main
+  loop takes it, which takes sixteen in a turn, and of those that are more work one; what the loop says is
+  written by another thread, and the next question is read when that has been read. Sixty-four are served at
+  once, sixteen of them of one process; a line is 257 KB long at most, and no more than that is kept for one
+  that does not read. **Whoever goes over that is hung up on**, and an application's link then opens on that
+  computer, as where no host answers. With twenty who ask all the time and read nothing, somebody else is
+  answered in about a hundredth of a second, the loop's longest turn is under a millisecond as with nobody
+  asking, and the host is not twenty megabytes larger. An application's start is another matter, whoever asks
+  for it: it holds the loop for as long as starting a program takes, and for a fifth of a second more for its
+  sound to be there, where that is its first start or there is no PipeWire;
 - *nor does anybody by what they hand over*. A message can bring descriptors, and whoever closes the last of
   one ends what it stands for, which takes as long as its sender likes: a socket made to linger, a file of a
   file system of theirs. So another thread closes them, and has a socket not linger first

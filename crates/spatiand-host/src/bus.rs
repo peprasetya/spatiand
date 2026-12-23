@@ -125,7 +125,7 @@ fn polled(set: &mut [libc::pollfd], until: Option<Instant>) -> bool {
 }
 
 /// Read from a stream, with the descriptors that come. None is left open in a program that this host starts.
-fn with_descriptors(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize, Vec<Came>)> {
+pub fn with_descriptors(stream: &UnixStream, buffer: &mut [u8]) -> io::Result<(usize, Vec<Came>)> {
     let mut part = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
     // The one header there can be and what it says, aligned as it wants.
     let mut control = [0u64; 2 + (DESCRIPTORS * size_of::<RawFd>()).div_ceil(size_of::<u64>())];

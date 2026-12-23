@@ -654,12 +654,16 @@ fn run_host(
         libc::signal(libc::SIGTERM, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
         libc::signal(libc::SIGINT, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
     }
+    // How long the longest turn took since the last heartbeat, but for its wait for something to happen.
+    let (mut turn, mut longest_turn) = (Instant::now(), Duration::ZERO);
     while host.running {
         if STOP.load(std::sync::atomic::Ordering::Relaxed) {
             log::info!("asked to stop");
             break;
         }
+        longest_turn = longest_turn.max(turn.elapsed());
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut host)?;
+        turn = Instant::now();
         display.dispatch_clients(&mut host)?;
         host.go_on_with_the_known();
         let now = started.elapsed();
@@ -1140,8 +1144,9 @@ fn run_host(
                         input::apply(&mut host, spatiand_stream::WindowId(window), input, time);
                         control.tell(client, "done");
                     }
-                    control::Asked::Clipboard { client } => {
-                        read_clipboard(&mut host, control, client);
+                    control::Asked::Clipboard { client, into } => {
+                        control.tell(client, &format!("held {}", host.clipboard.describe()));
+                        paste_into(&mut host, into);
                     }
                     control::Asked::Offer { client, text } => {
                         let held = spatiand_stream::clipboard::Held {
@@ -1501,6 +1506,7 @@ fn run_host(
         // A heartbeat, so that "the host has stopped saying anything" can be told apart from
         // "the host has stopped". They look identical in a log and mean opposite things.
         if reported.elapsed() >= Duration::from_secs(2) {
+            log::debug!("the loop's longest turn: {:.1} ms", std::mem::take(&mut longest_turn).as_secs_f32() * 1000.0);
             report(
                 &host,
                 &mut encode_ms,
@@ -1926,16 +1932,8 @@ fn greet(
     }
 }
 
-/// Answer a control client with what pasting here gives right now, through the same path an
-/// application's paste takes. See `control`.
-fn read_clipboard(host: &mut state::Host, control: &control::Control, client: u64) {
-    use std::io::{Read, Write};
-    control.tell(client, &format!("held {}", host.clipboard.describe()));
-    let Some(mut writer) = control.writer(client) else { return };
-    let (mut reader, pipe_in) = match std::io::pipe() {
-        Ok(pipe) => pipe,
-        Err(e) => return control.tell(client, &format!("failed no pipe: {e}")),
-    };
+/// Paste here into this, through the same path an application's paste takes. See `control`.
+fn paste_into(host: &mut state::Host, into: std::io::PipeWriter) {
     // With no session there is nobody to ask, and a paste that would have asked ends empty.
     let out = host
         .out
@@ -1943,25 +1941,12 @@ fn read_clipboard(host: &mut state::Host, control: &control::Control, client: u6
         .unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().0);
     host.clipboard.paste_here(
         "text/plain;charset=utf-8".into(),
-        pipe_in.into(),
+        into.into(),
         &host.seat,
         host.xwm.as_mut(),
         &host.loop_handle,
         &out,
     );
-    std::thread::spawn(move || {
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = done_tx.send(reader.read_to_end(&mut bytes).map(|_| bytes));
-        });
-        let line = match done_rx.recv_timeout(Duration::from_secs(6)) {
-            Ok(Ok(bytes)) => format!("text {}", spatiand_stream::keys::escape(&bytes)),
-            Ok(Err(e)) => format!("failed reading: {e}"),
-            Err(_) => "failed nothing finished writing in 6 s".into(),
-        };
-        let _ = writeln!(writer, "{line}");
-    });
 }
 
 /// Act on one thing the session said about the clipboard.
