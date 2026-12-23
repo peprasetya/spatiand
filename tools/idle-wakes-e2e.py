@@ -120,7 +120,8 @@ def main():
         open(launcher, "w").write("#!/bin/sh\nexec " + " ".join(f'"{a}"' for a in [binary] + args) + "\n")
         os.chmod(launcher, 0o755)
         env = dict(os.environ)
-        for drop in ("DISPLAY", "WAYLAND_DISPLAY", "PROMPT_COMMAND", "ENV", "BASH_ENV", "SPATIQUILL_FOLDER", "SPATIAND_ASSIST_KEY", "SPATIAND_LOOK"):
+        # (Nor the session bus of whoever runs it: the room's programs are the test's alone.)
+        for drop in ("DISPLAY", "WAYLAND_DISPLAY", "PROMPT_COMMAND", "ENV", "BASH_ENV", "SPATIQUILL_FOLDER", "SPATIAND_ASSIST_KEY", "SPATIAND_LOOK", "DBUS_SESSION_BUS_ADDRESS"):
             env.pop(drop, None)
         env.update({
             "XDG_RUNTIME_DIR": runtime,

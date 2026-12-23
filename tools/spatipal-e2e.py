@@ -1439,7 +1439,11 @@ def main():
         os.chmod(runtime, 0o700)
         # Gone with the run: 563 of these had gathered in /tmp, which is memory (found 2026-12-22).
         atexit.register(shutil.rmtree, runtime, True)
-        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SPATIAND_ASSIST_KEY")}
+        # No session bus of whoever runs the rig: a host watches the desktop's notifications on the
+        # one it finds (`notifications::start_watching`, a monitor of the bus), and found the
+        # owner's, /run/user/1000/bus, through DBUS_SESSION_BUS_ADDRESS (seen 2026-12-24). With
+        # none, it looks in its own runtime folder, where there is none.
+        env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SPATIAND_ASSIST_KEY", "DBUS_SESSION_BUS_ADDRESS")}
         env.update({"HOME": home, "XDG_CONFIG_HOME": os.path.join(home, ".config"), "XDG_RUNTIME_DIR": runtime,
                     "XDG_CACHE_HOME": os.path.join(home, ".cache"), "XDG_DATA_HOME": os.path.join(home, ".local", "share"),
                     "SPATIAND_APPS_CONFIG": os.path.join(home, "cfg"), "RUST_LOG": "info"})
@@ -1620,7 +1624,8 @@ def main():
         os.chmod(launcher, 0o755)
         open(pal_log, "w").close()
         env = dict(os.environ)
-        for drop in ("DISPLAY", "WAYLAND_DISPLAY", "PROMPT_COMMAND", "ENV", "BASH_ENV", "SPATIQUILL_FOLDER", "SPATIAND_ASSIST_KEY"):
+        # (Nor the session bus of whoever runs it: see `host_env`.)
+        for drop in ("DISPLAY", "WAYLAND_DISPLAY", "PROMPT_COMMAND", "ENV", "BASH_ENV", "SPATIQUILL_FOLDER", "SPATIAND_ASSIST_KEY", "DBUS_SESSION_BUS_ADDRESS"):
             env.pop(drop, None)
         env.update({
             "XDG_RUNTIME_DIR": runtime,
