@@ -424,7 +424,7 @@ mod tests {
                 match self.events.recv_timeout(Duration::from_secs(15)).expect("the hosts said nothing more") {
                     Event::Linked { link, who, .. } => {
                         self.hosts.insert(link, who);
-                        self.pal(link, &Up::Hello { name: "deck".into(), glasses: true, can: Vec::new() });
+                        self.pal(link, &Up::Hello { name: "deck".into(), glasses: true, can: Vec::new(), utc_offset: None });
                     }
                     Event::Unlinked { link } => {
                         self.hosts.remove(&link);

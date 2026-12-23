@@ -516,6 +516,12 @@ pub struct Reminder {
     pub claimed_by: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub claimed_at: u64,
+    /// **Of one that comes again by the day** ([`by_the_day`]): the offset from UTC, in minutes, its
+    /// `due` was reckoned by -- the hour it is due at is that hour where the buddy is when it falls
+    /// due, as a phone's alarm is ([`due_where`]; the review of round 3B, 2026-12-23). None from a
+    /// build before this, or of one that is not by the day: then `due` is the moment, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i32>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -550,15 +556,46 @@ pub fn repeats(rule: &str) -> bool {
     rule == "weekdays" || rule == "every weekday" || repeat_seconds(&rule).is_some_and(|s| s >= 60)
 }
 
-/// The next time after `now` of something due at `due` that repeats by `rule`; `None` if it
-/// does not repeat.
-pub fn next_time(due: u64, rule: &str, now: u64) -> Option<u64> {
+/// Whether `rule` repeats by the day -- daily, weekdays, weekly, every so many days or weeks --
+/// rather than by the hour: then its hour is the buddy's hour where they are ([`due_where`]).
+pub fn by_the_day(rule: &str) -> bool {
+    let rule = rule.trim().to_lowercase();
+    rule == "weekdays" || rule == "every weekday" || repeat_seconds(&rule).is_some_and(|s| s % 86_400 == 0)
+}
+
+/// **When `r` is due, where the buddy is** (`zone`, their clock: `crate::time`): of one that comes
+/// again by the day, the hour it was reckoned for ([`Reminder::offset`]) as that hour of the zone it
+/// falls due in -- a daily reminder at 7 set at +07:00 is said at 7 at +09:00, once the buddy is
+/// there, and at 7 again after a change of summer time on the host's own clock. Of any other, its
+/// moment.
+pub fn due_where(r: &Reminder, zone: crate::time::Zone) -> u64 {
+    match r.offset.filter(|_| by_the_day(&r.repeat)) {
+        Some(then) => (r.due as i64 + (then as i64 - crate::time::offset_at(r.due, zone) as i64) * 60).max(0) as u64,
+        None => r.due,
+    }
+}
+
+/// `r` falls due at `at` (as [`due_where`] has it) and comes again: its next time, reckoned by the
+/// buddy's clock `zone` as it is now; done for good when it does not repeat.
+fn come_again(r: &mut Reminder, at: u64, now: u64, zone: crate::time::Zone) {
+    match next_time(at, &r.repeat, now, zone) {
+        Some(next) => {
+            r.due = next;
+            r.offset = by_the_day(&r.repeat).then(|| crate::time::offset_at(at, zone));
+        }
+        None => r.done = true,
+    }
+}
+
+/// The next time after `now` of something due at `due` that repeats by `rule`, the weekdays by the
+/// buddy's clock `zone`; `None` if it does not repeat.
+pub fn next_time(due: u64, rule: &str, now: u64, zone: crate::time::Zone) -> Option<u64> {
     let rule = rule.trim().to_lowercase();
     if rule == "weekdays" || rule == "every weekday" {
         let mut next = due;
         loop {
             next += 86_400;
-            if next > now && !matches!(crate::time::weekday(next), 0 | 6) {
+            if next > now && !matches!(crate::time::weekday(next, zone), 0 | 6) {
                 return Some(next);
             }
         }
@@ -571,13 +608,13 @@ pub fn next_time(due: u64, rule: &str, now: u64) -> Option<u64> {
 /// **A task that is due, taken by this host** (`me`): marked as its own, so that of several
 /// hosts one does it. One that needs a device in the room is taken only when one is
 /// (`present`); one taken -- by another host, or by this one and not done -- is left for a quarter of an hour.
-pub fn claim_task(now: u64, me: &str, present: bool) -> Result<Option<Reminder>, String> {
-    claim_task_at(&folder().join("reminders.json"), now, me, present)
+pub fn claim_task(now: u64, me: &str, present: bool, zone: crate::time::Zone) -> Result<Option<Reminder>, String> {
+    claim_task_at(&folder().join("reminders.json"), now, me, present, zone)
 }
 
-fn claim_task_at(path: &Path, now: u64, me: &str, present: bool) -> Result<Option<Reminder>, String> {
+fn claim_task_at(path: &Path, now: u64, me: &str, present: bool, zone: crate::time::Zone) -> Result<Option<Reminder>, String> {
     change_reminders_at(path, |all| {
-        let task = all.iter_mut().find(|r| to_claim(r, now, present))?;
+        let task = all.iter_mut().find(|r| to_claim(r, now, present, zone))?;
         task.claimed_by = me.to_string();
         task.claimed_at = now;
         Some(task.clone())
@@ -585,23 +622,23 @@ fn claim_task_at(path: &Path, now: u64, me: &str, present: bool) -> Result<Optio
 }
 
 /// Whether `r` is a task due now that a host may take ([`claim_task`]).
-fn to_claim(r: &Reminder, now: u64, present: bool) -> bool {
-    !r.done && !r.task.is_empty() && r.due <= now && (r.state != "needs room" || present) && (r.claimed_by.is_empty() || now.saturating_sub(r.claimed_at) > 900)
+fn to_claim(r: &Reminder, now: u64, present: bool, zone: crate::time::Zone) -> bool {
+    !r.done && !r.task.is_empty() && due_where(r, zone) <= now && (r.state != "needs room" || present) && (r.claimed_by.is_empty() || now.saturating_sub(r.claimed_at) > 900)
 }
 
 /// Whether a task is due that a host could take now ([`claim_task`]), taking none.
-pub fn task_due(now: u64, present: bool) -> bool {
-    reminders().iter().any(|r| to_claim(r, now, present))
+pub fn task_due(now: u64, present: bool, zone: crate::time::Zone) -> bool {
+    reminders().iter().any(|r| to_claim(r, now, present, zone))
 }
 
 /// A task's run is over: `report` is what the pal said of it. Unless it `needs_room` (then it
 /// stays due, for when a device comes), this time of it is done: it is due at its next, or
 /// done for good.
-pub fn task_ran(id: u64, now: u64, report: &str, needs_room: bool, asked: bool) -> Result<(), String> {
-    task_ran_at(&folder().join("reminders.json"), id, now, report, needs_room, asked)
+pub fn task_ran(id: u64, now: u64, report: &str, needs_room: bool, asked: bool, zone: crate::time::Zone) -> Result<(), String> {
+    task_ran_at(&folder().join("reminders.json"), id, now, report, needs_room, asked, zone)
 }
 
-fn task_ran_at(path: &Path, id: u64, now: u64, report: &str, needs_room: bool, asked: bool) -> Result<(), String> {
+fn task_ran_at(path: &Path, id: u64, now: u64, report: &str, needs_room: bool, asked: bool, zone: crate::time::Zone) -> Result<(), String> {
     change_reminders_at(path, |all| {
         let Some(task) = all.iter_mut().find(|r| r.id == id) else { return };
         task.claimed_by.clear();
@@ -613,10 +650,8 @@ fn task_ran_at(path: &Path, id: u64, now: u64, report: &str, needs_room: bool, a
         task.state = if asked { "asked".into() } else { String::new() };
         task.last_run = now;
         task.last_report = report.chars().take(600).collect();
-        match next_time(task.due, &task.repeat, now) {
-            Some(next) => task.due = next,
-            None => task.done = true,
-        }
+        let at = due_where(task, zone);
+        come_again(task, at, now, zone);
     })
 }
 
@@ -712,24 +747,22 @@ fn read_list<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>, Stri
 /// The reminders that are due at `now`, marked said and saved -- under the reminders' lock, the
 /// brain may be setting one -- each as it is to be said, and when the next one is due. Whoever
 /// says them calls this: the app on a device, or the host that holds the session.
-pub fn take_due(now: u64) -> Result<(Vec<String>, Option<u64>), String> {
+pub fn take_due(now: u64, zone: crate::time::Zone) -> Result<(Vec<String>, Option<u64>), String> {
     let mut next = None;
     let due = change_reminders(|all| {
         let mut due = Vec::new();
-        // Reminders: a task is done, not said (`claim_task`).
-        for r in all.iter_mut().filter(|r| !r.done && r.due <= now && r.task.is_empty()) {
+        // Reminders: a task is done, not said (`claim_task`). When, where the buddy is.
+        for r in all.iter_mut().filter(|r| !r.done && due_where(r, zone) <= now && r.task.is_empty()) {
+            let at = due_where(r, zone);
             // Long overdue -- the room was off -- is still said, as late.
-            let late = now - r.due > 600;
+            let late = now - at > 600;
             due.push(if late { format!("A reminder I could not give earlier: {}", r.text) } else { format!("Reminder: {}", r.text) });
             // One that repeats is due at its next time; missed times are not said one by one.
-            match next_time(r.due, &r.repeat, now) {
-                Some(next) => r.due = next,
-                None => r.done = true,
-            }
+            come_again(r, at, now, zone);
         }
         // A task that is due and not yet done is not waited for by the clock: whoever does it
         // looks when there is reason to.
-        next = all.iter().filter(|r| !r.done && (r.task.is_empty() || r.due > now)).map(|r| r.due).min();
+        next = all.iter().filter(|r| !r.done && (r.task.is_empty() || due_where(r, zone) > now)).map(|r| due_where(r, zone)).min();
         due
     })?;
     Ok((due, next))
@@ -758,6 +791,7 @@ fn change_reminders_at<R>(path: &Path, change: impl FnOnce(&mut Vec<Reminder>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::Zone;
 
     #[test]
     fn a_chat_gone_on_with_elsewhere_is_newer() {
@@ -953,16 +987,52 @@ mod tests {
         assert_eq!(repeat_seconds("sometimes"), None);
         assert!(repeats("weekdays") && repeats("weekly") && !repeats("every 10 seconds") && !repeats(""));
         // The next time after now, however many were missed; nothing for what does not repeat.
-        assert_eq!(next_time(1000, "hourly", 1000), Some(4600));
-        assert_eq!(next_time(1000, "hourly", 1000 + 3 * 3600 + 5), Some(1000 + 4 * 3600));
-        assert_eq!(next_time(1000, "", 5000), None);
+        assert_eq!(next_time(1000, "hourly", 1000, Zone::Local), Some(4600));
+        assert_eq!(next_time(1000, "hourly", 1000 + 3 * 3600 + 5, Zone::Local), Some(1000 + 4 * 3600));
+        assert_eq!(next_time(1000, "", 5000, Zone::Local), None);
         // Weekdays: never a Saturday or a Sunday, and the same time of day.
         let mut at = 1_797_600_000;
         for _ in 0..10 {
-            at = next_time(at, "weekdays", at).unwrap();
-            assert!(!matches!(crate::time::weekday(at), 0 | 6));
+            at = next_time(at, "weekdays", at, Zone::Local).unwrap();
+            assert!(!matches!(crate::time::weekday(at, Zone::Local), 0 | 6));
             assert_eq!(at % 86_400, 1_797_600_000 % 86_400);
         }
+    }
+
+    /// **A reminder by the day is due at its hour where the buddy is** (the review of round 3B,
+    /// 2026-12-23): as a phone's alarm, a daily 7 o'clock set at +07:00 is 7 at +09:00 once the buddy
+    /// is there, and 7 at +07:00 again when they are back. Others are the moment they were set for.
+    #[test]
+    fn a_reminder_by_the_day_is_due_at_its_hour_where_the_buddy_is() {
+        let (home, away) = (Zone::Offset(420), Zone::Offset(540));
+        // 2026-10-28 12:40 UTC: 19:40 at home. "07:00" is 2026-10-29 00:00 UTC.
+        let t = 1_793_191_200;
+        let seven = crate::time::parse_local("07:00", t, home).unwrap();
+        assert_eq!(seven, 1_793_232_000);
+        let mut daily = Reminder { id: 1, text: "stretch".into(), due: seven, repeat: "daily".into(), offset: Some(420), ..Default::default() };
+        assert_eq!(due_where(&daily, home), seven);
+        // Away at +09:00: 07:00 there, two hours sooner by the moment.
+        assert_eq!(due_where(&daily, away), seven - 2 * 3600);
+        // Said there then, it comes again at 07:00 there the next day...
+        let said_at = due_where(&daily, away);
+        come_again(&mut daily, said_at, said_at, away);
+        assert_eq!((daily.due, daily.offset), (said_at + 86_400, Some(540)));
+        let clock = |at: u64, zone: Zone| crate::time::now_line(at, zone).split(' ').nth(2).unwrap_or_default().to_string();
+        assert_eq!(clock(due_where(&daily, away), away), "07:00");
+        // ...and back home before it, at 07:00 at home.
+        assert_eq!(clock(due_where(&daily, home), home), "07:00");
+        assert_eq!(due_where(&daily, home), said_at + 86_400 + 2 * 3600);
+        // Weekdays, weekly, every two days follow likewise; by the hour, once, or from a build
+        // before this (no offset): the moment.
+        for (rule, follows) in [("weekdays", true), ("weekly", true), ("every 2 days", true), ("hourly", false), ("every 3 hours", false), ("", false)] {
+            let r = Reminder { due: seven, repeat: rule.into(), offset: Some(420), ..Default::default() };
+            assert_eq!(due_where(&r, away) != seven, follows, "{rule:?}");
+            assert_eq!(by_the_day(rule), follows, "{rule:?}");
+        }
+        assert_eq!(due_where(&Reminder { due: seven, repeat: "daily".into(), ..Default::default() }, away), seven);
+        // The weekdays by the buddy's calendar: 2026-10-31 07:00 at +09:00 is a Saturday there.
+        let friday = crate::time::parse_local("2026-10-30 07:00", t, away).unwrap();
+        assert_eq!(next_time(friday, "weekdays", friday, away), Some(friday + 3 * 86_400));
     }
 
     #[test]
@@ -977,19 +1047,19 @@ mod tests {
         };
         change_reminders_at(&path, add).unwrap();
         // The first host takes it; the second finds nothing to take, a reminder not being one.
-        assert_eq!(claim_task_at(&path, now, "alder", false).unwrap().map(|t| t.id), Some(1));
-        assert_eq!(claim_task_at(&path, now + 60, "birch", false).unwrap().map(|t| t.id), None);
+        assert_eq!(claim_task_at(&path, now, "alder", false, Zone::Local).unwrap().map(|t| t.id), Some(1));
+        assert_eq!(claim_task_at(&path, now + 60, "birch", false, Zone::Local).unwrap().map(|t| t.id), None);
         // Not done a quarter of an hour on (the host went): it is anybody's again.
-        assert_eq!(claim_task_at(&path, now + 901, "birch", false).unwrap().map(|t| t.id), Some(1));
+        assert_eq!(claim_task_at(&path, now + 901, "birch", false, Zone::Local).unwrap().map(|t| t.id), Some(1));
         // It needed the room: still due, and taken only with somebody in it.
-        task_ran_at(&path, 1, now + 902, "", true, false).unwrap();
-        assert_eq!(claim_task_at(&path, now + 903, "birch", false).unwrap(), None);
-        assert_eq!(claim_task_at(&path, now + 903, "birch", true).unwrap().map(|t| t.id), Some(1));
+        task_ran_at(&path, 1, now + 902, "", true, false, Zone::Local).unwrap();
+        assert_eq!(claim_task_at(&path, now + 903, "birch", false, Zone::Local).unwrap(), None);
+        assert_eq!(claim_task_at(&path, now + 903, "birch", true, Zone::Local).unwrap().map(|t| t.id), Some(1));
         // Done: due a day after it was, with what it reported; nobody's.
-        task_ran_at(&path, 1, now + 904, "Two letters.", false, false).unwrap();
+        task_ran_at(&path, 1, now + 904, "Two letters.", false, false, Zone::Local).unwrap();
         let task = read_reminders(&path).unwrap().into_iter().find(|r| r.id == 1).unwrap();
         assert_eq!((task.due, task.done, task.last_report.as_str(), task.state.as_str(), task.claimed_by.as_str()), (now - 5 + 86_400, false, "Two letters.", "", ""));
-        assert_eq!(claim_task_at(&path, now + 905, "alder", true).unwrap(), None);
+        assert_eq!(claim_task_at(&path, now + 905, "alder", true, Zone::Local).unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

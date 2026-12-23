@@ -712,7 +712,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // (Not for the buddy's yes: what is left of what they asked is the small model's to go on with.)
     let decision = if turn.look || agreed.is_some() { None } else { decide(hemera, turn) };
     // With nobody in the room there is none to look at: not asked, and said so.
-    let away = Room { ask: channel().0, wake: Arc::new(|| {}) };
+    let away = Room { ask: channel().0, wake: Arc::new(|| {}), clock: room.clock.clone() };
     let around = if turn.unattended { &away } else { room };
     let windows = around.ask(json!({"do": "windows"}));
     // What the buddy sees: the window looked at and the others in view -- with its picture, or
@@ -751,7 +751,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // request is about it; then the window's own text, when the request reaches past the screen.
     // A pal's look is part of the room as it is -- given again only when it has changed since the
     // model was last given it (`Asked::message`).
-    let (note, titled) = room_note(&windows, &seen);
+    let (note, titled) = room_note(&windows, &seen, room.clock.zone());
     let note = with_unseen(note, &seen, about != About::Nothing);
     // What the pal remembers: read here, at each turn's start, so a new conversation knows it.
     let remembered = crate::memory::Memory::of(&turn.settings.pal).note();
@@ -1495,7 +1495,7 @@ fn picture_text(window: u64, described: &str) -> Option<String> {
 /// the buddy is looking at: words of that window's own (`tools::Guard`). Titles are cleaned
 /// ([`tools::clean_title`]): a page's title with a "]" and a line's end in it closed the note and
 /// read as the buddy's words.
-fn room_note(windows: &Value, seen: &Value) -> (String, bool) {
+fn room_note(windows: &Value, seen: &Value, zone: crate::time::Zone) -> (String, bool) {
     let looked = seen.pointer("/looking_at/window").and_then(Value::as_u64);
     let in_view: Vec<u64> = seen.get("others").and_then(Value::as_array).into_iter().flatten().filter_map(|o| o.get("window").and_then(Value::as_u64)).collect();
     let flat = seen.get("flat").and_then(Value::as_bool).unwrap_or(true);
@@ -1538,7 +1538,8 @@ fn room_note(windows: &Value, seen: &Value) -> (String, bool) {
         shown = " none".into();
     }
     let hidden = if hidden.is_empty() { String::new() } else { format!("\nHidden, not in the room:{hidden}") };
-    (format!("[It is {}. Windows on show in the room:{shown}{hidden}]", crate::time::now_line(crate::store::now())), titled)
+    // (The hour where the buddy is, as their device last said it: `crate::time`.)
+    (format!("[It is {}. Windows on show in the room:{shown}{hidden}]", crate::time::now_line(crate::store::now(), zone)), titled)
 }
 
 /// **A look at the turn's start that was wanted and gave no picture is said, and why**: the
@@ -3367,7 +3368,7 @@ mod tests {
                     {"window": 3, "app": "id.prasetya.spatiand.spatiquill", "title": "notes.md", "focused": true},
                     {"window": 5, "app": "id.prasetya.spatiand.spatipal", "title": "Mira", "own": true},
                 ]});
-                let (note, _) = room_note(&windows, &json!({"looking_at": {"window": 3}}));
+                let (note, _) = room_note(&windows, &json!({"looking_at": {"window": 3}}), crate::time::Zone::Local);
                 messages.push(json!({"role": "user", "content": format!("{note}\n{}\n{asked}", pack.note())}));
                 let ask = Ask { model: ai.models.everyday.clone(), messages, tools: tools.clone(), max_tokens: 300, temperature: 0.4, thinking: false, effort: String::new() };
                 let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
@@ -3953,7 +3954,7 @@ mod tests {
     #[test]
     fn with_no_hemera_a_message_is_answered_in_its_chat_with_why() {
         let (ask, asked) = channel();
-        let room = Room { ask, wake: Arc::new(|| {}) };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
         let (told_tx, told) = channel();
         let brain = Brain::start(room, Voice::silent(), told_tx);
         let turn = |text: &str| Turn {
@@ -4133,14 +4134,14 @@ mod tests {
     fn what_is_sent_begins_the_same_whatever_the_room() {
         let s = Settings::default();
         let a = system(&s, None);
-        let (note, _) = room_note(&json!({"windows": [{"window": 3, "app": "id.prasetya.spatiand.spatiquill", "title": "~", "focused": true}]}), &json!({}));
+        let (note, _) = room_note(&json!({"windows": [{"window": 3, "app": "id.prasetya.spatiand.spatiquill", "title": "~", "focused": true}]}), &json!({}), crate::time::Zone::Local);
         assert!(!a.contains("window 3") && note.contains("window 3: spatiquill"));
         assert_eq!(a, system(&s, None));
         assert!(note.starts_with("[It is ") && note.ends_with("(focused)]"));
         let (both, _) = room_note(&json!({"windows": [
             {"window": 6, "app": "Terminal", "title": "temp", "hidden": true},
             {"window": 3, "app": "spatiquill", "title": "~"},
-        ]}), &json!({}));
+        ]}), &json!({}), crate::time::Zone::Local);
         let (on_show, kept) = both.split_once("Hidden, not in the room:").unwrap();
         assert!(on_show.contains("window 3") && !on_show.contains("window 6") && kept.contains("window 6"));
     }
@@ -4217,7 +4218,7 @@ mod tests {
     fn the_note_says_what_is_looked_at_and_how_much() {
         let windows = json!({"windows": [{"window": 3, "app": "spatimesh", "title": "Cats"}, {"window": 4, "app": "spatiquill", "title": "~"}, {"window": 5, "app": "spatishelf", "title": "Home"}]});
         let seen = json!({"flat": false, "looking_at": {"window": 3, "part": [0.25, 0.75, 0.0, 0.5]}, "others": [{"window": 4, "share": 0.1}]});
-        let (note, _) = room_note(&windows, &seen);
+        let (note, _) = room_note(&windows, &seen, crate::time::Zone::Local);
         assert!(note.contains("window 3: spatimesh \u{2014} Cats (the buddy is looking at it, the top middle of it, 25% of the window)"), "{note}");
         assert!(note.contains("window 4: spatiquill \u{2014} ~ (also in view)") && note.contains("window 5: spatishelf \u{2014} Home (out of view)"), "{note}");
         assert_eq!(part_words(Some(&json!([0.0, 1.0, 0.0, 1.0]))), "all of it");
@@ -4759,7 +4760,7 @@ mod tests {
             {"window": 5, "app": "spatiquill", "title": "~", "focused": true},
             {"window": 9, "app": "spatipal", "title": "Spati", "own": true},
         ]});
-        let (note, titled) = room_note(&windows, &json!({"looking_at": {"window": 5}}));
+        let (note, titled) = room_note(&windows, &json!({"looking_at": {"window": 5}}), crate::time::Zone::Local);
         // One note, in one pair of brackets, one line for each window.
         assert_eq!(note.matches('[').count(), 1, "{note}");
         assert_eq!(note.matches(']').count(), 1, "{note}");
@@ -4769,7 +4770,7 @@ mod tests {
         // Window 3's title is another window's words: a read, for the guard.
         assert!(titled);
         // Only the window looked at and its own: nothing of another's is read.
-        let (_, titled) = room_note(&json!({"windows": [{"window": 5, "app": "spatiquill", "title": "~"}, {"window": 9, "app": "spatipal", "title": "Spati", "own": true}, {"window": 4, "app": "spatimesh", "title": ""}]}), &json!({"looking_at": {"window": 5}}));
+        let (_, titled) = room_note(&json!({"windows": [{"window": 5, "app": "spatiquill", "title": "~"}, {"window": 9, "app": "spatipal", "title": "Spati", "own": true}, {"window": 4, "app": "spatimesh", "title": ""}]}), &json!({"looking_at": {"window": 5}}), crate::time::Zone::Local);
         assert!(!titled);
         // Cut to 80 characters.
         assert_eq!(tools::clean_title(&"\u{e9}".repeat(200)).chars().count(), 81);
@@ -5048,7 +5049,7 @@ pub(crate) mod turns {
 
     /// A room that answers nothing: the window has gone.
     fn no_room() -> Room {
-        Room { ask: channel().0, wake: Arc::new(|| {}) }
+        Room { ask: channel().0, wake: Arc::new(|| {}), clock: Default::default() }
     }
 
     /// A turn of no server, for what is made of it before anything is asked.
@@ -5183,7 +5184,7 @@ pub(crate) mod turns {
                 let _ = reply.send(answer.to_string());
             }
         });
-        (Room { ask, wake: Arc::new(|| {}) }, done)
+        (Room { ask, wake: Arc::new(|| {}), clock: Default::default() }, done)
     }
 
     /// A model that closes the terminal when asked to, asking first; and otherwise answers
@@ -5257,7 +5258,7 @@ pub(crate) mod turns {
                 let _ = reply.send(given.to_string());
             }
         });
-        (Room { ask, wake: Arc::new(|| {}) }, asked)
+        (Room { ask, wake: Arc::new(|| {}), clock: Default::default() }, asked)
     }
 
     /// What the turn after the buddy's yes carries ([`agreed_line`]).

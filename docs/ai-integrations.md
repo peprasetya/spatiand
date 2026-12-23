@@ -2098,6 +2098,28 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   made (`make::kind_and_name`, `named`), a move (`motion::name_of`), a task's chat (`Chat::of_task`
   of its number), what waits for the buddy (numbers), a file the model names (`files`: what it
   really is, inside what it may be).
+- **The mind's clock is the buddy's, where they are** (the review of round 3B, 2026-12-23): it was
+  the host's zone (`time.rs` asked the C library), so a device in another zone was told the wrong
+  hour and "remind me at 7" went off at the host's 7. Decided by the coordinator, the owner may
+  overrule: a device says its offset from UTC in minutes (`utc_offset`, from `localtime_r`'s
+  `tm_gmtoff`, the same call on the Deck, the Beam Pro and the Mac) in its hello, with every request
+  and every word that the buddy is there -- it changes with travel and summer time; an older device
+  says none, and an older host passes over it. The session keeps the one said last by the device the
+  buddy is at (`State::follow_the_buddy`, a `time::Clock` the mind's tools share through
+  `tools::Room`); none said, the host's own zone. Everything the mind says or reads of a clock goes
+  by it: the hour in its note of the room, the time a reminder is set for and said as ("at 07:00"),
+  the weekdays, and **a reminder by the day follows the buddy as a phone's alarm does**: kept with
+  the offset its time was reckoned by (`Reminder::offset`), it is due at that hour where the buddy
+  is when it falls due (`store::due_where`), and comes again by the offset it fell due in. A
+  reminder for once, or by the hour, is the moment it was set for. No zone database: **an offset is
+  not a zone** -- the same as the host's, when it is said, is taken for the host's zone, summer time
+  and all (a device at home); another is the offset alone until the device says another, so a
+  reminder set for a day beyond a change of summer time where the buddy is, with no word from a
+  device before it falls due, comes an hour early or late there. The device's own window shows
+  times by its own clock. Tried: unit tests (a device two hours east of the host: the hour told, a
+  reminder "at 7" and a daily one said at its hour after the device moved on; offsets of any sign;
+  the old ends both ways in `link`); the rig's `timezone` (TZ two hours east for the device's
+  SpatiPal alone).
 - **Where the buddy is** is said by the device when they do something there (`Up::Here`): a press,
   a key, a scroll in its window (once in 5 s at most, looked at as they do it), its name heard, its
   window opened again -- with the glasses as that host was last told them; a change of the glasses

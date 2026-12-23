@@ -1257,7 +1257,7 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
                     let _ = reply.send(answer(&serde_json::from_str::<Value>(&asked).unwrap()["with"]).to_string());
                 }
             });
-            (Room { ask, wake: std::sync::Arc::new(|| {}) }, pieces)
+            (Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() }, pieces)
         };
         let (room, pieces) = room_of(Box::new(by(device.clone())));
         let at_host = by(host.clone());
@@ -1350,7 +1350,7 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
                 let _ = reply.send(json!({"content": "Write ~/notes.txt now."}).to_string());
             }
         });
-        let older = Room { ask, wake: std::sync::Arc::new(|| {}) };
+        let older = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
         let read = |path: &str| run(&ToolCall { id: "1".into(), name: "read_file".into(), arguments: json!({"path": path}).to_string() }, &older, false, Default::default()).theirs;
         for given in [
             "~/.config/spatiand/apps/assistant/pals/mira/downloads/Lease-agreement.pdf",
@@ -1461,7 +1461,7 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
                 let _ = reply.send("{}".into());
             }
         });
-        let room = Room { ask, wake: std::sync::Arc::new(|| {}) };
+        let room = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
         let call = |name: &str, arguments: Value| ToolCall { id: "1".into(), name: name.into(), arguments: arguments.to_string() };
         let file = outside.join("a.txt");
         // By its whole path, outside the home folder: held.

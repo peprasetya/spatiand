@@ -40,6 +40,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               -- but the one after the picture and the one after the stop
     trouble   hemera goes in the middle of the answer after a window was pinned: trouble said, the
               pin kept in the chat, and not done again
+    timezone  the device two hours east of its host (TZ for its SpatiPal): the model told the device's
+              hour, a daily reminder "at 7" kept for 7 there; with SPP_BIN an older device, the host's
     remind    a reminder set for a minute, and one written into reminders.json as another machine
               would: both said on time; "ok thanks" after one, with a close held, agrees to nothing
     hush      speech stalled at hemera: Stop clears at once; the AI settings changed while a
@@ -2475,6 +2477,39 @@ def main():
         check("trouble: the next request tells the model it was done", "pinned a window" in told or '"name": "window"' in told)
 
     # ---- 11: reminders, set here and written by another machine; "ok thanks" after one.
+    if want("timezone"):
+        # **The mind's clock is the buddy's, where they are** (the review of round 3B, 2026-12-23):
+        # the device two hours east of the host (TZ for its SpatiPal alone; the host's is this
+        # machine's) says its offset; the model is told the device's hour, and a daily reminder "at
+        # 7" is 7 there, kept with that offset. An older device (SPP_BIN) says none: the host's.
+        host_minutes = time.localtime().tm_gmtoff // 60
+        east = host_minutes + 120
+        sign, hours, minutes = ("+" if east >= 0 else "-"), abs(east) // 60, abs(east) % 60
+        zone_said = f"(UTC{sign}{hours:02d}:{minutes:02d})"
+        # (A POSIX TZ of a made-up name: its offset is what is added to it to reach UTC.)
+        posix = f"DEV{'-' if east >= 0 else '+'}{hours}:{minutes:02d}"
+        older = bool(os.environ.get("SPP_BIN"))
+        hour, remind = "what time is it now please", "remind me to stretch at 7 every day"
+        run("timezone", start + ask_then("timezone", hour) + ask_then("timezone", remind) + ["window:Spati", f"dump:{p('timezone', 'after')}"],
+            by_words=[("what time", lambda m: [("text", "Ten past nine.")]), ("remind me to stretch", lambda m: [call("set_reminder", at="07:00", repeat="daily", text="stretch")])],
+            pal_env={"TZ": posix}, during=lambda c: answers_marked(c, "timezone", hour, remind))
+        r = results["timezone"]
+        told = [user_text(q["messages"][-1]) for q in r["requests"] if q.get("stream") and hour in user_text(q["messages"][-1])]
+        host_said_zone = f"(UTC{'+' if host_minutes >= 0 else '-'}{abs(host_minutes) // 60:02d}:{abs(host_minutes) % 60:02d})"
+        expected = host_said_zone if older else zone_said
+        check(f"timezone: the model was told the hour {'of the host (an older device says no offset)' if older else 'where the device is'} {expected} ({[t[:60] for t in told[:1]]})", bool(told) and expected in told[0])
+        try:
+            kept = [x for x in json.load(open(os.path.join(r["shared"], "assistant", "reminders.json"))) if x.get("text") == "stretch"]
+        except (OSError, ValueError):
+            kept = []
+        import datetime
+        where = datetime.timezone(datetime.timedelta(minutes=host_minutes if older else east))
+        at = [datetime.datetime.fromtimestamp(x["due"], where).strftime("%H:%M") for x in kept]
+        check(f"timezone: the daily reminder at 7 is 7 {'at the host' if older else 'where the device is'} ({at}, kept with {[x.get('offset') for x in kept]})",
+              at == ["07:00"] and [x.get("offset") for x in kept] == [host_minutes if older else east])
+        answered = [m.get("content", "") for q in r["requests"] for m in q["messages"] if m.get("role") == "tool" and "set for" in str(m.get("content", ""))]
+        check(f"timezone: and the model was told it is set for 07:00 ({answered[:1]})", any("at 07:00" in a for a in answered))
+
     if want("remind"):
         def write_one(c):
             time.sleep(20)

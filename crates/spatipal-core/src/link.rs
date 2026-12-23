@@ -80,6 +80,11 @@ pub struct Ask {
     /// it: then the request is answered where it was asked.
     #[serde(default)]
     pub route: bool,
+    /// **The device's offset from UTC, in minutes, as it asks** (`crate::time`; the review of round
+    /// 3B, 2026-12-23): where the buddy is, for the hour the mind tells and reads -- it changes with
+    /// travel and summer time. None from a device older than this, and the host's own zone is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset: Option<i32>,
 }
 
 /// From a device to the host.
@@ -92,6 +97,9 @@ pub enum Up {
         glasses: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         can: Vec<String>,
+        /// Its offset from UTC, in minutes ([`Ask::utc_offset`]); none from an older device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        utc_offset: Option<i32>,
     },
     Ask(Box<Ask>),
     /// Stop the answer being given.
@@ -134,8 +142,13 @@ pub enum Up {
     /// it for what the buddy did there with `glasses` as it last told that host** -- a change of
     /// them goes first, in a message of its own: told "on" before and "off" with a press, the
     /// host would take the press for the glasses coming off, and the buddy not to be there.
-    /// Never for a link that comes back: that says [`Up::Hello`].
-    Here { glasses: bool },
+    /// Never for a link that comes back: that says [`Up::Hello`]. With its offset from UTC, in
+    /// minutes ([`Ask::utc_offset`]): the buddy's clock is where they are; none from an older device.
+    Here {
+        glasses: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        utc_offset: Option<i32>,
+    },
     /// The chat `id` is deleted on the device: an answer being given in it is stopped and kept
     /// nowhere, the host's file goes, and the host does not show it again. Sent only to a host
     /// that says it can ([`CAN`]); to an older one, [`Up::Stop`] when its turn is in it.
@@ -239,6 +252,7 @@ mod tests {
             Hello { name: String, glasses: bool },
             Ask(Box<Ask>),
             Stop,
+            Here { glasses: bool },
         }
     }
 
@@ -271,7 +285,7 @@ mod tests {
         }
         // A new device to an older host: its hello and its asking are read, what is new in them
         // passed over -- the request is answered where it was asked.
-        let hello = serde_json::to_string(&Up::Hello { name: "mac".into(), glasses: false, can: DEVICE_CAN.iter().map(|c| c.to_string()).collect() }).unwrap();
+        let hello = serde_json::to_string(&Up::Hello { name: "mac".into(), glasses: false, can: DEVICE_CAN.iter().map(|c| c.to_string()).collect(), utc_offset: None }).unwrap();
         assert!(matches!(serde_json::from_str::<older::Up>(&hello).unwrap(), older::Up::Hello { glasses: false, .. }));
         let asked = serde_json::to_string(&Up::Ask(Box::new(Ask { tag: 4, route: true, ..Default::default() }))).unwrap();
         assert!(matches!(serde_json::from_str::<older::Up>(&asked).unwrap(), older::Up::Ask(ask) if ask.tag == 4));
@@ -282,6 +296,22 @@ mod tests {
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Reply { line: "Undone".into() }).unwrap()).is_err());
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Forget { id: "c".into() }).unwrap()).is_err());
         assert!(DEVICE_CAN.contains(&"forget") && hello.contains(r#""can":["reply","hush","forget"]"#), "{hello}");
+        // The device's offset from UTC, in its hello, its asking and its word that the buddy is
+        // there: an older host passes over it, and an older device says none -- the host's zone.
+        let hello = serde_json::to_string(&Up::Hello { name: "phone".into(), glasses: true, can: Vec::new(), utc_offset: Some(540) }).unwrap();
+        assert!(hello.contains(r#""utc_offset":540"#) && matches!(serde_json::from_str::<older::Up>(&hello).unwrap(), older::Up::Hello { glasses: true, .. }));
+        let asked = serde_json::to_string(&Up::Ask(Box::new(Ask { tag: 5, utc_offset: Some(-300), ..Default::default() }))).unwrap();
+        assert!(matches!(serde_json::from_str::<older::Up>(&asked).unwrap(), older::Up::Ask(ask) if ask.tag == 5));
+        let here = serde_json::to_string(&Up::Here { glasses: false, utc_offset: Some(60) }).unwrap();
+        assert!(matches!(serde_json::from_str::<older::Up>(&here).unwrap(), older::Up::Here { glasses: false }));
+        assert!(matches!(serde_json::from_str::<Up>(r#"{"Here":{"glasses":true}}"#).unwrap(), Up::Here { glasses: true, utc_offset: None }));
+        assert!(matches!(serde_json::from_str::<Up>(r#"{"Hello":{"name":"deck","glasses":true}}"#).unwrap(), Up::Hello { utc_offset: None, .. }));
+        match serde_json::from_str::<Up>(r#"{"Ask":{"tag":3}}"#).unwrap() {
+            Up::Ask(ask) => assert_eq!(ask.utc_offset, None),
+            other => panic!("{other:?}"),
+        }
+        // (With none to say, none is written: an older device's words exactly.)
+        assert!(!serde_json::to_string(&Up::Here { glasses: true, utc_offset: None }).unwrap().contains("utc_offset"));
         // The answer to a request moved elsewhere is the one an older device knows.
         let moved = serde_json::to_string(&Down::Routed { tag: 7, chat: None, new: Some("Garden plan".into()) }).unwrap();
         assert!(matches!(serde_json::from_str::<older::Down>(&moved).unwrap(), older::Down::Routed { tag: 7, new: Some(_), .. }));

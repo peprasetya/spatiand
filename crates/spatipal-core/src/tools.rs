@@ -23,6 +23,10 @@ use crate::store::{self, Reminder};
 pub struct Room {
     pub ask: Sender<(String, Sender<String>)>,
     pub wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    /// **The buddy's clock** (`crate::time::Clock`): where they are, as their device last said it --
+    /// what the hour is told by, and reminders set and said by. The session's (`crate::service`);
+    /// this machine's own zone in a room that is not a session's.
+    pub clock: crate::time::Clock,
 }
 
 impl Room {
@@ -800,20 +804,23 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             if text.is_empty() {
                 return done(if call.name == "do_later" { "Say what you are to do then, in what." } else { "Say what to remind the buddy of, in text." }, None);
             }
-            let due = due(get("in_minutes").as_f64(), get("at").as_str(), store::now());
+            // When, and every time it comes again by the day, by the buddy's clock (`crate::time`).
+            let zone = room.clock.zone();
+            let due = due(get("in_minutes").as_f64(), get("at").as_str(), store::now(), zone);
             match due {
                 Some(due) if !text.is_empty() => {
                     let added = store::change_reminders(|all| {
                         let id = all.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-                        all.push(Reminder { id, text: text.clone(), due, repeat: repeat.clone(), task: task.clone(), ..Default::default() });
+                        let offset = store::by_the_day(&repeat).then(|| crate::time::offset_at(due, zone));
+                        all.push(Reminder { id, text: text.clone(), due, repeat: repeat.clone(), task: task.clone(), offset, ..Default::default() });
                         id
                     });
                     let what = if task.is_empty() { "Reminder" } else { "Task" };
                     let often = if repeat.is_empty() { String::new() } else { format!(", then {repeat}") };
                     match added {
                         Ok(id) => done(
-                            format!("{what} {id} set for {}{often}.", crate::time::spoken(due)),
-                            Some(format!("set a {} for {}{often}", what.to_lowercase(), crate::time::spoken(due))),
+                            format!("{what} {id} set for {}{often}.", crate::time::spoken(due, zone)),
+                            Some(format!("set a {} for {}{often}", what.to_lowercase(), crate::time::spoken(due, zone))),
                         ),
                         Err(e) => done(format!("The reminder could not be kept: {e}"), None),
                     }
@@ -822,11 +829,12 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             }
         }
         "list_reminders" => {
+            let zone = room.clock.zone();
             let upcoming: Vec<Value> = store::reminders()
                 .into_iter()
                 .filter(|r| !r.done)
                 .map(|r| {
-                    let mut one = json!({"id": r.id, "text": r.text, "when": crate::time::spoken(r.due)});
+                    let mut one = json!({"id": r.id, "text": r.text, "when": crate::time::spoken(store::due_where(&r, zone), zone)});
                     if !r.repeat.is_empty() {
                         one["repeat"] = json!(r.repeat);
                     }
@@ -838,7 +846,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                             one["waiting"] = json!("for the buddy's answer to its question");
                         }
                         if r.last_run > 0 {
-                            one["last_run"] = json!(crate::time::spoken(r.last_run));
+                            one["last_run"] = json!(crate::time::spoken(r.last_run, zone));
                             one["last_report"] = json!(r.last_report);
                         }
                     }
@@ -1029,10 +1037,10 @@ fn called(task: &str) -> String {
     name
 }
 
-fn due(in_minutes: Option<f64>, at: Option<&str>, now: u64) -> Option<u64> {
+fn due(in_minutes: Option<f64>, at: Option<&str>, now: u64, zone: crate::time::Zone) -> Option<u64> {
     let due = match (in_minutes, at) {
         (Some(m), _) if m > 0.0 => (m * 60.0 <= FURTHEST as f64).then(|| now + (m * 60.0) as u64),
-        (_, Some(at)) => crate::time::parse_local(at, now),
+        (_, Some(at)) => crate::time::parse_local(at, now, zone),
         (Some(_), None) => Some(now),
         (None, None) => None,
     };
@@ -1202,7 +1210,7 @@ mod tests {
                 let _ = reply.send(answer(&what).to_string());
             }
         });
-        Room { ask, wake: std::sync::Arc::new(|| {}) }
+        Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() }
     }
 
     fn call(name: &str, arguments: Value) -> ToolCall {
@@ -1212,17 +1220,17 @@ mod tests {
     #[test]
     fn a_reminder_is_due_when_it_was_asked_for() {
         let now = 1_000_000;
-        assert_eq!(due(Some(10.0), None, now), Some(now + 600));
+        assert_eq!(due(Some(10.0), None, now, crate::time::Zone::Local), Some(now + 600));
         // More than about ten years ahead: asked again, not kept for ever and named in 1969.
-        assert_eq!(due(Some(1e300), None, now), None);
-        assert_eq!(due(Some(1e18), None, now), None);
-        assert_eq!(due(Some(f64::INFINITY), None, now), None);
-        assert_eq!(due(Some(9.0 * 365.0 * 24.0 * 60.0), None, now), Some(now + 9 * 365 * 24 * 3600));
-        assert_eq!(due(None, Some("9999-01-01 08:00"), now), None);
+        assert_eq!(due(Some(1e300), None, now, crate::time::Zone::Local), None);
+        assert_eq!(due(Some(1e18), None, now, crate::time::Zone::Local), None);
+        assert_eq!(due(Some(f64::INFINITY), None, now, crate::time::Zone::Local), None);
+        assert_eq!(due(Some(9.0 * 365.0 * 24.0 * 60.0), None, now, crate::time::Zone::Local), Some(now + 9 * 365 * 24 * 3600));
+        assert_eq!(due(None, Some("9999-01-01 08:00"), now, crate::time::Zone::Local), None);
         // in_minutes 0 beside a time: the time.
-        assert_eq!(due(Some(0.0), Some("20:00"), now), crate::time::parse_local("20:00", now));
-        assert_eq!(due(Some(0.0), None, now), Some(now));
-        assert_eq!(due(None, None, now), None);
+        assert_eq!(due(Some(0.0), Some("20:00"), now, crate::time::Zone::Local), crate::time::parse_local("20:00", now, crate::time::Zone::Local));
+        assert_eq!(due(Some(0.0), None, now, crate::time::Zone::Local), Some(now));
+        assert_eq!(due(None, None, now, crate::time::Zone::Local), None);
     }
 
     #[test]
@@ -1242,7 +1250,7 @@ mod tests {
         // The room gone, or not answering: a terminal, to be sure.
         let (ask, asked) = channel();
         drop(asked);
-        assert!(focused_is_terminal(&Room { ask, wake: std::sync::Arc::new(|| {}) }, Some(3)));
+        assert!(focused_is_terminal(&Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() }, Some(3)));
         let browser = room(|_| json!({"windows": [{"window": 3, "app": "spatimesh", "focused": true}]}));
         assert!(!focused_is_terminal(&browser, Some(3)));
         assert!(focused_is_terminal(&browser, Some(9)));

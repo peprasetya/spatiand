@@ -43,6 +43,9 @@ struct Link {
     glasses: bool,
     /// What it reads that the first builds did not, as its hello said (`link::DEVICE_CAN`).
     can: Vec<String>,
+    /// Its offset from UTC, in minutes, as it last said it (`link::Ask::utc_offset`); none from an
+    /// older device.
+    utc_offset: Option<i32>,
 }
 
 impl Link {
@@ -137,6 +140,10 @@ struct State {
     /// as on the device it was deleted on (`deleted_here` in its window). Kept as long as the host
     /// runs, as a device keeps its own.
     forgotten: HashMap<String, Said>,
+    /// **The buddy's clock** (`crate::time`): the offset the device the buddy is at said last
+    /// ([`State::follow_the_buddy`]); this host's zone while none has. The mind runs with it
+    /// (`tools::Room::clock`), and the reminders are said by it.
+    clock: crate::time::Clock,
 }
 
 /// Whether `chat` is a conversation `forgotten` in this session (`State::forgotten`): of a forgotten
@@ -214,6 +221,18 @@ impl State {
         if let Some((bytes, total)) = crate::make::piece(&name, 0) {
             log::info!("pal: a thing made while the buddy was out goes to their device ({total} bytes)");
             self.tell(link, made_piece(&name, 0, total, &bytes));
+        }
+    }
+
+    /// **The buddy's clock is where the buddy is** (the review of round 3B, 2026-12-23): the offset
+    /// the device they are at ([`State::active`]) said last, as it says it -- in its hello, with each
+    /// request and each word that the buddy is there; that device's, or the last one said, when that
+    /// device says none (an older one). Whether it changed: what is due by the clock is looked at
+    /// again then ([`Service::remind`]).
+    fn follow_the_buddy(&self) -> bool {
+        match self.active.and_then(|at| self.links.get(&at)).and_then(|l| l.utc_offset) {
+            Some(minutes) => self.clock.set(crate::time::Zone::of(Some(minutes), store::now())),
+            None => false,
         }
     }
 
@@ -546,7 +565,8 @@ impl Service {
     pub fn start(name: &str) -> Service {
         let state = Arc::new(Mutex::new(State { name: name.to_string(), holder: true, ..Default::default() }));
         let (ask, asks) = channel::<(String, Sender<String>)>();
-        let room = Room { ask, wake: Arc::new(|| {}) };
+        let clock = state.lock().unwrap().clock.clone();
+        let room = Room { ask, wake: Arc::new(|| {}), clock };
         let (tell, told) = channel();
         let brain = Arc::new(Brain::start(room, Voice::new(Far(state.clone())), tell));
         let (look, looks) = channel();
@@ -583,7 +603,7 @@ impl Service {
         let mut state = self.state.lock().unwrap();
         state.last_link += 1;
         let id = state.last_link;
-        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new() });
+        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None });
         id
     }
 
@@ -650,12 +670,14 @@ impl Service {
             return;
         }
         match said {
-            Up::Hello { name, glasses, can } => {
+            Up::Hello { name, glasses, can, utc_offset } => {
                 log::info!("pal: {name} is here{}", if glasses { ", with glasses" } else { "" });
                 if let Some(l) = state.links.get_mut(&link) {
                     l.can = can;
+                    l.utc_offset = utc_offset;
                 }
                 state.arrived(link, name, glasses);
+                state.follow_the_buddy();
                 state.tell(link, Down::Welcome { name: state.name.clone(), holder: state.holder, can: can_here() });
                 // An answer whose device went away is this one's now; else it sees the chat --
                 // **if it is still there** (round 3 of the review of 2026-12-22): one deleted on
@@ -678,14 +700,21 @@ impl Service {
                 drop(state);
                 let _ = self.look.send(());
             }
-            Up::Here { glasses } => {
+            Up::Here { glasses, utc_offset } => {
+                if let Some(l) = state.links.get_mut(&link).filter(|_| utc_offset.is_some()) {
+                    l.utc_offset = utc_offset;
+                }
                 state.here(link, glasses);
+                // (Moved on, a reminder by the day may be due now where they are.)
+                if state.follow_the_buddy() {
+                    let _ = self.look.send(());
+                }
                 if state.answering.is_some() && state.turn_link().is_none() {
                     state.hand_answer_to(link);
                 }
             }
             Up::Ask(ask) => {
-                let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers, own, route } = *ask;
+                let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers, own, route, utc_offset } = *ask;
                 let from = state.links.get(&link).map(|l| l.name.clone()).unwrap_or_default();
                 log::info!("pal: asked from {from}");
                 // **Nothing a device says names a file outside its folder** (the review of round 3B,
@@ -740,8 +769,15 @@ impl Service {
                 }
                 state.last = Some((settings.clone(), ai.clone(), appearance.clone(), looks.clone()));
                 // Where the buddy is: where they asked, before and whatever the router says of
-                // the request -- what falls due while it is sorted goes there.
+                // the request -- what falls due while it is sorted goes there -- and their clock
+                // the one they asked by.
                 state.active = Some(link);
+                if let Some(l) = state.links.get_mut(&link).filter(|_| utc_offset.is_some()) {
+                    l.utc_offset = utc_offset;
+                }
+                if state.follow_the_buddy() {
+                    let _ = self.look.send(());
+                }
                 // Asked over an answer, from here or another device: that one ends as it is, and
                 // another device whose turn it was is told so, quiet (`State::quiet`).
                 let quieted = state.answering.as_ref().filter(|a| a.task.is_none() && a.link != link).map(|a| a.link);
@@ -1156,7 +1192,7 @@ impl Service {
                             Some((id, title)) => {
                                 State::keep_task(a.chat.clone(), said.clone());
                                 let asked = store::waiting().iter().any(|w| w.task == Some(id) && w.kind == "question");
-                                if let Err(why) = store::task_ran(id, store::now(), &said.text, a.needs_room, asked) {
+                                if let Err(why) = store::task_ran(id, store::now(), &said.text, a.needs_room, asked, state.clock.zone()) {
                                     log::warn!("pal: task {id}: {why}");
                                 }
                                 log::info!("pal: task {id} {}", if a.needs_room { "waits for the buddy to be in the room" } else if asked { "left the buddy a question" } else { "is done" });
@@ -1286,13 +1322,15 @@ impl Service {
             }
             while looks.try_recv().is_ok() {}
             let now = store::now();
-            let present = {
+            // (Due by the buddy's clock: a reminder by the day at its hour where they are,
+            // `store::due_where`.)
+            let (present, zone) = {
                 let state = self.state.lock().unwrap();
                 if !state.holder {
                     next = None;
                     continue;
                 }
-                state.present().is_some()
+                (state.present().is_some(), state.clock.zone())
             };
             // **A task that is due is done here**, with or without a device: one at a time,
             // and not over an answer being given -- nor kept from its time by a question to the
@@ -1302,27 +1340,27 @@ impl Service {
             let (free, question_keeps) = {
                 let mut state = self.state.lock().unwrap();
                 match state.answering.is_some() {
-                    true if store::task_due(now, present) => (false, state.let_unanswered_go(Instant::now())),
+                    true if store::task_due(now, present, zone) => (false, state.let_unanswered_go(Instant::now())),
                     busy => (!busy, None),
                 }
             };
             let question_keeps = question_keeps.map(|at| now + at.saturating_duration_since(Instant::now()).as_secs() + 1);
             let name = self.state.lock().unwrap().name.clone();
-            match free.then(|| store::claim_task(now, &name, present)).transpose() {
+            match free.then(|| store::claim_task(now, &name, present, zone)).transpose() {
                 Ok(Some(Some(task))) => self.do_task(task),
                 Ok(_) => {}
                 Err(why) => log::warn!("tasks: {why}"),
             }
             // A task put off (one that could not be done, or another host's) is looked at again
             // when its claim is old.
-            let later = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && r.due <= now && !r.claimed_by.is_empty()).map(|r| r.claimed_at + 901).min();
+            let later = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && store::due_where(r, zone) <= now && !r.claimed_by.is_empty()).map(|r| r.claimed_at + 901).min();
             if !present {
                 // With nobody to say a reminder to, only the tasks are waited for by the clock.
-                let coming = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && r.due > now).map(|r| r.due).min();
+                let coming = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty()).map(|r| store::due_where(r, zone)).filter(|due| *due > now).min();
                 next = [coming, later, question_keeps].into_iter().flatten().min();
                 continue;
             }
-            let due = match store::take_due(now) {
+            let due = match store::take_due(now, zone) {
                 Ok((due, then)) => {
                     next = [then, later, question_keeps].into_iter().flatten().min();
                     due
@@ -1408,7 +1446,7 @@ mod tests {
             let link = service.attach(move |d| {
                 let _ = tx.send(d);
             });
-            service.heard(link, Up::Hello { name: name.into(), glasses, can: crate::link::DEVICE_CAN.iter().map(|c| c.to_string()).collect() });
+            service.heard(link, Up::Hello { name: name.into(), glasses, can: crate::link::DEVICE_CAN.iter().map(|c| c.to_string()).collect(), utc_offset: None });
             Device { service: service.clone(), link, got }
         }
 
@@ -1561,25 +1599,25 @@ mod tests {
         let mac = Device::attach_with(&service, "mac", false);
         assert_eq!(at(), Some(deck.link));
         // The buddy says or does something there: it is where they are, glasses or not.
-        service.heard(mac.link, Up::Here { glasses: false });
+        service.heard(mac.link, Up::Here { glasses: false, utc_offset: None });
         assert_eq!(at(), Some(mac.link));
         // Glasses put on where there were none, or on where the buddy is not: they are there.
-        service.heard(phone.link, Up::Here { glasses: true });
+        service.heard(phone.link, Up::Here { glasses: true, utc_offset: None });
         assert_eq!(at(), Some(phone.link));
         // And off again: that is no sign of the buddy there. The Deck has them on still.
-        service.heard(phone.link, Up::Here { glasses: false });
+        service.heard(phone.link, Up::Here { glasses: false, utc_offset: None });
         assert_eq!(at(), Some(deck.link));
         // Off where the buddy was not: nothing changes.
-        service.heard(mac.link, Up::Here { glasses: false });
-        service.heard(deck.link, Up::Here { glasses: false });
+        service.heard(mac.link, Up::Here { glasses: false, utc_offset: None });
+        service.heard(deck.link, Up::Here { glasses: false, utc_offset: None });
         assert_eq!(at(), Some(mac.link));
         // The last pair off, where the buddy was: nobody has any, and they are taken to be there.
-        service.heard(deck.link, Up::Here { glasses: true });
-        service.heard(deck.link, Up::Here { glasses: false });
+        service.heard(deck.link, Up::Here { glasses: true, utc_offset: None });
+        service.heard(deck.link, Up::Here { glasses: false, utc_offset: None });
         assert_eq!(at(), Some(deck.link));
         // Gone, and one with glasses on is there: one that comes with none is not where they are.
-        service.heard(phone.link, Up::Here { glasses: true });
-        service.heard(mac.link, Up::Here { glasses: false });
+        service.heard(phone.link, Up::Here { glasses: true, utc_offset: None });
+        service.heard(mac.link, Up::Here { glasses: false, utc_offset: None });
         service.detach(mac.link);
         let tablet = Device::attach_with(&service, "tablet", false);
         assert_eq!(at(), Some(phone.link));
@@ -2461,6 +2499,88 @@ mod tests {
         service.heard(phone.link, Up::Ask(asked));
         assert_eq!(phone.done(), "Fine.");
         assert_eq!(Chat::load(&chat.id).unwrap().said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["and now the vegetables", "Fine.", "which ones first", "Fine."]);
+    }
+
+    impl Device {
+        /// A device whose clock is `utc_offset` minutes from UTC, as it says in its hello.
+        fn attach_at(service: &Service, name: &str, utc_offset: Option<i32>) -> Device {
+            let (tx, got) = channel();
+            let link = service.attach(move |d| {
+                let _ = tx.send(d);
+            });
+            service.heard(link, Up::Hello { name: name.into(), glasses: true, can: crate::link::DEVICE_CAN.iter().map(|c| c.to_string()).collect(), utc_offset });
+            Device { service: service.clone(), link, got }
+        }
+    }
+
+    /// **The mind's clock is the buddy's, where they are** (the review of round 3B, 2026-12-23): it
+    /// told the host's hour, and "remind me at 7" went off at the host's 7. A device two hours east
+    /// of the host -- as +09:00 is of +07:00 -- is told its own hour, a reminder "at 7" is 7 there,
+    /// and a daily one is said at its hour where the buddy is when they have moved on.
+    #[test]
+    fn the_mind_tells_and_reads_the_time_where_the_buddy_is() {
+        use crate::time::{offset_at, Zone};
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let host = offset_at(store::now(), Zone::Local);
+        let east = host + 120;
+        let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let noted = bodies.clone();
+        let server = crate::brain::testing::stand_in_events(move |body| {
+            noted.lock().unwrap().push(body.to_string());
+            if body.contains("remind me to stretch") && !body.contains("tool_call_id") {
+                let call = json!({"index": 0, "id": "r1", "function": {"name": "set_reminder", "arguments": "{\"at\": \"07:00\", \"repeat\": \"daily\", \"text\": \"stretch\"}"}});
+                vec![(0, json!({"choices": [{"delta": {"tool_calls": [call]}}]}))]
+            } else {
+                vec![(0, json!({"choices": [{"delta": {"content": "Done."}}]}))]
+            }
+        });
+        let phone = Device::attach_at(&service, "phone", Some(east));
+        let Up::Ask(mut asked) = ask(1, &Chat::new(), "what time is it now", &server) else { unreachable!() };
+        asked.utc_offset = Some(east);
+        service.heard(phone.link, Up::Ask(asked));
+        assert_eq!(phone.done(), "Done.");
+        // The hour told is the phone's: its offset, and its wall clock (to the hour).
+        assert_eq!(service.state.lock().unwrap().clock.zone(), Zone::Offset(east));
+        let told = crate::time::now_line(store::now(), Zone::Offset(east));
+        let (hour, zone_said) = (&told[..told.find(':').unwrap()], &told[told.find("(UTC").unwrap()..]);
+        let asked = bodies.lock().unwrap().iter().find(|b| b.contains("what time is it now") && b.contains("[It is ")).cloned().expect("the model was asked");
+        assert!(asked.contains(zone_said) && asked.contains(hour), "{hour}..{zone_said} is not what the model was told");
+        // "Remind me at 7, daily": 7 at the phone, not at the host; said as "at 07:00".
+        let Up::Ask(mut asked) = ask(2, &Chat::new(), "remind me to stretch at 7 every day", &server) else { unreachable!() };
+        asked.utc_offset = Some(east);
+        service.heard(phone.link, Up::Ask(asked));
+        assert_eq!(phone.done(), "Done.");
+        let set = store::reminders().into_iter().find(|r| r.text == "stretch").expect("the reminder was kept");
+        assert_eq!((set.due, set.offset), (crate::time::parse_local("07:00", store::now(), Zone::Offset(east)).unwrap(), Some(east)));
+        assert_ne!(set.due, crate::time::parse_local("07:00", store::now(), Zone::Local).unwrap(), "set for the host's 7");
+        // A daily one due in two hours where the phone was: the buddy moves two hours further east,
+        // where it is its hour now, and it is said there and then.
+        store::change_reminders(|all| all.push(store::Reminder { id: 7, text: "water the plants".into(), due: store::now() + 7200, repeat: "daily".into(), offset: Some(east), ..Default::default() })).unwrap();
+        let _ = service.look.send(());
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!phone.got.try_iter().any(|d| matches!(&d, Down::Notice { line } if line.contains("water"))), "said before its hour");
+        // (Its clock changed, what is due by it is looked at again: no look is sent from here.)
+        service.heard(phone.link, Up::Here { glasses: true, utc_offset: Some(east + 120) });
+        let line = phone.until(|d| match d {
+            Down::Notice { line } if line.contains("water") => Some(line.clone()),
+            _ => None,
+        });
+        assert_eq!(line, "Reminder: water the plants");
+        let again = store::reminders().into_iter().find(|r| r.id == 7).unwrap();
+        assert_eq!(again.offset, Some(east + 120));
+        let at = store::due_where(&again, Zone::Offset(east + 120));
+        assert!(at > store::now() + 86_000 && at < store::now() + 86_500, "next at {at}");
+        // A device that says no offset (an older one) leaves the clock as it was last said.
+        let older = Device::attach_older(&service, "older");
+        service.heard(older.link, ask(3, &Chat::new(), "hello there", &server));
+        assert_eq!(older.done(), "Done.");
+        assert_eq!(service.state.lock().unwrap().clock.zone(), Zone::Offset(east + 120));
+        // And a device at the host's own offset: the host's zone, its summer time with it.
+        let desk = Device::attach_at(&service, "desk", Some(host));
+        service.heard(desk.link, Up::Here { glasses: true, utc_offset: Some(host) });
+        assert_eq!(service.state.lock().unwrap().clock.zone(), Zone::Local);
+        let _ = store::change_reminders(|all| all.clear());
     }
 
     /// **A device whose answer another device ends by deleting its chat stops speaking** too: the

@@ -1543,7 +1543,7 @@ for line in sys.stdin:
 
     /// A call done with nobody in the room.
     fn run(call: &ToolCall, agreed: bool) -> Option<Done> {
-        super::run(call, &Room { ask: channel().0, wake: Arc::new(|| {}) }, agreed)
+        super::run(call, &Room { ask: channel().0, wake: Arc::new(|| {}), clock: Default::default() }, agreed)
     }
 
     #[test]

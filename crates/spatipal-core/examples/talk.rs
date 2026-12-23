@@ -111,7 +111,7 @@ fn room(seen: Vec<String>) -> Room {
             let _ = reply.send(answer.to_string());
         }
     });
-    Room { ask, wake: Arc::new(|| {}) }
+    Room { ask, wake: Arc::new(|| {}), clock: Default::default() }
 }
 
 /// The account's own home folder, as the system has it (not `$HOME`).

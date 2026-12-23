@@ -1209,7 +1209,8 @@ impl Pal {
     fn here_now(&mut self) {
         self.here_at = Some(Instant::now());
         for (host, glasses) in self.hosts.here() {
-            self.to_host(&host, &Up::Here { glasses });
+            // (With where the buddy is as this device's clock has it: `spatipal_core::time`.)
+            self.to_host(&host, &Up::Here { glasses, utc_offset: Some(spatipal_core::time::offset_here()) });
         }
     }
 
@@ -1392,12 +1393,12 @@ impl Pal {
                 log::info!("the host {name} is linked");
                 self.hosts.link(fingerprint.clone(), name, glasses);
                 let can = link::DEVICE_CAN.iter().map(|c| c.to_string()).collect();
-                self.to_host(&fingerprint, &Up::Hello { name: host::device_name(&here), glasses, can });
+                self.to_host(&fingerprint, &Up::Hello { name: host::device_name(&here), glasses, can, utc_offset: Some(spatipal_core::time::offset_here()) });
             }
             // What a host says unasked goes where the buddy is (`service::State::active`).
             host::Said::Glasses(on) => {
                 for host in self.hosts.glasses_are(on) {
-                    self.to_host(&host, &Up::Here { glasses: on });
+                    self.to_host(&host, &Up::Here { glasses: on, utc_offset: Some(spatipal_core::time::offset_here()) });
                 }
             }
             host::Said::Unlinked(fingerprint) => {
@@ -1725,6 +1726,8 @@ impl Pal {
                 answers: self.answers.take(),
                 own,
                 route,
+                // Where the buddy is, for the hour the mind tells and reads (`spatipal_core::time`).
+                utc_offset: Some(spatipal_core::time::offset_here()),
             };
             self.moving = route.then(|| Moving { tag, text: text.clone(), spoken, chat: chat_id.clone() });
             self.unconfirmed = Some((tag, chat_id.clone(), text.clone()));
@@ -2297,7 +2300,7 @@ impl Pal {
             .rev()
             .take(12)
             .map(|c| {
-                let mut when = spatipal_core::time::spoken(c.at);
+                let mut when = spatipal_core::time::spoken(c.at, spatipal_core::time::Zone::Local);
                 if let Some(first) = when.get_mut(..1) {
                     first.make_ascii_uppercase();
                 }
