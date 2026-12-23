@@ -72,7 +72,7 @@ may make one.) The device side is driven over a socket of its own, by the host s
 Each case is pass or fail; it exits 0 only if every case passed. Its records and logs are kept in
 the folder it says if anything failed (or with --keep).
 """
-import collections, ctypes, json, os, re, resource, secrets, select, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, wave
+import collections, ctypes, errno, json, os, re, resource, secrets, select, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, wave
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1510,10 +1510,18 @@ class Rig:
         """Have `app` run `argv` and wait for it to end (or only start, `background`): how it ended."""
         self.cases += 1
         case = "%03d" % self.cases  # a file's name, whatever the case is called
-        with open(os.path.join(self.work, app, "in"), "w") as f:
-            f.write(json.dumps({"case": case, "argv": argv, "env": env or {}, "background": background}) + "\n")
-        answer = os.path.join(self.work, app, "done-%s.json" % case)
         until = time.time() + timeout
+        while True:
+            try:
+                f = os.open(os.path.join(self.work, app, "in"), os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as e:  # nobody has it open to read: it is between two of these, or has ended
+                if e.errno != errno.ENXIO or time.time() > until:
+                    return {"rc": None, "seconds": timeout, "stderr": "%s takes nothing: %s" % (app, e)}
+                time.sleep(0.02)
+        os.write(f, (json.dumps({"case": case, "argv": argv, "env": env or {}, "background": background}) + "\n").encode())
+        os.close(f)
+        answer = os.path.join(self.work, app, "done-%s.json" % case)
         while time.time() < until:
             if os.path.exists(answer):
                 time.sleep(0.05)
@@ -2601,6 +2609,61 @@ def inside(work, folder, run, only):
               done_["rc"] == 0 and sum(went["device"]) == 5 and all(d + h == 1 for d, h in zip(went["device"], went["host"])) and went["browser"] == went["host"],
               {kind: sum(n) for kind, n in went.items()})
 
+    def window_shows(title):
+        """The host's line of this window once it lists it, and how long it took to say each list till then."""
+        waits, until = [], time.time() + 8
+        while time.time() < until:
+            began, listed = time.time(), rig.ask("list")
+            waits.append(time.time() - began)
+            line = next((line for line in listed.splitlines() if title in line.split()), None)
+            if line:
+                return line, waits
+            time.sleep(0.02)
+        return None, waits
+
+    def another_host():
+        """A second host of the same user's, and an application of its own by the name of one of the first's: it says
+        that name, and has a key of its launch, as the first's own have. Neither host takes it for the other's."""
+        theirs, runtime = os.path.join(work, "theirs"), "/run/user/%d/another" % rig.uid
+        write(os.path.join(work, "other-another", ".config", "spatiand-host", "apps.toml"),
+              '[[app]]\nid = "linker"\nname = "Linker"\nexec = "%s"\nargs = ["-I", "%s", "%s"]\n' % (sys.executable, os.path.join(work, "app.py"), theirs))
+        buses = Buses(rig, runtime, theirs=False)
+        host, _ = rig.other_host("another", buses)
+        control = os.path.join(runtime, "spatiand-host", "control")
+
+        def runs(at):
+            """What runs for the applications of this host, by its own word: whose each process is."""
+            said_ = rig.ask("running", wait=20, control=at).splitlines()
+            return {int(line.split()[1]): line.split()[2] for line in said_ if line.startswith("program ")}
+        launched, until = rig.ask("launch linker", control=control), time.time() + 20
+        while not os.path.exists(os.path.join(theirs, "ready")) and time.time() < until:
+            time.sleep(0.05)
+        # One below it, and one that has left it, which has its key alone.
+        rig.run("theirs", "one below it", ["sleep", "61.5"], background=True)
+        rig.run("theirs", "one that leaves", ["sh", "-c", "setsid -f sleep 62.5 > /dev/null 2>&1"])
+        its = {int(pid) for pid in subprocess.run(["pgrep", "-f", "app.py %s$|^sleep 6[12][.]5$" % theirs], capture_output=True, text=True).stdout.split()}
+        there, here = runs(control), runs(rig.control)
+        check("an application of a second host of the same user's, by the name of one here -> what runs of it is that host's, and nothing of it this one's, nor the other way round",
+              launched == "launched linker" and len(its) == 3 and set(there) == its and set(there.values()) == {"linker"}
+              and "linker" in here.values() and not its & set(here), (launched, its, there, here))
+        shown = {name: rig.app_env("linker")[name] for name in ("XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DISPLAY")}
+        rig.run("theirs", "window", window_client + ["theirwin", "300", "200", "8"], env=shown, background=True)
+        lines = [window_shows("theirwin")[0]]
+        if shutil.which("xmessage"):
+            rig.run("theirs", "window", ["xmessage", "-title", "theirxwin", "-timeout", "8", "x"], env=shown, background=True)
+            lines.append(window_shows("theirxwin")[0])
+        else:
+            print("(no xmessage here: a window of X11 is not tried)")
+        check("... a window that it opens at this host -> nobody's here", all(line and line.split()[2] == "unknown" for line in lines), lines)
+        link = url("portal-anothers")
+        done_ = rig.run("theirs", "link", asker + [link], env={"DBUS_SESSION_BUS_ADDRESS": rig.buses.session})
+        settle()
+        check("... a link that it asks this host for -> nobody's: the host's own opener, in the host's own environment", ended_with(done_, 0) and by_the_hosts_own(link),
+              (done_, rig.with_url("host", link)))
+        rig.ask("kill linker", control=control)
+        rig.stop(host)
+        buses.stop()
+
     def locked():
         """Programs whose memory nobody can read, as they have it locked (`NeverWrittenBack`): one of linker's
         that asks the portal, one that has a window, and a stranger with a window. With nobody attached."""
@@ -2620,18 +2683,6 @@ def inside(work, folder, run, only):
                 if waits == 10:
                     return pid
                 time.sleep(0.05)
-
-        def window_shows(title):
-            """The host's line of this window once it lists it, and how long it took to say each list till then."""
-            waits, until = [], time.time() + 8
-            while time.time() < until:
-                began, listed = time.time(), rig.ask("list")
-                waits.append(time.time() - began)
-                line = next((line for line in listed.splitlines() if title in line.split()), None)
-                if line:
-                    return line, waits
-                time.sleep(0.02)
-            return None, waits
 
         link = url("portal-locked")
         out, began = in_background("linker", "locked-asks", asker + [link, "mine_1", page("asks")]), time.time()
@@ -2807,6 +2858,9 @@ def inside(work, folder, run, only):
 
         if wanted("flooded"):
             flooded()
+
+        if wanted("another host"):
+            another_host()
 
         if wanted("memory locked"):
             if os.path.isdir(os.path.join(run, "never")):
