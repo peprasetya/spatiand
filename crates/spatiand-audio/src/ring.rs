@@ -82,6 +82,8 @@ impl Ring {
             (input, 0)
         };
         let dropped = trimmed + input.len().saturating_sub(free);
+        // It has its place all the same: see [`Ring::written`].
+        let written = written.wrapping_add(trimmed);
 
         for (i, &s) in input.iter().enumerate() {
             self.samples[written.wrapping_add(i) % self.capacity].store(s.to_bits(), Ordering::Relaxed);
@@ -126,6 +128,23 @@ impl Ring {
                 Err(now) => read = now,
             }
         }
+    }
+
+    /// Where the writer is: how many samples have ever been written.
+    pub fn written(&self) -> usize {
+        self.written.load(Ordering::Acquire)
+    }
+
+    /// Where the reader is: how many of them have been read, or never will be.
+    pub fn taken(&self) -> usize {
+        self.read.load(Ordering::Acquire)
+    }
+
+    /// Leave out the next `samples` of what is waiting, or all there is of it. The reader's.
+    pub fn skip(&self, samples: usize) {
+        let read = self.read.load(Ordering::Relaxed);
+        let ready = self.written.load(Ordering::Acquire).wrapping_sub(read);
+        self.read_to(read.wrapping_add(samples.min(ready)));
     }
 
     /// Throw away everything waiting, for when a window's sound is no longer wanted.
@@ -187,9 +206,23 @@ mod tests {
             dropped, 2,
             "the two trimmed samples were not counted as dropped"
         );
+        assert_eq!((r.taken(), r.written()), (2, 6), "and their places are not another's");
         let mut out = [0.0; 4];
         r.read(&mut out);
         assert_eq!(out, [3.0, 4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn what_is_left_out_is_the_oldest() {
+        let r = Ring::new(16);
+        r.write(&[1.0, 2.0, 3.0, 4.0]);
+        r.skip(3);
+        let mut out = [0.0; 1];
+        assert_eq!((r.taken(), r.read(&mut out), out), (3, 0, [4.0]));
+        // And no more than there is.
+        r.write(&[5.0, 6.0]);
+        r.skip(9);
+        assert_eq!((r.available(), r.taken()), (0, 6));
     }
 
     #[test]

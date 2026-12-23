@@ -25,7 +25,23 @@ mod device;
 #[cfg(target_os = "macos")]
 #[path = "out_coreaudio.rs"]
 mod device;
+/// Nothing: for the tests, which run on Linux and ask for the sound themselves.
+#[cfg(target_os = "linux")]
+mod device {
+    pub const NAME: &str = "nothing";
+    pub struct Output;
+    impl Output {
+        pub fn xruns(&self) -> i32 {
+            0
+        }
+    }
+    pub fn open_output(_rate: u32, _device: i32) -> Option<Output> {
+        None
+    }
+    pub struct Capture;
+}
 
+use crate::cushion::{Cushion, Held, FROM_AFAR_MS, FROM_HERE_MS};
 use crate::render::{Binaural, Directness};
 use crate::ring::Ring;
 use crate::stage::{Layout, Speaker};
@@ -94,14 +110,9 @@ pub enum Head {
 
 /// One window's sound: its renderer, and the stereo waiting to go out.
 struct SlotState {
-    queue: Ring,
-    /// The same sound as 7.1.4 speakers before the HRTF, frame for frame with `queue`, while a
-    /// recording wants it; see [`record_surround`].
-    bed: Ring,
-    /// Whether `bed` has been lined up with `queue` since the recording began.
-    bed_lined_up: AtomicBool,
-    /// Whether the queue has its cushion and is being played; see [`read_cushioned`].
-    primed: AtomicBool,
+    /// And beside it the same sound as 7.1.4 speakers before the HRTF, while a recording wants it;
+    /// see [`record_surround`].
+    queue: Held,
     render: Mutex<Option<Binaural>>,
     width: Layout,
     aim: Mutex<Option<(Vec<Speaker>, f64)>>,
@@ -142,8 +153,7 @@ fn layout_from_code(code: u32) -> Option<Layout> {
 struct Shared {
     slots: Mutex<HashMap<Slot, Arc<SlotState>>>,
     /// Sound with no window to be placed at, or with placing off: played as it came.
-    unplaced: Ring,
-    unplaced_primed: AtomicBool,
+    unplaced: Held,
     /// The session's own short sounds -- the keyboard's click -- written only by its render
     /// thread, since a ring has one writer.
     cues: Ring,
@@ -173,8 +183,7 @@ fn shared() -> &'static Shared {
     static SHARED: OnceLock<Shared> = OnceLock::new();
     SHARED.get_or_init(|| Shared {
         slots: Mutex::new(HashMap::new()),
-        unplaced: Ring::new(QUEUE_FRAMES * 2),
-        unplaced_primed: AtomicBool::new(false),
+        unplaced: Held::new(QUEUE_FRAMES, 0),
         cues: Ring::new(QUEUE_FRAMES * 2),
         cues_unrecorded: Ring::new(QUEUE_FRAMES * 2),
         heard: Mutex::new(None),
@@ -222,7 +231,7 @@ pub fn feed(slot: Option<Slot>, pcm: &[i16], channels: usize) {
             stereo.push(left);
             stereo.push(right);
         }
-        shared.unplaced.write(&stereo);
+        shared.unplaced.write(&stereo, None);
         return;
     };
     let Ok(mut render) = state.render.lock() else { return };
@@ -249,21 +258,13 @@ pub fn feed(slot: Option<Slot>, pcm: &[i16], channels: usize) {
     state
         .sounding
         .store(render.sounding_layout().map(layout_code).unwrap_or(0), Ordering::Relaxed);
-    // The recording's surround: the same aim, as speakers instead of ears. Lined up first with
-    // what is already waiting in `queue`, so the two come out of the callback together.
-    if SURROUND_ON.load(Ordering::Relaxed) {
-        if !state.bed_lined_up.swap(true, Ordering::Relaxed) {
-            let waiting = state.queue.available() / 2;
-            state.bed.clear();
-            state.bed.write(&vec![0.0; waiting * SURROUND_CHANNELS]);
-        }
+    // The recording's surround: the same aim, as speakers instead of ears.
+    let bed = SURROUND_ON.load(Ordering::Relaxed).then(|| {
         let mut bed = vec![0.0f32; frames * SURROUND_CHANNELS];
         render.render_bed(&input[..frames * channels], &mut bed);
-        state.bed.write(&bed);
-    } else {
-        state.bed_lined_up.store(false, Ordering::Relaxed);
-    }
-    state.queue.write(&output);
+        bed
+    });
+    state.queue.write(&output, bed.as_deref());
 }
 
 /// Sound made on this machine -- an application's, tapped -- for a window's slot.
@@ -346,7 +347,7 @@ fn mix(out: &mut [f32]) {
     let surround = shared.surround.try_lock().ok().and_then(|s| s.clone());
     let mut bed = vec![0.0f32; if surround.is_some() { frames * SURROUND_CHANNELS } else { 0 }];
     let mut bed_scratch = bed.clone();
-    read_cushioned(&shared.unplaced, &shared.unplaced_primed, &mut scratch, rate, CUSHION_MS, None);
+    read_cushioned(&shared.unplaced, FROM_AFAR_MS, rate, &mut scratch, None);
     for (o, s) in out.iter_mut().zip(&scratch) {
         *o += *s;
     }
@@ -366,9 +367,8 @@ fn mix(out: &mut [f32]) {
     let one = shared.one.try_lock().ok().and_then(|one| one.clone());
     if let Ok(slots) = shared.slots.try_lock() {
         for (slot, state) in slots.iter() {
-            let companion = surround.is_some().then(|| Companion { ring: &state.bed, out: &mut bed_scratch });
-            let cushion = if state.local.load(Ordering::Relaxed) { LOCAL_CUSHION_MS } else { CUSHION_MS };
-            read_cushioned(&state.queue, &state.primed, &mut scratch, rate, cushion, companion);
+            let cushion = if state.local.load(Ordering::Relaxed) { FROM_HERE_MS } else { FROM_AFAR_MS };
+            read_cushioned(&state.queue, cushion, rate, &mut scratch, surround.is_some().then_some(&mut bed_scratch[..]));
             // The one window being recorded by itself: its sound alone, as it is heard.
             if let Some((_, ring)) = one.as_ref().filter(|(wanted, _)| wanted == slot) {
                 ring.write(&scratch);
@@ -408,69 +408,16 @@ fn lost() {
     shared().reopen.store(true, Ordering::SeqCst);
 }
 
-/// How much sound from the network waits before it is played: what a burst of WiFi can be
-/// late by without being heard -- 80 ms was not enough on the Beam Pro's WiFi, which loses
-/// bursts of packets. The Deck's is the pipe into `pw-cat`, 170 ms of it; AAudio
-/// asks for a few milliseconds at a time and a queue read that thinly runs dry at every late
-/// packet, which is heard as a jitter.
-const CUSHION_MS: usize = 150;
-/// The same for sound made on this machine, which is never late: enough for the two callbacks
-/// -- the one it is taken in and the one it is played in -- not to be in step.
-const LOCAL_CUSHION_MS: usize = 30;
-/// More than this waiting and the oldest is dropped, so a stall does not leave the sound
-/// behind the picture for ever after.
-const MOST_MS: usize = 400;
-
-/// Read stereo from a queue of network sound, playing only once it has its cushion, and
-/// gathering the cushion again whenever it runs dry.
 /// How often network sound ran dry while playing, and how often too much was waiting and was
 /// dropped: said every ten seconds, to tell a late network from a late phone.
 static RAN_DRY: AtomicU32 = AtomicU32::new(0);
 static TRIMMED: AtomicU32 = AtomicU32::new(0);
 
-/// A queue's companion, read frame for frame with it: its 7.1.4 surround while recording.
-struct Companion<'a> {
-    ring: &'a Ring,
-    out: &'a mut [f32],
-}
-
-fn read_cushioned(
-    ring: &Ring,
-    primed: &AtomicBool,
-    out: &mut [f32],
-    rate: usize,
-    cushion_ms: usize,
-    mut companion: Option<Companion>,
-) {
-    let cushion = rate * 2 * cushion_ms / 1000;
-    let most = rate * 2 * MOST_MS / 1000;
-    let waiting = ring.available();
-    if let Some(c) = companion.as_mut() {
-        c.out.fill(0.0);
-    }
-    if !primed.load(Ordering::Relaxed) {
-        if waiting < cushion.max(out.len()) {
-            out.fill(0.0);
-            return;
-        }
-        primed.store(true, Ordering::Relaxed);
-    }
-    if waiting > most + out.len() {
-        TRIMMED.fetch_add(1, Ordering::Relaxed);
-        let mut dropped = vec![0.0f32; (waiting - cushion) & !1];
-        ring.read(&mut dropped);
-        if let Some(c) = companion.as_mut() {
-            let mut dropped = vec![0.0f32; dropped.len() / 2 * SURROUND_CHANNELS];
-            c.ring.read(&mut dropped);
-        }
-    }
-    if let Some(c) = companion.as_mut() {
-        c.ring.read(c.out);
-    }
-    if ring.read(out) > 0 {
-        RAN_DRY.fetch_add(1, Ordering::Relaxed);
-        primed.store(false, Ordering::Relaxed);
-    }
+/// The next of a sound that waits, and of its 7.1.4 surround while recording.
+fn read_cushioned(queue: &Held, cushion_ms: (usize, usize), rate: usize, out: &mut [f32], bed: Option<&mut [f32]>) {
+    let read = queue.read(Cushion::of(cushion_ms, rate), out, bed);
+    RAN_DRY.fetch_add(u32::from(read.dry), Ordering::Relaxed);
+    TRIMMED.fetch_add(u32::from(read.too_old > 0), Ordering::Relaxed);
 }
 
 /// Channels in a recording's surround track: the Deck's 7.1.4 bed, in its order --
@@ -552,10 +499,7 @@ impl Engine {
         slots.entry(slot).or_insert_with(|| {
             log::info!("spatial audio: opened {}", sink_name(slot));
             Arc::new(SlotState {
-                queue: Ring::new(QUEUE_FRAMES * 2),
-                bed: Ring::new(QUEUE_FRAMES * SURROUND_CHANNELS),
-                bed_lined_up: AtomicBool::new(false),
-                primed: AtomicBool::new(false),
+                queue: Held::new(QUEUE_FRAMES, SURROUND_CHANNELS),
                 render: Mutex::new(None),
                 width: width.layout(),
                 aim: Mutex::new(None),
@@ -651,3 +595,84 @@ pub use device::records_as;
 
 /// What a capture hands its samples to.
 pub type Sink = Box<dyn FnMut(&[i16]) + Send>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stage::Channel;
+
+    /// Ten milliseconds, in frames: so much is fed and asked for at a time.
+    const PIECE: usize = 480;
+
+    /// One window's sound, and what is heard of it.
+    struct Window {
+        slot: Slot,
+        feed: fn(Option<Slot>, &[i16], usize),
+        /// What a recording has of it, as speakers.
+        surround: Arc<Ring>,
+    }
+
+    impl Window {
+        /// So many pieces of its sound arrive, the first with a click at its start or not.
+        fn arrives(&self, pieces: usize, click: bool) {
+            for piece in 0..pieces {
+                let mut pcm = [0i16; PIECE * 2];
+                pcm[..2].fill(if click && piece == 0 { 20_000 } else { 0 });
+                (self.feed)(Some(self.slot), &pcm, 2);
+            }
+        }
+
+        /// So many are played, and as many arrive meanwhile or none: when a click is heard, in frames
+        /// from now, and when a recording has it.
+        fn plays(&self, pieces: usize, arrive: bool) -> (Option<usize>, Option<usize>) {
+            let loud = |all: Vec<f32>, channels: usize| all.chunks(channels).position(|frame| frame.iter().any(|v| v.abs() > 0.05));
+            let (mut heard, mut recorded) = (vec![0.0; pieces * PIECE * 2], vec![0.0; pieces * PIECE * SURROUND_CHANNELS]);
+            for (out, speakers) in heard.chunks_mut(PIECE * 2).zip(recorded.chunks_mut(PIECE * SURROUND_CHANNELS)) {
+                mix(out);
+                self.surround.read(speakers);
+                self.arrives(usize::from(arrive), false);
+            }
+            (loud(heard, 2), loud(recorded, SURROUND_CHANNELS))
+        }
+
+        /// How late it is heard now, in milliseconds.
+        fn late(&self) -> usize {
+            self.arrives(1, true);
+            let (heard, recorded) = self.plays(100, true);
+            let (heard, recorded) = (heard.expect("it is heard"), recorded.expect("it is recorded"));
+            assert!(heard.abs_diff(recorded) < 48, "heard after {heard} frames, and in the recording after {recorded}");
+            heard / 48
+        }
+    }
+
+    #[test]
+    fn a_sound_is_back_where_it_was_after_a_link_or_an_output_that_stood_still() {
+        // One test for both kinds of sound: there is one output, which all of it is mixed into.
+        *shared().head.lock().unwrap() = Head::Reasoned;
+        let engine = Engine { rate: 48_000 };
+        let surround = Arc::new(Ring::new(48_000 * SURROUND_CHANNELS));
+        record_surround(Some(surround.clone()));
+        for (slot, feed, (ahead, most)) in [(1, feed as fn(_, &_, _), FROM_AFAR_MS), (2, feed_local, FROM_HERE_MS)] {
+            engine.open(slot, Width::Stereo);
+            let at = |channel, y: f64| Speaker { channel, direction: Some(glam::DVec3::new(1.0, y, 0.0).normalize()) };
+            engine.aim(slot, vec![at(Channel::FrontLeft, 0.3), at(Channel::FrontRight, -0.3)], 0.0);
+            let window = Window { slot, feed, surround: surround.clone() };
+            window.plays(100, true);
+            let before = window.late();
+            assert!((ahead - 10..=ahead + 10).contains(&before), "{before} ms late");
+            for held in [10, 20, 34, 70, 220] {
+                window.plays(held, false);
+                window.arrives(held, false);
+                window.plays(20, true);
+                let after = window.late();
+                assert!(after <= most + 10, "{after} ms late, and {before} before the link stood still for {held}0 ms");
+                window.arrives(held, false);
+                window.plays(20, true);
+                let after = window.late();
+                assert!(after <= most + 10, "{after} ms late, and {before} before the output stood still for {held}0 ms");
+            }
+            engine.close(slot);
+        }
+        record_surround(None);
+    }
+}

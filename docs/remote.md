@@ -681,6 +681,27 @@ to 77 ms, with one gap of 5 ms; and over ten minutes with 200 stalls there were 
 that a recording's surround track gets of a sound without a window was 0 ms apart from it, on the cable and
 through seven stalls.
 
+**The same on the phone and the Mac**, by the same rule (`spatiand_audio::cushion`). There an output asks
+for the sound, and what is in hand waits in the engine: 150 ms before a sound begins, since 80 were not
+enough on the Beam Pro's Wi-Fi by ear, and 210 at the most. For the Mac's and the phone's own applications,
+whose sound is never late, it is 30, and 120 at the most, since up to 80 come at once: two of Spatiand's
+players that sound in one window are added together, and when the one that the other had to wait for goes,
+what waited follows in one piece. (Otherwise they come 10 at a time, the phone's own 20, and the Mac's by
+the block of its device, 11 as a rule.) Their engine's file runs in the tests on Linux too, with nothing
+at its end, and there it showed before and since:
+
+| | late before | after a stall, before | since |
+|---|---|---|---|
+| from a host, the link still for 200 ms | 150 ms | 200 ms, for good | 200 ms |
+| for 250 ms | 150 ms | 250 ms, for good | 150 ms |
+| for 340 ms and more | 150 ms | 331 ms, for good | 150 ms |
+| an own application's, the output still for a second, as another device is opened | 30 ms | 331 ms, for good | 30 ms |
+
+A sound shorter than 150 ms, a click, was not heard at all until the next came; it is heard after 150 ms
+now. And a recording's surround track stays with the sound: 14 ms lay between them after two stalls of
+700 ms. **Nobody has listened to it on a phone or on a Mac yet**, and how late their picture is was not
+measured; at 150 ms and more the sound is behind it by some 110, and by 170 after a stall at the worst.
+
 ## Resizing a window resizes the application — 2026-09-20
 
 Dragging a remote window's frame only stretched the picture: the session sent

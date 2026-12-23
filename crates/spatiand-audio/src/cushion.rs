@@ -17,7 +17,23 @@
 //! it, and from 125 ms on that is noticed (ITU-R BT.1359). docs/remote.md has the measurements.
 //!
 //! On the Deck and on any other Linux a sound goes into the pipe of a `pw-cat`, and what is in hand is
-//! what is unread there and what still waits before it: `spatiand`'s `remote/sound.rs`.
+//! what is unread there and what still waits before it (`spatiand`'s `remote/sound.rs`). On the phone and
+//! the Mac the output asks for it, and what is in hand is what is [`Held`]. Everything that decides is
+//! here, where it is tested without either.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use crate::ring::Ring;
+
+/// For a sound from another computer on the phone and the Mac, in milliseconds: with how much it begins,
+/// which is what a burst of WiFi can be late by without being heard, and the most there is. 80 were not
+/// enough on the Beam Pro's WiFi, which loses bursts of packets.
+pub const FROM_AFAR_MS: (usize, usize) = (150, 210);
+/// The same for a sound that is made there itself, which is never late: enough for the two callbacks --
+/// the one it is taken in and the one it is played in -- not to be in step. It may have 90 more than it
+/// begins with, as up to 80 come at once: where two of Spatiand's applications' players sound in one
+/// window, and the one that the other had to wait for goes (`spatiand`'s `own.rs`).
+pub const FROM_HERE_MS: (usize, usize) = (30, 120);
 
 /// How much is in hand, in frames of the sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +61,327 @@ impl Cushion {
             in_hand - self.ahead
         } else {
             0
+        }
+    }
+}
+
+/// A sound that is held until an output asks for it, in stereo; and beside it the same sound as so many
+/// speakers, frame for frame, while a recording wants it.
+///
+/// As with a [`Ring`], one thread writes and one reads, and neither waits for the other.
+pub struct Held {
+    sound: Ring,
+    beside: Ring,
+    speakers: usize,
+    /// How much silence is still to go before it, in frames: none while it is played, and [`NOTHING`]
+    /// while there is nothing to play. The reader's.
+    silence: AtomicUsize,
+    /// Whether there is anything beside it. The writer's, as is the next.
+    has_beside: AtomicBool,
+    /// By how many samples what is beside the sound's first frame lies further on in its own ring. What
+    /// lies there is found by its place, so that the two stay together whatever is left out of either.
+    offset: AtomicUsize,
+}
+
+/// Nothing to play, and nothing has come: see [`Held::silence`].
+const NOTHING: usize = usize::MAX;
+
+/// What became of a sound that was read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Read {
+    /// It ran dry.
+    pub dry: bool,
+    /// So many frames came too late to be played, and were left out.
+    pub too_old: usize,
+}
+
+impl Held {
+    /// Room for so many frames, and beside them for as many of so many speakers.
+    pub fn new(frames: usize, speakers: usize) -> Held {
+        Held {
+            sound: Ring::new(frames * 2),
+            beside: Ring::new(frames * speakers),
+            speakers,
+            silence: AtomicUsize::new(NOTHING),
+            has_beside: AtomicBool::new(false),
+            offset: AtomicUsize::new(0),
+        }
+    }
+
+    /// More of the sound, and what goes beside it.
+    pub fn write(&self, sound: &[f32], beside: Option<&[f32]>) {
+        if let Some(beside) = beside {
+            if !self.has_beside.load(Ordering::Relaxed) {
+                // What waits already has nothing beside it.
+                self.beside.clear();
+                self.offset.store(self.beside.written().wrapping_sub(self.sound.written() / 2 * self.speakers), Ordering::Relaxed);
+            }
+            self.beside.write(beside);
+        }
+        self.has_beside.store(beside.is_some(), Ordering::Release);
+        self.sound.write(sound);
+    }
+
+    /// The next of it, and of what is beside it: silence as far as there is none.
+    ///
+    /// A sound begins once its cushion is here; and one that is shorter, when it has waited for as long
+    /// as the cushion is.
+    pub fn read(&self, cushion: Cushion, out: &mut [f32], beside: Option<&mut [f32]>) -> Read {
+        let asked = out.len() / 2;
+        let here = self.sound.available() / 2;
+        // Whatever is asked for at a time is there when it begins, and is not what is in hand.
+        let cushion = Cushion { ahead: cushion.ahead.max(asked), most: cushion.most + asked };
+        let silence = match self.silence.load(Ordering::Relaxed) {
+            _ if here >= cushion.ahead => 0,
+            NOTHING if here > 0 => cushion.ahead,
+            silence => silence,
+        };
+        if silence > 0 {
+            out.fill(0.0);
+            if let Some(beside) = beside {
+                beside.fill(0.0);
+            }
+            let left = if silence == NOTHING { NOTHING } else { silence.saturating_sub(asked) };
+            self.silence.store(left, Ordering::Relaxed);
+            return Read::default();
+        }
+        let too_old = cushion.too_old(here);
+        self.sound.skip(too_old * 2);
+        if let Some(beside) = beside {
+            self.read_beside(beside);
+        }
+        let dry = self.sound.read(out) > 0;
+        self.silence.store(if dry { NOTHING } else { 0 }, Ordering::Relaxed);
+        Read { dry, too_old }
+    }
+
+    /// What is beside the frames of the sound that are read next.
+    fn read_beside(&self, out: &mut [f32]) {
+        if !self.has_beside.load(Ordering::Acquire) {
+            out.fill(0.0);
+            return;
+        }
+        let at = (self.sound.taken() / 2 * self.speakers).wrapping_add(self.offset.load(Ordering::Relaxed));
+        let behind = at.wrapping_sub(self.beside.taken()) as isize;
+        self.beside.skip(behind.max(0) as usize);
+        let (nothing, some) = out.split_at_mut((-behind.min(0) as usize).min(out.len()));
+        nothing.fill(0.0);
+        self.beside.read(some);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: usize = 48_000;
+    const SPEAKERS: usize = 12;
+    const FROM_AFAR: Cushion = Cushion::of(FROM_AFAR_MS, RATE);
+    const FROM_HERE: Cushion = Cushion::of(FROM_HERE_MS, RATE);
+
+    const fn frames(ms: usize) -> usize {
+        RATE * ms / 1000
+    }
+
+    /// A sound whose every frame says which it is, and what is heard of it.
+    struct Playing {
+        held: Held,
+        cushion: Cushion,
+        /// How much the output asks for at a time, in frames.
+        asks: usize,
+        recorded: bool,
+        written: usize,
+        /// The time now, in frames, and what was heard at each: which frame, from one, or none.
+        heard: Vec<usize>,
+        /// The same from the speakers beside it.
+        beside: Vec<usize>,
+        too_old: usize,
+        dry: usize,
+    }
+
+    impl Playing {
+        fn new(cushion: Cushion, asks: usize) -> Playing {
+            Playing { held: Held::new(12_000, SPEAKERS), cushion, asks, recorded: false, written: 0, heard: Vec::new(), beside: Vec::new(), too_old: 0, dry: 0 }
+        }
+
+        /// So many frames of the sound arrive at once.
+        fn arrive(&mut self, count: usize) {
+            for piece in (0..count).step_by(480) {
+                let numbers = self.written + 1 + piece..self.written + 1 + (piece + 480).min(count);
+                let sound: Vec<f32> = numbers.clone().flat_map(|n| [n as f32; 2]).collect();
+                let beside: Vec<f32> = numbers.flat_map(|n| (0..SPEAKERS).map(move |s| n as f32 + s as f32 / 16.0)).collect();
+                self.held.write(&sound, self.recorded.then_some(&beside[..]));
+            }
+            self.written += count;
+        }
+
+        /// The output asks once.
+        fn play(&mut self) {
+            let mut out = vec![9.0f32; self.asks * 2];
+            let mut beside = vec![9.0f32; if self.recorded { self.asks * SPEAKERS } else { 0 }];
+            let read = self.held.read(self.cushion, &mut out, self.recorded.then_some(&mut beside[..]));
+            self.too_old += read.too_old;
+            self.dry += usize::from(read.dry);
+            self.heard.extend(out.chunks(2).map(|pair| {
+                assert_eq!(pair[0], pair[1], "left and right are of one frame");
+                pair[0] as usize
+            }));
+            self.beside.extend(beside.chunks(SPEAKERS).map(|all| {
+                let n = all[0];
+                assert!(all.iter().enumerate().all(|(s, v)| *v == if n == 0.0 { 0.0 } else { n + s as f32 / 16.0 }), "each speaker has its own: {all:?}");
+                n as usize
+            }));
+        }
+
+        /// For so long the output plays and the sound comes as it is made, ten milliseconds at a time.
+        fn go_on(&mut self, ms: usize) {
+            let (until, from, had) = (self.heard.len() + frames(ms), self.heard.len(), self.written);
+            while self.heard.len() < until {
+                self.play();
+                while self.written - had + 480 <= self.heard.len() - from {
+                    self.arrive(480);
+                }
+            }
+        }
+
+        /// For so long nothing comes, and then all of it.
+        fn stand_still(&mut self, ms: usize) {
+            let from = self.heard.len();
+            while self.heard.len() < from + frames(ms) {
+                self.play();
+            }
+            self.arrive(self.heard.len() - from);
+        }
+
+        /// For so long the output plays, and so many frames are handed over at each of these moments.
+        fn handed_over(&mut self, ms: usize, pieces: impl Iterator<Item = (usize, usize)>) {
+            let from = self.heard.len();
+            let mut pieces = pieces.peekable();
+            while self.heard.len() < from + frames(ms) {
+                while let Some((_, count)) = pieces.next_if(|(at, _)| from + at <= self.heard.len()) {
+                    self.arrive(count);
+                }
+                self.play();
+            }
+        }
+
+        /// How much later than usual the last of it was heard: how much is in hand.
+        fn later(&self) -> usize {
+            self.written - self.heard.last().unwrap()
+        }
+
+        /// How often what was heard broken off or jumped, in this time to now.
+        fn breaks(&self, ms: usize) -> usize {
+            self.heard[self.heard.len() - frames(ms)..].windows(2).filter(|two| two[1] != two[0] + 1 && two[1] != 0).count()
+        }
+    }
+
+    #[test]
+    fn a_sound_is_back_where_it_was_after_a_link_that_stood_still() {
+        for asks in [96, 480, 1024] {
+            for stood_still in [100, 160, 200, 250, 340, 700, 2200] {
+                let mut playing = Playing::new(FROM_AFAR, asks);
+                playing.go_on(2000);
+                let before = playing.later();
+                playing.stand_still(stood_still);
+                playing.go_on(500);
+                assert_eq!(playing.breaks(700), usize::from(stood_still > 150), "once, for {stood_still} ms, {asks} frames at a time");
+                let after = playing.later();
+                assert!(after <= before + frames(60) + 480, "{after} frames in hand, and {before} before {stood_still} ms, {asks} at a time");
+                // And there is no more to it.
+                playing.go_on(5000);
+                assert_eq!((playing.breaks(5000), playing.later().abs_diff(after) <= 480 + asks), (0, true));
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_sound_is_heard_when_it_comes_and_not_with_the_next() {
+        let mut playing = Playing::new(FROM_AFAR, 480);
+        for click in 0..3 {
+            let came = playing.heard.len();
+            playing.arrive(frames(40));
+            while playing.heard.len() < came + frames(1000) {
+                playing.play();
+            }
+            let first = playing.heard.iter().position(|n| *n == click * frames(40) + 1).expect("it is heard");
+            assert!(first - came <= frames(150), "after {} frames", first - came);
+            assert_eq!(playing.heard[first..first + frames(40)], (click * frames(40) + 1..=(click + 1) * frames(40)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn what_gathers_before_an_output_that_stood_still_is_not_put_off() {
+        // As another device is opened to play to, in a second or so: the sound of this machine's own
+        // applications has no pause in it, and nothing else would bring it back.
+        let mut playing = Playing::new(FROM_HERE, 480);
+        playing.go_on(1000);
+        let before = playing.later();
+        playing.arrive(frames(1000));
+        playing.go_on(500);
+        assert!(playing.later() <= before + 480, "{} frames in hand, and {before} before", playing.later());
+        assert_eq!(playing.breaks(600), 1);
+    }
+
+    #[test]
+    fn an_output_that_asks_for_much_at_a_time_is_given_all_of_it() {
+        // More than the cushion of a sound from here: 85 ms at a time.
+        let mut playing = Playing::new(FROM_HERE, 4096);
+        playing.go_on(20_000);
+        assert_eq!((playing.breaks(19_000), playing.dry, playing.too_old), (0, 0, 0));
+    }
+
+    #[test]
+    fn what_is_made_on_the_device_itself_is_heard_whole_however_it_is_handed_over() {
+        // Spatiand's applications: ten milliseconds at a time (`spatiand`'s `own.rs`), and eighty at once
+        // where two play in one window and the one that the other had to wait for goes.
+        let ours = (0..).map(|n| (n * 480, if n == 500 { 8 * 480 } else { 480 }));
+        // The phone's: Android gives its recording 1024 frames at a time, and it is read 960 at a time.
+        let phones = (0..).map(|n| (n * 1024, ((n + 1) * 1024 / 960 - n * 1024 / 960) * 960));
+        // The Mac's: a block of the device that its sound is read through.
+        let macs = (0..).map(|n| (n * 512, 512));
+        let all: [(&str, Box<dyn Iterator<Item = (usize, usize)>>); 3] = [("ours", Box::new(ours)), ("the phone's", Box::new(phones)), ("the Mac's", Box::new(macs))];
+        for (whose, pieces) in all {
+            let mut playing = Playing::new(FROM_HERE, 96);
+            playing.handed_over(20_000, pieces);
+            assert_eq!((playing.breaks(19_900), playing.dry, playing.too_old), (0, 0, 0), "{whose}");
+        }
+    }
+
+    #[test]
+    fn a_computer_whose_clock_is_faster_does_not_put_its_sound_off_for_ever() {
+        // By one part in a thousand, which is much, for five minutes.
+        let mut playing = Playing::new(FROM_AFAR, 480);
+        let mut most = 0;
+        for _ in 0..300 {
+            playing.go_on(1000);
+            playing.arrive(48);
+            most = most.max(playing.later());
+        }
+        assert!(most <= FROM_AFAR.most + 2 * 480, "{most} frames in hand");
+        assert!(playing.too_old <= 300 * 48 && playing.dry == 0, "{} left out, {} times dry", playing.too_old, playing.dry);
+    }
+
+    #[test]
+    fn what_a_recording_has_as_speakers_stays_with_the_sound() {
+        for stood_still in [100, 250, 340, 700, 2200] {
+            let mut playing = Playing::new(FROM_AFAR, 480);
+            playing.go_on(1000);
+            for _ in 0..2 {
+                let began = playing.written;
+                playing.recorded = true;
+                let from = playing.heard.len();
+                playing.go_on(1000);
+                playing.stand_still(stood_still);
+                playing.go_on(1000);
+                for (sound, beside) in playing.heard[from..].iter().zip(&playing.beside) {
+                    // Only what had come before the recording began has nothing beside it.
+                    assert_eq!(*beside, if *sound > began { *sound } else { 0 }, "beside {sound}, of which {began} came before, after {stood_still} ms");
+                }
+                playing.recorded = false;
+                playing.beside.clear();
+                playing.go_on(300);
+            }
         }
     }
 }
