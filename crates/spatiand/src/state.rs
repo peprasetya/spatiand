@@ -2914,7 +2914,9 @@ mod away_tests {
     //! What a window is told of being put away (`Spatiand::tell_away`): the rule for every kind
     //! of window, then a room of this process's own with a client of it, to see what is sent.
     use super::{away_to_tell, ClientState, Spatiand};
-    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsFd;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    use std::os::fd::{FromRawFd, OwnedFd};
     use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface};
     use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
     use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -3017,12 +3019,32 @@ mod away_tests {
             self.draw_sized(surface, 4, 4);
         }
 
+        /// Memory with a descriptor, for a picture: anonymous where there is such a thing; a Mac
+        /// has none and does have a temporary directory (as `spatiand_app`'s own buffers). These
+        /// tests are the Mac's too -- its crate builds this file -- and did not compile there.
+        fn memory() -> std::fs::File {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                // SAFETY: a new descriptor, owned from here.
+                let fd = unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"away-test".as_ptr(), libc::MFD_CLOEXEC)) };
+                std::fs::File::from(fd)
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!("spatiand-away-test-{}-{n}", std::process::id()));
+                let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).expect("the picture's memory");
+                // Gone from the folder at once: the descriptor is what is shared.
+                let _ = std::fs::remove_file(&path);
+                file
+            }
+        }
+
         /// A picture of `w` by `h` pixels.
         fn draw_sized(&self, surface: &wl_surface::WlSurface, w: i32, h: i32) {
             let shm: wl_shm::WlShm = self.bind("wl_shm", 1);
-            // SAFETY: a new descriptor, owned from here.
-            let fd = unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"away-test".as_ptr(), libc::MFD_CLOEXEC)) };
-            let file = std::fs::File::from(fd);
+            let file = Self::memory();
             let bytes = w * h * 4;
             file.set_len(bytes as u64).expect("the picture's memory");
             let pool = shm.create_pool(file.as_fd(), bytes, &self.queue.handle(), ());
