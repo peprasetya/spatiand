@@ -2291,7 +2291,8 @@ def inside(work, folder, run, only):
         took, ways = [cut() for _ in range(6)], len(through.ways)
         last = cut()
         time.sleep(1)
-        alone = last is None and who() is None and host.poll() is None and not through.ways
+        # (The host's notifications have a connection of their own, and try again in their own time.)
+        alone = last is None and who() is None and host.poll() is None and "there is no session bus here" in open(log).read().rpartition("portal: links asked of")[2]
         buses.say(session="90")
         until = time.time() + 5
         while who() is None and time.time() < until:
@@ -2299,7 +2300,7 @@ def inside(work, folder, run, only):
         done_ = subprocess.run(asker + [link + "&again"], env=env, capture_output=True, text=True, timeout=30)
         settle()
         check("... and does so seven times more within a minute -> it has it again each time but the last, when it waits for a reason; somebody logs in, and it has the name and opens a link",
-              all(t is not None and t < 1 for t in took) and ways == 1 and alone and "it is made again when something says that the bus is there" in open(log).read()
+              all(t is not None and t < 1 for t in took) and 1 <= ways <= 2 and alone and "it is made again when something says that the bus is there" in open(log).read()
               and who() is not None and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link + "&again")) == 1,
               (took, ways, last, alone, who(), done_, open(log).read()[-1500:]))
         rig.stop(host)
@@ -2527,7 +2528,8 @@ def inside(work, folder, run, only):
         got += [rig.ask(line, control=control) for line in ("kill long", "launch none")]
         check("... and one that runs, one that has been ended, and one that there is not -> each is said as before",
               got == ["launched long", "done", "failed long is not running", "failed none is not in the catalogue"], got)
-        # More of them than there may be, by eight programs.
+        # More of them than there may be, by eight programs. Sixty-four are served, and sixteen may be on their way out;
+        # and the host's own look at the sound here, each second, has a few pipes.
         opened, answered = lambda: len(os.listdir("/proc/%d/fd" % host.pid)), lambda: rig.ask("list", control=control) == "end"
         had, most, until = opened(), 0, time.time() + 3
         many = [subprocess.Popen([sys.executable, "-I", os.path.join(work, "flood.py"), control, "3", "16", "silent"]) for _ in range(8)]
@@ -2537,7 +2539,7 @@ def inside(work, folder, run, only):
         for one in many:
             one.wait(timeout=20)
         check("a hundred and twenty-eight who ask for nothing, and stay -> only so many are let in, and when they have gone somebody else is answered",
-              32 < most < 84 and answered(), most)
+              32 < most < 90 and answered(), most)
         # The host can open nothing more: whoever connects then waits until it can.
         spent = lambda: sum(map(int, open("/proc/%d/stat" % host.pid).read().rpartition(")")[2].split()[11:13])) / os.sysconf("SC_CLK_TCK")
         limits = resource.prlimit(host.pid, resource.RLIMIT_NOFILE)
