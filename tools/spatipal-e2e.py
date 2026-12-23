@@ -119,7 +119,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     michost   an application on a host records (a real spatiand-host of the test's own; its sound
               graph, pw-dump, and the device's capture, pw-record, stood in for): the host asks for
               the buddy's microphone and the assistant is told the host has it, by its name; the
-              same as for dictation, until the host withdraws, and again until its link goes
+              same as for dictation, until the host withdraws, and again until its link goes. The
+              host's own, with no PipeWire to make it in, is tried once each time the device sends
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
               answered and kept by the host; a second device shown the conversation and going
@@ -3238,12 +3239,15 @@ def main():
         graph = os.path.join(stand_ins, "graph.json")
         open(graph, "w").write("[]")
         open(os.path.join(stand_ins, "host", "pw-dump"), "w").write(f'#!/bin/sh\ncat "{graph}"\n')
+        # The host's own microphone is the real pw-cat, which finds no PipeWire: a line for each start.
+        made = os.path.join(stand_ins, "made")
+        open(os.path.join(stand_ins, "host", "pw-cat"), "w").write(f'#!/bin/sh\necho >> "{made}"\nexec /usr/bin/pw-cat "$@"\n')
         open(os.path.join(stand_ins, "device", "pw-record"), "w").write(
             "#!/usr/bin/env python3\n# A room's quiet, 16 kHz mono 16-bit, in real time: what the device's microphone would give.\n"
             "import random, struct, sys, time\nout, due = sys.stdout.buffer, time.time()\nwhile True:\n"
             "    out.write(struct.pack('<160h', *[random.randint(-40, 40) for _ in range(160)]))\n    out.flush()\n"
             "    due += 0.01\n    time.sleep(max(0.0, due - time.time()))\n")
-        for tool in ("host/pw-dump", "device/pw-record"):
+        for tool in ("host/pw-dump", "host/pw-cat", "device/pw-record"):
             os.chmod(os.path.join(stand_ins, tool), 0o755)
         hosts[host]["env"]["PATH"] = os.path.join(stand_ins, "host") + ":" + os.environ.get("PATH", "")
         quietly = quiet(os.path.join(work, "michost-quiet.wav"), 2)
@@ -3310,11 +3314,17 @@ def main():
             stop_host(host)
         r = results[name]
         room, window = mic_said(name)
-        # (The router's words; its microphone's own come too, the source made again and again with
-        # no PipeWire to make it in.)
+        # (The router's words; its microphone's own come too, and are looked at below.)
         asked = [l.split("microphone: ", 1)[1][:40] for l in host_log(host).splitlines() if "microphone: an application here is listening" in l or "microphone: nothing here is listening" in l]
         check(f"michost: the host's application recorded (pid {r['context'].get('recorder')}), and the host asked for the buddy's microphone, withdrew and asked again ({asked})",
               bool(r["context"].get("recorder")) and len(asked) == 3 and "an application" in asked[0] and "nothing" in asked[1] and "an application" in asked[2])
+        # With no PipeWire to make its microphone in, it is tried as the host starts and each time the
+        # session starts to send, which it does twice; why it cannot be is said once, and never that it is.
+        own = [l.split("microphone: ", 1)[1] for l in host_log(host).splitlines() if "microphone: " in l]
+        why = [l for l in own if "nothing here can be spoken into" in l]
+        tries = len(open(made).read())
+        check(f"michost: the host tried to make its own microphone, with no PipeWire to make it in, {tries} times, and said why once ({len(own)} lines of it: {why[:2]})",
+              tries == 3 and len(why) == 1 and "pw-cat ended (exit status: 1): " in why[0] and not any(w in l for l in own for w in ("one recording device", "stopped listening")))
         check(f"michost: the room sent it ({[l.split('remote: ', 1)[1] for l in r['room'].splitlines() if 'remote: ' in l and 'microphone' in l][:4]})",
               len([l for l in r["room"].splitlines() if "remote: sending the microphone" in l]) == 2)
         check(f"michost: the assistant was told the host has it, by its name, and that it is its own again, twice ({room})",

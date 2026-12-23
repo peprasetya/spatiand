@@ -38,11 +38,11 @@
 //! host goes the pipe closes, `pw-cat` sees the end of its input and leaves with it. A source
 //! left behind would be a microphone in the desktop's sound menu that hears nothing.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use spatiand_stream::audio::RATE;
@@ -98,9 +98,10 @@ const ALLOWANCE: Duration = Duration::from_millis(60);
 /// The one microphone, made when the host starts and lasting as long as it does.
 ///
 /// There is only ever one: one node name, one device in every application's list.
+static MICROPHONE: OnceLock<Mutex<Microphone>> = OnceLock::new();
+
 pub fn shared() -> &'static Mutex<Microphone> {
-    static MICROPHONE: OnceLock<Mutex<Microphone>> = OnceLock::new();
-    MICROPHONE.get_or_init(|| Mutex::new(Microphone::new()))
+    MICROPHONE.get_or_init(|| Mutex::new(Microphone::new(pw_cat)))
 }
 
 /// Open the device, before any application looks for one. See the module notes.
@@ -108,11 +109,22 @@ pub fn start() {
     let _ = shared();
 }
 
+/// The device has been read in the audio graph, where applications look for one: by
+/// [`crate::route`], which reads the graph for its own reasons.
+pub fn in_the_graph() {
+    if let Some(Ok(microphone)) = MICROPHONE.get().map(Mutex::lock) {
+        microphone.source.in_the_graph();
+    }
+}
+
 /// The buddy's microphone, as this machine sees it.
 pub struct Microphone {
+    source: Arc<Source>,
     live: Option<Live>,
     /// Said once, not once for every piece that cannot be written.
     complained: bool,
+    /// Whether the session is sending.
+    sending: bool,
 }
 
 /// An open source, and the way to put sound into it.
@@ -124,22 +136,34 @@ struct Live {
 }
 
 impl Microphone {
-    /// Open the source at the shape the session sends, and start feeding it.
-    pub fn new() -> Microphone {
+    /// Open the source at the shape the session sends, and start feeding it: `program`, for so
+    /// many samples a second and so many channels.
+    fn new(program: impl Fn(u32, u16) -> Command + Send + Sync + 'static) -> Microphone {
+        let source = Arc::new(Source {
+            program: Box::new(program),
+            known: Mutex::default(),
+        });
         Microphone {
-            live: open(RATE, CHANNELS),
+            live: open(&source, RATE, CHANNELS),
+            source,
             complained: false,
+            sending: false,
         }
     }
 
     /// Play a piece of what the buddy said into the graph.
+    ///
+    /// Where there is no source, because the last one never worked, one is tried as the session
+    /// starts to send, and none after it until the session has stopped and starts again: the next
+    /// piece would find what this one did, fifty times a second.
     pub fn feed(&mut self, pcm: &[u8], rate: u32, channels: u16) {
-        if self.live.as_ref().is_some_and(|live| live.shape != (rate, channels)) {
+        let starts = !std::mem::replace(&mut self.sending, true);
+        let other = self.live.as_ref().is_some_and(|live| live.shape != (rate, channels));
+        if other {
             log::info!("microphone: the buddy's is {rate} Hz x {channels}; opening it again");
-            self.live = None;
         }
-        if self.live.is_none() {
-            self.live = open(rate, channels);
+        if other || starts && (self.live.is_none() || self.source.known().given_up) {
+            self.live = open(&self.source, rate, channels);
         }
         let Some(live) = self.live.as_ref() else {
             return;
@@ -152,84 +176,152 @@ impl Microphone {
                     log::warn!("microphone: the source is not keeping up; some speech is lost");
                 }
             }
-            // The writer has gone, and with it the device. The next piece opens another.
-            Err(TrySendError::Disconnected(_)) => {
-                log::warn!("microphone: the source stopped listening");
-                self.live = None;
-            }
+            // It never worked, and has said why.
+            Err(TrySendError::Disconnected(_)) => {}
         }
     }
 
     /// The session has stopped sending. **The device stays**; it goes quiet, which is what a
     /// real microphone in a silent room does, and an application recording from it carries on
     /// without noticing that anything happened.
-    pub fn quiet(&mut self) {}
-}
-
-impl Default for Microphone {
-    fn default() -> Microphone {
-        Microphone::new()
+    pub fn quiet(&mut self) {
+        self.sending = false;
     }
 }
 
-fn open(rate: u32, channels: u16) -> Option<Live> {
-    let properties = format!(
-        "{{ media.class = Audio/Source node.name = \"{NODE}\" node.description = \
-         \"Headset Microphone (Spatiand)\" }}"
-    );
-    let child = Command::new("pw-cat")
-        .args([
-            "--playback",
-            "--raw",
-            "--format",
-            "s16",
-            "--rate",
-            &rate.to_string(),
-            "--channels",
-            &channels.to_string(),
-            "--latency",
-            "20ms",
-            "-P",
-            &properties,
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(e) => {
-            log::warn!("microphone: could not start pw-cat ({e}); nothing here can be spoken into");
-            return None;
-        }
-    };
-    let Some(stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    };
+/// Make a source, and keep it from a thread of its own: see [`Source::keep`].
+fn open(source: &Arc<Source>, rate: u32, channels: u16) -> Option<Live> {
     let (pcm, waiting) = sync_channel(QUEUE);
-    let per_second = f64::from(rate) * f64::from(channels) * 2.0;
+    source.known().given_up = false;
+    let source = source.clone();
     let started = std::thread::Builder::new()
         .name("microphone".into())
-        .spawn(move || {
-            write(stdin, &waiting, per_second);
-            let _ = child.kill();
-            let _ = child.wait();
-        });
+        .spawn(move || source.keep(rate, channels, &waiting));
     if let Err(e) = started {
         log::warn!("microphone: could not feed the source ({e}); nothing here can be spoken into");
         return None;
     }
-    log::info!(
-        "microphone: applications here will see one recording device, {NODE}, \
-         quiet until the buddy speaks"
-    );
     Some(Live {
         shape: (rate, channels),
         pcm,
     })
+}
+
+/// What the device is made with, and what is known of the last one made.
+struct Source {
+    program: Box<dyn Fn(u32, u16) -> Command + Send + Sync>,
+    known: Mutex<Known>,
+}
+
+#[derive(Default)]
+struct Known {
+    /// It has been seen in the audio graph.
+    there: bool,
+    /// It never worked, and no other is made until there is a reason to.
+    given_up: bool,
+    /// Why, as it was said. Empty once one has worked.
+    why: String,
+}
+
+impl Source {
+    /// Keep a source in the graph, fed with what arrives, until nobody will send any more.
+    ///
+    /// **One that worked and has ended is made again at once**, as an application that records from
+    /// it must find it again without the user doing anything: PipeWire was restarted, and where
+    /// systemd holds its socket meanwhile the new source waits there for it. **One that never worked
+    /// is not**, as the next would end as it did; it is said why, in the program's own words, and
+    /// once. Which of the two it was is seen from what happened to it: it took some of the sound, or
+    /// it was seen in the graph -- with nobody recording from it, it takes none.
+    fn keep(&self, rate: u32, channels: u16, waiting: &Receiver<Vec<u8>>) {
+        loop {
+            self.known().there = false;
+            let (took, why) = match self.run(rate, channels, waiting) {
+                Ok(Some(ended)) => ended,
+                Ok(None) => return,
+                Err(e) => (0, format!("could not start pw-cat ({e})")),
+            };
+            let mut known = self.known();
+            if took == 0 && !known.there {
+                known.given_up = true;
+                if known.why != why {
+                    log::warn!("microphone: nothing here can be spoken into: {why}");
+                    known.why = why;
+                }
+                return;
+            }
+            known.why.clear();
+            log::warn!("microphone: the source stopped listening, and is made again; {why}");
+        }
+    }
+
+    /// One source, until it ends: how much it took, and how it ended. Nothing if it is the
+    /// microphone that has gone.
+    fn run(&self, rate: u32, channels: u16, waiting: &Receiver<Vec<u8>>) -> std::io::Result<Option<(usize, String)>> {
+        let mut child = (self.program)(rate, channels).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        let (stdin, stderr) = (child.stdin.take().expect("piped"), child.stderr.take().expect("piped"));
+        // Read as they come, so that it never waits for room to say something.
+        let words = std::thread::spawn(move || words(stderr));
+        let took = write(stdin, waiting, f64::from(rate) * f64::from(channels) * 2.0);
+        let _ = child.kill();
+        let ended = child.wait().map_or_else(|e| e.to_string(), |status| status.to_string());
+        Ok(took.map(|took| {
+            let words = words.join().unwrap_or_default();
+            (took, format!("pw-cat ended ({ended}){}{words}", if words.is_empty() { "" } else { ": " }))
+        }))
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn in_the_graph(&self) {
+        if !std::mem::replace(&mut self.known().there, true) {
+            log::info!(
+                "microphone: applications here will see one recording device, {NODE}, \
+                 quiet until the buddy speaks"
+            );
+        }
+    }
+}
+
+/// What a program said until it ended: its first line, and its last. Some say what is wrong and then
+/// how they are used; one that has run for days ends with what is.
+fn words(says: impl Read) -> String {
+    let mut lines = BufReader::new(says)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|line| String::from_utf8_lossy(&line).trim().chars().take(200).collect::<String>())
+        .filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or_default();
+    match lines.last() {
+        Some(last) => format!("{first} ... {last}"),
+        None => first,
+    }
+}
+
+/// The source: see the module notes.
+fn pw_cat(rate: u32, channels: u16) -> Command {
+    let properties = format!(
+        "{{ media.class = Audio/Source node.name = \"{NODE}\" node.description = \
+         \"Headset Microphone (Spatiand)\" }}"
+    );
+    let mut command = Command::new("pw-cat");
+    command.args([
+        "--playback",
+        "--raw",
+        "--format",
+        "s16",
+        "--rate",
+        &rate.to_string(),
+        "--channels",
+        &channels.to_string(),
+        "--latency",
+        "20ms",
+        "-P",
+        &properties,
+        "-",
+    ]);
+    command
 }
 
 /// The way into the source.
@@ -259,7 +351,10 @@ impl Pipe for ChildStdin {
 /// nothing is left in front of it, and nothing at all when what is already in front of it would
 /// be heard as delay. See [`ALLOWANCE`] for why this is looked at rather than trusting the pipe
 /// to push back.
-fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) {
+///
+/// How much the source took, once it has ended; nothing if it is the microphone that has gone.
+fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> Option<usize> {
+    let mut wrote = 0usize;
     let silence = vec![0u8; SILENCE_BYTES];
     let allowance = (per_second * ALLOWANCE.as_secs_f64()) as usize;
     let mut thrown_away = 0usize;
@@ -269,10 +364,10 @@ fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) {
             Ok(said) => Some(said),
             Err(RecvTimeoutError::Timeout) => None,
             // Nobody will ever send again: the microphone itself has been dropped.
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => return None,
         };
         if stdin.ended() {
-            return;
+            return Some(wrote.saturating_sub(stdin.unread()));
         }
         let ahead = stdin.unread();
         if ahead > allowance {
@@ -293,8 +388,9 @@ fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) {
             said => said.unwrap_or(&silence),
         };
         if stdin.write_all(bytes).is_err() {
-            return;
+            return Some(wrote.saturating_sub(stdin.unread()));
         }
+        wrote += bytes.len();
     }
 }
 
@@ -337,15 +433,98 @@ mod tests {
     fn going_quiet_does_not_take_the_device_away() {
         // The failure this whole module is about: an application enumerating devices after the
         // buddy stopped speaking must still find one.
-        let mut microphone = Microphone {
-            live: Some(Live {
-                shape: (RATE, CHANNELS),
-                pcm: sync_channel(QUEUE).0,
-            }),
-            complained: false,
-        };
+        let (work, runs, mut microphone) = with_a_source("exec sleep 60");
+        assert_eq!(runs(1), 1);
         microphone.quiet();
-        assert!(microphone.live.is_some());
+        assert!(!microphone.source.known().given_up);
+        clear(&work);
+    }
+
+    /// A microphone whose source is this script, told in `$0` where it may write: `$0.runs` has a
+    /// line for each time it was started, and what is returned waits for so many, and says how many
+    /// there are.
+    fn with_a_source(script: &str) -> (std::path::PathBuf, impl Fn(usize) -> usize, Microphone) {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let work = std::env::temp_dir().join(format!("spatiand-host-microphone-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let runs = work.with_extension("runs");
+        let (name, script) = (work.clone(), format!("echo >> \"$0.runs\"; {script}"));
+        let microphone = Microphone::new(move |_, _| {
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(&script).arg(&name);
+            command
+        });
+        let started = move || std::fs::read(&runs).map_or(0, |lines| lines.len());
+        (work, move |wanted| { until(|| started() >= wanted); started() }, microphone)
+    }
+
+    fn clear(work: &std::path::Path) {
+        for left in ["runs", "heard", "end"] {
+            let _ = std::fs::remove_file(work.with_extension(left));
+        }
+    }
+
+    #[test]
+    fn a_source_that_never_works_is_tried_once_each_time_the_session_starts_to_send() {
+        let (work, runs, mut microphone) = with_a_source("echo 'error: nobody is there' >&2; exit 1");
+        until(|| microphone.source.known().given_up);
+        assert_eq!(runs(1), 1, "as the host starts");
+        assert_eq!(microphone.source.known().why, "pw-cat ended (exit status: 1): error: nobody is there");
+        for times in 2..4 {
+            for _ in 0..20 {
+                microphone.feed(&[1, 2], RATE, CHANNELS);
+                until(|| microphone.source.known().given_up);
+            }
+            assert_eq!(runs(times), times);
+            microphone.quiet();
+        }
+        clear(&work);
+    }
+
+    #[test]
+    fn a_source_that_worked_is_opened_again_at_once() {
+        // The first takes two bytes and ends, as one does whose PipeWire is stopped; the next stays.
+        let (work, runs, mut microphone) =
+            with_a_source("[ $(wc -l < \"$0.runs\") = 1 ] && { head -c 2 > /dev/null; exit 1; }; exec cat > \"$0.heard\"");
+        microphone.feed(&[1, 2], RATE, CHANNELS);
+        assert_eq!(runs(2), 2, "with nothing more said");
+        microphone.feed(&[3, 4], RATE, CHANNELS);
+        let heard = work.with_extension("heard");
+        until(|| std::fs::read(&heard).is_ok_and(|heard| heard.windows(2).any(|two| two == [3, 4])));
+        assert_eq!(microphone.source.known().why, "");
+        clear(&work);
+    }
+
+    #[test]
+    fn a_source_that_was_seen_is_opened_again_though_nobody_recorded_from_it() {
+        let (work, runs, microphone) = with_a_source("while [ ! -e \"$0.end\" ]; do sleep 0.02; done; rm \"$0.end\"; exit 1");
+        assert_eq!(runs(1), 1);
+        microphone.source.in_the_graph();
+        std::fs::write(work.with_extension("end"), "").expect("a folder to write in");
+        assert_eq!(runs(2), 2);
+        // The second is not in the graph, and ends as well.
+        std::fs::write(work.with_extension("end"), "").expect("a folder to write in");
+        until(|| microphone.source.known().given_up);
+        assert_eq!(runs(2), 2);
+        clear(&work);
+    }
+
+    #[test]
+    fn what_a_program_said_is_told_by_its_first_line_and_its_last() {
+        let told = |said: &str| words(said.as_bytes());
+        assert_eq!(told("error: pw_context_connect() failed: Host is down\n"), "error: pw_context_connect() failed: Host is down");
+        // An older PipeWire's.
+        assert_eq!(told("pw-cat: unrecognized option '--raw'\npw-cat [options] [<file>|-]\n  -h, --help\n\n"), "pw-cat: unrecognized option '--raw' ... -h, --help");
+        assert_eq!(told(""), "");
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_said_once() {
+        let mut microphone = Microphone::new(|_, _| Command::new("/nowhere/pw-cat"));
+        for _ in 0..3 {
+            microphone.feed(&[1, 2], RATE, CHANNELS);
+            until(|| microphone.source.known().given_up);
+            assert!(microphone.source.known().why.starts_with("could not start pw-cat (No such file"));
+        }
     }
 
     /// 48 kHz, one channel, two bytes a sample: what the session sends.
@@ -390,11 +569,12 @@ mod tests {
 
     impl<F: Fn(usize) -> usize> Pipe for &mut Takes<F> {
         fn unread(&self) -> usize {
-            self.looks.set(self.looks.get() + 1);
             self.written.len() - (self.taken)(self.written.len())
         }
         fn ended(&self) -> bool {
-            self.looks.get() == self.until
+            let ended = self.looks.get() == self.until;
+            self.looks.set(self.looks.get() + usize::from(!ended));
+            ended
         }
     }
 

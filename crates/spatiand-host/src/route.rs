@@ -113,6 +113,9 @@ fn watch(wiring: &Receiver<Wiring>, say: &Sender<Word>) {
             match dump() {
                 Ok(graph) => {
                     complained = false;
+                    if current.source.as_ref().is_some_and(|source| graph.ids.contains_key(source)) {
+                        crate::microphone::in_the_graph();
+                    }
                     let now = act(&graph, &current, &mut tried);
                     if now != recording {
                         recording = now;

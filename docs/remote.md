@@ -698,6 +698,17 @@ So the source is opened at startup and fed silence when there is nothing else to
 is the rule the virtual gamepad already follows, for the same reason: **a program reads the
 list of devices once.**
 
+**Where it cannot be made, it is tried once each time the session starts to send, and the log says
+why, once** (2026-12-23), in `pw-cat`'s own words. It used to be made again whenever a piece of sound
+found it gone: on a computer with no PipeWire that was twice a second for as long as a device sent its
+microphone, and each time the log said that applications would see a recording device. That is said now
+when the watcher below has read the device in the graph. One that did work, and then ends, is made
+again at once. It worked if it took some of the sound or was seen in the graph: with nobody recording
+it takes none. So with PipeWire restarted under systemd, which holds its socket meanwhile, the
+microphone is back when PipeWire is; if nobody was speaking it used to be gone until the host was
+restarted, since nothing records from a device it cannot see. Where nobody holds that socket the new
+one finds no PipeWire either, says so, and is left until a session next starts to send.
+
 **A device in the graph is not an open microphone in somebody's room.** The two questions stay
 separate. The source here is always present; the headset is only asked to *capture* while an
 application is actually recording, which is still what the graph watcher decides, and
