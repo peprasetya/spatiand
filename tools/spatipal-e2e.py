@@ -183,6 +183,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               film plays on, SpatiPal asked by voice answers, a frame loop turns), and draws at once
               when it is back; each program's processor time on show, away and back (SPP_OWN=<folder>
               runs another build's applications: master's, for a before)
+    listback  a window put away from the window list and shown again from it, the list open
+              throughout: the same window both times, as on the Deck, and drawn again at once
+    deckrecipe  the steps given to be run in the Deck's test room, as they are: SpatiLoupe put away
+              from its menu and shown again from the window list beside SpatiPal, `drawn` each time
     sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
               Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
@@ -3618,6 +3622,57 @@ def main():
             tick = os.sysconf("SC_CLK_TCK")
             return {k: round(100 * (cb.get(k, 0) - ca.get(k, 0)) / tick / (tb - ta), 1) for k in sorted(cb) if k in ca}
         print(f"      (processor, % of a core: on show {share(0, 1)}; away {share(2, 3)}; back {share(4, 5)})")
+
+    # ---- listback: a window put away from the window list and shown again from it, its highlight
+    # staying on the window it was on while the list stays open, as on the Deck (the test room
+    # made the list anew after each, and its highlight went back to the window after the one in
+    # front: the second X put away or showed another window). Three windows; the highlight moved
+    # down a row first, as a thumb working through the list moves it (on the row the list opens on
+    # the jump goes unseen), then the X twice on that row, then the list closed.
+    if want("listback"):
+        steps = start + ["wait:6", "drawn", "command:switcher", "wait:1", "control:down", "wait:1", "control:x", "wait:5", "drawn", "control:x", "wait:4", "drawn", "command:switcher", "wait:2", "drawn", "places"]
+        run("listback", steps, clients=("quill", "own:examples/notepad|NOTEPAD_TITLE=Notepad listed"))
+        r = results["listback"]
+        room = [l.split("] ", 1)[-1] for l in r["room"].splitlines()]
+        said = [l for l in room if l.startswith("menu: putting away") or l.startswith("menu: showing") or " is told it is " in l or " drew again " in l]
+        print(f"      (the room said: {said})")
+        put = [l.split("window ")[1] for l in room if l.startswith("menu: putting away window ")]
+        shown = [l.split("window ")[1] for l in room if l.startswith("menu: showing window ")]
+        check(f"listback: the X put a window away from the list, and the X again showed that one ({put}, {shown})", len(put) == 1 and shown == put)
+        away = [l.split('"')[1] for l in room if " is told it is away" in l]
+        back = [l.split('"')[1] for l in room if " is told it is shown again" in l]
+        again = [int(l.split("drew again ")[1].split(" ms")[0]) for l in room if " drew again " in l]
+        check(f"listback: it was told it is away and back, and drew again at once ({away}, {back}, {again} ms)", len(away) == 1 and back == away and again and again[0] < 1000)
+        last = [json.loads(l.split("places: ", 1)[1]) for l in room if l.startswith("places: ")]
+        check(f"listback: no window is put away at the end ({ {w['title']: w['hidden'] for w in (last[-1] if last else [])} })", bool(last) and not any(w["hidden"] for w in last[-1]))
+
+    # ---- deckrecipe: the steps given to be run in the Deck's test room, run here as they are --
+    # SpatiLoupe and SpatiPal open; SpatiLoupe put away from its own menu, its pictures read; shown
+    # again from the window list (the highlight is on it: the window after the one in front, which
+    # is SpatiPal's once SpatiLoupe is away), its pictures read again -- and the log's lines for it.
+    if want("deckrecipe"):
+        made = os.path.join(work, "deckrecipe-media")
+        os.makedirs(made, exist_ok=True)
+        picture = os.path.join(made, "harbour.png")
+        # A made-up picture: 64 by 48, one blue.
+        import struct, zlib
+        chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        rows = b"".join(b"\0" + bytes([40, 90, 160]) * 64 for _ in range(48))
+        open(picture, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 48, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        # (SpatiLoupe put beside the other, and the head turned to it: the windows open one in front
+        # of the other, and the bar aimed at was the one in front's.)
+        steps = "wait:15;window:SpatiLoupe;place:60;head:60,0;wait:2;drawn;roombar:more;roomclick;wait:1;roomrow:1;roomclick;wait:1;drawn;wait:8;drawn;head:0,0;command:switcher;wait:1;control:x;wait:1;command:switcher;wait:6;drawn;places".split(";")
+        run("deckrecipe", steps, clients=(f"own:spatiloupe|{picture}",))
+        room = [l.split("] ", 1)[-1] for l in results["deckrecipe"]["room"].splitlines()]
+        drawn = [json.loads(l.split("drawn: ", 1)[1]) for l in room if l.startswith("drawn: ")]
+        loupe = lambda d: next((w for w in d if "SpatiLoupe" in w["title"]), None)
+        print(f"      (the room said: {[l for l in room if ' is told it is ' in l or ' drew again ' in l or l.startswith('menu: ')]}; drawn: {[[(w['title'][:24], w['pictures'], w['hidden'], w['away']) for w in d] for d in drawn]})")
+        check(f"deckrecipe: SpatiLoupe is told it is away and draws nothing while it is ({loupe(drawn[2]) if len(drawn) > 2 else None})",
+              len(drawn) > 2 and (loupe(drawn[2]) or {}).get("away") is True and (loupe(drawn[2]) or {}).get("pictures") == 0 and any('SpatiLoupe" is told it is away' in l for l in room))
+        check(f"deckrecipe: shown again from the window list, it is told so and draws again at once ({[l for l in room if 'SpatiLoupe' in l and ('shown again' in l or 'drew again' in l)]})",
+              any('SpatiLoupe" is told it is shown again' in l for l in room) and any('SpatiLoupe" drew again' in l and int(l.split("drew again ")[1].split(" ms")[0]) < 1000 for l in room))
+        check(f"deckrecipe: and it is on show at the end, SpatiPal never away ({[(w['title'][:24], w['hidden'], w['away']) for w in (drawn[3] if len(drawn) > 3 else [])]})",
+              len(drawn) > 3 and all(not w["hidden"] and not w["away"] for w in drawn[3]) and not any('"Spati" is told it is away' in l for l in room))
 
     # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
     # test's own (its own home and ports) starts the made-up window, encodes it, and the room

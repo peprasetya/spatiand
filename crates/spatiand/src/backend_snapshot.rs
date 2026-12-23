@@ -1009,6 +1009,9 @@ pub fn run(
                         let mut pace = 0.5f32;
                         let mut dictation = crate::dictate::Dictation::default();
                         let mut describing: Option<std::sync::mpsc::Receiver<String>> = None;
+                        // How many windows had come and gone when the window list was last told
+                        // what there is: told again as they come and go, while it is open.
+                        let mut listed_with = (runtime.state.arrived_windows.len(), runtime.state.departed_windows.len());
                         for step in scripted_steps() {
                             let mut settle = pace;
                             match &step {
@@ -1213,6 +1216,8 @@ pub fn run(
                                                 runtime.state.focus_window(&window);
                                             }
                                         }
+                                        // A list open meanwhile is told again what there is, as
+                                        // the Deck's loop tells it after the assistant's too.
                                         spatiand_shell::ShellEvent::HideWindow { id, hidden } => {
                                             if let Some(window) = window_of(&runtime.state, id) {
                                                 if hidden {
@@ -1220,11 +1225,13 @@ pub fn run(
                                                 } else {
                                                     runtime.state.show_window(&window);
                                                 }
+                                                shell.refresh_windows(crate::remote::with_offered(runtime.state.open_windows()));
                                             }
                                         }
                                         spatiand_shell::ShellEvent::PinWindow { id, pinned } => {
                                             if let Some(window) = window_of(&runtime.state, id) {
                                                 runtime.state.pin_window(&window, pinned);
+                                                shell.refresh_windows(crate::remote::with_offered(runtime.state.open_windows()));
                                             }
                                         }
                                         event => log::info!("assist: the shell would be asked {event:?}"),
@@ -1246,6 +1253,16 @@ pub fn run(
                                 display.dispatch_clients(&mut runtime.state)?;
                                 display.flush_clients()?;
                                 event_loop.dispatch(Some(std::time::Duration::from_millis(16)), runtime)?;
+                                // A window list on show is stale the moment a window comes or goes,
+                                // or a host offers one: told again, the highlight where it was, as
+                                // the Deck's loop tells it (`backend_drm`). (Nothing here empties
+                                // the lists of windows come and gone, but where the sound does,
+                                // on the Mac and the phone: how many there are is what is looked at.)
+                                let came_went = (runtime.state.arrived_windows.len(), runtime.state.departed_windows.len());
+                                if (came_went != listed_with || crate::remote::offered_changed()) && shell.mode() == spatiand_shell::Mode::Switcher {
+                                    shell.refresh_windows(crate::remote::with_offered(runtime.state.open_windows()));
+                                }
+                                listed_with = came_went;
                                 snap_sound.tick(&mut runtime.state);
                                 crate::dmabuf::settle(&mut runtime.state, &mut renderer);
                                 crate::window::apply_resize_anchors(&mut runtime.state);
@@ -2834,11 +2851,16 @@ impl Session {
                         } else {
                             room.state.show_window(&window);
                         }
+                        // The list stays open, told again what there is with the highlight where
+                        // it was, as the Deck's loop tells it (`backend_drm`): it was made anew,
+                        // the highlight on the window after the one in front, and the next X put
+                        // away or showed another window than the one just put away.
+                        room.shell.refresh_windows(crate::remote::with_offered(room.state.open_windows()));
                     }
+                    // A window asked to close goes when its application says (and may ask first);
+                    // the list is told as it goes, by the loop (`listed_with`), as the Deck's is.
                     _ => log::info!("menu: no window {id}"),
                 }
-                // The list stays open and is told again what there is, as the loops tell it.
-                room.shell.set_windows(room.state.open_windows());
             }
             ShellEvent::FocusWindow(id) => {
                 let window = room.state.space.elements().find(|w| room.state.layout.id_of(w) == Some(id)).cloned();
