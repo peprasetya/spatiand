@@ -1663,7 +1663,7 @@ fn check() {
         let uinput = std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok();
         println!(
             "  the controller, as a gamepad here:  {}",
-            if uinput { "yes" } else { "no -- /dev/uinput cannot be written to by this account" }
+            if uinput { "yes" } else { "no -- /dev/uinput cannot be written to by this account: README.txt, \"The controller\"" }
         );
     }
 }

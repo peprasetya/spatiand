@@ -44,7 +44,8 @@ applications** it also needs:
   * PipeWire **0.3.52 or later** and its tools (`pw-record`, `pw-cat`, `pw-dump`),
     for sound. Ubuntu 22.04's is older: applications play on that computer itself.
   * Xwayland, for applications that speak only X11.
-  * Write access to `/dev/uinput`, for the controller to be a gamepad there.
+  * Write access to `/dev/uinput`, for the controller to be a gamepad there: see
+    "The controller", below.
 
 The installer says which of these this computer has. A computer with none of
 them — a server with no GPU — installs and runs the same.
@@ -77,6 +78,23 @@ machine in another room — once, with your password:
 
 And let your account use the GPU while nobody is, if this system does not: see
 "What you need". `spatiand-host --check` says whether that is to be done here.
+
+The controller
+--------------
+
+The controller in your hands is a gamepad for the applications here: the host
+makes one, through `/dev/uinput`. Most systems keep that for root, or for whoever
+is logged in at the computer's own screen. To let your account, whoever is logged
+in, once, with your password:
+
+    sudo groupadd --system spatiand-pad
+    sudo usermod -aG spatiand-pad $USER
+    printf '%s\n' 'KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="spatiand-pad", MODE="0660", OPTIONS+="static_node=uinput"' 'SUBSYSTEM=="input", ATTRS{name}=="Spatiand Gamepad*", GROUP="spatiand-pad", MODE="0660"' | sudo tee /etc/udev/rules.d/70-spatiand-pad.rules
+
+Then restart the computer. The first rule lets the host make the gamepad, and
+the second lets the applications read it. It is a group of its own because who
+may write there can make a keyboard as well, and type; and not the system's
+`input`, whose members can read every keyboard.
 
 Links
 -----
