@@ -22,6 +22,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use spatiand_platform::pipewire::raw;
 use spatiand_stream::audio::{channels_for, frame_bytes, is_silent, positions, RATE};
@@ -29,6 +30,10 @@ use spatiand_stream::App;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::net::ToSession;
+
+/// How long after it was made a sink is in the audio graph for the application that is to play into it. One that
+/// looks for it sooner plays on this computer.
+const UNTIL_THERE: Duration = Duration::from_millis(200);
 
 /// Ten milliseconds of sound: what is read and sent at a time.
 fn chunk_bytes(channels: u16) -> usize {
@@ -75,35 +80,39 @@ impl Sounds {
         self.attached.store(attached, Ordering::Relaxed);
     }
 
-    /// Make sure `app` has a sink, and say what to put in its environment so it plays there.
-    /// Empty when there is no way to catch its sound; it then plays wherever it would have.
-    pub fn prepare(&mut self, app: &App) -> Vec<(String, String)> {
-        if self.unavailable {
-            return Vec::new();
-        }
-        let node = sink_name(&app.id);
+    /// Make sure `app` has a sink. Where that has only just been made: when the application is to be
+    /// started, so that the sink is there for it. Nobody waits for that here: this is the main loop.
+    pub fn prepare(&mut self, app: &App) -> Option<Instant> {
         let alive = self
             .sinks
             .get_mut(&app.id)
             .is_some_and(|(_, child)| matches!(child.try_wait(), Ok(None)));
-        if !alive {
-            match self.start(app, &node) {
-                Ok(child) => {
-                    self.sinks.insert(app.id.clone(), (app.clone(), child));
-                    // Long enough for the node to be in the graph before the application
-                    // looks for it; one that is not there yet sends the app to the default.
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
-                Err(e) => {
-                    log::warn!(
-                        "sound: could not start pw-record ({e}); applications here will play \
-                         on this computer instead of in the headset"
-                    );
-                    self.unavailable = true;
-                    return Vec::new();
-                }
+        if alive || self.unavailable {
+            return None;
+        }
+        match self.start(app, &sink_name(&app.id)) {
+            Ok(child) => {
+                self.sinks.insert(app.id.clone(), (app.clone(), child));
+                Some(Instant::now() + UNTIL_THERE)
+            }
+            Err(e) => {
+                log::warn!(
+                    "sound: could not start pw-record ({e}); applications here will play \
+                     on this computer instead of in the headset"
+                );
+                self.unavailable = true;
+                None
             }
         }
+    }
+
+    /// What to put in the environment of the application with this id so it plays into its sink. Empty
+    /// when there is no way to catch its sound; it then plays wherever it would have.
+    pub fn environment(&self, app: &str) -> Vec<(String, String)> {
+        if self.unavailable || !self.sinks.contains_key(app) {
+            return Vec::new();
+        }
+        let node = sink_name(app);
         vec![
             ("PULSE_SINK".into(), node.clone()),
             (
@@ -264,7 +273,10 @@ mod tests {
         let (out, _session) = tokio::sync::mpsc::unbounded_channel();
         let mut sounds = Sounds::new(out);
         sounds.program = "true";
-        sounds.prepare(&App::new(app, app, "/bin/true"));
+        assert!(sounds.environment(app).is_empty(), "it has no sink yet");
+        let there = sounds.prepare(&App::new(app, app, "/bin/true")).expect("its sink has only just been made");
+        assert!(there > Instant::now(), "the main loop has waited for the sink");
+        assert_eq!(sounds.environment(app)[0], ("PULSE_SINK".into(), format!("spatiand-host.{app}")));
         let ended = move |sounds: &Sounds| {
             let pid = sounds.sinks[app].1.id();
             // SAFETY: waits for this test's own child to end, and leaves it to be collected.
@@ -289,6 +301,13 @@ mod tests {
         assert_ne!(second, first, "one that was in the graph is not made again");
         sounds.collect();
         assert_eq!(ended(&sounds), second, "the next, which never was, is made again");
+        // Asked for again, it is.
+        let ends = App::new("ends", "Ends", "/bin/true");
+        assert!(sounds.prepare(&ends).is_some());
+        // Where there is no such program the application is started at once, and plays here.
+        sounds.program = "/there/is/none";
+        ended(&sounds);
+        assert_eq!((sounds.prepare(&ends), sounds.environment("ends")), (None, Vec::new()));
     }
 
     #[test]
@@ -299,6 +318,7 @@ mod tests {
             sounds.met();
             let next = ended(&sounds);
             assert_ne!(next, last, "not tried");
+            assert_eq!(sounds.environment("early").len(), 2, "its application, whose start is put off, is not to play into it");
             sounds.collect();
             assert_eq!(ended(&sounds), next, "tried more than once");
             last = next;
@@ -321,7 +341,7 @@ mod tests {
         crate::apps::stand_in(&older, "#!/bin/sh\nfor word; do case $word in --raw) exit 1;; --version) exit 0;; esac; done\nexec sleep 30\n");
         let (mut sounds, _) = with_a_sink_that_ends("before-it");
         sounds.program = Box::leak(older.display().to_string().into_boxed_str());
-        assert_eq!(sounds.prepare(&App::new("older", "Older", "/bin/true")).len(), 2);
+        assert!(sounds.prepare(&App::new("older", "Older", "/bin/true")).is_some());
         let sink = &mut sounds.sinks.get_mut("older").expect("it is there").1;
         assert!(matches!(sink.try_wait(), Ok(None)), "it has ended");
         let _ = std::fs::remove_file(older);
@@ -332,10 +352,11 @@ mod tests {
         let (mut sounds, _) = with_a_sink_that_ends("before");
         let next = App::new("next", "Next", "/bin/true");
         sounds.program = "/nowhere/pw-record";
-        assert_eq!(sounds.prepare(&next), []);
+        assert_eq!((sounds.prepare(&next), sounds.environment("next")), (None, vec![]));
         // PipeWire is installed, and is there.
         sounds.program = "true";
         sounds.met();
-        assert_eq!(sounds.prepare(&next).len(), 2);
+        assert!(sounds.prepare(&next).is_some());
+        assert_eq!(sounds.environment("next").len(), 2);
     }
 }

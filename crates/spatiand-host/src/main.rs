@@ -532,7 +532,11 @@ fn run_host(
     if let Some(id) = &options.run {
         match library.served.get(id) {
             Some(app) => {
-                let sound = host.sounds.as_mut().map(|s| s.prepare(app)).unwrap_or_default();
+                // Nobody else waits yet.
+                if let Some(until) = host.sounds.as_mut().and_then(|s| s.prepare(app)) {
+                    std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                }
+                let sound = host.sounds.as_ref().map(|s| s.environment(&app.id)).unwrap_or_default();
                 let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
                 let key = host.keys.cut(&app.id);
                 let launched = apps::launch(app, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut(), key.as_deref())?;
@@ -1042,6 +1046,17 @@ fn run_host(
             }
         }
 
+        // --- what was asked for a moment ago ---
+        let due: Vec<_> = host.put_off.extract_if(.., |one| one.until <= Instant::now()).collect();
+        for state::PutOff { app, client, ended, .. } in due {
+            let started = match library.served.get(&app) {
+                _ if ended => Err(format!("{app} was ended before it had started")),
+                None => Err(format!("{app} is not in the catalogue")),
+                Some(entry) => launch_app(&mut host, entry),
+            };
+            say_what_came_of(&app, started, client, control.as_ref());
+        }
+
         // --- what a terminal asked for ---
         if let Some(control) = &control {
             for asked in control.poll() {
@@ -1067,9 +1082,8 @@ fn run_host(
                         log::info!("pairing is open for {} seconds", pair::PAIRING_WINDOW.as_secs());
                     }
                     control::Asked::Launch { client, app } => {
-                        match start_app(&mut host, &library.served, &app) {
-                            Ok(()) => control.tell(client, &format!("launched {app}")),
-                            Err(e) => control.tell(client, &format!("failed {e}")),
+                        if let Some(started) = start_app(&mut host, &library.served, &app, Some(client)) {
+                            say_what_came_of(&app, started, Some(client), Some(control));
                         }
                     }
                     control::Asked::List { client } => {
@@ -1552,7 +1566,8 @@ fn kill_app(host: &mut state::Host, app: &str) -> usize {
         // SAFETY: a signal to a process group this host created.
         unsafe { libc::kill(-pid, libc::SIGKILL) };
     }
-    groups.len()
+    let put_off = host.put_off.iter_mut().filter(|one| one.app == app).map(|one| one.ended = true).count();
+    groups.len() + put_off
 }
 
 /// Where the host's sockets go -- the one applications draw to, the one `--pair` asks a running
@@ -1713,22 +1728,44 @@ fn would_answer_the_portal(shows_applications: bool, has_opener: bool, portal: i
 /// A session asks for what it wants to see, and on a reconnection it asks again: it cannot
 /// know what is already running here. Starting a second copy is the wrong answer, because the
 /// point of the host owning the application is that there is one of it.
-fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str) -> Result<(), String> {
+///
+/// `None`: it is put off until its sink is there, and what comes of it is said then, to this client of the host's own
+/// socket if that is who asks.
+fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str, client: Option<u64>) -> Option<Result<(), String>> {
     if host.windows.iter().any(|w| w.app == app) {
         log::info!("{app} is already running; showing the one that is");
-        return Ok(());
+        return Some(Ok(()));
     }
     // **Nor while the one already asked for is on its way.** Running was judged by windows
     // alone, and an application has none for its first second or several: a session that asked,
     // lost the link and asked again on coming back -- or a launcher pressed twice -- got two.
-    if still_starting(host.starting.get(app).map(|(_, at)| at.elapsed())) {
+    let put_off = host.put_off.iter_mut().find(|one| one.app == app).map(|one| one.ended = false).is_some();
+    if put_off || still_starting(host.starting.get(app).map(|(_, at)| at.elapsed())) {
         log::info!("{app} is already starting; waiting for the one that is");
-        return Ok(());
+        return Some(Ok(()));
     }
-    let entry = catalog
-        .get(app)
-        .ok_or_else(|| format!("{app} is not in the catalogue"))?;
-    let mut sound = host.sounds.as_mut().map(|s| s.prepare(entry)).unwrap_or_default();
+    let Some(entry) = catalog.get(app) else { return Some(Err(format!("{app} is not in the catalogue"))) };
+    if let Some(until) = host.sounds.as_mut().and_then(|s| s.prepare(entry)) {
+        host.put_off.push(state::PutOff { app: app.to_string(), until, client, ended: false });
+        return None;
+    }
+    Some(launch_app(host, entry))
+}
+
+/// Say to whoever asked for an application that it has been started, or why not: a client of the host's own socket,
+/// or the log of a session's.
+fn say_what_came_of(app: &str, started: Result<(), String>, client: Option<u64>, control: Option<&control::Control>) {
+    match (client.zip(control), started) {
+        (Some((client, control)), Ok(())) => control.tell(client, &format!("launched {app}")),
+        (Some((client, control)), Err(e)) => control.tell(client, &format!("failed {e}")),
+        (None, Ok(())) => {}
+        (None, Err(e)) => log::warn!("a session asked for {app}: {e}"),
+    }
+}
+
+/// Start this now.
+fn launch_app(host: &mut state::Host, entry: &spatiand_stream::App) -> Result<(), String> {
+    let mut sound = host.sounds.as_ref().map(|s| s.environment(&entry.id)).unwrap_or_default();
     // And where to listen, which is the headset's own microphone once a session sends it. The
     // name is in the environment whether or not anything is arriving yet: an application reads
     // it once, at startup, and the buddy may start speaking later. See `microphone`.
@@ -1744,7 +1781,7 @@ fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str) -> Result<(),
     let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
     let key = host.keys.cut(&entry.id);
     let launched = apps::launch(entry, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut(), key.as_deref())
-        .map_err(|e| format!("could not start {app}: {e}"))?;
+        .map_err(|e| format!("could not start {}: {e}", entry.id))?;
     host.started.insert(launched.pid as i32, entry.id.clone());
     host.starting.insert(entry.id.clone(), (launched.pid as i32, Instant::now()));
     if let Some(links) = host.links.as_mut() {
@@ -2074,8 +2111,8 @@ fn said(
             host.event_clock = spatiand_stream::EventClock::default();
         }
         Says::Launch { app } => {
-            if let Err(e) = start_app(host, catalog, &app) {
-                log::warn!("a session asked for {app}: {e}");
+            if let Some(started) = start_app(host, catalog, &app, None) {
+                say_what_came_of(&app, started, None, None);
             }
         }
         Says::Input { window, input } => {

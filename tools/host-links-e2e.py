@@ -2402,12 +2402,14 @@ def inside(work, folder, run, only):
         """More asked of the host itself than anybody has to ask, over its own socket, by programs that read no
         answer. Its main loop, which sends the pictures, goes on as if nobody did."""
         buses = Buses(rig, "/run/user/%d/flooded" % rig.uid, theirs=False)
-        # Its home and its log in memory: the rig's own folder may be on another computer, which answers when it likes.
+        # Its home, its log and all that it looks through for a browser on this computer's own disk or in its memory: the
+        # rig's folder may be on another one, which answers when it likes.
         home = os.path.join(buses.runtime, "home")
         write(os.path.join(home, ".config", "spatiand-host", "apps.toml"),
-              '[[app]]\nid = "short"\nname = "Short"\nexec = "/bin/sleep"\nargs = ["0.01"]\n')
+              "".join('[[app]]\nid = "%s"\nname = "%s"\nexec = "/bin/sleep"\nargs = ["%s"]\n' % one for one in (("short", "Short", "0.01"), ("long", "Long", "600"))))
         host, log = rig.other_host("flooded", buses, dict(
-            rig.base_env(home, buses.runtime), RUST_LOG="info,spatiand_host=debug", **buses.env()), log=os.path.join(home, "log"), memory=1 << 30)
+            rig.base_env(home, buses.runtime), PATH="/usr/bin:/bin", XDG_DATA_DIRS="/usr/share", RUST_LOG="info,spatiand_host=debug", **buses.env()),
+            log=os.path.join(home, "log"), memory=1 << 30)
         control = os.path.join(buses.runtime, "spatiand-host", "control")
 
         def turns(mark):
@@ -2450,10 +2452,33 @@ def inside(work, folder, run, only):
                          ("MUCH", "for something without an end"), ("silent", "for nothing, and stay")):
             check("twenty who ask %s, over and over, and read no answer -> somebody else is answered at once, the loop's turns are as short, and the host is no larger" % of,
                   *meanwhile(4, 5, what))
-        # (With no PipeWire here each start holds the loop for the fifth of a second that it gives the application's
-        # sound to be there, and for as long as the start itself takes, whoever asks for it.)
-        check("... and an application to be started and ended -> somebody else waits for one of those at most",
-              *meanwhile(4, 5, "launch short\\nkill short\\n", turn=1000, wait=1.2))
+        check("... and to start an application and to end it, whose sound has to have the time to be there first",
+              *meanwhile(4, 5, "launch short\\nkill short\\n"))
+        # What comes of a start is said when it has come, to each who asked, and there is one of it.
+        def all_at_once(*lines):
+            said_, asking = {}, []
+            for n, line in enumerate(lines):
+                asking.append(threading.Thread(target=lambda n=n, line=line: said_.update({n: rig.ask(line, control=control)})))
+                asking[-1].start()
+                time.sleep(0.03)
+            for one in asking:
+                one.join()
+            return [said_[n] for n in range(len(lines))]
+        got = all_at_once("launch long", "kill long")
+        running = rig.ask("running", control=control)
+        check("an application that is ended before it has started -> it is not started, and whoever asked for it is told so",
+              got == ["failed long was ended before it had started", "done"] and "long" not in running, (got, running))
+        got = all_at_once("launch long", "kill long", "launch long")
+        running = rig.ask("running", control=control)
+        check("... and asked for again meanwhile -> it is, once",
+              got == ["launched long", "done", "launched long"] and len([line for line in running.splitlines() if " long " in line]) == 1, (got, running))
+        got = [rig.ask(line, control=control) for line in ("launch long", "kill long")]
+        until = time.time() + 5
+        while "long" in rig.ask("running", control=control) and time.time() < until:
+            time.sleep(0.02)
+        got += [rig.ask(line, control=control) for line in ("kill long", "launch none")]
+        check("... and one that runs, one that has been ended, and one that there is not -> each is said as before",
+              got == ["launched long", "done", "failed long is not running", "failed none is not in the catalogue"], got)
         # More of them than there may be, by eight programs.
         opened, answered = lambda: len(os.listdir("/proc/%d/fd" % host.pid)), lambda: rig.ask("list", control=control) == "end"
         had, most, until = opened(), 0, time.time() + 3

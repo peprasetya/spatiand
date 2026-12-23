@@ -1917,9 +1917,8 @@ that is in a sandbox. So:
   that does not read. **Whoever goes over that is hung up on**, and an application's link then opens on that
   computer, as where no host answers. With twenty who ask all the time and read nothing, somebody else is
   answered in about a hundredth of a second, the loop's longest turn is under a millisecond as with nobody
-  asking, and the host is not twenty megabytes larger. An application's start is another matter, whoever asks
-  for it: it holds the loop for as long as starting a program takes, and for a fifth of a second more for its
-  sound to be there, where that is its first start or there is no PipeWire;
+  asking (five where it is applications that they have started and ended), and the host is not twenty
+  megabytes larger;
 - *nor does anybody by what they hand over*. A message can bring descriptors, and whoever closes the last of
   one ends what it stands for, which takes as long as its sender likes: a socket made to linger, a file of a
   file system of theirs. So another thread closes them, and has a socket not linger first

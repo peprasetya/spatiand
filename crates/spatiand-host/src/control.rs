@@ -366,6 +366,9 @@ struct Told {
     lines: Vec<u8>,
     /// Those before these are being written.
     writing: bool,
+    /// What it asked last is answered in a moment, and what it asks next is not read before that: its answers come
+    /// in the order of its questions.
+    due: bool,
     /// It is hung up on.
     over: bool,
 }
@@ -390,6 +393,7 @@ impl Client {
             drop(told);
             self.hang_up();
         } else if !told.over {
+            told.due = false;
             told.lines.extend_from_slice(line.as_bytes());
             told.lines.push(b'\n');
             self.changed.notify_all();
@@ -418,7 +422,7 @@ impl Client {
 
     /// Wait until all is written that it was told, for no longer than this. Whether it is.
     fn has_been_given_all(&self, within: Duration) -> bool {
-        let unread = |told: &mut Told| !told.over && (told.writing || !told.lines.is_empty());
+        let unread = |told: &mut Told| !told.over && (told.due || told.writing || !told.lines.is_empty());
         let (told, late) = self.changed.wait_timeout_while(held(&self.told), within, unread).unwrap_or_else(PoisonError::into_inner);
         !told.over && !late.timed_out()
     }
@@ -456,7 +460,11 @@ impl Client {
                 "running" => self.asks_what_runs(number, asks),
                 "clipboard" => self.asks_for_the_clipboard(number, asks),
                 _ => match question(number, self.process, word, rest.trim()) {
-                    Some(Ok(asked)) => asks.ask(asked),
+                    Some(Ok(asked)) => {
+                        // An application is started when its sink is there for it.
+                        held(&self.told).due = matches!(asked, Asked::Launch { .. });
+                        asks.ask(asked)
+                    }
                     Some(Err(why)) => {
                         self.tell(&format!("failed {why}"));
                         true
@@ -751,6 +759,24 @@ mod tests {
         let mut lines = BufReader::new(reads).lines().map(Result::unwrap);
         assert_eq!(lines.next().unwrap(), "window 3 chrome a title end ");
         assert_eq!(lines.next().unwrap(), "\u{e9}".repeat(TOLD));
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    #[test]
+    fn a_start_is_answered_before_the_next_question_is_put() {
+        let (control, socket) = control("start");
+        let asks = asks(&socket, b"launch chrome\nlist\n");
+        assert!(matches!(next(&control), Asked::Launch { client: 1, app } if app == "chrome"));
+        // Its sound is given the time to be there.
+        for _ in 0..50 {
+            assert_eq!(control.poll().count(), 0, "the next question came first");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        control.tell(1, "launched chrome");
+        assert!(matches!(next(&control), Asked::List { client: 1 }));
+        control.tell(1, "end");
+        let mut lines = BufReader::new(asks).lines().map(Result::unwrap);
+        assert_eq!((lines.next().unwrap(), lines.next().unwrap()), ("launched chrome".into(), "end".into()));
         let _ = std::fs::remove_file(&socket);
     }
 

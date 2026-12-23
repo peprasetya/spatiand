@@ -85,6 +85,17 @@ pub struct Tracked {
     pub last_commit: Option<std::time::Instant>,
 }
 
+/// An application that was asked for, and is started when its sink has had the time to be there: the main loop
+/// goes on meanwhile. See `start_app` in `main.rs`.
+pub struct PutOff {
+    pub app: String,
+    pub until: std::time::Instant,
+    /// Who asked at the host's own socket, and is told what has come of it.
+    pub client: Option<u64>,
+    /// It was asked to be ended first.
+    pub ended: bool,
+}
+
 pub struct Host {
     pub display_handle: DisplayHandle,
     pub running: bool,
@@ -133,6 +144,8 @@ pub struct Host {
     /// catalogue id, until its first window opens or the process ends. What makes a second
     /// request for one of them, in that gap, not a second copy; see `start_app` in `main.rs`.
     pub starting: HashMap<String, (i32, std::time::Instant)>,
+    /// Applications to be started in a moment.
+    pub put_off: Vec<PutOff>,
     /// Each launched application's own sink, when there is a network to send sound to.
     pub sounds: Option<crate::audio::Sounds>,
     /// A read-only descriptor onto the head-pose ring, handed to each application that takes
@@ -328,6 +341,7 @@ impl Host {
             keys: whose::Keys::default(),
             asked_about: Vec::new(),
             starting: HashMap::new(),
+            put_off: Vec::new(),
             sounds: None,
             pose_fd: None,
             xr_channels: Vec::new(),
