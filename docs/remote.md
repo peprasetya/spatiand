@@ -716,9 +716,12 @@ application is actually recording, which is still what the graph watcher decides
 second on a pipe inside one machine while an application records, nothing while none does, and
 nothing on the link.
 
-Nothing is left behind. `pw-cat` reads a pipe the host holds, so when the host goes the pipe
-closes and it leaves with it, rather than staying in the desktop's sound menu as a microphone
-that hears nothing.
+Nothing is left behind in the desktop's sound menu, neither this nor an application's sink: the
+kernel ends their programs when the host goes, however it goes (2026-12-23, `goes_with_the_host`).
+That the pipe between them closes was taken to do it and does not, since nothing is read from it
+while nobody records and nothing written while nothing plays: a host that was stopped by hand left a
+microphone that hears nothing, and one that was killed its sinks as well. (Under systemd the service's
+stop ends whatever the host leaves.)
 
 **An application still has to choose it.** Firestorm reads its capture list at startup and
 when its voice preferences open, so it wants a fresh launch and then *Preferences → Sound &

@@ -12,12 +12,13 @@
 //! of the capture side, with nothing linked into the host and nothing to install on any
 //! desktop that runs PipeWire. It lives as long as the host does, and goes when the host goes —
 //! a sink left behind by a crash would be a device in the desktop's sound menu that plays into
-//! nothing.
+//! nothing. See [`goes_with_the_host`].
 //!
 //! Silence is dropped here, so an app that is not playing costs nothing on the link.
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -121,7 +122,7 @@ impl Sounds {
              \"{description}\" audio.position = [ {} ] }}",
             positions(channels)
         );
-        let mut child = Command::new("pw-record")
+        let mut child = goes_with_the_host(&mut Command::new("pw-record"))
             .args([
                 "--raw",
                 "--format",
@@ -180,6 +181,22 @@ impl Drop for Sounds {
     }
 }
 
+/// Have a device's program go when the host goes, however that is: the kernel tells it to end once
+/// the thread that started it has gone, which must be one that stays for as long as it is wanted.
+///
+/// That its pipe closes does not see to it. `pw-record` writes nothing while nothing plays into it,
+/// and `pw-cat` never looks at what it reads while nobody records: each stayed in the desktop's
+/// sound menu after a host that was killed, and the microphone after one that was only stopped.
+pub fn goes_with_the_host(command: &mut Command) -> &mut Command {
+    // SAFETY: one system call between fork and exec, on nothing but the new process.
+    unsafe {
+        command.pre_exec(|| match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        })
+    }
+}
+
 /// The sink's name in the audio graph.
 pub fn sink_name(app: &str) -> String {
     let safe: String = app
@@ -192,6 +209,15 @@ pub fn sink_name(app: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_in_the_sound_menu_goes_with_the_host() {
+        use std::os::unix::process::ExitStatusExt;
+        // To the kernel it has gone when the thread that started the program has.
+        let host = std::thread::spawn(|| goes_with_the_host(Command::new("sleep").arg("10")).spawn().unwrap());
+        let how = host.join().unwrap().wait().unwrap();
+        assert_eq!(how.signal(), Some(libc::SIGTERM), "{how}");
+    }
 
     #[test]
     fn a_sinks_program_that_has_ended_does_not_stay_behind() {

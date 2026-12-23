@@ -34,9 +34,9 @@
 //! environment, and by moving the stream when an application picks its own device — see
 //! [`crate::route`].
 //!
-//! There is nothing to clean up. `pw-cat` reads from a pipe this process holds, so when the
-//! host goes the pipe closes, `pw-cat` sees the end of its input and leaves with it. A source
-//! left behind would be a microphone in the desktop's sound menu that hears nothing.
+//! It goes when the host goes, however that is: see [`crate::audio::goes_with_the_host`]. A source
+//! left behind would be a microphone in the desktop's sound menu that hears nothing, and of the
+//! same name as the next host's.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -46,6 +46,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use spatiand_stream::audio::RATE;
+
+use crate::audio::goes_with_the_host;
 
 /// What applications here record from.
 pub const NODE: &str = "spatiand-host.microphone";
@@ -257,7 +259,7 @@ impl Source {
     /// One source, until it ends: how much it took, and how it ended. Nothing if it is the
     /// microphone that has gone.
     fn run(&self, rate: u32, channels: u16, waiting: &Receiver<Vec<u8>>) -> std::io::Result<Option<(usize, String)>> {
-        let mut child = (self.program)(rate, channels).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        let mut child = goes_with_the_host(&mut (self.program)(rate, channels)).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
         let (stdin, stderr) = (child.stdin.take().expect("piped"), child.stderr.take().expect("piped"));
         // Read as they come, so that it never waits for room to say something.
         let words = std::thread::spawn(move || words(stderr));
