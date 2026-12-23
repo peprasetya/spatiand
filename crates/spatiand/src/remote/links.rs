@@ -6,7 +6,7 @@
 //! * **Its way back** (2): a link whose sign-in comes back to `http://localhost:PORT` on the host
 //!   arrives with those ports (`HostMessage::OpenLink`'s `back`). For ten minutes this device
 //!   listens on its own loopback at each, and carries every connection made there to the host
-//!   over a two-way stream of the session's link ([`Listening`], `spatiand_stream::way_back`): the
+//!   over a two-way stream of the session's link ([`Ways`], `spatiand_stream::way_back`): the
 //!   sign-in runs in SpatiMesh here, and the application there still gets its answer. A port in
 //!   use here, and the link is opened on the host instead.
 //! * **A row to open it on its computer instead** (4): for fifteen minutes after an application
@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use spatiand_stream::way_back::{self, CONNECTIONS_PER_LINK, LINKS_AT_ONCE, LOWEST_PORT, MOST_PORTS, OPEN_FOR};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// How long a window's menu offers to open its application's last link on its computer.
 pub const ROW_FOR: Duration = Duration::from_secs(15 * 60);
@@ -38,11 +39,72 @@ pub enum Refused {
     Ports,
 }
 
+/// **The ways back of one session's links**, asked for one link after the other, as they came, in a task of
+/// their own: a port can take a moment to [answer](ANSWERS_WITHIN), and nothing else of the session is to wait
+/// for that -- not its pictures and keys, nor a host's word that it is being stopped, for which a host gives
+/// a session one second.
+pub struct Ways {
+    asks: UnboundedSender<Ask>,
+    answers: UnboundedReceiver<Result<(), Refused>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+enum Ask {
+    Listen(u32, Vec<u16>),
+    Close(u32),
+}
+
+impl Ways {
+    pub fn new(connection: quinn::Connection) -> Self {
+        let (asks, mut asked) = unbounded_channel();
+        let (answer, answers) = unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut listening = Listening::default();
+            while let Some(ask) = asked.recv().await {
+                let listened = match ask {
+                    Ask::Listen(_, ports) if ports.is_empty() => Ok(()),
+                    Ask::Listen(id, ports) => listening.listen(id, &ports, &connection).await,
+                    Ask::Close(id) => {
+                        listening.close(id);
+                        continue;
+                    }
+                };
+                let _ = answer.send(listened);
+            }
+        });
+        Ways { asks, answers, task }
+    }
+
+    /// Listen for link `id`'s way back at `ports`, if it has any: [`Self::listened`] says how that went.
+    pub fn listen(&self, id: u32, ports: Vec<u16>) {
+        let _ = self.asks.send(Ask::Listen(id, ports));
+    }
+
+    /// Link `id` is opened on the host instead: what is listening for it is let go of.
+    pub fn close(&self, id: u32) {
+        let _ = self.asks.send(Ask::Close(id));
+    }
+
+    /// Whether the ways back could be had of the link asked for longest ago: one answer for each, in order.
+    pub async fn listened(&mut self) -> Result<(), Refused> {
+        match self.answers.recv().await {
+            Some(listened) => listened,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+impl Drop for Ways {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 /// The ways back being listened for on one connection to a host, by the link they are for. Let
 /// go of -- every listener closed -- when a link is opened on the host instead, when its time is
 /// up, and when the connection ends and this goes with it.
 #[derive(Default)]
-pub struct Listening {
+struct Listening {
     links: std::collections::HashMap<u32, Vec<Way>>,
 }
 
@@ -68,7 +130,7 @@ impl Listening {
     /// loopback -- for [`OPEN_FOR`]; every connection taken there is carried to the same port of
     /// the host's over `connection`. Nothing is listened at if any port cannot be, and nothing for
     /// a host that asks for what its own rule does not let it ask for: this end holds it to that.
-    pub async fn listen(&mut self, id: u32, ports: &[u16], connection: &quinn::Connection) -> Result<(), Refused> {
+    async fn listen(&mut self, id: u32, ports: &[u16], connection: &quinn::Connection) -> Result<(), Refused> {
         if ports.len() > MOST_PORTS || ports.iter().any(|port| *port < LOWEST_PORT) {
             return Err(Refused::Ports);
         }
@@ -111,8 +173,7 @@ impl Listening {
         Ok(())
     }
 
-    /// Link `id` is opened on the host instead: what was listening for it is let go of.
-    pub fn close(&mut self, id: u32) {
+    fn close(&mut self, id: u32) {
         for way in self.links.remove(&id).into_iter().flatten() {
             way.task.abort();
         }
@@ -168,9 +229,12 @@ async fn loopbacks(port: u16) -> Result<Vec<Listener>, Refused> {
     Ok(at)
 }
 
-/// How long a port of this device's loopback is given to answer: its system answers for it at once,
-/// whatever the program there is doing.
-const ANSWERS_WITHIN: Duration = Duration::from_millis(100);
+/// How long a port of this device's loopback is given to answer or to refuse. The system does either for
+/// it, whatever the program there is doing, and as a rule at once; nothing more is waited for then. On a
+/// machine that has too much to do it can be late, and a refusal that was not waited for would keep the link
+/// on the host. So it has as long as to be asked once more: a connection that hears nothing is tried again
+/// by the system after a second (RFC 6298). Only a port that says nothing at all takes all of it.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 
 /// Whether anything answers at `port` of either of this device's loopbacks: takes a connection in,
 /// or resets it, or says nothing at all, as a program does that has as many waiting as it lets wait.
@@ -314,6 +378,7 @@ mod tests {
 
     #[test]
     fn a_port_in_use_here_keeps_the_ways_back_closed() {
+        let _alone = alone();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             // What is listening already, as another program on the device would be.
@@ -357,6 +422,7 @@ mod tests {
 
     #[test]
     fn a_sign_in_begun_again_has_its_port_while_programs_are_started() {
+        let _alone = alone();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let own = OwnPort::new();
@@ -375,6 +441,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))] // (See `Listener`.)
     #[test]
     fn a_port_of_nobodys_is_had_while_programs_are_started() {
+        let _alone = alone();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let own = OwnPort::new();
@@ -387,6 +454,48 @@ mod tests {
         });
     }
 
+    /// A listener that is full says nothing to one more, and this one is closed while that is still waiting. So
+    /// what it hears is a refusal, a second after it asked: the system's own, as late as a machine with too
+    /// much to do might give it.
+    #[test]
+    fn a_port_that_is_refused_late_is_nobodys() {
+        let _alone = alone();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let full = full().await;
+            let port = full.0.local_addr().unwrap().port();
+            let closed = async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                drop(full);
+            };
+            let began = Instant::now();
+            let (somebody, ()) = tokio::join!(answered(port), closed);
+            println!("it was known after {:?}", began.elapsed());
+            assert!(!somebody, "nobody is there any more");
+        });
+    }
+
+    /// It says how late a refusal comes on this machine, which is to be asked with the priority of the
+    /// background too: `taskpolicy -b` on a Mac, `nice` elsewhere.
+    #[test]
+    fn a_port_of_nobodys_is_not_taken_for_somebodys() {
+        let _alone = alone();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let mut took = Vec::new();
+            for _ in 0..50 {
+                let own = OwnPort::new();
+                let began = Instant::now();
+                let somebody = answered(own.port).await;
+                took.push((began.elapsed(), somebody));
+            }
+            took.sort();
+            println!("a refusal took {:?} at the least, {:?} in the middle and {:?} at the most", took[0].0, took[25].0, took[49].0);
+            let wrong: Vec<_> = took.iter().filter(|(_, somebody)| *somebody).collect();
+            assert!(wrong.is_empty(), "{} of 50 were taken for somebody's: {wrong:?}", wrong.len());
+        });
+    }
+
     /// A program that listens on all this device's addresses is what `localhost` is there, and stays
     /// it. Linux lets nobody listen at 127.0.0.1 beside one, and so refuses this `listen` whether or
     /// not anything is asked; a Mac does, and there it is only refused because the port was asked and
@@ -394,6 +503,7 @@ mod tests {
     #[test]
     fn a_port_that_something_here_answers_at_is_in_use_on_every_system() {
         use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let _alone = alone();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let (connection, _endpoints) = loopback_connection().await;
@@ -448,6 +558,7 @@ mod tests {
 
     #[test]
     fn a_host_is_held_to_its_own_rule_for_the_ports_of_a_way_back() {
+        let _alone = alone();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let own = [OwnPort::new(), OwnPort::new(), OwnPort::new()];
@@ -470,6 +581,7 @@ mod tests {
 
     #[test]
     fn an_older_sign_ins_way_back_stays_where_the_newer_ones_cannot_be_had() {
+        let _alone = alone();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let own = [OwnPort::new(), OwnPort::new()];
@@ -487,6 +599,13 @@ mod tests {
     }
 
     const V4: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    /// One of these tests at a time. Where a listener cannot be ended for every process ([`Listener`]), one that
+    /// a test lets go of is there for a moment longer while another starts programs, and is then found by it.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// **A port of the loopbacks that is a test's own** while it has this, whoever else asks for
     /// one: bound and not listened at, it is given to nobody, not to another test nor to a

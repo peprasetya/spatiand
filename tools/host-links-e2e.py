@@ -59,6 +59,8 @@ from scratch_dir import done, scratch  # noqa: E402  (a rig's files go on disk, 
 PORT = 48410          # the host's session port (and the one after it, its side link)
 SIGN_IN = 48731       # a made-up application's sign-in listener, on the host's loopback
 IN_USE = 48732        # a port the device has in use already
+SILENT = 48733        # one that may be listened at there and says nothing when it is asked (LED)
+FULL = 48734          # where that one leads
 SECRET = "SECRET4242"  # in every link: no log may carry it
 KEEP_PICTURE = "/home/paulus/data/spatiand/host-links-menu.png"
 
@@ -255,6 +257,26 @@ def device_agent(work, run):
                     out = {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr[-1500:]}
                 elif op == "hold":
                     held[asked["port"]] = socket.create_server(("127.0.0.1", asked["port"]))
+                elif op == "fill":
+                    held[asked["port"]] = full = [socket.create_server(("127.0.0.1", asked["port"]), backlog=1)]
+                    for _ in range(100):
+                        full.append(socket.socket())
+                        full[-1].settimeout(0.3)
+                        try:
+                            full[-1].connect(("127.0.0.1", asked["port"]))
+                        except TimeoutError:
+                            break
+                elif op == "tell":
+                    # What a room is told over its control socket, and what it says to that.
+                    room = socket.socket(socket.AF_UNIX)
+                    room.settimeout(8)
+                    room.connect(asked["control"])
+                    room.sendall(asked["line"].encode() + b"\n")
+                    said = []
+                    while not said or said[-1].startswith("window "):
+                        said += [line for line in room.recv(1 << 16).decode().splitlines()]
+                    room.close()
+                    out = {"said": said}
                 elif op == "release":
                     held.pop(asked["port"]).close()
                 elif op == "open":
@@ -347,6 +369,26 @@ class Answer(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", port), Answer).serve_forever()
 '''
 
+# What a Mac can have, and this system cannot: a port that a room may listen at beside a program that is
+# there at all addresses, which has as many waiting as it lets wait and leaves one more without an answer.
+# Linux lets nobody listen beside a listener, so the rooms' own connections to that port are led to
+# another one, whose listener is full, by this, loaded into them (LD_PRELOAD).
+LED = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <netinet/in.h>
+int connect(int fd, const struct sockaddr *to, socklen_t size) {
+    int (*real)(int, const struct sockaddr *, socklen_t) = dlsym(RTLD_NEXT, "connect");
+    struct sockaddr_in other;
+    if (to->sa_family == AF_INET && ((const struct sockaddr_in *)to)->sin_port == htons(%d)) {
+        other = *(const struct sockaddr_in *)to;
+        other.sin_port = htons(%d);
+        to = (const struct sockaddr *)&other;
+    }
+    return real(fd, to, size);
+}
+'''
+
 # A program that writes down how it was started: one file a call, as several run at once.
 RECORDER = r'''#!/usr/bin/env python3
 import json, os, sys, time
@@ -393,6 +435,10 @@ class Rig:
         self.mesh = os.path.join(work, "mesh")
         write(os.path.join(self.mesh, "run.sh"), RECORDER % ("device", self.records, ""), 0o755)
         write(os.path.join(work, "signin.py"), SIGN_IN_SERVER)
+        write(os.path.join(work, "led.c"), LED % (SILENT, FULL))
+        self.led = os.path.join(work, "led.so")
+        subprocess.run(["cc", "-shared", "-fPIC", "-o", self.led, os.path.join(work, "led.c"), "-ldl"], check=True)
+        self.device.ask(op="fill", port=FULL)
 
         # The host's home.
         self.host_home = os.path.join(work, "host-home")
@@ -561,11 +607,14 @@ class Rig:
         return env, runtime
 
     def start_room(self, name, spatimesh, more=None):
-        env, runtime = self.room_env(name, spatimesh, dict({"SPATIAND_BACKEND": "headless"}, **(more or {})))
+        env, runtime = self.room_env(name, spatimesh, dict({"SPATIAND_BACKEND": "headless", "LD_PRELOAD": self.led}, **(more or {})))
         log = os.path.join(self.work, "room-%s.log" % name)
         self.device.ask(op="spawn", name=name, argv=[self.programs["spatiand"]], env=env, log=log, mkdirs=[runtime])
         self.rooms[name] = log
         return name
+
+    def tell(self, name, line):
+        return self.device.ask(op="tell", control="/run/user/%d/room-%s/spatiand/control" % (self.uid, name), line=line)["said"]
 
     def stop_room(self, name, wait=10):
         self.device.ask(op="signal", name=name, sig=signal.SIGTERM)
@@ -668,6 +717,9 @@ def inside(work, folder, run, only):
     # Where a link was opened: on the host, by its opener and in its browser; or on the device.
     on_the_host, on_the_device = {"host": 1, "browser": 1, "device": 0}, {"host": 0, "browser": 0, "device": 1}
     in_no_place = dict.fromkeys(on_the_host, 0)
+
+    def silent_sign_in(case):
+        return "https://login.example.com/authorize?code=%s&case=%s&redirect_uri=http://localhost:%d/cb" % (SECRET, case, SILENT)
 
     def places(link):
         return {kind: len(rig.with_url(kind, link)) for kind in on_the_host}
@@ -878,6 +930,29 @@ def inside(work, folder, run, only):
             check("... and one the host's own opener fails at -> the host's log says how it ended and for which application",
                   any("linker" in line and "ended with exit status: 4" in line for line in said.splitlines()), said)
             rig.device.ask(op="release", port=IN_USE)
+        if wanted("silent"):
+            # What the host says and what is typed to it goes on for as long as its port is asked for.
+            rig.run("linker", "window", window_client + ["keywin", "300", "200", "90", "key"], background=True)
+            there = []
+            for _ in range(100):
+                there = [line.split()[1] for line in rig.tell("opens", "list") if "keywin" in line]
+                if there:
+                    break
+                time.sleep(0.1)
+            settle(1)
+            link = silent_sign_in("asked")
+            began = time.time()
+            rig.run("linker", "silent", ["xdg-open", link])
+            typed = rig.tell("opens", "type %s x" % " ".join(there))
+            while any("keywin" in line for line in rig.tell("opens", "list")) and time.time() < began + 10:
+                time.sleep(0.05)
+            closed = time.time() - began
+            settle(4)
+            opened = [round(r["at"] - began, 2) for r in rig.with_url("host", link)]
+            check("a sign-in whose way back is a port that says nothing on the device when it is asked -> opened on the host once that had its time",
+                  places(link) == on_the_host and 1.9 < opened[0] < 5, {"opened": opened, "places": places(link)})
+            check("... and a window there has heard a key and is closed by it meanwhile", typed == ["done"] and closed + 0.5 < (opened or [0])[0],
+                  {"typed": typed, "closed": round(closed, 2), "opened": opened})
         if wanted("way back"):
             stays("a sign-in whose redirect_uri is someapp://x -> the host",
                   "https://login.example.com/auth?code=%s&redirect_uri=someapp://x" % SECRET)
@@ -1185,7 +1260,8 @@ def inside(work, folder, run, only):
             rig.start_host()
             rig.launch_again("linker", "launched")
             attach()
-            links = with_no_display("host-stopped")
+            links = with_no_display("host-stopped") + [silent_sign_in("host-stopped")]
+            rig.run("linker", "silent", ["xdg-open", links[-1]])
             asked = time.time()
             rig.stop(rig.host)
             took = time.time() - asked
@@ -1194,8 +1270,8 @@ def inside(work, folder, run, only):
             display_comes()
             settle()
             after = [places(link) for link in links]
-            check("links that wait for a room with no display when the host is stopped -> on the device when it has one, each once",
-                  took < 3 and before == [in_no_place] * 2 and after == [on_the_device] * 2, {"seconds": round(took, 1), "before": before, "after": after})
+            check("links that wait for a room with no display when the host is stopped, and one whose port is being asked for there -> on the device when it has one, each once",
+                  took < 3 and before == [in_no_place] * 3 and after == [on_the_device] * 3, {"seconds": round(took, 1), "before": before, "after": after})
             mark = rig.log_size(rig.host_log)
             rig.start_host()
             rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the room to come back", mark)

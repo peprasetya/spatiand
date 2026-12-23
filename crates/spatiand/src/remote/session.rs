@@ -414,8 +414,10 @@ async fn serve(
     // has said no.
     let mut microphone = super::microphone::Microphone::default();
     // The ways back of the links this host sent, being listened for on this device's loopback:
-    // let go of when the connection ends (`super::links`).
-    let mut listening = super::links::Listening::default();
+    // let go of when the connection ends (`super::links`). And the links whose ports are being asked
+    // for yet, in the order they came.
+    let mut ways = super::links::Ways::new(connection.clone());
+    let mut asked: std::collections::VecDeque<(super::LinkToOpen, String, Vec<u16>)> = Default::default();
     // One ordered stream for everything this end says; see `talk`.
     let (out, outbox) = tokio::sync::mpsc::unbounded_channel::<ClientMessage>();
     let writer = tokio::spawn(talk(connection.clone(), outbox));
@@ -481,7 +483,8 @@ async fn serve(
 
         while !stop.load(Ordering::Relaxed) {
             tokio::select! {
-                message = &mut control => {
+                // (A host that sends more links at once than may wait here is heard on as they are asked for.)
+                message = &mut control, if asked.len() < super::LINKS_WAITING => {
                     match message {
                         Some((message, rest)) => {
                             control = Box::pin(hear(rest));
@@ -632,35 +635,8 @@ async fn serve(
                                 // way back listened for first: a port of it in use here, and the
                                 // host opens it itself (`LinkHere`), as does one not opened here.
                                 HostMessage::OpenLink { id, app, url, back } => {
-                                    let name = view.lock().ok().and_then(|v| v.name.clone()).unwrap_or_else(|| config.host.clone());
-                                    let site = spatiand_stream::control::link_for_log(&url);
-                                    let listened = match back.is_empty() {
-                                        true => Ok(()),
-                                        false => listening.listen(id, &back, connection).await,
-                                    };
-                                    match listened {
-                                        Err(refused) => {
-                                            let why = match refused {
-                                                super::links::Refused::InUse(port) => format!("Its sign-in comes back to port {port}, which is in use on this device"),
-                                                super::links::Refused::Busy => "Other sign-ins are waiting for their way back here".to_string(),
-                                                super::links::Refused::Ports => "Its sign-in comes back to ports this device does not listen at".to_string(),
-                                            };
-                                            log::info!("remote {}: a link to {site} is opened there: {why}", config.host);
-                                            super::room_word(super::links::kept_there(&name, &why));
-                                            say(&out, ClientMessage::LinkHere { id });
-                                        }
-                                        Ok(()) => {
-                                            if !back.is_empty() {
-                                                log::info!("remote {}: a link to {site} comes back to port {back:?} there, listened for here", config.host);
-                                            }
-                                            if super::link_arrived(&config.host, view, super::LinkToOpen { id, url }) {
-                                                super::links::crossed(&config.host, &name, &super::app_id(&config.host, &app), id);
-                                            } else {
-                                                listening.close(id);
-                                                say(&out, ClientMessage::LinkHere { id });
-                                            }
-                                        }
-                                    }
+                                    ways.listen(id, back.clone());
+                                    asked.push_back((super::LinkToOpen { id, url }, app, back));
                                 }
                                 // The host is locked, or no longer: its tab in the launcher
                                 // says so for as long as it is, and the card while the buddy
@@ -741,8 +717,12 @@ async fn serve(
                                         v.apps = listed;
                                     }
                                 }
-                                // The last it says, and it waits for this end to hang up.
+                                // The last it says, and it waits for this end to hang up. A link whose
+                                // ports are being asked for yet waits here as well.
                                 HostMessage::Stopping => {
+                                    for (link, ..) in asked.drain(..) {
+                                        super::link_arrived(&config.host, view, link);
+                                    }
                                     super::links_are_ours(&config.host, view);
                                     return Ended::Lost("the host is being stopped".into());
                                 }
@@ -766,6 +746,35 @@ async fn serve(
                                 Some(reason) => format!("the host closed the link: {reason}"),
                                 None => "the host closed the control stream".into(),
                             });
+                        }
+                    }
+                }
+                listened = ways.listened() => {
+                    let Some((link, app, back)) = asked.pop_front() else { continue };
+                    let id = link.id;
+                    let name = view.lock().ok().and_then(|v| v.name.clone()).unwrap_or_else(|| config.host.clone());
+                    let site = spatiand_stream::control::link_for_log(&link.url);
+                    match listened {
+                        Err(refused) => {
+                            let why = match refused {
+                                super::links::Refused::InUse(port) => format!("Its sign-in comes back to port {port}, which is in use on this device"),
+                                super::links::Refused::Busy => "Other sign-ins are waiting for their way back here".to_string(),
+                                super::links::Refused::Ports => "Its sign-in comes back to ports this device does not listen at".to_string(),
+                            };
+                            log::info!("remote {}: a link to {site} is opened there: {why}", config.host);
+                            super::room_word(super::links::kept_there(&name, &why));
+                            say(&out, ClientMessage::LinkHere { id });
+                        }
+                        Ok(()) => {
+                            if !back.is_empty() {
+                                log::info!("remote {}: a link to {site} comes back to port {back:?} there, listened for here", config.host);
+                            }
+                            if super::link_arrived(&config.host, view, link) {
+                                super::links::crossed(&config.host, &name, &super::app_id(&config.host, &app), id);
+                            } else {
+                                ways.close(id);
+                                say(&out, ClientMessage::LinkHere { id });
+                            }
                         }
                     }
                 }
@@ -874,7 +883,7 @@ async fn serve(
                         }
                         // That link on the host instead: its ways back here are let go of.
                         Some(Command::LinkHere(id)) => {
-                            listening.close(id);
+                            ways.close(id);
                             super::links::forget(&config.host, id);
                             say(&out, ClientMessage::LinkHere { id });
                         }

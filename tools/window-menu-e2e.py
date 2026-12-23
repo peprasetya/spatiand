@@ -5,7 +5,7 @@ each row does, and the mark beside the button.
     python3 tools/window-menu-e2e.py [target/debug] [out-dir]
     WM_CASES=menu,edge python3 tools/window-menu-e2e.py      some of the cases
 
-The clients are this file itself (`--client <title> <w> <h> <blue> [sbs|popup]`): Wayland
+The clients are this file itself (`--client <title> <w> <h> <blue> [sbs|popup|key]`): Wayland
 written out by hand, a window whose picture is known to the pixel -- red rising left to right,
 green top to bottom, one blue -- so that a picture of the window can be compared with what it
 drew.
@@ -89,7 +89,7 @@ def end_by_home(home):
 
 def client(title, w, h, blue, kind=""):
     """A window titled `title`, `w` by `h`, drawn once: at (x, y) red is x*255//(w-1), green
-    y*255//(h-1), blue `blue`."""
+    y*255//(h-1), blue `blue`. A `key` one closes at the first key it hears."""
     path = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("WAYLAND_DISPLAY", "wayland-0"))
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(path)
@@ -139,7 +139,7 @@ def client(title, w, h, blue, kind=""):
             break
     ids = iter(range(4, 100))
     bound = {}
-    wanted = [("wl_compositor", 4), ("wl_shm", 1), ("xdg_wm_base", 1)] + ([("spatiand_xr_v1", 1)] if kind == "sbs" else [])
+    wanted = [("wl_compositor", 4), ("wl_shm", 1), ("xdg_wm_base", 1)] + {"sbs": [("spatiand_xr_v1", 1)], "key": [("wl_seat", 1)]}.get(kind, [])
     for interface, version in wanted:
         bound[interface] = next(ids)
         send(2, 0, u(globals_[interface]) + string(interface) + u(version, bound[interface]))  # wl_registry.bind
@@ -154,6 +154,10 @@ def client(title, w, h, blue, kind=""):
         xr_surface = next(ids)
         send(bound["spatiand_xr_v1"], 1, u(xr_surface, surface))  # spatiand_xr_v1.get_xr_surface
         send(xr_surface, 1, u(1))  # spatiand_xr_surface_v1.set_eye_layout(side_by_side)
+    keyboard = None
+    if kind == "key":
+        keyboard = next(ids)
+        send(bound["wl_seat"], 1, u(keyboard))  # wl_seat.get_keyboard
     send(surface, 6)  # wl_surface.commit
 
     def picture(name, pw, ph, rows):
@@ -219,6 +223,9 @@ def client(title, w, h, blue, kind=""):
             send(popup_surface, 6)
         elif obj == toplevel and opcode == 1:
             say("asked to close")
+            return
+        elif keyboard is not None and obj == keyboard and opcode == 3:
+            say("a key")
             return
 
 
