@@ -954,7 +954,7 @@ fn run_host(
             if let Some(app) = host.started.remove(pid) {
                 log_sparingly!(info, "{app} (pid {pid}) exited");
                 if failed_to_open {
-                    log::warn!("what opened {app}'s link here (pid {pid}) ended with {how}");
+                    log_sparingly!(warn, "what opened {app}'s link here (pid {pid}) ended with {how}");
                 }
                 // One that ended before it showed anything is not on its way any more.
                 if host.starting.get(&app).is_some_and(|(started, _)| *started == pid) {
@@ -2228,9 +2228,10 @@ fn send_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, ap
 fn portal_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, asked: portal::Asked) -> bool {
     use spatiand_host_open::{asked as opener_asked, gives_up, may_ask, turn, Asked};
     let app = host.whose(&asked.line);
-    // What anybody on the bus can cause is in the log only so often.
+    // What whoever asks can cause is in the log only so often, and what a stranger does hides nothing of an
+    // application's.
     let log = |line: String| match app {
-        Some(_) => log::info!("portal: {line}"),
+        Some(_) => log_sparingly!(info, "portal: {line}"),
         None => portal::log_for_a_caller(&line),
     };
     let site = link_for_log(&asked.url);
