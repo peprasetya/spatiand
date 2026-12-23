@@ -105,6 +105,21 @@ def sealed(argv):
     return code
 
 
+def at_rest(work):
+    """Wait until the folder the homes and the records are in answers promptly. On a share that is
+    writing out what a build has just left on it, an open or a rename takes seconds, and a room, a
+    browser or an opener stands still in it for as long."""
+    until, name = time.time() + 120, os.path.join(work, "at-rest")
+    while time.time() < until:
+        began = time.time()
+        for _ in range(3):
+            write(name + ".new", "x" * 4096)
+            os.rename(name + ".new", name)
+        if time.time() - began < 1:
+            return
+    raise SystemExit("three small files still take over a second in %s: nothing can be timed there" % work)
+
+
 def write(path, text, mode=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
@@ -364,11 +379,13 @@ class Rig:
               'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'), 0o755)
         # The host's own opener: after writing down, an address of the web goes on to the system's
         # xdg-open, which opens the made-up browser; anything else stops here, and one it is to fail at.
+        # The desktop it would look for is named (DE), being none: it asks a session bus for it, which is
+        # not there, dbus-launch starts one, and of two at once the second stands still for three seconds.
         self.real_bin = os.path.join(work, "realbin")
         write(os.path.join(self.real_bin, "xdg-open"), RECORDER % ("host", self.records,
               'if any("opener-fails" in arg for arg in sys.argv[1:]):\n    sys.exit(4)\n'
               'if sys.argv[1:] and sys.argv[1].startswith(("http://", "https://")):\n'
-              '    os.execv("/usr/bin/xdg-open", ["xdg-open"] + sys.argv[1:])\n'
+              '    os.execve("/usr/bin/xdg-open", ["xdg-open"] + sys.argv[1:], dict(os.environ, DE="generic"))\n'
               'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n'), 0o755)
         self.mesh = os.path.join(work, "mesh")
         write(os.path.join(self.mesh, "run.sh"), RECORDER % ("device", self.records, ""), 0o755)
@@ -586,6 +603,7 @@ def inside(work, folder, run, only):
     for name, path in programs.items():
         if not os.access(path, os.X_OK):
             raise SystemExit("no %s at %s" % (name, path))
+    at_rest(work)
     rig = Rig(work, run, programs)
     results = []
     opener = os.path.realpath(programs["spatiand-host-open"])
@@ -605,6 +623,7 @@ def inside(work, folder, run, only):
 
     def settle(seconds=2.5):
         # For the room to take what the host sent and start SpatiMesh, and for a browser to start.
+        at_rest(work)
         time.sleep(seconds)
 
     def stays(name, link, argv=None, app="linker", env=None, browser=True):
