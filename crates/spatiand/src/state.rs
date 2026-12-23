@@ -1337,21 +1337,12 @@ impl Spatiand {
         if was == away {
             return;
         }
-        // Said with the size the window is, not the size last offered it: a configure's size is
-        // one to be, and a window that chose its own -- the Rust SDK opens a window at its own --
-        // still had the room's first offer pending, took it for a resize, and came back from
-        // being put away 1280 pixels wide where it had been 800. A window full screen or
-        // maximised is the size the room says.
-        let size = window.geometry().size;
+        // With the size the window is, as every configure of the room's (`keep_size_in_step`).
         toplevel.with_pending_state(|s| {
             if away {
                 s.states.set(xdg_toplevel::State::Suspended);
             } else {
                 s.states.unset(xdg_toplevel::State::Suspended);
-            }
-            let floating = !s.states.contains(xdg_toplevel::State::Fullscreen) && !s.states.contains(xdg_toplevel::State::Maximized);
-            if floating && size.w > 0 && size.h > 0 {
-                s.size = Some(size);
             }
         });
         // Before its first configure a window is told with that one, which carries whatever is
@@ -1368,6 +1359,39 @@ impl Spatiand {
             let drawn = smithay::backend::renderer::utils::with_renderer_surface_state(&surface, |s| s.current_commit());
             self.shown_again.push((surface, std::time::Instant::now(), drawn));
         }
+    }
+
+    /// **A window's proposed size kept in step with the size it is**, at each of its commits:
+    /// whatever the room tells it next -- its focus come or gone, its being put away or brought
+    /// back, its decoration -- goes with the size it has, never with a size nobody meant. Every
+    /// configure carries a size, and smithay's is the last one sent: for a window that chose its
+    /// own, the room's first offer (1280x800), which the Rust SDK -- it opens its windows at their
+    /// own size -- took for a resize as the focus came and went. Not while a configure of the
+    /// room's is yet to be answered (a resize by the room's handles in flight, which would be
+    /// undone), nor for a window full screen or maximised, which is the size the room says, nor
+    /// for the inside of a place, which is the place's size ([`crate::embed`]).
+    fn keep_size_in_step(&self, window: &smithay::desktop::Window) {
+        let Some(toplevel) = window.toplevel() else { return };
+        let size = window.geometry().size;
+        if size.w <= 0 || size.h <= 0 || !toplevel.is_initial_configure_sent() || crate::embed::is_guest(self, toplevel.wl_surface()) {
+            return;
+        }
+        let answered = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+            states
+                .data_map
+                .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                .and_then(|data| data.lock().ok().map(|d| d.pending_configures().is_empty()))
+                .unwrap_or(false)
+        });
+        if !answered {
+            return;
+        }
+        toplevel.with_pending_state(|s| {
+            let floating = !s.states.contains(xdg_toplevel::State::Fullscreen) && !s.states.contains(xdg_toplevel::State::Maximized);
+            if floating && s.size != Some(size) {
+                s.size = Some(size);
+            }
+        });
     }
 
     /// Whether a window put away in the room is still shown somewhere: on a Mac in 2D mode the
@@ -1573,6 +1597,7 @@ impl CompositorHandler for Spatiand {
                 .cloned()
             {
                 window.on_commit();
+                self.keep_size_in_step(&window);
                 crate::sidecar::committed(&root);
                 if self.layout.is_focused(&window) {
                     self.cadence.drew(&root, std::time::Instant::now());
@@ -1660,16 +1685,21 @@ impl XdgDecorationHandler for Spatiand {
 }
 
 impl Spatiand {
-    /// The pixel size a toplevel is already working at, or the size it was offered.
+    /// The pixel size a toplevel is already working at -- its window's, as it last drew -- or
+    /// else the size it was offered.
     ///
     /// Used to answer every "resize me" request, because in a room there is nothing bigger to
     /// resize *to*: the buddy chose how large this window is, and an application asking to
-    /// be maximised is asking about a screen that does not exist.
-    fn surface_size(toplevel: &ToplevelSurface) -> smithay::utils::Size<i32, Logical> {
-        toplevel
-            .current_state()
-            .size
+    /// be maximised is asking about a screen that does not exist. It was the size last offered,
+    /// which for a window that chose its own was the room's first offer: full screen, it was
+    /// asked to be 1280x800.
+    fn surface_size(&self, toplevel: &ToplevelSurface) -> smithay::utils::Size<i32, Logical> {
+        self.space
+            .elements()
+            .find(|w| w.toplevel() == Some(toplevel))
+            .map(|w| w.geometry().size)
             .filter(|s| s.w > 0 && s.h > 0)
+            .or_else(|| toplevel.current_state().size.filter(|s| s.w > 0 && s.h > 0))
             .unwrap_or_else(|| DEFAULT_WINDOW_SIZE.into())
     }
 
@@ -1858,7 +1888,7 @@ impl XdgShellHandler for Spatiand {
         surface: ToplevelSurface,
         _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
-        let size = Self::surface_size(&surface);
+        let size = self.surface_size(&surface);
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Fullscreen);
             state.size = Some(size);
@@ -1867,7 +1897,7 @@ impl XdgShellHandler for Spatiand {
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        let size = Self::surface_size(&surface);
+        let size = self.surface_size(&surface);
         surface.with_pending_state(|state| {
             state.states.unset(xdg_toplevel::State::Fullscreen);
             state.size = Some(size);
@@ -1877,7 +1907,7 @@ impl XdgShellHandler for Spatiand {
 
     /// Same answer as fullscreen, for the same reason.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        let size = Self::surface_size(&surface);
+        let size = self.surface_size(&surface);
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Maximized);
             state.size = Some(size);
@@ -1886,7 +1916,7 @@ impl XdgShellHandler for Spatiand {
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        let size = Self::surface_size(&surface);
+        let size = self.surface_size(&surface);
         surface.with_pending_state(|state| {
             state.states.unset(xdg_toplevel::State::Maximized);
             state.size = Some(size);
@@ -2939,15 +2969,21 @@ mod away_tests {
 
         /// A picture: 4 by 4 pixels in shared memory, attached and committed.
         fn draw(&self, surface: &wl_surface::WlSurface) {
+            self.draw_sized(surface, 4, 4);
+        }
+
+        /// A picture of `w` by `h` pixels.
+        fn draw_sized(&self, surface: &wl_surface::WlSurface, w: i32, h: i32) {
             let shm: wl_shm::WlShm = self.bind("wl_shm", 1);
             // SAFETY: a new descriptor, owned from here.
             let fd = unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"away-test".as_ptr(), libc::MFD_CLOEXEC)) };
             let file = std::fs::File::from(fd);
-            file.set_len(64).expect("the picture's memory");
-            let pool = shm.create_pool(file.as_fd(), 64, &self.queue.handle(), ());
-            let buffer = pool.create_buffer(0, 4, 4, 16, wl_shm::Format::Xrgb8888, &self.queue.handle(), ());
+            let bytes = w * h * 4;
+            file.set_len(bytes as u64).expect("the picture's memory");
+            let pool = shm.create_pool(file.as_fd(), bytes, &self.queue.handle(), ());
+            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &self.queue.handle(), ());
             surface.attach(Some(&buffer), 0, 0);
-            surface.damage_buffer(0, 0, 4, 4);
+            surface.damage_buffer(0, 0, w, h);
             surface.commit();
         }
     }
@@ -3168,6 +3204,79 @@ mod away_tests {
         room.state.show_window(&window);
         turn(&mut room, &mut late);
         assert_eq!(late.seen.configures.last(), Some(&false));
+    }
+
+    /// The keyboard given to `window`, as a focus change tells the windows which is active
+    /// (`sync_activation`: this room has no keyboard of its own to move).
+    fn activate(room: &mut Room, window: &smithay::desktop::Window) {
+        let surface = window.toplevel().expect("a toplevel").wl_surface().clone();
+        room.state.sync_activation(Some(&super::KeyboardFocus::Wayland(surface)));
+    }
+
+    #[test]
+    fn a_window_of_a_size_of_its_own_is_asked_for_that_size_as_its_focus_comes_and_goes() {
+        // The Rust SDK opens a window at its own size and takes a configure's size for a resize:
+        // the room's first offer, still pending, came again with the focus.
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let mut other = Client::new(&mut room);
+        let (_s, _x, _t, elsewhere) = shown_window(&mut room, &mut other, 6);
+        assert_eq!(client.seen.sizes.first(), Some(&(1280, 800)), "the room's first offer");
+        let told = client.seen.sizes.len();
+        activate(&mut room, &window);
+        turn(&mut room, &mut client);
+        activate(&mut room, &elsewhere);
+        turn(&mut room, &mut client);
+        assert!(client.seen.sizes.len() >= told + 2, "told of its focus as it came and went: {:?}", client.seen.sizes);
+        assert!(client.seen.sizes[told..].iter().all(|s| *s == (4, 4)), "the size it is, 4x4: {:?}", client.seen.sizes);
+    }
+
+    #[test]
+    fn a_window_resized_by_the_room_is_asked_that_size_after_as_its_focus_moves() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let mut other = Client::new(&mut room);
+        let (_s, _x, _t, elsewhere) = shown_window(&mut room, &mut other, 6);
+        // The handles drag it to 8x8: asked, and while the asking is in flight the focus moves --
+        // the size asked stands.
+        room.state.request_size(&window, (8, 8).into());
+        activate(&mut room, &window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.last(), Some(&(8, 8)), "the room's size: {:?}", client.seen.sizes);
+        client.draw_sized(&surface, 8, 8);
+        turn(&mut room, &mut client);
+        let told = client.seen.sizes.len();
+        activate(&mut room, &elsewhere);
+        turn(&mut room, &mut client);
+        assert!(client.seen.sizes.len() > told && client.seen.sizes[told..].iter().all(|s| *s == (8, 8)), "the size it was resized to: {:?}", client.seen.sizes);
+    }
+
+    #[test]
+    fn a_window_full_screen_is_the_size_the_room_says_and_a_floating_one_its_own() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, _xdg, toplevel, window) = shown_window(&mut room, &mut client, 6);
+        // Full screen is granted at the size it is, not the room's first offer.
+        toplevel.set_fullscreen(None);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.last(), Some(&(4, 4)), "full screen at the size it is: {:?}", client.seen.sizes);
+        // Resized by the room while full screen: that size, kept as it draws at another.
+        room.state.request_size(&window, (8, 8).into());
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.last(), Some(&(8, 8)));
+        client.draw(&surface);
+        turn(&mut room, &mut client);
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.last(), Some(&(8, 8)), "full screen, the room's size stands: {:?}", client.seen.sizes);
+        // Out of full screen, floating at the size it draws at.
+        toplevel.unset_fullscreen();
+        turn(&mut room, &mut client);
+        room.state.show_window(&window);
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.last(), Some(&(4, 4)), "floating, its own size: {:?}", client.seen.sizes);
     }
 
     impl Dispatch<wl_registry::WlRegistry, ()> for Seen {
