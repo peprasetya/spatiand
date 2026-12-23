@@ -107,7 +107,9 @@ pub fn apps_dir() -> Option<PathBuf> {
 }
 
 /// The installed applications, by name. One whose manifest does not read, or whose program is
-/// missing, is left out and said in the log: a half-copied folder is not an application.
+/// missing, is left out and said in the log: a half-copied folder is not an application. A folder
+/// with no manifest at all is not one either, and is nobody's fault: on the Beam Pro the
+/// applications' shared settings are kept in this same folder ([`is_application`]).
 pub fn list() -> Vec<Installed> {
     apps_dir().map(|dir| list_in(&dir)).unwrap_or_default()
 }
@@ -120,6 +122,7 @@ pub fn list_in(dir: &Path) -> Vec<Installed> {
         .flatten()
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter(|e| e.path().is_dir())
+        .filter(|e| is_application(&e.path()))
         .filter_map(|e| match read(&e.path()) {
             Ok(app) if app.manifest.id == e.file_name().to_string_lossy() => Some(app),
             Ok(app) => {
@@ -134,6 +137,18 @@ pub fn list_in(dir: &Path) -> Vec<Installed> {
         .collect();
     found.sort_by(|a, b| a.manifest.name.to_lowercase().cmp(&b.manifest.name.to_lowercase()));
     found
+}
+
+/// Whether a folder among the installed applications is one: it has a manifest. Anything else
+/// there is somebody else's and is neither listed, replaced nor removed. On the Beam Pro it is
+/// the applications' shared settings: Android gives the app one folder for its files, the data's
+/// home and the settings' are both that one (`spatiand-android`'s `jni.rs`), and so
+/// `spatiand/apps` holds the installed applications AND `assistant/`, `spatimesh/` and the rest
+/// (`spatiand_app::config::shared`). A package whose id is such a name moved that folder aside
+/// and deleted it -- the pals, or SpatiMesh's profiles -- and every look at the list said that
+/// `assistant` has no manifest (seen in the phone room's log, 2026-12-23).
+pub fn is_application(dir: &Path) -> bool {
+    dir.join(MANIFEST).is_file()
 }
 
 /// Read and check an application's folder.
@@ -223,6 +238,10 @@ pub fn install_into(dir: &Path, source: &Path) -> Result<Installed, String> {
     // launcher never sees a folder half of one and half of the other.
     let aside = dir.join(format!(".old-{}-{}", app.manifest.id, unique()));
     let had_old = target.exists();
+    // Only an installed application is replaced ([`is_application`]).
+    if had_old && !is_application(&target) {
+        return Err(format!("a folder named {} is there already and is no application: it is not replaced", app.manifest.id));
+    }
     if had_old {
         std::fs::rename(&target, &aside).map_err(|e| format!("moving the installed version aside: {e}"))?;
     }
@@ -242,8 +261,16 @@ pub fn install_into(dir: &Path, source: &Path) -> Result<Installed, String> {
 
 /// Remove an installed application.
 pub fn uninstall(id: &str) -> Result<(), String> {
+    uninstall_from(&apps_dir().ok_or("no home folder")?, id)
+}
+
+/// [`uninstall`] in `dir`: only a folder that is an installed application ([`is_application`]).
+pub fn uninstall_from(dir: &Path, id: &str) -> Result<(), String> {
     check_id(id)?;
-    let dir = apps_dir().ok_or("no home folder")?.join(id);
+    let dir = dir.join(id);
+    if !is_application(&dir) {
+        return Err(format!("{}: no application is installed there", dir.display()));
+    }
     std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
@@ -423,6 +450,36 @@ mod tests {
         assert_eq!(list_in(&apps), vec![app]);
         // Nothing left over from unpacking.
         assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// On the Beam Pro the applications' shared settings are in the folder of the installed
+    /// applications: `assistant/` there is the pals, not an application.
+    #[test]
+    fn a_folder_that_is_no_application_is_not_listed_replaced_or_removed() {
+        let dir = temp("settings");
+        let apps = dir.join("apps");
+        std::fs::create_dir_all(apps.join("assistant/pals/mira")).unwrap();
+        std::fs::write(apps.join("assistant/pals/mira/pal.json"), "{}").unwrap();
+        // Not listed, and nothing to say of it.
+        assert!(list_in(&apps).is_empty());
+        // A package of that id does not take its place.
+        let text = MANIFEST_TEXT.replace("\"quake\"", "\"assistant\"");
+        let pkg = package(&dir, "", &[(MANIFEST, &text), ("bin/run.sh", "#!/bin/sh\n")]);
+        let refused = install_into(&apps, &pkg).unwrap_err();
+        assert!(refused.contains("no application"), "{refused}");
+        assert!(apps.join("assistant/pals/mira/pal.json").is_file(), "the folder was replaced");
+        // Nothing left over from the unpacking, and nothing moved aside.
+        assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 1);
+        // Nor is it removed as one.
+        assert!(uninstall_from(&apps, "assistant").is_err());
+        assert!(apps.join("assistant/pals/mira/pal.json").is_file(), "the folder was removed");
+        // An application is, as ever.
+        let quake = package(&dir, "", &[(MANIFEST, MANIFEST_TEXT), ("bin/run.sh", "#!/bin/sh\n")]);
+        install_into(&apps, &quake).unwrap();
+        assert_eq!(list_in(&apps).len(), 1);
+        uninstall_from(&apps, "quake").unwrap();
+        assert!(!apps.join("quake").exists() && apps.join("assistant").is_dir());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
