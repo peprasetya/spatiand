@@ -943,6 +943,12 @@ fn in_given(path: &str) -> bool {
 /// Do a file tool for a model: on the buddy's machine through the room, or on this one.
 /// `agreed` is the buddy's yes to what was held; `guard` what the turn has read.
 pub fn run(call: &ToolCall, room: &Room, agreed: bool, guard: crate::tools::Guard) -> Done {
+    run_by(call, room, agreed, guard, &here)
+}
+
+/// [`run`], with what is done on this machine done by `here`: a test's, in a home folder of its
+/// own.
+fn run_by(call: &ToolCall, room: &Room, agreed: bool, guard: crate::tools::Guard, here: &dyn Fn(&Value) -> Value) -> Done {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let mut with = json!({"tool": call.name, "args": args, "agreed": agreed});
     // A file written after a window's or a page's words were read waits for a yes (`here`).
@@ -1441,11 +1447,13 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
 
     #[test]
     fn with_no_device_to_do_it_the_host_does_it_and_a_held_write_is_done_on_a_yes() {
-        // Outside the home folder of whoever runs the test: the system's folder for what is
-        // temporary, a few bytes there and taken away again.
-        let home = std::env::temp_dir().join(format!("spatipal-files-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+        // A home folder of the test's own, and a folder outside it. (Not the system's folder for
+        // what is temporary, which was taken to be outside the home folder of whoever runs the
+        // test: where it is inside -- as on a machine that keeps it on a share in the home folder
+        // -- a file there is the buddy's own, written with no yes, as it should be.)
+        let (home, outside) = (home_of("host"), home_of("outside"));
+        let here = |with: &Value| here_in(with, &home, &home.join(".config/spatiand"), &home.join(".config/spatiand/apps/assistant/pals/mira"));
+        let run = |call: &ToolCall, room: &Room, agreed: bool| run_by(call, room, agreed, Default::default(), &here);
         // A room that answers nothing: no device's window took the question.
         let (ask, asks) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
         std::thread::spawn(move || {
@@ -1455,19 +1463,20 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         });
         let room = Room { ask, wake: std::sync::Arc::new(|| {}) };
         let call = |name: &str, arguments: Value| ToolCall { id: "1".into(), name: name.into(), arguments: arguments.to_string() };
-        let file = home.join("a.txt");
+        let file = outside.join("a.txt");
         // By its whole path, outside the home folder: held.
-        let wrote = run(&call("write_file", json!({"path": file, "text": "hello"})), &room, false, Default::default());
+        let wrote = run(&call("write_file", json!({"path": file, "text": "hello"})), &room, false);
         let Some(h) = wrote.held else { panic!("not held: {}", wrote.content) };
-        assert_eq!((h.kind, h.what.as_str()), (HeldKind::File, format!("writing a.txt in {}", home.display()).as_str()));
+        assert_eq!((h.kind, h.what.as_str()), (HeldKind::File, format!("writing a.txt in {}", outside.display()).as_str()));
         assert!(!file.exists());
         // The buddy's yes: the same call, done.
-        let agreed = run(&h.call, &room, true, Default::default());
+        let agreed = run(&h.call, &room, true);
         assert_eq!(agreed.did.as_deref(), Some(format!("wrote {}", file.display()).as_str()));
-        assert_eq!(run(&call("read_file", json!({"on": "host", "path": file})), &room, false, Default::default()).content, "hello\n");
+        assert_eq!(run(&call("read_file", json!({"on": "host", "path": file})), &room, false).content, "hello\n");
         // Listed on the host: said so, with how to use what was found.
-        assert!(run(&call("list_folder", json!({"on": "host", "path": home})), &room, false, Default::default()).content.ends_with("\n(On the host: give \"on\": \"host\" to use these.)"));
-        assert!(!run(&call("list_folder", json!({"path": home})), &room, false, Default::default()).content.contains("On the host"));
+        assert!(run(&call("list_folder", json!({"on": "host", "path": outside})), &room, false).content.ends_with("\n(On the host: give \"on\": \"host\" to use these.)"));
+        assert!(!run(&call("list_folder", json!({"path": outside})), &room, false).content.contains("On the host"));
         let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }
