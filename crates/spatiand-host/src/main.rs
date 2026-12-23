@@ -37,6 +37,7 @@ mod microphone;
 mod voice;
 mod xr;
 mod net;
+mod nodes;
 mod pace;
 mod pad;
 mod pair;
@@ -402,6 +403,9 @@ fn run_host(
     let mut renderer = match open_renderer(&node) {
         Ok(renderer) => {
             log::info!("host renderer ready on {node}");
+            for line in nodes::to_have(&node) {
+                log::info!("{line}");
+            }
             host.advertise_dmabuf(&renderer);
             Some(renderer)
         }
@@ -413,6 +417,9 @@ fn run_host(
                 "this machine cannot show applications: {why}. It keeps settings and the list of \
                  devices in step with the owner's other machines, and offers no applications"
             );
+            for line in nodes::to_have(&node) {
+                log::warn!("{line}");
+            }
             library.offer_no_applications();
             None
         }
@@ -614,6 +621,8 @@ fn run_host(
     // Windows whose encoder would not open, or failed: when, and at what size. See
     // `waiting_out_a_failure`.
     let mut encoder_failed: HashMap<u32, (Duration, (u32, u32))> = HashMap::new();
+    // Whether it has been said that this account may not use the GPU any more.
+    let mut encoder_refused = false;
     let mut encoded_file = options
         .encode_to
         .as_ref()
@@ -1447,6 +1456,13 @@ fn run_host(
                     }
                     Err(e) => {
                         log::error!("window {id}: {e}");
+                        // It was let in as it started: whoever was logged in at the computer's own
+                        // screen has gone since. Said once, and not at every try.
+                        if nodes::refused(&node) && !std::mem::replace(&mut encoder_refused, true) {
+                            for line in nodes::to_have(&node) {
+                                log::error!("{line}");
+                            }
+                        }
                         streams.remove(&id);
                         encoder_failed.insert(id, (now, size));
                     }
@@ -1561,7 +1577,10 @@ fn open_renderer(node: &str) -> Result<GlesRenderer, String> {
         .read(true)
         .write(true)
         .open(node)
-        .map_err(|e| format!("no GPU to draw with ({node}: {e})"))?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => format!("this account may not use its GPU ({node}: {e})"),
+            _ => format!("no GPU to draw with ({node}: {e})"),
+        })?;
     let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(file)))
         .map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
     let egl_display =
@@ -1619,6 +1638,9 @@ fn check() {
     match &pictures {
         Ok(_) => println!("  applications shown in the glasses:  yes (HEVC by VA-API on {})", render_node()),
         Err(why) => println!("  applications shown in the glasses:  no -- {why}"),
+    }
+    for line in nodes::to_have(&render_node()) {
+        println!("      {line}");
     }
     if pictures.is_ok() {
         if let Ok(which) = spatiand_ffmpeg::usable() {

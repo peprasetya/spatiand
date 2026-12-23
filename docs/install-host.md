@@ -31,6 +31,16 @@ applications** it also needs:
     reasons (Fedora: install `mesa-va-drivers-freeworld` from RPM Fusion). An
     NVIDIA card on NVIDIA's own driver has no VA-API encoder, so such a
     computer keeps settings in step and shows no applications.
+  * That your account may use that GPU whoever is logged in to the computer.
+    Some systems let every account (Fedora). On others (Ubuntu, Debian) the GPU
+    is for a group, `render`, and for whoever is logged in at the computer's own
+    screen: a host there shows no applications while nobody is, unless you are
+    in that group. To join it, once, with your password:
+
+        sudo usermod -aG "$(stat -c %G /dev/dri/renderD128)" $USER
+
+    Then restart the computer. A login keeps the groups it began with, and with
+    `enable-linger`, below, the host's does not end when you log out.
   * PipeWire **0.3.52 or later** and its tools (`pw-record`, `pw-cat`, `pw-dump`),
     for sound. Ubuntu 22.04's is older: applications play on that computer itself.
   * Xwayland, for applications that speak only X11.
@@ -64,6 +74,9 @@ To keep the host running when nobody is logged in to the computer — a server, 
 machine in another room — once, with your password:
 
     sudo loginctl enable-linger $USER
+
+And let your account use the GPU while nobody is, if this system does not: see
+"What you need". `spatiand-host --check` says whether that is to be done here.
 
 Links
 -----
