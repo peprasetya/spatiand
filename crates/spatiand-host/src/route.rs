@@ -65,6 +65,9 @@ pub struct Wiring {
 pub enum Word {
     /// Whether any application here has a capture stream open. Changes only.
     Recording(bool),
+    /// PipeWire is there, and at the look before it was not, or it was another: a device that could
+    /// not be made without it may be made now. Once for each, however long it stays.
+    Met,
 }
 
 pub struct Router {
@@ -78,7 +81,7 @@ impl Router {
         let (say, from) = std::sync::mpsc::channel();
         if let Err(e) = std::thread::Builder::new()
             .name("sound-router".into())
-            .spawn(move || watch(&wiring, &say))
+            .spawn(move || watch(&wiring, &say, EVERY, dump, move_to))
         {
             log::warn!("sound: could not watch the audio graph ({e}); an application that picks its own output device will play on this computer");
         }
@@ -95,11 +98,20 @@ impl Router {
     }
 }
 
-fn watch(wiring: &Receiver<Wiring>, say: &Sender<Word>) {
+/// Look `every` so often: `look` reads the graph, and `move_to` moves a stream in it.
+fn watch(
+    wiring: &Receiver<Wiring>,
+    say: &Sender<Word>,
+    every: Duration,
+    mut look: impl FnMut() -> Result<Graph, String>,
+    mut move_to: impl FnMut(u32, u64),
+) {
     let mut current = Wiring::default();
     let mut tried: HashMap<u32, (u64, u8)> = HashMap::new();
     let mut recording = false;
     let mut complained = false;
+    // Whose graph the last look read, if it read one.
+    let mut last = None;
     loop {
         // Everything that has been said since the last look; the newest is the truth.
         loop {
@@ -110,16 +122,24 @@ fn watch(wiring: &Receiver<Wiring>, say: &Sender<Word>) {
             }
         }
         if !current.sinks.is_empty() || current.source.is_some() {
-            match dump() {
+            match look() {
                 Ok(graph) => {
                     complained = false;
+                    if last.replace(graph.core) != Some(graph.core) {
+                        // What was tried in the one before is nothing to this one, whose numbers
+                        // are its own.
+                        tried.clear();
+                        if say.send(Word::Met).is_err() {
+                            return;
+                        }
+                    }
                     if current.source.as_ref().is_some_and(|source| graph.ids.contains_key(source)) {
                         crate::microphone::in_the_graph();
                     }
                     for sink in current.sinks.values().filter(|sink| graph.ids.contains_key(*sink)) {
                         crate::audio::in_the_graph(sink);
                     }
-                    let now = act(&graph, &current, &mut tried, move_to);
+                    let now = act(&graph, &current, &mut tried, &mut move_to);
                     if now != recording {
                         recording = now;
                         if say.send(Word::Recording(now)).is_err() {
@@ -130,6 +150,7 @@ fn watch(wiring: &Receiver<Wiring>, say: &Sender<Word>) {
                     tried.retain(|id, _| graph.streams.iter().any(|s| s.node == *id));
                 }
                 Err(e) => {
+                    last = None;
                     if !complained {
                         complained = true;
                         log::warn!("sound: could not read the audio graph ({e}); an application that picks its own output device will play on this computer");
@@ -137,7 +158,7 @@ fn watch(wiring: &Receiver<Wiring>, say: &Sender<Word>) {
                 }
             }
         }
-        std::thread::sleep(EVERY);
+        std::thread::sleep(every);
     }
 }
 
@@ -243,6 +264,8 @@ pub struct Stream {
 /// As much of the audio graph as this needs.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Graph {
+    /// Which PipeWire's it is: a number each makes up as it starts.
+    pub core: Option<u64>,
     /// Sink and source node names → the serial the session manager wants to be given.
     pub serials: HashMap<String, u64>,
     /// The same, by node id, for reading the links.
@@ -272,9 +295,10 @@ fn dump() -> Result<Graph, String> {
 
 /// Read what `pw-dump` printed.
 ///
-/// Its shape is one array of objects, each with an `id`, a `type` and an `info.props`. Three
+/// Its shape is one array of objects, each with an `id`, a `type` and an `info.props`. Four
 /// kinds matter: a node, which is a device or a stream depending on its `media.class`; a link,
-/// which says what is joined to what; and a client, for whose a stream is.
+/// which says what is joined to what; a client, for whose a stream is; and the core, which is
+/// PipeWire itself.
 ///
 /// **A program that talks to PipeWire itself says which process it is on its connection only.**
 /// Its streams name the connection and nothing more, where one that speaks PulseAudio has the
@@ -331,6 +355,7 @@ pub fn parse(text: &str) -> Result<Graph, String> {
                     graph.links.insert((from as u32, to as u32));
                 }
             }
+            "PipeWire:Interface:Core" => graph.core = object.pointer("/info/cookie").and_then(|v| v.as_u64()),
             "PipeWire:Interface:Client" => {
                 if let Some(pid) = number("application.process.id") {
                     clients.insert(id, pid as i32);
@@ -439,6 +464,39 @@ mod tests {
         let mut tried = HashMap::new();
         let moved: Vec<_> = (0..ATTEMPTS + 2).flat_map(|_| acted(&graph, &wiring(), &mut tried).1).collect();
         assert_eq!(moved.iter().filter(|(stream, _)| *stream == 80).count(), usize::from(ATTEMPTS));
+    }
+
+    #[test]
+    fn each_pipewire_that_is_met_is_told_of_once() {
+        let of = |core| Ok(Graph { core: Some(core), ..parse(DUMP).expect("readable") });
+        let none = || Err("pw-dump: exit status: 255".to_string());
+        // The host is started before it. It goes and comes back, as another. It is restarted between
+        // two looks. And it cannot be read once, though it is the same.
+        let mut looks = vec![none(), of(1), of(1), none(), none(), of(2), of(3), of(3), none(), of(3)].into_iter();
+        let (wire, wiring_is) = std::sync::mpsc::channel();
+        let (say, said) = std::sync::mpsc::channel();
+        wire.send(wiring()).expect("it is held here");
+        let mut wire = Some(wire);
+        let mut moved = 0;
+        let look = || {
+            looks.next().unwrap_or_else(|| {
+                wire = None;
+                none()
+            })
+        };
+        watch(&wiring_is, &say, Duration::ZERO, look, |_, _| moved += 1);
+        let met = said.try_iter().filter(|word| *word == Word::Met).count();
+        assert_eq!(met, 4);
+        // Two streams in the wrong place at each of six looks: what was tried in one PipeWire is
+        // nothing to the next, where the same number is another stream's.
+        assert_eq!(moved, 12);
+    }
+
+    #[test]
+    fn which_pipewire_it_is_is_read() {
+        let core = r#"{ "id": 0, "type": "PipeWire:Interface:Core", "info": { "cookie": 2438538335, "name": "pipewire-0", "props": {} } }, "#;
+        assert_eq!(parse(&DUMP.replacen("[", &format!("[{core}"), 1)).expect("readable").core, Some(2438538335));
+        assert_eq!(parse(DUMP).expect("readable").core, None);
     }
 
     #[test]

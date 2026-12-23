@@ -45,7 +45,8 @@ pub struct Sounds {
     program: &'static str,
 }
 
-/// The sinks, by name, that have been read in the audio graph since they were made.
+/// The sinks, by name, that are made again when they end: each has been read in the audio graph
+/// since it was made, or PipeWire has been met since.
 fn there() -> MutexGuard<'static, BTreeSet<String>> {
     static THERE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     THERE.lock().unwrap_or_else(|e| e.into_inner())
@@ -114,7 +115,8 @@ impl Sounds {
     /// Collect the sinks' programs that have ended, which would stay behind as zombies until their
     /// application was launched again, and make each sink again that was in the audio graph:
     /// PipeWire was restarted, and an application that runs on would play on this computer from
-    /// then on, aloud. One that never was there is left, as the next would end as it did.
+    /// then on, aloud. One that never was there is left, as the next would end as it did, until
+    /// PipeWire is met.
     pub fn collect(&mut self) {
         let again = |(app, child): &mut (App, Child)| match child.try_wait() {
             Ok(None) => None,
@@ -128,6 +130,15 @@ impl Sounds {
                 Err(e) => log::warn!("sound: could not make {}'s sink again ({e}); it will play on this computer", app.id),
             }
         }
+    }
+
+    /// PipeWire is there, and was not when [`crate::route`] last looked, or is another than was:
+    /// each sink that has ended is made again, once, and so is one that is only on its way out for
+    /// want of it. And its programs may be there where they were not.
+    pub fn met(&mut self) {
+        self.unavailable = false;
+        there().extend(self.sinks.values().map(|(app, _)| sink_name(&app.id)));
+        self.collect();
     }
 
     /// Which sink each application has, by catalogue id. What [`crate::route`] aims at.
@@ -246,20 +257,25 @@ mod tests {
         assert_eq!(how.signal(), Some(libc::SIGTERM), "{how}");
     }
 
-    #[test]
-    fn a_sink_that_ended_is_collected_and_made_again_if_it_was_there() {
+    /// The sound of an application, its sink's program one that ends at once, whatever it is told,
+    /// as `pw-record` does with no PipeWire; and what says which that is, once it has ended.
+    fn with_a_sink_that_ends(app: &'static str) -> (Sounds, impl Fn(&Sounds) -> u32) {
         let (out, _session) = tokio::sync::mpsc::unbounded_channel();
         let mut sounds = Sounds::new(out);
-        // Ends at once, whatever it is told, as `pw-record` does with no PipeWire.
         sounds.program = "true";
-        sounds.prepare(&App::new("ends", "Ends", "/bin/true"));
-        // The number of the one there is, once it has ended.
-        let ended = |sounds: &Sounds| {
-            let pid = sounds.sinks["ends"].1.id();
+        sounds.prepare(&App::new(app, app, "/bin/true"));
+        let ended = move |sounds: &Sounds| {
+            let pid = sounds.sinks[app].1.id();
             // SAFETY: waits for this test's own child to end, and leaves it to be collected.
             unsafe { libc::waitid(libc::P_PID, pid, &mut std::mem::zeroed(), libc::WEXITED | libc::WNOWAIT) };
             pid
         };
+        (sounds, ended)
+    }
+
+    #[test]
+    fn a_sink_that_ended_is_collected_and_made_again_if_it_was_there() {
+        let (mut sounds, ended) = with_a_sink_that_ends("ends");
         let first = ended(&sounds);
         assert!(std::path::Path::new(&format!("/proc/{first}")).exists());
         sounds.collect();
@@ -272,5 +288,40 @@ mod tests {
         assert_ne!(second, first, "one that was in the graph is not made again");
         sounds.collect();
         assert_eq!(ended(&sounds), second, "the next, which never was, is made again");
+    }
+
+    #[test]
+    fn a_sink_that_never_was_there_is_tried_once_more_for_each_pipewire_that_is_met() {
+        let (mut sounds, ended) = with_a_sink_that_ends("early");
+        let mut last = ended(&sounds);
+        for _ in 0..3 {
+            sounds.met();
+            let next = ended(&sounds);
+            assert_ne!(next, last, "not tried");
+            sounds.collect();
+            assert_eq!(ended(&sounds), next, "tried more than once");
+            last = next;
+        }
+        // One that is still on its way out when PipeWire is met, for want of one.
+        let mut on_its_way = Command::new("cat").stdin(Stdio::piped()).spawn().expect("cat");
+        let (too_early, end) = (on_its_way.id(), on_its_way.stdin.take());
+        sounds.sinks.get_mut("early").expect("it is there").1 = on_its_way;
+        sounds.met();
+        drop(end);
+        assert_eq!(ended(&sounds), too_early);
+        sounds.collect();
+        assert_ne!(ended(&sounds), too_early, "not tried");
+    }
+
+    #[test]
+    fn applications_are_given_sinks_once_pw_record_is_there() {
+        let (mut sounds, _) = with_a_sink_that_ends("before");
+        let next = App::new("next", "Next", "/bin/true");
+        sounds.program = "/nowhere/pw-record";
+        assert_eq!(sounds.prepare(&next), []);
+        // PipeWire is installed, and is there.
+        sounds.program = "true";
+        sounds.met();
+        assert_eq!(sounds.prepare(&next).len(), 2);
     }
 }

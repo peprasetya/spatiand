@@ -951,6 +951,13 @@ fn run_host(
         }
         for word in router.poll() {
             match word {
+                // What could not be made without it is tried once more.
+                route::Word::Met => {
+                    microphone::met();
+                    if let Some(sounds) = &mut host.sounds {
+                        sounds.met();
+                    }
+                }
                 route::Word::Recording(wanted) => {
                     recording = wanted;
                     log::info!(

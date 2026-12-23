@@ -119,6 +119,13 @@ pub fn in_the_graph() {
     }
 }
 
+/// PipeWire is there, and was not when [`crate::route`] last looked, or is another than was.
+pub fn met() {
+    if let Some(Ok(mut microphone)) = MICROPHONE.get().map(Mutex::lock) {
+        microphone.met();
+    }
+}
+
 /// The buddy's microphone, as this machine sees it.
 pub struct Microphone {
     source: Arc<Source>,
@@ -156,8 +163,8 @@ impl Microphone {
     /// Play a piece of what the buddy said into the graph.
     ///
     /// Where there is no source, because the last one never worked, one is tried as the session
-    /// starts to send, and none after it until the session has stopped and starts again: the next
-    /// piece would find what this one did, fifty times a second.
+    /// starts to send, and none after it until the session has stopped and starts again, or
+    /// PipeWire is met: the next piece would find what this one did, fifty times a second.
     pub fn feed(&mut self, pcm: &[u8], rate: u32, channels: u16) {
         let starts = !std::mem::replace(&mut self.sending, true);
         let other = self.live.as_ref().is_some_and(|live| live.shape != (rate, channels));
@@ -180,6 +187,19 @@ impl Microphone {
             }
             // It never worked, and has said why.
             Err(TrySendError::Disconnected(_)) => {}
+        }
+    }
+
+    /// See [`met`]: one that has given up is tried once more, and so is one that is only on its way
+    /// out for want of a PipeWire, by [`Source::keep`].
+    fn met(&mut self) {
+        let mut known = self.source.known();
+        known.met = true;
+        let given_up = known.given_up;
+        drop(known);
+        if self.live.is_none() || given_up {
+            let (rate, channels) = self.live.as_ref().map_or((RATE, CHANNELS), |live| live.shape);
+            self.live = open(&self.source, rate, channels);
         }
     }
 
@@ -219,6 +239,8 @@ struct Source {
 struct Known {
     /// It has been seen in the audio graph.
     there: bool,
+    /// PipeWire has been met since it was started, which may have been too early for it.
+    met: bool,
     /// It never worked, and no other is made until there is a reason to.
     given_up: bool,
     /// Why, as it was said. Empty once one has worked.
@@ -231,19 +253,25 @@ impl Source {
     /// **One that worked and has ended is made again at once**, as an application that records from
     /// it must find it again without the user doing anything: PipeWire was restarted, and where
     /// systemd holds its socket meanwhile the new source waits there for it. **One that never worked
-    /// is not**, as the next would end as it did; it is said why, in the program's own words, and
-    /// once. Which of the two it was is seen from what happened to it: it took some of the sound, or
-    /// it was seen in the graph -- with nobody recording from it, it takes none.
+    /// is not**, as the next would end as it did, until PipeWire is met or the session starts to
+    /// send; it is said why, in the program's own words, and once. Which of the two it was is seen
+    /// from what happened to it: it took some of the sound, or it was seen in the graph -- with
+    /// nobody recording from it, it takes none.
     fn keep(&self, rate: u32, channels: u16, waiting: &Receiver<Vec<u8>>) {
         loop {
-            self.known().there = false;
+            let mut known = self.known();
+            (known.there, known.met) = (false, false);
+            drop(known);
             let (took, why) = match self.run(rate, channels, waiting) {
                 Ok(Some(ended)) => ended,
                 Ok(None) => return,
                 Err(e) => (0, format!("could not start pw-cat ({e})")),
             };
             let mut known = self.known();
-            if took == 0 && !known.there {
+            if took > 0 || known.there {
+                known.why.clear();
+                log::warn!("microphone: the source stopped listening, and is made again; {why}");
+            } else if !known.met {
                 known.given_up = true;
                 if known.why != why {
                     log::warn!("microphone: nothing here can be spoken into: {why}");
@@ -251,8 +279,6 @@ impl Source {
                 }
                 return;
             }
-            known.why.clear();
-            log::warn!("microphone: the source stopped listening, and is made again; {why}");
         }
     }
 
@@ -479,6 +505,31 @@ mod tests {
             assert_eq!(runs(times), times);
             microphone.quiet();
         }
+        clear(&work);
+    }
+
+    #[test]
+    fn a_source_that_never_works_is_tried_once_more_for_each_pipewire_that_is_met() {
+        let (work, runs, mut microphone) = with_a_source("exit 1");
+        for times in 1..4 {
+            until(|| microphone.source.known().given_up);
+            assert_eq!(runs(times), times);
+            microphone.met();
+        }
+        clear(&work);
+    }
+
+    #[test]
+    fn a_source_started_just_too_early_for_the_pipewire_that_is_met_is_tried_once_more() {
+        // PipeWire is met while it is still on its way out, for want of one.
+        let (work, runs, mut microphone) = with_a_source("while [ ! -e \"$0.end\" ]; do sleep 0.02; done; rm \"$0.end\"; exit 1");
+        assert_eq!(runs(1), 1);
+        microphone.met();
+        std::fs::write(work.with_extension("end"), "").expect("a folder to write in");
+        assert_eq!(runs(2), 2);
+        std::fs::write(work.with_extension("end"), "").expect("a folder to write in");
+        until(|| microphone.source.known().given_up);
+        assert_eq!(runs(2), 2);
         clear(&work);
     }
 

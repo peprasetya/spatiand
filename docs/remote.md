@@ -542,7 +542,8 @@ into the host, nothing to install where PipeWire runs.
 
 A sink ends with PipeWire, and is made again if it was in the graph (2026-12-23), so an application
 that goes on running is heard in the headset again once PipeWire is back. It used to be made again only
-when its application was launched again: until then what runs played on the computer itself, aloud.
+when its application was launched again: until then what runs played on the computer itself, aloud. One
+that found no PipeWire is made when there is one: see "And both are made once PipeWire is met" below.
 
 Silence is dropped on the host. Everything else goes as raw s16 48 kHz stereo (1.5 Mbit/s) on one
 QUIC stream per application, opened when it first makes a sound (`spatiand_stream::audio`). On the
@@ -710,8 +711,18 @@ when the watcher below has read the device in the graph. One that did work, and 
 again at once. It worked if it took some of the sound or was seen in the graph: with nobody recording
 it takes none. So with PipeWire restarted under systemd, which holds its socket meanwhile, the
 microphone is back when PipeWire is; if nobody was speaking it used to be gone until the host was
-restarted, since nothing records from a device it cannot see. Where nobody holds that socket the new
-one finds no PipeWire either, says so, and is left until a session next starts to send.
+restarted, since nothing records from a device it cannot see.
+
+**And both are made once PipeWire is met**, the microphone and an application's sink (2026-12-23): where
+it is started after the host, or restarted with nobody holding its socket, they found none, and an
+application that started then never had the microphone in its list and was heard on the computer itself.
+The watcher below, which reads the graph every second, says when it has read one and could not at the
+look before, or when it is another PipeWire's than then: each makes up a number as it starts (the
+core's `info.cookie`), so one that was gone for less than a second is told from the one before. What had
+ended is then tried once more, and so is what is only on its way out for want of one. That bounds the
+tries as well where the graph can be read and the device still cannot be made: one as the host starts,
+or the application, one for each PipeWire that is met, and for the microphone one each time the session
+starts to send.
 
 **A device in the graph is not an open microphone in somebody's room.** The two questions stay
 separate. The source here is always present; the headset is only asked to *capture* while an

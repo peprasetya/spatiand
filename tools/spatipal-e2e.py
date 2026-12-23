@@ -3582,8 +3582,8 @@ def main():
             if log_has(c["pal_log"], "in another application's use: not listening", times=2, seconds=40):
                 # The host tries its own microphone when the first piece of this second sending
                 # reaches it, and is stopped next: on a busy machine that was before the piece was
-                # there, and two tries were counted where three are looked for. Waited for.
-                log_has(made, "\n", times=3, seconds=20)
+                # there, and three tries were counted where four are looked for. Waited for.
+                log_has(made, "\n", times=4, seconds=20)
                 c["host_stopped"] = time.time()
                 stop_host(host)
         for picture in ("busy", "free"):
@@ -3606,13 +3606,14 @@ def main():
         asked = [l.split("microphone: ", 1)[1][:40] for l in host_log(host).splitlines() if "microphone: an application here is listening" in l or "microphone: nothing here is listening" in l]
         check(f"michost: the host's application recorded (pid {r['context'].get('recorder')}), and the host asked for the buddy's microphone, withdrew and asked again ({asked})",
               bool(r["context"].get("recorder")) and len(asked) == 3 and "an application" in asked[0] and "nothing" in asked[1] and "an application" in asked[2])
-        # With no PipeWire to make its microphone in, it is tried as the host starts and each time the
-        # session starts to send, which it does twice; why it cannot be is said once, and never that it is.
+        # With no PipeWire to make its microphone in, it is tried as the host starts, as the graph is
+        # read for the first time (the stand-in's always can be) and each time the session starts to
+        # send, which it does twice; why it cannot be is said once, and never that it is.
         own = [l.split("microphone: ", 1)[1] for l in host_log(host).splitlines() if "microphone: " in l]
         why = [l for l in own if "nothing here can be spoken into" in l]
         tries = len(open(made).read())
         check(f"michost: the host tried to make its own microphone, with no PipeWire to make it in, {tries} times, and said why once ({len(own)} lines of it: {why[:2]})",
-              tries == 3 and len(why) == 1 and "pw-cat ended (exit status: 1): " in why[0] and not any(w in l for l in own for w in ("one recording device", "stopped listening")))
+              tries == 4 and len(why) == 1 and "pw-cat ended (exit status: 1): " in why[0] and not any(w in l for l in own for w in ("one recording device", "stopped listening")))
         check(f"michost: the room sent it ({[l.split('remote: ', 1)[1] for l in r['room'].splitlines() if 'remote: ' in l and 'microphone' in l][:4]})",
               len([l for l in r["room"].splitlines() if "remote: sending the microphone" in l]) == 2)
         check(f"michost: the assistant was told the host has it, by its name, and that it is its own again, twice ({room})",
