@@ -887,15 +887,11 @@ loop.run()
 print(json.dumps(dict(said, requests=len(requests), refused=refused, ended=collections.Counter(ended.values()), waiting=len(requests - set(ended)))))
 '''
 
-# One that answers in the bus's place: `forger.py <link> <process>`. It asks the portal for the link, and
-# in the same breath sends the host the answer to what the host is about to ask the bus: that it is this
-# process that asks. The host numbers its questions one after the other, and its last answer says where it
-# is. Straight on the bus's socket, so that all of it is with the bus before the host has asked.
-FORGER = r'''
-import os, socket, sys
+# What a program has that speaks to the bus straight on its socket, and so says what no library would.
+STRAIGHT = r'''
+import json, os, socket, struct, sys, time
 from gi.repository import Gio, GLib
 NAME, PATH, CAN = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", Gio.DBusCapabilityFlags.NONE
-link, victim = sys.argv[1], int(sys.argv[2])
 bus = socket.socket(socket.AF_UNIX)
 bus.connect(os.environ["DBUS_SESSION_BUS_ADDRESS"].partition("path=")[2])
 bus.sendall(b"\0AUTH EXTERNAL " + str(os.getuid()).encode().hex().encode() + b"\r\n")
@@ -909,19 +905,33 @@ def message(m, body=None):
     if body is not None:
         m.set_body(body)
     return bytes(m.to_blob(CAN))
-def ask(name, path, interface, member, body=None):
+def heard():
+    """The answer to what was sent last."""
     global had
-    bus.sendall(message(Gio.DBusMessage.new_method_call(name, path, interface, member), body))
     while True:
         while len(had) < 16 or len(had) < Gio.DBusMessage.bytes_needed(had[:16]):
-            had += bus.recv(1 << 16)
+            part = bus.recv(1 << 16)
+            assert part, "the bus hung up"
+            had += part
         size = Gio.DBusMessage.bytes_needed(had[:16])
         m, had = Gio.DBusMessage.new_from_blob(had[:size], CAN), had[size:]
         if m.get_reply_serial() == serial:
             return m
+def ask(name, path, interface, member, body=None):
+    bus.sendall(message(Gio.DBusMessage.new_method_call(name, path, interface, member), body))
+    return heard()
 BUS = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
 ask(*BUS, "Hello")
-host = ask(*BUS, "GetNameOwner", GLib.Variant("(s)", (NAME,))).get_body().unpack()[0]
+def owner():
+    return ask(*BUS, "GetNameOwner", GLib.Variant("(s)", (NAME,))).get_body().unpack()[0]
+'''
+
+# One that answers in the bus's place: `forger.py <link> <process>`. It asks the portal for the link, and
+# in the same breath sends the host the answer to what the host is about to ask the bus: that it is this
+# process that asks. The host numbers its questions one after the other, and its last answer says where it
+# is. All of it is with the bus before the host has asked.
+FORGER = STRAIGHT + r'''
+link, victim, host = sys.argv[1], int(sys.argv[2]), owner()
 last = ask(NAME, PATH, "org.freedesktop.DBus.Peer", "Ping").get_serial()
 breath = message(Gio.DBusMessage.new_method_call(NAME, PATH, "org.freedesktop.portal.OpenURI", "OpenURI"), GLib.Variant("(ssa{sv})", ("", link, {})))
 for number in range(last + 1, last + 40):
@@ -939,6 +949,27 @@ try:
         pass
 except socket.timeout:
     pass
+'''
+
+# One that sends calls as long as a bus takes any, to the byte and a little less: it writes the sender's
+# name into each, and so hands on longer ones than anybody may send. What each is answered with.
+LONGEST = STRAIGHT + r'''
+got, before = [], owner()
+bus.settimeout(60)
+for less in (0, 8, 16, 24):
+    m = message(Gio.DBusMessage.new_method_call(NAME, PATH, "org.freedesktop.portal.OpenURI", "OpenURI"), GLib.Variant("(s)", ("",)))
+    # A string and nothing else: how long it is, itself, and its end. The message's own length says how long
+    # what follows the header is.
+    head = m[:len(m) - 5]
+    string = (1 << 27) - less - len(head) - 5
+    began = time.time()
+    bus.sendall(head[:4] + struct.pack("<I", string + 5) + head[8:] + struct.pack("<I", string))
+    piece = b"a" * (1 << 20)
+    for at in range(0, string, len(piece)):
+        bus.sendall(piece[:string - at])
+    bus.sendall(b"\0")
+    got.append([less, (heard().get_error_name() or "").rpartition(".")[2], round(time.time() - began, 2)])
+print(json.dumps({"got": got, "same": owner() == before}))
 '''
 
 # One that says more than anybody has to say: what each of it is answered with, and how soon.
@@ -1178,7 +1209,7 @@ class Rig:
             "BROWSER": self.made_up_browser,
         })
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
-                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG)):
+                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST)):
             write(os.path.join(work, name), text)
         # What a stranger would have the host run for the computer's opener.
         self.forged_bin = os.path.join(work, "forged-bin")
@@ -1808,6 +1839,13 @@ def inside(work, folder, run, only):
         check("names, addresses, options and paths of up to 28 MiB -> the error for that, at once each, and nothing opened",
               len(said_) == 8 and not others and not by_address(link), (others, len(said_), by_address(link), done_["stderr"]))
         stays("... and the next link is opened as ever", url("portal-after-the-long"), by_portal=True)
+        # More than two of them, and within a minute.
+        done_ = subprocess.run([sys.executable, "-I", os.path.join(work, "longest.py")], env=strangers_env("longest"), capture_output=True, text=True, timeout=300)
+        said_ = json.loads(done_.stdout or "{}")
+        check("calls as long as the bus takes any, which it hands on longer than that -> refused like any other that is too long, and the host has the name on the same connection as before",
+              [how[:2] for how in said_.get("got", [])] == [[less, "InvalidArgs"] for less in (0, 8, 16, 24)] and said_["same"] and rig.buses.owner() == rig.host.pid,
+              (said_, done_.stderr[-600:], open(rig.host_log).read()[mark:][-600:]))
+        stays("... and the next link is opened as ever", url("portal-after-the-longest"), by_portal=True)
         deaf, waits = socket.socket(socket.AF_UNIX), []
         deaf.connect(rig.control)
         deaf.sendall(b"list\n" * 2000)
