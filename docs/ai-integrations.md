@@ -1112,6 +1112,13 @@ an Indonesian sentence; the Deck and the Beam Pro; a VRM figure's states (still 
   0.7x beside the small model, 0.6x beside the larger. A sentence now waits up to 0.6 s for the
   model to finish, and is played only once the rest will come in time (`voice::enough`, at most 4 s
   held; `voice: ran dry` in the log if it still does). Costs up to about 1 s before the first sound.
+  **Since 2026-12-23 it waits only while something of what it says is still to be heard**
+  (`voice::wait_for_model`: what the room has to play, or what was just made): the first sentence
+  of an answer, with nothing playing, waited the whole 0.6 s in silence. It may now be made beside
+  the model and come more slowly; the player still holds it until the rest will come in time.
+  **For the owner's ears**: the gaps where a sentence ran dry in mid-word (the player's hold and
+  `LEAST_AHEAD`, `MOST_AHEAD`) were never tuned by listening; whether the first sentence now comes
+  sooner, or stutters where it did not, is to be heard on the glasses.
 - **It read windows that were not in the room**: a Mac's windows arrive hidden. The note given
   with each message now separates those on show from the hidden, the system message says to
   leave hidden ones alone unless named, `list_windows` puts them last, and a request naming no

@@ -433,6 +433,10 @@ impl Voice {
 fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
     let mut sentences = 0u64;
     let cut_since = |cut: u64| shared.cuts.load(Ordering::Relaxed) != cut;
+    // When what was made of the sentences so far would all have been heard, played from when each
+    // was made: while that is ahead, something of what it says is still to be heard. Of the cut
+    // it was made under: a cut since, and none of it is.
+    let (mut made_until, mut made_under) = (Instant::now(), 0u64);
     while let Ok(line) = lines.recv() {
         match line {
             Line::Say(text, cut) => {
@@ -440,10 +444,10 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                     shared.said_one();
                     continue;
                 }
-                let asked = Instant::now();
-                while shared.generating.load(Ordering::Relaxed) && asked.elapsed() < WAIT_FOR_MODEL && !cut_since(cut) {
-                    std::thread::sleep(Duration::from_millis(10));
+                if made_under != cut {
+                    (made_until, made_under) = (Instant::now(), cut);
                 }
+                wait_for_model(&shared, made_until, &|| cut_since(cut));
                 let hemera = shared.hemera.lock().unwrap().clone();
                 // Cut while it waited, or while its voice was being made: not begun.
                 let voice = match sentence_voice(&shared, &hemera, &|| cut_since(cut)) {
@@ -465,6 +469,7 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                 // `SPATIPAL_TEST_RECORD=<folder>`: each sentence's sound kept as a WAV file, for a
                 // test to compare the voices of a long answer without anyone listening.
                 let mut kept = std::env::var_os("SPATIPAL_TEST_RECORD").map(|_| Vec::new());
+                let mut made = 0usize;
                 // Its own way to be called off, kept where a hush finds it; a hush that came
                 // between the look above and here calls it off now.
                 let cancel = Cancel::new();
@@ -476,8 +481,10 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                     if let Some(k) = kept.as_mut() {
                         k.extend_from_slice(pcm);
                     }
+                    made += pcm.len();
                     !cut_since(cut) && sounds.send(Sound::Pcm(pcm.to_vec(), cut)).is_ok()
                 });
+                made_until = made_until.max(Instant::now()) + Duration::from_secs_f64(made as f64 / SPEECH_RATE as f64);
                 shared.saying.lock().unwrap().take();
                 if let (Some(dir), Some(pcm)) = (std::env::var_os("SPATIPAL_TEST_RECORD"), kept) {
                     let path = std::path::Path::new(&dir).join(format!("sentence-{sentences:03}.wav"));
@@ -500,6 +507,19 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                 shared.said_one();
             }
         }
+    }
+}
+
+/// A sentence waits a moment ([`WAIT_FOR_MODEL`]) for a model writing on the GPU it needs to be
+/// done -- **only while something of what it says is still to be heard** (what the room has yet
+/// to play, or what was made and is on its way: `made_until`), which plays over the wait. With
+/// nothing to hear, the first sentence of an answer waited the whole of it, in silence, whatever
+/// was playing (the review of 2026-12-22). Not past a cut (`cut`).
+fn wait_for_model(shared: &Shared, made_until: Instant, cut: &dyn Fn() -> bool) {
+    let asked = Instant::now();
+    let to_hear = || Instant::now() < made_until.max(shared.epoch + Duration::from_millis(shared.quiet_at.load(Ordering::Relaxed)));
+    while shared.generating.load(Ordering::Relaxed) && asked.elapsed() < WAIT_FOR_MODEL && to_hear() && !cut() {
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -959,6 +979,34 @@ mod tests {
         assert!(!voice.speaking(), "cut, and still heard");
         let quiet = voice.quiet_at().unwrap();
         assert!(quiet + Duration::from_millis(5) >= cut && quiet <= Instant::now(), "quiet {:?} after it was cut", quiet.saturating_duration_since(cut));
+    }
+
+    /// A sentence waits for the model writing only while something of what it says is still to be
+    /// heard: not with nothing playing and nothing made, nor once the model is done.
+    #[test]
+    fn a_sentence_waits_for_the_model_only_while_something_is_still_to_be_heard() {
+        let voice = Voice::to_nobody();
+        std::thread::sleep(Duration::from_millis(400));
+        let waited = |made_until: Instant| {
+            let began = Instant::now();
+            wait_for_model(&voice.shared, made_until, &|| false);
+            began.elapsed()
+        };
+        voice.set_generating(true);
+        assert!(waited(Instant::now()) < Duration::from_millis(100), "nothing to hear: no wait");
+        // The last sentence made, and not yet heard: it waits, as long as it may.
+        let w = waited(Instant::now() + Duration::from_secs(3));
+        assert!(w >= WAIT_FOR_MODEL && w < WAIT_FOR_MODEL + Duration::from_millis(300), "{w:?}");
+        // Its sound playing: the same.
+        voice.sound_of(2.0);
+        while !voice.speaking() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let w = waited(Instant::now());
+        assert!(w >= WAIT_FOR_MODEL - Duration::from_millis(20), "{w:?}");
+        // The model done: no wait.
+        voice.set_generating(false);
+        assert!(waited(Instant::now() + Duration::from_secs(3)) < Duration::from_millis(100));
     }
 
     #[test]
