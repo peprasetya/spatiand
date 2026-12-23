@@ -15,7 +15,8 @@
 //!
 //! **And nobody can have it do more than it can bear.** A message is read up to [`LONGEST`] and none sent
 //! that is longer; while an answer is waited for, [`KEPT`] calls are kept and the rest refused at once; and a
-//! question with a time to be answered in is given up on then, however much else arrives. What descriptors
+//! question is given up on when its time is over, however much else arrives: one that the bus itself does not
+//! answer with the connection it was put on ([`HEARS`]). What descriptors
 //! come with a message are closed, but for the bus's own, and not here, as that may take as long as their sender
 //! likes (`closing`). Where more of them wait for it than may, the connection is given up, and the one after it
 //! takes none: then the bus refuses whatever has any.
@@ -47,11 +48,18 @@ const KEPT: usize = 128;
 /// How many of the questions given up on are remembered, whose answers may still come.
 const LATE: usize = 32;
 
+/// How long the bus itself has for an answer, and to take what it is sent. It needs a millisecond. Or it hears
+/// nothing more of this connection: **what this host has sent and nobody has read yet counts against it**, and
+/// from a gigabyte on (a session bus's settings) dbus-daemon reads nothing more from it, for as long as that lies
+/// there. Anybody can ask and leave the answers unread. All of that is the connection's, so another is made then.
+const HEARS: Duration = Duration::from_secs(5);
+
 /// How many connections to a bus are lost one after the other, each within so long, before the next is
 /// made only for a reason from elsewhere ([`Door`]). GNOME has the session bus started again at every
-/// logout, and nobody logs in and out within ten seconds.
+/// logout, and nobody logs in and out within seconds. One that the bus heard no more is none of those,
+/// however many there are of them: it has lasted, so there is no more than one in that time.
 pub const IN_A_ROW: u32 = 8;
-const LASTED: Duration = Duration::from_secs(10);
+const LASTED: Duration = HEARS;
 
 /// How many descriptors can come at once: no more are sent together (the kernel's `SCM_MAX_FD`). There has to be
 /// room for all of them, though the one that is ever asked for comes alone. The kernel closes what it has no
@@ -242,6 +250,8 @@ pub struct Bus {
     pub robbed_by: Option<String>,
     /// Something has changed that this was asked to tell of. For whoever acts on it to put back.
     pub news: bool,
+    /// [`HEARS`], but where a test has less time.
+    hears: Duration,
 }
 
 impl Bus {
@@ -279,6 +289,7 @@ impl Bus {
             lets_go: false,
             robbed_by: None,
             news: false,
+            hears: HEARS,
         }
     }
 
@@ -380,8 +391,8 @@ impl Bus {
         self.serial
     }
 
-    /// All of it, waiting for room until `until`. Given up on, it may be half a message, and then the
-    /// connection is of no more use: it is closed, which reading from it says next.
+    /// All of it, waiting for room until `until`, or for as long as the bus has ([`HEARS`]). Given up on, it may
+    /// be half a message, and then the connection is of no more use: it is gone.
     fn write(&mut self, message: &[u8], until: Option<Instant>) -> io::Result<()> {
         // The bus closes the connection of whoever sends what it cannot carry. All that is sent is made
         // short before it comes here; this is so that no oversight costs the connection.
@@ -389,6 +400,7 @@ impl Bus {
             log::error!("a message of {} bytes was to be sent on the bus, and was not", message.len());
             return Err(io::ErrorKind::InvalidData.into());
         }
+        let until = until.unwrap_or_else(|| Instant::now() + self.hears);
         let conn = self.conn.as_ref().map_err(the_same)?;
         let mut left = message;
         while !left.is_empty() {
@@ -396,8 +408,8 @@ impl Bus {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => left = &left[n..],
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if !wait(&[conn.stream.as_raw_fd()], libc::POLLOUT, until) {
-                        let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+                    if !wait(&[conn.stream.as_raw_fd()], libc::POLLOUT, Some(until)) {
+                        self.is_gone_for(io::Error::new(io::ErrorKind::TimedOut, "the bus took nothing more on it"));
                         return Err(io::ErrorKind::TimedOut.into());
                     }
                 }
@@ -431,15 +443,16 @@ impl Bus {
         self.questions.retain(|question| question.serial != serial);
     }
 
-    /// Ask, and wait for the answer: until `until`, or for the bus itself, without which there is
-    /// nothing to do here at all, for as long as it takes, but not beyond the end of `over`. What else
-    /// arrives meanwhile is kept.
+    /// Ask, and wait for the answer: until `until`, but not beyond the end of `over`. With no such time it is the
+    /// bus itself that is asked, without which there is nothing to do here at all: if that has given no answer
+    /// in the time it has ([`HEARS`]), the connection is gone. What else arrives meanwhile is kept.
     pub fn ask(&mut self, to: To, member: &str, signature: &str, body: W, until: Option<Instant>) -> Result<Msg, Failed> {
         let serial = self.put(to, member, signature, &body, NO_AUTO_START, until)?;
+        let (end, for_the_bus) = (until.unwrap_or_else(|| Instant::now() + self.hears), until.is_none());
         // Looked at between any two messages: there may be no end of them.
-        while until.is_none_or(|until| Instant::now() < until) {
+        while Instant::now() < end {
             match self.hear().map_err(Failed::Gone)? {
-                None if self.fd().is_some_and(|fd| wait_unless(self.over.as_deref(), &self.unless, fd, until)) => {}
+                None if self.fd().is_some_and(|fd| wait_unless(self.over.as_deref(), &self.unless, fd, Some(end))) => {}
                 None => break,
                 Some(Heard::Nothing) => {}
                 Some(Heard::Answer(to, m)) if to == serial => {
@@ -448,6 +461,11 @@ impl Bus {
                 Some(Heard::Call(m)) if self.kept.len() >= KEPT => self.refuse(&m),
                 Some(heard) => self.kept.push_back(heard),
             }
+        }
+        if for_the_bus && Instant::now() >= end {
+            let silent = || io::Error::new(io::ErrorKind::TimedOut, "the bus gave no answer on it");
+            self.is_gone_for(silent());
+            return Err(Failed::Gone(silent()));
         }
         if let Some(question) = self.questions.iter_mut().find(|question| question.serial == serial) {
             question.late = true;
@@ -1089,6 +1107,50 @@ mod tests {
             let _ = bus.ask(IT, "Number", "", W::default(), Some(Instant::now()));
         }
         assert_eq!(bus.questions.len(), LATE);
+    }
+
+    #[test]
+    fn a_bus_that_hears_a_connection_no_more_is_not_waited_for_without_end() {
+        const A_WHILE: Duration = Duration::from_millis(200);
+        let (mut bus, theirs) = played::bus();
+        bus.hears = A_WHILE;
+        // Whoever else sends has it wait no longer, nor does what they send count as the answer.
+        let sends = theirs.stream.try_clone().unwrap();
+        let sender = std::thread::spawn(move || {
+            let call = encode(CALL, NO_REPLY_EXPECTED, 1, &Header { member: Some("Ping"), sender: Some(":1.9"), ..Header::default() }, "", &[]);
+            while (&sends).write_all(&call).is_ok() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let began = Instant::now();
+        let asked = bus.ask(THE_BUS, "GetId", "", W::default(), None);
+        assert!(matches!(asked, Err(Failed::Gone(_))), "{asked:?}");
+        assert!((A_WHILE..Duration::from_secs(5)).contains(&began.elapsed()), "{:?}", began.elapsed());
+        // Its other end hears of that at once.
+        assert!(bus.gone().is_some() && bus.fd().is_none());
+        sender.join().unwrap();
+        // One that takes nothing: until there is no more room.
+        let (mut bus, theirs) = played::bus();
+        bus.hears = A_WHILE;
+        theirs.stream.set_nonblocking(false).unwrap();
+        let (header, body) = (Header { destination: Some(":1.9"), member: Some("Response"), ..Header::default() }, text(&"a".repeat(LONGEST / 2)));
+        let sent = (0..1000).take_while(|_| bus.tell(SIGNAL, &header, "s", &body)).count();
+        assert!(sent < 1000 && bus.gone().is_some_and(|gone| gone.kind() == io::ErrorKind::TimedOut), "{sent}");
+        // And one that is slow, but goes on, keeps it.
+        let (mut bus, mut theirs) = played::bus();
+        bus.hears = Duration::from_secs(20);
+        let slow = std::thread::spawn(move || {
+            let question = loop {
+                if let Some(m) = theirs.next().unwrap() {
+                    break m;
+                }
+            };
+            std::thread::sleep(2 * A_WHILE);
+            answers(&theirs, BUS, question.serial, "s", &text("this one"));
+            theirs
+        });
+        assert!(bus.ask(THE_BUS, "GetId", "", W::default(), None).is_ok() && bus.gone().is_none());
+        drop(slow.join().unwrap());
     }
 
     #[test]

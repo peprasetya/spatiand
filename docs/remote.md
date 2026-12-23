@@ -1938,17 +1938,23 @@ that is in a sandbox. So:
 bus closes the host's connection, the host connects again at once and has the name again. A link whose
 caller already had its request is still opened, and its `Response` sent, on the new connection where it
 could not be on the old; whoever had no answer yet hears from the bus that their call has failed, and
-nothing is opened for them. A session bus that goes away and comes back is ordinary: GNOME has it started again at every logout.
-Where systemd keeps its socket the host connects and is answered when the new one is there; where the
-socket goes too, or there was none as the host started, the system tells when one is made (inotify), and
-no clock runs. A bus that hangs up on the host over and over, each time within ten seconds, has it connect
-eight times, one after the other. Then it waits for a reason to try: something happens to the bus's socket
-or on the system bus, or a device connects. Each is good for eight more. A failure in the host's own code
-for this costs the one message that it came of. The log says each of these. As the host stops, whoever
-waits for a link is told that it was not opened, before the name is let go of, and the host waits up to
-five seconds for that to have gone out, the second for the device to hang up being one of them. Whoever
-asks at the host's own socket is hung up on at once then, so an application's `xdg-open` opens its link
-itself.
+nothing is opened for them. A session bus that goes away and comes back is ordinary: GNOME has it started
+again at every logout. Where systemd keeps its socket the host connects and is answered when the new one
+is there; where the socket goes too, or there was none as the host started, the system tells when one is
+made (inotify), and no clock runs. A bus that hangs up on the host over and over, each time within five
+seconds, has it connect eight times, one after the other. Then it waits for a reason to try: something
+happens to the bus's socket or on the system bus, or a device connects. Each is good for eight more. A
+failure in the host's own code for this costs the one message that it came of. The log says each of these.
+
+A bus that gives the host no answer for five seconds, or takes nothing more from it for as long, is come to
+anew. What a program has sent and nobody has read yet counts against it with the bus, and from a gigabyte
+on dbus-daemon hears nothing more of its connection; and anybody can ask the host over and over and leave
+the answers unread.
+
+As the host stops, whoever waits for a link is told that it was not opened, before the name is let go of,
+and the host waits up to five seconds for that to have gone out, the second for the device to hang up being
+one of them. Whoever asks at the host's own socket is hung up on at once then, so an application's
+`xdg-open` opens its link itself.
 
 **A thread for sound** (`org.freedesktop.portal.Realtime`). Each of PipeWire's programs asks, as it
 starts, whether somebody has the portal's name. If nobody has, it asks RTKit for a real-time thread; if

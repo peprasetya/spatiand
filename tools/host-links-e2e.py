@@ -1035,6 +1035,16 @@ for less in (0, 8, 16, 24):
 print(json.dumps({"got": got, "same": owner() == before}))
 '''
 
+# One that asks for as much as there is to be had, over and over, and reads none of it. It says when it begins, and
+# stays: also where nobody takes any more of it.
+UNREAD = STRAIGHT + r'''
+ask_it = Gio.DBusMessage.new_method_call(NAME, PATH, "org.freedesktop.DBus.Introspectable", "Introspect")
+print("asks", flush=True)
+while True:
+    bus.sendall(b"".join(message(ask_it) for _ in range(100)))
+    time.sleep(0.01)
+'''
+
 # Some who ask the host itself for more than anybody has to: `flood.py <socket> <seconds> <how many> <what>`. Each
 # says that over and over and reads no answer (`silent`: it says nothing), and comes again when it is hung up on. Or
 # (`brief ...`) it says it once, reads an answer, goes, and comes again.
@@ -1193,21 +1203,22 @@ class Buses:
     """A session bus and a system bus for one host, in its runtime folder, with nobody on them but who
     the rig puts there: never this machine's own. `theirs`: the session bus has a desktop's portal it
     can start. `also`: another place the session bus listens, for who cannot see that folder. What anybody
-    may do on it is what the real one lets them (its session.conf)."""
+    may do on it is what the real one lets them (its session.conf); but for `unread`, how many bytes of what a
+    program has sent may lie there unread before the bus reads no more from it."""
 
     CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <type>session</type>
   %s
   <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
-  <limit name="max_incoming_bytes">1000000000</limit>
+  <limit name="max_incoming_bytes">%d</limit>
   <limit name="max_outgoing_bytes">1000000000</limit>
   <limit name="max_message_size">1000000000</limit>
   <limit name="max_replies_per_connection">50000</limit>
 </busconfig>
 """
 
-    def __init__(self, rig, runtime, theirs=True, also=None, there=True):
+    def __init__(self, rig, runtime, theirs=True, also=None, there=True, unread=1000000000):
         """`there`: whether the session bus is, from the beginning ([`Buses.start`])."""
         self.rig = rig
         self.runtime = runtime
@@ -1222,7 +1233,7 @@ class Buses:
         for name, more in (("bus", "<servicedir>%s</servicedir>" % services), ("system-bus", "")):
             path = os.path.join(runtime, name)
             listens = "".join("<listen>unix:path=%s</listen>" % one for one in (path, also if name == "bus" else None) if one)
-            write(path + ".conf", self.CONFIG % (listens + more))
+            write(path + ".conf", self.CONFIG % (listens + more, unread))
         self.says = self.bus = None
         self.start("system-bus")
         if there:
@@ -1354,7 +1365,7 @@ class Rig:
             "BROWSER": self.made_up_browser,
         })
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
-                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("flood.py", FLOOD), ("pings.py", PINGS), ("server.py", SERVER)):
+                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("unread.py", UNREAD), ("flood.py", FLOOD), ("pings.py", PINGS), ("server.py", SERVER)):
             write(os.path.join(work, name), text)
         # What a desktop's portal is started as. The host goes by that.
         self.xdg_desktop_portal = os.path.join(work, "libexec", "xdg-desktop-portal")
@@ -2287,9 +2298,11 @@ def inside(work, folder, run, only):
         check("the bus closes the host's connection, and is still there -> the host has the name again at once on another, and a link asked of it is opened",
               again is not None and again < 1 and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link)) == 1
               and "the connection to the session bus is gone" in open(log).read() and "it has been made again" in open(log).read(), (again, done_, open(log).read()[-900:]))
-        # The first of so many (`bus::IN_A_ROW`) is behind it.
-        took, ways = [cut() for _ in range(6)], len(through.ways)
-        last = cut()
+        # So many (`bus::IN_A_ROW`), of which the first is behind it, or two are where that has lasted long enough
+        # not to count.
+        took, ways, last = [], 0, cut()
+        while last is not None and len(took) < 8:
+            took, ways, last = took + [last], max(ways, len(through.ways)), cut()
         time.sleep(1)
         # (The host's notifications have a connection of their own, and try again in their own time.)
         alone = last is None and who() is None and host.poll() is None and "there is no session bus here" in open(log).read().rpartition("portal: links asked of")[2]
@@ -2299,8 +2312,8 @@ def inside(work, folder, run, only):
             time.sleep(0.005)
         done_ = subprocess.run(asker + [link + "&again"], env=env, capture_output=True, text=True, timeout=30)
         settle()
-        check("... and does so seven times more within a minute -> it has it again each time but the last, when it waits for a reason; somebody logs in, and it has the name and opens a link",
-              all(t is not None and t < 1 for t in took) and 1 <= ways <= 2 and alone and "it is made again when something says that the bus is there" in open(log).read()
+        check("... and does so seven times more, one after the other -> it has it again each time but the last, when it waits for a reason; somebody logs in, and it has the name and opens a link",
+              len(took) in (6, 7) and all(t < 1 for t in took) and 1 <= ways <= 2 and alone and "it is made again when something says that the bus is there" in open(log).read()
               and who() is not None and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link + "&again")) == 1,
               (took, ways, last, alone, who(), done_, open(log).read()[-1500:]))
         rig.stop(host)
@@ -2354,6 +2367,32 @@ def inside(work, folder, run, only):
         except subprocess.TimeoutExpired:
             code = "did not end"
         check("... and it is stopped while those still wait to be closed -> it ends in time", code == 0 and time.time() - began < 3, (code, time.time() - began))
+        rig.stop(host)
+        buses.stop()
+        # Somebody who asks and reads no answer. Each of those counts against the host with the bus, for as long as it
+        # lies there: from a gigabyte on that hears nothing more of the host, and here from two megabytes on. (Then
+        # that one asks no more: as it goes on, so does this.)
+        buses = Buses(rig, runtime("unread"), unread=2 << 20)
+        buses.say(session="52")
+        host, log = rig.other_host("unread", buses)
+        buses.until_owned_by(host.pid)
+        env, link, mine = strangers_env("unread", buses, buses.runtime), url("portal-unread"), who()
+        one = subprocess.Popen([sys.executable, "-I", os.path.join(work, "unread.py")], env=env, stdout=subprocess.PIPE, text=True)
+        rig.procs.append(one)
+        asks, began, took = one.stdout.readline().strip(), time.time(), None
+        time.sleep(2)
+        one.send_signal(signal.SIGSTOP)
+        while took is None and time.time() - began < 20:
+            time.sleep(0.05)
+            took = round(time.time() - began, 2) if who() not in (None, mine) else None
+        began = time.time()
+        done_ = subprocess.run(asker + [link], env=env, capture_output=True, text=True, timeout=30)
+        soon = round(time.time() - began, 2)
+        settle()
+        check("somebody asks over and over and reads no answer, until the bus hears nothing more of the host -> the host comes to the bus anew, and a link asked of it then is opened at once",
+              asks == "asks" and one.poll() is None and took is not None and took < 9 and soon < 3 and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link)) == 1
+              and "the bus took nothing more on it" in open(log).read() and "it has been made again" in open(log).read(), (asks, one.poll(), took, soon, done_, open(log).read()[-900:]))
+        one.kill()
         rig.stop(host)
         buses.stop()
         # Stopped in the middle of it.
