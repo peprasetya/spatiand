@@ -414,17 +414,9 @@ mod tests {
                 assert_eq!(listening.listen(1, &[port], &connection).await, Ok(()), "{address}, gone");
                 listening.close(1);
             }
-            // One that listens and takes nobody in just now says nothing at all: it is there.
-            let full = tokio::net::TcpSocket::new_v4().unwrap();
-            full.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
-            let full = full.listen(0).unwrap();
-            let port = full.local_addr().unwrap().port();
-            let mut waiting = Vec::new();
-            while let Ok(Ok(one)) = tokio::time::timeout(Duration::from_millis(200), tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))).await {
-                waiting.push(one);
-                assert!(waiting.len() < 64, "it goes on taking them in");
-            }
-            assert!(answered(port).await, "full");
+            // One that listens and takes nobody in just now is there.
+            let (full, _waiting) = full().await;
+            assert!(answered(full.local_addr().unwrap().port()).await, "full: what one more gets there is above");
             // Nor is one that resets every connection as it takes it in taken for nobody.
             const ASKED: usize = 2000;
             let (said, resets) = std::sync::mpsc::channel();
@@ -525,6 +517,27 @@ mod tests {
                     v6 => return Self { port, _bound: std::iter::once(v4).chain(v6.ok()).collect() },
                 }
             }
+        }
+    }
+
+    /// A listener that has as many waiting as it lets wait, and those. It says what one more gets there:
+    /// on Linux nothing at all.
+    async fn full() -> (tokio::net::TcpListener, Vec<tokio::net::TcpStream>) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind((V4, 0).into()).unwrap();
+        // (One, and not none: asked for none, a Mac had more than 64 waiting.)
+        let listener = socket.listen(1).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut waiting = Vec::new();
+        loop {
+            match tokio::time::timeout(Duration::from_millis(200), tokio::net::TcpStream::connect(address)).await {
+                Ok(Ok(one)) => waiting.push(one),
+                one_more => {
+                    println!("a listener that has {} waiting, and what one more gets there: {one_more:?}", waiting.len());
+                    return (listener, waiting);
+                }
+            }
+            assert!(waiting.len() < 1_000, "it goes on taking them in");
         }
     }
 
