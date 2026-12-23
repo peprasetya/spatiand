@@ -807,6 +807,28 @@ mod tests {
     }
 
     #[test]
+    fn a_message_the_bus_grows_past_the_maximum_does_not_end_the_portal() {
+        // A caller may send a message up to 2^27 bytes -- the specification's maximum, which the session
+        // bus accepts. The bus then stamps the sender field onto it (a client sets none), so what it
+        // delivers to this host is a little larger: a message the client sent at the maximum crosses 2^27
+        // by the width of that field. The reader rejects anything over 2^27 with an InvalidData error,
+        // and `run` turns a read error into a lost-connection strike -- two within a minute end the portal
+        // for good. So a message only just over 2^27, which the bus did deliver, must not make the reader
+        // fail. (Confirmed against a real dbus-daemon: a call at 2^27 bytes arrived as 2^27 + 8 and the
+        // host logged "larger than the specification allows", then stopped answering the portal.)
+        let (mut bus, theirs) = bus();
+        let total = (1usize << 27) + 8; // the client's maximum, plus the sender the bus adds
+        let body_len = (total - 16) as u32; // header fields array empty, so head is the fixed 16 bytes
+        let mut header = vec![b'l', CALL, 0, 1];
+        header.extend_from_slice(&body_len.to_le_bytes()); // body length
+        header.extend_from_slice(&7u32.to_le_bytes()); // serial
+        header.extend_from_slice(&0u32.to_le_bytes()); // length of the header fields array
+        (&theirs.stream).write_all(&header).unwrap(); // only the header: the framer rejects on its size words alone
+        let got = bus.next();
+        assert!(got.is_ok(), "a message the bus delivered at 2^27 + 8 bytes made the portal's reader fail: {got:?}");
+    }
+
+    #[test]
     fn a_message_no_bus_would_carry_is_not_sent() {
         let (mut bus, mut theirs) = bus();
         bus.tell(ERROR, &Header { error: Some("x.y"), ..Header::default() }, "s", &text(&"x".repeat(LONGEST)));
