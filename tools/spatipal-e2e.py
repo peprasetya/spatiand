@@ -103,6 +103,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     forgotelse  two rooms on one host, the chat open on the second deleted on the first: gone on the second
               at once; with SPP_OLD_PAL=<an older spatipal> as the second, not told, asked in there --
               and what was said in it before is back nowhere, neither way
+    forgotrestart  two rooms on one host, the second as an older device (not told: SPATIPAL_TEST_CAN=, or
+              SPP_OLD_PAL=<an older spatipal>): the chat open on it deleted on the first, the host stopped
+              and started again, and asked in there with all of it -- back nowhere, the host's record of
+              it in the shared folder holding nothing of its words
     askheld   typing held for a yes, asked about with ask_buddy: a yes does it, a no lets it go
     overask   spoken over while it asks with ask_buddy, then "yes" (SPATIPAL_TEST_HEARD tells what
               the ears would): the turn goes on with the answer Yes, nothing stopped
@@ -2339,6 +2343,89 @@ def main():
                 folder = os.path.join(results.get(name, {}).get("shared", ""), "assistant", "chats")
                 kept_there = [json.load(open(os.path.join(folder, f))).get("said", []) for f in sorted(os.listdir(folder))] if os.path.isdir(folder) else []
                 check(f"forgotelse: nor in the chats of {name}", not any(any(s.get("text") == trip for s in said) for said in kept_there))
+        finally:
+            for name in list(hosts):
+                stop_host(name)
+
+    if want("forgotrestart"):
+        # **A deleted chat stays deleted when the host is started again** (2026-12-24): two rooms on
+        # one host, the second as an older device -- one that is not told a chat was deleted
+        # elsewhere (SPATIPAL_TEST_CAN= says an older device's hello; SPP_OLD_PAL=<an older
+        # spatipal> is one). The chat the first asked in, open on the second, is deleted on the
+        # first; the host is stopped and started again, both rooms come back to it, and the second
+        # asks in the chat it still shows, with all of it. The host knew the chats forgotten in its
+        # session only while it ran: the chat came back whole, on every device. Now the host keeps
+        # a record of it in the shared folder -- a hash of its first words, not the words --, and
+        # the question goes on as a conversation of its own.
+        side = {"SPATIAND_SIDE": "1"}
+        older = os.environ.get("SPP_OLD_PAL") or None
+        make_host("hazel", moved(47810))
+        try:
+            device("forgotrestart-a", ["hazel"])
+            device("forgotrestart-b", ["hazel"])
+            start_host("hazel")
+            time.sleep(2)
+            picnic, other = "plan a picnic by the lake on Sunday", "what time is it now please"
+            b_ready, b_shown, gone, again, b_asked = (mark("forgotrestart", w) for w in ("b-ready", "b-shown", "gone", "again", "b-asked"))
+            host = lambda: host_log("hazel")
+            record = os.path.join(hosts["hazel"]["shared"], "assistant", "forgotten")
+            say = [("picnic by the lake", lambda m: [("text", "By the lake: bring a blanket.")]), ("what time", lambda m: [("text", "Ten past nine.")])]
+            # (Not sorted into topics, and never gone on in by time: each device's request is in the
+            # chat open there, or a new one.)
+            chosen = {"topics": False, "continue_hours": 0}
+            b_log = os.path.join(out, "forgotrestart-b-spatipal.log")
+            restarted = {}
+
+            def b_said():
+                return open(b_log, errors="replace").read() if os.path.exists(b_log) else ""
+
+            def second(c):
+                threading.Thread(target=lambda: run("forgotrestart-b", start + [f"waitfor:{again}", "wait:1", "window:Spati", f"dump:{p('forgotrestart-b', 'again')}", "describe"]
+                                                    + talk(other, 0)[:-1] + [f"waitfor:{b_asked}", "wait:2", "window:Spati", f"dump:{p('forgotrestart-b', 'after')}", "describe"],
+                                                    by_words=say, environment=side, settings=chosen, binary=older, pal_env=None if older else {"SPATIPAL_TEST_CAN": ""}), daemon=True).start()
+                mark_when(b_ready, lambda: "holds the session" in b_said())
+                mark_when(b_shown, lambda: answer_kept(hosts["hazel"]["shared"], picnic) and "a chat as the host has it: 2 said" in b_said())
+                # Forgotten, and -- by a host that keeps it -- its record written, before the host
+                # is stopped.
+                mark_when(gone, lambda: "a chat is forgotten" in host())
+                waited = time.time()
+                while time.time() - waited < 5 and not (os.path.isdir(record) and os.listdir(record)):
+                    time.sleep(0.1)
+                # Stopped and started again: its session begins anew. Both rooms come back to it,
+                # each saying hello to it again.
+                stop_host("hazel")
+                restarted["at"] = len(host())
+                start_host("hazel")
+                mark_when(again, lambda: host()[restarted["at"]:].count(" is here") >= 2)
+                mark_when(b_asked, lambda: answer_kept(hosts["hazel"]["shared"], other))
+            run("forgotrestart-a", start + [f"waitfor:{b_ready}"] + talk(picnic, 0)[:-1] + [f"waitfor:{b_shown}", "wait:1", "window:Spati", "key:ctrl+111", "wait:0.5", "key:106", "key:28",
+                                            f"waitfor:{b_asked}", "wait:4", "window:Spati", f"dump:{p('forgotrestart-a', 'after')}"],
+                by_words=say, environment=side, settings=chosen, during=second)
+            began = time.time()
+            while "forgotrestart-b" not in results and time.time() - began < 150:
+                time.sleep(0.5)
+            log = host_log("hazel")
+            since = log[restarted.get("at", len(log)):]
+            b = results.get("forgotrestart-b", {"pal": "", "requests": [], "room": ""})
+            on_host = host_chats("hazel")
+            check("forgotrestart: the chat was deleted on the first device, and the host forgot it", "a chat is forgotten" in log)
+            check(f"forgotrestart: the second device, as an older one, was not told ({[l[l.find('a chat deleted'):] for l in b['pal'].splitlines() if 'a chat deleted on another' in l]})",
+                  "a chat deleted on another device" not in b["pal"])
+            check(f"forgotrestart: the host was started again, and both rooms came back to it ({since.count(' is here')} hellos)", since.count(" is here") >= 2)
+            check(f"forgotrestart: asked in it after that, its question went on as a conversation of its own ({[l[l.find('pal: asked'):][:90] for l in since.splitlines() if 'deleted on another device' in l]})",
+                  "in a chat deleted on another device: its question goes on in a conversation of its own" in since)
+            shown = [d.get("text", "") for d in described("forgotrestart-b")] if b.get("room") else []
+            check(f"forgotrestart: and the second's window shows that chat as the question and its answer ({[t[-80:] for t in shown[-1:]]})",
+                  bool(shown) and "Ten past nine." in shown[-1] and "blanket" not in shown[-1])
+            check(f"forgotrestart: what was said in the deleted chat is back nowhere -- the host's chats ({on_host})", any(other in c for c in on_host) and not any(picnic in c for c in on_host))
+            asked = [q for r in (results.get("forgotrestart-a", {}), b) for q in r.get("requests", []) if q.get("stream") and other in user_text(q["messages"][-1])]
+            check(f"forgotrestart: nor given to the model with the second's request ({len(asked)})", bool(asked) and not any("blanket" in json.dumps(q["messages"]) for q in asked))
+            for name in ("forgotrestart-a", "forgotrestart-b"):
+                folder = os.path.join(results.get(name, {}).get("shared", ""), "assistant", "chats")
+                kept_there = [json.load(open(os.path.join(folder, f))).get("said", []) for f in sorted(os.listdir(folder))] if os.path.isdir(folder) else []
+                check(f"forgotrestart: nor in the chats of {name}", not any(any(s.get("text") == picnic for s in said) for said in kept_there))
+            records = [open(os.path.join(record, f), errors="replace").read() for f in sorted(os.listdir(record))] if os.path.isdir(record) else []
+            check(f"forgotrestart: the host's record of it holds nothing of its words ({[r[:90] for r in records]})", len(records) == 1 and not any(w in records[0] for w in ("picnic", "lake", "Sunday", "blanket")))
         finally:
             for name in list(hosts):
                 stop_host(name)

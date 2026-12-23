@@ -1392,8 +1392,7 @@ impl Pal {
             host::Said::Linked { fingerprint, name, here, glasses } => {
                 log::info!("the host {name} is linked");
                 self.hosts.link(fingerprint.clone(), name, glasses);
-                let can = link::DEVICE_CAN.iter().map(|c| c.to_string()).collect();
-                self.to_host(&fingerprint, &Up::Hello { name: host::device_name(&here), glasses, can, utc_offset: Some(spatipal_core::time::offset_here()) });
+                self.to_host(&fingerprint, &Up::Hello { name: host::device_name(&here), glasses, can: can_here(), utc_offset: Some(spatipal_core::time::offset_here()) });
             }
             // What a host says unasked goes where the buddy is (`service::State::active`).
             host::Said::Glasses(on) => {
@@ -2931,6 +2930,18 @@ fn chats_read_again(held: Vec<Chat>, mut read: Vec<Chat>, current: Option<String
             (read, Some(id))
         }
         _ => (read, None),
+    }
+}
+
+/// What this device says it reads that the first builds did not, in its hello (`link::DEVICE_CAN`).
+/// `SPATIPAL_TEST_CAN`, for the rig, as a host's own (`spatipal_core::service`): a list of its own,
+/// comma between -- empty, a hello as an older device's, which is told nothing newer (a chat deleted
+/// elsewhere, `Down::Forget`; a hush, `Down::Hush`) -- so that the rig can show what an older device
+/// does with no older build at hand.
+fn can_here() -> Vec<String> {
+    match std::env::var("SPATIPAL_TEST_CAN") {
+        Ok(listed) => listed.split(',').map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect(),
+        Err(_) => link::DEVICE_CAN.iter().map(|c| c.to_string()).collect(),
     }
 }
 

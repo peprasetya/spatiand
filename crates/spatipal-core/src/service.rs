@@ -135,27 +135,16 @@ struct State {
     /// of 2026-12-22: two devices that heard the name at once each asked, the second cut the
     /// first's turn, and the first stayed "answering" for good).
     lately_asked: Option<LatelyAsked>,
-    /// **The chats forgotten in this session** (`Up::Forget`), by id, with the first thing said in
-    /// each: what a device still had of one of them is not that chat again ([`forgotten_in`]),
-    /// as on the device it was deleted on (`deleted_here` in its window). Kept as long as the host
-    /// runs, as a device keeps its own.
-    forgotten: HashMap<String, Said>,
     /// **The buddy's clock** (`crate::time`): the offset the device the buddy is at said last
     /// ([`State::follow_the_buddy`]); this host's zone while none has. The mind runs with it
     /// (`tools::Room::clock`), and the reminders are said by it.
     clock: crate::time::Clock,
 }
 
-/// Whether `chat` is a conversation `forgotten` in this session (`State::forgotten`): of a forgotten
-/// id, and begun with what that one was begun with. One begun anew under the id -- the everyday
-/// chat's is always the same -- is another.
-fn forgotten_in(forgotten: &HashMap<String, Said>, chat: &Chat) -> bool {
-    forgotten.get(&chat.id).is_some_and(|first| chat.said.is_empty() || chat.said.first() == Some(first))
-}
-
-/// The chat `id` as its file has it, if that is not a conversation `forgotten` ([`forgotten_in`]).
-fn kept_of(forgotten: &HashMap<String, Said>, id: &str) -> Option<Chat> {
-    Chat::load(id).filter(|c| !forgotten_in(forgotten, c))
+/// The chat `id` as its file has it, if that is not a conversation forgotten (`Up::Forget`) -- here
+/// or by another host of the session, before or since this one started ([`store::is_forgotten`]).
+fn kept_of(id: &str) -> Option<Chat> {
+    Chat::load(id).filter(|c| !store::is_forgotten(c))
 }
 
 /// Words as they are compared for the same request heard by two devices: lower case, letters and
@@ -188,11 +177,11 @@ impl State {
         }
     }
 
-    /// The chat `id` as its file has it now -- **unless that is a conversation forgotten here**
-    /// ([`forgotten_in`]): an older device that keeps its own copy of what it asks in, and showed a
-    /// chat deleted on another device, writes it back, and the settings' link brings it here.
+    /// The chat `id` as its file has it now -- **unless that is a conversation forgotten**
+    /// ([`store::is_forgotten`]): an older device that keeps its own copy of what it asks in, and
+    /// showed a chat deleted on another device, writes it back, and the settings' link brings it here.
     fn kept(&self, id: &str) -> Option<Chat> {
-        kept_of(&self.forgotten, id)
+        kept_of(id)
     }
 
     /// **The chat a request is moved to, shown to its device first, as the host has it** (the review
@@ -356,7 +345,7 @@ impl State {
         let Some(a) = self.answering.as_mut().filter(|a| a.unsaved) else { return };
         a.unsaved = false;
         if let Some(question) = a.chat.said.pop() {
-            a.chat.take_newer(kept_of(&self.forgotten, &a.chat.id));
+            a.chat.take_newer(kept_of(&a.chat.id));
             a.chat.said.push(question);
         }
         a.chat.updated = store::now().max(a.chat.updated);
@@ -730,7 +719,9 @@ impl Service {
                 // kept again, nor given to the model: the question goes on as a conversation of its
                 // own under the id, titled by its words -- where it would have gone on had the
                 // chat been deleted there, the device's window shows it then (`Down::Chat`).
-                if forgotten_in(&state.forgotten, &chat) && chat.said.len() > 1 {
+                // **Known by whichever host holds the session** (2026-12-24): forgotten by this one
+                // before it was started again, or by another, it came back whole.
+                if store::is_forgotten(&chat) && chat.said.len() > 1 {
                     log::info!("pal: asked from {from} in a chat deleted on another device: its question goes on in a conversation of its own");
                     let question = chat.said.pop();
                     chat.said.clear();
@@ -916,11 +907,15 @@ impl Service {
                     return;
                 }
                 log::info!("pal: a chat is forgotten on {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
-                // What it was begun with, to know it again by (`State::forgotten`): the answer's
-                // chat, its file, or the chat last shown.
+                // What it was begun with, to know it again by: the answer's chat, its file, or the
+                // chat last shown. **Kept where every host of the session reads it** (2026-12-24,
+                // `store::forget_conversation`): in this host's memory only, it was taken back whole
+                // once this host was started again, or another held the session.
                 let begun = state.answering.as_ref().filter(|a| a.chat.id == id).map(|a| a.chat.clone()).or_else(|| Chat::load(&id)).or_else(|| state.chat.clone().filter(|c| c.id == id));
                 if let Some(first) = begun.and_then(|c| c.said.first().cloned()) {
-                    state.forgotten.insert(id.clone(), first);
+                    if let Err(e) = store::forget_conversation(&id, &first) {
+                        log::warn!("pal: what the forgotten chat was begun with could not be kept, to know it again by: {e}");
+                    }
                 }
                 if state.answering.as_ref().is_some_and(|a| a.chat.id == id && a.task.is_none()) {
                     self.brain.stop();
@@ -2499,6 +2494,73 @@ mod tests {
         service.heard(phone.link, Up::Ask(asked));
         assert_eq!(phone.done(), "Fine.");
         assert_eq!(Chat::load(&chat.id).unwrap().said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["and now the vegetables", "Fine.", "which ones first", "Fine."]);
+    }
+
+    /// **A deleted chat stays deleted when the host is started again, and when another holds the
+    /// session** (2026-12-24): the host knew the chats forgotten in its session only while it ran,
+    /// so an older device that still showed one -- it is not told -- asked in it with all of it
+    /// after the host was started again, or of another host, and it was back whole. Here a new
+    /// session over the same folder is the host started again, and another's is the next holder
+    /// (whose folder the settings' link keeps the same: the record's copy is `store`'s test).
+    #[test]
+    fn a_chat_deleted_on_one_device_stays_deleted_when_the_host_starts_again_or_another_holds_the_session() {
+        /// A session of the test's own beside the rig's: it holds nothing once the test is over,
+        /// however it ends, so that it says no later test's reminder nor takes its task.
+        struct Session(Service);
+        impl Drop for Session {
+            fn drop(&mut self) {
+                self.0.set_holder(false);
+            }
+        }
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let (server, heard) = stand_in_replies(|body| match last_said(body) {
+            said if said.contains("picnic by the lake") => Reply::Events(vec![(0, words("By the lake: bring a blanket."))]),
+            said if said.contains("which bench") => Reply::Events(vec![(0, words("The one under the willow."))]),
+            _ => Reply::Events(vec![(0, words("Ten past nine."))]),
+        });
+        let texts = |chat: &Chat| chat.said.iter().map(|s| s.text.clone()).collect::<Vec<_>>();
+        // Nothing of the deleted conversation in any chat, nor given to the model with a later
+        // request (its answer is in none but its own).
+        let nowhere = || {
+            let back: Vec<Chat> = store::chats().into_iter().filter(|c| c.said.iter().any(|s| s.text.contains("picnic by the lake") || s.text.contains("bring a blanket"))).collect();
+            assert!(back.is_empty(), "the deleted chat came back: {back:?}");
+            assert!(!heard.lock().unwrap().iter().any(|h| h.body.contains("bring a blanket")), "the model was given the deleted chat");
+        };
+        let desk = Device::attach(&service, "desk");
+        let phone = Device::attach_older(&service, "phone");
+        let chat = Chat { title: "Picnic".into(), ..Chat::new() };
+        service.heard(desk.link, ask(1, &chat, "plan a picnic by the lake on Sunday", &server));
+        assert_eq!(desk.done(), "By the lake: bring a blanket.");
+        // The older phone is shown it -- the chat open there -- and is not told it was deleted.
+        let shown = phone.until(|d| match d {
+            Down::Chat(c) if c.id == chat.id && c.said.len() == 2 => Some((**c).clone()),
+            _ => None,
+        });
+        service.heard(desk.link, Up::Forget { id: chat.id.clone() });
+        // **The host started again**: its session anew, over the same folder. The phone comes back
+        // to it and asks in the chat it still shows, with all of it.
+        service.set_holder(false);
+        let again = Session(Service::start("host"));
+        let phone = Device::attach_older(&again.0, "phone");
+        again.0.heard(phone.link, ask(2, &shown, "what time is it now please", &server));
+        assert_eq!(phone.done(), "Ten past nine.");
+        assert_eq!(texts(&Chat::load(&chat.id).expect("the phone's question kept")), ["what time is it now please", "Ten past nine."]);
+        nowhere();
+        // **Another host holds the session**: the phone asks in it once more as it showed it --
+        // the question goes on in the conversation kept under the id, not in the deleted one --
+        // and then in that conversation, whole, which is not the forgotten one: kept as it is.
+        again.0.set_holder(false);
+        let other = Session(Service::start("another host"));
+        let phone = Device::attach_older(&other.0, "phone");
+        other.0.heard(phone.link, ask(3, &shown, "which bench should we take", &server));
+        assert_eq!(phone.done(), "The one under the willow.");
+        let anew = Chat::load(&chat.id).unwrap();
+        assert_eq!(texts(&anew), ["what time is it now please", "Ten past nine.", "which bench should we take", "The one under the willow."]);
+        other.0.heard(phone.link, ask(4, &anew, "and the time again please", &server));
+        assert_eq!(phone.done(), "Ten past nine.");
+        assert_eq!(Chat::load(&chat.id).unwrap().said.len(), 6, "the conversation begun anew was taken for the deleted one");
+        nowhere();
     }
 
     impl Device {

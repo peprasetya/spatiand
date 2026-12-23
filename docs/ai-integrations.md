@@ -2068,18 +2068,40 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   request goes where it would with no chat open), and nothing more of it is taken. An answer being
   given in it on another device is ended first, as before. **An older device is not told** (it
   fails on the message), and shows the chat until it is asked in there: the host knows the chats
-  forgotten in its session by what each was begun with (`State::forgotten`, as `deleted_here` on a
-  device), and an Ask in one of them goes on as a conversation of its own under its id -- what was
-  said in it before is neither kept again nor given to the model, its title is the question's
-  words, and when the answer is kept the device shows that chat as the question and its answer
-  alone. A copy of the forgotten conversation that comes back by the settings' link (a device of
-  before 12-23 keeps its own copy of what it asks in) is never taken for the chat, and the host's
-  own, newer, goes over it. Limits: the host remembers only while it runs, and only the host that
-  held the session when it was told: restarted, or another holding the session, an older device
-  asking in a chat it still shows brings it back as before. Tried: unit tests of two links in
-  `service` (a new device told at once, the deleting one and an older one not; an older device's
-  Ask in it, the model given none of it, the chat kept as the question and its answer); the rig's
-  `forgotelse`, with a device of this build as the second and with one of 2520594a (`SPP_OLD_PAL`).
+  forgotten by what each was begun with (as `deleted_here` on a device), and an Ask in one of them
+  goes on as a conversation of its own under its id -- what was said in it before is neither kept
+  again nor given to the model, its title is the question's words, and when the answer is kept the
+  device shows that chat as the question and its answer alone. A copy of the forgotten conversation
+  that comes back by the settings' link (a device of before 12-23 keeps its own copy of what it asks
+  in) is never taken for the chat, and the host's own, newer, goes over it. Tried: unit tests of two
+  links in `service` (a new device told at once, the deleting one and an older one not; an older
+  device's Ask in it, the model given none of it, the chat kept as the question and its answer); the
+  rig's `forgotelse`, with a device of this build as the second and with one of 2520594a
+  (`SPP_OLD_PAL`).
+- **And it stays deleted when the host is started again, or another holds the session**
+  (2026-12-24): the host knew the chats forgotten only while it ran, and only the host told, so a
+  host started again, or another holding the session, took the chat back whole from an older device
+  that still showed it -- on every device. What is needed to know one again is kept in the folder
+  every machine shares (`store::forget_conversation`): `assistant/forgotten/<id>.json`, one small
+  file for each chat's id, so that two machines' records never meet in one file, carried between
+  hosts by the settings' link as any of SpatiPal's files. It holds **a hash of the first thing said**
+  in each conversation forgotten under the id (SHA-256 of the id, who said it, when, and the words:
+  `store::first_of`), never the words -- the buddy deleted them; a conversation begun anew under the
+  id begins with something else, and is not taken for the forgotten one. Bounded: of one id the
+  last 8 conversations; each record kept 90 days after its chat was last forgotten, and of all of
+  them the newest 500, trimmed whenever a chat is forgotten (no timer). Safe because what brings a
+  chat back once its record has gone is only a device that still *shows* it: its file is deleted on
+  every machine the settings' link reaches, a deletion each remembers for good, and a device that
+  reads `Down::Forget` is told at once -- so an older device with the chat open since it was deleted,
+  three months on, or the oldest of more than 500 chats deleted in three months on such a device.
+  Tried: unit tests (a new session over the same folder -- the host started again -- and another
+  host's: the older device's Ask in the deleted chat goes on as a conversation of its own, and one
+  in the conversation begun anew is kept whole; the record known from a copy made as the settings'
+  link makes it, with nothing of the words in it; the bounds); the rig's `forgotrestart` (two rooms,
+  the second as an older device, `SPATIPAL_TEST_CAN=` in its SpatiPal: before, the chat was back
+  whole on the host and both devices and given to the model; now asked in it after the host was
+  started again, the question goes on in a conversation of its own, and the deleted one is back
+  nowhere).
 - **Nothing that comes over the link names a file outside its folder** (the review of round 3B,
   2026-12-23): a chat's id went into `chats/<id>.json` as it came -- `Up::Forget` of `../x`
   deleted `x.json` beside the chats' folder, an Ask in a chat of such an id was kept there, and a
