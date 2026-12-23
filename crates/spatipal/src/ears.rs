@@ -315,6 +315,11 @@ impl Conversation {
         if self.answering() && !voice.speaking() {
             return None;
         }
+        self.window_end(voice)
+    }
+
+    /// The follow-up's time after the last thing in it: something touched, its voice quiet.
+    fn window_end(&self, voice: &Voice) -> Option<Instant> {
         let at = self.at.load(Ordering::Relaxed);
         let touched = (at > 0).then(|| self.epoch + Duration::from_millis(at));
         let latest = match (touched, voice.quiet_at()) {
@@ -322,6 +327,32 @@ impl Conversation {
             (a, b) => a.or(b),
         };
         latest.map(|at| at + FOLLOW_UP)
+    }
+
+    /// It says something by itself -- a reminder, "Your video is ready", its own turn when a
+    /// picture is there: **a conversation of voices that is going on goes on** (what is said after
+    /// needs no name, as before it spoke), and none is begun -- what is said after needs its name,
+    /// as after something typed. (`typed` ended one that was going on: a reminder said in the
+    /// middle of one, the buddy's next words needed the name; the review of 2026-12-22.)
+    pub fn announced(&self, voice: &Voice) {
+        let going_on = self.by_voice.load(Ordering::Relaxed) && (self.answering() || self.window_end(voice).is_some_and(|until| Instant::now() < until));
+        if !going_on {
+            self.followed.store(false, Ordering::Relaxed);
+            self.by_voice.store(false, Ordering::Relaxed);
+        }
+        self.touch();
+    }
+
+    /// **The conversation of voices is over** once its time is (`open_until`) with nothing in
+    /// progress (`idle`: no answer being given, its voice quiet, nothing being heard or written):
+    /// the window is woken then anyway. It never lapsed: an hour later, talk over the answer to
+    /// something typed still stopped it, and after the next reminder said there was time again for
+    /// talk without its name (the review of 2026-12-22). `now`: the time it is.
+    pub fn lapse(&self, voice: &Voice, idle: bool, now: Instant) {
+        if idle && !self.answering() && self.by_voice.load(Ordering::Relaxed) && self.window_end(voice).is_none_or(|until| now >= until) {
+            self.by_voice.store(false, Ordering::Relaxed);
+            log::info!("ears: the conversation is over: its name is needed again");
+        }
     }
 
     /// Whether a phrase begun now would be part of it: the figure shows it is listening for more.
@@ -2064,6 +2095,37 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         voice.hush_and_wait();
         assert_eq!(conversation.open_until(&voice), until);
+    }
+
+    /// A conversation of voices ends when its time is up with nothing going on; something it
+    /// says by itself keeps one that goes on, and begins none.
+    #[test]
+    fn a_conversation_of_voices_lapses_and_what_it_says_by_itself_ends_none_and_begins_none() {
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let c = Conversation::new();
+        c.named();
+        let later = Instant::now() + FOLLOW_UP + Duration::from_secs(1);
+        // Its time not up, or something going on: not over.
+        c.lapse(&voice, true, Instant::now());
+        c.lapse(&voice, false, later);
+        c.set_answering(true);
+        c.lapse(&voice, true, later);
+        c.set_answering(false);
+        assert!(c.by_voice());
+        // A reminder said while it goes on: it goes on (`typed` ended it).
+        c.announced(&voice);
+        assert!(c.by_voice() && c.open_until(&voice).is_some_and(|until| Instant::now() < until));
+        // Its time up, nothing going on: over.
+        let later = Instant::now() + FOLLOW_UP + Duration::from_secs(1);
+        c.lapse(&voice, true, later);
+        assert!(!c.by_voice() && c.open_until(&voice).is_none());
+        // Said by itself now: it begins none.
+        c.announced(&voice);
+        assert!(!c.by_voice() && c.open_until(&voice).is_none());
+        // Its name: a conversation again.
+        c.named();
+        assert!(c.by_voice());
     }
 
     #[test]

@@ -695,6 +695,12 @@ button, "when off, it should listen to name".
   at all then, its name neither): what is said over it is cut and written while its voice goes
   on, and only if it begins with its name, or is a hush with it ("stop, Spati"), does it stop
   and take it -- else it goes on, and nothing is asked (`Said::Phrase::over`).
+  **The conversation of voices ends** when its time is up with nothing going on (since
+  2026-12-23, `Conversation::lapse`): begun once by its name, it never ended, and an hour later
+  talk over the answer to something typed still stopped it. **And what it says by itself ends
+  none that goes on** (`Conversation::announced`): a reminder said in the middle of one, or its
+  own turn when a picture is there, made the buddy's next words need its name; it still begins
+  none.
 - **Nor while what was said to it is being answered** (since 2026-12-23, `Conversation::
   set_answering`): asked by its name, the answer still being thought of, a word to a colleague a
   moment later was its follow-up, and replaced the request. Until its answer is heard, talk

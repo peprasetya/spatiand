@@ -1328,8 +1328,9 @@ impl Pal {
         log::info!("{}", store::quoted(line));
         self.voice.say(line);
         self.card(line);
-        // Something it says by itself begins no conversation: what is said after needs its name.
-        self.conversation.typed();
+        // Something it says by itself begins no conversation -- what is said after needs its
+        // name -- and ends none that goes on (`ears::Conversation::announced`).
+        self.conversation.announced(&self.voice);
     }
 
     /// A chat as a host has it: kept here if it is newer than this machine's, shown, and the
@@ -1634,10 +1635,14 @@ impl Pal {
         }
         // The chat was just chosen by the buddy, for this request (`chose`).
         let chose = !own && std::mem::take(&mut self.chose);
-        if spoken.is_none() && !(own && text == PRESSED) {
-            // Typed, or its own turn when a picture is there: what is said aloud after its
-            // answer needs its name -- talk in the room after it is not for it.
+        if spoken.is_none() && !own {
+            // Typed: what is said aloud after its answer needs its name -- talk in the room
+            // after it is not for it.
             self.conversation.typed();
+        } else if own && text != PRESSED {
+            // Its own turn when a picture is there: as something it announces -- a conversation
+            // of voices that goes on goes on, and none is begun.
+            self.conversation.announced(&self.voice);
         }
         if self.answering.is_some() {
             self.cut_answer();
@@ -2820,6 +2825,10 @@ impl Pal {
             // The ears know whether something said to it is being answered (`ears::Conversation::
             // set_answering`): however its turn ended -- done, failed, cut, hushed -- by now.
             self.conversation.set_answering(self.answering.is_some() && self.turn_spoken);
+            // And the conversation of voices ends when its time is up with nothing going on
+            // (woken then by `next_due`'s `open`).
+            let idle = self.answering.is_none() && !self.voice.busy() && self.ear == Ear::Quiet;
+            self.conversation.lapse(&self.voice, idle, Instant::now());
             self.look_at_moves();
             self.tend_pose();
             self.tend_mood();
