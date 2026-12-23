@@ -61,7 +61,7 @@ pub fn been_round() {
 }
 
 /// The slot of the window of this name, while there is one.
-#[cfg(any(target_os = "macos", target_os = "android"))]
+#[cfg(target_os = "android")]
 pub fn slot_of(name: &str) -> Option<spatiand_audio::server::Slot> {
     room().sink_of(name).and_then(|sink| spatiand_audio::server::slot_of_sink(sink))
 }
@@ -135,7 +135,11 @@ impl Name {
 #[cfg(any(target_os = "macos", target_os = "android", test))]
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 mod handed {
+    #[cfg(any(target_os = "macos", test))]
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Condvar, Mutex, Once, PoisonError};
+    #[cfg(any(target_os = "macos", test))]
+    use std::time::{Duration, Instant};
 
     #[cfg(not(target_os = "linux"))]
     use spatiand_audio::server as engine;
@@ -232,6 +236,40 @@ mod handed {
         }
     }
 
+    /// Sounds of which every piece says no more than whose it is, as the Mac's applications' do: one for each.
+    #[cfg(any(target_os = "macos", test))]
+    pub struct Sounds(BTreeMap<String, (Sound, Instant)>);
+
+    /// One that has no window and has been silent for so long is over. It only begins anew if it is not.
+    #[cfg(any(target_os = "macos", test))]
+    const OVER: Duration = Duration::from_secs(10);
+
+    #[cfg(any(target_os = "macos", test))]
+    impl Sounds {
+        pub const fn none() -> Sounds {
+            Sounds(BTreeMap::new())
+        }
+
+        /// The one that the next piece of this name's belongs to, which comes now. Those that are over are let go
+        /// of as another begins: not one that still comes, window or not. It would begin anew with its next
+        /// piece, wait for its window again, and take the place of others in the same way.
+        pub fn of(&mut self, name: &str, now: Instant) -> Sound {
+            if let Some((sound, last)) = self.0.get_mut(name) {
+                *last = now;
+                return sound.clone();
+            }
+            self.0.retain(|name, (_, last)| super::room().sink_of(name).is_some() || now.saturating_duration_since(*last) < OVER);
+            let sound = Sound::new(engine::Player::local());
+            self.0.insert(name.to_string(), (sound.clone(), now));
+            sound
+        }
+
+        #[cfg(test)]
+        pub fn names(&self) -> Vec<&str> {
+            self.0.keys().map(String::as_str).collect()
+        }
+    }
+
     /// The sounds that wait. They are handed on when it is known where to, also if nothing more of them comes,
     /// as after a click.
     #[derive(Default)]
@@ -276,6 +314,8 @@ mod handed {
 
 #[cfg(any(target_os = "macos", target_os = "android", test))]
 pub use handed::Sound;
+#[cfg(any(target_os = "macos", test))]
+pub use handed::Sounds;
 
 /// On Linux, where the engine has nothing at its end.
 #[cfg(all(test, target_os = "linux"))]
@@ -490,6 +530,30 @@ pub mod tests {
         windows.goes_round();
         tab.feed("spatiand.window.3", &PIECE, 2);
         assert_eq!(heard().1, 480);
+    }
+
+    #[test]
+    fn two_applications_of_the_macs_with_no_window_known_yet_do_not_push_each_other_out() {
+        let mut windows = Windows::none();
+        let (mut tapped, now) = (Sounds::none(), Instant::now());
+        let apps = ["remote.mac.film", "remote.mac.music"];
+        for piece in 1..=10 {
+            for app in apps {
+                tapped.of(app, now).feed(app, &PIECE, 2);
+            }
+            if piece % 2 == 0 {
+                windows.goes_round();
+            }
+        }
+        until("nothing of them waits", || apps.iter().all(|app| tapped.of(app, now).is_handed_on()));
+        assert_eq!(heard(), (2.0 * LOUD, 10 * 480), "each goes on where it was, beside the other");
+
+        // One that is over goes as another begins, unless it has a window.
+        windows.opens("remote.mac.film", 1, 1.0);
+        windows.goes_round();
+        tapped.of("remote.mac.mail", now + Duration::from_secs(9));
+        tapped.of("remote.mac.chat", now + Duration::from_secs(11));
+        assert_eq!(tapped.names(), ["remote.mac.chat", "remote.mac.film", "remote.mac.mail"]);
     }
 
     #[test]

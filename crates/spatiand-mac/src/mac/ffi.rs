@@ -5,17 +5,15 @@
 //! the Mac's pointer and keyboard, screen capture, the menu. The compositor runs on a thread of
 //! its own, started by [`sp_begin`], and the two meet only here.
 
-use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
-use spatiand_audio::server::Player;
 use spatiand_input::Control;
 
 use super::controller::{self, Typed};
 use super::{local, pads, shared, NativeWindow};
-use crate::heard::Sound;
+use crate::heard::Sounds;
 
 /// What the compositor asks of the app, or tells it. The numbers are the header's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1034,7 +1032,8 @@ pub extern "C" fn sp_audio_output(device: i32) {
 }
 
 /// Sound one of this Mac's applications made, tapped by the app: interleaved 16-bit at 48 kHz.
-/// It is placed at that application's window, if it has one in the room.
+/// It is placed at that application's window, if it has one in the room. Each application is tapped on a thread of
+/// its own.
 ///
 /// # Safety
 /// `bundle` must be a valid C string and `pcm` must hold `frames * channels` samples.
@@ -1045,19 +1044,9 @@ pub unsafe extern "C" fn sp_app_sound(bundle: *const c_char, pcm: *const i16, fr
     }
     let samples = std::slice::from_raw_parts(pcm, (frames * channels) as usize);
     let app = local::app_id(&text(bundle));
-    tapped(&app).feed(&app, samples, channels as usize);
-}
-
-/// An application's sound, with a player of its own from its first piece on: each is tapped on a thread of its own.
-/// It is kept until another is made and its windows have gone.
-fn tapped(app: &str) -> Sound {
-    static TAPPED: Mutex<BTreeMap<String, Sound>> = Mutex::new(BTreeMap::new());
-    let mut tapped = TAPPED.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(sound) = tapped.get(app) {
-        return sound.clone();
-    }
-    tapped.retain(|app, _| crate::heard::slot_of(app).is_some());
-    tapped.entry(app.to_string()).or_insert_with(|| Sound::new(Player::local())).clone()
+    static TAPPED: Mutex<Sounds> = Mutex::new(Sounds::none());
+    let sound = TAPPED.lock().unwrap_or_else(PoisonError::into_inner).of(&app, std::time::Instant::now());
+    sound.feed(&app, samples, channels as usize);
 }
 
 /// A line saying how the session is, for the app's menu. Returns its length; at most `size − 1`
