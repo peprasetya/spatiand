@@ -1905,6 +1905,12 @@ voice's sound, the model that turns words into a move, and the warming of models
 engine on the device, all of them off while no host holds the session. Carrying the sound through
 the host instead is not built.
 
+**What was read in a turn before** (2026-12-23). The text of a page or a window, a file or a
+service's answer stays out of the chat; in its place stands `brain::NOT_KEPT`, which says to read it
+again for anything else in it. Those last words matter: without them the small model answered the next
+question about it out of nothing, 21 times of 40, and with them never. The ignored test
+`asked_for_more_of_what_it_read_it_reads_it_again` holds that against hemera.
+
 **A host on, and hemera out of reach** (2026-12-23). A device finds the two by addresses of their
 own: a phone at home with Tailscale off has its host by the home address and not hemera, known by its
 Tailscale one. Nothing said is written down then, its name no more than the rest, and until now

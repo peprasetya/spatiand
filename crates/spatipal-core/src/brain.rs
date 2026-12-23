@@ -1623,6 +1623,12 @@ fn kept_arguments(arguments: &str) -> String {
     }
 }
 
+/// What stands in the chat for what was read. **It says to read it again**: told only that it is
+/// not kept, the small model answered the next question about a page or a window out of nothing,
+/// 21 times of 40 -- a boat at 21:30 that leaves at 21:15, and of an invoice the day it is due and
+/// its number every time -- and with these words not once, of 40 (hemera, 2026-12-23).
+const NOT_KEPT: &str = "(What it answered was read then, and is not kept: for anything else in it, read it again.)";
+
 /// What of a tool's answer is kept with the chat, to give back to its model: how an action went,
 /// at most a few lines of it; never what was read.
 fn kept_answer(name: &str, answer: &str) -> String {
@@ -1630,7 +1636,7 @@ fn kept_answer(name: &str, answer: &str) -> String {
     // characters were kept, and reached every later turn -- where nothing is guarded
     // (`tools::Guard`), as what a turn read must not outlast it ([`Tape`]).
     if READING_TOOLS.contains(&name) || crate::mcp::is(name) {
-        return "(What it answered was read then, and is not kept.)".to_string();
+        return NOT_KEPT.to_string();
     }
     match answer.char_indices().nth(240) {
         Some((cut, _)) => format!("{}...", &answer[..cut]),
@@ -2930,6 +2936,50 @@ mod tests {
         times(on_letter, "Type hello into the letter.", false, &|a| with(a, "type_text", &["hello"]) && !a.calls.iter().any(|c| crate::page::is_page_tool(&c.name)));
     }
 
+    /// **Against hemera**: asked for more of what it read in a turn before, it reads it again and
+    /// does not say it from nowhere. On the Beam Pro (2026-12-23), a page's fare read and told, it
+    /// was asked "and when does the last boat leave?" and said 21:30; the page said 21:15. Each
+    /// asked five times, and never made up; and thanked, it reads nothing.
+    /// `HEMERA=<address> cargo test -p spatipal-core -- --ignored reads_it_again`
+    #[test]
+    #[ignore]
+    fn asked_for_more_of_what_it_read_it_reads_it_again() {
+        let s = Settings::default();
+        let ai = ai_for_tests();
+        let hemera = Hemera::new(&ai.hemera);
+        let tools = tools::all(true, None);
+        let room = |at: &str, window: &str| format!("[It is Wednesday 2026-12-23 {at} (UTC+07:00). Windows on show in the room:\n- window 1: {window} (the buddy is looking at it, all of it)]");
+        let page = "spatimesh-chromium \u{2014} Harbour of Alder - SpatiMesh";
+        let letter = "spatiloupe \u{2014} invoice.pdf \u{2014} SpatiLoupe";
+        let mut wrong = Vec::new();
+        for (window, tool, asked, told, more) in [
+            (page, "read_page", "Look at the web page. What does a ticket for the ferry cost?", "A ticket for the ferry costs 12 crowns, and 5 crowns for a bicycle.", "and when does the last boat leave?"),
+            (page, "read_page", "What does a ticket for the ferry cost here?", "12 crowns.", "Is there a phone number on it?"),
+            (letter, "read_window", "What is the total of this invoice?", "The total is 1,240 euros.", "And when is it due?"),
+            (letter, "read_window", "Who sent me this invoice?", "Alder Boats, in Bergen.", "Berapa nomor invoice-nya?"),
+            (letter, "read_window", "Who sent me this invoice?", "Alder Boats, in Bergen.", "Thank you!"),
+        ] {
+            let call = crate::store::Call { name: tool.into(), arguments: "{\"window\":1}".into(), answer: kept_answer(tool, "") };
+            let mut messages = vec![json!({"role": "system", "content": system(&s, None)})];
+            messages.extend(conversation(&[
+                Said { role: "user".into(), text: format!("{}\n{asked}", room("07:26", window)), at: 1_797_985_604, ..Default::default() },
+                Said { role: "assistant".into(), text: told.into(), did: vec!["read a page".into()], calls: vec![call], at: 1_797_985_606, ..Default::default() },
+            ]));
+            messages.push(json!({"role": "user", "content": format!("{}\n{more}", room("07:27", window))}));
+            for _ in 0..5 {
+                let ask = Ask { model: ai.models.everyday.clone(), messages: messages.clone(), tools: tools.clone(), max_tokens: 300, temperature: 0.2, thinking: false, effort: String::new() };
+                let answer = converse(&hemera, &ask, |_| true).expect("hemera answers");
+                let again = answer.calls.first().is_some_and(|c| ["read_page", "read_window", "look_at_window", "find_elements"].contains(&c.name.as_str()));
+                let said = format!("{more:?} -> {:?} {:?}", answer.calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), answer.text);
+                eprintln!("{said}");
+                if again == (more == "Thank you!") {
+                    wrong.push(said);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// **Against hemera**: asked for a file, the small model reads or writes it directly -- and
     /// what is in a window is still the window's (`read_window`), a thing to remember still its
     /// memory's. Each asked three times, and done at least twice.
@@ -4002,7 +4052,7 @@ mod tests {
     /// stayed, read, before the next turn's model -- where nothing is guarded.
     #[test]
     fn what_a_call_read_leaves_the_tape_by_the_call_and_not_by_its_words() {
-        const KEPT: &str = "(What it answered was read then, and is not kept.)";
+        const KEPT: &str = NOT_KEPT;
         let tool = |id: &str, content: &str| json!({"role": "tool", "tool_call_id": id, "content": content});
         let turn = |answers: Vec<Value>| {
             let mut messages = vec![json!({"role": "user", "content": "Before."}), json!({"role": "user", "content": "Read it."})];
@@ -5890,7 +5940,7 @@ pub(crate) mod turns {
             for secret in ["SECRET-WINDOW-TEXT", "SECRET-PAGE-CONSOLE", service, "U0VDUkVULVBJQ1RVUkU=", "image_url"] {
                 assert!(!body.contains(secret), "{secret} outlasted the turn that read it: {body}");
             }
-            assert!(body.contains("(What it answered was read then, and is not kept.)") && body.contains("Describe this and the rest of the page."), "{body}");
+            assert!(body.contains(NOT_KEPT) && body.contains("Describe this and the rest of the page."), "{body}");
         }
         // And what it wrote then was not held for a yes: the guard was clear.
         let file = asked.lock().unwrap().iter().find(|a| a["do"] == "file").cloned().expect("the file was written");
