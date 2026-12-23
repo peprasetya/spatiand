@@ -1027,7 +1027,8 @@ print(json.dumps({"got": got, "same": owner() == before}))
 '''
 
 # Some who ask the host itself for more than anybody has to: `flood.py <socket> <seconds> <how many> <what>`. Each
-# says that over and over and reads no answer (`silent`: it says nothing), and comes again when it is hung up on.
+# says that over and over and reads no answer (`silent`: it says nothing), and comes again when it is hung up on. Or
+# (`brief ...`) it says it once, reads an answer, goes, and comes again.
 FLOOD = r'''
 import select, socket, sys, threading, time
 at, until, what = sys.argv[1], time.time() + float(sys.argv[2]), sys.argv[4].encode().decode("unicode_escape").replace("MUCH", "a" * 200000).encode()
@@ -1038,6 +1039,11 @@ def one():
         s.settimeout(0.5)
         try:
             s.connect(at)
+            if what.startswith(b"brief "):
+                s.sendall(what[6:])
+                s.recv(1000)
+                s.close()
+                continue
             while what != b"silent" and time.time() < until:
                 s.sendall(what * (1 + 10000 // len(what)))
         except OSError:
@@ -2415,14 +2421,17 @@ def inside(work, folder, run, only):
         def turns(mark):
             return [float(ms) for ms in re.findall(r"the loop's longest turn: ([\d.]+) ms", open(log, errors="replace").read()[mark:])]
 
+        def lines(mark):
+            return [line for line in open(log, errors="replace").read()[mark:].splitlines() if re.match(r"\[\S+ +(INFO|WARN|ERROR) ", line)]
+
         def heartbeat():
             mark, until = rig.log_size(log), time.time() + 20
             while not turns(mark) and time.time() < until:
                 time.sleep(0.02)
 
-        def meanwhile(processes, callers, what, seconds=5, turn=50, wait=0.5):
+        def meanwhile(processes, callers, what, seconds=5, turn=50, wait=0.5, many=60):
             """While so many ask so: what somebody else waited for an answer at most, how long the loop's longest
-            turn was, and how much more the host has in memory and open."""
+            turn was, how much more the host has in memory and open, and how many lines it writes in its log."""
             if host.poll() is not None:
                 return False, "the host has ended with %s" % host.returncode
             of = lambda name: int((re.search(name + r":\s+(\d+)", open("/proc/%d/status" % host.pid).read()) or [0, 0])[1])
@@ -2442,18 +2451,23 @@ def inside(work, folder, run, only):
             heartbeat()
             longest = max(turns(mark), default=999)
             said_ = {"asked": len(waits), "the longest wait": round(max(waits), 3), "the loop's longest turn, ms": longest,
-                     "more memory, MiB": round(memory / 1024, 1), "more open": most}
+                     "more memory, MiB": round(memory / 1024, 1), "more open": most, "lines in its log": len(lines(mark))}
             print("      %d x %d %r: %s" % (processes, callers, what[:20], said_))
-            return max(waits) < wait and longest < turn and memory < 64 << 10 and most < 100, said_
+            return max(waits) < wait and longest < turn and memory < 64 << 10 and most < 100 and len(lines(mark)) < many, (said_, lines(mark)[:3])
         quiet = meanwhile(0, 0, "")
         check("nobody asks the host itself for more than there is to ask -> how it is then", quiet[0], quiet)
-        for what, of in (("list\\n", "for a list"), ("running\\n", "for what runs here"), ("type 1 aaaaaaaa\\n", "for keys to be pressed"),
+        for what, of in (("link a https://a.example/%s\\n" % SECRET, "for a link"), ("list\\n", "for a list"), ("running\\n", "for what runs here"),
+                         ("type 1 aaaaaaaa\\n", "for keys to be pressed"), ("launch none\\n", "for an application that there is not"),
                          ("offer MUCH\\n", "for a long text to be held"), ("clipboard\\n", "for the clipboard"), ("close x\\n", "for nothing that there is"),
                          ("MUCH", "for something without an end"), ("silent", "for nothing, and stay")):
-            check("twenty who ask %s, over and over, and read no answer -> somebody else is answered at once, the loop's turns are as short, and the host is no larger" % of,
+            check("twenty who ask %s, over and over, and read no answer -> somebody else is answered at once, the loop's turns are as short, and neither the host nor its log is much larger" % of,
                   *meanwhile(4, 5, what))
+        for what, of in (("link a https://a.example/%s\\n" % SECRET, "for a link"), ("pair\\n", "to pair"), ("clipboard\\n", "for the clipboard"),
+                         ("offer some text\\n", "for a text to be held"), ("launch long\\n", "for an application that runs already")):
+            check("... who ask %s, read the answer, go, and come again -> the same" % of, *meanwhile(4, 5, "brief " + what))
+        rig.ask("kill long", control=control)
         check("... and to start an application and to end it, whose sound has to have the time to be there first",
-              *meanwhile(4, 5, "launch short\\nkill short\\n"))
+              *meanwhile(4, 5, "launch short\\nkill short\\n", many=200))
         # What comes of a start is said when it has come, to each who asked, and there is one of it.
         def all_at_once(*lines):
             said_, asking = {}, []
@@ -2504,6 +2518,7 @@ def inside(work, folder, run, only):
         asks.join(timeout=10)
         check("the host can open nothing more -> whoever asks is answered when it can again, and it does not wear itself out until then",
               early == [] and got == [True] and busy < 1, (early, got, busy))
+        check("the log of that host names no link whole", SECRET not in open(log, errors="replace").read() and "https://a.example here" in open(log, errors="replace").read())
         rig.stop(host)
         buses.stop()
 

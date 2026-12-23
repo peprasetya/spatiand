@@ -89,6 +89,7 @@ use std::time::{Duration, Instant};
 use spatiand_stream::control::CLIPBOARD_EAGER_BYTES;
 
 use crate::notifications::Came;
+use crate::portal::log_sparingly;
 use crate::whose::{everything_here, line_of, peer, Process};
 use crate::{bus, closing};
 
@@ -333,7 +334,7 @@ impl Clients {
                 client.hang_up();
             });
         } else {
-            client.hang_up();
+            client.send_away("there are too many already");
         }
         client.read_out();
     }
@@ -391,7 +392,7 @@ impl Client {
         let mut told = held(&self.told);
         if told.lines.len() > LONGEST {
             drop(told);
-            self.hang_up();
+            self.send_away("it has left too much unread");
         } else if !told.over {
             told.due = false;
             told.lines.extend_from_slice(line.as_bytes());
@@ -427,6 +428,23 @@ impl Client {
         !told.over && !late.timed_out()
     }
 
+    /// Wait until it has read all that it was told. One that does not is hung up on.
+    fn has_read(&self) -> bool {
+        let has = self.has_been_given_all(UNREAD);
+        if !has {
+            self.send_away("it does not read what it is told");
+        }
+        has
+    }
+
+    /// Hang up on it, and say why in the log, unless it has gone itself.
+    fn send_away(&self, why: &str) {
+        if !held(&self.told).over {
+            log_sparingly!(info, "control: a program that asks this host something (pid {}) is hung up on: {why}", self.process.unwrap_or(0));
+        }
+        self.hang_up();
+    }
+
     /// It is told no more, and says no more: both its threads come to their end.
     fn hang_up(&self) {
         let mut told = held(&self.told);
@@ -446,14 +464,20 @@ impl Client {
     /// read when it has taken what it was told before. Whether it wanted to pair.
     fn converse(&self, number: u64, asks: &Asks) -> bool {
         let (mut words, mut line, mut pairs) = (BufReader::new(Words(&self.stream)), Vec::new(), false);
-        while self.has_been_given_all(UNREAD) {
+        while self.has_read() {
             line.clear();
             match words.by_ref().take(LONGEST as u64 + 1).read_until(b'\n', &mut line) {
                 Ok(1..=LONGEST) => {}
                 Ok(0) | Err(_) => return pairs,
-                Ok(_) => break,
+                Ok(_) => {
+                    self.send_away("its line is too long");
+                    break;
+                }
             }
-            let Ok(said) = std::str::from_utf8(&line) else { break };
+            let Ok(said) = std::str::from_utf8(&line) else {
+                self.send_away("what it says is no text");
+                break;
+            };
             let (word, rest) = said.trim().split_once(' ').unwrap_or((said.trim(), ""));
             pairs |= word == "pair";
             let asked = match word {
@@ -503,7 +527,7 @@ impl Client {
             return false;
         }
         self.tell(&pasted(comes_out));
-        self.has_been_given_all(UNREAD)
+        self.has_read()
     }
 }
 

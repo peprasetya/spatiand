@@ -104,7 +104,7 @@ pub fn launch(
     let child = command.spawn()?;
     let env = given(&command);
     drop(theirs);
-    log::info!("launched {} as pid {}", app.id, child.id());
+    crate::portal::log_sparingly!(info, "launched {} as pid {}", app.id, child.id());
     // The child is deliberately not waited on here: an application outliving a viewer is the
     // whole point, and the host reaps it when it exits.
     Ok(Launched {

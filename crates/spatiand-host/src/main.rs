@@ -78,6 +78,7 @@ use compose::Composer;
 use encode::{Coded, Encoder};
 use net::{FromSession, Net, ToSession};
 use pace::{Attention, Pacer, Rates};
+use portal::log_sparingly;
 use spatiand_stream::control::link_for_log;
 use spatiand_stream::transport::Trust;
 use spatiand_stream::pairing::{Verdict, Window};
@@ -951,7 +952,7 @@ fn run_host(
             let how = <std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(status);
             let failed_to_open = host.links.as_mut().is_some_and(|links| links.openers.remove(&pid)) && !how.success();
             if let Some(app) = host.started.remove(pid) {
-                log::info!("{app} (pid {pid}) exited");
+                log_sparingly!(info, "{app} (pid {pid}) exited");
                 if failed_to_open {
                     log::warn!("what opened {app}'s link here (pid {pid}) ended with {how}");
                 }
@@ -1079,7 +1080,7 @@ fn run_host(
                         control.tell(client, &format!("open {} {}", pair::PAIRING_WINDOW.as_secs(), window.code()));
                         pairing = Some(Pairing { client: Some(client), window });
                         gate.set_open(true);
-                        log::info!("pairing is open for {} seconds", pair::PAIRING_WINDOW.as_secs());
+                        log_sparingly!(info, "pairing is open for {} seconds", pair::PAIRING_WINDOW.as_secs());
                     }
                     control::Asked::Launch { client, app } => {
                         if let Some(started) = start_app(&mut host, &library.served, &app, Some(client)) {
@@ -1178,14 +1179,14 @@ fn run_host(
                         // Which application, its process shows. What it calls itself is only said.
                         let Some(app) = host.whose(&line) else {
                             let said: String = said.chars().take(40).flat_map(char::escape_debug).collect();
-                            log::info!("a program that calls itself {said} opens a link to {} here: it is no application of this host's", link_for_log(&url));
+                            log_sparingly!(info, "a program that calls itself {said} opens a link to {} here: it is no application of this host's", link_for_log(&url));
                             control.tell(client, "here the program that asks is no application of this host's");
                             continue;
                         };
                         // An opener that has stopped waiting has opened it here already (a host
                         // held up longer than its patience): sent now, it would open twice.
                         if !control.still_there(client) {
-                            log::info!("{app} gave up waiting for an answer about a link; not sent");
+                            log_sparingly!(info, "{app} gave up waiting for an answer about a link; not sent");
                             continue;
                         }
                         match send_link(&mut host, net.as_ref(), attached.then_some(here_session), &app, url) {
@@ -1200,7 +1201,7 @@ fn run_host(
                     }
                     control::Asked::Gone { client } => {
                         if pairing.as_ref().is_some_and(|p| p.client == Some(client)) {
-                            log::info!("the terminal that asked to pair went away; pairing closed");
+                            log_sparingly!(info, "the terminal that asked to pair went away; pairing closed");
                             pairing = None;
                             gate.set_open(false);
                         }
@@ -1562,7 +1563,7 @@ fn run_host(
 fn kill_app(host: &mut state::Host, app: &str) -> usize {
     let groups: Vec<i32> = host.started.iter().filter(|(_, a)| *a == app).map(|(pid, _)| pid).collect();
     for pid in &groups {
-        log::warn!("force-quitting {app} (process group {pid})");
+        log_sparingly!(warn, "force-quitting {app} (process group {pid})");
         // SAFETY: a signal to a process group this host created.
         unsafe { libc::kill(-pid, libc::SIGKILL) };
     }
@@ -1733,7 +1734,7 @@ fn would_answer_the_portal(shows_applications: bool, has_opener: bool, portal: i
 /// socket if that is who asks.
 fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str, client: Option<u64>) -> Option<Result<(), String>> {
     if host.windows.iter().any(|w| w.app == app) {
-        log::info!("{app} is already running; showing the one that is");
+        log_sparingly!(info, "{app} is already running; showing the one that is");
         return Some(Ok(()));
     }
     // **Nor while the one already asked for is on its way.** Running was judged by windows
@@ -1741,7 +1742,7 @@ fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str, client: Optio
     // lost the link and asked again on coming back -- or a launcher pressed twice -- got two.
     let put_off = host.put_off.iter_mut().find(|one| one.app == app).map(|one| one.ended = false).is_some();
     if put_off || still_starting(host.starting.get(app).map(|(_, at)| at.elapsed())) {
-        log::info!("{app} is already starting; waiting for the one that is");
+        log_sparingly!(info, "{app} is already starting; waiting for the one that is");
         return Some(Ok(()));
     }
     let Some(entry) = catalog.get(app) else { return Some(Err(format!("{app} is not in the catalogue"))) };
@@ -2208,7 +2209,7 @@ fn send_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, ap
             Ok(())
         }
         Err(why) => {
-            log::info!("{app} opens a link to {site} here: {why}");
+            log_sparingly!(info, "{app} opens a link to {site} here: {why}");
             Err(why)
         }
     }

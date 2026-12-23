@@ -1895,8 +1895,7 @@ that is in a sandbox. So:
   80 letters of it said back. A caller has at most sixteen links waiting and all callers together
   sixty-four; one more is refused at once, and never reaches the main loop, which serves the pictures and
   the input and takes one link in fifty milliseconds. RTKit is asked at most eight questions of one
-  caller's at a time, and sixty-four in all. Of what callers cause there are twenty lines in the log at
-  once, and then one a second;
+  caller's at a time, and sixty-four in all;
 - *nobody who asks keeps the host waiting*. What a process was started with is in its own memory, and a
   process can have that locked for as long as it likes (it maps a file of a file system of its own, which
   does not answer): whoever reads it waits too, as `ps` does. What comes of a process that the host started
@@ -1926,6 +1925,10 @@ that is in a sandbox. So:
   connection to the bus and has another at once, which takes none: the bus refuses a call that brings any then,
   and says who a process is by its number alone, until that connection has ended too. That the bus should
   refuse them always is no better way: dbus-daemon closes what it refuses itself, and serves nobody meanwhile;
+- *nobody fills the log*, on the bus or at the host's own socket. A line that whoever asks can cause as often
+  as they like is written twenty times at once and then once a second, and says with the next how many were
+  left out; each kind of line for itself, so that a flood of one hides none of another. Whoever is hung up
+  on at the host's own socket is in the log with the reason;
 - *the log names no address whole*, whichever way it came: the host of one of the web, and of any other the
   scheme alone, since what follows `myapp://` is that program's own and may be the code its sign-in waits
   for.

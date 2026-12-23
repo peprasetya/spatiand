@@ -891,15 +891,19 @@ const NOT_ALLOWED: &str = "org.freedesktop.portal.Error.NotAllowed";
 /// What somebody else has written in the log, as often as they like: [`LINES`] at once, then one a
 /// second, and with the next one how many there would have been.
 #[derive(Default)]
-struct Sparing {
+pub struct Sparing {
     /// When all of them can be written at once again.
     all_by: Option<Instant>,
     left_out: u32,
 }
 
 impl Sparing {
+    pub const fn new() -> Sparing {
+        Sparing { all_by: None, left_out: 0 }
+    }
+
     /// Whether a line is written now, and then what is said after it.
-    fn say(&mut self, now: Instant) -> Option<String> {
+    pub fn say(&mut self, now: Instant) -> Option<String> {
         let all_by = self.all_by.map_or(now, |at| at.max(now)) + Duration::from_secs(1);
         if all_by > now + Duration::from_secs(LINES) {
             self.left_out = self.left_out.saturating_add(1);
@@ -913,13 +917,23 @@ impl Sparing {
     }
 }
 
+/// **A line in the log that somebody else can cause as often as they like**: `log_sparingly!(info, "...")`. Each
+/// place that has one has a [`Sparing`] of its own, so that whoever fills the log with one of them hides none of
+/// the others.
+macro_rules! log_sparingly {
+    ($level:ident, $($line:tt)+) => {{
+        static SPARING: std::sync::Mutex<$crate::portal::Sparing> = std::sync::Mutex::new($crate::portal::Sparing::new());
+        let said = SPARING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).say(std::time::Instant::now());
+        if let Some(more) = said {
+            log::$level!("{}{more}", format_args!($($line)+));
+        }
+    }};
+}
+pub(crate) use log_sparingly;
+
 /// **A line in the log that anybody on the session bus can cause.**
 pub fn log_for_a_caller(line: &str) {
-    static SPARING: Mutex<Sparing> = Mutex::new(Sparing { all_by: None, left_out: 0 });
-    let said = SPARING.lock().unwrap_or_else(PoisonError::into_inner).say(Instant::now());
-    if let Some(more) = said {
-        log::info!("portal: {line}{more}");
-    }
+    log_sparingly!(info, "portal: {line}");
 }
 
 /// What this thread is told by another.

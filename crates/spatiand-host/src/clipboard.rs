@@ -35,6 +35,7 @@ use spatiand_stream::HostMessage;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::net::ToSession;
+use crate::portal::log_sparingly;
 use crate::state::Host;
 
 /// How long a paste waits for bytes from the other end before it is given up on.
@@ -201,7 +202,8 @@ impl Clipboard {
         // on the wire stays the true list; the aliases are a local matter. See
         // `clipboard::with_text_aliases`.
         let mime_types = clipboard::with_text_aliases(&held.mime_types);
-        log::info!(
+        log_sparingly!(
+            info,
             "clipboard: the session holds {}; offering it here",
             mime_types.join(", ")
         );
@@ -237,7 +239,8 @@ impl Clipboard {
         loop_handle: &LoopHandle<'static, Host>,
         out: &UnboundedSender<ToSession>,
     ) {
-        log::info!(
+        log_sparingly!(
+            info,
             "clipboard: something here is pasting {mime_type} (held by {})",
             match (&self.mine, &self.theirs) {
                 (Some(Mine::Wayland(_)), _) => "a Wayland application here".into(),
@@ -301,10 +304,10 @@ impl Clipboard {
         let Some(asked) = clipboard::resolve(&mime_type, &held.mime_types) else {
             // Nothing to give. Dropping the fd ends the paste rather than leaving the
             // application waiting on a pipe nobody will ever write to.
-            log::info!("clipboard: nothing on the clipboard can be given as {mime_type}");
+            log_sparingly!(info, "clipboard: nothing on the clipboard can be given as {mime_type}");
             return;
         };
-        log::info!("clipboard: asking the session for {asked}");
+        log_sparingly!(info, "clipboard: asking the session for {asked}");
         self.waiting.push(Waiting {
             mime_type: asked.clone(),
             fd,

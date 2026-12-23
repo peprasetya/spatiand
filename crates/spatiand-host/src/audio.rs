@@ -30,6 +30,7 @@ use spatiand_stream::App;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::net::ToSession;
+use crate::portal::log_sparingly;
 
 /// How long after it was made a sink is in the audio graph for the application that is to play into it. One that
 /// looks for it sooner plays on this computer.
@@ -199,7 +200,7 @@ impl Sounds {
                 let mut chunk = vec![0u8; chunk_bytes(channels)];
                 loop {
                     if stdout.read_exact(&mut chunk).is_err() {
-                        log::info!("sound: {id}'s sink has closed");
+                        log_sparingly!(info, "sound: {id}'s sink has closed");
                         return;
                     }
                     if !attached.load(Ordering::Relaxed) || is_silent(&chunk) {
@@ -215,7 +216,7 @@ impl Sounds {
                     }
                 }
             })?;
-        log::info!("sound: {} plays into {node}, {channels} channel(s)", app.id);
+        log_sparingly!(info, "sound: {} plays into {node}, {channels} channel(s)", app.id);
         Ok(child)
     }
 }
