@@ -801,7 +801,7 @@ pub type Sink = Box<dyn FnMut(&[i16]) + Send>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stage::{place, Channel, Stage};
+    use crate::stage::{bed_gains, place, Channel, Stage};
     use std::alloc::{GlobalAlloc, System};
     use std::any::Any;
     use std::cell::Cell;
@@ -930,6 +930,11 @@ mod tests {
         // All of six channels but the one that has no direction.
         assert_eq!(plays(1, 0.5, 6), 5, "the film has others");
         assert_eq!(plays(2, 1.0, 6), 5 + 1 + 2, "they are in another window");
+    }
+
+    /// Where the speakers of a window are that is so far to the left.
+    fn to_the_left(yaw: f64) -> Vec<Speaker> {
+        place(Layout::Surround714, &Stage { yaw, pitch: 0.0, half_width: 0.3 }, glam::DQuat::IDENTITY)
     }
 
     /// What is heard of a piece: its first frame and its last, counted from the beginning, and how many.
@@ -1098,18 +1103,28 @@ mod tests {
     #[test]
     fn a_player_is_heard_where_its_window_is_and_to_its_end() {
         let (engine, _one) = alone();
-        engine.open(1, Width::Full);
-        engine.open(2, Width::Full);
+        // One on the left, and one on the right.
+        for (slot, left) in [(1, 1.2), (2, -1.2)] {
+            engine.open(slot, Width::Full);
+            engine.aim(slot, to_the_left(left), 1.2);
+        }
         let sounds_in = |slot: Slot| engine.status(slot).is_some_and(|status| status.peak > 0.0);
         let heard = |pieces: usize| (0..pieces).flat_map(|_| played(PIECE)).filter(|v| *v != 0.0).count();
         let mut player = Player::local();
-        // It has none yet, then one, then another.
+        // It has none, then one, then another.
         for (slot, places) in [(None, [false, false]), (Some(1), [true, false]), (Some(2), [false, true])] {
             for _ in 0..4 {
                 player.feed(slot, &[1_000; PIECE * 2], 2);
             }
             assert_eq!([sounds_in(1), sounds_in(2)], places);
-            assert!(heard(4) >= 4 * PIECE * 2 - 200);
+            // All of it, and from there by the end of each piece: it goes from one to the other within the first.
+            for piece in 0..4 {
+                let sound = played(PIECE);
+                assert!(sound.iter().filter(|v| **v != 0.0).count() >= PIECE * 2 - 200, "piece {piece} at {slot:?}");
+                let end = &sound[(PIECE - MS) * 2..];
+                let [left, right] = [0, 1].map(|ear| end.iter().skip(ear).step_by(2).map(|v| v * v).sum::<f32>());
+                assert_eq!([left > 2.0 * right, right > 2.0 * left], places, "piece {piece} at {slot:?}: {left} on the left, {right} on the right");
+            }
         }
         // Its window closes: nothing more of it is heard, until it has another.
         engine.close(2);
@@ -1145,10 +1160,15 @@ mod tests {
         let (window, surround) = (Arc::new(Ring::new(48_000)), Arc::new(Ring::new(48_000 * SURROUND_CHANNELS)));
         record_slot(Some((1, window.clone())));
         record_surround(Some(surround.clone()));
-        engine.open(1, Width::Full);
-        engine.open(2, Width::Full);
-        // Two in the one, one in another, and one that has no window yet.
-        let mut players = [(Some(1), 1_000), (Some(1), 2_000), (Some(2), 4_000), (None, 8_000)].map(|(slot, loud)| (Player::local(), slot, loud));
+        // The third has been opened, and the room has not said yet where it is.
+        (1..=3).for_each(|slot| engine.open(slot, Width::Full));
+        let places = [(1, to_the_left(0.4)), (2, to_the_left(-2.0))];
+        for (slot, speakers) in &places {
+            engine.aim(*slot, speakers.clone(), 0.0);
+        }
+        // Two in the one, one in another, one in the third, and one that has no window.
+        let mut players =
+            [(Some(1), 1_000), (Some(1), 2_000), (Some(2), 4_000), (Some(3), 500), (None, 8_000)].map(|(slot, loud)| (Player::local(), slot, loud));
         let mut heard = Vec::new();
         for _ in 0..10 {
             for (player, slot, loud) in &mut players {
@@ -1162,11 +1182,20 @@ mod tests {
             all.split_off(9 * PIECE * channels)
         };
         let is = |sound: &[f32], loud: f32| sound.iter().all(|v| (v * 32_768.0 - loud).abs() < 0.1);
-        assert!(is(&heard, 15_000.0));
+        assert!(is(&heard, 15_500.0));
         assert!(is(&recorded(&window, 2), 3_000.0));
-        // As speakers, what has no place is the front pair, and what is not aimed yet is not in it.
-        for speakers in recorded(&surround, SURROUND_CHANNELS).chunks(SURROUND_CHANNELS) {
-            assert!(is(&speakers[..2], 8_000.0) && is(&speakers[2..], 0.0));
+        // As speakers, each is where its window is. What has no window is the front pair, and what is nowhere yet is
+        // not in it.
+        let mut speakers = [0.0; SURROUND_CHANNELS];
+        speakers[..2].fill(8_000.0);
+        for ((_, place), loud) in places.iter().zip([3_000.0, 4_000.0]) {
+            for speaker in &place[..2] {
+                let gains = bed_gains(speaker.direction.unwrap());
+                speakers.iter_mut().zip(gains).for_each(|(sum, gain)| *sum += loud * gain);
+            }
+        }
+        for frame in recorded(&surround, SURROUND_CHANNELS).chunks(SURROUND_CHANNELS) {
+            assert!(frame.iter().zip(&speakers).all(|(sound, loud)| is(&[*sound], *loud)), "{frame:?}, and {speakers:?} wanted");
         }
     }
 
