@@ -132,6 +132,9 @@ def sealed(argv):
                 return
             time.sleep(0.1)
 
+    def ended(*_):
+        sys.exit(143)
+    signal.signal(signal.SIGTERM, ended)  # in the middle: with everything that this has started and mounted
     procs = [agent("device")]
     try:
         until("device.sock")
@@ -146,6 +149,8 @@ def sealed(argv):
             within = [os.open("/proc/%d/ns/%s" % (child, kind), os.O_RDONLY) for kind in ("user", "pid")]
             procs.append(agent("sandbox", pass_fds=within))
         code = host.wait()
+    except SystemExit as why:
+        code = why.code
     finally:
         for proc in procs:
             if proc.poll() is None:
@@ -1000,13 +1005,13 @@ except socket.timeout:
 PINGS = STRAIGHT + r'''
 waits, until, every = [], time.time() + float(sys.argv[1]), float((sys.argv[2:] + ["0"])[0])
 while time.time() < until:
+    if every:
+        time.sleep(every - time.time() % every + os.urandom(1)[0] / 256000)
     began = time.time()
     ask(NAME, PATH, "org.freedesktop.DBus.Peer", "Ping")
     waits.append(round(time.time() - began, 4))
     time.sleep(0.005)
 print(json.dumps(waits))
-    if every:
-        time.sleep(every - time.time() % every + os.urandom(1)[0] / 256000)
 '''
 
 # One that sends calls as long as a bus takes any, to the byte and a little less: it writes the sender's
@@ -1442,7 +1447,7 @@ class Rig:
         env.update(more or {})
         log = log or os.path.join(self.work, "other-%s.log" % name)
         self.others += 1
-        host = subprocess.Popen(["prlimit", "--data=%d" % memory, self.programs["spatiand-host"], "--port", str(PORT + 10 * self.others)], env=env,
+        host = subprocess.Popen([shutil.which("prlimit"), "--data=%d" % memory, self.programs["spatiand-host"], "--port", str(PORT + 10 * self.others)], env=env,
                                 stdout=open(log, "a"), stderr=subprocess.STDOUT)
         self.procs.append(host)
         self.wait_log(log, "portal: links asked of the desktop portal here are", 40, "word of the portal from the host " + name)
@@ -1822,15 +1827,15 @@ def inside(work, folder, run, only):
         said_, _ = sound(*[["Get", "version"]] * 100)
         print("      (a call is answered in %.1f ms, the slowest of a hundred in %.1f ms: each has the host look for a desktop first)"
               % (sorted(said_["seconds"])[50] * 1000, max(said_["seconds"]) * 1000), flush=True)
+        # The second calls while the host looks for the first, and nobody else says anything until they call again.
+        two = [subprocess.Popen([sys.executable, "-I", os.path.join(work, "pings.py"), "6", "0.15"], env=strangers_env("pings"), stdout=subprocess.PIPE, text=True) for _ in range(2)]
+        waits = [json.loads(one.communicate(timeout=60)[0]) for one in two]
+        check("two who call at the same moment, again and again, and nobody else -> each is answered at once", all(len(each) > 20 and max(each) < 0.1 for each in waits), waits)
         buses.say(rtkit="refuses")
         said_, heard = sound(own, ahead)
         check("RTKit refuses -> its own refusal goes back, as it is",
               said_["got"] == [["org.freedesktop.DBus.Error.AccessDenied", "Operation not permitted"]] * 2 and len(heard["threads"]) == 2, (said_, heard))
         buses.say(rtkit="grants")
-        # The second calls while the host looks for the first, and nobody else says anything until they call again.
-        two = [subprocess.Popen([sys.executable, "-I", os.path.join(work, "pings.py"), "6", "0.15"], env=strangers_env("pings"), stdout=subprocess.PIPE, text=True) for _ in range(2)]
-        waits = [json.loads(one.communicate(timeout=60)[0]) for one in two]
-        check("two who call at the same moment, again and again, and nobody else -> each is answered at once", all(len(each) > 20 and max(each) < 0.1 for each in waits), waits)
         said_, heard = sound(["MakeThreadRealtimeWithPID", "parent", 0, 20], ["MakeThreadRealtimeWithPID", "parent", "parent", 20],
                              ["MakeThreadHighPriorityWithPID", "process", "parent", -11], ["MakeThreadHighPriorityWithPID", me, 0, -11])
         check("a thread of another process's, or another's thread as its own -> refused by the host, and RTKit is not asked",
