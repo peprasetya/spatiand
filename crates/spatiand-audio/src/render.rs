@@ -275,6 +275,8 @@ pub struct Binaural {
     gain: f32,
     muted: bool,
     settle: f32,
+    /// Whether any of it has been rendered yet.
+    begun: bool,
     peak: f32,
     /// Loudest sample in the last block, per channel. What the shell shows as "this window is
     /// sending 5.1", and what decides which voices are worth convolving.
@@ -315,6 +317,7 @@ impl Binaural {
             gain: 1.0,
             muted: false,
             settle: 1.0 - (-1.0 / (LEVEL_SETTLE * rate as f32)).exp(),
+            begun: false,
             peak: 0.0,
             channel_peak: vec![0.0; layout.count()],
             // Start silent, so a stream that never uses its surrounds never pays for them.
@@ -458,6 +461,11 @@ impl Binaural {
             return;
         }
         let step = (frames as f32).recip();
+        // The first of it has nothing to fade from: in a window that is muted it begins silent.
+        if !std::mem::replace(&mut self.begun, true) {
+            self.level = self.level_target;
+            self.dry = self.dry_target;
+        }
 
         // Which channels are carrying anything. A stereo app connected to a twelve-channel
         // sink leaves ten of them at exactly zero, and convolving those is most of the work
@@ -763,6 +771,20 @@ mod tests {
             .fold(0.0f32, f32::max);
         assert!(biggest_step < 0.01, "muting stepped by {biggest_step}");
         assert!(out.last().unwrap().0.abs() < 0.05, "it never went quiet");
+    }
+
+    #[test]
+    fn a_sound_begins_as_loud_as_its_window_is() {
+        for (muted, gain) in [(true, 1.0), (false, 0.25), (false, 3.0)] {
+            let mut b = stereo(Directness::PLAIN);
+            b.set_gain(gain);
+            b.set_muted(muted);
+            b.aim(&ahead(), 0.0);
+            let wanted = if muted { 0.0 } else { gain * 0.1 };
+            for (n, (left, _)) in run(&mut b, &[0.1; 960]).into_iter().enumerate() {
+                assert!((left - wanted).abs() < 1e-3, "{left} at its frame {n}, and {wanted} wanted");
+            }
+        }
     }
 
     #[test]
