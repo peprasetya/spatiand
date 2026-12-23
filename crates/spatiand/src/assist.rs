@@ -629,7 +629,8 @@ fn tend_ears() {
                 flag.store(true, Ordering::Relaxed);
             }
         });
-        match crate::listen::Microphone::open(spatiand_voice::RATE, sink) {
+        // (It gives the microphone way to the buddy's applications: `open_beside`.)
+        match crate::listen::Microphone::open_beside(spatiand_voice::RATE, sink) {
             Ok(microphone) => {
                 log::info!("assist: the assistant is listening");
                 watch_mic_use();

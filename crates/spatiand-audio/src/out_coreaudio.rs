@@ -282,6 +282,12 @@ unsafe extern "C" fn captured(
 }
 
 impl Capture {
+    /// As [`Capture::open`], for what only listens beside the buddy's applications (the room's
+    /// assistant): on the Mac every recording shares the microphone, so it is the same.
+    pub fn open_beside(rate: u32, channels: u16, sink: Sink) -> Result<Capture, String> {
+        Capture::open(rate, channels, sink)
+    }
+
     /// Record `channels` at `rate` from the chosen input, or the system's default one.
     pub fn open(rate: u32, channels: u16, sink: Sink) -> Result<Capture, String> {
         unsafe {

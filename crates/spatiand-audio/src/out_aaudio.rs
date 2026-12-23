@@ -119,6 +119,22 @@ impl Capture {
     /// Record `channels` at `rate`, as a voice: Android's echo cancelling and noise
     /// suppression on, since it is a voice going to someone else.
     pub fn open(rate: u32, channels: u16, sink: Sink) -> Result<Capture, String> {
+        Capture::open_as(rate, channels, sink, true)
+    }
+
+    /// As [`Capture::open`], for what only listens beside the buddy's applications -- the room's
+    /// assistant: **it gives the microphone way** to another application's recording. A
+    /// recording made as a voice is private to Android (`VOICE_COMMUNICATION`), and while one is,
+    /// another application's is given silence: with the assistant listening all day, a call
+    /// begun on the phone was silence to the people in it, and silenced, it was not counted as
+    /// using the microphone, so the assistant heard the call (the review of 2026-12-22). Not
+    /// private, the call has it, and the assistant is given silence -- and is told it is in use
+    /// (`MicUse.java`).
+    pub fn open_beside(rate: u32, channels: u16, sink: Sink) -> Result<Capture, String> {
+        Capture::open_as(rate, channels, sink, false)
+    }
+
+    fn open_as(rate: u32, channels: u16, sink: Sink, private: bool) -> Result<Capture, String> {
         let mut sink: Box<Sink> = Box::new(sink);
         CAPTURE_CHANNELS.store(channels as u32, Ordering::Relaxed);
         unsafe {
@@ -136,6 +152,9 @@ impl Capture {
             // A session of its own, so that it can be told from another application's
             // recording. (It may cost the fastest path, which a voice at 16 kHz does not need.)
             ndk::AAudioStreamBuilder_setSessionId(builder, ndk::AAUDIO_SESSION_ID_ALLOCATE as i32);
+            if !private {
+                ndk::AAudioStreamBuilder_setPrivacySensitive(builder, false);
+            }
             let user = &mut *sink as *mut Sink as *mut c_void;
             ndk::AAudioStreamBuilder_setDataCallback(builder, Some(captured), user);
             let mut stream = std::ptr::null_mut();

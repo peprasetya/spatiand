@@ -126,6 +126,9 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     micuse    another application records (SPATIAND_MIC_USE stands in for the system's watcher):
               the room gives the assistant none of the microphone, the window says why; after, it
               hears again
+    micmid    the microphone taken in the middle of a phrase and given back before its end: what
+              was being heard is forgotten, what is heard as it comes back is not taken, and what
+              is said before and long after is
     micdictate  the room's own dictation records: the assistant is told that dictation has the
               microphone, as when another application records -- not listening, and what is heard
               meanwhile (SPATIPAL_TEST_HEARD) not taken; after, listening and taking it again
@@ -634,8 +637,11 @@ class Hemera:
         self.release = threading.Event()
         self.loads = []
         self.speech_asked = 0
-        # When something heard was sent to be written down.
+        # When something heard was sent to be written down, and how long it was, in seconds;
+        # and what it is written as (nothing, unless a case says).
         self.heard_at = []
+        self.heard_seconds = []
+        self.written = ""
         # What was asked to be made (a picture, a video, a 3D object), and the jobs begun:
         # each read as in progress twice before it is done.
         self.made = []
@@ -736,7 +742,13 @@ class Hemera:
                     self.reply(200, {"id": job["id"], "status": "queued", "progress": 0})
                 elif self.path.startswith("/v1/audio/transcriptions"):
                     owner.heard_at.append(time.time())
-                    self.reply(200, {"text": ""})
+                    # (The phrase's WAV in the form: 16-bit, its rate at 24, its "data" chunk's size.)
+                    riff = body.find(b"RIFF")
+                    data = body.find(b"data", riff)
+                    if riff >= 0 and data > 0:
+                        rate = int.from_bytes(body[riff + 24:riff + 28], "little")
+                        owner.heard_seconds.append(int.from_bytes(body[data + 4:data + 8], "little") / 2 / max(1, rate))
+                    self.reply(200, {"text": owner.written})
                 elif self.path.startswith("/v1/audio"):
                     owner.on_speech()
                     self.reply(503, {"error": {"message": "no speech here"}})
@@ -1209,9 +1221,9 @@ def main():
         for text in asked:
             mark_when(mark(name, text), lambda: answer_kept(c["shared"], text))
 
-    def talking(path, seconds):
+    def talking(path, seconds, on=1.5, off=1.5):
         """A WAV file for the microphone (SPATIAND_LISTEN_WAV): a voice-like sound for a second and
-        a half, a second and a half of quiet, over and over."""
+        a half (`on`), a second and a half of quiet (`off`), over and over."""
         import math, random, struct, wave
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
@@ -1221,8 +1233,8 @@ def main():
             frames = bytearray()
             for i in range(16000 * seconds):
                 t = i / 16000
-                on = (t % 3.0) < 1.5
-                v = (0.35 * math.sin(2 * math.pi * 180 * t) * (0.6 + 0.4 * math.sin(2 * math.pi * 4 * t)) + 0.1 * (rng.random() - 0.5)) if on else 0.002 * (rng.random() - 0.5)
+                voiced = (t % (on + off)) < on
+                v = (0.35 * math.sin(2 * math.pi * 180 * t) * (0.6 + 0.4 * math.sin(2 * math.pi * 4 * t)) + 0.1 * (rng.random() - 0.5)) if voiced else 0.002 * (rng.random() - 0.5)
                 frames += struct.pack("<h", int(max(-1, min(1, v)) * 32767))
             w.writeframes(bytes(frames))
         return path
@@ -3568,6 +3580,31 @@ def main():
         # (The room's clock is the log's; the stand-in's is this script's: 24 s after the room
         # began to listen is some seconds more after `began`.)
         check(f"micuse: nothing said meanwhile was sent to be written down, and what was said after was (at {heard} s)", bool(heard) and min(heard) > 24)
+
+    # ---- micmid: the microphone taken in the middle of what the buddy says, and given back
+    # before its end: what was being heard is forgotten, and what is heard as it comes back is
+    # not taken -- it was for whoever had it. Before 2026-12-23 the start was finished with what
+    # came after and taken as one phrase.
+    if want("micmid"):
+        # Four seconds of a voice, two and a half of quiet: in the room's time (0.8 s after the
+        # file's) the second runs from 7.3 to 11.3 s, the microphone is taken at 9 s and given
+        # back at 10.4.
+        spoken = talking(os.path.join(work, "micmid-talk.wav"), 26, on=4.0, off=2.5)
+
+        def writes_its_name(c):
+            c["hemera"].written = "Spati, what time is it?"
+
+        run("micmid", ["wait:24", "window:Spati", f"dump:{p('micmid', 'after')}"], script=[], clients=(), during=writes_its_name,
+            environment={"SPATIAND_LISTEN_WAV": spoken, "SPATIAND_MIC_USE": "9:Made-up Meeting,10.4:"}, settings={"listening": True})
+        r = results["micmid"]
+        forgot = pal_lines("micmid", "what was being heard then is forgotten")
+        let_go = pal_lines("micmid", "begun before the microphone was the assistant's again")
+        taken = pal_lines("micmid", 'ears: heard "what time is it?"')
+        lengths = [round(x, 1) for x in r["hemera"].heard_seconds]
+        check(f"micmid: what was being heard when the microphone was taken is forgotten ({len(forgot)})", len(forgot) == 1)
+        check(f"micmid: what was heard as it came back is let go ({len(let_go)})", len(let_go) >= 1)
+        check(f"micmid: no phrase joined the start before it with what came after (written: {lengths} s)", any(x < 1.8 for x in lengths) and not any(1.8 <= x < 3.6 for x in lengths))
+        check(f"micmid: what was said before and long after is taken ({len(taken)})", len(taken) == 2)
 
     # ---- unheard: a host on and hemera out of reach, as on a phone with no way to it: nothing
     # said can be written down, so its name is not heard either. It says so, once.

@@ -735,15 +735,25 @@ to a host for its application or to hemera for SpatiPal, never to both.
     - **Linux** (`spatiand-audio/src/mic_use.rs`): PipeWire's registry and each recording
       stream's own events. In use is a `Stream/Input/Audio` that is running and not muted in the
       system's mixer. Left out: the room's own streams (named Spatiand...), level meters, and
-      streams that record what is played.
+      streams that record what is played. **PipeWire started again** (its service restarted, an
+      update) breaks the connection, and the watcher heard nothing after it, for good: since
+      2026-12-23 it connects again at once, and while PipeWire is not back, after pauses that grow
+      to half a minute, for two minutes -- only after the connection broke, never while it runs.
     - **Mac** (`mic_use_coreaudio.rs`): CoreAudio's process objects (macOS 14 on), each saying
-      whether its process has input running; this process and the system's own wake-word
-      listeners are left out.
+      whether its process has input running, or has an input device in its list of devices (the
+      list is what gives notice); this process and the system's own wake-word listeners are left
+      out. CoreAudio is asked with no lock of the watcher's held (it calls back on threads of its
+      own, which look too; asked under the lock, two of its threads could have waited on each
+      other for good), and of two looks at once the one begun later is what is told.
     - **Android** (`MicUse.java`): `AudioRecordingCallback`. Of two applications recording,
-      Android gives one the microphone and the other silence and says which: one that is
-      silenced is not using it. The room's own recordings are known by their audio sessions
-      (allocated for it in `out_aaudio.rs`). Android does not say whose the other is, so it is
-      "another application".
+      Android gives one the microphone and the other silence and says which. **Another's counts
+      silenced too** (since 2026-12-23): a recording made as a voice is private to Android, and
+      while the assistant's was -- all day -- a call begun on the phone was given silence,
+      uncounted, and the assistant heard the call. The assistant's recording now gives way
+      (`Capture::open_beside`: not private), so a call has the microphone and the assistant
+      silence, and is told it is in use. The room's own recordings are known by their audio
+      sessions (allocated for it in `out_aaudio.rs`). Android does not say whose the other is, so
+      it is "another application".
   - **A host the room sends it to** (`remote/microphone.rs`): from the moment the host asks for
     it -- one of its applications opened a recording -- until it withdraws or the link goes,
     whatever the capture here makes of it. By the host's own name, as it says it in its welcome
@@ -768,9 +778,12 @@ to a host for its application or to hemera for SpatiPal, never to both.
   microphone"), and takes nothing it hears meanwhile. What is typed is answered as ever.
   Where the sound goes is not changed: to a host only for its application, to the assistant
   otherwise.
-- **Not yet forgotten**, for every one of them alike: a phrase the pal was hearing when the
-  microphone was taken is finished with what it hears once it has it back, and taken if it is
-  for it -- its ears' cutter keeps the first part from before. To be put right in the ears.
+- **What it was hearing when the microphone was taken is forgotten** (since 2026-12-23), for
+  every one of them alike: the ears' cutter kept the first part of a phrase from before, finished
+  it with what it heard once it had the microphone back, and took it if it was for it. And a
+  phrase begun before the microphone was the assistant's again, and 0.7 s more, is not taken:
+  the room gives it back the moment nobody else has it and says so a little after, and a call's
+  last words fall on that edge (`ears::Conversation::microphone_taken`, `microphone_back`).
 - **Not seen**: a mute inside the other application that leaves it recording (a meeting's own
   mute button, in most): to the system that is still an application recording. On Linux a mute
   in the system's mixer is seen; on the Mac no mute is. The proper way for SpatiMesh, which
@@ -788,8 +801,15 @@ to a host for its application or to hemera for SpatiPal, never to both.
   in): the window says why it does not listen ("not listening -- deepMagpie is using the
   microphone" in its picture), what it hears meanwhile (`SPATIPAL_TEST_HEARD`) is not taken and
   what it hears after is; the host withdrawing and its link going each give it back.
+  The rig's `micmid`: the microphone taken in the middle of a phrase and given back before its
+  end -- the start forgotten, what is heard as it comes back let go, what is said before and
+  long after taken. A PipeWire of the test's own (a private daemon, which opens no device),
+  stopped and started again: the watcher connected again in seven seconds (`--example mic-use`);
+  a recording in it could not be made to run without a session manager, which would open the
+  machine's devices, so one seen after the restart was not.
   **Not tried**: a real recorder on the Mac or on the Beam Pro (the Android part is built, not
-  run), the glasses; a real application recording on a host (PipeWire's graph as deepmagpie's
+  run: neither a call given the microphone over the assistant, nor a silenced one counted), the
+  Mac's watcher at all (type-checked only), the glasses; a real application recording on a host (PipeWire's graph as deepmagpie's
   host reads it, and the Mac's host, `MacHost.swift`, which asks the same way); dictation on the
   Deck and the Mac; a page of SpatiMesh's recording on the Beam Pro or the Mac (built, not run).
 

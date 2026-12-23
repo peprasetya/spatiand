@@ -58,6 +58,9 @@ const SLOW_ANSWER: f32 = 6.0;
 /// How long a pause ends a phrase. Longer than dictation's: a phrase cut in two would be two
 /// requests, the second interrupting the answer to the first.
 const PAUSE_MS: u32 = 800;
+/// A phrase begun before the microphone was the assistant's again and this much more is not
+/// taken ([`Conversation::microphone_back`]).
+const MIC_SETTLES: Duration = Duration::from_millis(700);
 
 /// What the ears heard.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +134,12 @@ pub struct Conversation {
     aloud: AtomicBool,
     /// When its asking was heard out, in ms after `epoch`; 0 while it is still being said.
     heard_out: AtomicU64,
+    /// Counted up each time somebody else takes the microphone: what the ears were hearing
+    /// then is forgotten (`cut`).
+    mic_taken: AtomicU64,
+    /// When the microphone was the assistant's again, in ms after `epoch`; 0 if it was never
+    /// taken, `u64::MAX` while it is somebody else's.
+    mic_back: AtomicU64,
 }
 
 impl Conversation {
@@ -145,7 +154,42 @@ impl Conversation {
             awaiting: AtomicU64::new(0),
             aloud: AtomicBool::new(false),
             heard_out: AtomicU64::new(0),
+            mic_taken: AtomicU64::new(0),
+            mic_back: AtomicU64::new(0),
         }
+    }
+
+    /// Somebody else has the microphone now -- another application, a host, dictation: the room
+    /// gives the ears none of it. What they were hearing when it was taken is forgotten, not
+    /// finished with what they hear once it is theirs again (`cut`), and nothing heard is taken
+    /// until a moment after it is ([`Conversation::microphone_back`]).
+    pub fn microphone_taken(&self) {
+        self.mic_taken.fetch_add(1, Ordering::Relaxed);
+        self.mic_back.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    /// The microphone is the assistant's again.
+    pub fn microphone_back(&self) {
+        if self.mic_back.load(Ordering::Relaxed) == u64::MAX {
+            self.mic_back.store((self.epoch.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a phrase begun at `began` began before the microphone was the assistant's again
+    /// and [`MIC_SETTLES`] more -- or while it is somebody else's: what was said then was for
+    /// them. (The room gives it back the moment nobody else has it, and says so a little after:
+    /// a call's last words, a dictation's, fall on that edge.)
+    fn began_before_the_microphone_was_back(&self, began: Instant) -> bool {
+        match self.mic_back.load(Ordering::Relaxed) {
+            0 => false,
+            u64::MAX => true,
+            back => began < self.epoch + Duration::from_millis(back) + MIC_SETTLES,
+        }
+    }
+
+    /// How many times the microphone has been taken.
+    fn microphone_taken_times(&self) -> u64 {
+        self.mic_taken.load(Ordering::Relaxed)
     }
 
     /// What it asked waits for an answer since `since` (the window says, as it changes), or
@@ -357,10 +401,24 @@ fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversati
     let mut over_it = false;
     // When the canceller's state was last put in the log.
     let mut told = Instant::now();
+    // How many times somebody else had taken the microphone at the last look.
+    let mut taken = conversation.microphone_taken_times();
     while !stopped.load(Ordering::Relaxed) {
         if microphone.read_exact(&mut bytes).is_err() {
             log::info!("ears: the room's microphone closed");
             return;
+        }
+        // Taken since (the room gave nothing meanwhile, and this is the first of it again): what
+        // was being heard is forgotten. Kept, the start of a request said before a call was
+        // finished with whatever was said once it was over, and taken.
+        if conversation.microphone_taken_times() != taken {
+            taken = conversation.microphone_taken_times();
+            log::info!("ears: the microphone was somebody else's: what was being heard then is forgotten");
+            lately.clear();
+            over_it = false;
+            if !cutter.forget() {
+                return;
+            }
         }
         let at = Instant::now();
         let mut samples: Vec<f32> = bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
@@ -480,6 +538,13 @@ impl Cutter {
             }
         }
         true
+    }
+
+    /// What was being heard comes to nothing, and what comes next begins afresh.
+    fn forget(&mut self) -> bool {
+        let gone = self.quiet(&[]);
+        self.phrases.forget_before();
+        gone
     }
 
     /// Heard, but not to be taken as said: the room's noise is learnt, nothing is cut.
@@ -668,6 +733,12 @@ impl Judge {
     fn judge(&mut self, text: Result<(String, f32), String>, began: Instant, ended: Instant, seconds: f32) -> bool {
         // What the ears are doing now: someone may have begun speaking again meanwhile.
         let now = if self.hearing { Ear::Hearing } else { Ear::Quiet };
+        // Begun while somebody else had the microphone, or as it came back: theirs, whatever it
+        // says (the review of 2026-12-22).
+        if self.conversation.began_before_the_microphone_was_back(began) {
+            log::info!("ears: {seconds:.1} s of speech begun before the microphone was the assistant's again: let go");
+            return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
+        }
         let called = self.name.lock().unwrap().clone();
         let awaiting = self.conversation.awaiting();
         if text.is_ok() && std::mem::take(&mut self.unwritten) && !self.tell(Heard::Unwritten(None)) {
@@ -1476,6 +1547,117 @@ mod tests {
         }
         drop(stopped);
         (told, voice.cuts())
+    }
+
+    /// The ears as they run ([`cut`]), on a microphone fed in real time: the buddy begins a
+    /// request, somebody else takes the microphone in the middle of it -- the room gives the ears
+    /// nothing meanwhile -- and gives it back, and the buddy goes on. What was being heard is
+    /// forgotten: the phrase that comes is what was said after only. Each phrase cut, in seconds;
+    /// and whether the first came to nothing.
+    fn heard_around_a_microphone_taken(taken: bool) -> (Vec<f32>, bool) {
+        use std::io::Write;
+        let voice = Voice::silent();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let microphone = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+        let (said_tx, said_rx) = channel();
+        let conversation = Arc::new(Conversation::new());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let ears = {
+            let (voice, conversation, stopped) = (voice.clone(), conversation.clone(), stopped.clone());
+            std::thread::spawn(move || cut(microphone, voice, conversation, stopped, said_tx, None))
+        };
+        let buddy = SimulatedRoom::voice(3.0, 120.0, 5, RATE);
+        let mut seed = 5u32;
+        let mut room: Vec<i16> = (0..RATE as usize * 6)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((seed >> 16) as i16) % 40
+            })
+            .collect();
+        // A second of the room, the buddy from then for three seconds, then the room.
+        for (i, s) in buddy.iter().enumerate() {
+            room[RATE as usize + i] += (s * 0.8 * 32768.0) as i16;
+        }
+        let piece = RATE as usize / 50;
+        let started = Instant::now();
+        for (k, samples) in room.chunks(piece).enumerate() {
+            let t = k as f64 / 50.0;
+            // Taken at 2 s, for half a second in which the room gives nothing; then given back.
+            if taken && k == 100 {
+                std::thread::sleep(Duration::from_millis(100));
+                conversation.microphone_taken();
+                std::thread::sleep(Duration::from_millis(400));
+                conversation.microphone_back();
+            }
+            if let Some(wait) = (started + Duration::from_secs_f64(t)).checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            writer.write_all(&samples.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
+        drop(writer);
+        ears.join().unwrap();
+        let said: Vec<Said> = said_rx.try_iter().collect();
+        let phrases = said.iter().filter_map(|s| if let Said::Phrase { samples, .. } = s { Some(samples.len() as f32 / RATE as f32) } else { None }).collect();
+        let gone = said.iter().position(|s| matches!(s, Said::Gone)).is_some_and(|g| said.iter().position(|s| matches!(s, Said::Phrase { .. })).is_none_or(|p| g < p));
+        (phrases, gone)
+    }
+
+    #[test]
+    fn what_was_being_heard_when_the_microphone_was_taken_is_forgotten() {
+        // Not taken: one phrase, three seconds and its ends.
+        let (phrases, gone) = heard_around_a_microphone_taken(false);
+        assert!(phrases.len() == 1 && phrases[0] > 3.0 && !gone, "{phrases:?}");
+        // Taken in the middle: the first second of it comes to nothing; what is heard after is
+        // its own phrase, two seconds and its ends.
+        let (phrases, gone) = heard_around_a_microphone_taken(true);
+        assert!(gone && phrases.len() == 1 && phrases[0] < 2.6, "{phrases:?}, the first forgotten: {gone}");
+    }
+
+    /// A phrase begun while the microphone was somebody else's, or as it came back, is not taken,
+    /// whatever it says; one begun a moment after is.
+    #[test]
+    fn what_was_begun_before_the_microphone_was_back_is_let_go() {
+        let (heard, told) = channel();
+        let (written_tx, _written) = channel();
+        let settings = VoiceSettings::of(&Default::default());
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let conversation = Arc::new(Conversation::new());
+        let mut judge = Judge {
+            hemera: Hemera::new(""),
+            terms: Arc::new(Mutex::new(spatiand_voice::glossary::Terms::open(&settings))),
+            settings,
+            name: Arc::new(Mutex::new("Spati".into())),
+            voice,
+            conversation: conversation.clone(),
+            stopped: Default::default(),
+            heard,
+            wake: Box::new(|| {}),
+            written_tx,
+            hearing: false,
+            writing: None,
+            next: None,
+            written: None,
+            waiting: None,
+            unwritten: false,
+            troubled: None,
+        };
+        let mut say = |began: Instant| {
+            assert!(judge.judge(Ok(("Spati, what time is it?".to_string(), 0.9)), began, began + Duration::from_secs(2), 2.0));
+            told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect::<Vec<_>>()
+        };
+        let before = Instant::now();
+        assert!(matches!(say(before).as_slice(), [Heard::Asked { .. }]), "never taken: taken");
+        conversation.microphone_taken();
+        assert_eq!(say(Instant::now()), [Heard::LetGo], "while it is somebody else's");
+        conversation.microphone_back();
+        let back = Instant::now();
+        assert_eq!(say(before), [Heard::LetGo], "begun before it was taken, judged after");
+        assert_eq!(say(back + Duration::from_millis(300)), [Heard::LetGo], "begun as it came back");
+        assert!(matches!(say(back + Duration::from_millis(800)).as_slice(), [Heard::Asked { .. }]), "begun after it was back");
+        // Given back again and again (each change told once): the first time counts.
+        conversation.microphone_back();
+        assert!(matches!(say(back + Duration::from_millis(800)).as_slice(), [Heard::Asked { .. }]));
     }
 
     #[test]

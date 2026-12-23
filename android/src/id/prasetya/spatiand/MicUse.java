@@ -13,11 +13,15 @@ import java.util.List;
  *
  * Android tells of every recording that begins, ends or changes (AudioRecordingCallback): no
  * looking again and again. Of two applications recording at once it gives the microphone to
- * one and silence to the other, and says which (isClientSilenced): one that is silenced is
- * not using it. The room's own recordings are known by their audio sessions (Native.micOurs);
- * of those, the room counts dictation's, a host's and a page's itself (assist.rs, MicTaken).
- * Whose the other recording is Android does not tell an ordinary application, so no name is
- * given.
+ * one and silence to the other, and says which (isClientSilenced). **Another's recording counts
+ * silenced too** (the review of 2026-12-22): it was silenced because one of the room's had the
+ * microphone -- the assistant's, listening all day -- and it wants it: a call begun on the
+ * phone was silence to the people in it, uncounted, and the assistant heard the call. (The
+ * assistant's own recording gives way now, out_aaudio.rs open_beside, so a call has the
+ * microphone; this is for one that does not ask as a call does.) The room's own recordings
+ * are known by their audio sessions (Native.micOurs); of those, the room counts dictation's, a
+ * host's and a page's itself (assist.rs, MicTaken). Whose the other recording is Android does
+ * not tell an ordinary application, so no name is given.
  *
  * Not seen from here: a mute inside the other application that goes on recording.
  */
@@ -47,7 +51,6 @@ final class MicUse {
         if (configs != null) {
             for (AudioRecordingConfiguration config : configs) {
                 if (Native.micOurs(config.getClientAudioSessionId())) continue;
-                if (config.isClientSilenced()) continue;
                 inUse = true;
             }
         }

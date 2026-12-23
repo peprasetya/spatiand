@@ -61,6 +61,22 @@ impl Microphone {
     /// Open the microphone at `rate`, mono.
     #[cfg(any(target_os = "android", target_os = "macos"))]
     pub fn open(rate: u32, sink: Sink) -> Result<Microphone, String> {
+        Microphone::open_as(rate, sink, false)
+    }
+
+    /// As [`Microphone::open`], for what only listens beside the buddy's applications -- the
+    /// room's assistant: it gives the microphone way to any of theirs that records
+    /// (`spatiand_audio::server::Capture::open_beside`: on Android it is not private, and a call
+    /// has the microphone while it listens; PipeWire and the Mac share it with everyone anyway).
+    pub fn open_beside(rate: u32, sink: Sink) -> Result<Microphone, String> {
+        #[cfg(any(target_os = "android", target_os = "macos"))]
+        return Microphone::open_as(rate, sink, true);
+        #[cfg(not(any(target_os = "android", target_os = "macos")))]
+        Microphone::open(rate, sink)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "macos"))]
+    fn open_as(rate: u32, sink: Sink, beside: bool) -> Result<Microphone, String> {
         if let Some(file) = std::env::var_os("SPATIAND_LISTEN_WAV") {
             return play_file(std::path::Path::new(&file), rate, sink);
         }
@@ -70,7 +86,8 @@ impl Microphone {
         if !crate::mac::MICROPHONE_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("Spatiand may not use the microphone yet: choose \u{201C}Allow the microphone\u{201D} in Spatiand's menu on the Mac".into());
         }
-        Ok(Microphone { _capture: Some(spatiand_audio::server::Capture::open(rate, 1, sink)?), file: None })
+        let capture = if beside { spatiand_audio::server::Capture::open_beside(rate, 1, sink)? } else { spatiand_audio::server::Capture::open(rate, 1, sink)? };
+        Ok(Microphone { _capture: Some(capture), file: None })
     }
 }
 

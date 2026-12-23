@@ -2605,6 +2605,13 @@ impl Pal {
                 if let Some(mic) = said.get("microphone") {
                     let by = mic.get("in_use").and_then(Value::as_bool).unwrap_or(false).then(|| mic.get("by").and_then(Value::as_str).unwrap_or("another application").to_string());
                     log::info!("the microphone is {}", if by.is_some() { "in another application's use: not listening" } else { "free again: listening" });
+                    // The ears forget what they were hearing, and take nothing begun before it was
+                    // theirs again (`ears::Conversation::microphone_taken`).
+                    if by.is_some() {
+                        self.conversation.microphone_taken();
+                    } else {
+                        self.conversation.microphone_back();
+                    }
                     self.mic_in_use = by.as_ref().map(|by| format!("not listening \u{2014} {by} is using the microphone"));
                     self.mic_by = by;
                     self.dirty = true;

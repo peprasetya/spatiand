@@ -12,6 +12,7 @@
 //! system's own listeners for a spoken wake word.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 #[repr(C)]
@@ -60,19 +61,29 @@ const SYSTEMS_OWN: &[&str] = &["corespeechd", "siriactionsd", "Siri", "assistant
 
 struct State {
     changed: Box<dyn Fn(Option<String>) + Send>,
-    /// The process objects that have a listener.
-    watched: Vec<u32>,
     last: Option<Option<String>>,
     /// Every process recording at the last look, the system's own too: for the log.
     all: Vec<String>,
+    /// The number of the look last told: an older one, ended after it, is not.
+    told: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// The process objects that have a listener: claimed under this, listened to with it let go.
+static WATCHED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// The number of the next look.
+static LOOKS: AtomicU64 = AtomicU64::new(0);
 
 unsafe fn number(object: u32, address: &Address) -> Option<u32> {
     let mut value = 0u32;
     let mut size = 4u32;
     (AudioObjectGetPropertyData(object, address, 0, std::ptr::null(), &mut size, &mut value as *mut u32 as *mut c_void) == 0).then_some(value)
+}
+
+/// Whether a property that is a list has anything in it.
+unsafe fn any(object: u32, address: &Address) -> bool {
+    let mut size = 0u32;
+    AudioObjectGetPropertyDataSize(object, address, 0, std::ptr::null(), &mut size) == 0 && size > 0
 }
 
 unsafe fn processes() -> Vec<u32> {
@@ -98,20 +109,37 @@ fn name_of(pid: i32) -> String {
 }
 
 /// Look at who records now, listen to any process not listened to yet, and say if it changed.
+///
+/// **CoreAudio is asked with no lock of this module's held** (the review of 2026-12-22): it calls
+/// [`heard`] on threads of its own, which look too, and CoreAudio waits on its own lock while
+/// it does; asked under `STATE` while another of its threads waited for `STATE` inside a call
+/// from it, both would have waited for good. So each look asks first and takes `STATE` only to
+/// tell -- and only if no look begun after it has told already: two looks at once end in either
+/// order, and the later one's answer is what is so.
+///
+/// **Recording** is "is running input", or an input device in the process's list of devices: that
+/// list is what gives notice of a recording begun or stopped, and what is read with it is then
+/// what the notice was of.
 fn look() {
-    let mut state = STATE.lock().unwrap();
-    let Some(state) = state.as_mut() else { return };
+    let number_of_look = LOOKS.fetch_add(1, Ordering::SeqCst);
     let ours = std::process::id() as i32;
+    let objects = unsafe { processes() };
+    let new: Vec<u32> = {
+        let mut watched = WATCHED.lock().unwrap();
+        let new: Vec<u32> = objects.iter().copied().filter(|o| !watched.contains(o)).collect();
+        watched.extend(&new);
+        new
+    };
+    for object in new {
+        unsafe { AudioObjectAddPropertyListener(object, &RUNNING_INPUT, heard, std::ptr::null_mut()) };
+        unsafe { AudioObjectAddPropertyListener(object, &INPUT_DEVICES, heard, std::ptr::null_mut()) };
+    }
     let mut names = Vec::new();
     let mut all = Vec::new();
-    for object in unsafe { processes() } {
-        if !state.watched.contains(&object) {
-            unsafe { AudioObjectAddPropertyListener(object, &RUNNING_INPUT, heard, std::ptr::null_mut()) };
-            unsafe { AudioObjectAddPropertyListener(object, &INPUT_DEVICES, heard, std::ptr::null_mut()) };
-            state.watched.push(object);
-        }
-        let (Some(pid), Some(running)) = (unsafe { number(object, &PID) }, unsafe { number(object, &RUNNING_INPUT) }) else { continue };
-        if running == 0 || pid as i32 == ours {
+    for object in objects {
+        let Some(pid) = (unsafe { number(object, &PID) }) else { continue };
+        let running = unsafe { number(object, &RUNNING_INPUT) }.is_some_and(|r| r != 0) || unsafe { any(object, &INPUT_DEVICES) };
+        if !running || pid as i32 == ours {
             continue;
         }
         let name = name_of(pid as i32);
@@ -120,15 +148,21 @@ fn look() {
             names.push(name);
         }
     }
+    all.sort();
+    names.sort();
+    let now = names.into_iter().next();
+    let mut state = STATE.lock().unwrap();
+    let Some(state) = state.as_mut() else { return };
+    if number_of_look < state.told {
+        return;
+    }
+    state.told = number_of_look;
     // Who records, by name, each time that changes: when the assistant heard what was said to
     // another application, the log says which one the system did or did not report.
-    all.sort();
     if all != state.all {
         log::info!("mic use: recording beside the room now: {all:?} (not counted: {SYSTEMS_OWN:?})");
         state.all = all;
     }
-    names.sort();
-    let now = names.into_iter().next();
     if state.last.as_ref() != Some(&now) {
         state.last = Some(now.clone());
         (state.changed)(now);
@@ -149,7 +183,7 @@ pub fn watch(changed: impl Fn(Option<String>) + Send + 'static) {
         if state.is_some() {
             return;
         }
-        *state = Some(State { changed: Box::new(changed), watched: Vec::new(), last: None, all: Vec::new() });
+        *state = Some(State { changed: Box::new(changed), last: None, all: Vec::new(), told: 0 });
     }
     if unsafe { AudioObjectAddPropertyListener(SYSTEM, &PROCESSES, heard, std::ptr::null_mut()) } != 0 {
         log::warn!("microphone use: not watched (CoreAudio would not say which processes there are)");

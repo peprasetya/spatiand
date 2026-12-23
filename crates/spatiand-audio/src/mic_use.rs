@@ -23,6 +23,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use pipewire as pw;
 use pw::spa;
@@ -66,10 +67,38 @@ fn muted(pod: &spa::pod::Pod) -> Option<bool> {
 /// of one that records unmuted, or None when none does, each time that changes -- and once at
 /// the start. Runs for as long as the process does; if PipeWire is not there, it says so in
 /// the log and `changed` is never called.
+///
+/// **PipeWire started again** -- its service restarted, an update -- breaks the connection, and
+/// with it every event this watched by: the assistant went on hearing a call begun after it,
+/// unwarned (the review of 2026-12-22). So it is connected to again at once, and while PipeWire
+/// is not back, after pauses that grow to half a minute, for two minutes; only after it went,
+/// never while it runs. What was last said is kept: PipeWire back is no news by itself.
 pub fn watch(changed: impl Fn(Option<String>) + Send + 'static) {
     let started = std::thread::Builder::new().name("mic-use".into()).spawn(move || {
-        if let Err(why) = run(changed) {
-            log::warn!("microphone use: not watched ({why})");
+        pw::init();
+        let changed: Rc<dyn Fn(Option<String>)> = Rc::new(changed);
+        let last: Rc<RefCell<Option<Option<String>>>> = Rc::new(RefCell::new(None));
+        // Whether a connection has worked: until one has, PipeWire is not there to wait for.
+        let mut worked = false;
+        let mut waited = Duration::ZERO;
+        let mut wait = Duration::from_secs(1);
+        loop {
+            match run(changed.clone(), last.clone()) {
+                Ok(()) => {
+                    log::info!("microphone use: PipeWire's connection broke (it stopped or was started again): connecting again");
+                    (worked, waited, wait) = (true, Duration::ZERO, Duration::from_secs(1));
+                }
+                Err(why) if !worked || waited >= GIVE_UP => {
+                    log::warn!("microphone use: not watched ({why})");
+                    return;
+                }
+                Err(why) => {
+                    log::info!("microphone use: PipeWire is not back ({why}): again in {} s", wait.as_secs());
+                    std::thread::sleep(wait);
+                    waited += wait;
+                    wait = (wait * 2).min(Duration::from_secs(30));
+                }
+            }
         }
     });
     if let Err(why) = started {
@@ -77,17 +106,19 @@ pub fn watch(changed: impl Fn(Option<String>) + Send + 'static) {
     }
 }
 
-fn run(changed: impl Fn(Option<String>) + 'static) -> Result<(), Box<dyn std::error::Error>> {
-    pw::init();
+/// How long PipeWire gone is waited for before the watching gives up.
+const GIVE_UP: Duration = Duration::from_secs(120);
+
+/// Watch over one connection to PipeWire: `Ok` when it broke, `Err` when it could not be made.
+fn run(changed: Rc<dyn Fn(Option<String>)>, last: Rc<RefCell<Option<Option<String>>>>) -> Result<(), Box<dyn std::error::Error>> {
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_rc(None)?;
     let registry = core.get_registry_rc()?;
+    log::info!("microphone use: watching PipeWire's recordings");
     let recorders: Rc<RefCell<HashMap<u32, Recorder>>> = Rc::new(RefCell::new(HashMap::new()));
     // What is bound to each, kept so that its events come: the node and its listener.
     let bound: Rc<RefCell<HashMap<u32, (pw::node::Node, pw::node::NodeListener)>>> = Rc::new(RefCell::new(HashMap::new()));
-    let last: Rc<RefCell<Option<Option<String>>>> = Rc::new(RefCell::new(None));
-    let changed = Rc::new(changed);
     let tell = {
         let (recorders, last, changed) = (recorders.clone(), last.clone(), changed.clone());
         Rc::new(move || {
@@ -167,6 +198,7 @@ fn run(changed: impl Fn(Option<String>) + 'static) -> Result<(), Box<dyn std::er
         .register();
     // Said once at the start, when what is there has been heard: nobody, unless told since.
     let pending = core.sync(0)?;
+    let ended = mainloop.downgrade();
     let _core = core
         .add_listener_local()
         .done({
@@ -174,6 +206,15 @@ fn run(changed: impl Fn(Option<String>) + 'static) -> Result<(), Box<dyn std::er
             move |id, seq| {
                 if id == pw::core::PW_ID_CORE && seq == pending {
                     tell();
+                }
+            }
+        })
+        // The connection itself broke (`-EPIPE` on the core): this one is over.
+        .error(move |id, _, res, message| {
+            if id == pw::core::PW_ID_CORE && std::io::Error::from_raw_os_error(-res).kind() == std::io::ErrorKind::BrokenPipe {
+                log::debug!("microphone use: {message}");
+                if let Some(mainloop) = ended.upgrade() {
+                    mainloop.quit();
                 }
             }
         })
