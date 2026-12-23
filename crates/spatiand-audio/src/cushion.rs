@@ -76,6 +76,8 @@ pub struct Held {
     /// How much silence is still to go before it, in frames: none while it is played, and [`NOTHING`]
     /// while there is nothing to play. The reader's.
     silence: AtomicUsize,
+    /// What was in hand has been let go of, and the reader is yet to see it.
+    cleared: AtomicBool,
     /// Whether there is anything beside it. The writer's, as is the next.
     has_beside: AtomicBool,
     /// By how many samples what is beside the sound's first frame lies further on in its own ring. What
@@ -103,6 +105,7 @@ impl Held {
             beside: Ring::new(frames * speakers),
             speakers,
             silence: AtomicUsize::new(NOTHING),
+            cleared: AtomicBool::new(false),
             has_beside: AtomicBool::new(false),
             offset: AtomicUsize::new(0),
         }
@@ -127,6 +130,13 @@ impl Held {
         self.sound.available() > 0
     }
 
+    /// Nothing that is in hand is to be played, and what comes next begins as a sound does. Anybody's to
+    /// say, whoever writes and reads meanwhile.
+    pub fn clear(&self) {
+        self.sound.clear();
+        self.cleared.store(true, Ordering::Release);
+    }
+
     /// The next of it, and of what is beside it: silence as far as there is none.
     ///
     /// A sound begins once its cushion is here; and one that is shorter, when it has waited for as long
@@ -136,7 +146,8 @@ impl Held {
         let here = self.sound.available() / 2;
         // Whatever is asked for at a time is there when it begins, and is not what is in hand.
         let cushion = Cushion { ahead: cushion.ahead.max(asked), most: cushion.most + asked };
-        let silence = match self.silence.load(Ordering::Relaxed) {
+        let was = if self.cleared.swap(false, Ordering::Acquire) { NOTHING } else { self.silence.load(Ordering::Relaxed) };
+        let silence = match was {
             _ if here >= cushion.ahead => 0,
             NOTHING if here > 0 => cushion.ahead,
             silence => silence,
@@ -312,6 +323,24 @@ mod tests {
             let first = playing.heard.iter().position(|n| *n == click * frames(40) + 1).expect("it is heard");
             assert!(first - came <= frames(150), "after {} frames", first - came);
             assert_eq!(playing.heard[first..first + frames(40)], (click * frames(40) + 1..=(click + 1) * frames(40)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn what_was_let_go_of_is_not_heard_and_the_next_has_a_cushion_of_its_own() {
+        for asks in [96, 480, 1024] {
+            let mut playing = Playing::new(FROM_HERE, asks);
+            playing.go_on(1000);
+            let before = playing.later();
+            let (had, now) = (playing.written, playing.heard.len());
+            playing.held.clear();
+            // More of it comes at once, as from a player that goes on in another window.
+            playing.arrive(480);
+            playing.go_on(1000);
+            assert!(playing.heard[now..].iter().all(|n| *n == 0 || *n > had), "{asks} at a time");
+            assert_eq!((playing.breaks(900), playing.dry), (0, 0), "{asks} at a time");
+            // It swings by a piece and by an ask.
+            assert!(playing.later() + 480 + asks >= before, "{} frames in hand, and {before} before, {asks} at a time", playing.later());
         }
     }
 

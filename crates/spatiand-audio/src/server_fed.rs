@@ -19,7 +19,7 @@
 //! the two platforms is only the device at the end, which is [`device`].
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -147,6 +147,19 @@ struct Window {
     muted: AtomicBool,
     /// This window's own volume, as an f32's bits.
     gain: AtomicU32,
+    closed: AtomicBool,
+}
+
+impl Window {
+    /// Nothing of it is heard any more, nor what its players have in hand.
+    fn closes(&self, slot: Slot) {
+        self.closed.store(true, Ordering::Relaxed);
+        // Either what a player is just handing over is seen here, or the player sees that its window has closed.
+        fence(Ordering::SeqCst);
+        for sound in playing_now().iter().filter(|sound| sound.slot.load(Ordering::Relaxed) == slot) {
+            sound.queue.clear();
+        }
+    }
 }
 
 /// Where a window's speakers are.
@@ -219,22 +232,16 @@ impl Player {
     /// than heard unplaced in both ears.
     pub fn feed(&mut self, slot: Option<Slot>, pcm: &[i16], channels: usize) {
         let frames = pcm.len().checked_div(channels).unwrap_or(0);
-        if frames == 0 {
+        let window = slot.and_then(window);
+        if frames == 0 || window.is_some() != slot.is_some() {
             return;
         }
-        let window = match slot {
-            Some(slot) => match window(slot) {
-                Some(window) => Some((slot, window)),
-                None => return,
-            },
-            None => None,
-        };
         let input: Vec<f32> = pcm[..frames * channels].iter().map(|s| *s as f32 / 32768.0).collect();
         // The recording's surround: the same aim, as speakers instead of ears.
         let mut bed = SURROUND_ON.load(Ordering::Relaxed).then(|| vec![0.0f32; frames * SURROUND_CHANNELS]);
         self.playing.slot.store(slot.unwrap_or(NOWHERE), Ordering::Relaxed);
-        let output = match window {
-            Some((slot, window)) => self.place(slot, &window, &input, channels, bed.as_deref_mut()),
+        let output = match slot.zip(window.as_deref()) {
+            Some((slot, window)) => self.place(slot, window, &input, channels, bed.as_deref_mut()),
             None => {
                 let stereo = unplaced(&input, channels);
                 if let Some(bed) = &mut bed {
@@ -244,6 +251,11 @@ impl Player {
             }
         };
         self.playing.queue.write(&output, bed.as_deref());
+        // It may have closed since: see [`Window::closes`].
+        fence(Ordering::SeqCst);
+        if window.is_some_and(|window| window.closed.load(Ordering::Relaxed)) {
+            self.playing.queue.clear();
+        }
     }
 
     /// The same as two ears hear it where the window is, and as the speakers round them do.
@@ -298,6 +310,10 @@ struct Players {
     /// Those before it, for as long as anybody has them: the last of a list is let go of here, and never by
     /// the output, whose callback has no time to take one apart.
     before: Vec<List>,
+}
+
+fn playing_now() -> List {
+    shared().playing.lock().unwrap_or_else(PoisonError::into_inner).now.clone()
 }
 
 /// Changes what the output plays: this is added, and what has ended is taken out, once it has been heard to
@@ -608,7 +624,8 @@ impl Engine {
         let shared = shared();
         // On the phone one session may follow another in one process, and its windows are numbered from the
         // first again: none is to have what another of its number had, a volume or a place.
-        shared.slots.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let last = std::mem::take(&mut *shared.slots.lock().unwrap_or_else(PoisonError::into_inner));
+        last.iter().for_each(|(slot, window)| window.closes(*slot));
         *shared.directness.lock().unwrap() = directness;
         shared.rate.store(rate, Ordering::Relaxed);
         if !shared.running.swap(true, Ordering::SeqCst) {
@@ -681,13 +698,15 @@ impl Engine {
                 aim: Mutex::default(),
                 muted: AtomicBool::new(false),
                 gain: AtomicU32::new(1.0f32.to_bits()),
+                closed: AtomicBool::new(false),
             })
         });
     }
 
     pub fn close(&self, slot: Slot) {
-        if let Ok(mut slots) = shared().slots.lock() {
-            slots.remove(&slot);
+        let gone = shared().slots.lock().ok().and_then(|mut slots| slots.remove(&slot));
+        if let Some(window) = gone {
+            window.closes(slot);
         }
     }
 
@@ -722,7 +741,7 @@ impl Engine {
     /// What plays in a window, of all its players the loudest and the widest.
     pub fn status(&self, slot: Slot) -> Option<Status> {
         let window = window(slot)?;
-        let playing = shared().playing.lock().ok()?.now.clone();
+        let playing = playing_now();
         let its = || playing.iter().filter(|sound| sound.slot.load(Ordering::Relaxed) == slot);
         // One that has stopped is not sounding, whatever the last of it was.
         let heard = || its().filter(|sound| sound.queue.waits());
@@ -772,6 +791,7 @@ mod tests {
     use std::alloc::{GlobalAlloc, System};
     use std::any::Any;
     use std::cell::Cell;
+    use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::MutexGuard;
 
     /// A millisecond, in frames, and ten of them: so much is fed at a time.
@@ -1086,7 +1106,6 @@ mod tests {
         }
         // Its window closes: nothing more of it is heard, until it has another.
         engine.close(2);
-        heard(4);
         player.feed(Some(2), &[1_000; PIECE * 2], 2);
         assert_eq!(heard(8), 0);
         // Many of them come and go: each is heard to its end, and nothing of any stays but the last.
@@ -1185,6 +1204,67 @@ mod tests {
             played(PIECE).iter().any(|v| *v != 0.0)
         });
         assert_eq!(first, Some(2), "in tens of milliseconds");
+    }
+
+    /// A head that says when it is asked for a direction, and answers when it is told to, or once nobody is
+    /// left who could.
+    struct Slow(Sender<()>, Mutex<Receiver<()>>);
+
+    impl Spatialise for Slow {
+        fn ears_into(&self, _: glam::DVec3, out: &mut Ears) {
+            let _ = self.0.send(());
+            let _ = self.1.lock().unwrap().recv();
+            out.blank(1);
+            (out.left[0], out.right[0]) = (1.0, 1.0);
+        }
+        fn taps(&self) -> usize {
+            1
+        }
+    }
+
+    #[test]
+    fn nothing_of_a_window_that_has_closed_is_heard() {
+        let is = |loud: i16, heard: Vec<f32>| heard.iter().all(|v| (v * 32_768.0 - loud as f32).abs() < 0.1);
+        for (from, player, before) in [("a host", Player::from_afar as fn() -> Player, 17), ("here", Player::local, 5)] {
+            for goes in [false, true] {
+                let (engine, _one) = alone();
+                engine.set_directness(Directness::PLAIN);
+                engine.open(1, Width::Full);
+                engine.open(2, Width::Full);
+                let (mut player, mut other) = (player(), Player::local());
+                for _ in 0..before {
+                    player.feed(Some(1), &[8_000; PIECE * 2], 2);
+                    other.feed(Some(2), &[1_000; PIECE * 2], 2);
+                    played(PIECE);
+                }
+                assert!(player.playing.queue.waits(), "some of it is in hand");
+                // Whether its player has gone before it, as an application's may, or goes on.
+                let _player = (!goes).then_some(player);
+                engine.close(1);
+                for piece in 0..30 {
+                    other.feed(Some(2), &[1_000; PIECE * 2], 2);
+                    // The other window's alone, and all of it.
+                    assert!(is(1_000, played(PIECE)), "piece {piece} after a sound from {from}, whose player has gone: {goes}");
+                }
+            }
+        }
+        // Nor what a player is just handing over as it closes.
+        let (engine, _one) = alone();
+        let (asks, asked) = channel();
+        let (go_on, may_go_on) = channel();
+        *shared().head.lock().unwrap() = OneHead::of(Box::new(Slow(asks, Mutex::new(may_go_on))));
+        engine.open(1, Width::Full);
+        engine.aim(1, place(Layout::Mono, &Stage { yaw: 0.0, pitch: 0.0, half_width: 0.1 }, glam::DQuat::IDENTITY), 0.0);
+        let hands_over = std::thread::spawn(|| {
+            let mut player = Player::local();
+            player.feed(Some(1), &[8_000; 4 * PIECE], 1);
+            player
+        });
+        asked.recv().unwrap();
+        engine.close(1);
+        drop(go_on);
+        let _player = hands_over.join().unwrap();
+        assert!((0..10).all(|_| is(0, played(PIECE))), "what was handed over as its window closed is heard");
     }
 
     /// Counts how often a thread takes memory and gives some back.
