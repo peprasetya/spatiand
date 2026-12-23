@@ -911,7 +911,10 @@ pub mod played {
 
     impl Place {
         pub fn new(name: &str) -> Place {
-            let place = std::env::temp_dir().join(format!("host-{name}-{}", std::process::id()));
+            // Where this user's sockets are: a display's counts only where it is this user's, and a folder for
+            // temporary files can be on a share that makes every file as somebody else.
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|at| at.is_dir());
+            let place = runtime.unwrap_or_else(std::env::temp_dir).join(format!("host-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&place);
             Place(place)
         }
