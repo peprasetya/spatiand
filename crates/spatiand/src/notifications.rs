@@ -241,10 +241,18 @@ fn next_serial() -> u32 {
 /// Write a whole message. Nothing to write to (no bus, or it went away) is not an error: the
 /// card is the room's either way.
 fn send(message: &[u8]) -> bool {
-    match OUT.lock().unwrap().as_mut() {
-        Some(stream) => stream.write_all(message).is_ok(),
-        None => false,
+    OUT.lock().unwrap().as_ref().is_some_and(|stream| write_whole(stream, message))
+}
+
+/// All of it, or that is the end of the connection, of which whoever reads it hears: it may be half a message.
+/// **The frame loop waits while this does**, as it has a press to tell of; and the bus takes nothing more from a
+/// connection while too much that came on it lies there unread, which anybody can see to. So this has a second.
+fn write_whole(mut stream: &UnixStream, message: &[u8]) -> bool {
+    let written = stream.write_all(message).is_ok();
+    if !written {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
     }
+    written
 }
 
 // --- the bus ---
@@ -276,6 +284,7 @@ fn serve() {
 /// One connection, from `Hello` until the bus goes.
 fn session(mut conn: Conn) -> io::Result<()> {
     conn.stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    conn.stream.set_write_timeout(Some(Duration::from_secs(1)))?;
     *OUT.lock().unwrap() = Some(conn.stream.try_clone()?);
     let hello = call(BUS, BUS_PATH, BUS, "Hello", "", &[])?;
     let asked = Instant::now();
@@ -1535,6 +1544,34 @@ mod tests {
             }
             assert!(frame(&head).is_err(), "{body} {fields}");
         }
+    }
+
+    /// Somebody asks and reads no answer, until the bus takes no more of them.
+    #[test]
+    fn a_bus_that_takes_nothing_more_is_not_waited_for_without_end() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (gone, until) = std::sync::mpsc::channel();
+        let bus = std::thread::spawn(move || {
+            let mut to = &theirs;
+            let header = Header { interface: Some(NAME), member: Some("GetServerInformation"), sender: Some(":1.7"), ..Header::default() };
+            // The answers to `Hello` and `RequestName`, whichever numbers they have, and then what is asked.
+            for serial in (1..1000).chain(std::iter::repeat(0)) {
+                let answer = Header { reply_serial: Some(serial), sender: Some(BUS), ..Header::default() };
+                let message = if serial > 0 { encode(RETURN, 0, serial, &answer, "u", &1u32.to_le_bytes()) } else { encode(CALL, 0, 1, &header, "", &[]) };
+                if to.write_all(&message).is_err() {
+                    break;
+                }
+            }
+            theirs
+        });
+        std::thread::spawn(move || gone.send(session(Conn::over(ours)).is_err()));
+        assert_eq!(until.recv_timeout(Duration::from_secs(20)), Ok(true), "the connection is not over");
+        let theirs = bus.join().unwrap();
+        // What it was told ends in the middle of a word, maybe, and there is an end.
+        theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        std::io::copy(&mut &theirs, &mut std::io::sink()).unwrap();
+        *OUT.lock().unwrap() = None;
+        OWNED.store(false, Ordering::Relaxed);
     }
 
     #[test]
