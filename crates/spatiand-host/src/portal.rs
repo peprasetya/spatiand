@@ -1148,7 +1148,8 @@ impl Service {
         for m in &calls {
             self.call(m);
         }
-        more
+        // Whoever called while the bus was asked something for these has been read already, and wakes nobody.
+        more || !calls.is_empty()
     }
 
     /// And on the system bus, where RTKit's word for somebody comes.
@@ -3687,6 +3688,31 @@ mod tests {
             assert!(!bus.has_it);
         }
         assert!(portal.next().is_none());
+    }
+
+    #[test]
+    fn a_call_that_comes_while_the_host_asks_something_for_another_is_answered_too() {
+        let (_portal, mut connect) = on_played_buses(nowhere(), Displays::none());
+        let mut bus = connect("this bus", ":1.1");
+        bus.environment = Some(vec!["HOME=/home/x".into()]);
+        bus.asked("RequestName");
+        let calls = |bus: &Daemon, sender| {
+            let header = Header { path: Some(OBJECT), interface: Some(PEER), member: Some("Ping"), ..Header::default() };
+            played::says(&bus.conn, sender, CALL, header, "", &W::default());
+        };
+        // Each of the questions that a look puts to the bus. It waits for the answer as the second calls, and
+        // after that nothing happens any more.
+        for answered in 0..3 {
+            calls(&bus, ":1.42");
+            for _ in 0..answered {
+                bus.until(|m| m.kind == CALL);
+            }
+            assert!(wait(&[bus.conn.stream.as_raw_fd()], libc::POLLIN, Some(Instant::now() + Duration::from_secs(20))));
+            calls(&bus, ":1.43");
+            for _ in 0..2 {
+                bus.until(|m| m.kind == RETURN);
+            }
+        }
     }
 
     /// A system bus with logind on it, and these sessions: the way to it, and one for a signal of its.
