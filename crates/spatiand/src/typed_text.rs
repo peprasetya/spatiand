@@ -412,12 +412,18 @@ mod tests {
         assert!(!keyboard.modifier_state().caps_lock);
 
         // Every key event of the longest text the room is given is still known by its serial
-        // once all of it is typed: here 2048 characters with no key, of more than 22 kinds.
+        // once all of it is typed: here 2048 characters with no key, of more than 22 kinds. (The
+        // serials are the process's: a room of another test's takes some in between, so that
+        // these events are told by being remembered, not by coming one after the other.)
         let first = u32::from(SERIAL_COUNTER.next_serial());
         let text: String = (0..2048u32).map(|i| char::from_u32(0x4E00 + i % 40).unwrap()).collect();
         assert_eq!(type_text_counted(&seat, &mut room, &text, 0), 0);
-        assert_eq!(character(first + 1), Some(('\u{4E00}', true)), "the first press is remembered");
-        assert_eq!(character(first + 2), Some(('\u{4E00}', false)));
+        let sent: Vec<(u32, char, bool)> = TYPING.lock().unwrap().sent.iter().copied().filter(|(serial, ..)| *serial > first).collect();
+        let typed: Vec<(char, bool)> = text.chars().flat_map(|c| [(c, true), (c, false)]).collect();
+        assert_eq!(sent.iter().map(|&(_, c, pressed)| (c, pressed)).collect::<Vec<_>>(), typed, "every press and release is remembered");
+        for &(serial, c, pressed) in [&sent[0], &sent[1], &sent[sent.len() - 1]] {
+            assert_eq!(character(serial), Some((c, pressed)));
+        }
 
         // F13, a spare key, now types one of those characters; pressed on a real keyboard it is
         // given back its own meaning first, and is no longer one not to pass on.
