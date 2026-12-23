@@ -116,6 +116,9 @@ fn watch(wiring: &Receiver<Wiring>, say: &Sender<Word>) {
                     if current.source.as_ref().is_some_and(|source| graph.ids.contains_key(source)) {
                         crate::microphone::in_the_graph();
                     }
+                    for sink in current.sinks.values().filter(|sink| graph.ids.contains_key(*sink)) {
+                        crate::audio::in_the_graph(sink);
+                    }
                     let now = act(&graph, &current, &mut tried);
                     if now != recording {
                         recording = now;

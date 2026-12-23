@@ -16,12 +16,12 @@
 //!
 //! Silence is dropped here, so an app that is not playing costs nothing on the link.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use spatiand_stream::audio::{channels_for, frame_bytes, is_silent, positions, RATE};
 use spatiand_stream::App;
@@ -37,9 +37,24 @@ fn chunk_bytes(channels: u16) -> usize {
 pub struct Sounds {
     out: UnboundedSender<ToSession>,
     attached: Arc<AtomicBool>,
-    sinks: HashMap<String, Child>,
+    /// By catalogue id: whose it is, and its program.
+    sinks: HashMap<String, (App, Child)>,
     /// Set once `pw-record` is found missing, so it is said once.
     unavailable: bool,
+    /// `pw-record`.
+    program: &'static str,
+}
+
+/// The sinks, by name, that have been read in the audio graph since they were made.
+fn there() -> MutexGuard<'static, BTreeSet<String>> {
+    static THERE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    THERE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A sink of ours has been read in the audio graph: by [`crate::route`], which reads the graph
+/// for its own reasons.
+pub fn in_the_graph(sink: &str) {
+    there().insert(sink.to_string());
 }
 
 impl Sounds {
@@ -49,6 +64,7 @@ impl Sounds {
             attached: Arc::new(AtomicBool::new(false)),
             sinks: HashMap::new(),
             unavailable: false,
+            program: "pw-record",
         }
     }
 
@@ -67,11 +83,11 @@ impl Sounds {
         let alive = self
             .sinks
             .get_mut(&app.id)
-            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+            .is_some_and(|(_, child)| matches!(child.try_wait(), Ok(None)));
         if !alive {
             match self.start(app, &node) {
                 Ok(child) => {
-                    self.sinks.insert(app.id.clone(), child);
+                    self.sinks.insert(app.id.clone(), (app.clone(), child));
                     // Long enough for the node to be in the graph before the application
                     // looks for it; one that is not there yet sends the app to the default.
                     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -95,11 +111,22 @@ impl Sounds {
         ]
     }
 
-    /// Collect the sinks' programs that have ended: one stayed behind as a zombie until its
-    /// application was launched again.
+    /// Collect the sinks' programs that have ended, which would stay behind as zombies until their
+    /// application was launched again, and make each sink again that was in the audio graph:
+    /// PipeWire was restarted, and an application that runs on would play on this computer from
+    /// then on, aloud. One that never was there is left, as the next would end as it did.
     pub fn collect(&mut self) {
-        for child in self.sinks.values_mut() {
-            let _ = child.try_wait();
+        let again = |(app, child): &mut (App, Child)| match child.try_wait() {
+            Ok(None) => None,
+            _ => there().remove(&sink_name(&app.id)).then(|| app.clone()),
+        };
+        for app in self.sinks.values_mut().filter_map(again).collect::<Vec<_>>() {
+            match self.start(&app, &sink_name(&app.id)) {
+                Ok(child) => {
+                    self.sinks.insert(app.id.clone(), (app, child));
+                }
+                Err(e) => log::warn!("sound: could not make {}'s sink again ({e}); it will play on this computer", app.id),
+            }
         }
     }
 
@@ -122,7 +149,7 @@ impl Sounds {
              \"{description}\" audio.position = [ {} ] }}",
             positions(channels)
         );
-        let mut child = goes_with_the_host(&mut Command::new("pw-record"))
+        let mut child = goes_with_the_host(&mut Command::new(self.program))
             .args([
                 "--raw",
                 "--format",
@@ -174,7 +201,7 @@ impl Sounds {
 
 impl Drop for Sounds {
     fn drop(&mut self) {
-        for child in self.sinks.values_mut() {
+        for (_, child) in self.sinks.values_mut() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -220,16 +247,30 @@ mod tests {
     }
 
     #[test]
-    fn a_sinks_program_that_has_ended_does_not_stay_behind() {
+    fn a_sink_that_ended_is_collected_and_made_again_if_it_was_there() {
         let (out, _session) = tokio::sync::mpsc::unbounded_channel();
         let mut sounds = Sounds::new(out);
-        let ended = Command::new("true").spawn().unwrap();
-        let of_it = std::path::PathBuf::from(format!("/proc/{}", ended.id()));
-        // SAFETY: waits for this test's own child to end, and leaves it to be collected.
-        let waited = unsafe { libc::waitid(libc::P_PID, ended.id(), &mut std::mem::zeroed(), libc::WEXITED | libc::WNOWAIT) };
-        assert_eq!((waited, of_it.exists()), (0, true));
-        sounds.sinks.insert("code".into(), ended);
+        // Ends at once, whatever it is told, as `pw-record` does with no PipeWire.
+        sounds.program = "true";
+        sounds.prepare(&App::new("ends", "Ends", "/bin/true"));
+        // The number of the one there is, once it has ended.
+        let ended = |sounds: &Sounds| {
+            let pid = sounds.sinks["ends"].1.id();
+            // SAFETY: waits for this test's own child to end, and leaves it to be collected.
+            unsafe { libc::waitid(libc::P_PID, pid, &mut std::mem::zeroed(), libc::WEXITED | libc::WNOWAIT) };
+            pid
+        };
+        let first = ended(&sounds);
+        assert!(std::path::Path::new(&format!("/proc/{first}")).exists());
         sounds.collect();
-        assert!(!of_it.exists());
+        assert!(!std::path::Path::new(&format!("/proc/{first}")).exists(), "it stayed behind");
+        assert_eq!(ended(&sounds), first, "one that never was in the graph is made again");
+        // PipeWire was there, and is restarted: the application still runs, and is to be heard in the headset.
+        in_the_graph("spatiand-host.ends");
+        sounds.collect();
+        let second = ended(&sounds);
+        assert_ne!(second, first, "one that was in the graph is not made again");
+        sounds.collect();
+        assert_eq!(ended(&sounds), second, "the next, which never was, is made again");
     }
 }

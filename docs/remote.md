@@ -540,6 +540,10 @@ audio process follows. The sink is a `pw-record` that declares itself `media.cla
 applications can pick it, and what they play comes out on its standard output. Nothing linked
 into the host, nothing to install where PipeWire runs.
 
+A sink ends with PipeWire, and is made again if it was in the graph (2026-12-23), so an application
+that goes on running is heard in the headset again once PipeWire is back. It used to be made again only
+when its application was launched again: until then what runs played on the computer itself, aloud.
+
 Silence is dropped on the host. Everything else goes as raw s16 48 kHz stereo (1.5 Mbit/s) on one
 QUIC stream per application, opened when it first makes a sound (`spatiand_stream::audio`). On the
 Deck each stream is played by a `pw-cat` aimed at that application's window sink — the same kind
