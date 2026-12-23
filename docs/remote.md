@@ -1935,9 +1935,10 @@ that is in a sandbox. So:
   for.
 
 **When something goes wrong** the host goes on, and nothing ends this for as long as it runs. Where the
-bus closes the host's connection, the host connects again at once and has the name again; what was asked
-for before is still opened, and its `Response` sent, on the new connection where it could not be on the
-old. A session bus that goes away and comes back is ordinary: GNOME has it started again at every logout.
+bus closes the host's connection, the host connects again at once and has the name again. A link whose
+caller already had its request is still opened, and its `Response` sent, on the new connection where it
+could not be on the old; whoever had no answer yet hears from the bus that their call has failed, and
+nothing is opened for them. A session bus that goes away and comes back is ordinary: GNOME has it started again at every logout.
 Where systemd keeps its socket the host connects and is answered when the new one is there; where the
 socket goes too, or there was none as the host started, the system tells when one is made (inotify), and
 no clock runs. A bus that hangs up on the host over and over, each time within ten seconds, has it connect

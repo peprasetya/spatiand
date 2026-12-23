@@ -1305,20 +1305,23 @@ impl Service {
         }
     }
 
-    /// The answer to a call, for whoever wants one.
-    fn reply(&mut self, to: &Caller, answer: Answer) {
+    /// The answer to a call, for whoever wants one. Whether they have it: not sent, it is owed to nobody, as a call
+    /// ends with the connection that it came on, of which the bus tells whoever called.
+    fn reply(&mut self, to: &Caller, answer: Answer) -> bool {
+        if self.watch.bus.gone().is_some() {
+            return false;
+        }
         if !to.waits {
-            return;
+            return true;
         }
         let mut header = Header { reply_serial: Some(to.serial), destination: to.name.as_deref(), ..Header::default() };
-        // Not sent, it is owed to nobody: a call ends with the connection it came on.
-        let _ = match answer {
+        match answer {
             Ok((signature, body)) => self.watch.bus.tell(RETURN, &header, signature, &body),
             Err((name, why)) => {
                 header.error = Some(name);
                 self.watch.bus.tell(ERROR, &header, "s", &text(&why))
             }
-        };
+        }
     }
 
     /// **Ask RTKit what was asked of the portal.** Its answer goes back when it comes
@@ -1443,7 +1446,9 @@ impl Service {
     }
 
     /// It is known who asks for that link: they are answered, and the main loop has it, unless its request has
-    /// been closed. One caller's links go on in the order that they were asked for.
+    /// been closed. One caller's links go on in the order that they were asked for. **Whoever is told that their
+    /// call has failed has no link opened by it**: where the connection has gone they have heard that of the bus,
+    /// and ask again, or see to it another way.
     fn is_known(&mut self, id: u64, line: Vec<Process>) {
         if let Some(asking) = self.asking.iter_mut().find(|asking| asking.id == id) {
             asking.line = Some(line);
@@ -1457,9 +1462,14 @@ impl Service {
             let Some(Asking { id, url, handle, caller, asks, line }) = self.asking.remove(at) else { return };
             // Its number was its own while it was read, if it is now.
             let line = line.filter(|_| asks.is_some_and(|asks| asks.is_there())).unwrap_or_default();
-            self.reply(&caller, Ok(("o", text(&handle))));
-            if self.requests.get(&handle).is_some_and(|request| request.id == id) {
+            let replied = self.reply(&caller, Ok(("o", text(&handle))));
+            if self.requests.get(&handle).is_none_or(|request| request.id != id) {
+                continue;
+            }
+            if replied {
                 held(&self.waiting).push_back(Asked { id, url, line });
+            } else {
+                self.requests.remove(&handle);
             }
         }
     }
@@ -2605,6 +2615,18 @@ mod tests {
         while let Some(m) = bus.conn.next().unwrap() {
             assert_ne!(m.kind, RETURN);
         }
+
+        // The same where there is no other connection yet as it is known; or where that goes as the bus is asked
+        // who it was.
+        let mut stage = Stage::new();
+        asks(&mut stage);
+        stage.service.watch.bus.is_gone_for(io::ErrorKind::TimedOut.into());
+        stage.know_who_asks();
+        assert!(stage.service.requests.is_empty() && stage.taken().is_none(), "whoever asked was told that it failed");
+        let [path, interface, member, sender] = [OBJECT, OPEN_URI, "OpenURI", ":1.42"].map(|part| Some(part.to_string()));
+        let body = link("https://a.example/", None).b;
+        stage.service.call(&Msg { kind: CALL, serial: 200, path, interface, member, sender, signature: "ssa{sv}".into(), body, ..Msg::default() });
+        assert!(stage.service.requests.is_empty() && stage.service.asking.is_empty() && stage.taken().is_none(), "whoever asked was told that it failed");
     }
 
     #[test]
