@@ -42,9 +42,11 @@ mod device {
 }
 
 use crate::cushion::{Cushion, Held, FROM_AFAR_MS, FROM_HERE_MS};
+use crate::ears::Ears;
 use crate::render::{Binaural, Directness};
 use crate::ring::Ring;
 use crate::stage::{Layout, Speaker};
+use crate::Spatialise;
 
 pub const ROUTING_ENV: &str = "PIPEWIRE_PROPS";
 /// See `server.rs`; nothing is recorded here yet.
@@ -108,6 +110,33 @@ pub enum Head {
     Reasoned,
 }
 
+/// The one head that every sound is heard with, opened as the engine starts.
+///
+/// To open a measured one takes a quarter of a second. Done as a sound's first piece comes, what comes
+/// meanwhile comes all at once after it, too late to be heard: the first fifth of a second of that sound, and
+/// all of a short one.
+#[derive(Clone)]
+struct OneHead {
+    head: Arc<Mutex<Box<dyn Spatialise>>>,
+    taps: usize,
+}
+
+impl OneHead {
+    fn of(head: Box<dyn Spatialise>) -> OneHead {
+        OneHead { taps: head.taps(), head: Arc::new(Mutex::new(head)) }
+    }
+}
+
+impl Spatialise for OneHead {
+    fn ears_into(&self, direction: glam::DVec3, out: &mut Ears) {
+        self.head.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ears_into(direction, out);
+    }
+
+    fn taps(&self) -> usize {
+        self.taps
+    }
+}
+
 /// One window's sound: its renderer, and the stereo waiting to go out.
 struct SlotState {
     /// And beside it the same sound as 7.1.4 speakers before the HRTF, while a recording wants it;
@@ -169,7 +198,7 @@ struct Shared {
     one: Mutex<Option<(Slot, Arc<Ring>)>>,
     /// Where the 7.1.4 surround mix goes while a recording wants it. Written only by the callback.
     surround: Mutex<Option<Arc<Ring>>>,
-    head: Mutex<Head>,
+    head: Mutex<OneHead>,
     directness: Mutex<Directness>,
     rate: AtomicU32,
     /// Where to play: the platform's audio device id, or 0 for wherever the system routes it.
@@ -189,27 +218,13 @@ fn shared() -> &'static Shared {
         heard: Mutex::new(None),
         one: Mutex::new(None),
         surround: Mutex::new(None),
-        head: Mutex::new(Head::Measured),
+        head: Mutex::new(OneHead::of(Box::new(crate::Panner::new(48_000)))),
         directness: Mutex::new(Directness::default()),
         rate: AtomicU32::new(48_000),
         device: AtomicI32::new(0),
         reopen: AtomicBool::new(false),
         running: AtomicBool::new(false),
     })
-}
-
-/// The measured head if the machine has one, as `server.rs`'s.
-fn make_head(head: Head, rate: u32) -> Box<dyn crate::Spatialise> {
-    match head {
-        Head::Measured => match crate::hrtf::Hrtf::system(rate) {
-            Ok(h) => Box::new(h),
-            Err(e) => {
-                log::warn!("spatial audio: no measured head ({e}); sounds will be placed but not convincingly behind you");
-                Box::new(crate::Panner::new(rate))
-            }
-        },
-        Head::Reasoned => Box::new(crate::Panner::new(rate)),
-    }
 }
 
 /// A window's sound, as it arrives: interleaved 16-bit, `channels` of it. `None` plays it
@@ -238,10 +253,10 @@ pub fn feed(slot: Option<Slot>, pcm: &[i16], channels: usize) {
     let layout = Layout::from_count(channels).unwrap_or(Layout::Stereo);
     if render.as_ref().is_none_or(|r| r.layout() != layout) {
         let rate = shared.rate.load(Ordering::Relaxed);
-        let head = *shared.head.lock().unwrap();
+        let head = shared.head.lock().unwrap().clone();
         let directness = *shared.directness.lock().unwrap();
         log::info!("spatial audio: a window is sending {layout:?}");
-        *render = Some(Binaural::new(layout, make_head(head, rate), directness, rate));
+        *render = Some(Binaural::new(layout, Box::new(head), directness, rate));
     }
     let Some(render) = render.as_mut() else { return };
     if let Ok(mut aim) = state.aim.try_lock() {
@@ -441,7 +456,6 @@ pub struct Engine {
 impl Engine {
     pub fn start(rate: u32, head: Head, directness: Directness) -> Engine {
         let shared = shared();
-        *shared.head.lock().unwrap() = head;
         *shared.directness.lock().unwrap() = directness;
         shared.rate.store(rate, Ordering::Relaxed);
         if !shared.running.swap(true, Ordering::SeqCst) {
@@ -480,12 +494,23 @@ impl Engine {
         }
         // Said once, at the start, rather than when the first sound arrives: whether sound can
         // come from behind is worth knowing before anything plays.
-        if let Head::Measured = head {
-            match crate::hrtf::Hrtf::system(rate) {
-                Ok(h) => log::info!("spatial audio: a measured head, {} taps", h.taps()),
-                Err(e) => log::warn!("spatial audio: no measured head ({e}); placing by panning"),
-            }
-        }
+        let measured = match head {
+            Head::Measured => match crate::hrtf::Hrtf::system(rate) {
+                Ok(h) => {
+                    log::info!("spatial audio: a measured head, {} taps", h.taps());
+                    Some(h)
+                }
+                Err(e) => {
+                    log::warn!("spatial audio: no measured head ({e}); placing by panning");
+                    None
+                }
+            },
+            Head::Reasoned => None,
+        };
+        *shared.head.lock().unwrap() = OneHead::of(match measured {
+            Some(h) => Box::new(h),
+            None => Box::new(crate::Panner::new(rate)),
+        });
         log::info!("spatial audio: running at {rate} Hz, on {}", device::NAME);
         Engine { rate }
     }
@@ -604,6 +629,9 @@ mod tests {
     /// Ten milliseconds, in frames: so much is fed and asked for at a time.
     const PIECE: usize = 480;
 
+    /// There is one output, which every test's sound is mixed into: so one test at a time.
+    static ALONE: Mutex<()> = Mutex::new(());
+
     /// One window's sound, and what is heard of it.
     struct Window {
         slot: Slot,
@@ -648,7 +676,7 @@ mod tests {
     #[test]
     fn a_sound_is_back_where_it_was_after_a_link_or_an_output_that_stood_still() {
         // One test for both kinds of sound: there is one output, which all of it is mixed into.
-        *shared().head.lock().unwrap() = Head::Reasoned;
+        let _alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let engine = Engine { rate: 48_000 };
         let surround = Arc::new(Ring::new(48_000 * SURROUND_CHANNELS));
         record_surround(Some(surround.clone()));
@@ -674,5 +702,37 @@ mod tests {
             engine.close(slot);
         }
         record_surround(None);
+    }
+
+    #[test]
+    fn every_sound_is_heard_with_the_one_head_there_is() {
+        /// A head that says which directions it was asked for: to open one takes a quarter of a second.
+        struct Asked(Arc<Mutex<Vec<glam::DVec3>>>);
+        impl Spatialise for Asked {
+            fn ears_into(&self, direction: glam::DVec3, out: &mut Ears) {
+                self.0.lock().unwrap().push(direction);
+                out.blank(1);
+            }
+            fn taps(&self) -> usize {
+                1
+            }
+        }
+        let _alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let engine = Engine { rate: 48_000 };
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let before = std::mem::replace(&mut *shared().head.lock().unwrap(), OneHead::of(Box::new(Asked(asked.clone()))));
+        // Two windows, and in one of them a sound that comes to have more channels.
+        for (slot, channels) in [(11, 2), (12, 2), (12, 6)] {
+            engine.open(slot, Width::Full);
+            let place = crate::stage::Stage { yaw: slot as f64, pitch: 0.0, half_width: 0.3 };
+            engine.aim(slot, crate::stage::place(Layout::Surround714, &place, glam::DQuat::IDENTITY), 0.0);
+            asked.lock().unwrap().clear();
+            feed_local(Some(slot), &vec![0; PIECE * channels], channels);
+            // All but the one that has no direction.
+            assert_eq!(asked.lock().unwrap().len(), if channels == 6 { 5 } else { channels }, "{channels} channels in window {slot}");
+        }
+        *shared().head.lock().unwrap() = before;
+        engine.close(11);
+        engine.close(12);
     }
 }
