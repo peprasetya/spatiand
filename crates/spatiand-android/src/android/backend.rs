@@ -885,7 +885,9 @@ pub fn run(
                 &runtime.state,
                 &shell,
                 &remotes,
-                menu_keys.y_held() || (missing.is_none() && controller.state().buttons.is_down(spatiand_input::Control::Y)),
+                menu_keys.y_held()
+                    || (missing.is_none() && controller.state().buttons.is_down(spatiand_input::Control::Y))
+                    || controls.pad_holds(spatiand_input::Control::Y),
             );
 
             shell_events.extend(typed_event.take());

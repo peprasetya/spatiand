@@ -1389,7 +1389,7 @@ pub fn run(
                     }
                 }
             }
-            // And its D-pad, A, B and Y work a menu as the Deck's do. In the world they are the
+            // And its D-pad, A, B, X and Y work a menu as the Deck's do. In the world they are the
             // layout's, like every other button on it.
             if shell.menu_is_open() && calibration.is_none() {
                 for control in &delivery.menu_presses {
@@ -1474,7 +1474,8 @@ pub fn run(
                 &shell,
                 &remotes,
                 menu_keys.y_held()
-                    || controller.as_ref().is_some_and(|c| c.state().buttons.is_down(spatiand_input::Control::Y)),
+                    || controller.as_ref().is_some_and(|c| c.state().buttons.is_down(spatiand_input::Control::Y))
+                    || controls.pad_holds(spatiand_input::Control::Y),
             );
 
             shell_events.extend(typed_event.take());

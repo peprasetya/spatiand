@@ -37,16 +37,29 @@ const GLASSES_PRESS: Duration = Duration::from_millis(120);
 /// A PlayStation or Xbox pad has no `⋯`, and every other button it has is a game's. So the one
 /// button that is already the session's does both: a press is STEAM, a hold is `⋯`.
 const GUIDE_HOLD: Duration = Duration::from_millis(500);
-/// The controls of another pad that work the menus, as the Deck's own controls they stand for.
-const PAD_MENU_CONTROLS: [(Button, Control); 7] = [
+/// The controls of another pad that work the menus, as the Deck's own controls they stand for:
+/// every one a menu takes ([`crate::input_map::intent_for`]), but STEAM and `⋯`, which are the
+/// guide button's ([`Delivery::guide`]). The D-pad's four first ([`Controls::pad_held_direction`]).
+const PAD_MENU_CONTROLS: [(Button, Control); 8] = [
     (Button::DpadUp, Control::Up),
     (Button::DpadDown, Control::Down),
     (Button::DpadLeft, Control::Left),
     (Button::DpadRight, Control::Right),
     (Button::A, Control::A),
     (Button::B, Control::B),
+    (Button::X, Control::X),
     (Button::Y, Control::Y),
 ];
+
+/// The menus' controls that went down on other pads between one frame and the next.
+fn menu_presses(was: spatiand_mapper::Buttons, now: spatiand_mapper::Buttons) -> Vec<Control> {
+    PAD_MENU_CONTROLS.iter().filter(|(b, _)| now.is_down(*b) && !was.is_down(*b)).map(|(_, c)| *c).collect()
+}
+
+/// Whether one of the menus' controls is down on another pad.
+fn menu_holds(now: spatiand_mapper::Buttons, control: Control) -> bool {
+    PAD_MENU_CONTROLS.iter().any(|(b, c)| *c == control && now.is_down(*b))
+}
 
 /// What the frame's layout asks the compositor to deliver, as changes.
 #[derive(Debug, Default)]
@@ -469,12 +482,14 @@ impl Controls {
             }
             _ => {}
         }
-        delivery.menu_presses = PAD_MENU_CONTROLS
-            .iter()
-            .filter(|(b, _)| self.pad_buttons_now.is_down(*b) && !self.pad_buttons_was.is_down(*b))
-            .map(|(_, c)| *c)
-            .collect();
+        delivery.menu_presses = menu_presses(self.pad_buttons_was, self.pad_buttons_now);
         delivery
+    }
+
+    /// Whether another pad holds this control of the menus down, as of the last [`Self::gather`]:
+    /// Y held on the window list forces an application to quit (`input_map::ForceClose`).
+    pub fn pad_holds(&self, control: Control) -> bool {
+        menu_holds(self.pad_buttons_now, control)
     }
 
     /// The D-pad direction another pad is holding, as the Deck's control, for the menus'
@@ -934,6 +949,37 @@ mod tests {
             );
             assert_eq!(mapped.contains(&control), !reserved, "{control:?}");
         }
+    }
+
+    /// The window list says X hides on every device, and a Bluetooth pad's X did nothing there:
+    /// the list learnt to hide after other pads had learnt the menus, and only the Deck's own
+    /// controls were taught it.
+    #[test]
+    fn every_control_a_menu_takes_from_the_deck_it_takes_from_another_pad() {
+        for control in Control::ALL {
+            // The guide button's: a press is STEAM, a hold is `⋯`.
+            let guide = matches!(control, Control::Steam | Control::Quick);
+            let menus = crate::input_map::intent_for(control).is_some() && !guide;
+            assert_eq!(PAD_MENU_CONTROLS.iter().any(|(_, c)| *c == control), menus, "{control:?}");
+        }
+        // And each is the button of the same name, as the Deck's is in a layout.
+        for pair in PAD_MENU_CONTROLS {
+            assert!(DECK_BUTTONS.contains(&(pair.1, pair.0)), "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn a_pads_press_is_a_menus_once_and_held_for_as_long_as_it_is_down() {
+        let none = spatiand_mapper::Buttons::default();
+        for (button, control) in PAD_MENU_CONTROLS {
+            let down = none.with(button);
+            assert_eq!(menu_presses(none, down), vec![control]);
+            assert_eq!(menu_presses(down, down), vec![], "held, it is not pressed again");
+            assert_eq!(menu_presses(down, none), vec![]);
+            assert!(menu_holds(down, control) && !menu_holds(none, control));
+        }
+        // Y held to force an application to quit is Y, not any other button.
+        assert!(!menu_holds(none.with(Button::X), Control::Y) && !menu_holds(none.with(Button::L1), Control::Y));
     }
 
     #[test]

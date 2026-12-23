@@ -167,7 +167,12 @@ seconds, so a pad paired mid-session joins by itself. Each is grabbed (`EVIOCGRA
 so its presses reach only the layout. Its buttons arrive as the Deck button in the same place,
 which is what makes one layout cover either device. Microsoft pads are read by label because
 xpad reports X and Y under the codes the kernel's own layout document assigns to the top and
-left buttons the other way round.
+left buttons the other way round. On the phone and the Mac the system hands its pads over
+instead (`gamepad::external`), and nothing is scanned.
+
+In a menu of the room's such a pad does what the Deck's own controls do: its D-pad, A, B, X and Y
+are theirs (`PAD_MENU_CONTROLS`; in the window list X hides and Y closes, and Y held for five
+seconds forces the application to quit), its guide button is STEAM, and held it is `⋯`.
 
 **The glasses** — the tracker's own gyro samples, bias removed, in the head frame. Their temple
 buttons only ever report a press, never a release, so a press is held for 120 ms.

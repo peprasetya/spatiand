@@ -773,12 +773,14 @@ impl ForceClose {
             return;
         }
         match state.pid_of(window) {
-            Some(pid) => {
-                log::warn!("force-closing {title} (pid {pid})");
-                // SIGKILL rather than SIGTERM: this is the second ask, and the first one was
-                // the polite one.
-                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-            }
+            // SIGKILL rather than SIGTERM: this is the second ask, and the first one was the
+            // polite one.
+            Some(pid) => match unsafe { libc::kill(pid as i32, libc::SIGKILL) } {
+                0 => log::warn!("force-closing {title} (pid {pid})"),
+                // Said, and not that it is closing: Android refuses the room a program that was
+                // not started by it (adb's run-as).
+                _ => log::warn!("cannot force-close {title} (pid {pid}): {}", std::io::Error::last_os_error()),
+            },
             None => log::warn!("cannot force-close {title}: no process id"),
         }
     }
