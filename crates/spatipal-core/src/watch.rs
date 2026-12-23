@@ -33,12 +33,10 @@ impl Folders {
         let changed = Arc::new(AtomicBool::new(false));
         let flag = changed.clone();
         let watcher = watcher(move |event: notify::Result<notify::Event>| {
-            let Ok(event) = event else { return };
-            if matches!(event.kind, EventKind::Access(_)) {
-                return;
+            if is_change(&event) {
+                flag.store(true, Ordering::Relaxed);
+                wake();
             }
-            flag.store(true, Ordering::Relaxed);
-            wake();
         });
         let watcher = match watcher {
             Ok(w) => Some(w),
@@ -79,10 +77,51 @@ pub fn watcher(handler: impl notify::EventHandler) -> notify::Result<notify::Rec
     notify::RecommendedWatcher::new(handler, notify::Config::default().with_event_kinds(notify::EventKindMask::CORE))
 }
 
+/// **Whether what the watch told is a change to look at** -- for the window's and the session's
+/// folders here, and for a host's watch of the whole shared folder (`spatipal-host`'s minder). A
+/// file or folder only opened or closed is none ([`watcher`] asks for neither; one told anyway is
+/// let go). Everything else is: something made, written, renamed or removed, and **a watch that
+/// lost track** -- a rescan, which a Mac says when it dropped events (FSEvents, naming the watched
+/// folder's ancestor) and Linux and Android when the kernel's queue overflowed (no path), and an
+/// error, which inotify gives when its reading failed: either way what changed is not known, and
+/// it is looked at again, as the SDK's own watch does (`spatiand_app::wake`). A rescan was one
+/// already, of a kind (`Other`) that is no opening; an error was let go, and with it whatever
+/// changed in what was lost.
+pub fn is_change(event: &notify::Result<notify::Event>) -> bool {
+    match event {
+        Ok(event) if event.need_rescan() => true,
+        Ok(event) => !matches!(event.kind, EventKind::Access(_)),
+        Err(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// **A watch that lost track is a change** (2026-12-24): a Mac says "rescan" when it
+    /// dropped events -- FSEvents names the watched folder's ancestor, inotify's overflow nothing --
+    /// and a watch whose reading failed says so with an error; either way what changed is not
+    /// known, and the pal's files and the reminders are looked at again, as the SDK's watch does
+    /// (`spatiand_app::wake`). A file only opened or closed is no change.
+    #[test]
+    fn a_rescan_and_an_error_are_changes_and_a_file_only_opened_is_not() {
+        use notify::event::{AccessKind, AccessMode, DataChange, Flag, ModifyKind};
+        let event = |kind| notify::Event::new(kind).add_path("/home/buddy/.config/spatiand/apps/assistant/reminders.json".into());
+        // FSEvents' rescan, as notify 9 makes it: of the kind Other, the ancestor named.
+        let rescan = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan).add_path("/".into()).set_info("rescan: kernel dropped");
+        assert!(rescan.need_rescan());
+        assert!(is_change(&Ok(rescan)), "a Mac's rescan");
+        // inotify's queue overflowed: the same, with no path.
+        assert!(is_change(&Ok(notify::Event::new(EventKind::Other).set_flag(Flag::Rescan))), "inotify's overflow");
+        // The watch's reading failed: events may be lost.
+        assert!(is_change(&Err(notify::Error::io(std::io::Error::other("the watch could not be read")))), "an error of the watch");
+        // Written: a change. Opened, or closed after a read: none.
+        assert!(is_change(&Ok(event(EventKind::Modify(ModifyKind::Data(DataChange::Any))))));
+        assert!(!is_change(&Ok(event(EventKind::Access(AccessKind::Open(AccessMode::Any))))));
+        assert!(!is_change(&Ok(event(EventKind::Access(AccessKind::Close(AccessMode::Read))))));
+    }
 
     #[test]
     fn a_file_written_wakes_and_one_read_does_not() {

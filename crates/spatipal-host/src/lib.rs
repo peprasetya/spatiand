@@ -111,8 +111,10 @@ impl Minder {
         // Told of changes only (`spatipal_core::watch::watcher`): a file or folder opened or read
         // in the shared folder -- the roster read, the folders listed by the room and the host --
         // woke this watcher's thread for each, some 12 times a second with nothing changing.
+        // A watch that lost track -- a rescan, an error -- is a change too: looked at again
+        // (`spatipal_core::watch::is_change`).
         let watcher = spatipal_core::watch::watcher(move |event: notify::Result<notify::Event>| {
-            if event.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
+            if spatipal_core::watch::is_change(&event) {
                 let _ = changed.send(());
             }
         });
