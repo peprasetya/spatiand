@@ -193,7 +193,16 @@ impl Minder {
     /// The settings as they are now, said on every link if they are not as last said there.
     /// (Its own account of what was said: [`Sync::changed`]'s is the session's link's.)
     fn say_settings(&self) {
-        let files = self.sync.lock().unwrap().manifest();
+        let files = {
+            let mut sync = self.sync.lock().unwrap();
+            // Held, for a rig (`spatiand_sync::Sync::held`): nothing said, and the manifest said
+            // anew whatever it is once the hold has gone.
+            if sync.held() {
+                self.state.lock().unwrap().said = None;
+                return;
+            }
+            sync.manifest()
+        };
         let links: Vec<u64> = {
             let mut state = self.state.lock().unwrap();
             if state.said.as_ref() == Some(&files) {

@@ -217,7 +217,12 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
 
     tools/spatipal-e2e.py [target/debug] [out-folder]
 
-SPP_CASES=enter,please runs only those. SPP_MESH=<SpatiMesh's run.sh> for the cases with a page.
+SPP_CASES=enter,please runs only those. SPP_MESH=<SpatiMesh's run.sh> for the cases with a page, and
+SPP_FFMPEG=<folder> for the FFmpeg it links (else this checkout's, the main checkout's -- a work tree
+has none of its own -- or a folder on LD_LIBRARY_PATH; a case that starts SpatiMesh with none says so).
+A case that needs a file to differ on two machines for a while holds a host's settings' sync
+(SPATIAND_SYNC_HOLD=<a file in its shared folder whose name begins with a dot>: while the file is
+there, that end says and takes nothing; `routeabsent`).
 The pictures are to be looked at. Where a case says so, a request is typed once the answer before it
 is kept (`ask_then`, the room's `waitfor:` step), not after a wait long enough on an idle machine.
 
@@ -234,6 +239,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -262,7 +268,27 @@ MEMORY_UNDO = ["scroll:0,2000", "wait:1", "click:0.5,0.485"]
 SMALL = os.environ.get("SPP_SMALL", "neohorse-1:4b")
 REAL = os.environ.get("SPP_HEMERA", "127.0.0.1:12434")
 MESH = os.environ.get("SPP_MESH", "/media/shared/Linux/App/spatimesh-chromium/package/spatiand-chromium/run.sh")
-FFMPEG = os.environ.get("SPP_FFMPEG", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "third_party/ffmpeg/out/linux/lib"))
+
+
+def spatiand_ffmpeg():
+    """**Where Spatiand's FFmpeg is**, which SpatiMesh links (libavcodec.so.63): SPP_FFMPEG; else this
+    checkout's own build of it; else the main checkout's -- a work tree has none of its own, FFmpeg
+    being built only there (third_party/ffmpeg) --; else a folder on LD_LIBRARY_PATH that has it, as
+    the room and the host find it. None where there is none: the cases that start SpatiMesh say so
+    (2026-12-24: in a work tree it was started with a folder that is not there, and said nothing)."""
+    tree = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    places = [os.environ.get("SPP_FFMPEG"), os.path.join(tree, "third_party/ffmpeg/out/linux/lib")]
+    common = subprocess.run(["git", "-C", tree, "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+    if common:
+        places.append(os.path.join(os.path.dirname(common), "third_party/ffmpeg/out/linux/lib"))
+    places += os.environ.get("LD_LIBRARY_PATH", "").split(":")
+    for place in places:
+        if place and os.path.isdir(place) and any(f.startswith("libavcodec.so.") for f in os.listdir(place)):
+            return place
+    return None
+
+
+FFMPEG = spatiand_ffmpeg()
 # The made-up site's SpatiMesh runs with Chromium's own sandbox where the machine lets it (SPP_SANDBOX=
 # for that; the default switches it off, which puts Chromium's warning bar on every tab).
 SANDBOX = os.environ.get("SPP_SANDBOX", "--no-sandbox")
@@ -1599,6 +1625,10 @@ def main():
         pal_log = os.path.join(out, f"{name}-spatipal.log")
         lines = ["#!/bin/sh"]
         mesh_environment = {}
+        if FFMPEG is None and any(c.startswith(("meshurl|", "mesh:")) or c == "meshready" for c in clients):
+            check(f"{name}: SpatiMesh needs Spatiand's FFmpeg (libavcodec.so.63), and none was found: SPP_FFMPEG=<third_party/ffmpeg/out/linux/lib>", False)
+        # (SpatiMesh's libraries' folder, where one was found; else what the room's own environment has.)
+        mesh_libraries = f"LD_LIBRARY_PATH={shlex.quote(FFMPEG)} " if FFMPEG else ""
         for client in clients:
             if client == "quill":
                 lines.append(f'env -u SPATIAND_ASSIST_KEY "{quill}" 2>>"{out}/{name}-spatiquill.log" &')
@@ -1616,13 +1646,13 @@ def main():
                 program, *more = client[4:].split("|")
                 named = lambda m: re.match(r"^[A-Z][A-Z_]*=", m)
                 path = os.path.join(os.environ["SPP_OWN"], os.path.basename(program)) if os.environ.get("SPP_OWN") else os.path.join(target, program)
-                given = " ".join(f"'{m}'" for m in more if named(m))
-                arguments = " ".join(f"'{m}'" for m in more if not named(m))
+                given = " ".join(shlex.quote(m) for m in more if named(m))
+                arguments = " ".join(shlex.quote(m) for m in more if not named(m))
                 lines.append(f'env -u SPATIAND_ASSIST_KEY {given} "{path}" {arguments} 2>>"{out}/{name}-{os.path.basename(program)}.log" &')
                 lines.append("sleep 1.5")
             elif client == "page" or client.startswith("page|"):
                 # "page", or "page|NAME=value|...": the made-up page, with that environment.
-                given = " ".join(f"'{pair}'" for pair in client.split("|")[1:])
+                given = " ".join(shlex.quote(pair) for pair in client.split("|")[1:])
                 number = sum(1 for l in lines if "/examples/page" in l) + 1
                 lines.append(f'env -u SPATIAND_ASSIST_KEY SPATIAND_XR_MOST=15 PAGE_LOG="{out}/{name}-page{number}.jsonl" {given} "{target}/examples/page" 2>>"{out}/{name}-page.log" &')
                 lines.append("sleep 1.5")
@@ -1636,8 +1666,8 @@ def main():
                 open(os.path.join(again, "run.sh"), "w").write(
                     f'#!/bin/sh\nexec "{MESH}" {SANDBOX} --user-data-dir="{home}/mesh" "$@" 2>>"{out}/{name}-spatimesh.log"\n')
                 os.chmod(os.path.join(again, "run.sh"), 0o755)
-                mesh_environment = {"SPATIAND_CHROMIUM": again, "LD_LIBRARY_PATH": FFMPEG}
-                lines.append(f'env -u SPATIAND_ASSIST_KEY LD_LIBRARY_PATH="{FFMPEG}" "{MESH}" {SANDBOX} --enable-logging=stderr {more} --user-data-dir="{home}/mesh" "{address}" 2>>"{out}/{name}-spatimesh.log" &')
+                mesh_environment = {"SPATIAND_CHROMIUM": again, **({"LD_LIBRARY_PATH": FFMPEG} if FFMPEG else {})}
+                lines.append(f'env -u SPATIAND_ASSIST_KEY {mesh_libraries}"{MESH}" {SANDBOX} --enable-logging=stderr {more} --user-data-dir="{home}/mesh" "{address}" 2>>"{out}/{name}-spatimesh.log" &')
                 lines.append("sleep 8")
             elif client == "meshready":
                 # SpatiMesh not started, but the room's own start of it for a link is this one.
@@ -1646,7 +1676,7 @@ def main():
                 open(os.path.join(again, "run.sh"), "w").write(
                     f'#!/bin/sh\nexec "{MESH}" {SANDBOX} --enable-logging=stderr --user-data-dir="{home}/mesh" "$@" 2>>"{out}/{name}-spatimesh.log"\n')
                 os.chmod(os.path.join(again, "run.sh"), 0o755)
-                mesh_environment = {"SPATIAND_CHROMIUM": again, "LD_LIBRARY_PATH": FFMPEG}
+                mesh_environment = {"SPATIAND_CHROMIUM": again, **({"LD_LIBRARY_PATH": FFMPEG} if FFMPEG else {})}
             elif client.startswith("mesh:"):
                 # "mesh:<page>", or "mesh:<port>:<page>" with DevTools on that port.
                 page = client[5:]
@@ -1654,9 +1684,11 @@ def main():
                 if page.split(":", 1)[0].isdigit():
                     port, page = page.split(":", 1)
                     port = f" --remote-debugging-port={port}"
-                lines.append(f'env -u SPATIAND_ASSIST_KEY "{MESH}" --no-sandbox{port} --user-data-dir="{home}/mesh" "file://{page}" 2>>"{out}/{name}-spatimesh.log" &')
+                lines.append(f'env -u SPATIAND_ASSIST_KEY {mesh_libraries}"{MESH}" --no-sandbox{port} --user-data-dir="{home}/mesh" "file://{page}" 2>>"{out}/{name}-spatimesh.log" &')
                 lines.append("sleep 6")
-        prefix = "".join(f"{k}={v} " for k, v in (pal_env or {}).items())
+        # (Each value quoted for the shell that reads the launcher: one with a space, a quote or a
+        # `<` -- a POSIX zone's name -- broke the line, 2026-12-24.)
+        prefix = "".join(f"{k}={shlex.quote(str(v))} " for k, v in (pal_env or {}).items())
         wrap = os.environ.get("SPP_WRAP", "")
         lines.append(f'exec env {prefix}{wrap} "{binary or pal_bin}"{" --background" if background else ""} 2>>"{pal_log}"')
         open(launcher, "w").write("\n".join(lines) + "\n")
@@ -1735,6 +1767,12 @@ def main():
                 pass
         results[name]["said"] = said
         json.dump(said, open(os.path.join(out, f"{name}-chat.json"), "w"), ensure_ascii=False, indent=1)
+        # A program that could not start for want of its libraries -- SpatiMesh, or the room handed
+        # SpatiMesh's folder -- says so in its log alone: said here.
+        for log_of in (log, os.path.join(out, f"{name}-spatimesh.log")):
+            unloaded = [l for l in open(log_of, errors="replace").read().splitlines() if "error while loading shared libraries" in l] if os.path.exists(log_of) else []
+            if unloaded:
+                check(f"{name}: could not start ({unloaded[0][-140:]}; FFmpeg from {FFMPEG})", False)
         if own_runtime:
             shutil.rmtree(runtime, ignore_errors=True)
         return results[name]
@@ -2103,24 +2141,36 @@ def main():
 
     if want("routeabsent"):
         # **A topic the router names that the device has not got yet** (the review of round 3B,
-        # 2026-12-23): its files come by the settings' link, later. The host has it, the device not
-        # (its id begins with a dot, which the settings' link passes over: it never comes). Moved
-        # there, the device went to the everyday chat instead and asked there; now the host shows
-        # it the topic first, and it is asked in the topic, with the topic's history.
+        # 2026-12-23): its files come by the settings' link, later. The host has it, the device not:
+        # the host's settings' sync is held (`SPATIAND_SYNC_HOLD`, 2026-12-24) -- before, the topic
+        # had an id beginning with a dot, which the settings' link passes over. Moved there, the
+        # device went to the everyday chat instead and asked there; now the host shows it the topic
+        # first, and it is asked in the topic, with the topic's history. Nothing goes either way by
+        # the settings' link while the hold is there; once it has gone, what each lacks does.
         side = {"SPATIAND_SIDE": "1"}
         text = "which temple there should I see first?"
         make_host("rowan", moved(47800))
         try:
             device("routeabsent", ["rowan"])
-            chat_file(hosts["rowan"]["shared"], ".kyoto-trip", "Trip to Kyoto", [("user", "plan my trip to Kyoto in April"), ("assistant", "Kyoto in April: cherry blossom.")], int(time.time()) - 600)
+            hold = os.path.join(hosts["rowan"]["shared"], ".sync-hold")
+            os.makedirs(hosts["rowan"]["shared"], exist_ok=True)
+            open(hold, "w").close()
+            hosts["rowan"]["env"]["SPATIAND_SYNC_HOLD"] = hold
+            chat_file(hosts["rowan"]["shared"], "kyoto-trip", "Trip to Kyoto", [("user", "plan my trip to Kyoto in April"), ("assistant", "Kyoto in April: cherry blossom.")], int(time.time()) - 600)
             start_host("rowan")
             time.sleep(2)
-            moved_to = mark("routeabsent", "moved")
+            moved_to, came = mark("routeabsent", "moved"), mark("routeabsent", "came")
+            held = {}
+            took = lambda path: [l for l in open(path, errors="replace").read().splitlines() if "settings: took" in l]
 
             def moving(c):
                 mark_when(moved_to, lambda: "asked there" in open(c["pal_log"], errors="replace").read())
                 mark_when(mark("routeabsent", text), lambda: answer_kept(hosts["rowan"]["shared"], text))
-            run("routeabsent", start + ["wait:2"] + talk(text, 0)[:-1] + [f"waitfor:{moved_to}", f"waitfor:{mark('routeabsent', text)}", "wait:1", "window:Spati", f"dump:{p('routeabsent', 'after')}"],
+                # Taken by the settings' link while the hold was there: by the device, by the host.
+                held["device"], held["host"] = took(c["log"]), took(hosts["rowan"]["log"])
+                os.remove(hold)
+                mark_when(came, lambda: len(took(hosts["rowan"]["log"])) > len(held["host"]), seconds=60)
+            run("routeabsent", start + ["wait:2"] + talk(text, 0)[:-1] + [f"waitfor:{moved_to}", f"waitfor:{mark('routeabsent', text)}", "wait:1", "window:Spati", f"dump:{p('routeabsent', 'after')}", f"waitfor:{came}"],
                 by_words=[("which temple", lambda m: [("text", "Kiyomizu-dera first.")])], route_pause=0.3, environment=side, during=moving, settings={"continue_hours": 4})
             went = pal_lines("routeabsent", "belongs in another chat")
             check(f"routeabsent: the device went to the topic it had not got, and asked there ({went})", any("\"Trip to Kyoto\": asked there" in l for l in went))
@@ -2129,6 +2179,11 @@ def main():
             check("routeabsent: and nowhere else", sum(1 for c in on_host if text in c) == 1)
             asked = [q for q in results["routeabsent"]["requests"] if q.get("stream") and text in user_text(q["messages"][-1])]
             check(f"routeabsent: the model was given the topic's history with it ({len(asked)})", bool(asked) and "plan my trip" in json.dumps(asked[-1]["messages"]))
+            log = host_log("rowan")
+            after = took(hosts["rowan"]["log"])[len(held.get("host", [])):]
+            check(f"routeabsent: the host's settings' sync held, nothing taken by the settings' link either way meanwhile ({held.get('device')}, {held.get('host')}); "
+                  f"the hold gone, taken again ({len(after)})",
+                  "settings: held" in log and held.get("device") == [] and held.get("host") == [] and "the hold has gone" in log and bool(after))
         finally:
             for name in list(hosts):
                 stop_host(name)
@@ -2197,8 +2252,12 @@ def main():
             both_say = [("capital of France", lambda m: [("text", "Paris."), ("sleep", 2), ("text", " Since long ago.")]), ("long story", lambda m: [("text", "Once upon a time there was a pal. It walked far. It talked a lot. It sang at night."), ("sleep", 12), ("text", " The end.")]),
                        ("something else", lambda m: [("text", "Something else, then.")])]
 
+            # (The second device's same words are typed ahead and sent the moment the first's reach
+            # the host: typed after it, a key a frame under load, they came 5 s after the first's
+            # (2026-12-24) -- no longer "a moment after" (`service::SAME_ASK`) -- and the rest of
+            # the case went another way.)
             def second(c):
-                threading.Thread(target=lambda: run("twodevices-b", start + [f"waitfor:{a_asked}"] + talk(same, 0)[:-1] + [f"waitfor:{a_story}"] + talk(other, 0)[:-1] + [f"waitfor:{b_other}", "window:Spati", f"dump:{p('twodevices-b', 'after')}"],
+                threading.Thread(target=lambda: run("twodevices-b", start + talk(same, 0)[:-2] + [f"waitfor:{a_asked}", ENTER, f"waitfor:{a_story}"] + talk(other, 0)[:-1] + [f"waitfor:{b_other}", "window:Spati", f"dump:{p('twodevices-b', 'after')}"],
                                                     by_words=both_say, environment=side, settings={"continue_hours": 4}, during=b_context.update), daemon=True).start()
                 b_log = os.path.join(out, "twodevices-b-spatipal.log")
                 mark_when(b_ready, lambda: os.path.exists(b_log) and "holds the session" in open(b_log, errors="replace").read())
@@ -2776,8 +2835,9 @@ def main():
         east = host_minutes + 120
         sign, hours, minutes = ("+" if east >= 0 else "-"), abs(east) // 60, abs(east) % 60
         zone_said = f"(UTC{sign}{hours:02d}:{minutes:02d})"
-        # (A POSIX TZ of a made-up name: its offset is what is added to it to reach UTC.)
-        posix = f"DEV{'-' if east >= 0 else '+'}{hours}:{minutes:02d}"
+        # (A POSIX TZ named as a zone with no name of its own is, `<+0900>`: the launcher quotes it.
+        # Its offset is what is added to it to reach UTC.)
+        posix = f"<{sign}{hours:02d}{minutes:02d}>{'-' if east >= 0 else '+'}{hours}:{minutes:02d}"
         older = bool(os.environ.get("SPP_BIN"))
         hour, remind = "what time is it now please", "remind me to stretch at 7 every day"
         run("timezone", start + ask_then("timezone", hour) + ask_then("timezone", remind) + ["window:Spati", f"dump:{p('timezone', 'after')}"],
@@ -2801,19 +2861,33 @@ def main():
         check(f"timezone: and the model was told it is set for 07:00 ({answered[:1]})", any("at 07:00" in a for a in answered))
 
     if want("remind"):
+        # **Each step waits for what it follows** (2026-12-24: under load the case raced). The host
+        # keeps its reminders in the same file the case writes another machine's into: written 20 s
+        # in, the case's write fell between the host's read and its rename of the minute's
+        # reminder, set late by a slow first turn, and was lost. Now it is written once the host has
+        # kept the minute's reminder; the next request is typed once the written reminder has been
+        # said, and "ok thanks" once the close is held and the minute's reminder said.
+        kept, water_said, held_and_said = (mark("remind", w) for w in ("stretch-kept", "water-said", "held-and-said"))
+
         def write_one(c):
-            time.sleep(20)
             path = os.path.join(c["shared"], "assistant", "reminders.json")
-            try:
-                now_list = json.load(open(path))
-            except (OSError, ValueError):
-                now_list = []
+
+            def listed():
+                try:
+                    return json.load(open(path))
+                except (OSError, ValueError):
+                    return []
+            mark_when(kept, lambda: any(r.get("text") == "stretch" for r in listed()))
+            now_list = listed()
             due = int(time.time()) + 25
             now_list.append({"id": 99, "text": "drink water", "due": due, "done": False})
             open(path + ".tmp", "w").write(json.dumps(now_list))
             os.rename(path + ".tmp", path)
             c["written_due"] = due
-        run("remind", start + talk("remind me in a minute to stretch", 5) + ["wait:40"] + talk("close the terminal", 5) + ["wait:25"]
+            said = lambda: open(c["pal_log"], errors="replace").read()
+            mark_when(water_said, lambda: "Reminder: drink water" in said())
+            mark_when(held_and_said, lambda: "Reminder: stretch" in said() and "held for a yes" in host_said("remind"), seconds=200)
+        run("remind", start + talk("remind me in a minute to stretch", 0)[:-1] + [f"waitfor:{water_said}"] + talk("close the terminal", 0)[:-1] + [f"waitfor:{held_and_said}"]
             + talk("ok thanks", 5) + ["window:Spati", f"dump:{p('remind', 'after')}", "window:SpatiQuill", "describe"],
             script=[lambda m: [call("set_reminder", in_minutes=1, text="stretch")],
                     lambda m: [call("window", action="close", window=quill_n(m))],
@@ -3754,11 +3828,20 @@ def main():
     # window it began in, where a click the pal made elsewhere landed. Refused at once, and why;
     # let go, the click is done.
     if want("pressheld"):
-        steps = start + ["wait:4", "window:Spati", "click:0.3,0.95", "type:click sight plain", "press", ENTER, "wait:6", "release", "wait:1"]
-        steps += talk("click sight plain again", 6)
+        # (The press is let go once the pal's click has been answered, not after 6 s: a first turn
+        # whose room asks took 4 s under load clicked after the press was let go, 2026-12-23; and
+        # the room ends once the second click is answered.)
+        refused, clicked = mark("pressheld", "refused"), mark("pressheld", "clicked")
+
+        def answered_clicks(c):
+            told = lambda: open(os.path.join(out, "requests-pressheld.jsonl"), errors="replace").read()
+            mark_when(refused, lambda: "holding a press down" in told())
+            mark_when(clicked, lambda: '\\"done\\":\\"click\\"' in told())
+        steps = start + ["wait:4", "window:Spati", "click:0.3,0.95", "type:click sight plain", "press", ENTER, f"waitfor:{refused}", "release", "wait:1"]
+        steps += talk("click sight plain again", 0)[:-1] + [f"waitfor:{clicked}", "wait:1"]
         script = [lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "A press is held.")]),
                   lambda m: [call("click", window=sight_window(m, "plain"), x=0.5, y=0.5)], next_round(lambda m: [("text", "Clicked.")])]
-        run("pressheld", steps, script=script, clients=("sight:plain",), settings={"continue_hours": 4})
+        run("pressheld", steps, script=script, clients=("sight:plain",), settings={"continue_hours": 4}, during=answered_clicks)
         clicked = pictures_given("pressheld", "click") + [("", None)] * 2
         check(f"pressheld: a click while a press is held is refused at once, and why ({clicked[0][0][:140]!r})", "holding a press down" in clicked[0][0])
         check(f"pressheld: let go, the click is done ({clicked[1][0][:80]!r})", '"done":"click"' in clicked[1][0])
@@ -4642,8 +4725,19 @@ def main():
 
     # ---- 13: started again, in its room and in another.
     if want("again"):
+        # **Each waits for what it follows** (2026-12-24: two clocks raced under load -- the second
+        # start, 16 s after the room, came before the room's look for no window, 9 s into its
+        # steps). The second start waits for that look, in the room's log, and for the SpatiPal
+        # there to listen for later starts (its socket); the room's look after waits for the second
+        # start to be over, and the room runs until the other room's run is.
+        second_done, b_done = mark("again", "second-done"), mark("again", "b-done")
+
         def again(c):
-            time.sleep(16)
+            room_said = lambda: open(c["log"], errors="replace").read()
+            listening = lambda: any(re.fullmatch(r"spatipal-wayland-\d+\.sock", f) for f in os.listdir(c["runtime"]))
+            waited = time.time()
+            while not (p("again", "before") in room_said() and listening()) and time.time() - waited < 120:
+                time.sleep(0.2)
             sockets = [s for s in os.listdir(c["runtime"]) if re.fullmatch(r"wayland-\d+", s)]
             env = dict(c["env"])
             env["WAYLAND_DISPLAY"] = sorted(sockets)[0]
@@ -4651,10 +4745,11 @@ def main():
             began = time.time()
             second = subprocess.run([pal_bin], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
             c["second"] = (second.returncode, time.time() - began, second.stderr.decode(errors="replace")[-300:])
+            mark_when(second_done, lambda: True)
             # Another room, in the same runtime folder: its own SpatiPal.
             run("again-b", ["wait:10", "window:Spati", f"dump:{p('again-b', 'pal')}"], clients=(), runtime=c["runtime"])
-        # Looked at three seconds before the second start: at the same moment as it, either came first.
-        run("again", start + ["wait:1", "window:=Spati", f"dump:{p('again', 'before')}", "wait:17", "window:Spati", f"dump:{p('again', 'after')}", "wait:30"],
+            mark_when(b_done, lambda: True)
+        run("again", start + ["wait:1", "window:=Spati", f"dump:{p('again', 'before')}", f"waitfor:{second_done}", "wait:1", "window:Spati", f"dump:{p('again', 'after')}", f"waitfor:{b_done}"],
             background=True, during=again)
         a, b = results["again"], results.get("again-b", {"room": ""})
         second = a["context"].get("second")

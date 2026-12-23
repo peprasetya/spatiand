@@ -98,6 +98,10 @@ pub struct Sync {
     looks: u64,
     /// Files arriving in pieces: the version, its size, and how much of it is here.
     arriving: BTreeMap<String, Arriving>,
+    /// **A hold, for a rig** (`SPATIAND_SYNC_HOLD=<file>`): while that file is there, this end says
+    /// nothing and takes nothing ([`Sync::held`]). And whether it was there at the last look.
+    hold: Option<PathBuf>,
+    was_held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +156,29 @@ impl Sync {
         let state = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let bin = local.join("sync-bin");
         let watched = if watch { watched::shared(&shared) } else { None };
-        Sync { shared, bin, state_path, state, said: None, hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0 }
+        let hold = std::env::var_os("SPATIAND_SYNC_HOLD").filter(|h| !h.is_empty()).map(PathBuf::from);
+        Sync { shared, bin, state_path, state, said: None, hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false }
+    }
+
+    /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
+    /// is there). Held, it says nothing and takes nothing: its first word to a link asks for
+    /// nothing, what the other end says is let go, no manifest is said and no file sent ahead --
+    /// so that a case can have a file differ on two machines for as long as it needs; the rig's
+    /// cases that wrote one on both sides raced the sync, and one kept a chat on a host only by a
+    /// name the sync passes over. Once the file has gone, the manifest is said anew at the next look
+    /// ([`Sync::changed`]), and the exchange that follows brings both ends to the same files. (Put
+    /// it in the shared folder under a name that begins with a dot, which is never carried: its
+    /// going is then a change of the folder, which wakes a sync that waits for one.)
+    pub fn held(&mut self) -> bool {
+        let held = self.hold.as_ref().is_some_and(|hold| hold.exists());
+        if held != self.was_held {
+            self.was_held = held;
+            log::info!("settings: {}", if held { "held: nothing is said or taken until the hold has gone" } else { "the hold has gone: what is here is said anew" });
+            if !held {
+                self.said = None;
+            }
+        }
+        held
     }
 
     /// The usual folders.
@@ -294,6 +320,9 @@ impl Sync {
     /// The manifest, if it has changed since last said: what a link says every few seconds. With
     /// nothing changed in the folder since the last look, nothing is read or listed (`scan`).
     pub fn changed(&mut self) -> Option<ConfigSync> {
+        if self.held() {
+            return None;
+        }
         let files = self.manifest();
         if self.said.as_ref() == Some(&files) {
             return None;
@@ -304,6 +333,10 @@ impl Sync {
 
     /// The manifest, said now whatever was said before: what a link opens with.
     pub fn hello(&mut self) -> ConfigSync {
+        // Held: a word that asks for nothing ([`Sync::held`]); the manifest comes once it is not.
+        if self.held() {
+            return ConfigSync::Want { paths: Vec::new() };
+        }
         let files = self.manifest();
         self.said = Some(files.clone());
         ConfigSync::Manifest { files }
@@ -315,7 +348,7 @@ impl Sync {
     /// made on a host a moment ago, which the device is next asked to show. The other end takes
     /// each as it takes any file, if it is newer than its own.
     pub fn files_since(&mut self, since_ms: u64, under: &str) -> Vec<(String, u64, ConfigSync)> {
-        let Some(top) = safe(under) else { return Vec::new() };
+        let Some(top) = safe(under).filter(|_| !self.held()) else { return Vec::new() };
         let mut found = Vec::new();
         let mut stack = vec![top];
         while let Some(rel) = stack.pop() {
@@ -471,6 +504,10 @@ impl Sync {
     /// and what this takes or deletes is not then missed -- a file taken, missing from a look made
     /// before, would be taken for one deleted here.
     pub fn handle(&mut self, message: ConfigSync) -> Vec<ConfigSync> {
+        // Held: let go; it comes again after the manifest said once the hold has gone.
+        if self.held() {
+            return Vec::new();
+        }
         self.looked = None;
         let replies = self.take(message);
         self.looked = None;
@@ -840,6 +877,45 @@ mod tests {
     }
 
     /// Let two ends talk until neither has anything to say.
+    /// **A held end says nothing and takes nothing, and says everything once it is not**
+    /// (`SPATIAND_SYNC_HOLD`, for a rig): a host keeps a chat the device has not got, the device a
+    /// setting the host has not, for as long as the hold is there -- nothing of either goes, not
+    /// even ahead of a manifest, and what the other end says is let go. The hold gone, the next
+    /// look says the manifest anew, nothing having changed, and both ends come to the same files.
+    #[test]
+    fn a_held_end_says_and_takes_nothing_and_says_everything_once_it_is_not() {
+        let (mut host, dir_host) = end("held-host");
+        let (mut device, dir_device) = end("held-device");
+        let hold = dir_host.join("apps/.sync-hold");
+        host.hold = Some(hold.clone());
+        write_at(&dir_host, "assistant/chats/trip.json", "{\"id\":\"trip\"}", now_ms() - 5_000);
+        write_at(&dir_device, "ai.json", "{\"hemera\":\"here\"}", now_ms() - 5_000);
+        std::fs::write(&hold, b"").unwrap();
+        // Held: its first word asks for nothing, it says nothing and sends nothing ahead...
+        assert_eq!(host.hello(), ConfigSync::Want { paths: Vec::new() });
+        assert_eq!(host.changed(), None);
+        assert!(host.files_since(0, "assistant").is_empty());
+        // ...and what the other end says, whole files among it, is let go.
+        let said = device.hello();
+        assert!(host.handle(said).is_empty());
+        assert!(host.handle(ConfigSync::File { path: "ai.json".into(), modified_ms: now_ms(), bytes: Some(b"{}".to_vec()) }).is_empty());
+        converse(&mut host, &mut device);
+        assert!(!dir_device.join("apps/assistant/chats/trip.json").exists(), "the chat went while held");
+        assert!(!dir_host.join("apps/ai.json").exists(), "a file was taken while held");
+        // The hold gone: the manifest said anew, nothing having changed, and the two the same.
+        std::fs::remove_file(&hold).unwrap();
+        let mut to_device: Vec<ConfigSync> = host.changed().into_iter().collect();
+        assert!(matches!(to_device.as_slice(), [ConfigSync::Manifest { .. }]), "{to_device:?}");
+        for _ in 0..10 {
+            let back: Vec<ConfigSync> = to_device.drain(..).flat_map(|m| device.handle(m)).collect();
+            to_device = back.into_iter().flat_map(|m| host.handle(m)).collect();
+        }
+        assert_eq!(std::fs::read_to_string(dir_device.join("apps/assistant/chats/trip.json")).unwrap(), "{\"id\":\"trip\"}");
+        assert_eq!(std::fs::read_to_string(dir_host.join("apps/ai.json")).unwrap(), "{\"hemera\":\"here\"}");
+        // (The hold itself, a name with a dot, is never carried.)
+        assert!(!dir_device.join("apps/.sync-hold").exists());
+    }
+
     fn converse(a: &mut Sync, b: &mut Sync) {
         let mut to_b = vec![a.hello()];
         let mut to_a = vec![b.hello()];

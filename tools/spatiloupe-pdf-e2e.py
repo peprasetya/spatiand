@@ -262,8 +262,11 @@ def main():
             except subprocess.TimeoutExpired:
                 room.kill()
                 room.wait()
-        # SpatiMesh, if anything of it is left: this run's only, by its profile.
+        # SpatiMesh, if anything of it is left: this run's only, by its profile -- and gone before the
+        # next run begins (its many processes take a while to end, more under load).
         subprocess.run(["pkill", "-f", f"[u]ser-data-dir={mesh}"])
+        if not mesh_gone(mesh, 30):
+            print(f"note  {name}: SpatiMesh's processes still there 30 s after they were told to end", flush=True)
         said = open(apps, errors="replace").read() if os.path.exists(apps) else ""
         if os.path.exists(apps):
             shutil.copy(apps, os.path.join(out, f"{name}-apps.log"))
@@ -756,9 +759,17 @@ def main():
         check(f"remote: copied into SpatiLoupe's cache ({copied})", len(copied) == 1 and open(copied[0], "rb").read() == remote_original)
         check(f"remote: shown from its copy ({green} green pixels)", green > 20000)
 
-    time.sleep(1)
+    # **Nothing of the test is left running** -- once what it ended has had its time to go (2026-12-24:
+    # looked at a second after the last run, it found SpatiMesh's processes still on their way out,
+    # under load, and called them left behind). Waited for, 30 s at most; what is still there then
+    # is named.
+    gone_by = time.time() + 30
     left_over = subprocess.run(["pgrep", "-f", work], capture_output=True, text=True).stdout.split()
-    check(f"nothing of the test is left running ({left_over})", not left_over)
+    while left_over and time.time() < gone_by:
+        time.sleep(0.5)
+        left_over = subprocess.run(["pgrep", "-f", work], capture_output=True, text=True).stdout.split()
+    named = subprocess.run(["ps", "-o", "pid=,comm=", "-p", ",".join(left_over)], capture_output=True, text=True).stdout.split("\n") if left_over else []
+    check(f"nothing of the test is left running ({[n.strip() for n in named if n.strip()]})", not left_over)
     done(work)
     print(f"pictures and logs in {out}")
     sys.exit(1 if failures else 0)
