@@ -939,10 +939,11 @@ fn run_host(
         }
 
         // What the router needs to know: which sink belongs to which application, and which
-        // process belongs to which. Sent whenever it changes, which is rarely.
+        // process belongs to which. Sent whenever it changes, which is rarely. A machine that
+        // shows no applications has neither, nor a microphone, and its graph is never read.
         let now_wiring = route::Wiring {
             sinks: host.sounds.as_ref().map(|s| s.sinks()).unwrap_or_default(),
-            source: Some(microphone::NODE.to_string()),
+            source: renderer.is_some().then(|| microphone::NODE.to_string()),
             apps: host.app_of_pid.clone(),
         };
         if now_wiring != wiring {
