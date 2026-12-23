@@ -2018,7 +2018,8 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
 
 **The session between a device and the host** (2026-12-23, round 3 of the review of 12-22).
 - **Each end says what it does that the first builds did not**: a host in its welcome
-  (`link::CAN`: `route`, `forget`, `reply`), a device in its hello (`link::DEVICE_CAN`: `reply`).
+  (`link::CAN`: `route`, `forget`, `reply`), a device in its hello (`link::DEVICE_CAN`: `reply`,
+  `hush`, `forget`).
   What an end has not said it does is not asked of it; an older one says nothing, and passes over
   the other's list. `SPATIPAL_TEST_CAN` on a host gives it a list of its own, for the rig (empty: a
   welcome as an older host's).
@@ -2051,6 +2052,26 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   of a chat deleted on the device is not taken there -- told by its first message: one begun anew
   under the same id, as the everyday chat always is, is another conversation, and is taken
   (deleted once, the everyday chat was refused for the rest of the session, 12-23).
+- **A chat deleted on one device is gone on every device at once** (the review of round 3B,
+  2026-12-23): the other devices were told nothing, and one that still showed it -- it was the chat
+  open there -- asked in it with all of it; the host kept it, and it was back everywhere, whole.
+  Now the host tells every other device that reads it (`DEVICE_CAN` `forget`) `Down::Forget`, and
+  there it goes as if deleted there: from the list, from the window if it was open (the next
+  request goes where it would with no chat open), and nothing more of it is taken. An answer being
+  given in it on another device is ended first, as before. **An older device is not told** (it
+  fails on the message), and shows the chat until it is asked in there: the host knows the chats
+  forgotten in its session by what each was begun with (`State::forgotten`, as `deleted_here` on a
+  device), and an Ask in one of them goes on as a conversation of its own under its id -- what was
+  said in it before is neither kept again nor given to the model, its title is the question's
+  words, and when the answer is kept the device shows that chat as the question and its answer
+  alone. A copy of the forgotten conversation that comes back by the settings' link (a device of
+  before 12-23 keeps its own copy of what it asks in) is never taken for the chat, and the host's
+  own, newer, goes over it. Limits: the host remembers only while it runs, and only the host that
+  held the session when it was told: restarted, or another holding the session, an older device
+  asking in a chat it still shows brings it back as before. Tried: unit tests of two links in
+  `service` (a new device told at once, the deleting one and an older one not; an older device's
+  Ask in it, the model given none of it, the chat kept as the question and its answer); the rig's
+  `forgotelse`, with a device of this build as the second and with one of 2520594a (`SPP_OLD_PAL`).
 - **Nothing that comes over the link names a file outside its folder** (the review of round 3B,
   2026-12-23): a chat's id went into `chats/<id>.json` as it came -- `Up::Forget` of `../x`
   deleted `x.json` beside the chats' folder, an Ask in a chat of such an id was kept there, and a

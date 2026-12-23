@@ -1541,6 +1541,16 @@ impl Pal {
                     self.dirty = true;
                     self.next_waiting();
                 }
+                // **A chat deleted on another device goes here too** (the review of round 3B,
+                // 2026-12-23): it was the chat open here, and asked in, it came back whole.
+                Down::Forget { id } => {
+                    if !store::is_name(&id) {
+                        return;
+                    }
+                    let shown = self.chats.iter().any(|c| c.id == id);
+                    log::info!("a chat deleted on another device{}", if shown { ": gone here too" } else { ", not shown here" });
+                    self.forget_chat(id, false);
+                }
                 Down::Notice { line } => {
                     if !self.hosts.new_reminder(&line) {
                         return;
@@ -1943,45 +1953,7 @@ impl Pal {
             }
             // By its id: the chat the buddy chose, wherever it is in the list now. Only it is
             // closed if it was the one open.
-            Want::ForgetChat(id) => {
-                // **Deleted, it stays deleted** (round 3 of the review of 2026-12-22): the host is
-                // told to forget it too (`Up::Forget`) -- an answer being given in it stopped and
-                // kept nowhere, its file deleted, and never shown again -- and what a host still
-                // sends of it is not taken here (`take_chat`). An older host is only told to stop
-                // the answer, as before.
-                let holder = self.hosts.holder(&self.ai.pal_host);
-                let forgets = holder.as_ref().is_some_and(|h| self.hosts.can(h, "forget"));
-                // The chat being answered in: its answer is stopped -- the brain before the
-                // voice -- and kept nowhere (it went on being said, and doing what it meant to
-                // in the room, for a chat that was no more).
-                if self.answering.as_ref().is_some_and(|a| a.chat == id) {
-                    if let Some((_, host)) = self.hosts.turn.take() {
-                        if !(forgets && holder.as_deref() == Some(host.as_str())) {
-                            self.to_host(&host, &Up::Stop);
-                        }
-                    }
-                    self.moving = None;
-                    self.unconfirmed = None;
-                    self.answering = None;
-                    self.drop_turn_question();
-                    self.voice.set_thinking(false);
-                    self.voice.set_generating(false);
-                    self.let_go();
-                    self.held = None;
-                    self.voice.hush();
-                }
-                if let (Some(host), true) = (holder, forgets) {
-                    self.to_host(&host, &Up::Forget { id: id.clone() });
-                }
-                let first = self.chats.iter().find(|c| c.id == id).and_then(|c| c.said.first().cloned());
-                self.forgotten.insert(id.clone(), first);
-                if let Some(i) = self.chats.iter().position(|c| c.id == id) {
-                    self.chats.remove(i).forget();
-                    if self.current.as_deref() == Some(id.as_str()) {
-                        self.current = None;
-                    }
-                }
-            }
+            Want::ForgetChat(id) => self.forget_chat(id, true),
             Want::Listening => {
                 // The microphone's button: on, everything said is heard, name or not, until it is
                 // pressed again; off, its name is needed (if it listens for it at all). Kept, as
@@ -2054,6 +2026,49 @@ impl Pal {
             },
             Want::Note(note) => {
                 self.trouble = Some((note, Instant::now()));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// The chat `id` deleted -- `here`, by the buddy in this window, or on another device, as a host
+    /// says (`Down::Forget`) -- and gone here as it is gone there. **Deleted, it stays deleted**
+    /// (round 3 of the review of 2026-12-22): deleted here, the host is told to forget it too
+    /// (`Up::Forget`) -- an answer being given in it stopped and kept nowhere, its file deleted,
+    /// and never shown again, here or on another device -- and what a host still sends of it is not
+    /// taken here (`take_chat`). An older host is only told to stop the answer, as before.
+    fn forget_chat(&mut self, id: String, here: bool) {
+        let holder = self.hosts.holder(&self.ai.pal_host);
+        let forgets = holder.as_ref().is_some_and(|h| self.hosts.can(h, "forget"));
+        // The chat being answered in: its answer is stopped -- the brain before the
+        // voice -- and kept nowhere (it went on being said, and doing what it meant to
+        // in the room, for a chat that was no more). (Deleted elsewhere, the host has ended
+        // the answer, or goes on with a request asked meanwhile as a conversation of its own.)
+        if self.answering.as_ref().is_some_and(|a| a.chat == id) {
+            if let Some((_, host)) = self.hosts.turn.take() {
+                if here && !(forgets && holder.as_deref() == Some(host.as_str())) {
+                    self.to_host(&host, &Up::Stop);
+                }
+            }
+            self.moving = None;
+            self.unconfirmed = None;
+            self.answering = None;
+            self.drop_turn_question();
+            self.voice.set_thinking(false);
+            self.voice.set_generating(false);
+            self.let_go();
+            self.held = None;
+            self.voice.hush();
+        }
+        if let (Some(host), true) = (holder.filter(|_| here), forgets) {
+            self.to_host(&host, &Up::Forget { id: id.clone() });
+        }
+        let first = self.chats.iter().find(|c| c.id == id).and_then(|c| c.said.first().cloned());
+        self.forgotten.insert(id.clone(), first);
+        if let Some(i) = self.chats.iter().position(|c| c.id == id) {
+            self.chats.remove(i).forget();
+            if self.current.as_deref() == Some(id.as_str()) {
+                self.current = None;
             }
         }
         self.dirty = true;

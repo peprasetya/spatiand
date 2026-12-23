@@ -87,6 +87,9 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     forgotten a chat deleted while it is answered in: its answer stopped, its file gone for good
     everydaygone  the everyday chat deleted, then talked in again: begun anew, kept by the host, and shown
               on the device as the host keeps it
+    forgotelse  two rooms on one host, the chat open on the second deleted on the first: gone on the second
+              at once; with SPP_OLD_PAL=<an older spatipal> as the second, not told, asked in there --
+              and what was said in it before is back nowhere, neither way
     askheld   typing held for a yes, asked about with ask_buddy: a yes does it, a no lets it go
     overask   spoken over while it asks with ask_buddy, then "yes" (SPATIPAL_TEST_HEARD tells what
               the ears would): the turn goes on with the answer Yes, nothing stopped
@@ -2028,6 +2031,78 @@ def main():
         # (Taken, the device's copy is the host's -- here the same file, as the case's host and device
         # share their folder; refused, the window kept the question alone, and its answer went.)
         check(f"everydaygone: and the device took it as the host has it, its answer shown ({refused[:1]})", not refused)
+
+    if want("forgotelse"):
+        # **A chat deleted on one device while another has it open** (the review of round 3B,
+        # 2026-12-23): two rooms on one host; the second shown the chat the first asked in, the first
+        # deletes it. The second, which reads `Down::Forget`, has it gone at once, and its next
+        # request goes on elsewhere; an older one (SPP_OLD_PAL: its spatipal), not told, asks in it
+        # with all of it -- and what was said there before comes back nowhere: the question goes on
+        # as a conversation of its own. Before, it was back on every device, whole.
+        side = {"SPATIAND_SIDE": "1"}
+        older = os.environ.get("SPP_OLD_PAL") or None
+        make_host("willow", moved(47790))
+        try:
+            device("forgotelse-a", ["willow"])
+            device("forgotelse-b", ["willow"])
+            start_host("willow")
+            time.sleep(2)
+            trip, other = "plan my trip to Kyoto in April", "what time is it now please"
+            b_ready, b_shown, gone, b_asked = (mark("forgotelse", w) for w in ("b-ready", "b-shown", "gone", "b-asked"))
+            host = lambda: host_log("willow")
+            say = [("plan my trip", lambda m: [("text", "Kyoto in April: cherry blossom.")]), ("what time", lambda m: [("text", "Ten past nine.")])]
+            # (Not sorted into topics, and never gone on in by time: each device's request is in the
+            # chat open there, or a new one.)
+            chosen = {"topics": False, "continue_hours": 0}
+            b_log = os.path.join(out, "forgotelse-b-spatipal.log")
+
+            def b_said():
+                return open(b_log, errors="replace").read() if os.path.exists(b_log) else ""
+
+            def second(c):
+                threading.Thread(target=lambda: run("forgotelse-b", start + [f"waitfor:{gone}", "wait:3", "window:Spati", f"dump:{p('forgotelse-b', 'gone')}", "describe"]
+                                                    + talk(other, 0)[:-1] + [f"waitfor:{b_asked}", "wait:2", "window:Spati", f"dump:{p('forgotelse-b', 'after')}", "describe"],
+                                                    by_words=say, environment=side, settings=chosen, binary=older), daemon=True).start()
+                mark_when(b_ready, lambda: "holds the session" in b_said())
+                mark_when(b_shown, lambda: answer_kept(hosts["willow"]["shared"], trip) and "a chat as the host has it: 2 said" in b_said())
+                mark_when(gone, lambda: "a chat is forgotten" in host())
+                mark_when(b_asked, lambda: answer_kept(hosts["willow"]["shared"], other))
+            run("forgotelse-a", start + [f"waitfor:{b_ready}"] + talk(trip, 0)[:-1] + [f"waitfor:{b_shown}", "wait:1", "window:Spati", "key:ctrl+111", "wait:0.5", "key:106", "key:28",
+                                         f"waitfor:{b_asked}", "wait:4", "window:Spati", f"dump:{p('forgotelse-a', 'after')}"],
+                by_words=say, environment=side, settings=chosen, during=second)
+            began = time.time()
+            while "forgotelse-b" not in results and time.time() - began < 120:
+                time.sleep(0.5)
+            log = host_log("willow")
+            b = results.get("forgotelse-b", {"pal": "", "requests": [], "room": ""})
+            on_host = host_chats("willow")
+            check("forgotelse: the chat was deleted on the first device, and the host forgot it", "a chat is forgotten" in log)
+            if older:
+                check(f"forgotelse: the older device asked in it, and its question went on as a conversation of its own ({[l[l.find('pal: asked'):][:90] for l in log.splitlines() if 'deleted on another device' in l]})",
+                      "in a chat deleted on another device: its question goes on in a conversation of its own" in log)
+                # (What the buddy sees there: the chat as the host keeps it, the question and its answer.)
+                shown = [d.get("text", "") for d in described("forgotelse-b")] if b.get("room") else []
+                check(f"forgotelse: and its window shows that chat as the question and its answer ({[s[-80:] for s in shown[-1:]]})",
+                      bool(shown) and "Ten past nine." in shown[-1] and "cherry blossom" not in shown[-1])
+            else:
+                check(f"forgotelse: the second device was told, and it went there at once ({[l[l.find('a chat deleted'):] for l in b['pal'].splitlines() if 'a chat deleted on another device' in l]})",
+                      "a chat deleted on another device: gone here too" in b["pal"])
+                shown = [d.get("text", "") for d in described("forgotelse-b")] if b.get("room") else []
+                check(f"forgotelse: and its window shows it no more ({[s[:80] for s in shown[:1]]})", bool(shown) and "cherry blossom" not in shown[0])
+            check(f"forgotelse: the second's request answered ({[c for c in on_host if other in c][:1]})", any(other in c and "Ten past nine." in c for c in on_host))
+            check(f"forgotelse: what was said in the deleted chat is back nowhere -- the host's chats ({on_host})", not any(trip in c for c in on_host))
+            # (Either room's stand-in may be asked: the AI settings written last, kept in step through
+            # the host, name it.)
+            asked = [q for r in (results.get("forgotelse-a", {}), b) for q in r.get("requests", []) if q.get("stream") and other in user_text(q["messages"][-1])]
+            check(f"forgotelse: nor given to the model with the second's request ({len(asked)})", bool(asked) and not any(trip in json.dumps(q["messages"]) for q in asked))
+            # (Each device's folder comes from the host's by the settings' link: none of them has it.)
+            for name in ("forgotelse-a", "forgotelse-b"):
+                folder = os.path.join(results.get(name, {}).get("shared", ""), "assistant", "chats")
+                kept_there = [json.load(open(os.path.join(folder, f))).get("said", []) for f in sorted(os.listdir(folder))] if os.path.isdir(folder) else []
+                check(f"forgotelse: nor in the chats of {name}", not any(any(s.get("text") == trip for s in said) for said in kept_there))
+        finally:
+            for name in list(hosts):
+                stop_host(name)
 
     # ---- 2: a close held, "please" lets it go; held again, "yes" closes it.
     if want("please"):

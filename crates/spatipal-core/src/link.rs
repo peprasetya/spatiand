@@ -37,7 +37,10 @@ pub const CAN: &[&str] = &["route", "forget", "reply"];
 /// - `hush`: a [`Down::Hush`] while it says nothing takes nothing from what it is hearing, and
 ///   opens no time in which its name is not needed (it did both, 2026-12-23). Only such a device
 ///   is hushed whenever the buddy asks at another; any is, when that cuts its own answer.
-pub const DEVICE_CAN: &[&str] = &["reply", "hush"];
+/// - `forget`: it reads [`Down::Forget`], a chat deleted on another device. One that does not say
+///   so is not told, and a chat it still shows is a new conversation when it is asked in there
+///   (`crate::service`).
+pub const DEVICE_CAN: &[&str] = &["reply", "hush", "forget"];
 
 /// A turn asked of the host: what [`crate::brain::Turn`] is on a device, and the chat whole --
 /// the host may not have it yet.
@@ -197,6 +200,13 @@ pub enum Down {
     Services { shown: Vec<crate::mcp::Shown> },
     /// The address to open in SpatiMesh to sign in to the service `name` ([`Up::SignIn`]).
     SignInAt { name: String, url: String },
+    /// **The chat `id` was deleted on another device** ([`Up::Forget`]): it goes here too, as if it
+    /// had been deleted here -- from the list, from the window if it is open, and nothing the host
+    /// still sends of that conversation is taken. (An answer in it was ended first, as a request
+    /// from another device ends one.) Sent only to a device that says it reads it ([`DEVICE_CAN`]):
+    /// an older one fails on it, and is not told (the review of round 3B, 2026-12-23: a device that
+    /// still showed the chat brought it back whole, asking in it).
+    Forget { id: String },
 }
 
 #[cfg(test)]
@@ -266,9 +276,12 @@ mod tests {
         let asked = serde_json::to_string(&Up::Ask(Box::new(Ask { tag: 4, route: true, ..Default::default() }))).unwrap();
         assert!(matches!(serde_json::from_str::<older::Up>(&asked).unwrap(), older::Up::Ask(ask) if ask.tag == 4));
         // What an older end cannot read is not sent to it: an older host fails on `Forget`, an
-        // older device on `Reply` -- each is sent only to an end that says it can.
+        // older device on `Reply` and on the host's `Forget` -- each is sent only to an end that
+        // says it can.
         assert!(serde_json::from_str::<older::Up>(&serde_json::to_string(&Up::Forget { id: "c".into() }).unwrap()).is_err());
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Reply { line: "Undone".into() }).unwrap()).is_err());
+        assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Forget { id: "c".into() }).unwrap()).is_err());
+        assert!(DEVICE_CAN.contains(&"forget") && hello.contains(r#""can":["reply","hush","forget"]"#), "{hello}");
         // The answer to a request moved elsewhere is the one an older device knows.
         let moved = serde_json::to_string(&Down::Routed { tag: 7, chat: None, new: Some("Garden plan".into()) }).unwrap();
         assert!(matches!(serde_json::from_str::<older::Down>(&moved).unwrap(), older::Down::Routed { tag: 7, new: Some(_), .. }));
