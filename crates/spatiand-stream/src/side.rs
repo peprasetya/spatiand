@@ -67,7 +67,7 @@ const RETRY_MOST: Duration = Duration::from_secs(30);
 /// session and its settings begun afresh -- when what waits on it passes
 ///
 /// - [`Bounds::still_most`] while nothing of it has been written for [`Bounds::still`]: an end
-///   that takes nothing;
+///   that takes nothing (not one that takes a long message slowly: [`PIECE`]);
 /// - [`Bounds::most`] however it goes: an end too slow for what it is told.
 ///
 /// Never single messages left out: what an end is told is whole or not at all. Looked at as a
@@ -92,6 +92,15 @@ impl Default for Bounds {
 
 /// The close code of a link let go for what waits on it ([`Bounds`]).
 pub const CLOSE_BEHIND: u32 = 3;
+
+/// **A message is written this much at a time, and each piece counts as written when it is**
+/// (2026-12-24): "nothing written for [`Bounds::still`]" is then an end that took less than this
+/// in that time, 64 KiB in 15 s. Counted once a message was written whole, one of megabytes on a
+/// slow link -- the largest there is, 33 MB, at 1 MB a second is half a minute in the writing --
+/// stood for an end that takes nothing, and its link was let go as soon as more was said to it
+/// with [`Bounds::still_most`] waiting: in the middle of the settings' first copy to a new
+/// machine, and again at each new beginning.
+const PIECE: usize = 64 << 10;
 
 /// One thing said. New kinds go last.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -408,11 +417,18 @@ async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dial
     let writer = queue.clone();
     let writing = async {
         while let Some(bytes) = to_say.recv().await {
-            if send.write_all(&(bytes.len() as u32).to_le_bytes()).await.is_err() || send.write_all(&bytes).await.is_err() {
+            if send.write_all(&(bytes.len() as u32).to_le_bytes()).await.is_err() {
                 return;
             }
-            // Written: the other end's to take, no longer this one's to keep.
-            writer.written(bytes.len());
+            // A piece at a time (`PIECE`): what is written of a long message counts as it is
+            // written, not once the whole of it is.
+            for piece in bytes.chunks(PIECE) {
+                if send.write_all(piece).await.is_err() {
+                    return;
+                }
+                // Written: the other end's to take, no longer this one's to keep.
+                writer.written(piece.len());
+            }
         }
     };
     let reading = async {
@@ -483,6 +499,28 @@ mod tests {
         end
     }
 
+    /// A device that says hello on its side link and takes what it is told at `rate` bytes a second,
+    /// a tenth of a second's worth at a time, reading none of it as messages. On a thread of its
+    /// own, for as long as its connection lasts.
+    fn reading_slowly(device: Identity, host: Fingerprint, at: SocketAddr, rate: usize) {
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                let endpoint = transport::client_with(&device, vec![host], &[ALPN], "127.0.0.1:0".parse().unwrap()).unwrap();
+                let connection = endpoint.connect(at, transport::CERT_NAME).unwrap().await.unwrap();
+                let (mut send, mut receive) = connection.open_bi().await.unwrap();
+                send.write_all(MAGIC).await.unwrap();
+                let hello = crate::to_bytes(&Side::Hello { name: "slow".into(), host: false }).unwrap();
+                send.write_all(&(hello.len() as u32).to_le_bytes()).await.unwrap();
+                send.write_all(&hello).await.unwrap();
+                let mut taken = vec![0u8; rate / 10];
+                while receive.read_exact(&mut taken).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            });
+        });
+    }
+
     /// **A link whose other end takes nothing is let go once what waits on it passes its bound**
     /// ([`Bounds`]; the review of round 3B, 2026-12-23): a device alive but reading nothing -- or
     /// slower than it is told -- had everything said to it kept, for as long as it stayed. Shown with
@@ -548,6 +586,30 @@ mod tests {
             assert!(matches!(next(&reader_events), Event::Said { said: Side::Pal(_), .. }), "the reader was not told {n} of 40");
         }
         assert!(host_events.try_recv().is_err(), "the reader's link was let go");
+    }
+
+    /// **A long message taken slowly is not an end that takes nothing** (2026-12-24, the review of
+    /// the bound above): what is written of a message counts as it is written, [`PIECE`] by
+    /// [`PIECE`]. Counted only once a message was written whole, a device taking one of megabytes
+    /// at its own pace for longer than [`Bounds::still`] -- 33 MB at 1 MB a second is half a minute
+    /// -- had "nothing written" all that while, and was let go as soon as more was said to it with
+    /// enough waiting. Shown with 300 KB still for 2 s: 4 MB in one message to a device that takes
+    /// 400 KB a second -- some 7 s in the writing, past what its stream takes at once -- and more
+    /// said to it every 2.2 s meanwhile.
+    #[test]
+    fn a_long_message_taken_slowly_is_not_an_end_that_takes_nothing() {
+        let bounds = Bounds { most: 64 << 20, still_most: 300_000, still: Duration::from_secs(2) };
+        let (host, slow) = (Identity::new().unwrap(), Identity::new().unwrap());
+        let gate = Arc::new(Gate::new(vec![slow.fingerprint()]));
+        let (at_host, host_events) = Sides::start_with(&host, "host", Some(("127.0.0.1:0".parse().unwrap(), gate)), || {}, bounds).unwrap();
+        reading_slowly(slow, host.fingerprint(), at_host.listening.unwrap(), 400_000);
+        let Event::Linked { link, host: false, .. } = next(&host_events) else { panic!("the device is not linked") };
+        at_host.say(link, Side::Pal("x".repeat(4 << 20)));
+        for n in 0..3 {
+            std::thread::sleep(Duration::from_millis(2200));
+            at_host.say(link, Side::Pal("y".repeat(64 << 10)));
+            assert!(host_events.recv_timeout(Duration::from_millis(300)).is_err(), "let go while it took a long message at its own pace ({n})");
+        }
     }
 
     #[test]
