@@ -1377,8 +1377,7 @@ had sent it and heard neither of, once, by the same pass-through as the row's. N
 it and nothing asked: there is only the device's word and the session's end. A device built before
 this says nothing of the links it has, and nothing is opened for it when it goes; a host built
 before it passes the word over. **The case that stays**: the device had the link and its word was
-lost with the connection -- the link is then open in both places. And a host that is itself stopped
-opens nothing: the applications it started lose their display with it.
+lost with the connection -- the link is then open in both places.
 
 **A link that waits at the device** (2026-12-23) is the host's until it is opened. A room with no
 display to show itself on -- a phone whose glasses are unplugged, a Deck that is making its displays
@@ -1390,8 +1389,21 @@ When the session ends the device lets go of what waits, and the host opens it. S
 device that went to sleep, was stopped, or lost its session to another is not opened there when it
 has its display again: it is open on the computer**, as it would be with no device there. A device
 that wakes may have its display before it finds that its session is long over, so it hands a link to
-SpatiMesh only while the host is heard from, by the clock that goes on while it sleeps. Where the
-host itself was stopped meanwhile, what waited is open nowhere.
+SpatiMesh only while the host is heard from, by the clock that goes on while it sleeps.
+
+**A host that is stopped** (2026-12-23; by systemd, for an update, by a restart) can open nothing: what
+it starts is ended along with it. So it says that it is being stopped, the last of all it sends
+(`HostMessage::Stopping`), and waits for the session to hang up, by which it knows that it was heard;
+for a second at most, as a device built before the word passes it over. The links of it that still wait
+at the device are the device's from then on: opened in SpatiMesh once it has a display, each once,
+whether or not the host is back by then. (A sign-in among them leads nowhere: the application that
+asked for it has gone with the host.) It is also why the windows of a host that is stopped go at once,
+and do not stand still for fifteen seconds first. **Where once cannot be had it is nowhere, rather than
+twice**: a host that is killed, or loses its power, says nothing, and to the device that is a connection
+that was lost -- behind which the host may well live on, and open what waited itself. So after its
+fifteen seconds of silence the device lets go of it. The same holds for a device that is out of reach
+just as the host is stopped, for either end built before this, and for a device whose room is itself
+stopped before it has a display.
 
 `tools/host-links-e2e.py` photographs the row in the snapshot room, as a window's menu is
 photographed by `tools/window-menu-e2e.py`.

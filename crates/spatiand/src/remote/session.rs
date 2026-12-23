@@ -741,6 +741,11 @@ async fn serve(
                                         v.apps = listed;
                                     }
                                 }
+                                // The last it says, and it waits for this end to hang up.
+                                HostMessage::Stopping => {
+                                    super::links_are_ours(&config.host, view);
+                                    return Ended::Lost("the host is being stopped".into());
+                                }
                                 HostMessage::Refused { reason, .. } => {
                                     log::error!("remote: the host refused this session: {reason}");
                                     return Ended::Refused(reason);

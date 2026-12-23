@@ -1477,6 +1477,11 @@ fn run_host(
             host.running = false;
         }
     }
+    // The device, first: the links that wait there for a display are its own from here on, as nothing is
+    // opened here any more.
+    if let Some(net) = &net {
+        net.stop();
+    }
     // The other hosts are told now, and one of them holds SpatiPal's session from here.
     if let Some(minder) = &minder {
         minder.stop();

@@ -73,7 +73,8 @@ pub struct HostView {
     /// Links an application on the host asked to open, which the host sent here to be opened in
     /// SpatiMesh (`HostMessage::OpenLink`), and nothing has opened yet: a few at most
     /// ([`LINKS_WAITING`]). Taken by the compositor, which starts SpatiMesh; see [`open_links`].
-    /// They are the host's until then, and go with the session ([`links_let_go`]).
+    /// They are the host's until then, and go with the session ([`links_let_go`]), unless the host says
+    /// that it is being stopped ([`links_are_ours`]).
     pub links: Vec<LinkToOpen>,
     /// When the session last heard from the host, by the clock that goes on while this device
     /// sleeps, as `Instant`'s does not. See [`Remote::take_links`].
@@ -362,7 +363,8 @@ pub(crate) fn link_arrived(host: &str, view: &Mutex<HostView>, link: LinkToOpen)
     let said = spatiand_stream::control::link_for_log(&link.url);
     let Ok(mut v) = view.lock() else { return false };
     let name = v.name.clone().unwrap_or_else(|| host.to_string());
-    match queue_link(&mut v, link) {
+    let left = left_links().iter().filter(|(of, _)| *of == name).map(|(_, links)| links.len()).sum();
+    match queue_link(&mut v, link, left) {
         Queued::Waiting => true,
         Queued::Full => {
             log::warn!("remote {host}: more links than are being opened here; the one to {said} is opened there instead");
@@ -387,11 +389,12 @@ enum Queued {
     NotOfTheWeb,
 }
 
-fn queue_link(view: &mut HostView, link: LinkToOpen) -> Queued {
+/// `left` more of the host's wait here since it was stopped: see [`links_are_ours`].
+fn queue_link(view: &mut HostView, link: LinkToOpen, left: usize) -> Queued {
     if !spatiand_stream::control::link_may_cross(&link.url) {
         return Queued::NotOfTheWeb;
     }
-    if view.links.len() >= LINKS_WAITING {
+    if view.links.len() + left >= LINKS_WAITING {
         return Queued::Full;
     }
     view.links.push(link);
@@ -410,6 +413,27 @@ pub(crate) fn links_let_go(host: &str, view: &Mutex<HostView>) {
     }
 }
 
+/// The links of hosts that were stopped while those waited here, by what each host calls itself.
+static LEFT_LINKS: Mutex<Vec<(String, Vec<LinkToOpen>)>> = Mutex::new(Vec::new());
+
+fn left_links() -> std::sync::MutexGuard<'static, Vec<(String, Vec<LinkToOpen>)>> {
+    LEFT_LINKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// **A host is being stopped** (`HostMessage::Stopping`): it opens nothing any more, so the links of it
+/// that still wait here are this device's own, to be opened once there is a display, and nobody is told
+/// of them ([`open_links`]). Kept beside the hosts: they outlast the session, a host that is let go of,
+/// and one that is started again, which counts its links from the first once more.
+pub(crate) fn links_are_ours(host: &str, view: &Mutex<HostView>) {
+    let Ok(mut v) = view.lock() else { return };
+    let links = std::mem::take(&mut v.links);
+    if !links.is_empty() {
+        log::info!("remote {host}: it is being stopped with {} of its links waiting to be opened here; they will be", links.len());
+        let name = v.name.clone().unwrap_or_else(|| host.to_string());
+        left_links().push((name, links));
+    }
+}
+
 /// **A link an application on a host asked to open, opened here.** Once a frame, from every
 /// backend that holds hosts, as [`crate::clipboard::exchange`] is: each link a host sent
 /// ([`link_arrived`]) is opened in SpatiMesh as a link a client of the room asks for is
@@ -422,8 +446,12 @@ pub(crate) fn links_let_go(host: &str, view: &Mutex<HostView>) {
 /// The owner, 2026-12-22: "when an app offer to open a link, instead using default browser on the
 /// host, send the link to the running spatiand and open in spatimesh on device".
 pub fn open_links(remotes: &Remotes, state: &mut crate::state::Spatiand) {
-    for remote in &remotes.hosts {
+    let left = std::mem::take(&mut *left_links()).into_iter().map(|(host, links)| (None, host, links));
+    let sent = remotes.hosts.iter().map(|remote| {
         let (host, links) = remote.take_links();
+        (Some(remote), host, links)
+    });
+    for (remote, host, links) in left.chain(sent) {
         if links.is_empty() {
             continue;
         }
@@ -437,18 +465,26 @@ pub fn open_links(remotes: &Remotes, state: &mut crate::state::Spatiand) {
                 .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
             match error {
                 None => {
-                    remote.link_had(id);
+                    if let Some(remote) = remote {
+                        remote.link_had(id);
+                    }
                     log::info!("remote {host}: a link to {site} from an application there, opened in SpatiMesh");
                     opened.push(site);
                 }
                 Some(why) => {
-                    log::warn!("remote {host}: a link to {site} from an application there was not opened here: {why}; opened there instead");
-                    remote.link_here(id);
+                    log::warn!("remote {host}: a link to {site} from an application there was not opened here: {why}");
+                    if let Some(remote) = remote {
+                        remote.link_here(id);
+                    }
                     refused = Some(why);
                 }
             }
         }
-        if let Some(text) = links_word(&host, &opened, refused.as_deref()) {
+        let text = match (remote, &refused) {
+            (None, Some(why)) => Some(format!("A link from {host} was not opened\n{why}")),
+            _ => links_word(&host, &opened, refused.as_deref()),
+        };
+        if let Some(text) = text {
             word(text);
         }
     }
@@ -1450,10 +1486,10 @@ mod tests {
     fn a_link_from_a_host_waits_for_spatimesh_only_if_it_is_of_the_web() {
         let mut view = HostView::default();
         let link = |n: u32, url: &str| LinkToOpen { id: n, url: url.to_string() };
-        assert_eq!(queue_link(&mut view, link(0, "https://example.com/a")), Queued::Waiting);
+        assert_eq!(queue_link(&mut view, link(0, "https://example.com/a"), 0), Queued::Waiting);
         // Never a file of this device's, nor a program's own scheme, whatever a host sends.
         for refused in ["file:///etc/passwd", "file:///home/deck/page.html", "claude://login", "javascript:alert(1)", "https://a.example/ --no-sandbox", ""] {
-            assert_eq!(queue_link(&mut view, link(9, refused)), Queued::NotOfTheWeb, "{refused:?}");
+            assert_eq!(queue_link(&mut view, link(9, refused), 0), Queued::NotOfTheWeb, "{refused:?}");
         }
         assert_eq!(view.links, [link(0, "https://example.com/a")]);
         // A few wait, and no more: the rest are their host's to open, which has only just sent them.
@@ -1498,6 +1534,27 @@ mod tests {
         assert!(arrives(4));
         remote.view.lock().unwrap().heard = Some(std::time::SystemTime::now() + std::time::Duration::from_secs(3600));
         assert!(taken().is_empty());
+    }
+
+    /// A host that is stopped opens nothing any more; one that goes without a word is taken to live on.
+    #[test]
+    fn what_waits_of_a_host_that_is_stopped_is_opened_here_once() {
+        let view = Mutex::new(HostView { name: Some("test-Stopped".into()), ..HostView::default() });
+        let link = |n: u32| LinkToOpen { id: n, url: format!("https://example.com/{n}") };
+        let left = || std::mem::take(&mut *left_links()).into_iter().flat_map(|(_, links)| links).collect::<Vec<_>>();
+        assert!(link_arrived("test-stopped", &view, link(1)));
+        links_let_go("test-stopped", &view);
+        assert!(left().is_empty(), "the host opens it");
+        assert!(link_arrived("test-stopped", &view, link(1)) && link_arrived("test-stopped", &view, link(2)));
+        links_are_ours("test-stopped", &view);
+        links_let_go("test-stopped", &view);
+        // Started again, it counts from the first: what it sends then are other links, and no more
+        // of its wait here than ever may.
+        let sent = (1..=LINKS_WAITING as u32).filter(|n| link_arrived("test-stopped", &view, link(*n))).count();
+        assert_eq!(sent, LINKS_WAITING - 2);
+        assert_eq!(left(), [link(1), link(2)]);
+        assert!(left().is_empty(), "once");
+        assert_eq!(view.lock().unwrap().links.len(), sent);
     }
 
     #[test]

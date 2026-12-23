@@ -60,6 +60,9 @@ pub enum ToSession {
     Control(HostMessage),
     /// Hang up on it: it was refused.
     Close,
+    /// This host is being stopped: the session is told, and hung up on if it does not hang up itself.
+    /// Dropped once that is done, or at once where there is no session. See [`Net::stop`].
+    Stopping(Sender<()>),
     /// For the connection waiting to pair, by its number, and never for the session: the
     /// host's half of the pairing exchange or its refusal. Anything else is not sent it,
     /// whatever is put here.
@@ -376,6 +379,16 @@ impl Net {
     /// A way to post from another thread: the sound readers each have one.
     pub fn sender(&self) -> UnboundedSender<ToSession> {
         self.out.clone()
+    }
+
+    /// **This host is being stopped**: the session is told so, after everything that was posted for it
+    /// before (`HostMessage::Stopping`), and this waits until it has heard it, [`GOODBYE`] at most. The
+    /// links that wait there for a display are its own then; unheard, it takes them to be this host's to
+    /// open, which is about to be gone.
+    pub fn stop(&self) {
+        let (told, heard) = std::sync::mpsc::channel();
+        self.send(ToSession::Stopping(told));
+        let _ = heard.recv_timeout(GOODBYE * 2);
     }
 
     /// Everything that has arrived since the last call.
@@ -755,6 +768,9 @@ async fn way_back(
 /// This is for the day that goes wrong.
 const LONGEST_WAIT: std::time::Duration = crate::pair::PAIRING_WINDOW;
 
+/// How long the session is given to hear that this host is being stopped, and to hang up.
+const GOODBYE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How long one waiting may take to accept what it is told. Its replies are a few dozen bytes;
 /// one that will not take them is not pairing.
 const SLOWEST_REPLY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -859,6 +875,17 @@ async fn session(
                     ToSession::Stranger { .. } | ToSession::TurnAway { .. } | ToSession::Proved { .. } => {}
                     ToSession::Close => {
                         connection.close(1u32.into(), b"not paired");
+                        break;
+                    }
+                    // One built before it knew the word does not hang up, nor one out of reach.
+                    ToSession::Stopping(_told) => {
+                        let _ = tokio::time::timeout(GOODBYE, async {
+                            if spatiand_stream::link::tell(&mut control, &HostMessage::Stopping).await.is_ok() {
+                                connection.closed().await;
+                            }
+                        })
+                        .await;
+                        connection.close(0u32.into(), b"the host is being stopped");
                         break;
                     }
                     ToSession::Control(message) => {
@@ -1513,6 +1540,35 @@ mod tests {
                 other => panic!("closed another way: {other}"),
             }
         }
+    }
+
+    /// What a host that is stopped says last, after the links it sent, and what it waits for.
+    #[test]
+    fn a_host_that_is_stopped_tells_its_session_and_is_heard() {
+        let rig = Rig::start();
+        let stopping = || {
+            let (told, heard) = std::sync::mpsc::channel::<()>();
+            rig.out.send(ToSession::Stopping(told)).unwrap();
+            heard
+        };
+        let done = |heard: Receiver<()>| heard.recv_timeout(std::time::Duration::from_secs(5)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
+        assert!(done(stopping()), "with nobody to tell");
+        let (_endpoint, device, _) = rig.paired_session();
+        let link = HostMessage::OpenLink { id: 1, app: "a".into(), url: "https://example.com/".into(), back: vec![] };
+        rig.out.send(ToSession::Control(link.clone())).unwrap();
+        let heard = stopping();
+        let stream = rig.control(&device).unwrap();
+        let (first, stream) = rig.hear(stream).unwrap();
+        let (last, _stream) = rig.hear(stream).unwrap();
+        assert_eq!((first, last), (link, HostMessage::Stopping));
+        device.close(0u32.into(), b"heard");
+        assert!(done(heard));
+        assert!(matches!(rig.next(), FromSession::Left { .. }));
+        // One built before it could be told goes on, and is hung up on.
+        let (_endpoint, older, _) = rig.paired_session();
+        let heard = stopping();
+        assert_eq!(rig.closed_with(&older), Some(0));
+        assert!(done(heard));
     }
 
     /// A made-up application's sign-in on this computer's loopback: each connection it takes is

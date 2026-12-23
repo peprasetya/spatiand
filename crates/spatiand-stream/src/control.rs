@@ -342,7 +342,7 @@ pub enum HostMessage {
     /// [`ClientMessage::LinkHere`], by a session that says so ([`ClientMessage::Links`]'s
     /// `says_had`).
     ///
-    /// After `Part`, and last: a session built before it reports it as unknown.
+    /// After `Part`: a session built before it reports it as unknown.
     OpenLink {
         /// The link's number for the rest of the session: what [`ClientMessage::LinkHere`] names
         /// it by.
@@ -357,6 +357,14 @@ pub enum HostMessage {
         /// ordinary link.
         back: Vec<u16>,
     },
+    /// **This host is being stopped**: the last thing it says, after all it sent before, and it waits
+    /// for the session to hang up, by which it knows that it was heard (a second at most). It opens
+    /// nothing from here on, and what it started ends with it: so the links it sent that still wait
+    /// at the session ([`ClientMessage::LinkHad`]) are the session's own now, where at any other end
+    /// of a session they are the host's.
+    ///
+    /// After `OpenLink`, and last: a session built before it passes it over, and is hung up on.
+    Stopping,
 }
 
 /// The longest link that crosses from a host to a session: the most SpatiMesh is given of one
@@ -908,6 +916,7 @@ mod tests {
             HostMessage::Notice { text: "Messages\nLunch at one?".into() },
             HostMessage::OpenLink { id: 1, app: "claude".into(), url: "https://example.com/sign-in".into(), back: vec![] },
             HostMessage::OpenLink { id: 2, app: "claude".into(), url: "https://example.com/sign-in".into(), back: vec![8123, 53682] },
+            HostMessage::Stopping,
         ];
         for message in host {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -1070,13 +1079,15 @@ mod tests {
         })
         .unwrap();
         assert_eq!(open[0], part[0] + 1);
+        let stopping = crate::to_bytes(&HostMessage::Stopping).unwrap();
+        assert_eq!(stopping, [open[0] + 1]);
         // And a tag one past what an end knows is an error there, not something else: what an
         // older end does with these two (the host's `listen_control`, the session's
         // `link::hear`) is to say so and read the next message.
         let mut unknown = had.clone();
         unknown[0] += 1;
         assert!(crate::from_bytes::<ClientMessage>(&unknown).is_err());
-        let mut unknown = open.clone();
+        let mut unknown = stopping.clone();
         unknown[0] += 1;
         assert!(crate::from_bytes::<HostMessage>(&unknown).is_err());
     }

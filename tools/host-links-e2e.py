@@ -31,7 +31,8 @@ beside the owner's host and room:
                      -- SpatiMesh a stand-in that writes down what it was started with, which is
                      what arrived on the device -- and one with no SpatiMesh; the first also with its
                      loop held still, as that of a room with no display to show itself on is, while its
-                     sessions go on; and probe-session, a
+                     sessions go on, also while the host is stopped or killed and started again; and
+                     probe-session, a
                      session that never says it opens links, or says so and no more, as a device
                      built before it could say which links it has.
 
@@ -182,7 +183,9 @@ class Relay:
                             self.flows[flow] = (key.fileobj, what, address)
                         self.send(flow, what, data)
                     else:
-                        self.send(what, self.flows[what][1], key.fileobj.recv(1 << 17))
+                        # Not waited for: what it was woken for may be that nobody listens there now
+                        # (a host that has ended), which a send of this same turn has been told.
+                        self.send(what, self.flows[what][1], key.fileobj.recv(1 << 17, socket.MSG_DONTWAIT))
                 except OSError:
                     pass
 
@@ -476,10 +479,11 @@ class Rig:
 
     # -- the host
     def start_host(self):
+        mark = self.log_size(self.host_log)
         self.host = subprocess.Popen([self.programs["spatiand-host"], "--port", str(PORT)], env=self.host_env,
                                      stdout=open(self.host_log, "a"), stderr=subprocess.STDOUT)
         self.procs.append(self.host)
-        self.wait_log(self.host_log, "links: what the applications here open goes to", 40, "the host to be ready")
+        self.wait_log(self.host_log, "links: what the applications here open goes to", 40, "the host to be ready", mark)
         for _ in range(100):
             if os.path.exists(self.control):
                 break
@@ -513,6 +517,19 @@ class Rig:
                 return
             time.sleep(0.1)
         raise SystemExit(app + " did not start")
+
+    def launch_again(self, *apps):
+        """The applications of a host that has gone, started by the one that runs now."""
+        for app in apps:
+            here = os.path.join(self.work, app)
+            for pid in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    if here.encode() in open("/proc/%s/cmdline" % pid, "rb").read().split(b"\0"):
+                        os.kill(int(pid), signal.SIGKILL)
+                except OSError:
+                    pass
+            os.remove(os.path.join(here, "ready"))
+            self.launch(app)
 
     def app_env(self, app):
         return json.load(open(os.path.join(self.work, app, "env.json")))
@@ -1053,30 +1070,30 @@ def inside(work, folder, run, only):
             check("a device built before it could say what it has -> nothing is opened on the host when its session ends",
                   opened(link) == nowhere and "never said that it had it" not in open(rig.host_log).read()[mark:], opened(link))
 
+        # A room with no display to show itself on -- a phone whose glasses are unplugged, a Deck
+        # that makes its displays ready -- goes on with its sessions, and what they bring waits.
+        def attach():
+            mark = rig.log_size(rig.host_log)
+            rig.start_room("opens", spatimesh=True)
+            rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 60, "the room once more", mark)
+            time.sleep(1)
+
+        def with_no_display(case):
+            """Two links, of an application and of one whose launcher has ended, sent as the room has none."""
+            rig.device.ask(op="still", name="opens", still=True)
+            links = [url("waits-%s-%s" % (case, app)) for app in ("linker", "launched")]
+            mark = rig.log_size(rig.host_log)
+            for app, link in zip(("linker", "launched"), links):
+                rig.run(app, "waits", ["xdg-open", link])
+            settle()
+            sent = open(rig.host_log).read()[mark:].count(": sent to the session, for SpatiMesh")
+            assert (sent, [opened(link) for link in links]) == (2, [nowhere] * 2), (sent, [opened(link) for link in links])
+            return links
+
+        def display_comes():
+            rig.device.ask(op="still", name="opens", still=False)
+
         if wanted("waits"):
-            # A room with no display to show itself on -- a phone whose glasses are unplugged, a Deck
-            # that makes its displays ready -- goes on with its sessions, and what they bring waits.
-            def attach():
-                mark = rig.log_size(rig.host_log)
-                rig.start_room("opens", spatimesh=True)
-                rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 60, "the room once more", mark)
-                time.sleep(1)
-
-            def with_no_display(case):
-                """Two links, of an application and of one whose launcher has ended, sent as the room has none."""
-                rig.device.ask(op="still", name="opens", still=True)
-                links = [url("waits-%s-%s" % (case, app)) for app in ("linker", "launched")]
-                mark = rig.log_size(rig.host_log)
-                for app, link in zip(("linker", "launched"), links):
-                    rig.run(app, "waits", ["xdg-open", link])
-                settle()
-                sent = open(rig.host_log).read()[mark:].count(": sent to the session, for SpatiMesh")
-                assert (sent, [opened(link) for link in links]) == (2, [nowhere] * 2), (sent, [opened(link) for link in links])
-                return links
-
-            def display_comes():
-                rig.device.ask(op="still", name="opens", still=False)
-
             time.sleep(11)
             attach()
             had = with_no_display("shown")
@@ -1160,6 +1177,37 @@ def inside(work, folder, run, only):
             settle()
             check("the opener asked with the host stopped -> the host's own opener, at once",
                   done_["rc"] == 0 and done_["seconds"] < 2.5 and len(rig.with_url("host", link)) == 1, done_)
+
+        if wanted("host ends"):
+            # What waits at a device as the host itself ends: stopped, as systemd stops it, or killed.
+            rig.stop(rig.host)
+            rig.start_host()
+            rig.launch_again("linker", "launched")
+            attach()
+            links = with_no_display("host-stopped")
+            asked = time.time()
+            rig.stop(rig.host)
+            took = time.time() - asked
+            settle()
+            before = [opened(link) for link in links]
+            display_comes()
+            settle()
+            after = [opened(link) for link in links]
+            check("links that wait for a room with no display when the host is stopped -> on the device when it has one, each once",
+                  took < 3 and before == [nowhere] * 2 and after == [there] * 2, {"seconds": round(took, 1), "before": before, "after": after})
+            mark = rig.log_size(rig.host_log)
+            rig.start_host()
+            rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the room to come back", mark)
+            rig.launch_again("linker", "launched")
+            links = with_no_display("host-killed")
+            mark = rig.log_size(rig.rooms["opens"])
+            rig.host.kill()
+            rig.wait_log(rig.rooms["opens"], "2 of its links waiting to be opened here", 30, "the room to give up on the host", mark)
+            display_comes()
+            settle()
+            after = [opened(link) for link in links]
+            check("... when it is killed, which nobody is told -> nowhere, and so never twice", after == [nowhere] * 2, after)
+            rig.stop_room("opens")
 
         # Over the whole run, sessions that ended with links they had among it.
         both = {link for r in rig.seen("device") for link in r["argv"] if "://" in link and rig.with_url("host", link)}
