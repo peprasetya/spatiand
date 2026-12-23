@@ -3096,6 +3096,8 @@ def inside(work, folder, run, only):
             check("the room's log says it opened them, naming their host only (the card is not read here)",
                   "a link to example.com from an application there, opened in SpatiMesh" in open(rig.rooms["opens"], errors="replace").read(), rig.rooms["opens"])
 
+        # From here on the end of the session is looked for: the snapshot room takes it over, and ends by itself.
+        mark = rig.log_size(rig.host_log)
         if wanted("row"):
             # The row, in the snapshot room, which opens a window's menu and presses its rows as a
             # buddy would (tools/window-menu-e2e.py): a window of linker's, one of keeper's and one of
@@ -3170,7 +3172,6 @@ def inside(work, folder, run, only):
             if os.path.exists(pictures["row"]):
                 shutil.copy(pictures["row"], KEEP_PICTURE)
                 print("      the menu with its row:", KEEP_PICTURE, flush=True)
-        mark = rig.log_size(rig.host_log)
         rig.stop_room(room)
         room = None
         rig.wait_log(rig.host_log, " left", 40, "the end of its session", mark)
