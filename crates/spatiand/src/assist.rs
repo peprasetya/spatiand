@@ -272,6 +272,11 @@ pub fn show_for_test(figure: Value) {
     SHOWN_FOR_TEST.store(true, Ordering::Relaxed);
 }
 
+/// Whether `client` is the room's assistant: the client that said its key ([`Hello::Assistant`]).
+pub fn is_the_assistant(client: &smithay::reexports::wayland_server::Client) -> bool {
+    ASSISTANT.lock().unwrap().as_ref() == Some(&client.id())
+}
+
 /// Each binding of the global: whether it has said the key.
 pub struct Trust(AtomicBool);
 

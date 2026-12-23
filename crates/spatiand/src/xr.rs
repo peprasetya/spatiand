@@ -614,7 +614,7 @@ impl Dispatch<SpatiandXrV1, ()> for Spatiand {
                             .and_then(|v| v.get("args"))
                             .map_or(Some(Vec::new()), |a| a.as_array().and_then(|a| a.iter().map(|a| a.as_str().map(str::to_string)).collect()));
                         let reply = match args {
-                            Some(args) => crate::own::open_own(state, &text("app").unwrap_or_default(), &args),
+                            Some(args) => crate::own::open_own(state, &text("app").unwrap_or_default(), &args, crate::assist::is_the_assistant(client)),
                             None => serde_json::json!({ "error": "That is not something Spatiand's applications open." }).to_string(),
                         };
                         answer_at_once(answer, reply.as_bytes());

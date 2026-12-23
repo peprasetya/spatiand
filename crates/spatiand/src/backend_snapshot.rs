@@ -1909,6 +1909,8 @@ fn press_key(state: &mut Spatiand, code: u32) {
         crate::media_keys::key(state, code, false);
         return;
     }
+    // As a session's loop takes a key typed into a window (`Spatiand::typed`).
+    state.typed();
     for (key_state, time) in [(KeyState::Pressed, 300u32), (KeyState::Released, 360)] {
         keyboard.input::<(), _>(
             state,
@@ -2466,7 +2468,11 @@ fn key_event(state: &mut Spatiand, code: u32, pressed: bool) {
     if crate::media_keys::key(state, code, pressed) {
         return;
     }
-    // As a session's loop takes a real key: a spare key of typed text means its own again.
+    // As a session's loop takes a real key: typed into a window (`Spatiand::typed`), and a spare
+    // key of typed text means its own again.
+    if pressed {
+        state.typed();
+    }
     let seat = state.seat.clone();
     crate::typed_text::real_key(&seat, state, code, pressed);
     use smithay::backend::input::KeyState;

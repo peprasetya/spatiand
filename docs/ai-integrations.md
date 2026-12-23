@@ -669,6 +669,16 @@ button, "when off, it should listen to name".
   window (`open_own`). The pal then looks at that window with `look_at_window`. With nobody
   in the room it is refused. So everything the pal makes it can see: a picture directly, a
   video and an object in their viewers.
+- **What it shows by itself does not take the keyboard from the buddy's typing** (since
+  2026-12-23; the room's core, `Spatiand::new_toplevel` and `app_id_changed`, the same on the
+  Deck, the Beam Pro and the Mac): a window the assistant opens by itself (`open_own` asked by
+  the assistant's own connection -- a picture it made, a file it shows) while the buddy has typed
+  into a window in the last four seconds is placed, and the keys stay where they go -- it took
+  them in the middle of a sentence, and the rest went into SpatiLoupe. Which window it is is
+  known once it says its app id; a new window held so is given the keyboard then if it is
+  another's, and after three seconds if it says nothing. What the buddy asks it to open ("open
+  the browser", `open_app`) takes the keyboard as ever. A time stamp of the last key, compared
+  as a window opens: no timer. The rig's `showtyping`.
 - **Its scope** is the buddy's machine, with the home folder as where a bare path is; never
   the folders it is kept from (keys, browsers' own files, Spatiand's own); a write outside
   the home folder waits for a yes.

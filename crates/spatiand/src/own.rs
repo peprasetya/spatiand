@@ -338,11 +338,18 @@ pub fn own_entry(program: &str, args: &[String]) -> Result<AppEntry, String> {
     Ok(AppEntry { exec, ..entry })
 }
 
-/// Start one of Spatiand's own applications for a client that asked. What to answer it.
-pub fn open_own(state: &mut crate::state::Spatiand, program: &str, args: &[String]) -> String {
+/// Start one of Spatiand's own applications for a client that asked. What to answer it. Asked by
+/// the room's assistant (`by_assistant`), it shows something by itself -- a picture it made, a file
+/// -- and its window does not take the keyboard from a window the buddy is typing in
+/// (`Spatiand::new_toplevel`); what the buddy asks the assistant to open comes another way
+/// (`open_app`), and takes it.
+pub fn open_own(state: &mut crate::state::Spatiand, program: &str, args: &[String], by_assistant: bool) -> String {
     match own_entry(program, args) {
         Ok(app) => {
             log::info!("a client asked for {} to be started, with what it is to open", app.name);
+            if by_assistant {
+                state.shown_by_the_assistant(program);
+            }
             match &mut state.own_launches {
                 Some(waiting) => waiting.push(app),
                 None => launch(&app, &state.socket_name.clone(), &[]),

@@ -126,6 +126,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     micuse    another application records (SPATIAND_MIC_USE stands in for the system's watcher):
               the room gives the assistant none of the microphone, the window says why; after, it
               hears again
+    showtyping   a picture the pal made, shown while the buddy types in SpatiQuill: its window does not
+              take the keyboard, and all that is typed goes into SpatiQuill
     callhearing  its name alone with the buddy already speaking again: no "Yes?" over them; its name
               alone and then quiet: "Yes?"
     talkwhile asked by name, the answer slow to come, and a word to a colleague a moment later
@@ -3586,6 +3588,20 @@ def main():
         # (The room's clock is the log's; the stand-in's is this script's: 24 s after the room
         # began to listen is some seconds more after `began`.)
         check(f"micuse: nothing said meanwhile was sent to be written down, and what was said after was (at {heard} s)", bool(heard) and min(heard) > 24)
+
+    # ---- showtyping: a picture the pal made, shown while the buddy types in SpatiQuill: its
+    # window does not take the keyboard (it took the keys in the middle of the sentence until
+    # 2026-12-23); what is typed goes on into SpatiQuill.
+    if want("showtyping"):
+        typing = sum(([f"type:x{i}", "wait:1"] for i in range(14)), [])
+        run("showtyping", start + talk("make me a picture of a kite", 0) + ["window:SpatiQuill"] + typing + ["key:30", "key:30", "key:30", "wait:1", "window:SpatiQuill", "describe"],
+            script=[lambda m: [("call", "make_picture", {"prompt": "A kite"})], next_round(lambda m: [("text", "Begun.")])], settings={"continue_hours": 4})
+        r = results["showtyping"]
+        left = [l for l in r["room"].splitlines() if "the keyboard is left where it is" in l]
+        shown = [l for l in r["room"].splitlines() if "a client asked for SpatiLoupe to be started" in l]
+        text = (described("showtyping") or [{}])[-1].get("text", "")
+        check(f"showtyping: the picture was shown in SpatiLoupe, and its window left the keyboard where it was ({len(shown)}, {len(left)})", len(shown) == 1 and len(left) == 1)
+        check(f"showtyping: all that was typed went into SpatiQuill ({[l[-40:] for l in text.splitlines() if 'x13' in l or 'aaa' in l]})", "x13" in text and "aaa" in text)
 
     # ---- callhearing: its name alone, and the buddy already speaking again: no "Yes?" over
     # them -- it said one, over what they went on to say, until 2026-12-23; its name alone, and

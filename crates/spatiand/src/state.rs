@@ -52,6 +52,15 @@ use crate::window::WindowLayout;
 /// surface pixel per display pixel, so text is neither soft nor pointlessly oversampled.
 const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
 
+/// How long after the buddy typed into a window a window the assistant opens by itself does not
+/// take the keyboard: the time between two keys, and a breath ([`Spatiand::new_toplevel`]).
+const TYPING_KEEPS_KEYS: std::time::Duration = std::time::Duration::from_secs(4);
+/// How long after the assistant started one of Spatiand's applications by itself the window it
+/// opens may come: a viewer started on the Beam Pro takes a few seconds.
+const SHOWING_ARRIVES: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long a new window is held from the keyboard, waiting to say what it is.
+const FOCUS_HELD_MOST: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Per-client data. Smithay requires the compositor's per-client state to live here.
 #[derive(Default)]
 pub struct ClientState {
@@ -201,6 +210,15 @@ pub struct Spatiand {
     ///
     /// See [`Spatiand::settle_keyboard_focus`].
     pub focus_settled: Option<KeyboardFocus>,
+    /// When the buddy last typed a key that went to a window: a window the assistant opens by
+    /// itself just then does not take the keyboard ([`Self::new_toplevel`]).
+    pub typed_at: Option<std::time::Instant>,
+    /// Spatiand's applications the assistant started by itself, to show something (`own::open_own`):
+    /// their program, and when. The window each opens is its showing.
+    pub shown_unasked: Vec<(String, std::time::Instant)>,
+    /// New windows not given the keyboard yet, held until they say what they are
+    /// (`app_id_changed`): one may be the assistant's showing while the buddy types. And since when.
+    pub focus_held: Vec<(smithay::desktop::Window, std::time::Instant)>,
     /// App-id prefixes of remote hosts that have gone quiet, set once a frame from
     /// [`crate::remote::Remotes::quiet`]. An application of theirs that is the room is not.
     pub quiet_hosts: Vec<String>,
@@ -444,6 +462,9 @@ impl Spatiand {
             x11_popups: Vec::new(),
             x11_sizing: Default::default(),
             focus_settled: None,
+            typed_at: None,
+            shown_unasked: Vec::new(),
+            focus_held: Vec::new(),
             quiet_hosts: Vec::new(),
             companions_put_away: Vec::new(),
             shown_again: Vec::new(),
@@ -773,10 +794,63 @@ impl Spatiand {
         }
     }
 
+    /// The buddy typed a key that went to a window: each backend's own way of the keyboard's
+    /// (the Deck's, and the one the Beam Pro's and the Mac's loop share) says so.
+    pub fn typed(&mut self) {
+        self.typed_at = Some(std::time::Instant::now());
+    }
+
+    /// Whether the buddy typed into a window a moment ago ([`TYPING_KEEPS_KEYS`]).
+    fn typing_now(&self) -> bool {
+        self.typed_at.is_some_and(|at| at.elapsed() < TYPING_KEEPS_KEYS)
+    }
+
+    /// Whether something the assistant started by itself may still be opening its window.
+    fn showing_coming(&mut self) -> bool {
+        self.shown_unasked.retain(|(_, at)| at.elapsed() < SHOWING_ARRIVES);
+        !self.shown_unasked.is_empty()
+    }
+
+    /// The assistant started `program`, one of Spatiand's applications, by itself, to show
+    /// something (`own::open_own`).
+    pub fn shown_by_the_assistant(&mut self, program: &str) {
+        self.shown_unasked.push((program.to_string(), std::time::Instant::now()));
+    }
+
+    /// Whether `window` is the showing of something the assistant started by itself: of one of
+    /// [`Self::shown_unasked`], by its program ("id.prasetya.spatiand.spatiloupe", on the Mac
+    /// and the Beam Pro with "@<process>" after it), which then waits for no other window.
+    fn is_shown_unasked(&mut self, window: &smithay::desktop::Window) -> bool {
+        let Some(program) = self.instance_of(window).and_then(|id| id.split('@').next().and_then(|id| id.rsplit('.').next()).map(str::to_string)) else { return false };
+        match self.shown_unasked.iter().position(|(p, _)| *p == program) {
+            Some(at) => {
+                self.shown_unasked.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn settle_keyboard_focus(&mut self) {
         // Run every frame by every backend, which makes it the one place that is certain to be
         // reached: windows that have started saying they are picture in picture are pinned here.
         crate::pip::auto_pin(self);
+        // A window held from the keyboard that has not said what it is in a moment is given it,
+        // as any other new window is; one gone is let go.
+        if !self.focus_held.is_empty() {
+            use smithay::utils::IsAlive;
+            let held = std::mem::take(&mut self.focus_held);
+            for (window, since) in held {
+                if !window.alive() {
+                    continue;
+                }
+                if since.elapsed() >= FOCUS_HELD_MOST {
+                    self.layout.focus(&window);
+                } else {
+                    self.focus_held.push((window, since));
+                }
+            }
+        }
         // And places whose host went without a word are forgotten here.
         crate::embed::tidy(self);
         let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
@@ -1668,8 +1742,17 @@ impl XdgShellHandler for Spatiand {
             .map_element(window.clone(), (index * 32, index * 32), false);
         self.layout.place(&window, self.spawn_yaw);
         // Newly opened windows take focus, so the thing you just launched is the thing the
-        // pointer and keyboard talk to.
-        self.layout.focus(&window);
+        // pointer and keyboard talk to -- **but not one the assistant opened by itself while the
+        // buddy types in another** (a picture it made, a file it shows: it took the keys in the
+        // middle of their sentence, the review of 2026-12-22). One may be coming, and they have
+        // just typed: what it is is known once it says (`app_id_changed`), and until then the keys
+        // stay where they are. Asked for by the buddy -- "open the browser" -- or with nothing of
+        // the assistant's coming, a window takes the focus at once, as ever.
+        if self.typing_now() && self.showing_coming() {
+            self.focus_held.push((window.clone(), std::time::Instant::now()));
+        } else {
+            self.layout.focus(&window);
+        }
         // Which process this window belongs to, so its sound can be found. Read from the
         // Wayland connection's own credentials, which the kernel supplies and a client cannot
         // lie about.
@@ -1692,6 +1775,19 @@ impl XdgShellHandler for Spatiand {
             DEFAULT_WINDOW_SIZE.0,
             DEFAULT_WINDOW_SIZE.1
         );
+    }
+
+    /// A window says what it is: one held from the keyboard ([`Self::new_toplevel`]) that is the
+    /// assistant's showing leaves the keys where they are; any other is focused now, as it would
+    /// have been when it opened.
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        let Some(at) = self.focus_held.iter().position(|(w, _)| w.toplevel().is_some_and(|t| t.wl_surface() == surface.wl_surface())) else { return };
+        let (window, _) = self.focus_held.remove(at);
+        if self.is_shown_unasked(&window) {
+            log::info!("a window the assistant opened by itself while the buddy types in another: the keyboard is left where it is");
+        } else {
+            self.layout.focus(&window);
+        }
     }
 
     /// "Make me as big as the screen."

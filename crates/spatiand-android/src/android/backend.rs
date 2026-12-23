@@ -2900,6 +2900,10 @@ fn send_key_state(state: &mut Spatiand, evdev_code: u32, pressed: bool, time_ms:
     }
     // A spare key of typed text pressed on a real keyboard means what it says on it again
     // (`crate::typed_text::real_key`).
+    // Typing into a window, as the room's core needs to know (`Spatiand::typed`).
+    if pressed {
+        state.typed();
+    }
     let seat = state.seat.clone();
     crate::typed_text::real_key(&seat, state, evdev_code, pressed);
     let Some(keyboard) = state.seat.get_keyboard() else { return };
