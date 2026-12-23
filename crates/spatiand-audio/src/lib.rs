@@ -36,10 +36,11 @@ pub mod server;
 #[cfg(all(feature = "server", any(target_os = "android", target_os = "macos")))]
 #[path = "server_fed.rs"]
 pub mod server;
-/// And on Linux for its tests alone, with nothing at its end.
-#[cfg(all(test, target_os = "linux"))]
+/// And on Linux for the tests alone, its own and those of what hands it sound, with nothing at its
+/// end.
+#[cfg(all(any(test, feature = "fed"), target_os = "linux"))]
 #[allow(dead_code, unused_imports)]
-mod server_fed;
+pub mod server_fed;
 pub mod stage;
 
 pub use ears::Ears;

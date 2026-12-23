@@ -31,8 +31,8 @@ use crate::ring::Ring;
 pub const FROM_AFAR_MS: (usize, usize) = (150, 210);
 /// The same for a sound that is made there itself, which is never late: enough for the two callbacks --
 /// the one it is taken in and the one it is played in -- not to be in step. It may have 90 more than it
-/// begins with, as up to 80 come at once: where two of Spatiand's applications' players sound in one
-/// window, and the one that the other had to wait for goes (`spatiand`'s `own.rs`).
+/// begins with, as a player that was held up itself hands over all that it missed at once: as far as that
+/// is not too late to be with its picture, nothing of it is left out.
 pub const FROM_HERE_MS: (usize, usize) = (30, 120);
 
 /// How much is in hand, in frames of the sound.
@@ -120,6 +120,11 @@ impl Held {
         }
         self.has_beside.store(beside.is_some(), Ordering::Release);
         self.sound.write(sound);
+    }
+
+    /// Whether there is any of it to play still.
+    pub fn waits(&self) -> bool {
+        self.sound.available() > 0
     }
 
     /// The next of it, and of what is beside it: silence as far as there is none.
@@ -333,9 +338,9 @@ mod tests {
 
     #[test]
     fn what_is_made_on_the_device_itself_is_heard_whole_however_it_is_handed_over() {
-        // Spatiand's applications: ten milliseconds at a time (`spatiand`'s `own.rs`), and eighty at once
-        // where two play in one window and the one that the other had to wait for goes.
-        let ours = (0..).map(|n| (n * 480, if n == 500 { 8 * 480 } else { 480 }));
+        // Spatiand's applications: ten milliseconds at a time (`spatiand`'s `own.rs`), and once one that is
+        // as much late comes with the next.
+        let ours = (0..).map(|n| (if n == 500 { 501 * 480 } else { n * 480 }, 480));
         // The phone's: Android gives its recording 1024 frames at a time, and it is read 960 at a time.
         let phones = (0..).map(|n| (n * 1024, ((n + 1) * 1024 / 960 - n * 1024 / 960) * 960));
         // The Mac's: a block of the device that its sound is read through.

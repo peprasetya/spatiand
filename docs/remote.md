@@ -684,11 +684,11 @@ through seven stalls.
 **The same on the phone and the Mac**, by the same rule (`spatiand_audio::cushion`). There an output asks
 for the sound, and what is in hand waits in the engine: 150 ms before a sound begins, since 80 were not
 enough on the Beam Pro's Wi-Fi by ear, and 210 at the most. For the Mac's and the phone's own applications,
-whose sound is never late, it is 30, and 120 at the most, since up to 80 come at once: two of Spatiand's
-players that sound in one window are added together, and when the one that the other had to wait for goes,
-what waited follows in one piece. (Otherwise they come 10 at a time, the phone's own 20, and the Mac's by
-the block of its device, 11 as a rule.) Their engine's file runs in the tests on Linux too, with nothing
-at its end, and there it showed before and since:
+whose sound is never late, it is 30, and 120 at the most: a player that was held up itself hands over at
+once all that it missed, and nothing is left out of what is not too late to be with its picture. (Otherwise
+Spatiand's come 10 at a time, the phone's own 20, and the Mac's by the block of its device, 11 as a rule.)
+Their engine's file runs in the tests on Linux too, with nothing at its end, and there it showed before and
+since:
 
 | | late before | after a stall, before | since |
 |---|---|---|---|
@@ -701,6 +701,40 @@ A sound shorter than 150 ms, a click, was not heard at all until the next came; 
 now. And a recording's surround track stays with the sound: 14 ms lay between them after two stalls of
 700 ms. **Nobody has listened to it on a phone or on a Mac yet**, and how late their picture is was not
 measured; at 150 ms and more the sound is behind it by some 110, and by 170 after a stall at the worst.
+
+**Two players in one window there** (2026-12-24): a film, and the blips of the page around it. What came
+under one name was added together before the engine had it, and for that each waited for the other: up to
+60 ms for one that had stopped and was still connected, while 30 are in hand. So there was a hole in the
+one as the other stopped, and all that followed was as much later until its next pause. It had been so since
+2026-10-25, when the wait came in so that two that both sound are each heard whole. Now each is a player of
+its own to the engine, with a cushion of its own, and they are added together as the output asks for them:
+each is heard whole, and nobody waits. Reckoned over ten seconds, a hundred times each, for outputs that ask
+for 96, 256, 512 and 960 frames at a time:
+
+| beside a film | holes in the film, before | later after it, before | since |
+|---|---|---|---|
+| a player stops once | one of 30 ms, every time | 30 ms | none, and no later |
+| stops nine times, its pieces up to 3 ms late | 2 to 3, 36 to 38 ms together | 36 to 39 ms | none, and no later |
+| is there and has said nothing yet | one of 40 ms, every time | 40 ms | none, and no later |
+| goes on, and the film pauses four times | one or more after each, 122 to 128 ms together | 30 ms each time | none, and no later |
+
+A shorter wait was no cure. That one has stopped is known 10 ms after its last at the soonest, and an output
+that asks for 512 frames at a time leaves 9 in hand: with 12 ms a quarter to a third of the films had a hole
+still, and with 15 two players whose pieces came 9 ms late were each heard in pieces, 7 holes and a tenth of
+a second lost in ten. Now a player that is late has a hole of its own, and the film has none: from 20 ms on
+where the output asks for 96 frames at a time, and from 10 at the worst where it asks for 512 or 960, since
+of its 30 no more is in hand just before its next piece. At 96, one that was held up for 50 ms is 50 to 52 ms
+late afterwards instead of 20 to 22, and for 100 ms 100 to 102, with nothing left out; held up for 200 it is
+no later than before, and the 180 that were too late are not heard.
+
+Found with it, on both: the output looked its windows up in a list that every piece of every sound, and the
+room with every picture, held for a moment as well, and where it found it held it played nothing. With two
+sounds and five windows it did so 13 times in two minutes here, 2 ms of every window's sound each time, and
+does so no more. A window's first sound began 230 to 270 ms late and without its first 200 ms, since the
+measured head was opened anew for each window as its first piece came; it is opened once, as the engine
+starts, and the sound is heard whole and after 20 ms. And a mono sound was heard from its window's left
+edge, where the middle is its place. **Nobody has listened to it yet**: the phone and the Mac have not had
+it.
 
 ## Resizing a window resizes the application — 2026-09-20
 

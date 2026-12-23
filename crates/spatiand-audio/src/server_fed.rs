@@ -6,18 +6,24 @@
 //! [`crate::Panner`] when not -- and plays it out. On the Beam Pro every window is a remote one
 //! whose sound arrives over the network, so there is no sink to play into: the session hands
 //! each window's sound to [`feed`] instead, and from there it is the Deck's path exactly -- the
-//! same [`Binaural`] renderer, aimed by the same calls from the compositor, into a per-window
-//! queue -- with one AAudio stream mixing the queues out to whatever the phone is playing to.
+//! same [`Binaural`] renderer, aimed by the same calls from the compositor, into a queue -- with
+//! one AAudio stream mixing the queues out to whatever the phone is playing to.
 //!
 //! On the Mac it is the same: remote windows' sound arrives over the network, and this Mac's own
-//! applications' sound is tapped by the app and handed to [`feed`] too.
+//! applications' sound is tapped by the app and handed to [`feed_local`].
+//!
+//! Spatiand's own applications hand theirs over themselves, and more than one player may sound in
+//! one window -- a film, and the blips of the page around it. Each is a [`Player`], with a
+//! renderer and a queue of its own, as on the Deck each has a stream of its own into the window's
+//! sink.
 //!
 //! The interface is `server.rs`'s, so the compositor drives it unchanged. What differs between
 //! the two platforms is only the device at the end, which is [`device`].
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "android")]
 #[path = "out_aaudio.rs"]
@@ -129,7 +135,7 @@ impl OneHead {
 
 impl Spatialise for OneHead {
     fn ears_into(&self, direction: glam::DVec3, out: &mut Ears) {
-        self.head.lock().unwrap_or_else(std::sync::PoisonError::into_inner).ears_into(direction, out);
+        self.head.lock().unwrap_or_else(PoisonError::into_inner).ears_into(direction, out);
     }
 
     fn taps(&self) -> usize {
@@ -137,22 +143,161 @@ impl Spatialise for OneHead {
     }
 }
 
-/// One window's sound: its renderer, and the stereo waiting to go out.
-struct SlotState {
-    /// And beside it the same sound as 7.1.4 speakers before the HRTF, while a recording wants it;
-    /// see [`record_surround`].
-    queue: Held,
-    render: Mutex<Option<Binaural>>,
-    width: Layout,
-    aim: Mutex<Option<(Vec<Speaker>, f64)>>,
+/// One window: where its sound is heard from and how loud, whatever plays in it.
+struct Window {
+    aim: Mutex<Aim>,
     muted: AtomicBool,
     /// This window's own volume, as an f32's bits.
-    gain: std::sync::atomic::AtomicU32,
-    peak: AtomicU32,
+    gain: AtomicU32,
+    /// The player of what is fed for the window rather than by a player of its own: see [`feed`].
+    fed: Mutex<Option<Player>>,
+}
+
+/// Where a window's speakers are.
+#[derive(Default)]
+struct Aim {
+    /// How often it was said, so that each of its players takes it once.
+    times: u64,
+    speakers: Vec<Speaker>,
+    off_axis: f64,
+}
+
+/// One player's sound, on its way from the player to the output.
+struct Playing {
+    /// The stereo waiting to go out, and beside it the same sound as 7.1.4 speakers before the HRTF,
+    /// while a recording wants it; see [`record_surround`].
+    queue: Held,
+    /// How much of it is in hand while it plays: [`FROM_HERE_MS`] or [`FROM_AFAR_MS`].
+    cushion: (usize, usize),
+    /// The slot of the window it is heard at, or [`NOWHERE`].
+    slot: AtomicU64,
+    layout: AtomicU32,
     sounding: AtomicU32,
-    /// Its sound is made on this machine, not sent over a network: it arrives steadily and
-    /// needs only a short wait before it is played. See [`feed_local`].
-    local: AtomicBool,
+    peak: AtomicU32,
+    /// Since when its player has gone.
+    ended: OnceLock<Instant>,
+}
+
+/// No window's slot.
+const NOWHERE: Slot = Slot::MAX;
+
+/// What hands over one sound, on one thread. It has a cushion of its own, whatever else sounds in the same
+/// window: what two of them give is added together only as the output asks for it. So neither waits for the
+/// other, and one that stops or is late makes no hole in the other.
+pub struct Player {
+    playing: Arc<Playing>,
+    render: Option<Binaural>,
+    /// Which window it was aimed at last, and which of its aims that was.
+    aimed: Option<(Slot, u64)>,
+}
+
+impl Player {
+    /// One for a sound that is made on this machine: it arrives steadily, and needs only a short wait
+    /// before it is played.
+    pub fn local() -> Player {
+        Player::with(FROM_HERE_MS)
+    }
+
+    fn with(cushion: (usize, usize)) -> Player {
+        let playing = Arc::new(Playing {
+            queue: Held::new(QUEUE_FRAMES, SURROUND_CHANNELS),
+            cushion,
+            slot: AtomicU64::new(NOWHERE),
+            layout: AtomicU32::new(0),
+            sounding: AtomicU32::new(0),
+            peak: AtomicU32::new(0),
+            ended: OnceLock::new(),
+        });
+        now_playing(Some(playing.clone()));
+        Player { playing, render: None, aimed: None }
+    }
+
+    /// The next of it, interleaved 16-bit, `channels` of it: heard at this slot's window, or as it is
+    /// where it has none yet. One whose window has closed is not heard, rather than heard unplaced in
+    /// both ears.
+    pub fn feed(&mut self, slot: Option<Slot>, pcm: &[i16], channels: usize) {
+        let frames = pcm.len().checked_div(channels).unwrap_or(0);
+        if frames == 0 {
+            return;
+        }
+        let window = match slot {
+            Some(slot) => match window(slot) {
+                Some(window) => Some((slot, window)),
+                None => return,
+            },
+            None => None,
+        };
+        let input: Vec<f32> = pcm[..frames * channels].iter().map(|s| *s as f32 / 32768.0).collect();
+        // The recording's surround: the same aim, as speakers instead of ears.
+        let mut bed = SURROUND_ON.load(Ordering::Relaxed).then(|| vec![0.0f32; frames * SURROUND_CHANNELS]);
+        self.playing.slot.store(slot.unwrap_or(NOWHERE), Ordering::Relaxed);
+        let output = match window {
+            Some((slot, window)) => self.place(slot, &window, &input, channels, bed.as_deref_mut()),
+            None => {
+                let stereo = unplaced(&input, channels);
+                if let Some(bed) = &mut bed {
+                    front_pair(&stereo, bed);
+                }
+                stereo
+            }
+        };
+        self.playing.queue.write(&output, bed.as_deref());
+    }
+
+    /// The same as two ears hear it where the window is, and as the speakers round them do.
+    fn place(&mut self, slot: Slot, window: &Window, input: &[f32], channels: usize, bed: Option<&mut [f32]>) -> Vec<f32> {
+        let shared = shared();
+        let layout = Layout::from_count(channels).unwrap_or(Layout::Stereo);
+        let directness = *shared.directness.lock().unwrap();
+        if self.render.as_ref().is_none_or(|r| r.layout() != layout) {
+            log::info!("spatial audio: a window is sending {layout:?}");
+            let head = shared.head.lock().unwrap().clone();
+            self.render = Some(Binaural::new(layout, Box::new(head), directness, shared.rate.load(Ordering::Relaxed)));
+            self.aimed = None;
+        }
+        let Some(render) = self.render.as_mut() else { return Vec::new() };
+        render.set_directness(directness);
+        {
+            let aim = window.aim.lock().unwrap();
+            if aim.times > 0 && self.aimed != Some((slot, aim.times)) {
+                render.aim(&aim.speakers, aim.off_axis);
+                self.aimed = Some((slot, aim.times));
+            }
+        }
+        render.set_gain(f32::from_bits(window.gain.load(Ordering::Relaxed)));
+        render.set_muted(window.muted.load(Ordering::Relaxed));
+        let mut output = vec![0.0f32; input.len() / channels * 2];
+        render.render(input, &mut output);
+        if let Some(bed) = bed {
+            render.render_bed(input, bed);
+        }
+        self.playing.layout.store(layout_code(layout), Ordering::Relaxed);
+        self.playing.sounding.store(render.sounding_layout().map(layout_code).unwrap_or(0), Ordering::Relaxed);
+        self.playing.peak.store(render.peak().to_bits(), Ordering::Relaxed);
+        output
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // What it has given is still heard.
+        let _ = self.playing.ended.set(Instant::now());
+        now_playing(None);
+    }
+}
+
+/// Changes what the output plays: this is added, and what has ended is taken out, once it has been heard to
+/// its end. Where there is no output to hear it, that is a second later.
+fn now_playing(new: Option<Arc<Playing>>) {
+    let over = |playing: &mut Arc<Playing>| {
+        playing.ended.get().is_some_and(|at| !playing.queue.waits() || at.elapsed() > Duration::from_secs(1))
+    };
+    let mut all = shared().playing.write().unwrap_or_else(PoisonError::into_inner);
+    let gone: Vec<_> = all.extract_if(.., over).collect();
+    all.extend(new);
+    // The output may look again before what has gone is taken apart.
+    drop(all);
+    drop(gone);
 }
 
 fn layout_code(layout: Layout) -> u32 {
@@ -180,7 +325,11 @@ fn layout_from_code(code: u32) -> Option<Layout> {
 
 /// Everything the engine shares with the session's sound threads and the device's callback.
 struct Shared {
-    slots: Mutex<HashMap<Slot, Arc<SlotState>>>,
+    slots: Mutex<HashMap<Slot, Arc<Window>>>,
+    /// Every player's sound. The output's callback does not wait for it: it plays nothing while it is being
+    /// changed, which is only as a player comes or goes ([`now_playing`]). That the room looks at it, as it
+    /// does with every picture, is nothing to the callback.
+    playing: RwLock<Vec<Arc<Playing>>>,
     /// Sound with no window to be placed at, or with placing off: played as it came.
     unplaced: Held,
     /// The session's own short sounds -- the keyboard's click -- written only by its render
@@ -212,6 +361,7 @@ fn shared() -> &'static Shared {
     static SHARED: OnceLock<Shared> = OnceLock::new();
     SHARED.get_or_init(|| Shared {
         slots: Mutex::new(HashMap::new()),
+        playing: RwLock::new(Vec::new()),
         unplaced: Held::new(QUEUE_FRAMES, 0),
         cues: Ring::new(QUEUE_FRAMES * 2),
         cues_unrecorded: Ring::new(QUEUE_FRAMES * 2),
@@ -227,59 +377,34 @@ fn shared() -> &'static Shared {
     })
 }
 
+fn window(slot: Slot) -> Option<Arc<Window>> {
+    shared().slots.lock().ok()?.get(&slot).cloned()
+}
+
+/// A sound as it came, for two ears: the first two of its channels.
+fn unplaced(input: &[f32], channels: usize) -> Vec<f32> {
+    input.chunks_exact(channels).flat_map(|frame| [frame[0], frame[usize::from(channels > 1)]]).collect()
+}
+
+/// A stereo sound that has no place, as the front pair of the surround, as it is.
+fn front_pair(stereo: &[f32], bed: &mut [f32]) {
+    for (speakers, pair) in bed.chunks_exact_mut(SURROUND_CHANNELS).zip(stereo.chunks_exact(2)) {
+        speakers[0] += pair[0];
+        speakers[1] += pair[1];
+    }
+}
+
 /// A window's sound, as it arrives: interleaved 16-bit, `channels` of it. `None` plays it
-/// unplaced.
+/// unplaced. For a window whose sound comes from one place: two that feed one window take turns,
+/// and each needs a [`Player`].
 pub fn feed(slot: Option<Slot>, pcm: &[i16], channels: usize) {
-    let shared = shared();
     if channels == 0 || pcm.is_empty() {
         return;
     }
-    let input: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
-    let state = slot.and_then(|slot| shared.slots.lock().ok()?.get(&slot).cloned());
-    let Some(state) = state else {
-        // Unplaced: straight to stereo.
-        let frames = input.len() / channels;
-        let mut stereo = Vec::with_capacity(frames * 2);
-        for frame in input.chunks(channels) {
-            let left = frame[0];
-            let right = if channels > 1 { frame[1] } else { frame[0] };
-            stereo.push(left);
-            stereo.push(right);
-        }
-        shared.unplaced.write(&stereo, None);
-        return;
-    };
-    let Ok(mut render) = state.render.lock() else { return };
-    let layout = Layout::from_count(channels).unwrap_or(Layout::Stereo);
-    if render.as_ref().is_none_or(|r| r.layout() != layout) {
-        let rate = shared.rate.load(Ordering::Relaxed);
-        let head = shared.head.lock().unwrap().clone();
-        let directness = *shared.directness.lock().unwrap();
-        log::info!("spatial audio: a window is sending {layout:?}");
-        *render = Some(Binaural::new(layout, Box::new(head), directness, rate));
+    if !feed_window(slot, pcm, channels, FROM_AFAR_MS) {
+        let input: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
+        shared().unplaced.write(&unplaced(&input, channels), None);
     }
-    let Some(render) = render.as_mut() else { return };
-    if let Ok(mut aim) = state.aim.try_lock() {
-        if let Some((speakers, off_axis)) = aim.take() {
-            render.aim(&speakers, off_axis);
-        }
-    }
-    render.set_gain(f32::from_bits(state.gain.load(Ordering::Relaxed)));
-    render.set_muted(state.muted.load(Ordering::Relaxed));
-    let frames = input.len() / channels;
-    let mut output = vec![0.0f32; frames * 2];
-    render.render(&input[..frames * channels], &mut output);
-    state.peak.store(render.peak().to_bits(), Ordering::Relaxed);
-    state
-        .sounding
-        .store(render.sounding_layout().map(layout_code).unwrap_or(0), Ordering::Relaxed);
-    // The recording's surround: the same aim, as speakers instead of ears.
-    let bed = SURROUND_ON.load(Ordering::Relaxed).then(|| {
-        let mut bed = vec![0.0f32; frames * SURROUND_CHANNELS];
-        render.render_bed(&input[..frames * channels], &mut bed);
-        bed
-    });
-    state.queue.write(&output, bed.as_deref());
 }
 
 /// Sound made on this machine -- an application's, tapped -- for a window's slot.
@@ -288,15 +413,22 @@ pub fn feed(slot: Option<Slot>, pcm: &[i16], channels: usize) {
 /// a late burst is not heard, and sound that was made a moment ago in the next process arrives
 /// like clockwork and would only be 150 ms behind its picture for it.
 pub fn feed_local(slot: Option<Slot>, pcm: &[i16], channels: usize) {
-    if let Some(slot) = slot {
-        let Some(state) = shared().slots.lock().ok().and_then(|slots| slots.get(&slot).cloned()) else {
-            // Its window has closed: what it still sends is not heard, rather than heard
-            // unplaced in both ears.
-            return;
-        };
-        state.local.store(true, Ordering::Relaxed);
+    match slot {
+        // Its window has closed, where there is none: what it still sends is not heard, rather
+        // than heard unplaced in both ears.
+        Some(_) => {
+            feed_window(slot, pcm, channels, FROM_HERE_MS);
+        }
+        None => feed(None, pcm, channels),
     }
-    feed(slot, pcm, channels);
+}
+
+/// Feed the window at this slot, if there is one.
+fn feed_window(slot: Option<Slot>, pcm: &[i16], channels: usize, cushion: (usize, usize)) -> bool {
+    let Some(window) = slot.and_then(window) else { return false };
+    let Ok(mut fed) = window.fed.lock() else { return false };
+    fed.get_or_insert_with(|| Player::with(cushion)).feed(slot, pcm, channels);
+    true
 }
 
 /// Copy what the output plays, stereo at the engine's rate, into `into` from now on, or stop.
@@ -306,8 +438,7 @@ pub fn record_heard(into: Option<Arc<Ring>>) {
 
 /// Copy what one window's slot plays -- stereo at the engine's rate, placed where the window
 /// is, before anything else is mixed with it -- into the ring from now on, or stop: the sound of
-/// a recording of that window alone. Silence, which the recorder writes, while the slot plays
-/// nothing or has gone.
+/// a recording of that window alone. Silence while nothing plays in it.
 pub fn record_slot(into: Option<(Slot, Arc<Ring>)>) {
     *shared().one.lock().unwrap() = into;
 }
@@ -367,12 +498,7 @@ fn mix(out: &mut [f32]) {
         *o += *s;
     }
     // Unplaced sound -- a VR application's own mix -- is the front pair of the surround, as is.
-    if surround.is_some() {
-        for (f, pair) in scratch.chunks_exact(2).enumerate() {
-            bed[f * SURROUND_CHANNELS] += pair[0];
-            bed[f * SURROUND_CHANNELS + 1] += pair[1];
-        }
-    }
+    front_pair(&scratch, &mut bed);
     // The session's own clicks are made here and never late: straight out.
     scratch.fill(0.0);
     shared.cues.read(&mut scratch);
@@ -380,13 +506,15 @@ fn mix(out: &mut [f32]) {
         *o += *s;
     }
     let one = shared.one.try_lock().ok().and_then(|one| one.clone());
-    if let Ok(slots) = shared.slots.try_lock() {
-        for (slot, state) in slots.iter() {
-            let cushion = if state.local.load(Ordering::Relaxed) { FROM_HERE_MS } else { FROM_AFAR_MS };
-            read_cushioned(&state.queue, cushion, rate, &mut scratch, surround.is_some().then_some(&mut bed_scratch[..]));
+    let mut alone = vec![0.0f32; if one.is_some() { out.len() } else { 0 }];
+    if let Ok(playing) = shared.playing.try_read() {
+        for sound in playing.iter() {
+            read_cushioned(&sound.queue, sound.cushion, rate, &mut scratch, surround.is_some().then_some(&mut bed_scratch[..]));
             // The one window being recorded by itself: its sound alone, as it is heard.
-            if let Some((_, ring)) = one.as_ref().filter(|(wanted, _)| wanted == slot) {
-                ring.write(&scratch);
+            if one.as_ref().is_some_and(|(slot, _)| sound.slot.load(Ordering::Relaxed) == *slot) {
+                for (o, s) in alone.iter_mut().zip(&scratch) {
+                    *o += *s;
+                }
             }
             for (o, s) in out.iter_mut().zip(&scratch) {
                 *o += *s;
@@ -395,6 +523,9 @@ fn mix(out: &mut [f32]) {
                 *b += *s;
             }
         }
+    }
+    if let Some((_, ring)) = one {
+        ring.write(&alone);
     }
     for o in out.iter_mut() {
         *o = o.clamp(-1.0, 1.0);
@@ -519,47 +650,43 @@ impl Engine {
         self.rate
     }
 
-    pub fn open(&self, slot: Slot, width: Width) {
+    /// How wide its sink is matters on the Deck alone: what is fed here comes as wide as it is.
+    pub fn open(&self, slot: Slot, _width: Width) {
         let Ok(mut slots) = shared().slots.lock() else { return };
         slots.entry(slot).or_insert_with(|| {
             log::info!("spatial audio: opened {}", sink_name(slot));
-            Arc::new(SlotState {
-                queue: Held::new(QUEUE_FRAMES, SURROUND_CHANNELS),
-                render: Mutex::new(None),
-                width: width.layout(),
-                aim: Mutex::new(None),
+            Arc::new(Window {
+                aim: Mutex::default(),
                 muted: AtomicBool::new(false),
-                gain: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
-                peak: AtomicU32::new(0),
-                sounding: AtomicU32::new(0),
-                local: AtomicBool::new(false),
+                gain: AtomicU32::new(1.0f32.to_bits()),
+                fed: Mutex::new(None),
             })
         });
     }
 
     pub fn close(&self, slot: Slot) {
-        if let Ok(mut slots) = shared().slots.lock() {
-            slots.remove(&slot);
-        }
+        let gone = shared().slots.lock().ok().and_then(|mut slots| slots.remove(&slot));
+        // Taken apart once the others may look their windows up again.
+        drop(gone);
     }
 
     pub fn aim(&self, slot: Slot, speakers: Vec<Speaker>, off_axis: f64) {
-        if let Some(state) = shared().slots.lock().ok().and_then(|s| s.get(&slot).cloned()) {
-            if let Ok(mut aim) = state.aim.lock() {
-                *aim = Some((speakers, off_axis));
+        if let Some(window) = window(slot) {
+            if let Ok(mut aim) = window.aim.lock() {
+                *aim = Aim { times: aim.times + 1, speakers, off_axis };
             }
         }
     }
 
     pub fn set_gain(&self, slot: Slot, gain: f32) {
-        if let Some(state) = shared().slots.lock().ok().and_then(|s| s.get(&slot).cloned()) {
-            state.gain.store(gain.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
+        if let Some(window) = window(slot) {
+            window.gain.store(gain.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
         }
     }
 
     pub fn set_muted(&self, slot: Slot, muted: bool) {
-        if let Some(state) = shared().slots.lock().ok().and_then(|s| s.get(&slot).cloned()) {
-            state.muted.store(muted, Ordering::Relaxed);
+        if let Some(window) = window(slot) {
+            window.muted.store(muted, Ordering::Relaxed);
         }
     }
 
@@ -569,26 +696,22 @@ impl Engine {
 
     pub fn set_directness(&self, directness: Directness) {
         *shared().directness.lock().unwrap() = directness;
-        if let Ok(slots) = shared().slots.lock() {
-            for state in slots.values() {
-                if let Ok(mut render) = state.render.lock() {
-                    if let Some(render) = render.as_mut() {
-                        render.set_directness(directness);
-                    }
-                }
-            }
-        }
     }
 
+    /// What plays in a window, of all its players the loudest and the widest.
     pub fn status(&self, slot: Slot) -> Option<Status> {
-        let state = shared().slots.lock().ok()?.get(&slot).cloned()?;
-        let render = state.render.lock().ok()?;
+        let window = window(slot)?;
+        let playing = shared().playing.read().ok()?;
+        let its = || playing.iter().filter(|sound| sound.slot.load(Ordering::Relaxed) == slot);
+        // One that has stopped is not sounding, whatever the last of it was.
+        let heard = || its().filter(|sound| sound.queue.waits());
+        let widest = |layouts: &mut dyn Iterator<Item = u32>| layouts.filter_map(layout_from_code).max_by_key(|layout| layout.count());
         Some(Status {
-            layout: render.as_ref().map(|r| r.layout()).or(Some(state.width)).filter(|_| render.is_some()),
-            sounding: layout_from_code(state.sounding.load(Ordering::Relaxed)),
-            peak: f32::from_bits(state.peak.load(Ordering::Relaxed)),
-            muted: state.muted.load(Ordering::Relaxed),
-            gain: f32::from_bits(state.gain.load(Ordering::Relaxed)),
+            layout: widest(&mut its().map(|sound| sound.layout.load(Ordering::Relaxed))),
+            sounding: widest(&mut heard().map(|sound| sound.sounding.load(Ordering::Relaxed))),
+            peak: heard().map(|sound| f32::from_bits(sound.peak.load(Ordering::Relaxed))).fold(0.0, f32::max),
+            muted: window.muted.load(Ordering::Relaxed),
+            gain: f32::from_bits(window.gain.load(Ordering::Relaxed)),
         })
     }
 
@@ -624,23 +747,44 @@ pub type Sink = Box<dyn FnMut(&[i16]) + Send>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stage::Channel;
+    use crate::stage::{place, Channel, Stage};
+    use std::sync::MutexGuard;
 
-    /// Ten milliseconds, in frames: so much is fed and asked for at a time.
-    const PIECE: usize = 480;
+    /// A millisecond, in frames, and ten of them: so much is fed at a time.
+    const MS: usize = 48;
+    const PIECE: usize = 10 * MS;
 
-    /// There is one output, which every test's sound is mixed into: so one test at a time.
-    static ALONE: Mutex<()> = Mutex::new(());
+    /// The engine, for one test at a time: there is one output, which every test's sound is mixed into.
+    fn alone() -> (Engine, MutexGuard<'static, ()>) {
+        static ONE: Mutex<()> = Mutex::new(());
+        let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+        // What the last one has left.
+        shared().slots.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        shared().playing.write().unwrap_or_else(PoisonError::into_inner).clear();
+        *shared().head.lock().unwrap_or_else(PoisonError::into_inner) = OneHead::of(Box::new(crate::Panner::new(48_000)));
+        record_slot(None);
+        record_surround(None);
+        let engine = Engine { rate: 48_000 };
+        engine.set_directness(Directness::default());
+        (engine, one)
+    }
+
+    /// What is played next, so many frames of it.
+    fn played(frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        mix(&mut out);
+        out
+    }
 
     /// One window's sound, and what is heard of it.
-    struct Window {
+    struct Fed {
         slot: Slot,
         feed: fn(Option<Slot>, &[i16], usize),
         /// What a recording has of it, as speakers.
         surround: Arc<Ring>,
     }
 
-    impl Window {
+    impl Fed {
         /// So many pieces of its sound arrive, the first with a click at its start or not.
         fn arrives(&self, pieces: usize, click: bool) {
             for piece in 0..pieces {
@@ -675,16 +819,14 @@ mod tests {
 
     #[test]
     fn a_sound_is_back_where_it_was_after_a_link_or_an_output_that_stood_still() {
-        // One test for both kinds of sound: there is one output, which all of it is mixed into.
-        let _alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let engine = Engine { rate: 48_000 };
+        let (engine, _one) = alone();
         let surround = Arc::new(Ring::new(48_000 * SURROUND_CHANNELS));
         record_surround(Some(surround.clone()));
         for (slot, feed, (ahead, most)) in [(1, feed as fn(_, &_, _), FROM_AFAR_MS), (2, feed_local, FROM_HERE_MS)] {
             engine.open(slot, Width::Stereo);
             let at = |channel, y: f64| Speaker { channel, direction: Some(glam::DVec3::new(1.0, y, 0.0).normalize()) };
             engine.aim(slot, vec![at(Channel::FrontLeft, 0.3), at(Channel::FrontRight, -0.3)], 0.0);
-            let window = Window { slot, feed, surround: surround.clone() };
+            let window = Fed { slot, feed, surround: surround.clone() };
             window.plays(100, true);
             let before = window.late();
             assert!((ahead - 10..=ahead + 10).contains(&before), "{before} ms late");
@@ -701,38 +843,289 @@ mod tests {
             }
             engine.close(slot);
         }
-        record_surround(None);
     }
 
     #[test]
-    fn every_sound_is_heard_with_the_one_head_there_is() {
-        /// A head that says which directions it was asked for: to open one takes a quarter of a second.
-        struct Asked(Arc<Mutex<Vec<glam::DVec3>>>);
+    fn every_sound_of_a_window_goes_with_it_and_is_heard_with_the_one_head_there_is() {
+        /// A head that says how often it was asked for a direction: to open one takes a quarter of a second.
+        struct Asked(Arc<AtomicU32>);
         impl Spatialise for Asked {
-            fn ears_into(&self, direction: glam::DVec3, out: &mut Ears) {
-                self.0.lock().unwrap().push(direction);
+            fn ears_into(&self, _: glam::DVec3, out: &mut Ears) {
+                self.0.fetch_add(1, Ordering::Relaxed);
                 out.blank(1);
             }
             fn taps(&self) -> usize {
                 1
             }
         }
-        let _alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let engine = Engine { rate: 48_000 };
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let before = std::mem::replace(&mut *shared().head.lock().unwrap(), OneHead::of(Box::new(Asked(asked.clone()))));
-        // Two windows, and in one of them a sound that comes to have more channels.
-        for (slot, channels) in [(11, 2), (12, 2), (12, 6)] {
+        let (engine, _one) = alone();
+        let asked = Arc::new(AtomicU32::new(0));
+        *shared().head.lock().unwrap() = OneHead::of(Box::new(Asked(asked.clone())));
+        let mut film = Player::local();
+        let mut chime = Player::local();
+        let mut plays = |slot: Slot, yaw: f64, channels: usize| {
             engine.open(slot, Width::Full);
-            let place = crate::stage::Stage { yaw: slot as f64, pitch: 0.0, half_width: 0.3 };
-            engine.aim(slot, crate::stage::place(Layout::Surround714, &place, glam::DQuat::IDENTITY), 0.0);
-            asked.lock().unwrap().clear();
-            feed_local(Some(slot), &vec![0; PIECE * channels], channels);
-            // All but the one that has no direction.
-            assert_eq!(asked.lock().unwrap().len(), if channels == 6 { 5 } else { channels }, "{channels} channels in window {slot}");
+            engine.aim(slot, place(Layout::Surround714, &Stage { yaw, pitch: 0.0, half_width: 0.3 }, glam::DQuat::IDENTITY), 0.0);
+            film.feed(Some(slot), &vec![0; PIECE * channels], channels);
+            chime.feed(Some(slot), &[0; PIECE], 1);
+            feed_local(Some(slot), &[0; PIECE * 2], 2);
+            asked.swap(0, Ordering::Relaxed)
+        };
+        // The film's two channels, the one of a chime, and two that are fed for the window as a whole.
+        assert_eq!(plays(1, 0.0, 2), 5);
+        assert_eq!(plays(1, 0.0, 2), 0, "nothing has moved");
+        assert_eq!(plays(1, 0.5, 2), 5, "the window has");
+        // All of six channels but the one that has no direction.
+        assert_eq!(plays(1, 0.5, 6), 5, "the film has others");
+        assert_eq!(plays(2, 1.0, 6), 5 + 1 + 2, "they are in another window");
+    }
+
+    /// What is heard of a piece: its first frame and its last, counted from the beginning, and how many.
+    #[derive(Clone, Copy, Default)]
+    struct Heard {
+        first: usize,
+        last: usize,
+        frames: usize,
+    }
+
+    /// Two players of one window, each of which hands over a piece at each of these moments, and an output
+    /// that asks for so many frames at a time: what is heard of every piece of either.
+    fn heard_of(asks: usize, moments: [&[usize]; 2]) -> [Vec<Heard>; 2] {
+        let (engine, _one) = alone();
+        engine.open(1, Width::Full);
+        // As it comes, so that the first is heard on the left alone and the second on the right, and every
+        // frame says which piece it is of.
+        engine.set_directness(Directness::PLAIN);
+        let mut players = [Player::local(), Player::local()];
+        let mut heard = moments.map(|its| vec![Heard::default(); its.len()]);
+        let mut given = [0; 2];
+        let until = moments.iter().filter_map(|its| its.last()).max().unwrap() + 400 * MS;
+        for now in (0..until).step_by(asks) {
+            for (side, player) in players.iter_mut().enumerate() {
+                while moments[side].get(given[side]).is_some_and(|at| *at <= now) {
+                    given[side] += 1;
+                    let pcm: Vec<i16> = (0..PIECE * 2).map(|n| if n % 2 == side { given[side] as i16 } else { 0 }).collect();
+                    player.feed(Some(1), &pcm, 2);
+                }
+            }
+            for (n, sample) in played(asks).into_iter().enumerate() {
+                let (at, piece) = (now + n / 2, (sample * 32768.0).round() as usize);
+                if let Some(heard) = piece.checked_sub(1).map(|piece| &mut heard[n % 2][piece]) {
+                    *heard = Heard { first: if heard.frames == 0 { at } else { heard.first }, last: at, frames: heard.frames + 1 };
+                }
+            }
         }
-        *shared().head.lock().unwrap() = before;
-        engine.close(11);
-        engine.close(12);
+        heard
+    }
+
+    /// The moments a player hands over ten milliseconds at, from one time to another, in milliseconds: each
+    /// up to three late, as they are.
+    fn steady(from: usize, to: usize) -> impl Iterator<Item = usize> {
+        (from * MS + 131..to * MS).step_by(PIECE).enumerate().map(|(n, at)| at + n * 7919 % (3 * MS))
+    }
+
+    /// Of a sound that was handed over at these moments every piece is heard whole, without a hole before it
+    /// where it did not pause, and as late as its cushion is and no later.
+    fn is_whole(what: &str, asks: usize, moments: &[usize], heard: &[Heard]) {
+        let most = (FROM_HERE_MS.0 + 3) * MS + asks;
+        for (n, (at, piece)) in moments.iter().zip(heard).enumerate() {
+            let what = || format!("{what}, {asks} frames at a time: piece {n}, handed over after {} ms,", at / MS);
+            assert_eq!((piece.frames, piece.last + 1 - piece.first), (PIECE, PIECE), "{} is not whole", what());
+            assert!(piece.first - at <= most, "{} is heard {} ms later", what(), (piece.first - at) / MS);
+            if n > 0 && at - moments[n - 1] < 20 * MS {
+                assert_eq!(piece.first - heard[n - 1].last, 1, "{} has a hole before it", what());
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_that_stops_makes_no_hole_in_another_of_its_window() {
+        // The phone asks for a burst at a time, the Mac for a block of its device.
+        for asks in [96, 256, 512, 960] {
+            let film: Vec<usize> = steady(0, 6000).collect();
+            let blips: Vec<usize> = (0..6).flat_map(|n| steady(n * 1000 + 207, n * 1000 + 507)).collect();
+            let paused: Vec<usize> = (0..3).flat_map(|n| steady(n * 2000, n * 2000 + 1200)).collect();
+            for (what, one, other) in [
+                ("another stops once", film.clone(), steady(1003, 2003).collect()),
+                ("another stops again and again", film.clone(), blips),
+                ("the film pauses and goes on", paused, film.clone()),
+                ("another is there and says nothing", film, Vec::new()),
+            ] {
+                let heard = heard_of(asks, [&one, &other]);
+                is_whole(what, asks, &one, &heard[0]);
+                is_whole(&format!("{what}, the other"), asks, &other, &heard[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_that_is_held_up_takes_nothing_from_another_and_little_is_lost_of_its_own() {
+        for asks in [96, 256, 512, 960] {
+            for held_up in [20, 50, 100, 200, 400] {
+                let film: Vec<usize> = steady(0, 4000).collect();
+                // For so long it hands nothing over, and then all that it missed.
+                let late: Vec<usize> = steady(0, 4000).map(|at| if (1000 * MS..(1000 + held_up) * MS).contains(&at) { (1000 + held_up) * MS } else { at }).collect();
+                let [film_heard, heard] = heard_of(asks, [&film, &late]);
+                is_whole("another is held up", asks, &film, &film_heard);
+                // Of the one itself nothing is left out that is not too late, and it is never later than that.
+                let lost = heard.iter().map(|piece| PIECE - piece.frames).sum::<usize>();
+                let (ahead, most) = (FROM_HERE_MS.0 * MS, FROM_HERE_MS.1 * MS);
+                assert!(lost <= if held_up * MS <= most { 0 } else { held_up * MS - ahead + PIECE }, "{lost} frames lost of {held_up} ms");
+                for (at, piece) in late.iter().zip(&heard).filter(|(_, piece)| piece.frames > 0) {
+                    assert!(piece.first - at <= most + asks, "{} ms late after {held_up} ms, {asks} at a time", (piece.first - at) / MS);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_sound_of_a_window_is_heard_as_it_is_alone() {
+        // Of whatever layouts: nothing of either changes as the other comes and goes.
+        let noise = |piece: usize, channels: usize| -> Vec<i16> {
+            (0..PIECE * channels).map(|n| ((n + piece * 7 + 1) * 48_271 % 9_973) as i16 - 4_986).collect()
+        };
+        for channels in [1, 2, 6, 8, 10, 12] {
+            // As ears hear it, and after that as a recording has it, as speakers.
+            let hear = |one: bool, other: bool| -> Vec<f32> {
+                let (engine, _one) = alone();
+                let surround = Arc::new(Ring::new(48_000 * SURROUND_CHANNELS));
+                record_surround(Some(surround.clone()));
+                engine.open(1, Width::Full);
+                let at = Stage { yaw: 0.7, pitch: 0.2, half_width: 0.3 };
+                engine.aim(1, place(Layout::Surround714, &at, glam::DQuat::IDENTITY), 0.7);
+                let mut players = [Player::local(), Player::local()];
+                let mut heard = Vec::new();
+                for piece in 0..30 {
+                    if one {
+                        players[0].feed(Some(1), &noise(piece, 2), 2);
+                    }
+                    if other && (8..16).contains(&piece) {
+                        players[1].feed(Some(1), &noise(piece, channels), channels);
+                    }
+                    heard.extend(played(PIECE));
+                }
+                let mut speakers = vec![0.0; 30 * PIECE * SURROUND_CHANNELS];
+                surround.read(&mut speakers);
+                heard.extend(speakers);
+                heard
+            };
+            let (one, other, both) = (hear(true, false), hear(false, true), hear(true, true));
+            for (ears, speakers) in [&one, &other].map(|sound| sound.split_at(30 * PIECE * 2)) {
+                assert!([ears, speakers].iter().all(|all| all.iter().any(|v| v.abs() > 0.05)), "{channels} channels are heard");
+            }
+            let apart = one.iter().zip(&other).zip(&both).map(|((one, other), both)| (one + other - both).abs()).fold(0.0, f32::max);
+            assert!(apart < 1e-5, "{channels} channels beside two: {apart} apart");
+        }
+    }
+
+    #[test]
+    fn a_window_shows_the_loudest_and_the_widest_of_what_sounds_in_it() {
+        let (engine, _one) = alone();
+        engine.open(1, Width::Full);
+        let (mut film, mut blip) = (Player::local(), Player::local());
+        let shown = |engine: &Engine| engine.status(1).map(|status| ((status.peak * 32768.0) as i32, status.sounding, status.layout)).unwrap();
+        assert_eq!(shown(&engine), (0, None, None));
+        for piece in 0..12 {
+            if piece < 8 {
+                film.feed(Some(1), &[500; PIECE * 2], 2);
+            }
+            if piece < 4 {
+                blip.feed(Some(1), &[9_000; PIECE * 6], 6);
+            }
+            played(PIECE);
+            match piece {
+                0..4 => assert_eq!(shown(&engine), (9_000, Some(Layout::Surround51), Some(Layout::Surround51))),
+                // It has been heard to its end.
+                7 => assert_eq!(shown(&engine), (500, Some(Layout::Stereo), Some(Layout::Surround51))),
+                11 => assert_eq!(shown(&engine), (0, None, Some(Layout::Surround51))),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_is_heard_where_its_window_is_and_to_its_end() {
+        let (engine, _one) = alone();
+        engine.open(1, Width::Full);
+        engine.open(2, Width::Full);
+        let sounds_in = |slot: Slot| engine.status(slot).is_some_and(|status| status.peak > 0.0);
+        let heard = |pieces: usize| (0..pieces).flat_map(|_| played(PIECE)).filter(|v| *v != 0.0).count();
+        let mut player = Player::local();
+        // It has none yet, then one, then another.
+        for (slot, places) in [(None, [false, false]), (Some(1), [true, false]), (Some(2), [false, true])] {
+            for _ in 0..4 {
+                player.feed(slot, &[1_000; PIECE * 2], 2);
+            }
+            assert_eq!([sounds_in(1), sounds_in(2)], places);
+            assert!(heard(4) >= 4 * PIECE * 2 - 200);
+        }
+        // Its window closes: nothing more of it is heard, until it has another.
+        engine.close(2);
+        heard(4);
+        player.feed(Some(2), &[1_000; PIECE * 2], 2);
+        assert_eq!(heard(8), 0);
+        // Many of them come and go: each is heard to its end, and nothing of any stays but the last.
+        drop(player);
+        for _ in 0..20 {
+            let mut blip = Player::local();
+            blip.feed(None, &[1_000; PIECE * 2], 2);
+            drop(blip);
+            assert_eq!(heard(8), PIECE * 2);
+        }
+        assert_eq!(shared().playing.read().unwrap().len(), 1);
+        // Nor where there is no output that they could be heard from.
+        for _ in 0..20 {
+            Player::local().feed(None, &[1_000; PIECE * 2], 2);
+        }
+        std::thread::sleep(Duration::from_millis(1_100));
+        let _player = Player::local();
+        assert_eq!(shared().playing.read().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_recording_of_one_window_has_all_that_sounds_in_it_and_nothing_else() {
+        let (engine, _one) = alone();
+        engine.set_directness(Directness::PLAIN);
+        let (window, surround) = (Arc::new(Ring::new(48_000)), Arc::new(Ring::new(48_000 * SURROUND_CHANNELS)));
+        record_slot(Some((1, window.clone())));
+        record_surround(Some(surround.clone()));
+        engine.open(1, Width::Full);
+        engine.open(2, Width::Full);
+        // Two in the one, one in another, and one that has no window yet.
+        let mut players = [(Some(1), 1_000), (Some(1), 2_000), (Some(2), 4_000), (None, 8_000)].map(|(slot, loud)| (Player::local(), slot, loud));
+        let mut heard = Vec::new();
+        for _ in 0..10 {
+            for (player, slot, loud) in &mut players {
+                player.feed(*slot, &[*loud; PIECE * 2], 2);
+            }
+            heard = played(PIECE);
+        }
+        let recorded = |ring: &Ring, channels: usize| {
+            let mut all = vec![0.0; 10 * PIECE * channels];
+            assert_eq!(ring.read(&mut all), 0, "it has a gap");
+            all.split_off(9 * PIECE * channels)
+        };
+        let is = |sound: &[f32], loud: f32| sound.iter().all(|v| (v * 32_768.0 - loud).abs() < 0.1);
+        assert!(is(&heard, 15_000.0));
+        assert!(is(&recorded(&window, 2), 3_000.0));
+        // As speakers, what has no place is the front pair, and what is not aimed yet is not in it.
+        for speakers in recorded(&surround, SURROUND_CHANNELS).chunks(SURROUND_CHANNELS) {
+            assert!(is(&speakers[..2], 8_000.0) && is(&speakers[2..], 0.0));
+        }
+    }
+
+    #[test]
+    fn what_the_room_does_with_its_windows_makes_no_hole() {
+        // It looks at every window's sound and aims it with every picture, and each piece finds its window.
+        let (engine, _one) = alone();
+        engine.open(1, Width::Full);
+        let mut player = Player::local();
+        for piece in 0..10 {
+            player.feed(Some(1), &[1_000; PIECE * 2], 2);
+            let _windows = shared().slots.lock().unwrap();
+            let _looking = shared().playing.read().unwrap();
+            let heard = played(PIECE);
+            assert!(piece < 3 || heard.iter().all(|v| *v != 0.0), "a hole in piece {piece}");
+        }
     }
 }

@@ -40,3 +40,6 @@ required-features = ["server"]
 [features]
 default = []
 server = ["dep:pipewire"]
+# The phone's and the Mac's engine on Linux too, beside the other and with nothing at its end: for the
+# tests of what hands it sound. Never in a program.
+fed = []

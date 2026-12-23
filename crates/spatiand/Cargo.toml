@@ -58,6 +58,11 @@ resvg = "0.51"
 usvg = "0.51"
 tiny-skia = "0.12"
 
+[dev-dependencies]
+# The phone's and the Mac's audio engine beside the Deck's, for the tests of what hands it an
+# application's sound (`own.rs`'s `sound`), which is built on Linux for them alone.
+spatiand-audio = { path = "../spatiand-audio", features = ["fed"] }
+
 [dependencies.smithay]
 version = "0.7"
 default-features = false

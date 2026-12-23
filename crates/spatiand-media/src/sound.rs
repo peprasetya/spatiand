@@ -396,7 +396,7 @@ impl Sound {
             .name("film-to-room".into())
             .spawn(move || {
                 // As the Deck's writer does, heard about this much after it is written. The
-                // session waits for no feed that has stopped sending (own.rs `STILL_SOUNDING`).
+                // session waits for no player: one that writes nothing holds up no other (own.rs).
                 const BEHIND: Duration = Duration::from_millis(60);
                 let mut bytes = Vec::new();
                 write_on_clock(&feed, &wake, &stopped, channels, rate, BEHIND, |block| {

@@ -581,36 +581,36 @@ pub fn xr_runtime_environment() -> Vec<(String, String)> {
 /// bytes), the window's (the same; empty to drop the route), on a connection of its own. A
 /// feed follows its route as it changes, so a tab's sound moves with the tab.
 ///
-/// Not on the Deck, where an application plays into its window's PipeWire sink.
-#[cfg(any(target_os = "macos", target_os = "android"))]
+/// Not on the Deck, where an application plays into its window's PipeWire sink. (It is built on
+/// Linux too, for its tests alone.)
+#[cfg(any(target_os = "macos", target_os = "android", test))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub mod sound {
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{HashMap, HashSet};
     use std::io::Read;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
 
-    use spatiand_audio::server::Slot;
+    #[cfg(not(target_os = "linux"))]
+    use spatiand_audio::server as engine;
+    /// The phone's and the Mac's, with nothing at its end.
+    #[cfg(target_os = "linux")]
+    use spatiand_audio::server_fed as engine;
+
+    use engine::Slot;
 
     /// Each name sound comes with (an application's instance, or a window of it: see
-    /// `set_sound_key`), what is waiting from each connection under it, and the slot of its
-    /// window once that is known.
+    /// `set_sound_key`), the connections it comes on, and the slot of its window once that is
+    /// known.
     ///
-    /// More than one connection may hand sound over under one name -- a browser's own player and
-    /// its engine's -- and a window has one place in the room: what they send is added together
-    /// here, a hundredth of a second at a time, before it is placed, so that the HRTF hears one
-    /// sound of one layout and not two taking turns.
+    /// More than one connection may hand sound over under one name: a film and the blips of the
+    /// page around it, a browser's own player and its engine's. Each is a player of its own to
+    /// the engine, which adds them together as they are heard: none is waited for.
     #[derive(Default)]
     struct Named {
-        feeds: HashMap<u64, Feed>,
+        feeds: HashSet<u64>,
         slot: Option<Slot>,
-    }
-
-    struct Feed {
-        channels: usize,
-        waiting: VecDeque<i16>,
-        /// When it last sent: one that has not for a while is not waited for.
-        heard: std::time::Instant,
     }
 
     fn senders() -> &'static Mutex<HashMap<String, Named>> {
@@ -628,79 +628,14 @@ pub mod sound {
         routes().lock().unwrap().get(name).cloned().unwrap_or_else(|| name.to_string())
     }
 
-    /// How long a feed that has stopped sending is still waited for before the others go on.
-    const STILL_SOUNDING: std::time::Duration = std::time::Duration::from_millis(60);
-
-    /// Each channel count the room places, by its channels' names, in order.
-    fn names(channels: usize) -> &'static [&'static str] {
-        match channels {
-            1 => &["MONO"],
-            2 => &["FL", "FR"],
-            6 => &["FL", "FR", "FC", "LFE", "RL", "RR"],
-            8 => &["FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR"],
-            10 => &["FL", "FR", "FC", "LFE", "RL", "RR", "TFL", "TFR", "TRL", "TRR"],
-            _ => &["FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR", "TFL", "TFR", "TRL", "TRR"],
-        }
-    }
-
-    /// The fewest channels that hold every feed's.
-    fn covering(counts: impl Iterator<Item = usize>) -> usize {
-        let counts: Vec<usize> = counts.collect();
-        let holds = |layout: usize, feed: usize| {
-            let have = names(layout);
-            names(feed).iter().all(|n| have.contains(n) || (*n == "MONO" && have.contains(&"FL")))
-        };
-        [1, 2, 6, 8, 10, 12].into_iter().find(|&layout| counts.iter().all(|&c| holds(layout, c))).unwrap_or(12)
-    }
-
-    /// A hundredth of a second of every feed under a name, added together: its samples and
-    /// channel count; `None` until there is that much to give. With more than one feed, it is
-    /// given once every feed still sounding has its hundredth -- two players at once are each
-    /// heard whole, not one in pieces -- while one that has stopped sending (an engine's tap
-    /// with nothing playing, a paused page) holds nothing up; one that falls a tenth of a second
-    /// behind the others is not waited for either.
-    fn mixed(named: &mut Named, frames: usize) -> Option<(Vec<i16>, usize)> {
-        if named.feeds.len() > 1 {
-            let full = |f: &Feed| f.waiting.len() >= frames * f.channels;
-            let anyone = named.feeds.values().any(full);
-            let far_ahead = named.feeds.values().any(|f| f.waiting.len() >= 8 * frames * f.channels);
-            let waited_for = named.feeds.values().all(|f| full(f) || f.heard.elapsed() > STILL_SOUNDING);
-            if !anyone || !(waited_for || far_ahead) {
-                return None;
+    /// This connection sends nothing under that name any more. The name goes with its last one.
+    fn leave(all: &mut HashMap<String, Named>, name: &str, feed: u64) {
+        if let Some(named) = all.get_mut(name) {
+            named.feeds.remove(&feed);
+            if named.feeds.is_empty() {
+                all.remove(name);
             }
         }
-        if named.feeds.len() == 1 {
-            let feed = named.feeds.values_mut().next()?;
-            let n = frames * feed.channels;
-            if feed.waiting.len() < n {
-                return None;
-            }
-            return Some((feed.waiting.drain(..n).collect(), feed.channels));
-        }
-        let channels = covering(named.feeds.values().map(|f| f.channels));
-        let to_names = names(channels);
-        let mut out = vec![0f32; frames * channels];
-        for feed in named.feeds.values_mut() {
-            let own = feed.channels;
-            let n = (frames * own).min(feed.waiting.len() / own * own);
-            let taken: Vec<i16> = feed.waiting.drain(..n).collect();
-            let to: Vec<Vec<(usize, f32)>> = names(own)
-                .iter()
-                .map(|n| match to_names.iter().position(|m| m == n) {
-                    Some(i) => vec![(i, 1.0)],
-                    None if *n == "MONO" && channels >= 2 => vec![(0, std::f32::consts::FRAC_1_SQRT_2), (1, std::f32::consts::FRAC_1_SQRT_2)],
-                    None => Vec::new(),
-                })
-                .collect();
-            for (f, frame) in taken.chunks_exact(own).enumerate() {
-                for (c, v) in frame.iter().enumerate() {
-                    for &(i, gain) in &to[c] {
-                        out[f * channels + i] += *v as f32 * gain;
-                    }
-                }
-            }
-        }
-        Some((out.into_iter().map(|v| v.clamp(-32768.0, 32767.0) as i16).collect(), channels))
     }
 
     pub fn socket_path() -> Option<std::path::PathBuf> {
@@ -754,7 +689,8 @@ pub mod sound {
         // Heard under its route, if it has one, and followed as that changes.
         let mut app = routed(&own);
         log::info!("sound from {own}: {channels} channels, heard as {app}");
-        senders().lock().unwrap().entry(app.clone()).or_default().feeds.insert(me, Feed { channels, waiting: VecDeque::new(), heard: std::time::Instant::now() });
+        senders().lock().unwrap().entry(app.clone()).or_default().feeds.insert(me);
+        let mut player = engine::Player::local();
         // A hundredth of a second at a time, as it comes.
         const FRAMES: usize = 480;
         let mut bytes = vec![0u8; FRAMES * channels * 2];
@@ -774,94 +710,97 @@ pub mod sound {
                     (peak, blocks) = (0, 0);
                 }
             }
-            // Queued under the name, and as much handed over as there is to give.
-            let out = {
+            // Heard at once, and where its name's window is by now.
+            let slot = {
                 let now = routed(&own);
                 let mut all = senders().lock().unwrap();
                 if now != app {
                     // The tab moved to another window: so does its sound.
-                    let moved = all.get_mut(&app).and_then(|named| named.feeds.remove(&me));
-                    if all.get(&app).is_some_and(|named| named.feeds.is_empty()) {
-                        all.remove(&app);
-                    }
-                    let feed = moved.unwrap_or(Feed { channels, waiting: VecDeque::new(), heard: std::time::Instant::now() });
-                    all.entry(now.clone()).or_default().feeds.insert(me, feed);
+                    leave(&mut all, &app, me);
+                    all.entry(now.clone()).or_default().feeds.insert(me);
                     log::info!("sound from {own} is now heard as {now}");
                     app = now;
                 }
-                let Some(named) = all.get_mut(&app) else { continue };
-                if let Some(feed) = named.feeds.get_mut(&me) {
-                    feed.heard = std::time::Instant::now();
-                    feed.waiting.extend(pcm.iter().copied());
-                    // Never more than a tenth of a second behind: a feed that runs ahead of
-                    // the one setting the pace loses its oldest.
-                    let most = FRAMES * 10 * feed.channels;
-                    if feed.waiting.len() > most {
-                        let extra = feed.waiting.len() - most;
-                        feed.waiting.drain(..extra);
-                    }
-                }
-                let mut out = Vec::new();
-                while let Some((pcm, ch)) = mixed(named, FRAMES) {
-                    out.push((pcm, ch, named.slot));
-                }
-                out
+                all.get(&app).and_then(|named| named.slot)
             };
-            for (pcm, ch, slot) in out {
-                spatiand_audio::server::feed_local(slot, &pcm, ch);
-            }
+            player.feed(slot, &pcm, channels);
         };
-        {
-            let mut all = senders().lock().unwrap();
-            if let Some(named) = all.get_mut(&app) {
-                named.feeds.remove(&me);
-                if named.feeds.is_empty() {
-                    all.remove(&app);
-                }
-            }
-        }
+        leave(&mut senders().lock().unwrap(), &app, me);
         log::info!("sound from {own} has ended ({ended})");
     }
 
-    #[cfg(test)]
+    /// On Linux, where the engine has nothing at its end.
+    #[cfg(all(test, target_os = "linux"))]
     mod tests {
         use super::*;
+        use engine::{Engine, Head, Width};
+        use std::io::Write;
+        use std::time::{Duration, Instant};
 
-        fn feed(channels: usize, samples: usize, value: i16) -> Feed {
-            Feed { channels, waiting: std::iter::repeat_n(value, samples * channels).collect(), heard: std::time::Instant::now() }
+        /// A connection of an application's, as `listen` takes one, and what it says first.
+        fn connects(says: &[&[u8]]) -> UnixStream {
+            let (mut its, ours) = UnixStream::pair().unwrap();
+            std::thread::spawn(move || serve(ours));
+            its.write_all(&says.concat()).unwrap();
+            its
+        }
+
+        /// A stereo sound that comes under this name.
+        fn sound(name: &str) -> UnixStream {
+            let (channels, rate, length) = (2u16.to_le_bytes(), 48_000u32.to_le_bytes(), (name.len() as u16).to_le_bytes());
+            let stream = connects(&[b"SPSN", &channels, &rate, &length, name.as_bytes()]);
+            until("its name is known", || senders().lock().unwrap().contains_key(name));
+            stream
+        }
+
+        /// A hundredth of a second of a sound, so loud.
+        fn sends(stream: &mut UnixStream, loud: i16) {
+            stream.write_all(&loud.to_le_bytes().repeat(480 * 2)).unwrap();
+        }
+
+        fn until(what: &str, is_so: impl Fn() -> bool) {
+            let began = Instant::now();
+            while !is_so() {
+                assert!(began.elapsed() < Duration::from_secs(10), "not after ten seconds: {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// How loud the last of a window's sound was, as it was sent.
+        fn loud(engine: &Engine, slot: Slot) -> i16 {
+            (engine.status(slot).unwrap().peak * 32768.0) as i16
         }
 
         #[test]
-        fn one_feed_that_sends_nothing_holds_nothing_up() {
-            let mut named = Named::default();
-            let mut quiet = feed(2, 0, 0);
-            quiet.heard -= STILL_SOUNDING * 2;
-            named.feeds.insert(1, quiet);
-            named.feeds.insert(2, feed(2, 480, 1000));
-            let (pcm, channels) = mixed(&mut named, 480).expect("the sounding one sets the pace");
-            assert_eq!((pcm.len(), channels), (960, 2));
-            assert!(pcm.iter().all(|s| *s == 1000));
-        }
-
-        #[test]
-        fn two_sounding_feeds_are_each_heard_whole() {
-            let mut named = Named::default();
-            named.feeds.insert(1, feed(2, 480, 1000));
-            named.feeds.insert(2, feed(2, 200, 100));
-            assert!(mixed(&mut named, 480).is_none(), "the second, still sending, is waited for");
-            named.feeds.get_mut(&2).unwrap().waiting.extend(std::iter::repeat_n(100, 280 * 2));
-            let (pcm, _) = mixed(&mut named, 480).unwrap();
-            assert!(pcm.iter().all(|s| *s == 1100), "both whole, added together");
-        }
-
-        #[test]
-        fn mono_and_stereo_are_added_into_stereo() {
-            let mut named = Named::default();
-            named.feeds.insert(1, feed(1, 960, 1000));
-            named.feeds.insert(2, feed(2, 960, 100));
-            let (pcm, channels) = mixed(&mut named, 480).unwrap();
-            assert_eq!(channels, 2);
-            assert_eq!(pcm[0], 100 + (1000.0 * std::f32::consts::FRAC_1_SQRT_2) as i16);
+        fn a_sound_is_handed_on_as_it_comes_whoever_else_sends_under_its_name() {
+            let engine = Engine::start(48_000, Head::Reasoned, Default::default());
+            engine.open(1, Width::Full);
+            engine.open(2, Width::Full);
+            // A film, and beside it one that has sounded and is still there, and one that never did.
+            let mut film = sound("id.prasetya.spatiand.film");
+            let mut blip = sound("id.prasetya.spatiand.film");
+            let silent = sound("id.prasetya.spatiand.film");
+            until("it waits for a window", || waiting() == ["id.prasetya.spatiand.film"]);
+            assign("id.prasetya.spatiand.film", 1);
+            sends(&mut blip, 1);
+            // Each piece is with the engine before there is a next.
+            for piece in 2..20 {
+                sends(&mut film, piece);
+                until("the piece is there", || loud(&engine, 1) == piece);
+            }
+            // Its tab goes to another window, and it with it; the other stays.
+            let (from, to) = ("id.prasetya.spatiand.film", "id.prasetya.spatiand.film/window2");
+            let mut other = sound(to);
+            assign(to, 2);
+            sends(&mut other, 1);
+            let length = |name: &str| (name.len() as u16).to_le_bytes();
+            let _route = connects(&[b"SPRT", &length(from), from.as_bytes(), &length(to), to.as_bytes()]);
+            until("it is routed", || routed(from) == to);
+            sends(&mut film, 100);
+            until("it is heard in the other window", || loud(&engine, 2) == 100);
+            // Nobody is left under a name once all have gone.
+            drop((film, blip, silent, other));
+            until("all have gone", || senders().lock().unwrap().is_empty());
         }
     }
 
@@ -893,9 +832,8 @@ pub mod sound {
     /// Hear sound sent under `feed` as `to`'s, or under its own name again (`None`): what an
     /// application's own `SPRT` does, done by the room for a name nothing routes -- SpatiMesh's
     /// tabs before they are routed to their windows (`spatimesh-chromium`), heard as its newest
-    /// window's. Heard *as* that window's, not merely placed at its slot: its sound is then added
-    /// to that window's other tabs' rather than written into the same slot beside them, where
-    /// the two took turns, and it follows when that window goes.
+    /// window's. Heard *as* that window's, not merely placed at its slot: so it follows when that
+    /// window goes.
     pub fn route(feed: &str, to: Option<&str>) {
         let mut routes = routes().lock().unwrap();
         let before = routes.get(feed).cloned();
