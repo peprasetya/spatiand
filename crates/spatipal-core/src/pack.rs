@@ -1011,9 +1011,12 @@ impl Pack {
     }
 
     /// How long ago its look was kept: how long it has held what it holds, at the least, for a
-    /// SpatiPal just started.
+    /// SpatiPal just started. **Kept at a time ahead of this machine's clock, it was kept just
+    /// now** (2026-12-23): a share's server stamps a file a few milliseconds ahead of this
+    /// machine, a file synced from another may be ahead by more, and such a look was taken for
+    /// none kept -- a pose held was let go at once, as one held since another day.
     pub fn look_kept(&self) -> Option<Duration> {
-        std::fs::metadata(self.dir.join("look.json")).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok())
+        std::fs::metadata(self.dir.join("look.json")).and_then(|m| m.modified()).ok().map(|at| at.elapsed().unwrap_or_default())
     }
 
     fn keep_look(&self) {
@@ -1425,6 +1428,27 @@ mod tests {
         assert!(p.apply(&json!({"skin_colour": "#000000"})).is_err());
         assert!(p.apply(&json!({})).is_err());
         assert_eq!(p.look, Look::default());
+    }
+
+    /// **A look kept at a time ahead of this machine's clock was kept just now**, not never: a
+    /// share's server stamps a file ahead of this machine, and read at once such a look was
+    /// taken for none kept (`a_pose_of_its_own_is_offered_checked_kept_and_told` failed with the
+    /// folder for what is temporary on the share, 2026-12-23).
+    #[test]
+    fn a_look_kept_by_a_clock_ahead_of_this_one_was_kept_just_now() {
+        let p = pack(about(), offers());
+        let look = p.dir.join("look.json");
+        std::fs::write(&look, "{}").unwrap();
+        let file = std::fs::File::options().write(true).open(&look).unwrap();
+        file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+        assert_eq!(p.look_kept(), Some(Duration::ZERO));
+        // Kept a minute ago by this clock: a minute ago.
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+        assert!(p.look_kept().is_some_and(|ago| ago >= Duration::from_secs(59) && ago < Duration::from_secs(70)), "{:?}", p.look_kept());
+        // None kept: none.
+        std::fs::remove_file(&look).unwrap();
+        assert_eq!(p.look_kept(), None);
+        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]
