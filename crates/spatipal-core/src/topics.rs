@@ -7,14 +7,18 @@
 //!
 //! A pal has one **everyday** chat ([`main_id`]) for small talk, quick questions and what is
 //! done in the room, and **topics**: its other chats, each about one subject that is worked
-//! on. Before a request is asked, the device asks the host where it belongs
-//! (`link::Up::Route`), the small model says in a word ([`route`]), and the request goes on in
-//! that chat -- with that chat's own history, and no other's. So no conversation grows with
-//! what is not of it, and the model reads little for each request.
+//! on. The small model says in a word where a request belongs ([`route`]), and the request goes
+//! on in that chat -- with that chat's own history, and no other's. So no conversation grows
+//! with what is not of it, and the model reads little for each request.
 //!
-//! One short request (a word or a title back), asked before the answer and not beside it: the
-//! chat the answer is given in decides what the model is given to read. It reads the topics as
-//! their titles and what was asked in them first and last -- nothing is kept or written for it.
+//! One short request (a word or a title back). **Asked beside the answer** since round 3 of the
+//! review of 2026-12-22 (`link::Ask::route`, `brain::Routing`): the device asks at once in the
+//! chat it would go on in, the host asks this as the turn begins, and nothing of the turn is told
+//! until it has answered; a request that belongs elsewhere is dropped unseen and asked again
+//! there. (Asked before the request, by the device, `link::Up::Route` -- still answered for older
+//! devices -- its round trip was before every first word, and an older host never answered it.)
+//! It reads the topics as their titles and what was asked in them first and last -- nothing is
+//! kept or written for it.
 
 use crate::store::Chat;
 use spatiand_voice::hemera::{Hemera, Message};
@@ -72,9 +76,13 @@ fn short(text: &str, most: usize) -> String {
     }
 }
 
-/// A topic in a line: its title, and what the buddy asked in it first and last.
+/// A topic in a line: its title, and what the buddy asked in it first and last. **Every line of
+/// the buddy's, whatever it begins with**, and none of the pal's own turns: those were told by a
+/// '(' at the start and passed over, and the buddy's "(laughs) ..." with them, as Whisper writes
+/// it -- they are told by their own words now (`brain::own_words`), as the turn says it is its own
+/// (`link::Ask::own`), which a chat does not keep (round 3 of the review of 2026-12-22).
 fn line(n: usize, chat: &Chat) -> String {
-    let asked: Vec<&str> = chat.said.iter().filter(|s| s.role == "user" && !s.text.starts_with('(')).map(|s| s.text.as_str()).collect();
+    let asked: Vec<&str> = chat.said.iter().filter(|s| s.role == "user" && !crate::brain::own_words(&s.text)).map(|s| s.text.as_str()).collect();
     let mut line = format!("{n}. {}", short(&chat.title, 60));
     if let Some(first) = asked.first() {
         line.push_str(&format!(" -- began with: \"{}\"", short(first, 90)));
@@ -219,6 +227,17 @@ mod tests {
         assert!(asked.starts_with("They are in: topic 1\nThe assistant's last reply there: Done.\nTopics:\n1. Trip to Kyoto -- began with: \"plan my trip to Kyoto in April\"; last: \"add a day in Nara\"\n2. Backup script -- began with: \"write a script that backs up my photos\"\n\nRequest: and the hotel?"), "{asked}");
         assert_eq!(main_id(" tiva "), "main-tiva");
         assert_eq!(main_id(""), "main-pixel");
+    }
+
+    /// A topic's line has every line of the buddy's, whatever it begins with -- Whisper writes
+    /// "(laughs)" before what was said -- and none of the pal's own turns, which a chat keeps as the
+    /// buddy's (round 3 of the review of 2026-12-22: both were passed over by the '(' they begin with).
+    #[test]
+    fn a_topics_line_has_every_line_of_the_buddys_and_none_of_the_pals_own_turns() {
+        let mut topic = chat("a", "Photo of the bay", &["(laughs) make a photo of the bay", "make it brighter"], 30);
+        topic.said.push(Said { role: "user".into(), text: "(The picture you began is ready: /made-up/bay.png. Look at it.)".into(), ..Default::default() });
+        topic.said.push(Said { role: "user".into(), text: "(I pressed it.)".into(), ..Default::default() });
+        assert_eq!(line(1, &topic), "1. Photo of the bay -- began with: \"(laughs) make a photo of the bay\"; last: \"make it brighter\"");
     }
 
     /// The small model itself: run with `HEMERA=http://deepmagpie:12434 cargo test -p spatipal-core -- --ignored routes`.

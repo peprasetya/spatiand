@@ -460,25 +460,62 @@ automatically."
 
 - A pal has one **everyday chat** (`main-<pal>`, titled "Everyday") and **topics**: its other
   chats, each about one subject that is worked on. `crates/spatipal-core/src/topics.rs`.
-- **Before a request is asked, the device asks the host where it belongs** (`Up::Route`,
-  answered with `Down::Routed`): the small model is given where the buddy is, the topics
-  (the latest 24: title, what was asked first and last) and the request, and answers in a
-  word -- `main`, a topic's number, or `new: <title>`. The request then goes on in that
-  chat, shown in the window, with that chat's history and no other's. One short request
-  before the answer (0.1 to 0.4 s on hemera, 12-21); three words or fewer ("yes", "thanks",
-  "make it shorter") stay where they are and nothing is asked.
-- Not routed: the pal's own turns (a picture ready), an answer to what waits for a yes, a
-  look. A decision that fails, or a host gone, is "where it would have gone on".
+- **Where a request belongs is decided beside its answer** (since 2026-12-23, round 3 of the
+  review of 12-22): the device puts the request at once into the chat it would go on in --
+  shown there, the answer's "…" under it -- and asks the host with `Ask::route`. The host
+  begins the turn and asks the router beside it: the small model is given where the buddy is,
+  the topics (the latest 24: title, what the buddy asked first and last) and the request, and
+  answers in a word -- `main`, a topic's number, or `new: <title>`. **Nothing of the turn is
+  told, said or done until the router has answered** (`brain::Routing`): no tool run, nothing
+  kept -- not even the question in the chat's file --, no thinking tone, nothing to the device
+  or to another device; the model's request is sent meanwhile and its answer waits at its first
+  piece; the room is read for the request (its windows, what is seen), which shows the buddy
+  nothing. Where it was asked, the turn goes on, and the question is kept then. Elsewhere, the
+  turn is dropped unseen and the device told (`Down::Routed`): it takes the question out of the
+  chat, goes to the one named -- a "+" chat with nothing else in it is the new topic, or goes --
+  lights that chat's title in the window's head for a moment, and asks there, not sorted again.
+  By voice nothing more is said.
+- **A dropped turn leaves no trace**: its question was never kept; the tape it was given goes
+  back as it was, so the next request of that chat adds to the same one; its request to the
+  model is let go **at its first piece, never before** -- shut while the engine still reads it,
+  the engine reads on and answers it to the end (measured 2026-12-23), shut at its first piece
+  it stops; one whose move is known before it is sent sends none.
+- **What it costs**: the way before asked the router first, so a sorted request's first words
+  waited for the router's word (0.1 to 0.75 s on hemera, up to its 4 s) and then for the model;
+  now a request that stays waits for the later of the two. One that moves is asked twice: the
+  request asked again goes out after the router's word and the device's round trip, as before,
+  and the engine may still be reading the first beside it -- a moment for a request its cache
+  holds, but one read afresh (a first turn, 7,000 tokens and more) is read to its end whatever
+  happens, and a read beside another is slower (a 1,333-token request beside a 5,310-token read:
+  3.28 s to its first piece, alone 1.16 s; measured 2026-12-23). So a moved request's first words
+  come up to that read's time later than the way before, on a turn read afresh.
+- A router that fails, or says nothing in its 4 s, is "where it was asked": the turn goes on
+  then (`brain::ROUTER_WAITED`, 5 s, if its word never comes at all). A turn cut, stopped or
+  forgotten while it is sorted ends there, its question kept where it was asked (forgotten:
+  nowhere); one whose device has gone goes on where it was asked.
+- Not sorted: the pal's own turns (`Ask::own`), an answer to what waits for a yes or to a
+  question, a look, the request right after the buddy chose the chat ("+" or the list), two
+  words or fewer, a yes or a no; and three words are the host's to keep where they are without
+  asking. A topic's line for the router has every line of the buddy's, "(laughs) ..." too, and
+  none of the pal's own turns, told by their own words (`brain::own_words`).
+- **An older host** (no `route` in its welcome, `link::CAN`) is asked plainly: the request is
+  answered where it was asked. **An older device's** `Up::Route`, asked before the request, is
+  still answered.
 - **The everyday chat clears itself**: the model is given only what was said in it within
   "Go on in the last chat"'s hours. It can be deleted in the list like any chat.
 - With no chat open, or the last one too long ago, a request goes on in the everyday chat,
   not in a new empty chat.
-- `Settings::topics` (on by default) turns it off: no row for it in the settings yet.
-- Tried: `topics` in the rig (five requests: small talk and the time in the everyday chat,
+- `Settings::topics` (on by default): "Sort requests into topics" under Chats in the settings.
+- Tried: in the rig, `topics` (five requests: small talk and the time in the everyday chat,
   a trip begun as a new topic, its follow-up asked from the everyday chat sent to it, each
-  with its own history); against hemera `the_small_model_routes_requests_to_their_topics`,
-  16 requests right three runs of three. Not tried: on a device with his real chats, by
-  voice; a device with this and a host without it waits for an answer that never comes.
+  with its own history), `routestay` (the router 1.5 s slow: the model asked at once, nothing
+  told before the router's word), `routemove` (moved to a topic there is: the everyday chat
+  untouched, the model asked twice, one turn's words told), `routenew`, `routeslow` (its 4 s
+  over: answered 4.02 s into the turn, where it was asked), `oldhost`; unit tests of the gate
+  (`brain::turns::a_moved_turn_...`: the moved request shut right after its first piece, the next
+  request of the chat adding on). Against hemera `the_small_model_routes_requests_to_their_topics`
+  on 12-23: 17 of 17 right, and of three words 4 of 4, some 0.3 s each. Not tried: on a device
+  with his real chats, by voice.
 
 ## Making a picture, a video or a 3D object (2026-12-20)
 
@@ -1897,6 +1934,43 @@ settle it by fingerprint, so that reminders are still said. A host that stops (s
 links, and the next holds the session at once; one that dies is missed after the link's 15 s of
 silence. Two hosts that cannot reach each other both hold it: a device linked to both asks the lower,
 and a reminder both say is said once on the device (`host::Hosts::new_reminder`).
+
+**The session between a device and the host** (2026-12-23, round 3 of the review of 12-22).
+- **Each end says what it does that the first builds did not**: a host in its welcome
+  (`link::CAN`: `route`, `forget`, `reply`), a device in its hello (`link::DEVICE_CAN`: `reply`).
+  What an end has not said it does is not asked of it; an older one says nothing, and passes over
+  the other's list. `SPATIPAL_TEST_CAN` on a host gives it a list of its own, for the rig (empty: a
+  welcome as an older host's).
+- **A request is sorted beside its answer** (Topics, above), and **a device does not keep the
+  chat it asks in**: the host keeps it and sends it back (`Down::Chat`) -- a copy written on the
+  device with a newer time could go over the host's fuller file through the settings' link. A
+  question no host kept (dropped, below) comes out of the device's chat again.
+- **Two devices that hear the buddy at once**: the same words from another device within 5 s of a
+  turn's asking are asked once; that device is told its turn is over and shown the chat. A request
+  from one device that cuts another's turn tells that device its turn is over (`Told::Done` of
+  nothing): it stayed "answering", and its Stop then stopped the other's answer. A Stop counts
+  only from the turn's own device, and never stops a scheduled task.
+- **A deleted chat stays deleted**: to a host that can, the device says `Up::Forget` -- an answer
+  being given in it is stopped and kept nowhere (stopped with `Up::Stop`, what there was of it was
+  kept, its file written again, and the chat came back on every device), its file is deleted on the
+  host, and the host shows a device that comes no chat whose file has gone. What a host still sends
+  of a chat deleted on the device is not taken there.
+- **Where the buddy is** is said by the device when they do something there (`Up::Here`): a press,
+  a key, a scroll in its window (once in 5 s at most, looked at as they do it), its name heard, its
+  window opened again -- with the glasses as that host was last told them; a change of the glasses
+  is a message of its own, first. A link that comes back says hello, not here.
+- **What a change made in the settings did** -- a note undone, a service changed or signed in to --
+  is a line in the window (`Down::Reply`): on the settings' page in place of the line about the AI
+  settings, never said aloud, and no reminder. An older device is sent a reminder, as before.
+- The host's end of the links never calls the session with its own lock held
+  (`spatipal_host::Minder::pal_said`): a hello attached the device under it, and the session tells a
+  device what is for it under its own lock, which then takes the link's -- the two could each have
+  waited for the other for good.
+- Tried: unit tests (the old ends both ways in `link`; routing, two devices, a forgotten chat and
+  the replies in `service`; the gate in `brain`); the rig's `twodevices` (two rooms on one host: the
+  same words asked once, the second told its turn is over; the second's request over the first's
+  story, the first told so) and `forgotten`. Not tried: real devices hearing one voice; a Stop from
+  another device in the rig (a device sends one only for a turn of its own: the unit test has it).
 
 **What stays on the device**: the microphone and hearing, the voice (the host sends the sentences,
 the device has them spoken), the figure, the window, and the making of a move from words. **Still

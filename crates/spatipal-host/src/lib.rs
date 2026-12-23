@@ -259,15 +259,18 @@ impl Minder {
         }
     }
 
+    /// **The session is never called with this minder's lock held** (round 3 of the review of
+    /// 2026-12-22): the session tells a device what is for it under its own lock, and that comes
+    /// here ([`Minder::tell`]), which takes this one's -- so a hello that attached the device under
+    /// this lock took the session's inside it, the other order, and the two could each wait for
+    /// the other for good. What is to be done is decided under this lock, which is let go; the
+    /// session is called; the lock is taken again to keep what it said.
     fn pal_said(&self, link: u64, up: Up) {
-        let attached = {
+        let (attached, attach) = {
             let mut state = self.state.lock().unwrap();
             let Some(device) = state.devices.get_mut(&link) else { return };
             match &up {
-                Up::Hello { .. } if device.attached.is_none() => {
-                    let minder = self.clone();
-                    device.attached = Some(self.service.attach(move |down| minder.tell(link, down)));
-                }
+                Up::Hello { .. } if device.attached.is_none() => (None, true),
                 Up::Bye => {
                     let gone = device.attached.take();
                     drop(state);
@@ -279,10 +282,30 @@ impl Minder {
                 Up::Ask(_) => {
                     device.asked_ms = now_ms();
                     device.sent.clear();
+                    (device.attached, false)
                 }
-                _ => {}
+                _ => (device.attached, false),
             }
-            device.attached
+        };
+        let attached = if attach {
+            let minder = self.clone();
+            let number = self.service.attach(move |down| minder.tell(link, down));
+            let mut state = self.state.lock().unwrap();
+            match state.devices.get_mut(&link) {
+                Some(device) if device.attached.is_none() => {
+                    device.attached = Some(number);
+                    Some(number)
+                }
+                // (Gone meanwhile, or attached already: the one just made is let go.)
+                device => {
+                    let kept = device.and_then(|d| d.attached);
+                    drop(state);
+                    self.service.detach(number);
+                    kept
+                }
+            }
+        } else {
+            attached
         };
         if let Some(attached) = attached {
             self.service.heard(attached, up);
@@ -401,7 +424,7 @@ mod tests {
                 match self.events.recv_timeout(Duration::from_secs(15)).expect("the hosts said nothing more") {
                     Event::Linked { link, who, .. } => {
                         self.hosts.insert(link, who);
-                        self.pal(link, &Up::Hello { name: "deck".into(), glasses: true });
+                        self.pal(link, &Up::Hello { name: "deck".into(), glasses: true, can: Vec::new() });
                     }
                     Event::Unlinked { link } => {
                         self.hosts.remove(&link);

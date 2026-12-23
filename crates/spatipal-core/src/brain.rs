@@ -30,7 +30,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -76,7 +76,94 @@ pub struct Turn {
     /// A turn the window began itself (`link::Ask::own`): a picture it began is ready, the
     /// buddy pressed what it pointed out. Not the buddy's words ([`own_turn`]).
     pub own: bool,
+    /// Which chat it belongs in is being decided beside it ([`Routing`]): nothing of it is told,
+    /// said or done until that is.
+    pub route: Option<Arc<Routing>>,
 }
+
+/// **A turn whose chat is decided beside it** (`link::Ask::route`, `crate::topics`; round 3 of
+/// the review of 2026-12-22). The router was asked before the request, by the device: its round
+/// trip came before every first word, a request asked meanwhile was lost, an older host never
+/// answered it and the request was lost too, and nothing was shown while it was sorted. Now the
+/// host asks it as the turn begins, and **nothing of the turn is told, said or done until it has
+/// answered** -- no tool is run, nothing is kept, no thinking tone, nothing goes to the device. The
+/// model's request is sent meanwhile, and its answer waits at its first piece; the room is read for
+/// the request (its windows, what is seen), which is what the request is made of and nothing the
+/// buddy sees or hears.
+///
+/// Then it goes on where it was asked ([`Routing::stays`]: the router said so, could not say, or
+/// was not heard from in [`ROUTER_WAITED`]), or it is dropped unseen ([`Routing::moves`]). A
+/// dropped turn's request is let go at its first piece, never before: shut while the server is
+/// still reading it, the server reads on and answers it to the end (measured 2026-12-23), and
+/// shut at its first piece, it stops. One whose move is known before the request is sent sends
+/// none. The tape the turn was given goes back as it was, so that the next request of its chat
+/// adds to the same one.
+pub struct Routing {
+    /// `None` until the router's word; `Some(true)` the turn goes on, `Some(false)` it was moved.
+    said: Mutex<Option<bool>>,
+    changed: Condvar,
+    began: Instant,
+}
+
+/// How long a routed turn waits for its router at most, from when it was asked: past the four
+/// seconds the router's own request is given (`topics`), so that its word is the one that counts
+/// -- with what the host does with it.
+pub const ROUTER_WAITED: Duration = Duration::from_secs(5);
+
+impl Routing {
+    pub fn new() -> Arc<Routing> {
+        Arc::new(Routing { said: Mutex::new(None), changed: Condvar::new(), began: Instant::now() })
+    }
+
+    fn settle(&self, goes_on: bool) -> bool {
+        let mut said = self.said.lock().unwrap();
+        if said.is_some() {
+            return false;
+        }
+        *said = Some(goes_on);
+        self.changed.notify_all();
+        true
+    }
+
+    /// The turn goes on where it was asked. Whether this settled it: `false` when that was done
+    /// before.
+    pub fn stays(&self) -> bool {
+        self.settle(true)
+    }
+
+    /// The request belongs in another chat: the turn is dropped. Whether this settled it:
+    /// `false` when it had gone on already (the router was not heard from in time).
+    pub fn moves(&self) -> bool {
+        self.settle(false)
+    }
+
+    pub fn moved(&self) -> bool {
+        *self.said.lock().unwrap() == Some(false)
+    }
+
+    /// Whether the router's word is still waited for.
+    pub fn pending(&self) -> bool {
+        self.said.lock().unwrap().is_none()
+    }
+
+    /// Whether the turn goes on: waited for until [`ROUTER_WAITED`] from its asking, after which
+    /// it does, as with no word at all.
+    fn goes_on(&self) -> bool {
+        let said = self.said.lock().unwrap();
+        let wait = (self.began + ROUTER_WAITED).saturating_duration_since(Instant::now());
+        let (mut said, _) = self.changed.wait_timeout_while(said, wait, |said| said.is_none()).unwrap();
+        if said.is_none() {
+            log::warn!("brain: the router was not heard from in {} s: the turn goes on where it was asked", ROUTER_WAITED.as_secs());
+            *said = Some(true);
+            self.changed.notify_all();
+        }
+        said.unwrap_or(true)
+    }
+}
+
+/// What a turn's answer ends with when it was moved to another chat ([`Routing`]): nothing of it
+/// is told.
+const MOVED: &str = "the turn belongs in another chat";
 
 /// What the mind has to say to the window.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -154,6 +241,15 @@ impl Brain {
     pub fn let_go(&self) {
         self.let_go.store(true, Ordering::Relaxed);
     }
+
+    /// The turn being answered was moved to another chat (its [`Routing`] says so, `moves`): the
+    /// brain stops waiting for it and goes on to the next, leaving its request to end at its first
+    /// piece -- not shut while the server reads it, which would not stop the server.
+    pub fn let_moved_go(&self) {
+        if let Some(waiting) = self.waiting.lock().unwrap().as_ref() {
+            let _ = waiting.send(None);
+        }
+    }
 }
 
 /// Sends the answer's outcome when it is dropped without having sent it: its thread ended with a
@@ -204,6 +300,13 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
             move || stop.load(Ordering::Relaxed) >= number
         };
         if stopped() {
+            continue;
+        }
+        // Moved to another chat before it began ([`Routing`]): nothing of it either, and nothing
+        // asked.
+        let routing = turn.route.clone();
+        if routing.as_ref().is_some_and(|r| r.moved()) {
+            log::info!("brain: turn {number} belongs in another chat: dropped before it began");
             continue;
         }
         let say = {
@@ -314,13 +417,18 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
         let cancel = Cancel::new();
         let (finished, outcome) = channel::<Outcome>();
         *waiting.lock().unwrap() = Some(finished.clone());
+        // The small model's tape for the chat ([`Tape`]), taken here: a turn moved to another chat
+        // gives it back as it was, where it was among the tapes ([`Routing`]).
+        let taken = tapes.lock().unwrap().take_at(&turn.chat, false);
+        let given_back = routing.is_some().then(|| taken.clone()).flatten();
+        let small_tape = taken.map(|(_, tape)| tape);
         let work = {
             let (hemera, room, voice, say, stopped, cancel, tapes) = (hemera.clone(), room.clone(), voice.clone(), say.clone(), stopped.clone(), cancel.clone(), tapes.clone());
             let finish = Finish(Some(finished));
             move || {
                 // Nothing is held when an answer begins: what was is taken above.
                 let mut held = Vec::new();
-                let answered = answer(&turn, &hemera, &room, &voice, &say, &stopped, &cancel, &mut held, &tapes, agreed.as_ref());
+                let answered = answer(&turn, &hemera, &room, &voice, &say, &stopped, &cancel, &mut held, &tapes, small_tape, agreed.as_ref());
                 finish.send((answered, held));
             }
         };
@@ -330,6 +438,11 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
             continue;
         }
         let outcome = loop {
+            // Moved to another chat: let go of here, and its request left to end at its first
+            // piece -- not shut, which would not stop the server reading it ([`Routing`]).
+            if routing.as_ref().is_some_and(|r| r.moved()) {
+                break None;
+            }
             // Stopped -- before the answer began, or since: given up at once.
             if stopped() {
                 cancel.cancel();
@@ -337,7 +450,7 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
             }
             match outcome.recv() {
                 Ok(Some(outcome)) => break Some(outcome),
-                // A stop: looked at above.
+                // A stop, or a move: looked at above.
                 Ok(None) => {}
                 // (Never: a sender is kept with `waiting`, and the answer's thread sends a fault
                 // as it ends without an answer.)
@@ -345,6 +458,17 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
             }
         };
         *waiting.lock().unwrap() = None;
+        // **Moved, it leaves no trace**: nothing was told, said or done of it, nothing is kept,
+        // and the tape it was given is back as it was -- the next request of its chat adds to the
+        // same one, as if it had never been asked. (Nor is the voice touched: nothing of it was
+        // ever sent there.)
+        if routing.as_ref().is_some_and(|r| r.moved()) {
+            if let Some((at, tape)) = given_back {
+                tapes.lock().unwrap().put_back(at, tape);
+            }
+            log::info!("brain: turn {number} belongs in another chat: dropped unseen, the chat's tape as it was");
+            continue;
+        }
         // A stopped turn's answer touches neither the voice's waiting for the model nor the
         // thinking tone (it may end long after, in the next turn's time): ended here, given up
         // or come to its own end, before the next turn begins.
@@ -500,6 +624,13 @@ fn task_turn(text: &str) -> bool {
     text.starts_with(TASK_BEGINS)
 }
 
+/// Whether words kept in a chat as the buddy's are one of the window's own turns ([`OWN_BEGINS`])
+/// or a task's: a chat keeps them as the buddy's lines, without the turn's word that they were not
+/// (`Turn::own`).
+pub fn own_words(text: &str) -> bool {
+    task_turn(text) || OWN_BEGINS.iter().any(|own| text.starts_with(own))
+}
+
 /// The turn that says a picture it began is ready, for it to look at: the window's own.
 fn ready_turn(turn: &Turn) -> bool {
     own_turn(turn) && turn.text.starts_with(READY_BEGINS)
@@ -555,9 +686,19 @@ fn same_call(a: &spatiand_voice::chat::ToolCall, b: &spatiand_voice::chat::ToolC
         }
 }
 
+/// `small_tape`: what the small model was last sent in the turn's chat ([`Tape`]), taken out for
+/// this turn.
 #[allow(clippy::too_many_arguments)]
-fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn(Told), stopped: &dyn Fn() -> bool, cancel: &Cancel, held: &mut Vec<Held>, tapes: &Mutex<Tapes>, agreed: Option<&Agreed>) -> Result<Said, String> {
+fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn(Told), stopped: &dyn Fn() -> bool, cancel: &Cancel, held: &mut Vec<Held>, tapes: &Mutex<Tapes>, small_tape: Option<Tape>, agreed: Option<&Agreed>) -> Result<Said, String> {
     let s = &turn.settings;
+    // Which chat it belongs in, being decided beside it ([`Routing`]): until it is, nothing of it
+    // is told, said or done. Passed once it goes on; `false` when it was moved.
+    let routing = turn.route.as_deref();
+    let mut gate_open = routing.is_none();
+    let passed = |gate_open: &mut bool| -> bool {
+        *gate_open = *gate_open || routing.is_none_or(Routing::goes_on);
+        *gate_open
+    };
     let models = &turn.ai.models;
     let started = Instant::now();
     crate::mcp::a_turn_begins();
@@ -605,7 +746,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     let large_tools = named_tools(tools::all(false, turn.appearance.as_ref()), buddy.as_deref());
     // **What the small model was sent last in this chat, gone on from** ([`Tape`]), or the chat
     // given afresh: the request adds to the one before it, and the server reads only what is new.
-    let small = begin(tapes.lock().unwrap().take(&turn.chat, false), turn, &models.everyday, &system_text, &small_tools, false);
+    let small = begin(small_tape, turn, &models.everyday, &system_text, &small_tools, false);
     // The room as it is, with the buddy's words: the picture of what they see first, when the
     // request is about it; then the window's own text, when the request reaches past the screen.
     // A pal's look is part of the room as it is -- given again only when it has changed since the
@@ -706,6 +847,11 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
         if stopped() {
             break;
         }
+        // Moved to another chat before its request was sent: none is ([`Routing`]).
+        if routing.is_some_and(Routing::moved) {
+            log::info!("brain: the turn belongs in another chat: its request is not sent");
+            return Err(MOVED.into());
+        }
         // Its last step is words: a turn that looked and pressed ten times over ended with
         // nothing said, and the buddy asked "so?" (the owner, 2026-12-21). So the last request
         // is told why, and what it calls then is not done. **It has the same tools as every
@@ -749,8 +895,11 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
         let mut held_back = String::new();
         let read_thinking = large && s.thinking == "read";
         let asked_at = std::time::Instant::now();
-        log::info!("brain: asking {model} ({} messages)", messages.len());
-        voice.set_generating(true);
+        log::info!("brain: asking {model} ({} messages){}", messages.len(), if gate_open { "" } else { ", its answer held until the router has answered" });
+        if gate_open {
+            voice.set_generating(true);
+        }
+        let mut moved = false;
         // Whether the small model is answering by acting -- in the room, or with its figure: an
         // action is its own, whatever the decision. Decided the larger model's, "Actually no, fold
         // your arms instead", after it said a pose was coming, was done 20 s later, and "Close
@@ -761,6 +910,21 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             heard_any = true;
             if stopped() {
                 return false;
+            }
+            // **The router's word is waited for here, at the first piece** ([`Routing`]): what
+            // comes meanwhile waits in the connection. Moved, the request is let go now, at its
+            // first piece -- where the server stops it.
+            if !gate_open {
+                if !passed(&mut gate_open) {
+                    moved = true;
+                    return false;
+                }
+                // (Stopped while it waited -- cut by the next request, Stop --: no more.)
+                if stopped() {
+                    return false;
+                }
+                // The model is writing: what it says gives it a moment to finish a sentence.
+                voice.set_generating(true);
             }
             if let Piece::Calling(name) = piece {
                 with_body |= !large && ACTING_TOOLS.contains(&name.as_str());
@@ -807,6 +971,13 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             }
             true
         });
+        // An answer that ended with no piece at all has not waited for the router yet: it does
+        // now. Moved, the turn ends here, nothing of it told -- nor the voice touched: it may be
+        // the next turn's by now ([`Routing`]).
+        if moved || (!stopped() && !passed(&mut gate_open)) {
+            log::info!("brain: the turn belongs in another chat: its answer let go at its first piece, unseen");
+            return Err(MOVED.into());
+        }
         // (A turn that was stopped leaves the voice's waiting and the tone alone, here and at
         // the end: given up by the brain, they may be the next turn's by now.)
         if !stopped() {
@@ -1751,8 +1922,26 @@ impl Tapes {
     /// The tape of a chat and a model's tools, taken out: a turn gives back the one it ends with,
     /// and none when it was stopped, failed or cut.
     fn take(&mut self, chat: &str, larger: bool) -> Option<Tape> {
+        self.take_at(chat, larger).map(|(_, tape)| tape)
+    }
+
+    /// As [`Tapes::take`], with where it was among them: to be put back there
+    /// ([`Tapes::put_back`]).
+    fn take_at(&mut self, chat: &str, larger: bool) -> Option<(usize, Tape)> {
         let at = self.0.iter().position(|t| t.chat == chat && t.larger == larger)?;
-        Some(self.0.remove(at))
+        Some((at, self.0.remove(at)))
+    }
+
+    /// A tape taken for a turn that was then dropped unseen ([`Routing`]), put back where it was
+    /// and as it was -- unless one of that chat and model has been kept since, which is newer.
+    fn put_back(&mut self, at: usize, tape: Tape) {
+        if self.0.iter().any(|t| t.chat == tape.chat && t.larger == tape.larger) {
+            return;
+        }
+        self.0.insert(at.min(self.0.len()), tape);
+        while self.0.len() > TAPES {
+            self.0.remove(0);
+        }
     }
 
     fn keep(&mut self, tape: Tape) {
@@ -3781,6 +3970,7 @@ mod tests {
             may_agree: false,
             unattended: false,
             own: false,
+            route: None,
         };
         for asked_for in ["What time is it?", "Describe this"] {
             let number = brain.ask(turn(asked_for)).unwrap();
@@ -4745,12 +4935,40 @@ pub mod testing {
 
     /// As [`stand_in`], with the events written as `script` gives them: tool calls among them.
     pub fn stand_in_events(script: impl Fn(&str) -> Vec<(u64, Value)> + Send + Sync + 'static) -> String {
+        stand_in_replies(move |body| Reply::Events(script(body))).0
+    }
+
+    /// What [`stand_in_replies`] answers a request with.
+    pub enum Reply {
+        /// A chat's answer as it is written: each event after its pause in milliseconds.
+        Events(Vec<(u64, Value)>),
+        /// One answer whole, after a pause in milliseconds: for a request not streamed (the
+        /// router's, `crate::topics`).
+        Whole(u64, Value),
+    }
+
+    /// A request [`stand_in_replies`] was sent, when, and how its answer went: how many of its
+    /// events had been written when the asker was found to have closed the connection
+    /// (`closed_at`), and whether it was written to its end.
+    #[derive(Clone, Debug)]
+    pub struct Heard {
+        pub body: String,
+        pub at: Instant,
+        pub closed_at: Option<usize>,
+        pub done: bool,
+    }
+
+    /// A stand-in that answers each request as `answer` says for its body, and notes each with
+    /// how its answer went ([`Heard`]): its address, and the notes.
+    pub fn stand_in_replies(answer: impl Fn(&str) -> Reply + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<Heard>>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let script = Arc::new(script);
+        let answer = Arc::new(answer);
+        let heard = Arc::new(Mutex::new(Vec::<Heard>::new()));
+        let notes = heard.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let script = script.clone();
+                let (answer, notes) = (answer.clone(), notes.clone());
                 std::thread::spawn(move || {
                     let mut stream = stream;
                     let mut request = Vec::new();
@@ -4769,18 +4987,54 @@ pub mod testing {
                             }
                         }
                     };
-                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
-                    for (pause, event) in script(&body) {
-                        std::thread::sleep(Duration::from_millis(pause));
-                        if stream.write_all(format!("data: {event}\n\n").as_bytes()).and_then(|_| stream.flush()).is_err() {
-                            return;
+                    let index = {
+                        let mut notes = notes.lock().unwrap();
+                        notes.push(Heard { body: body.clone(), at: Instant::now(), closed_at: None, done: false });
+                        notes.len() - 1
+                    };
+                    let note = |closed_at: Option<usize>, done: bool| {
+                        let mut notes = notes.lock().unwrap();
+                        notes[index].closed_at = closed_at;
+                        notes[index].done = done;
+                    };
+                    match answer(&body) {
+                        Reply::Whole(pause, value) => {
+                            std::thread::sleep(Duration::from_millis(pause));
+                            let text = value.to_string();
+                            let written = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).as_bytes());
+                            note(None, written.is_ok());
+                        }
+                        Reply::Events(events) => {
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+                            for (i, (pause, event)) in events.into_iter().enumerate() {
+                                std::thread::sleep(Duration::from_millis(pause));
+                                if closed(&stream) || stream.write_all(format!("data: {event}\n\n").as_bytes()).and_then(|_| stream.flush()).is_err() {
+                                    note(Some(i), false);
+                                    return;
+                                }
+                            }
+                            let _ = stream.write_all(b"data: [DONE]\n\n");
+                            note(None, true);
                         }
                     }
-                    let _ = stream.write_all(b"data: [DONE]\n\n");
                 });
             }
         });
-        address
+        (address, heard)
+    }
+
+    /// Whether the asker has closed the connection: all it sent is read, so a look now finds its
+    /// end (or that it was reset).
+    fn closed(stream: &std::net::TcpStream) -> bool {
+        let _ = stream.set_nonblocking(true);
+        let mut one = [0u8; 1];
+        let closed = match stream.peek(&mut one) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+        };
+        let _ = stream.set_nonblocking(false);
+        closed
     }
 }
 
@@ -4808,7 +5062,7 @@ pub(crate) mod turns {
         ai.hemera = server.into();
         ai.models.everyday = "a-small-model".into();
         ai.models.larger = String::new();
-        Turn { number: 0, chat: String::new(), text: text.into(), history: Vec::new(), look: false, settings: Settings::default(), ai, unattended: false, appearance: None, looks: String::new(), ended: None, may_agree: false, own: false }
+        Turn { number: 0, chat: String::new(), text: text.into(), history: Vec::new(), look: false, settings: Settings::default(), ai, unattended: false, appearance: None, looks: String::new(), ended: None, may_agree: false, own: false, route: None }
     }
 
     /// What the brain tells of the turns, until one is done: its number and its answer.
@@ -5257,6 +5511,7 @@ pub(crate) mod turns {
             may_agree,
             unattended: false,
             own: false,
+            route: None,
         };
         // A turn's answer, whether it held anything, and what the room was asked to do meanwhile.
         let asked_of = |brain: &Brain, told: &Receiver<(u64, Told)>, acts: &Arc<std::sync::Mutex<Vec<Value>>>, turn: Turn| {
@@ -6041,5 +6296,154 @@ pub(crate) mod turns {
             let _ = std::fs::remove_dir_all(crate::memory::Memory::of(&pal).folder());
             let _ = std::fs::remove_dir_all(std::env::current_exe().unwrap().with_extension("no-memory").join(&pal));
         }
+    }
+
+    /// A voice that notes what it is asked, and when: for what a turn may not do before its router
+    /// has answered ([`Routing`]).
+    struct Watched(Arc<Mutex<Vec<(Instant, String)>>>);
+
+    impl crate::speak::Speaks for Watched {
+        fn say(&self, text: &str) {
+            self.0.lock().unwrap().push((Instant::now(), format!("say {text}")));
+        }
+        fn hush(&self) {
+            self.0.lock().unwrap().push((Instant::now(), "hush".into()));
+        }
+        fn mark(&self, _ended: Instant) {}
+        fn set_thinking(&self, on: bool) {
+            self.0.lock().unwrap().push((Instant::now(), format!("thinking {on}")));
+        }
+        fn set_generating(&self, on: bool) {
+            self.0.lock().unwrap().push((Instant::now(), format!("generating {on}")));
+        }
+        fn lately_said(&self) -> String {
+            String::new()
+        }
+    }
+
+    fn words_event(words: &str) -> Value {
+        json!({"choices": [{"delta": {"content": words}}]})
+    }
+
+    /// Until the stand-in has been sent a request with `words` in it: where it is among them.
+    fn until_heard(heard: &Arc<Mutex<Vec<testing::Heard>>>, words: &str) -> usize {
+        let began = Instant::now();
+        loop {
+            if let Some(at) = heard.lock().unwrap().iter().position(|h| h.body.contains(words)) {
+                return at;
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "no request with {words:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// **A routed turn tells nothing until its router has answered, and then all of it** ([`Routing`],
+    /// round 3 of the review of 2026-12-22): its request is sent at once and answered, and nothing
+    /// is told, said or played meanwhile -- not the model's writing either.
+    #[test]
+    fn a_routed_turn_tells_nothing_until_its_router_has_answered_then_all_of_it() {
+        let (server, heard) = testing::stand_in_replies(|_| testing::Reply::Events(vec![(0, words_event("Ten past nine."))]));
+        let (room, _) = noting_room(|_| None);
+        let (tell, told) = channel();
+        let voice = Arc::new(Mutex::new(Vec::new()));
+        let brain = Brain::start(room, Voice::new(Watched(voice.clone())), tell);
+        let gate = Routing::new();
+        let n = brain.ask(Turn { route: Some(gate.clone()), ..turn("What time is it now, please?", &server) }).unwrap();
+        until_heard(&heard, "What time is it now");
+        assert!(told.recv_timeout(Duration::from_millis(800)).is_err(), "told before the router answered");
+        assert!(voice.lock().unwrap().is_empty(), "the voice was used before the router answered: {:?}", voice.lock().unwrap());
+        let opened = Instant::now();
+        assert!(gate.stays());
+        assert_eq!(until_done(&told), (n, "Ten past nine.".to_string()));
+        let voice = voice.lock().unwrap().clone();
+        assert!(voice.iter().all(|(at, _)| *at >= opened) && voice.iter().any(|(_, what)| what == "say Ten past nine."), "{voice:?}");
+        // Settled once: a word that comes after it is nothing.
+        assert!(!gate.moves() && !gate.moved());
+    }
+
+    /// **A turn moved to another chat leaves no trace** ([`Routing`]): nothing of it is told or
+    /// said; its request, sent while the server reads it, is let go at its first piece -- never
+    /// before, where the server would read on and answer it to the end -- and the next request of
+    /// its chat adds to the one before it, as if it had never been asked (the tape it was given is
+    /// back as it was).
+    #[test]
+    fn a_moved_turn_tells_nothing_its_request_ends_at_its_first_piece_and_its_chat_adds_on() {
+        let (server, heard) = testing::stand_in_replies(|body| {
+            let answer = |words: &str| testing::Reply::Events(vec![(0, words_event(words))]);
+            if body.contains("Plan my trip to Kyoto") {
+                // Read for 600 ms, then written a piece at a time.
+                testing::Reply::Events(std::iter::once((600, words_event("Kyoto"))).chain((0..10).map(|_| (100, words_event(" in April")))).collect())
+            } else if body.contains("Thanks.") {
+                answer("You're welcome.")
+            } else {
+                answer("Hello there.")
+            }
+        });
+        let (room, _) = noting_room(|_| None);
+        let (tell, told) = channel();
+        let voice = Arc::new(Mutex::new(Vec::new()));
+        let brain = Brain::start(room, Voice::new(Watched(voice.clone())), tell);
+        let mut history = Vec::new();
+        asked_in_chat(&brain, &told, &mut history, turn("Hello.", &server));
+        let gate = Routing::new();
+        let m = brain.ask(Turn { chat: "taped".into(), history: history.clone(), route: Some(gate.clone()), ..turn("Plan my trip to Kyoto in April.", &server) }).unwrap();
+        let kyoto = until_heard(&heard, "Plan my trip to Kyoto");
+        let voice_before = voice.lock().unwrap().len();
+        // The router's word comes while the server still reads it: moved.
+        assert!(gate.moves());
+        brain.let_moved_go();
+        match told.recv_timeout(Duration::from_millis(1500)) {
+            Ok((number, said)) => panic!("told of the moved turn: {number} (moved {m}): {said:?}"),
+            Err(_) => {}
+        }
+        assert_eq!(voice.lock().unwrap().len(), voice_before, "the voice was used for the moved turn: {:?}", voice.lock().unwrap());
+        assert_eq!(heard.lock().unwrap()[kyoto].closed_at, Some(1), "its request was not let go at its first piece: {:?}", heard.lock().unwrap()[kyoto]);
+        // The next request of the chat adds to the one before the moved turn, and its answer.
+        asked_in_chat(&brain, &told, &mut history, turn("Thanks.", &server));
+        let heard = heard.lock().unwrap().clone();
+        let body = |words: &str| serde_json::from_str::<Value>(&heard.iter().find(|h| h.body.contains(words)).unwrap().body).unwrap();
+        let hello = (body("Hello."), json!({"role": "assistant", "content": "Hello there."}));
+        assert!(adds_on(&hello, &body("Thanks.")), "the chat was given afresh after the moved turn");
+        assert!(!last_words(&body("Thanks.")).contains("Kyoto") && !body("Thanks.")["messages"].to_string().contains("Kyoto"));
+    }
+
+    /// A turn moved before its request is sent -- the router's word come while the room was read
+    /// for it -- sends none, and the next turn is answered.
+    #[test]
+    fn a_turn_moved_before_its_request_is_sent_sends_none() {
+        let (server, heard) = testing::stand_in_replies(|_| testing::Reply::Events(vec![(0, words_event("Hello."))]));
+        let gate = Routing::new();
+        let moved = gate.clone();
+        let (room, _) = noting_room(move |what| {
+            if what["do"] == "windows" {
+                moved.moves();
+            }
+            None
+        });
+        let (tell, told) = channel();
+        let brain = Brain::start(room, Voice::silent(), tell);
+        brain.ask(Turn { route: Some(gate.clone()), ..turn("Plan my trip to Kyoto in April.", &server) }).unwrap();
+        assert!(told.recv_timeout(Duration::from_millis(1500)).is_err(), "told of the moved turn");
+        // (What the model is, asked once of the server, is no request to it.)
+        assert!(!heard.lock().unwrap().iter().any(|h| h.body.contains("\"messages\"")), "a request was sent for a turn moved before it was");
+        let next = brain.ask(turn("Hello there, my friend.", &server)).unwrap();
+        assert_eq!(until_done(&told), (next, "Hello.".to_string()));
+    }
+
+    /// A router that is not heard from does not keep the turn: after [`ROUTER_WAITED`] it goes on
+    /// where it was asked, and a word that comes later moves nothing.
+    #[test]
+    fn a_routed_turn_whose_router_is_not_heard_from_goes_on_where_it_was_asked() {
+        let (server, _) = testing::stand_in_replies(|_| testing::Reply::Events(vec![(0, words_event("Ten past nine."))]));
+        let (room, _) = noting_room(|_| None);
+        let (tell, told) = channel();
+        let brain = Brain::start(room, Voice::silent(), tell);
+        let gate = Routing::new();
+        let began = Instant::now();
+        let n = brain.ask(Turn { route: Some(gate.clone()), ..turn("What time is it now, please?", &server) }).unwrap();
+        assert_eq!(until_done(&told), (n, "Ten past nine.".to_string()));
+        let waited = began.elapsed();
+        assert!(waited >= ROUTER_WAITED - Duration::from_millis(200) && waited < ROUTER_WAITED + Duration::from_secs(3), "{waited:?}");
+        assert!(!gate.pending() && !gate.moves());
     }
 }

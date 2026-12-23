@@ -205,6 +205,8 @@ enum Line {
     Listening,
     Thinking,
     Continue,
+    /// Each request sorted into the conversation it belongs in (`spatipal_core::topics`).
+    Topics,
     /// hemera's model that makes a picture, a video, a 3D object (`spatipal_core::make`).
     PictureModel,
     VideoModel,
@@ -230,7 +232,7 @@ impl Line {
 const LINES: &[(&str, &[Line])] = &[
     ("Who it is", &[Line::Pal, Line::Name, Line::Persona, Line::Figure, Line::Voice, Line::Described]),
     ("Assistant", &[Line::On, Line::Shown, Line::Spoken, Line::Listening, Line::Thinking]),
-    ("Chats", &[Line::Continue]),
+    ("Chats", &[Line::Continue, Line::Topics]),
     ("Making things", &[Line::PictureModel, Line::VideoModel, Line::ObjectModel]),
 ];
 
@@ -292,7 +294,13 @@ pub struct Window {
     /// The heights of the open chat's messages as last measured, and what they were measured
     /// for: the chat, how many messages, when it changed, and the width.
     heights: (Heights, Vec<f32>),
+    /// The chat a request was just moved to by the host, by its title, and when: lit in the head
+    /// a moment ([`Window::went`]).
+    went: Option<(String, std::time::Instant)>,
 }
+
+/// How long the title of the chat a request was moved to is lit in the head.
+const WENT_SHOWN: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// What a chat's measured heights hold for: measured again when any of it changes.
 type Heights = (String, usize, u64, u32);
@@ -340,15 +348,32 @@ impl Window {
             copy: Button::default(),
             copy_text: None,
             copied: None,
+            went: None,
         }
+    }
+
+    /// **Where a request went**: the window has gone to the chat the host said it belongs in
+    /// (`Down::Routed`), and its title is lit at the head's right a moment (round 3 of the review
+    /// of 2026-12-22) -- nothing is kept of it in either chat.
+    pub fn went(&mut self, title: String) {
+        self.went = Some((title, std::time::Instant::now()));
     }
 
     pub fn draw(&mut self, p: &mut Painter, gl: &Gl, view: &View) {
         let mut all = p.bounds().inset(theme::PAD);
         // The app's name heads its first screen; Settings has its own head, with the way back.
         if self.page == Page::Chat {
+            let head = Rect { h: theme::TITLE_EM * 1.5, ..all };
             let beside = view.status.to_string();
             look::header(p, gl, &mut all, &view.settings.name, &beside);
+            if let Some((title, _)) = self.went.as_ref().filter(|(_, at)| at.elapsed() < WENT_SHOWN) {
+                let words = format!("\u{2192} {title}");
+                let w = (p.measure(gl, &words, theme::DETAIL_EM, 100_000.0).0 + 32.0).min(head.w * 0.5);
+                let lit = Rect { x: head.right() - w, w, y: head.y + 2.0, h: (head.h - 4.0).max(0.0) };
+                let [r, g, b, _] = look::TEAL;
+                p.fill(gl, lit, 12.0, [r, g, b, 0.22]);
+                p.label(gl, &words, Rect { x: lit.x + 16.0, w: (lit.w - 32.0).max(0.0), ..lit }, theme::DETAIL_EM, theme::ink(), 0.0);
+            }
         }
         match self.page {
             Page::Chat => self.draw_chat(p, gl, all, view),
@@ -619,9 +644,15 @@ impl Window {
         } else {
             p.label(gl, "Choose a line to change it.", foot, theme::FOOTER_EM, theme::ink_hint(), 0.0);
         }
-        // What is the room's now, said once, under the list.
+        // What is the room's now, said once, under the list -- or, in its place a moment, a note:
+        // what a change made here did (`Down::Reply`), or why a line cannot be changed here. (Not
+        // shown on this page before, a note from it was seen only back in the chat, if at all;
+        // in its own line, it would move the list.)
         let elsewhere = all.take_bottom(theme::FOOTER_EM * 1.8);
-        p.label(gl, ELSEWHERE, elsewhere, theme::FOOTER_EM, theme::ink_detail(), 0.0);
+        match view.trouble {
+            Some(note) => p.label(gl, note, elsewhere, theme::FOOTER_EM, theme::ink(), 0.0),
+            None => p.label(gl, ELSEWHERE, elsewhere, theme::FOOTER_EM, theme::ink_detail(), 0.0),
+        };
         all.take_bottom(8.0);
         let mut rows = Vec::new();
         for (heading, lines) in LINES {
@@ -1103,6 +1134,12 @@ impl Window {
                 s.continue_hours = choices[at];
                 Some(Want::Keep(s))
             }
+            // (The settings had no row for it: on by default, it could be turned off only in the
+            // file. Round 3 of the review of 2026-12-22.)
+            Line::Topics => {
+                s.topics = !s.topics;
+                Some(Want::Keep(s))
+            }
             Line::PictureModel | Line::VideoModel | Line::ObjectModel => {
                 // The first hemera has, each of its own of that kind, then off.
                 let kind = line.makes()?;
@@ -1133,9 +1170,11 @@ impl Window {
 
 impl Window {
     /// When what is drawn changes by itself, with nothing happening: "Copied" going back to the
-    /// Copy button. The window is drawn again then.
+    /// Copy button, the title of the chat a request went to unlit. The window is drawn again then.
     pub fn next_change(&self) -> Option<std::time::Instant> {
-        self.copied.as_ref().map(|(at, _)| *at + std::time::Duration::from_secs(2))
+        let copied = self.copied.as_ref().map(|(at, _)| *at + std::time::Duration::from_secs(2));
+        let went = self.went.as_ref().map(|(_, at)| *at + WENT_SHOWN);
+        [copied, went].into_iter().flatten().filter(|at| *at > std::time::Instant::now()).min()
     }
 }
 
@@ -1195,6 +1234,7 @@ fn label(line: Line) -> &'static str {
         Line::Listening => "Listen for its name",
         Line::Thinking => "While the larger model thinks",
         Line::Continue => "Go on in the last chat",
+        Line::Topics => "Sort requests into topics",
         Line::PictureModel => "Pictures made with",
         Line::VideoModel => "Videos made with",
         Line::ObjectModel => "3D objects made with",
@@ -1246,6 +1286,8 @@ fn value(line: Line, view: &View) -> String {
             h if h >= 100_000 => "Always".into(),
             h => format!("If within {h} h"),
         },
+        Line::Topics if s.topics => "On: small talk in Everyday, each subject its own chat".into(),
+        Line::Topics => "Off: each request in the chat open".into(),
         Line::PictureModel | Line::VideoModel | Line::ObjectModel => {
             let chosen = match line {
                 Line::PictureModel => &s.picture_model,
@@ -1541,6 +1583,8 @@ mod tests {
                 "Listen for its name",
                 "While the larger model thinks",
                 "Go on in the last chat",
+                // (Round 3 of the review of 2026-12-22: topics could be turned off only in the file.)
+                "Sort requests into topics",
                 "Pictures made with",
                 "Videos made with",
                 "3D objects made with",

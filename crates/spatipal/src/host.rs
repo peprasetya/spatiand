@@ -23,6 +23,9 @@ pub struct Host {
     pub holder: Option<bool>,
     /// Whether glasses are on this device, as this host was last told.
     glasses: bool,
+    /// What it does that the first builds did not, as its welcome said (`link::CAN`): nothing
+    /// from an older host, or one that has not said yet.
+    can: Vec<String>,
 }
 
 /// What the room said of its hosts.
@@ -120,7 +123,29 @@ impl Hosts {
     pub fn link(&mut self, fingerprint: String, name: String, glasses: bool) {
         self.glasses = glasses;
         self.linked.retain(|h| h.fingerprint != fingerprint);
-        self.linked.push(Host { fingerprint, name, holder: None, glasses });
+        self.linked.push(Host { fingerprint, name, holder: None, glasses, can: Vec::new() });
+    }
+
+    /// A host's welcome: whether it holds the session, and what it can do (`link::CAN`).
+    pub fn welcomed(&mut self, fingerprint: &str, holder: bool, can: Vec<String>) {
+        if let Some(h) = self.linked.iter_mut().find(|h| h.fingerprint == fingerprint) {
+            h.holder = Some(holder);
+            h.can = can;
+        }
+    }
+
+    /// Whether the host `fingerprint` said it does `what` (`link::CAN`): what it has not said is
+    /// not asked of it.
+    pub fn can(&self, fingerprint: &str, what: &str) -> bool {
+        self.linked.iter().any(|h| h.fingerprint == fingerprint && h.can.iter().any(|c| c == what))
+    }
+
+    /// The buddy did something here: each host is to be told they are at this device
+    /// (`link::Up::Here`), with the glasses as that host was last told -- a change of them is a
+    /// message of its own, [`Hosts::glasses_are`]: told "off" with a press after "on", a host takes
+    /// it for the glasses coming off, and the buddy not to be here.
+    pub fn here(&self) -> Vec<(String, bool)> {
+        self.linked.iter().map(|h| (h.fingerprint.clone(), h.glasses)).collect()
     }
 
     /// The glasses are on this device now, or are not: the hosts to tell, which are those last
@@ -211,6 +236,34 @@ mod tests {
         assert!(hosts.new_reminder("Reminder: drink"));
         let (first, second) = (hosts.next_tag(), hosts.next_tag());
         assert!(first > 1 << 39 && second == first + 1);
+    }
+
+    #[test]
+    fn a_host_is_asked_only_what_its_welcome_says_it_can() {
+        let mut hosts = Hosts::new(|| {});
+        hosts.link("cc".into(), "cedar".into(), true);
+        hosts.link("bb".into(), "birch".into(), true);
+        assert!(!hosts.can("cc", "route"), "nothing before its welcome");
+        hosts.welcomed("cc", true, vec!["route".into(), "forget".into()]);
+        // An older host's welcome says nothing: nothing new is asked of it.
+        hosts.welcomed("bb", false, Vec::new());
+        assert!(hosts.can("cc", "route") && hosts.can("cc", "forget") && !hosts.can("cc", "reply"));
+        assert!(!hosts.can("bb", "route") && !hosts.can("dd", "route"));
+        assert_eq!(hosts.holder("").as_deref(), Some("cc"));
+    }
+
+    /// **The buddy is here is said with the glasses as each host was last told** (round 3 of the
+    /// review of 2026-12-22): a change of them is its own message, sent first; said afresh with a
+    /// press, "off" after "on" was taken by the host for the glasses coming off.
+    #[test]
+    fn the_buddy_here_is_said_with_the_glasses_as_each_host_was_last_told() {
+        let mut hosts = Hosts::new(|| {});
+        hosts.link("cc".into(), "cedar".into(), true);
+        assert_eq!(hosts.here(), [("cc".to_string(), true)]);
+        // Off now, and told: the next word that the buddy is here says so.
+        assert_eq!(hosts.glasses_are(false), ["cc"]);
+        hosts.link("bb".into(), "birch".into(), false);
+        assert_eq!(hosts.here(), [("cc".to_string(), false), ("bb".to_string(), false)]);
     }
 
     #[test]

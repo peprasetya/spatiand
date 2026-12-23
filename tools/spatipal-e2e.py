@@ -71,6 +71,17 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               while they are there; chrome:// and an extension's page refused; the way ended by
               the buddy's going there
     topics    requests go on in the everyday chat, a topic there is or a new one, each with its own history
+    routestay a request the host sorts beside its answer, its router a second and a half slow: the model
+              asked at once, nothing of the answer told before the router's word, kept where it was asked
+    routemove a request in the everyday chat that belongs in a topic there is: dropped there unseen, asked
+              and answered in the topic, the window gone there with the topic's title lit in its head
+    routenew  a request that begins a subject of its own: a new topic, and nothing anywhere else
+    routeslow its router not heard from in its four seconds: the request stays, and is answered then
+    oldhost   a host that says nothing of what it can (SPATIPAL_TEST_CAN= on the host): nothing sorted,
+              answered where it was asked
+    twodevices  two rooms on one host: the same words from both a moment apart asked once, the second
+              told its turn is over; the second's request over the first's answer cuts it, the first told so
+    forgotten a chat deleted while it is answered in: its answer stopped, its file gone for good
     askheld   typing held for a yes, asked about with ask_buddy: a yes does it, a no lets it go
     overask   spoken over while it asks with ask_buddy, then "yes" (SPATIPAL_TEST_HEARD tells what
               the ears would): the turn goes on with the answer Yes, nothing stopped
@@ -194,9 +205,12 @@ e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
 
 ENTER = "key:28"
-# The newest of three changes in the settings' Memory list, scrolled to the foot, where the
-# Services heading and its first row are under it: a press undoes it.
-MEMORY_UNDO = ["click:0.5,0.612"]
+# The newest of three changes in the settings' Memory list, the list scrolled to its foot: four rows
+# above its last ("Add a service", at 0.741 as the services case counts its rows), with the oldest
+# change and the Services heading between: a press undoes it. (Counted from the foot since
+# 2026-12-23, where a fixed scroll of 900 had put it at 0.612: a row added to the settings above --
+# "Sort requests into topics" -- moved it, and the press undid nothing.)
+MEMORY_UNDO = ["scroll:0,2000", "wait:1", "click:0.5,0.485"]
 SMALL = os.environ.get("SPP_SMALL", "neohorse-1:4b")
 REAL = os.environ.get("SPP_HEMERA", "127.0.0.1:12434")
 MESH = os.environ.get("SPP_MESH", "/media/shared/Linux/App/spatimesh-chromium/package/spatiand-chromium/run.sh")
@@ -616,6 +630,15 @@ class Hemera:
         self.answers = {}
         self.logged = 0
         self.lock = threading.Lock()
+        # A turn's answer by the words asked, before the script's next: (words, step) pairs. Since
+        # round 3 of 2026-12-22 a request the host moves to another chat reaches the model twice
+        # -- where it was asked, let go at its first piece, and where it belongs -- and a script
+        # taken in order would give the second the next request's answer.
+        self.by_words = []
+        # How long the router's word takes, in seconds (topics).
+        self.route_pause = 0
+        # When each router's request came, and its words.
+        self.routed = []
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -759,11 +782,16 @@ class Hemera:
         if not streamed and messages and str(messages[0].get("content", "")).startswith("You sort what the buddy asks"):
             # Which conversation a request belongs in (topics): as ROUTES says of its words, else it stays.
             asked = str(messages[-1].get("content", ""))
+            self.routed.append((time.time(), asked.split("Request: ")[-1]))
             word = next((to for part, to in ROUTES.items() if part in asked.split("Request: ")[-1]), "stay")
             # (A topic by its title, as the list in the request numbers it.)
             if word.startswith("topic:"):
                 word = next((line.split(".")[0] for line in asked.splitlines() if word[6:] in line and line[:1].isdigit()), "stay")
-            handler.reply(200, {"choices": [{"message": {"role": "assistant", "content": word}}]})
+            time.sleep(self.route_pause)
+            try:
+                handler.reply(200, {"choices": [{"message": {"role": "assistant", "content": word}}]})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             return
         if not streamed:
             # The warming's request (it reads the start of every request): answered at once.
@@ -802,7 +830,10 @@ class Hemera:
                 events = self.script.pop(0)(messages)
         else:
             self.turns += 1
-            step = self.script.pop(0) if self.script else (lambda m: [("text", "All right.")])
+            said = user_text(last).split("]\n")[-1]
+            step = next((step for words, step in self.by_words if words in said), None)
+            if step is None:
+                step = self.script.pop(0) if self.script else (lambda m: [("text", "All right.")])
             events = step(messages)
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream")
@@ -1260,7 +1291,7 @@ def main():
     # (By how much is taken here: `first` is a name of several cases' own further down.)
     moved = lambda port, by=first - 48100: port + by
 
-    def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None, timeout=600, whole=False):
+    def run(name, steps, script=(), clients=("quill",), settings=None, pal=None, during=None, environment=None, runtime=None, background=False, binary=None, pal_env=None, ai=None, timeout=600, whole=False, by_words=(), route_pause=0, host_environment=None):
         """One run of the room with SpatiPal as its assistant, and `clients` beside it.
 
         SpatiPal's mind is a host's and nowhere else, so every run has a host of its own (a
@@ -1274,6 +1305,8 @@ def main():
         hemera = Hemera(os.path.join(out, f"requests-{name}.jsonl"), real=real and name in REAL_CASES, whole=whole)
         open(os.path.join(out, f"requests-{name}.jsonl"), "w").close()
         hemera.script = list(script)
+        hemera.by_words = list(by_words)
+        hemera.route_pause = route_pause
         ai_settings = {"hemera": f"http://127.0.0.1:{hemera.port}", "models": {"everyday": SMALL, "larger": SMALL, "transcription": "whisper-large-v3-turbo"}}
         ai_settings.update(ai or {})
         json.dump(ai_settings, open(os.path.join(shared, "ai.json"), "w"))
@@ -1286,6 +1319,7 @@ def main():
         if not (environment or {}).get("SPATIAND_SIDE"):
             own_host = "of-" + name
             make_host(own_host, next(ports), config=config)
+            hosts[own_host]["env"].update(host_environment or {})
             device(name, [own_host])
             start_host(own_host)
             environment = dict(environment or {}, SPATIAND_SIDE="1")
@@ -1687,10 +1721,15 @@ def main():
 
     # ---- topics: a request goes on in the conversation it belongs in, with that one's history only.
     if want("topics"):
-        run("topics", start + talk("hello there my dear pal", 4) + talk("let us plan my trip to Kyoto in April", 4) + talk("what time is it right now, please?", 4)
-            + talk("which temple there should I see first?", 4) + talk("thanks", 4) + ["window:Spati", f"dump:{p('topics', 'after')}"],
-            script=[lambda m: [("text", "Hello!")], lambda m: [("text", "Kyoto in April: cherry blossom.")], lambda m: [("text", "Ten past nine.")],
-                    lambda m: [("text", "Kiyomizu-dera first.")], lambda m: [("text", "A pleasure.")]], settings={"continue_hours": 4})
+        # (Since round 3 of 2026-12-22 the host sorts a request beside its answer, and one that
+        # belongs elsewhere reaches the model twice -- where it was asked, let go at its first
+        # piece, and where it belongs: answered by its words, and each asked once the one before
+        # it is answered.)
+        asked_here = ["hello there my dear pal", "let us plan my trip to Kyoto in April", "what time is it right now, please?", "which temple there should I see first?", "thanks"]
+        run("topics", start + sum((ask_then("topics", text) for text in asked_here), []) + ["window:Spati", f"dump:{p('topics', 'after')}"],
+            by_words=[("hello there", lambda m: [("text", "Hello!")]), ("plan my trip", lambda m: [("text", "Kyoto in April: cherry blossom.")]), ("what time", lambda m: [("text", "Ten past nine.")]),
+                      ("which temple", lambda m: [("text", "Kiyomizu-dera first.")]), ("thanks", lambda m: [("text", "A pleasure.")])],
+            settings={"continue_hours": 4}, during=lambda c: answers_marked(c, "topics", *asked_here))
         r = results["topics"]
         folder = os.path.join(r["shared"], "assistant", "chats")
         chats = {f[:-5]: json.load(open(os.path.join(folder, f))) for f in sorted(os.listdir(folder))}
@@ -1702,11 +1741,178 @@ def main():
         check(f"topics: the trip, its follow-up from the everyday chat, and the thanks are in the topic ({words(topic)})",
               words(topic) == ["let us plan my trip to Kyoto in April", "Kyoto in April: cherry blossom.", "which temple there should I see first?", "Kiyomizu-dera first.", "thanks", "A pleasure."])
         asked = [[user_text(m) if m.get("role") == "user" else str(m.get("content", "")) for m in q["messages"][1:]] for q in r["requests"] if q["stream"]]
-        temple = next((a for a in asked if "which temple" in a[-1]), [])
-        time_ = next((a for a in asked if "what time" in a[-1]), [])
+        # (The last request with the words: the one asked where it belongs.)
+        temple = next((a for a in reversed(asked) if "which temple" in a[-1]), [])
+        time_ = next((a for a in reversed(asked) if "what time" in a[-1]), [])
         check(f"topics: the model was given the topic's history with its follow-up, and not the everyday chat ({len(temple)})", any("plan my trip" in t for t in temple[:-1]) and not any("what time" in t or "hello there" in t for t in temple))
         check(f"topics: and the everyday chat's with the time, not the topic's ({len(time_)})", any("hello there" in t for t in time_[:-1]) and not any("Kyoto" in t for t in time_))
         check(f"topics: a word or three is not asked about ({len(pal_lines('topics', 'topics: '))})", len([l for l in open(os.path.join(out, 'host-of-topics.log')).read().splitlines() if 'topics: ' in l]) == 4)
+
+    # ---- Round 3 of the review of 2026-12-22: the session between a device and the host. A request
+    # sorted beside its answer (`link::Ask::route`, `brain::Routing`): one that stays, one moved to
+    # a topic there is, one that begins a new topic, a slow router; an older host; two devices on
+    # one session; a deleted chat.
+    def host_said(name):
+        return open(os.path.join(out, f"host-of-{name}.log"), errors="replace").read()
+
+    def chat_file(shared, chat_id, title, said, updated):
+        """A chat kept as a host keeps it, in `shared`: (role, words) pairs."""
+        os.makedirs(os.path.join(shared, "assistant", "chats"), exist_ok=True)
+        json.dump({"id": chat_id, "pal": "", "title": title, "updated": updated, "said": [{"role": role, "text": text, "at": updated} for role, text in said]},
+                  open(os.path.join(shared, "assistant", "chats", chat_id + ".json"), "w"))
+
+    def kept_titled(name):
+        """The host's chats of the case `name`, by title: the words of each."""
+        found = {}
+        folder = os.path.join(results[name]["shared"], "assistant", "chats")
+        for file in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            try:
+                chat = json.load(open(os.path.join(folder, file)))
+            except (OSError, ValueError):
+                continue
+            found[chat.get("title") or chat.get("id")] = [said.get("text", "") for said in chat.get("said", [])]
+        return found
+
+    def asked_of_model(name, words):
+        """The requests of the model's (streamed) whose last message has `words`."""
+        return [q for q in results[name]["requests"] if q.get("stream") and words in user_text(q["messages"][-1])]
+
+    if want("routestay"):
+        text = "is it going to rain later today"
+        run("routestay", start + talk(text, 0)[:-1] + ["wait:0.8", "window:Spati", f"dump:{p('routestay', 'sorting')}", f"waitfor:{mark('routestay', text)}", "window:Spati", f"dump:{p('routestay', 'after')}"],
+            by_words=[("rain", lambda m: [("text", "No rain today.")])], route_pause=1.5, during=lambda c: answers_marked(c, "routestay", text))
+        r = results["routestay"]
+        lines = host_said("routestay").splitlines()
+        stays = next((i for i, l in enumerate(lines) if "topics: stays in" in l), None)
+        first_words = next((i for i, l in enumerate(lines) if "first words" in l), None)
+        took = float(re.search(r"topics: stays in ([\d.]+) s", lines[stays]).group(1)) if stays is not None else 0.0
+        model_at = next((q["at"] for q in asked_of_model("routestay", text)), None)
+        router_at = r["hemera"].routed[0][0] if r["hemera"].routed else None
+        check(f"routestay: the router was asked beside the answer, and said it stays ({took:.2f} s)", stays is not None and took >= 1.4)
+        check(f"routestay: the model was asked at once, not after the router ({(model_at or 0) - (router_at or 0):+.2f} s from the router's asking)", model_at is not None and router_at is not None and model_at < router_at + 1.4)
+        check("routestay: nothing of the answer was told before the router's word", first_words is not None and stays is not None and first_words > stays)
+        check(f"routestay: asked and answered once, in the chat it was asked in ({kept_titled('routestay')})", list(kept_titled("routestay").values()) == [[text, "No rain today."]])
+
+    if want("routemove"):
+        text = "which temple there should I see first?"
+        moved_to = mark("routemove", "moved")
+
+        def two_chats(shared):
+            # A topic there is, and the everyday chat, open: changed last.
+            chat_file(shared, "kyoto-trip", "Trip to Kyoto", [("user", "plan my trip to Kyoto in April"), ("assistant", "Kyoto in April: cherry blossom.")], int(time.time()) - 600)
+            chat_file(shared, "main-pixel", "Everyday", [("user", "hello there"), ("assistant", "Hello!")], int(time.time()) - 60)
+
+        def moving(c):
+            mark_when(moved_to, lambda: "asked there" in open(c["pal_log"], errors="replace").read())
+            answers_marked(c, "routemove", text)
+        run("routemove", start + talk(text, 0)[:-1] + [f"waitfor:{moved_to}", "wait:0.4", "window:Spati", f"dump:{p('routemove', 'went')}", f"waitfor:{mark('routemove', text)}", "window:Spati", f"dump:{p('routemove', 'after')}"],
+            # (Its router a moment slow, so that its request goes to the model first and is let go
+            # -- answering at once, it moves the turn before the request is sent, and none is.)
+            by_words=[("which temple", lambda m: [("text", "Kiyomizu-dera first.")])], route_pause=0.6, pal=two_chats, during=moving, settings={"continue_hours": 4})
+        host, kept = host_said("routemove"), kept_titled("routemove")
+        twice = asked_of_model("routemove", text)
+        check(f"routemove: the request went to the topic, and its turn where it was asked was dropped unseen ({[l[l.find('pal: the request'):][:70] for l in host.splitlines() if 'pal: the request belongs' in l]})",
+              "belongs in another chat: its turn is dropped here, unseen" in host and ("dropped unseen, the chat's tape as it was" in host or "dropped before it began" in host))
+        check(f"routemove: the window went there, and asked there ({pal_lines('routemove', 'belongs in another chat')})", any("\"Trip to Kyoto\": asked there" in l for l in pal_lines("routemove", "belongs in another chat")))
+        check(f"routemove: nothing of it where it was asked ({kept.get('Everyday')})", kept.get("Everyday") == ["hello there", "Hello!"])
+        check(f"routemove: asked and answered in the topic ({kept.get('Trip to Kyoto')})", kept.get("Trip to Kyoto") == ["plan my trip to Kyoto in April", "Kyoto in April: cherry blossom.", text, "Kiyomizu-dera first."])
+        check(f"routemove: the model was asked where it was asked, with that chat, and again in the topic, with its own ({len(twice)})",
+              len(twice) == 2 and "hello there" in json.dumps(twice[0]["messages"]) and "plan my trip" in json.dumps(twice[1]["messages"]) and "hello there" not in json.dumps(twice[1]["messages"]))
+        check(f"routemove: nothing of the dropped turn was told: one turn's first words ({host.count('first words')})", host.count("first words") == 1)
+
+    if want("routenew"):
+        text = "let us plan my trip to Kyoto in April"
+        run("routenew", start + ask_then("routenew", text) + ["window:Spati", f"dump:{p('routenew', 'after')}"],
+            by_words=[("plan my trip", lambda m: [("text", "Kyoto in April: cherry blossom.")])], during=lambda c: answers_marked(c, "routenew", text))
+        kept = kept_titled("routenew")
+        check(f"routenew: a new topic, the request and its answer in it, and nothing anywhere else ({kept})", kept == {"Trip to Kyoto": [text, "Kyoto in April: cherry blossom."]})
+        check("routenew: its turn where it was asked was dropped", "belongs in a new topic: its turn is dropped here, unseen" in host_said("routenew"))
+
+    if want("routeslow"):
+        text = "is it going to rain later today"
+        run("routeslow", start + ask_then("routeslow", text) + ["window:Spati", f"dump:{p('routeslow', 'after')}"],
+            by_words=[("rain", lambda m: [("text", "No rain today.")])], route_pause=7, during=lambda c: answers_marked(c, "routeslow", text))
+        host = host_said("routeslow")
+        undecided = [l[l.find("topics:"):] for l in host.splitlines() if "topics: not decided" in l]
+        words_at = re.search(r"first words from \S+ ([\d.]+) s into the turn", host)
+        check(f"routeslow: the router not heard from in its time, the request stayed ({undecided[:1]})", bool(undecided) and undecided[0].endswith("of 0 topics") and ": stays" in undecided[0])
+        check(f"routeslow: and was answered then, on time ({words_at.group(1) if words_at else None} s to its first words)", words_at is not None and 3.5 <= float(words_at.group(1)) < 6.5)
+        check(f"routeslow: in the chat it was asked in ({kept_titled('routeslow')})", list(kept_titled("routeslow").values()) == [[text, "No rain today."]])
+
+    if want("oldhost"):
+        # A host of a build before this: it says nothing of what it can (`SPATIPAL_TEST_CAN`, empty:
+        # its welcome as such a host's). The request is not sorted, and answered where it was asked.
+        text = "let us plan my trip to Kyoto in April"
+        run("oldhost", start + ask_then("oldhost", text) + ["window:Spati", f"dump:{p('oldhost', 'after')}"],
+            by_words=[("plan my trip", lambda m: [("text", "Kyoto in April: cherry blossom.")])], host_environment={"SPATIPAL_TEST_CAN": ""}, during=lambda c: answers_marked(c, "oldhost", text))
+        welcomed = pal_lines("oldhost", "holds the session")
+        check(f"oldhost: its welcome read, and it holds the session ({welcomed[:1]})", any("holds the session" in l and ", and can" not in l for l in welcomed))
+        check("oldhost: the request was not sorted: no router asked", not results["oldhost"]["hemera"].routed and "topics:" not in host_said("oldhost"))
+        check(f"oldhost: answered where it was asked ({kept_titled('oldhost')})", kept_titled("oldhost") == {"Everyday": [text, "Kyoto in April: cherry blossom."]})
+
+    if want("twodevices"):
+        # Two devices on one host, both of them hearing the buddy: the same words from the second a
+        # moment after the first are asked once, and the second is told its turn is over; then a
+        # request of the second's over the first's answer cuts it, and the first is told so.
+        side = {"SPATIAND_SIDE": "1"}
+        make_host("maple", moved(47780))
+        try:
+            device("twodevices-a", ["maple"])
+            device("twodevices-b", ["maple"])
+            start_host("maple")
+            time.sleep(2)
+            same, story, other = "what is the capital of France", "tell me a long story please", "something else entirely now"
+            b_ready, a_asked, a_told, a_story, b_other = (mark("twodevices", w) for w in ("b-ready", "a-asked", "a-told", "a-story", "b-other"))
+            host = lambda: host_log("maple")
+            # (Both devices' stand-ins answer alike: the shared settings are kept in step through
+            # the host, and the AI settings written last -- either room's -- name the one asked.)
+            both_say = [("capital of France", lambda m: [("text", "Paris."), ("sleep", 2), ("text", " Since long ago.")]), ("long story", lambda m: [("text", "Once upon a time"), ("sleep", 12), ("text", " the end.")]),
+                       ("something else", lambda m: [("text", "Something else, then.")])]
+
+            def second(c):
+                threading.Thread(target=lambda: run("twodevices-b", start + [f"waitfor:{a_asked}"] + talk(same, 0)[:-1] + [f"waitfor:{a_story}"] + talk(other, 0)[:-1] + [f"waitfor:{b_other}", "window:Spati", f"dump:{p('twodevices-b', 'after')}"],
+                                                    by_words=both_say, environment=side, settings={"continue_hours": 4}), daemon=True).start()
+                b_log = os.path.join(out, "twodevices-b-spatipal.log")
+                mark_when(b_ready, lambda: os.path.exists(b_log) and "holds the session" in open(b_log, errors="replace").read())
+                mark_when(a_asked, lambda: host().count("pal: asked from") >= 1)
+                mark_when(a_told, lambda: "heard by both, asked once" in host() and answer_kept(c["shared"], same))
+                mark_when(a_story, lambda: host().count("first words") >= 2)
+                mark_when(b_other, lambda: answer_kept(c["shared"], other))
+            run("twodevices-a", start + [f"waitfor:{b_ready}"] + talk(same, 0)[:-1] + [f"waitfor:{a_told}"] + talk(story, 0)[:-1] + [f"waitfor:{b_other}", "wait:1", "window:Spati", f"dump:{p('twodevices-a', 'after')}"],
+                by_words=both_say, environment=side, settings={"continue_hours": 4}, during=second)
+            # (The second room runs on as long as its steps: waited for here.)
+            began = time.time()
+            while "twodevices-b" not in results and time.time() - began < 120:
+                time.sleep(0.5)
+            log = host_log("maple")
+            a, b = results["twodevices-a"], results.get("twodevices-b", {"pal": "", "requests": []})
+            check("twodevices: the same words from the second device a moment after were asked once", "heard by both, asked once" in log)
+            asked_same = [q for q in a["requests"] + b["requests"] if q.get("stream") and same in user_text(q["messages"][-1])]
+            check(f"twodevices: the model was asked them once ({len(asked_same)})", len(asked_same) == 1)
+            check("twodevices: the second device was told its turn was over", "a turn of the host's is over with nothing of it" in b["pal"])
+            check("twodevices: the first device, its story cut by the second's request, was told so", "a turn of the host's is over with nothing of it" in a["pal"])
+            check(f"twodevices: the second's request answered ({[c for c in kept_said(hosts['maple']['shared']) if any(s.get('text') == other for s in c)][:1]})", answer_kept(hosts["maple"]["shared"], other))
+        finally:
+            for name in list(hosts):
+                stop_host(name)
+
+    if want("forgotten"):
+        # A chat deleted while it is answered in: its answer stopped and kept nowhere, its file gone
+        # on the host and not written again when the answer would have ended (deliberately waited
+        # for: what must not happen has no event of its own).
+        text = "tell me a long story please"
+        begun, gone = mark("forgotten", "begun"), mark("forgotten", "gone")
+
+        def forgetting(c):
+            host = os.path.join(out, "host-of-forgotten.log")
+            mark_when(begun, lambda: "first words" in open(host, errors="replace").read())
+            mark_when(gone, lambda: "a chat is forgotten" in open(host, errors="replace").read())
+        run("forgotten", start + talk(text, 0)[:-1] + [f"waitfor:{begun}", "window:Spati", "key:ctrl+111", "wait:0.5", "key:106", "key:28", f"waitfor:{gone}", "wait:12", "window:Spati", f"dump:{p('forgotten', 'after')}"],
+            by_words=[("long story", lambda m: [("text", "Once upon a time"), ("sleep", 8), ("text", " there was a pal.")])], during=forgetting)
+        host = host_said("forgotten")
+        check("forgotten: the host was told the chat is forgotten, and stopped its answer", "a chat is forgotten" in host and "was stopped" in host)
+        # (The host's folder is the device's in a case's own run: one look is both.)
+        check(f"forgotten: its file is gone, and did not come back when its answer would have ended ({kept_titled('forgotten')})", not any(text in said for said in kept_titled("forgotten").values()))
 
     # ---- 2: a close held, "please" lets it go; held again, "yes" closes it.
     if want("please"):
@@ -2261,7 +2467,7 @@ def main():
             # A new session, on another device: it knows the name and the note, and the settings
             # list the changes. The newest (the name) is undone with a press.
             run("memory-new", start + ["wait:6"] + talk("how do I take my coffee", 8)
-                + ["window:Spati", "click:0.952,0.928", "wait:2", "move:0.5,0.5", "scroll:0,900", "wait:1", f"dump:{p('memory-new', 'log')}"]
+                + ["window:Spati", "click:0.952,0.928", "wait:2", "move:0.5,0.5", "scroll:0,2000", "wait:1", f"dump:{p('memory-new', 'log')}"]
                 + MEMORY_UNDO + ["wait:4", f"dump:{p('memory-new', 'undone')}"],
                 script=[lambda m: [("text", "Black, no sugar.")]], environment=here, settings={"continue_hours": 4})
             new = results["memory-new"]

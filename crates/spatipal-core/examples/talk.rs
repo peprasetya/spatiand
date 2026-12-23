@@ -177,6 +177,7 @@ fn main() {
                     may_agree: waits,
                     unattended: false,
                     own: false,
+                    route: None,
                 };
                 history.push(Said { role: "user".into(), text: say.clone(), at: store::now(), ..Default::default() });
                 let number = brain.ask(turn).expect("the brain is there");

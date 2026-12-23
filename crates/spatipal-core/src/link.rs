@@ -7,6 +7,12 @@
 //!
 //! Each is one JSON object, carried however the two are linked (`spatiand_stream::side`). An end
 //! passes over what it cannot read: a message added later is nothing to an older build.
+//!
+//! **Each end says what it does that the first builds did not** (round 3 of the review of
+//! 2026-12-22): a host in its [`Down::Welcome`] ([`CAN`]), a device in its [`Up::Hello`]
+//! ([`DEVICE_CAN`]). What the other end has not said it does is not asked of it: the older way is
+//! taken, or the thing is left out, and nothing is lost. An older end says nothing, and passes over
+//! the list of a newer one.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,6 +20,19 @@ use spatiand_ai::AiSettings;
 
 use crate::brain::Told;
 use crate::store::{Chat, Settings};
+
+/// What a host of this build does that the first builds did not, as its [`Down::Welcome`] says:
+///
+/// - `route`: an [`Ask`] with [`Ask::route`] is sorted into the chat it belongs in beside its
+///   answer, and moved there with [`Down::Routed`] when it belongs elsewhere;
+/// - `forget`: [`Up::Forget`];
+/// - `reply`: what a change made in the settings did is answered with [`Down::Reply`], to a device
+///   that reads it ([`DEVICE_CAN`]).
+pub const CAN: &[&str] = &["route", "forget", "reply"];
+
+/// What a device of this build reads that the first builds did not, as its [`Up::Hello`] says:
+/// `reply`, [`Down::Reply`]. A device that does not say so is answered with a [`Down::Notice`].
+pub const DEVICE_CAN: &[&str] = &["reply"];
 
 /// A turn asked of the host: what [`crate::brain::Turn`] is on a device, and the chat whole --
 /// the host may not have it yet.
@@ -43,13 +62,29 @@ pub struct Ask {
     /// own turn, and was no yes (the review of 2026-12-22). False from a device older than this.
     #[serde(default)]
     pub own: bool,
+    /// **Where the request belongs is decided beside its answer** (`crate::topics`; round 3 of
+    /// the review of 2026-12-22): the host asks the router as it begins the turn, and nothing of
+    /// the turn is told, said or done until the router has answered (`brain::Routing`). In the
+    /// chat it was asked in, the turn goes on; elsewhere, it is dropped unseen and the device told
+    /// where with [`Down::Routed`], to ask there without this. Set only of a host that says it
+    /// can ([`CAN`]): asked before the answer as [`Up::Route`], an older host never answered, and
+    /// the request was lost. False from a device older than this, and an older host passes over
+    /// it: then the request is answered where it was asked.
+    #[serde(default)]
+    pub route: bool,
 }
 
 /// From a device to the host.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Up {
-    /// The first thing said: who this is, and whether glasses are on it.
-    Hello { name: String, glasses: bool },
+    /// The first thing said: who this is, whether glasses are on it, and what it reads that the
+    /// first builds did not ([`DEVICE_CAN`]; none from an older device).
+    Hello {
+        name: String,
+        glasses: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        can: Vec<String>,
+    },
     Ask(Box<Ask>),
     /// Stop the answer being given.
     Stop,
@@ -81,12 +116,22 @@ pub enum Up {
     /// with the next piece; when it has all of it, the host deletes its own.
     Made { name: String, have: u64 },
     /// Where does this request belong (`crate::topics`): asked before it is asked. `current`
-    /// is the chat it would go on in. Answered with a [`Down::Routed`], always.
+    /// is the chat it would go on in. Answered with a [`Down::Routed`], always. **Sent only by
+    /// devices older than [`Ask::route`]**, which a host still answers; a device now asks at
+    /// once, and the host sorts the request beside its answer.
     Route { tag: u64, text: String, current: String, pal: String, ai: AiSettings },
     /// The buddy is at this device now: something was said or done here, with `glasses` on it or
     /// not, or they were put on here. One says less: where they were on by the last this device
-    /// said and are not by this, they came off, and that is all that is said.
+    /// said and are not by this, they came off, and that is all that is said. **So a device says
+    /// it for what the buddy did there with `glasses` as it last told that host** -- a change of
+    /// them goes first, in a message of its own: told "on" before and "off" with a press, the
+    /// host would take the press for the glasses coming off, and the buddy not to be there.
+    /// Never for a link that comes back: that says [`Up::Hello`].
     Here { glasses: bool },
+    /// The chat `id` is deleted on the device: an answer being given in it is stopped and kept
+    /// nowhere, the host's file goes, and the host does not show it again. Sent only to a host
+    /// that says it can ([`CAN`]); to an older one, [`Up::Stop`] when its turn is in it.
+    Forget { id: String },
     /// SpatiPal on this device has closed: nothing more is for it.
     Bye,
 }
@@ -94,14 +139,24 @@ pub enum Up {
 /// From the host to a device.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Down {
-    /// The answer to [`Up::Hello`]: the host's name, and whether it holds the session -- of
-    /// several hosts one does, and a device asks that one.
-    Welcome { name: String, holder: bool },
+    /// The answer to [`Up::Hello`]: the host's name, whether it holds the session -- of several
+    /// hosts one does, and a device asks that one -- and what it does that the first builds did
+    /// not ([`CAN`]). **The list is the field's own default**: none from an older host, whose
+    /// Welcome a device must still read -- without it, it would never learn that host holds the
+    /// session, and would have no mind.
+    Welcome {
+        name: String,
+        holder: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        can: Vec<String>,
+    },
     /// Whether it holds the session, when that changes.
     Holder { holder: bool },
     /// The answer to [`Up::Route`] `tag`: the chat the request goes on in (`chat`, by its id:
     /// a topic, or the everyday chat), or a new topic of the title `new`; neither is the chat
-    /// it would have gone on in.
+    /// it would have gone on in. **And of an [`Ask`] with [`Ask::route`]** that belongs in
+    /// another chat: the turn `tag` is dropped here, nothing of it told or kept, and the device
+    /// takes the question out of the chat it put it in and asks it in this one.
     Routed { tag: u64, chat: Option<String>, new: Option<String> },
     /// Of the turn the device marked `tag`.
     Told { tag: u64, told: Told },
@@ -122,6 +177,12 @@ pub enum Down {
     Generating { on: bool },
     /// A reminder, to say and to show.
     Notice { line: String },
+    /// What a change made in the settings did -- a note undone, a service changed or signed in
+    /// to -- as a line for the window: shown, never said, and no reminder. Sent only to a device
+    /// that says it reads it ([`DEVICE_CAN`]); an older one is sent a [`Down::Notice`], which it
+    /// says aloud (said aloud and put on the room's card as a reminder, "Undone: wrote ..." was
+    /// a reminder of nothing, the review of 2026-12-22).
+    Reply { line: String },
     /// What waits for the buddy, all of it, oldest first: said when a device comes and when it
     /// changes. A question is answered by asking with [`Ask::answers`]; anything else by
     /// [`Up::Seen`].
@@ -131,4 +192,80 @@ pub enum Down {
     Services { shown: Vec<crate::mcp::Shown> },
     /// The address to open in SpatiMesh to sign in to the service `name` ([`Up::SignIn`]).
     SignInAt { name: String, url: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a build before round 3 of the review of 2026-12-22 knew of the link, as it read it:
+    /// the shapes of its messages, no more. (Its `Ask` passed over what it did not know, as this
+    /// one's does.) Their fields are there to be read, not used.
+    #[allow(dead_code)]
+    mod older {
+        use serde::Deserialize;
+
+        #[derive(Deserialize, Debug)]
+        pub enum Down {
+            Welcome { name: String, holder: bool },
+            Routed { tag: u64, chat: Option<String>, new: Option<String> },
+            Notice { line: String },
+        }
+
+        #[derive(Deserialize, Debug, Default)]
+        #[serde(default)]
+        pub struct Ask {
+            pub tag: u64,
+            pub own: bool,
+        }
+
+        #[derive(Deserialize, Debug)]
+        pub enum Up {
+            Hello { name: String, glasses: bool },
+            Ask(Box<Ask>),
+            Stop,
+        }
+    }
+
+    #[test]
+    fn a_device_reads_an_older_hosts_welcome_and_asks_it_nothing_new() {
+        // An older host's welcome has no list: read all the same -- else the device would never
+        // learn that the host holds the session, and would have no mind -- and it can nothing new.
+        let welcome: Down = serde_json::from_str(r#"{"Welcome":{"name":"alder","holder":true}}"#).unwrap();
+        assert!(matches!(welcome, Down::Welcome { holder: true, ref can, .. } if can.is_empty()));
+        // This host's says what it can, in a list an older device passes over.
+        let ours = serde_json::to_string(&Down::Welcome { name: "birch".into(), holder: true, can: CAN.iter().map(|c| c.to_string()).collect() }).unwrap();
+        assert!(ours.contains(r#""can":["route","forget","reply"]"#), "{ours}");
+        assert!(matches!(serde_json::from_str::<older::Down>(&ours).unwrap(), older::Down::Welcome { holder: true, .. }));
+        // With none to say (the rig's older host, `SPATIPAL_TEST_CAN=`), no list at all: as an older
+        // host's on the wire.
+        let none = serde_json::to_string(&Down::Welcome { name: "alder".into(), holder: false, can: Vec::new() }).unwrap();
+        assert_eq!(none, r#"{"Welcome":{"name":"alder","holder":false}}"#);
+    }
+
+    #[test]
+    fn a_host_reads_an_older_devices_hello_and_ask_and_an_older_host_a_new_devices() {
+        // An older device: no list in its hello, nothing to sort in its asking.
+        match serde_json::from_str::<Up>(r#"{"Hello":{"name":"deck","glasses":true}}"#).unwrap() {
+            Up::Hello { can, glasses: true, .. } => assert!(can.is_empty()),
+            other => panic!("{other:?}"),
+        }
+        match serde_json::from_str::<Up>(r#"{"Ask":{"tag":3,"own":false}}"#).unwrap() {
+            Up::Ask(ask) => assert!(!ask.route && ask.tag == 3),
+            other => panic!("{other:?}"),
+        }
+        // A new device to an older host: its hello and its asking are read, what is new in them
+        // passed over -- the request is answered where it was asked.
+        let hello = serde_json::to_string(&Up::Hello { name: "mac".into(), glasses: false, can: DEVICE_CAN.iter().map(|c| c.to_string()).collect() }).unwrap();
+        assert!(matches!(serde_json::from_str::<older::Up>(&hello).unwrap(), older::Up::Hello { glasses: false, .. }));
+        let asked = serde_json::to_string(&Up::Ask(Box::new(Ask { tag: 4, route: true, ..Default::default() }))).unwrap();
+        assert!(matches!(serde_json::from_str::<older::Up>(&asked).unwrap(), older::Up::Ask(ask) if ask.tag == 4));
+        // What an older end cannot read is not sent to it: an older host fails on `Forget`, an
+        // older device on `Reply` -- each is sent only to an end that says it can.
+        assert!(serde_json::from_str::<older::Up>(&serde_json::to_string(&Up::Forget { id: "c".into() }).unwrap()).is_err());
+        assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Reply { line: "Undone".into() }).unwrap()).is_err());
+        // The answer to a request moved elsewhere is the one an older device knows.
+        let moved = serde_json::to_string(&Down::Routed { tag: 7, chat: None, new: Some("Garden plan".into()) }).unwrap();
+        assert!(matches!(serde_json::from_str::<older::Down>(&moved).unwrap(), older::Down::Routed { tag: 7, new: Some(_), .. }));
+    }
 }

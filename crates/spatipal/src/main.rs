@@ -62,6 +62,18 @@ const NO_HOST: &str = "None of your hosts is on. SpatiPal's mind is kept by a ho
 const UNHEARD: &str = "cannot hear you \u{2014} what is said could not be written down";
 /// How long the room keeps the card up (`crate::assist::notice` there).
 const CARD_UP: Duration = Duration::from_secs(60);
+/// Presses and keys in the window tell the hosts that the buddy is here (`Up::Here`) at most this
+/// often: a word for every key typed would be a message each.
+const HERE_EVERY: Duration = Duration::from_secs(5);
+
+/// A request asked with `link::Ask::route` (`Pal::moving`): its number, its words, how they were
+/// spoken, and the chat it was put in.
+struct Moving {
+    tag: u64,
+    text: String,
+    spoken: Option<(Instant, bool)>,
+    chat: String,
+}
 
 struct Pal {
     app: App,
@@ -127,11 +139,25 @@ struct Pal {
     tone: bool,
     /// The next turn asked is the answer to this one of them.
     answers: Option<u64>,
-    /// A request whose conversation the host is being asked for (`spatipal_core::topics`):
-    /// the asking's number, the words, and how they were spoken. Asked when that comes.
-    routing: Option<(u64, String, Option<(Instant, bool)>)>,
-    /// The request being asked has been routed: it goes on in the chat open.
-    routed: bool,
+    /// The request being asked with `link::Ask::route`, sorted by the host beside its answer: what
+    /// is needed to ask it again in the chat the host says it belongs in (`Down::Routed`).
+    moving: Option<Moving>,
+    /// The request being asked again where the host said it belongs: it goes on in the chat
+    /// open, and is not sorted again.
+    moved: bool,
+    /// The buddy has just chosen the chat themselves ("+", or one in the list): the next request
+    /// goes on in it, and is not sorted elsewhere.
+    chose: bool,
+    /// The question of the turn a host is answering here, by the turn's number, its chat and its
+    /// words, until the host has shown that it kept it (`Down::Chat`). A turn over with nothing of
+    /// it whose question no host kept -- the same words asked from another device a moment before
+    /// -- takes it out of the chat again: this window does not keep the chat a host has.
+    unconfirmed: Option<(u64, String, String)>,
+    /// The chats deleted here this session: what a host still sends of them is not taken.
+    forgotten: std::collections::HashSet<String>,
+    /// When the hosts were last told that the buddy is here (`Up::Here`) for what they did in the
+    /// window: told again only [`HERE_EVERY`] after.
+    here_at: Option<Instant>,
     /// The room's answers to what was said to a host (`to_host`).
     host_sent: (Sender<String>, Receiver<String>),
     /// The hosts linked, of which one may keep the mind instead (`crate::host`).
@@ -626,6 +652,16 @@ fn may_agree(own: bool, answers: bool, held_shown: bool) -> bool {
     !own && !answers && held_shown
 }
 
+/// **Whether a request is for the host to sort into the chat it belongs in** (`link::Ask::route`;
+/// round 3 of the review of 2026-12-22) -- of a host that can: with topics on, and none of the
+/// window's own turns, an answer to what waits for a yes (`may_agree`) or to a question
+/// (`answers`), a look, the request right after the buddy chose the chat themselves ("+", or one
+/// in the list), two words or fewer, or a yes or a no. Each of those is of the chat it is asked
+/// in.
+fn routable(text: &str, topics: bool, own: bool, may_agree: bool, answers: bool, look: bool, chose: bool) -> bool {
+    topics && !own && !may_agree && !answers && !look && !chose && text.split_whitespace().count() > 2 && brain::agrees(text).is_none()
+}
+
 /// What is taken of words heard over its voice ([`heard_over`]).
 #[derive(Debug, PartialEq)]
 enum Overheard {
@@ -899,7 +935,9 @@ impl Pal {
     /// with whether it follows on in the conversation): a follow-up goes on in the chat open; a
     /// conversation begun anew goes on in it only if that was "Go on in the last chat"'s hours
     /// ago or less -- never, with Never -- and else in a new chat. With none open, the latest by
-    /// when it was changed, if it is recent enough.
+    /// when it was changed, if it is recent enough. **With topics on, the everyday chat in place
+    /// of a new one**: a request goes on there, and the host sorts it into the topic it belongs
+    /// in (`link::Ask::route`) -- not into a new empty chat each time.
     fn chat_for_turn(&mut self, spoken: Option<bool>) -> usize {
         // None open (a voice turn with no window since it started, the open chat deleted): the
         // list is as it was read then, and the last chat may be another machine's since.
@@ -908,6 +946,7 @@ impl Pal {
         }
         let i = match chat_to_go_on(&self.chats, self.current_index(), spoken, self.settings.continue_hours, store::now()) {
             Some(i) => i,
+            None if self.settings.topics => self.everyday(),
             None => {
                 let id = begin_chat(&mut self.chats, &self.settings.pal);
                 self.chats.iter().position(|c| c.id == id).unwrap_or(0)
@@ -917,10 +956,26 @@ impl Pal {
         i
     }
 
-    /// The chat a routed request goes on in is the one open: `chat` by its id (the everyday
-    /// chat is begun if there is none yet), or a new topic titled `new`; with neither, the one
-    /// it would have gone on in, as with no topics -- but a new conversation is the everyday
-    /// chat, not an empty one.
+    /// The everyday chat's place in the list (`spatipal_core::topics::main_id`), begun if there
+    /// is none yet.
+    fn everyday(&mut self) -> usize {
+        let id = spatipal_core::topics::main_id(&self.settings.pal);
+        if !self.chats.iter().any(|c| c.id == id) {
+            // (Begun on another machine since the list was read, perhaps.)
+            self.read_chats_again();
+        }
+        if let Some(i) = self.chats.iter().position(|c| c.id == id) {
+            return i;
+        }
+        let pal = self.settings.pal.clone();
+        self.chats.insert(0, Chat { id, pal, title: spatipal_core::topics::MAIN_TITLE.into(), ..Chat::new() });
+        0
+    }
+
+    /// The chat a request the host moved goes on in is the one open (`Down::Routed`): `chat` by
+    /// its id (the everyday chat is begun if there is none yet), or a new topic titled `new`; with
+    /// neither, the one it would have gone on in, as with no topics -- but a new conversation is
+    /// the everyday chat, not an empty one.
     fn go_to(&mut self, chat: Option<String>, new: Option<String>) {
         let pal = self.settings.pal.clone();
         let main = spatipal_core::topics::main_id(&pal);
@@ -950,6 +1005,27 @@ impl Pal {
             return;
         }
         self.current = Some(id);
+    }
+
+    /// A request the host says belongs in another chat (`Down::Routed`): out of the chat it was
+    /// put in, and asked in `chat` (by its id) or a new topic titled `new`. A chat it leaves with
+    /// nothing else in it -- begun with "+" and never used -- is that new topic, or goes; the
+    /// everyday chat stays. **Where it went is shown as the window goes there** (`ui::Window::went`),
+    /// and nothing is stored of it in either chat; by voice nothing more is said.
+    fn move_request(&mut self, moving: Moving, chat: Option<String>, new: Option<String>) {
+        match moved_out(&mut self.chats, &moving.chat, &moving.text, new.as_deref()) {
+            Some(id) => self.current = Some(id),
+            None => self.go_to(chat, new),
+        }
+        // (The chat it left keeps the time its file has: what it no longer holds changed nothing.)
+        if let (Some(kept), Some(left)) = (Chat::load(&moving.chat), self.chats.iter_mut().find(|c| c.id == moving.chat)) {
+            left.updated = kept.updated;
+        }
+        let title = self.current_index().map(|i| self.chats[i].title.clone()).unwrap_or_default();
+        log::info!("the request belongs in another chat, {}: asked there", store::quoted(&title));
+        self.ui.went(if title.is_empty() { "New chat".to_string() } else { title });
+        self.moved = true;
+        self.ask(moving.text, moving.spoken);
     }
 
     /// Where the chat open is in the list.
@@ -1010,10 +1086,13 @@ impl Pal {
         // never told they were off, and the tone played on after Stop (the review of 2026-12-22).
         self.voice.set_thinking(false);
         self.voice.set_generating(false);
-        // A host's answer is stopped there, and kept there: the chat comes back with it.
+        // A host's answer is stopped there, and kept there: the chat comes back with it, its
+        // question too, sorted or not.
         if let Some((_, host)) = self.hosts.turn.take() {
             self.to_host(&host, &Up::Stop);
             self.answering = None;
+            self.moving = None;
+            self.unconfirmed = None;
             return;
         }
         let Some(a) = self.answering.take() else { return };
@@ -1043,10 +1122,10 @@ impl Pal {
 
     /// What waited for the buddy on the host, the oldest first, when nothing else is asked or
     /// being answered -- nor what waits for a yes, which is theirs to answer first, nor while
-    /// it is away (dismissed, it opened its window for it); nor while a request waits to be
-    /// sorted (`routing`), which would then have been taken as its answer.
+    /// it is away (dismissed, it opened its window for it). (A request being sorted is being
+    /// answered: `link::Ask::route`.)
     fn next_waiting(&mut self) {
-        let free = self.answering.is_none() && self.answers.is_none() && self.routing.is_none() && !self.held_shown() && !self.away;
+        let free = self.answering.is_none() && self.answers.is_none() && !self.held_shown() && !self.away;
         if let Some(next) = self.asking.next(free) {
             self.show_question(next);
         }
@@ -1118,6 +1197,18 @@ impl Pal {
                 self.ask(answer, spoken.map(|(ended, _)| (ended, true)));
                 self.answers = None;
             }
+        }
+    }
+
+    /// **The buddy is at this device** -- they said its name here, did something in its window,
+    /// opened it -- and every host is told so (`Up::Here`; round 3 of the review of 2026-12-22:
+    /// only the glasses put on or taken off were said, and a reminder went to the device last
+    /// asked from, wherever the buddy was since): what nobody asked for goes where they are
+    /// (`service::State::active`). With the glasses as each host was last told them.
+    fn here_now(&mut self) {
+        self.here_at = Some(Instant::now());
+        for (host, glasses) in self.hosts.here() {
+            self.to_host(&host, &Up::Here { glasses });
         }
     }
 
@@ -1241,10 +1332,20 @@ impl Pal {
     }
 
     /// A chat as a host has it: kept here if it is newer than this machine's, shown, and the
-    /// one a turn goes on in -- the conversation is the same on whichever device.
+    /// one a turn goes on in -- the conversation is the same on whichever device. **Not one
+    /// deleted here** (round 3 of the review of 2026-12-22): a host that still had it showed it
+    /// again, and it was written here again.
     fn take_chat(&mut self, chat: Chat) {
         if chat.id.is_empty() {
             return;
+        }
+        if self.forgotten.contains(&chat.id) {
+            log::info!("a chat deleted here, as a host has it: not taken");
+            return;
+        }
+        // The host has the question of the turn it answers here: it kept it.
+        if self.unconfirmed.as_ref().is_some_and(|(_, id, text)| *id == chat.id && chat.said.iter().any(|s| s.role == "user" && s.text == *text)) {
+            self.unconfirmed = None;
         }
         match self.chats.iter_mut().find(|c| c.id == chat.id) {
             Some(mine) => {
@@ -1284,7 +1385,8 @@ impl Pal {
             host::Said::Linked { fingerprint, name, here, glasses } => {
                 log::info!("the host {name} is linked");
                 self.hosts.link(fingerprint.clone(), name, glasses);
-                self.to_host(&fingerprint, &Up::Hello { name: host::device_name(&here), glasses });
+                let can = link::DEVICE_CAN.iter().map(|c| c.to_string()).collect();
+                self.to_host(&fingerprint, &Up::Hello { name: host::device_name(&here), glasses, can });
             }
             // What a host says unasked goes where the buddy is (`service::State::active`).
             host::Said::Glasses(on) => {
@@ -1297,16 +1399,13 @@ impl Pal {
                 log::info!("the host {name} is no longer linked");
                 self.hosts.linked.retain(|h| h.fingerprint != fingerprint);
                 self.tend_ears();
-                // A request whose conversation it was being asked for: asked where it would have gone.
-                if let Some((_, text, spoken)) = self.routing.take() {
-                    self.go_to(None, None);
-                    self.routed = true;
-                    self.ask(text, spoken);
-                }
                 // It was answering: what there is of the answer is kept here. If the host goes
-                // on and finishes it, its chat is the newer one when it is linked again.
+                // on and finishes it, its chat is the newer one when it is linked again. (A
+                // request it was sorting goes on where it was asked, there: `service::detach`.)
                 if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == fingerprint) {
                     self.hosts.turn = None;
+                    self.moving = None;
+                    self.unconfirmed = None;
                     if let Some(a) = self.answering.take() {
                         let (chat, said) = so_far(a);
                         self.keep_answer(&chat, said);
@@ -1323,9 +1422,10 @@ impl Pal {
                 self.dirty = true;
             }
             host::Said::From(from, down) => match down {
-                Down::Welcome { holder, name } => {
-                    log::info!("the host {name} {} the session", if holder { "holds" } else { "does not hold" });
-                    self.hosts.holds(&from, holder);
+                // (An older host says nothing of what it can: nothing new is asked of it.)
+                Down::Welcome { holder, name, can } => {
+                    log::info!("the host {name} {} the session{}", if holder { "holds" } else { "does not hold" }, if can.is_empty() { String::new() } else { format!(", and can {}", can.join(", ")) });
+                    self.hosts.welcomed(&from, holder, can);
                     self.tend_ears();
                 }
                 Down::Holder { holder } => {
@@ -1343,13 +1443,23 @@ impl Pal {
                     }
                 }
                 Down::Chat(chat) => self.take_chat(*chat),
-                // Where the request waiting belongs: asked there.
+                // **The request belongs in another chat** (`link::Ask::route`): its turn was
+                // dropped on the host unseen. Its question comes out of the chat it was put in,
+                // and it is asked in the one named -- shown as the window goes there -- and not
+                // sorted again.
                 Down::Routed { tag, chat, new } => {
-                    if let Some((_, text, spoken)) = self.routing.take_if(|(asked, _, _)| *asked == tag) {
-                        self.go_to(chat, new);
-                        self.routed = true;
-                        self.ask(text, spoken);
-                    }
+                    let Some(moving) = self.moving.take_if(|m| m.tag == tag && self.hosts.is_turn(tag)) else { return };
+                    self.hosts.turn = None;
+                    self.answering = None;
+                    self.unconfirmed = None;
+                    self.move_request(moving, chat, new);
+                }
+                // What a change made in the settings did: a line in the window, never said
+                // (`link::Down::Reply`).
+                Down::Reply { line } => {
+                    log::info!("the host: {}", store::quoted(&line));
+                    self.trouble = Some((line, Instant::now()));
+                    self.dirty = true;
                 }
                 // Asked as this window's own mind asks: of the room, or of the pal's figure here.
                 Down::Room { id, ask } => {
@@ -1480,6 +1590,8 @@ impl Pal {
     fn ask_as(&mut self, text: String, spoken: Option<(Instant, bool)>, own: bool) {
         let ended = spoken.map(|(ended, _)| ended);
         let name = self.settings.name.clone();
+        // Asked again where the host said it belongs (`move_request`): in the chat open, as it is.
+        let moved = std::mem::take(&mut self.moved);
         // (What the buddy asks, not a picture's being ready, lets the pal look by itself again.)
         if !(own && text.starts_with(READY)) {
             self.looked_alone = 0;
@@ -1493,7 +1605,7 @@ impl Pal {
         // is a request of its own, and the question stays (the review of 2026-12-22: whatever
         // was said while it was shown was taken as its answer). What waits for a yes before
         // one that waited (`answers_question`).
-        if !own && self.answers.is_none() {
+        if !own && !moved && self.answers.is_none() {
             if let Some(question) = self.asking.shown.as_ref().filter(|q| !q.report()) {
                 if answers_question(question, self.held_shown(), spoken.is_some(), &text, &name) {
                     self.answer_question(&text, spoken);
@@ -1510,21 +1622,8 @@ impl Pal {
         if !own && self.asking.shown.as_ref().is_some_and(Question::report) {
             self.let_question_go();
         }
-        // **Which conversation it belongs in** is asked first (`spatipal_core::topics`): the
-        // everyday chat, a topic, a new one. Not for its own turns, an answer to what waits
-        // for a yes, or a look: those are of the chat they came in.
-        let routed = std::mem::take(&mut self.routed);
-        if !routed && self.settings.topics && !own && self.held.is_none() && self.answers.is_none() && !self.look {
-            let tag = self.hosts.next_tag();
-            let follow_up = spoken.map(|(_, follow_up)| follow_up);
-            let current = match chat_to_go_on(&self.chats, self.current_index(), follow_up, self.settings.continue_hours, store::now()) {
-                Some(i) => self.chats[i].id.clone(),
-                None => spatipal_core::topics::main_id(&self.settings.pal),
-            };
-            self.to_host(&host, &Up::Route { tag, text: text.clone(), current, pal: self.settings.pal.clone(), ai: self.pal_ai() });
-            self.routing = Some((tag, text, spoken));
-            return;
-        }
+        // The chat was just chosen by the buddy, for this request (`chose`).
+        let chose = !own && std::mem::take(&mut self.chose);
         if spoken.is_none() && !(own && text == PRESSED) {
             // Typed, or its own turn when a picture is there: what is said aloud after its
             // answer needs its name -- talk in the room after it is not for it.
@@ -1534,8 +1633,8 @@ impl Pal {
             self.cut_answer();
             self.voice.hush();
         }
-        // (Routed, it is the chat open: the one the host named.)
-        let i = match self.current_index().filter(|_| routed) {
+        // (Moved by the host, it is the chat open: the one the host named.)
+        let i = match self.current_index().filter(|_| moved) {
             Some(i) => i,
             None => self.chat_for_turn(spoken.map(|(_, follow_up)| follow_up)),
         };
@@ -1545,15 +1644,16 @@ impl Pal {
         if self.chats[i].take_newer(Chat::load(&chat_id)) {
             log::info!("chat {chat_id} changed elsewhere: taken as its file has it");
         }
+        // **The request is in its chat at once, shown, and not kept here** (round 3 of the review
+        // of 2026-12-22): the host keeps the chat it is asked in and sends it back (`Down::Chat`);
+        // written here as well, with a newer time, a copy of this device's that lacked what the
+        // host had added could go over the host's fuller file by the settings' link.
         let chat = &mut self.chats[i];
         chat.said.push(Said { role: "user".into(), text: text.clone(), at: store::now(), ..Default::default() });
         if chat.title.is_empty() {
             chat.title = text.chars().take(48).collect();
         }
         chat.updated = store::now();
-        if let Err(e) = chat.save() {
-            log::warn!("the chat could not be kept: {e}");
-        }
         // The chat just talked in is the most recent: at the top, as the list read again has it.
         to_top(&mut self.chats, &chat_id);
         let looks = self.pack.note();
@@ -1569,6 +1669,15 @@ impl Pal {
         if !own {
             self.held = None;
         }
+        // **Which conversation it belongs in is decided by the host beside its answer**
+        // (`link::Ask::route`, `spatipal_core::topics`): the everyday chat, a topic, or a new one.
+        // Not with a host that does not say it can -- then it is answered where it was asked --,
+        // nor for its own turns, an answer to what waits for a yes or to a question, a look, the
+        // request right after the buddy chose the chat, two words or fewer, or a yes or a no:
+        // each is of the chat it was asked in.
+        let route = !moved
+            && self.hosts.can(&host, "route")
+            && routable(&text, self.settings.topics, own, may_agree, self.answers.is_some(), self.look, chose);
         // The host that holds the session is asked, with the chat whole; this window is its
         // ears, voice and hands.
         {
@@ -1588,7 +1697,10 @@ impl Pal {
                 may_agree,
                 answers: self.answers.take(),
                 own,
+                route,
             };
+            self.moving = route.then(|| Moving { tag, text: text.clone(), spoken, chat: chat_id.clone() });
+            self.unconfirmed = Some((tag, chat_id.clone(), text.clone()));
             self.to_host(&host, &Up::Ask(Box::new(ask)));
             self.asked_at = Some(Instant::now());
             self.hosts.turn = Some((tag, host));
@@ -1597,6 +1709,16 @@ impl Pal {
             self.answering = Some(Answering { turn: tag, chat: chat_id, ..Default::default() });
             self.dirty = true;
         }
+    }
+
+    /// The question of the host's turn `turn`, which no host kept (`unconfirmed`), out of the chat
+    /// it was put in.
+    fn take_back(&mut self, turn: u64) {
+        let Some((_, id, text)) = self.unconfirmed.take_if(|(tag, _, _)| *tag == turn) else { return };
+        if self.chats.iter_mut().find(|c| c.id == id).is_some_and(|chat| taken_out(chat, &text)) {
+            log::info!("a request no host kept: out of its chat again");
+        }
+        self.dirty = true;
     }
 
     /// What the brain said of turn `turn`: only the answer being given is shown.
@@ -1625,6 +1747,8 @@ impl Pal {
             Told::Trouble(why) => {
                 // A host's answer is kept by the host, and its chat has come with it.
                 let hosts = self.hosts.is_turn(turn);
+                self.moving = None;
+                self.unconfirmed = None;
                 if let Some(a) = self.answering.take() {
                     if hosts {
                         self.hosts.turn = None;
@@ -1643,11 +1767,21 @@ impl Pal {
             Told::Done(said) => {
                 let chat = std::mem::take(&mut a.chat);
                 self.answering = None;
+                self.moving = None;
                 self.conversation.touch();
                 self.finished_at = Some(Instant::now());
                 // A host's answer is kept by the host, and its chat has come with it.
                 if self.hosts.is_turn(turn) {
                     self.hosts.turn = None;
+                    // **Over with nothing of it, and its question kept by no host** -- the same
+                    // words asked from another device a moment before, asked once there: the
+                    // question comes out of the chat it was put in again (round 3 of the review of
+                    // 2026-12-22). One a host kept came back in its chat first (`take_chat`).
+                    if said.text.trim().is_empty() && said.did.is_empty() {
+                        log::info!("a turn of the host's is over with nothing of it");
+                        self.take_back(turn);
+                    }
+                    self.unconfirmed = None;
                 } else {
                     self.keep_answer(&chat, said);
                 }
@@ -1684,6 +1818,8 @@ impl Pal {
                 self.dirty = true;
             }
             Heard::Called => {
+                // Its name heard here: the buddy is here.
+                self.here_now();
                 let _ = self.app.room_ask(&json!({"do": "avatar", "wave": true}).to_string(), channel().0);
                 // Its name alone: it answers, and listens for what comes next without it --
                 // attentive, not smiling as after an answer.
@@ -1772,22 +1908,39 @@ impl Pal {
                 }
             }
             Want::LetGo => self.let_question_go(),
-            Want::NewChat => self.current = Some(begin_chat(&mut self.chats, &self.settings.pal)),
+            // The buddy chose the chat: the next request goes on in it, and is not sorted
+            // elsewhere (`routable`).
+            Want::NewChat => {
+                self.current = Some(begin_chat(&mut self.chats, &self.settings.pal));
+                self.chose = true;
+            }
             Want::OpenChat(i) => {
                 if let Some(c) = self.chats.get(i) {
                     self.current = Some(c.id.clone());
+                    self.chose = true;
                 }
             }
             // By its id: the chat the buddy chose, wherever it is in the list now. Only it is
             // closed if it was the one open.
             Want::ForgetChat(id) => {
+                // **Deleted, it stays deleted** (round 3 of the review of 2026-12-22): the host is
+                // told to forget it too (`Up::Forget`) -- an answer being given in it stopped and
+                // kept nowhere, its file deleted, and never shown again -- and what a host still
+                // sends of it is not taken here (`take_chat`). An older host is only told to stop
+                // the answer, as before.
+                let holder = self.hosts.holder(&self.ai.pal_host);
+                let forgets = holder.as_ref().is_some_and(|h| self.hosts.can(h, "forget"));
                 // The chat being answered in: its answer is stopped -- the brain before the
                 // voice -- and kept nowhere (it went on being said, and doing what it meant to
                 // in the room, for a chat that was no more).
                 if self.answering.as_ref().is_some_and(|a| a.chat == id) {
                     if let Some((_, host)) = self.hosts.turn.take() {
-                        self.to_host(&host, &Up::Stop);
+                        if !(forgets && holder.as_deref() == Some(host.as_str())) {
+                            self.to_host(&host, &Up::Stop);
+                        }
                     }
+                    self.moving = None;
+                    self.unconfirmed = None;
                     self.answering = None;
                     self.drop_turn_question();
                     self.voice.set_thinking(false);
@@ -1796,6 +1949,10 @@ impl Pal {
                     self.held = None;
                     self.voice.hush();
                 }
+                if let (Some(host), true) = (holder, forgets) {
+                    self.to_host(&host, &Up::Forget { id: id.clone() });
+                }
+                self.forgotten.insert(id.clone());
                 if let Some(i) = self.chats.iter().position(|c| c.id == id) {
                     self.chats.remove(i).forget();
                     if self.current.as_deref() == Some(id.as_str()) {
@@ -2481,8 +2638,14 @@ impl Pal {
             _ => {}
         }
         let Some(input) = Input::of(&event, 1.0) else { return true };
+        // A press, a key, a scroll in the window -- not the pointer passing over it --: the buddy
+        // is here. Said at most every few seconds, and only as they do it: nothing waits to say it.
+        let by_hand = matches!(input, Input::Press { pressed: true, .. } | Input::Key { .. } | Input::Scroll { .. } | Input::Pinch { .. });
         let view = view!(self);
         let want = self.ui.input(input, &view);
+        if by_hand && self.here_at.is_none_or(|at| at.elapsed() >= HERE_EVERY) {
+            self.here_now();
+        }
         if let Some(want) = want {
             self.want(want);
         }
@@ -2607,11 +2770,12 @@ impl Pal {
             if let Some(why) = self.voice.unsaid() {
                 self.trouble_shown(&format!("It could not be said aloud: {why}"));
             }
-            // Started again: the one running shows its window.
+            // Started again: the one running shows its window -- opened by the buddy, here.
             let asked = self.listener.as_ref().map(instance::Listener::asked).unwrap_or_default();
             if !asked.is_empty() {
                 self.come_back();
                 self.open_window();
+                self.here_now();
             }
             if self.leaving && self.answering.is_none() && !self.voice.busy() && !self.leave() {
                 return Ok(());
@@ -2710,6 +2874,39 @@ fn chats_read_again(held: Vec<Chat>, mut read: Vec<Chat>, current: Option<String
             (read, Some(id))
         }
         _ => (read, None),
+    }
+}
+
+/// The buddy's words `text`, the last of theirs with them, out of `chat`: whether they were there.
+fn taken_out(chat: &mut Chat, text: &str) -> bool {
+    match chat.said.iter().rposition(|s| s.role == "user" && s.text == text) {
+        Some(at) => {
+            chat.said.remove(at);
+            true
+        }
+        None => false,
+    }
+}
+
+/// A request the host moved elsewhere (`Down::Routed`), out of the chat it was put in (`chat`, by
+/// its id). A chat that leaves with nothing in it -- begun with "+" and not used -- is the new topic
+/// `new`, if it is one to begin: then its id, and it is the chat to ask in. For a move to a chat
+/// there is, it goes from the list. The everyday chat stays, whatever is in it.
+fn moved_out(chats: &mut Vec<Chat>, chat: &str, text: &str, new: Option<&str>) -> Option<String> {
+    let i = chats.iter().position(|c| c.id == chat)?;
+    taken_out(&mut chats[i], text);
+    if !chats[i].said.is_empty() || spatipal_core::topics::is_main(&chats[i]) {
+        return None;
+    }
+    match new {
+        Some(title) => {
+            chats[i].title = title.to_string();
+            Some(chats[i].id.clone())
+        }
+        None => {
+            chats.remove(i);
+            None
+        }
     }
 }
 
@@ -3111,6 +3308,54 @@ mod tests {
         assert!(asking.shown.is_none());
     }
 
+    /// **What the host is asked to sort** (round 3 of the review of 2026-12-22): a request of the
+    /// buddy's, with topics on; not its own turns, an answer to what waits for a yes or to a
+    /// question, a look, the request right after the buddy chose the chat, two words or fewer, nor
+    /// a yes or a no.
+    #[test]
+    fn a_request_is_sorted_by_the_host_unless_it_is_of_the_chat_it_is_asked_in() {
+        let sorted = |text: &str| routable(text, true, false, false, false, false, false);
+        assert!(sorted("which temple should I see first in Kyoto?"));
+        assert!(sorted("(laughs) plan my trip to Kyoto"));
+        for of_its_chat in ["thanks", "go on", "yes please", "no, don't", "ya, tutup aja", "sure, go ahead"] {
+            assert!(!sorted(of_its_chat), "{of_its_chat:?}");
+        }
+        // Three words are the host's to keep where they are, without asking (`topics::route`).
+        assert!(sorted("make it shorter"));
+        let text = "plan my trip to Kyoto in April";
+        assert!(!routable(text, false, false, false, false, false, false), "topics off");
+        assert!(!routable(text, true, true, false, false, false, false), "its own turn");
+        assert!(!routable(text, true, false, true, false, false, false), "an answer to what waits for a yes");
+        assert!(!routable(text, true, false, false, true, false, false), "an answer to a question");
+        assert!(!routable(text, true, false, false, false, true, false), "a look");
+        assert!(!routable(text, true, false, false, false, false, true), "right after the buddy chose the chat");
+    }
+
+    /// A request the host moved elsewhere comes out of the chat it was put in; a chat that leaves
+    /// with nothing in it is the new topic, or goes; the everyday chat stays.
+    #[test]
+    fn a_moved_request_comes_out_of_its_chat_and_an_empty_one_is_the_new_topic_or_goes() {
+        let asked = |text: &str| Said { role: "user".into(), text: text.into(), ..Default::default() };
+        let answered = Said { role: "assistant".into(), text: "Hello.".into(), ..Default::default() };
+        let main = Chat { id: spatipal_core::topics::main_id(""), said: vec![asked("hello"), answered.clone(), asked("plan my trip to Kyoto")], ..Default::default() };
+        let plus = Chat { id: "plus".into(), title: "plan my garden".into(), said: vec![asked("plan my garden")], ..Default::default() };
+        let mut chats = vec![main.clone(), plus.clone()];
+        // Out of the everyday chat, which keeps the rest.
+        assert_eq!(moved_out(&mut chats, &main.id, "plan my trip to Kyoto", Some("Trip to Kyoto")), None);
+        assert_eq!(chats[0].said, [asked("hello"), answered.clone()]);
+        // A "+" chat with nothing else in it: the new topic itself.
+        assert_eq!(moved_out(&mut chats, "plus", "plan my garden", Some("Garden plan")).as_deref(), Some("plus"));
+        assert!(chats[1].said.is_empty() && chats[1].title == "Garden plan");
+        // Moved to a chat there is: it goes. The everyday chat stays, even empty.
+        let mut chats = vec![Chat { id: spatipal_core::topics::main_id(""), said: vec![asked("tell me more")], ..Default::default() }, plus.clone()];
+        assert_eq!(moved_out(&mut chats, "plus", "plan my garden", None), None);
+        assert_eq!(moved_out(&mut chats, &main.id, "tell me more", None), None);
+        assert_eq!(chats.iter().map(|c| (c.id.as_str(), c.said.len())).collect::<Vec<_>>(), [(main.id.as_str(), 0)]);
+        // A chat not in the list, or words not in it: nothing changes.
+        assert_eq!(moved_out(&mut chats, "gone", "plan my garden", None), None);
+        assert!(!taken_out(&mut chats[0], "never said"));
+    }
+
     #[test]
     fn a_conversation_goes_on_in_the_last_chat_only_while_it_is_recent() {
         let now = 1_000_000;
@@ -3293,8 +3538,12 @@ fn main() {
             again: None,
             tone: false,
             answers: None,
-            routing: None,
-            routed: false,
+            moving: None,
+            moved: false,
+            chose: false,
+            unconfirmed: None,
+            forgotten: Default::default(),
+            here_at: None,
             asks: asks_tx,
             ears: None,
             heard_tx,

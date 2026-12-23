@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::brain::{Brain, Told, Turn};
+use crate::brain::{Brain, Routing, Told, Turn};
 use crate::link::{Ask, Down, Up};
 use crate::speak::{Speaks, Voice};
 use crate::store::{self, Chat, Said};
@@ -32,11 +32,26 @@ const LATELY: Duration = Duration::from_secs(30);
 /// (`State::let_unanswered_go`), the turn ends by itself, and the task is done.
 const QUESTION_KEEPS: Duration = Duration::from_secs(120);
 
+/// How long after a request the same words asked from another device are taken for the same
+/// request, heard by both ([`State::lately_asked`]).
+const SAME_ASK: Duration = Duration::from_secs(5);
+
 /// A device attached.
 struct Link {
     send: Box<dyn Fn(Down) + Send>,
     name: String,
     glasses: bool,
+    /// What it reads that the first builds did not, as its hello said (`link::DEVICE_CAN`).
+    can: Vec<String>,
+}
+
+/// The request a turn was last begun for: its words, plain ([`plain_words`]), the device, when,
+/// and its chat.
+struct LatelyAsked {
+    words: String,
+    link: u64,
+    at: Instant,
+    chat: String,
 }
 
 /// The answer being given.
@@ -57,6 +72,12 @@ struct Answering {
     task: Option<(u64, String)>,
     /// What the task has to do needs a device in the room, and none is there.
     needs_room: bool,
+    /// Which chat it belongs in is being decided beside it (`link::Ask::route`, `brain::Routing`).
+    routing: Option<Arc<Routing>>,
+    /// Its question, the last of `chat`, is not in the chat's file yet: a routed turn's is kept
+    /// there only once the router has answered that it stays ([`State::keep_question`]), so that a
+    /// turn moved elsewhere leaves no trace in the chat it was asked in.
+    unsaved: bool,
 }
 
 /// What the room was asked through a device, and has not answered.
@@ -99,6 +120,26 @@ struct State {
     /// How the buddy last asked: the pal's settings, models and look, which a scheduled task
     /// is done with.
     last: Option<(store::Settings, spatiand_ai::AiSettings, Option<serde_json::Value>, String)>,
+    /// **The request a turn was last begun for**: the same words from another device within
+    /// [`SAME_ASK`] are that request, heard by both, and not asked again (round 3 of the review
+    /// of 2026-12-22: two devices that heard the name at once each asked, the second cut the
+    /// first's turn, and the first stayed "answering" for good).
+    lately_asked: Option<LatelyAsked>,
+}
+
+/// Words as they are compared for the same request heard by two devices: lower case, letters and
+/// numbers only, one space between.
+fn plain_words(text: &str) -> String {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// What this host says it does in its welcome (`link::CAN`). `SPATIPAL_TEST_CAN`, for the rig: a
+/// list of its own, comma between -- empty, a welcome as an older host's, with no list at all.
+fn can_here() -> Vec<String> {
+    match std::env::var("SPATIPAL_TEST_CAN") {
+        Ok(listed) => listed.split(',').map(str::trim).filter(|w| !w.is_empty()).map(str::to_string).collect(),
+        Err(_) => crate::link::CAN.iter().map(|w| w.to_string()).collect(),
+    }
 }
 
 impl State {
@@ -217,19 +258,55 @@ impl State {
         self.chat = Some(chat);
     }
 
+    /// What a change made in the settings did, for the device `link` that made it: a line to show
+    /// (`Down::Reply`) to a device that reads one, else a reminder (`Down::Notice`), as before.
+    fn reply(&self, link: u64, line: String) {
+        let reads = self.links.get(&link).is_some_and(|l| l.can.iter().any(|c| c == "reply"));
+        self.tell(link, if reads { Down::Reply { line } } else { Down::Notice { line } });
+    }
+
+    /// **The device whose turn `tag` is over without its word is told so**, as an answer of
+    /// nothing (round 3 of the review of 2026-12-22): cut by a request from another device, it
+    /// stayed "answering" for good -- its own Stop would then have stopped the other's turn.
+    fn release(&self, link: u64, tag: u64) {
+        self.tell(link, Down::Told { tag, told: Told::Done(Said::default()) });
+    }
+
+    /// A routed turn goes on where it was asked (`brain::Routing`): its question is kept in the
+    /// chat's file now -- after whatever another device said in it meanwhile -- and the other
+    /// devices are shown it. Nothing when it is kept already.
+    fn keep_question(&mut self) {
+        let Some(a) = self.answering.as_mut().filter(|a| a.unsaved) else { return };
+        a.unsaved = false;
+        if let Some(question) = a.chat.said.pop() {
+            a.chat.take_newer(Chat::load(&a.chat.id));
+            a.chat.said.push(question);
+        }
+        a.chat.updated = store::now();
+        if let Err(e) = a.chat.save() {
+            log::warn!("the chat could not be kept: {e}");
+        }
+        let (chat, link) = (a.chat.clone(), a.link);
+        self.tell_all(&Down::Chat(Box::new(chat.clone())), Some(link));
+        self.chat = Some(chat);
+    }
+
     /// The answer being given ends here, kept as far as it came. A question to the buddy it
     /// waits on is let go with it: stopped, or cut by the next thing asked -- which left the
     /// question waiting, its turn's thread with it, and a late answer went to a turn that was
-    /// no more (the review of 2026-12-22).
-    fn cut(&mut self) {
-        let asking: Vec<u64> = self.asked.iter().filter(|(_, asked)| asked.question.is_some()).map(|(id, _)| *id).collect();
-        for id in asking {
-            if let Some(asked) = self.asked.remove(&id) {
-                let _ = asked.answer.send(json!({"skipped": true}).to_string());
-            }
+    /// no more (the review of 2026-12-22). `by`: the device whose request or Stop cut it; the
+    /// turn's own device, if another, is told that it is over ([`State::release`]).
+    fn cut(&mut self, by: Option<u64>) {
+        self.let_questions_go();
+        // A routed turn whose router has not answered stays where it was asked, its question
+        // kept there as any cut turn's is.
+        if let Some(routing) = self.answering.as_ref().and_then(|a| a.routing.clone()) {
+            routing.stays();
         }
+        self.keep_question();
         if let Some(a) = self.answering.take() {
             let task = a.task.clone();
+            let (link, tag) = (a.link, a.tag);
             let said = Said { role: "assistant".into(), text: a.text, thinking: a.thinking, did: a.did, calls: Vec::new(), model: if a.handed_over { a.model } else { String::new() }, at: store::now() };
             match task {
                 // A task cut short is nobody's again, and due as it was.
@@ -237,7 +314,37 @@ impl State {
                     State::keep_task(a.chat, said);
                     store::task_let_go(id);
                 }
-                None => self.keep(a.chat, said),
+                None => {
+                    self.keep(a.chat, said);
+                    // (After the chat it is shown, which holds its question.)
+                    if by.is_some_and(|by| by != link) {
+                        self.release(link, tag);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The answer being given ends here, and nothing of it is kept: its chat is forgotten
+    /// (`Up::Forget`). As [`State::cut`] otherwise.
+    fn drop_turn(&mut self, by: Option<u64>) {
+        self.let_questions_go();
+        if let Some(a) = self.answering.take() {
+            if let Some(routing) = &a.routing {
+                routing.stays();
+            }
+            if by.is_some_and(|by| by != a.link) {
+                self.release(a.link, a.tag);
+            }
+        }
+    }
+
+    /// The questions to the buddy the turn waits on are let go, as skipped.
+    fn let_questions_go(&mut self) {
+        let asking: Vec<u64> = self.asked.iter().filter(|(_, asked)| asked.question.is_some()).map(|(id, _)| *id).collect();
+        for id in asking {
+            if let Some(asked) = self.asked.remove(&id) {
+                let _ = asked.answer.send(json!({"skipped": true}).to_string());
             }
         }
     }
@@ -416,7 +523,7 @@ impl Service {
         let mut state = self.state.lock().unwrap();
         state.last_link += 1;
         let id = state.last_link;
-        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false });
+        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new() });
         id
     }
 
@@ -443,6 +550,13 @@ impl Service {
             state.active = None;
         }
         if state.answering.as_ref().is_some_and(|a| a.link == link) {
+            // A routed turn whose router has not answered: it goes on where it was asked, with
+            // nobody to ask it elsewhere -- finished and kept there, as any answer whose device
+            // has gone.
+            if let Some(routing) = state.answering.as_ref().and_then(|a| a.routing.clone()) {
+                routing.stays();
+            }
+            state.keep_question();
             if let Some(other) = state.present() {
                 // A task goes on through the other device, quietly as before.
                 match state.answering.as_mut().filter(|a| a.task.is_some()) {
@@ -476,14 +590,19 @@ impl Service {
             return;
         }
         match said {
-            Up::Hello { name, glasses } => {
+            Up::Hello { name, glasses, can } => {
                 log::info!("pal: {name} is here{}", if glasses { ", with glasses" } else { "" });
+                if let Some(l) = state.links.get_mut(&link) {
+                    l.can = can;
+                }
                 state.arrived(link, name, glasses);
-                state.tell(link, Down::Welcome { name: state.name.clone(), holder: state.holder });
-                // An answer whose device went away is this one's now; else it sees the chat.
+                state.tell(link, Down::Welcome { name: state.name.clone(), holder: state.holder, can: can_here() });
+                // An answer whose device went away is this one's now; else it sees the chat --
+                // **if it is still there** (round 3 of the review of 2026-12-22): one deleted on
+                // a device came back to it, and was written there again.
                 if state.answering.is_some() && state.turn_link().is_none() {
                     state.hand_answer_to(link);
-                } else if let Some(chat) = state.chat.clone() {
+                } else if let Some(chat) = state.chat.clone().filter(|c| Chat::load(&c.id).is_some()) {
                     state.tell(link, Down::Chat(Box::new(chat)));
                 }
                 // What waited for the buddy while they were out of the room.
@@ -506,19 +625,44 @@ impl Service {
                 }
             }
             Up::Ask(ask) => {
-                let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers, own } = *ask;
-                log::info!("pal: asked from {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
+                let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers, own, route } = *ask;
+                let from = state.links.get(&link).map(|l| l.name.clone()).unwrap_or_default();
+                log::info!("pal: asked from {from}");
+                // **The same words from another device a moment after are the same request,
+                // heard by both** (round 3 of the review of 2026-12-22: two devices that heard
+                // the name at once each asked, and the second cut the first's turn): asked once.
+                // That device is told its turn is over and shown the chat it is answered in, and
+                // where the buddy is does not change for it.
+                let words = chat.said.last().map(|q| plain_words(&q.text)).unwrap_or_default();
+                if !own && !words.is_empty() && state.lately_asked.as_ref().is_some_and(|l| l.link != link && l.words == words && l.at.elapsed() < SAME_ASK) {
+                    log::info!("pal: the same words from {from} as another device asked a moment ago: heard by both, asked once");
+                    state.release(link, tag);
+                    let shown = state.lately_asked.as_ref().map(|l| l.chat.clone()).unwrap_or_default();
+                    // (Not while its router has not answered: it may go on in another chat.)
+                    let chat = match state.answering.as_ref().filter(|a| a.chat.id == shown) {
+                        Some(a) if a.unsaved => None,
+                        Some(a) => Some(a.chat.clone()),
+                        None => Chat::load(&shown),
+                    };
+                    if let Some(chat) = chat {
+                        state.tell(link, Down::Chat(Box::new(chat)));
+                    }
+                    return;
+                }
                 // The services' setup changed on another host since: this turn has what is
                 // open, the next what is opened now.
                 if !cfg!(test) && crate::mcp::stale() {
                     self.open_services();
                 }
                 state.last = Some((settings.clone(), ai.clone(), appearance.clone(), looks.clone()));
+                // Where the buddy is: where they asked, before and whatever the router says of
+                // the request -- what falls due while it is sorted goes there.
                 state.active = Some(link);
-                // Asked over an answer, from here or another device: that one ends as it is.
+                // Asked over an answer, from here or another device: that one ends as it is, and
+                // another device whose turn it was is told so.
                 if state.answering.is_some() {
                     self.brain.stop();
-                    state.cut();
+                    state.cut(Some(link));
                 }
                 let Some(question) = chat.said.pop() else { return };
                 // Gone on with from another device meanwhile: the question is added to that.
@@ -552,18 +696,37 @@ impl Service {
                     chat.said.clone()
                 };
                 let text = question.text.clone();
+                // **Which chat it belongs in is decided beside its answer** (`brain::Routing`),
+                // when the device asks for that: not for its own turns, an answer to what waits
+                // for a yes or to a question, a look -- each of the chat it came in -- nor with
+                // no hemera to ask. The router is told the chat as it was before the request.
+                let routing = (route && !own && !look && !may_agree && answers.is_none() && !ai.hemera.trim().is_empty()).then(Routing::new);
+                let before = routing.as_ref().map(|_| chat.clone());
+                let router = routing.as_ref().map(|_| (settings.pal.clone(), ai.clone()));
                 chat.said.push(question);
                 chat.updated = store::now();
-                if let Err(e) = chat.save() {
-                    log::warn!("the chat could not be kept: {e}");
+                // (A routed turn's question is kept once the router has answered:
+                // `State::keep_question`.)
+                if routing.is_none() {
+                    if let Err(e) = chat.save() {
+                        log::warn!("the chat could not be kept: {e}");
+                    }
                 }
                 let ended = ended_ms.and_then(|ms| Instant::now().checked_sub(Duration::from_millis(ms)));
-                let turn = Turn { number: 0, chat: chat.id.clone(), text, history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false, own };
+                let turn = Turn { number: 0, chat: chat.id.clone(), text: text.clone(), history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false, own, route: routing.clone() };
                 match self.brain.ask(turn) {
                     Some(turn) => {
-                        state.tell_all(&Down::Chat(Box::new(chat.clone())), Some(link));
-                        state.chat = Some(chat.clone());
-                        state.answering = Some(Answering { turn, link, tag, chat, text: String::new(), thinking: String::new(), did: Vec::new(), model: String::new(), handed_over: false, task: None, needs_room: false });
+                        if routing.is_none() {
+                            state.tell_all(&Down::Chat(Box::new(chat.clone())), Some(link));
+                            state.chat = Some(chat.clone());
+                        }
+                        state.lately_asked = Some(LatelyAsked { words, link, at: Instant::now(), chat: chat.id.clone() });
+                        let unsaved = routing.is_some();
+                        state.answering = Some(Answering { turn, link, tag, chat, text: String::new(), thinking: String::new(), did: Vec::new(), model: String::new(), handed_over: false, task: None, needs_room: false, routing: routing.clone(), unsaved });
+                        if let (Some(gate), Some(before), Some((pal, ai))) = (routing, before, router) {
+                            drop(state);
+                            self.route_beside(turn, gate, text, before, pal, ai);
+                        }
                     }
                     None => state.tell(link, Down::Told { tag, told: Told::Trouble("The host's mind has stopped.".into()) }),
                 }
@@ -589,10 +752,36 @@ impl Service {
                     s.state.lock().unwrap().tell(link, Down::Routed { tag, chat, new });
                 });
             }
+            // **Only the turn's own device stops it** (round 3 of the review of 2026-12-22): a
+            // Stop from another is for a turn of its own that is over -- cut by this one's
+            // request, or the same request asked once -- and stopped the other device's answer.
+            // Nor a scheduled task's, which no device is shown.
             Up::Stop => {
-                self.brain.stop();
-                // (A question to the buddy the turn waits on is let go with it: `State::cut`.)
-                state.cut();
+                if state.answering.as_ref().is_some_and(|a| a.link == link && a.task.is_none()) {
+                    self.brain.stop();
+                    // (A question to the buddy the turn waits on is let go with it: `State::cut`.)
+                    state.cut(Some(link));
+                } else if state.answering.is_some() {
+                    log::info!("pal: a stop from a device whose turn this is not: not taken");
+                }
+            }
+            // A chat deleted on a device: an answer in it stopped and kept nowhere -- stopped
+            // with `Up::Stop`, what there was of it was kept, its file written again and the chat
+            // back on every device (round 3 of the review of 2026-12-22) -- its file deleted, and
+            // not shown again. (A task's chat is its record: a task done in it goes on.)
+            Up::Forget { id } => {
+                log::info!("pal: a chat is forgotten on {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
+                if state.answering.as_ref().is_some_and(|a| a.chat.id == id && a.task.is_none()) {
+                    self.brain.stop();
+                    state.drop_turn(Some(link));
+                }
+                Chat { id: id.clone(), ..Default::default() }.forget();
+                if state.chat.as_ref().is_some_and(|c| c.id == id) {
+                    state.chat = None;
+                }
+                if state.lately_asked.as_ref().is_some_and(|l| l.chat == id) {
+                    state.lately_asked = None;
+                }
             }
             Up::LetGo => self.brain.let_go(),
             // Whoever carries the link detaches it.
@@ -618,7 +807,7 @@ impl Service {
                     }
                     Err(why) => why,
                 };
-                state.tell(link, Down::Notice { line });
+                state.reply(link, line);
                 state.tell_all(&Down::Services { shown: crate::mcp::shown() }, None);
                 drop(state);
                 self.open_services();
@@ -634,7 +823,7 @@ impl Service {
                             log::info!("services: a sign-in to {name} with the browser is begun");
                             state.tell(link, Down::SignInAt { name, url });
                         }
-                        Err(line) => state.tell(link, Down::Notice { line }),
+                        Err(line) => state.reply(link, line),
                     }
                 });
             }
@@ -661,7 +850,7 @@ impl Service {
                     };
                     {
                         let state = s.state.lock().unwrap();
-                        state.tell(link, Down::Notice { line });
+                        state.reply(link, line);
                         state.tell_all(&Down::Services { shown: crate::mcp::shown() }, None);
                     }
                     s.open_services();
@@ -676,7 +865,7 @@ impl Service {
                     }
                     Err(why) => why,
                 };
-                state.tell(link, Down::Notice { line });
+                state.reply(link, line);
             }
             Up::Room { id, answer } => {
                 if let Some(asked) = state.asked.remove(&id) {
@@ -684,6 +873,55 @@ impl Service {
                 }
             }
         }
+    }
+
+    /// **The router, asked beside the turn `turn`** (`brain::Routing`): where its request `text`
+    /// belongs, of the pal `pal`'s chats, the buddy being in `current` (as it was before the
+    /// request). Its word goes to [`Service::routed`]; one that cannot be asked is "where it is".
+    fn route_beside(&self, turn: u64, gate: Arc<Routing>, text: String, current: Chat, pal: String, ai: spatiand_ai::AiSettings) {
+        let s = self.clone();
+        let asked = gate.clone();
+        let spawned = std::thread::Builder::new().name("spatipal-route".into()).spawn(move || {
+            let hemera = spatiand_voice::hemera::Hemera::new(&ai.hemera);
+            let chats = store::chats_with(&pal);
+            let (chat, new) = match crate::topics::route(&hemera, &ai.models.everyday, &text, Some(&current), &chats) {
+                crate::topics::Routed::Stay => (None, None),
+                crate::topics::Routed::Main => (Some(crate::topics::main_id(&pal)), None),
+                crate::topics::Routed::Topic(id) => (Some(id), None),
+                crate::topics::Routed::New(title) => (None, Some(title)),
+            };
+            s.routed(turn, &asked, chat, new);
+        });
+        if spawned.is_err() {
+            self.routed(turn, &gate, None, None);
+        }
+    }
+
+    /// The router's word on the turn `turn`: the chat its request goes on in (`chat`, by its id),
+    /// or a new topic of the title `new`; neither, where it was asked. **Elsewhere, the turn is
+    /// dropped unseen** -- nothing of it was told, said or done -- and its device told where, to
+    /// ask it there (`Down::Routed`): the question was never kept in the chat it was asked in, so
+    /// nothing of it is left there. Only with its device there to ask it, and only while the
+    /// turn still waits for the word: one cut, stopped or forgotten meanwhile is over, and one
+    /// that went on by itself (`brain::ROUTER_WAITED`) stays. Staying, its question is kept
+    /// ([`State::keep_question`]).
+    fn routed(&self, turn: u64, gate: &Arc<Routing>, chat: Option<String>, new: Option<String>) {
+        let mut state = self.state.lock().unwrap();
+        let Some((link, tag)) = state.answering.as_ref().filter(|a| a.turn == turn && a.routing.as_ref().is_some_and(|r| Arc::ptr_eq(r, gate))).map(|a| (a.link, a.tag)) else {
+            gate.stays();
+            return;
+        };
+        let elsewhere = chat.is_some() || new.is_some();
+        if elsewhere && state.links.contains_key(&link) && gate.moves() {
+            state.answering = None;
+            log::info!("pal: the request belongs in {}: its turn is dropped here, unseen, and its device asks it there", if new.is_some() { "a new topic" } else { "another chat" });
+            state.tell(link, Down::Routed { tag, chat, new });
+            drop(state);
+            self.brain.let_moved_go();
+            return;
+        }
+        gate.stays();
+        state.keep_question();
     }
 
     /// The brain's questions for the room, each sent to the device the turn is for.
@@ -776,7 +1014,7 @@ impl Service {
                         continue;
                     }
                     let link = state.turn_link();
-                    state.cut();
+                    state.cut(None);
                     if let Some(link) = link {
                         state.tell(link, Down::Told { tag, told });
                     }
@@ -866,7 +1104,7 @@ impl Service {
             log::warn!("the task's chat could not be kept: {e}");
         }
         log::info!("pal: task {} is due: doing it{}", task.id, if present.is_some() { "" } else { " with nobody in the room" });
-        let turn = Turn { number: 0, chat: chat.id.clone(), text, history, look: false, settings, ai, appearance, looks, ended: None, may_agree: false, unattended: present.is_none(), own: false };
+        let turn = Turn { number: 0, chat: chat.id.clone(), text, history, look: false, settings, ai, appearance, looks, ended: None, may_agree: false, unattended: present.is_none(), own: false, route: None };
         match self.brain.ask(turn) {
             Some(turn) => {
                 state.answering = Some(Answering {
@@ -881,6 +1119,8 @@ impl Service {
                     handed_over: false,
                     task: Some((task.id, task.text.clone())),
                     needs_room: false,
+                    routing: None,
+                    unsaved: false,
                 });
                 // Done quietly: the device in the room does what it asks of the room, and is
                 // shown nothing of it until its report -- the buddy's conversation stays theirs.
@@ -984,7 +1224,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::testing::stand_in;
+    use crate::brain::testing::{stand_in, stand_in_replies, Reply};
     use crate::store::Settings;
     use spatiand_ai::AiSettings;
 
@@ -1039,7 +1279,7 @@ mod tests {
             let link = service.attach(move |d| {
                 let _ = tx.send(d);
             });
-            service.heard(link, Up::Hello { name: name.into(), glasses });
+            service.heard(link, Up::Hello { name: name.into(), glasses, can: crate::link::DEVICE_CAN.iter().map(|c| c.to_string()).collect() });
             Device { service: service.clone(), link, got }
         }
 
@@ -1072,6 +1312,77 @@ mod tests {
         let mut chat = chat.clone();
         chat.said.push(Said { role: "user".into(), text: text.into(), at: store::now(), ..Default::default() });
         Up::Ask(Box::new(Ask { tag, chat, settings: Settings::default(), ai, ..Default::default() }))
+    }
+
+    /// [`ask`], for the host to sort into the chat it belongs in (`Ask::route`).
+    fn ask_routed(tag: u64, chat: &Chat, text: &str, server: &str) -> Up {
+        let Up::Ask(mut asked) = ask(tag, chat, text, server) else { unreachable!() };
+        asked.route = true;
+        Up::Ask(asked)
+    }
+
+    impl Device {
+        /// A device of a build before what each end can do was said (`link::DEVICE_CAN`): its hello
+        /// as such a build wrote it.
+        fn attach_older(service: &Service, name: &str) -> Device {
+            let (tx, got) = channel();
+            let link = service.attach(move |d| {
+                let _ = tx.send(d);
+            });
+            let hello: Up = serde_json::from_str(&format!("{{\"Hello\":{{\"name\":\"{name}\",\"glasses\":true}}}}")).unwrap();
+            service.heard(link, hello);
+            Device { service: service.clone(), link, got }
+        }
+
+        /// What it is sent until `want` picks one, and when that came.
+        fn until_at<T>(&self, want: impl Fn(&Down) -> Option<T>) -> (T, Instant) {
+            self.until(|d| want(d).map(|found| (found, Instant::now())))
+        }
+
+        /// Whether anything of a turn -- what it says, its voice, its tone, its answer -- comes
+        /// within `long`; what else comes is passed over (and the room answered).
+        fn told_within(&self, long: Duration) -> Option<Down> {
+            let until = Instant::now() + long;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                match self.got.recv_timeout(left) {
+                    Ok(d @ (Down::Told { .. } | Down::Say { .. } | Down::Thinking { .. } | Down::Generating { .. } | Down::Answering { .. } | Down::Routed { .. })) => return Some(d),
+                    Ok(Down::Room { id, .. }) => self.service.heard(self.link, Up::Room { id, answer: "{}".into() }),
+                    Ok(_) => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+
+    /// The router's request (`crate::topics`), as a stand-in is sent it: its words for the model.
+    fn router_asked(body: &str) -> Option<String> {
+        let asked: serde_json::Value = serde_json::from_str(body).ok()?;
+        let system = asked["messages"][0]["content"].as_str()?;
+        system.starts_with("You sort what the buddy asks").then(|| asked["messages"][1]["content"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// The router's word, as hemera answers a request that is not streamed.
+    fn router_says(pause: u64, word: &str) -> Reply {
+        Reply::Whole(pause, json!({"choices": [{"message": {"role": "assistant", "content": word}}]}))
+    }
+
+    /// The words of the last message of a request a stand-in is sent.
+    fn last_said(body: &str) -> String {
+        let asked: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let last = asked["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+        last["content"].as_str().unwrap_or_default().to_string()
+    }
+
+    fn words(text: &str) -> serde_json::Value {
+        json!({"choices": [{"delta": {"content": text}}]})
+    }
+
+    /// A topic of the pal's, kept: the buddy began it with `asked`.
+    fn topic(title: &str, asked: &str) -> Chat {
+        let chat = Chat { title: title.into(), said: vec![Said { role: "user".into(), text: asked.into(), at: store::now(), ..Default::default() }, Said { role: "assistant".into(), text: "Gladly.".into(), at: store::now(), ..Default::default() }], ..Chat::new() };
+        chat.save().unwrap();
+        chat
     }
 
     #[test]
@@ -1411,9 +1722,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(memory.folder());
         let kept = memory.write("desk", "where they work", "By the window.").unwrap();
         let deck = Device::attach(&rig.service, "deck");
+        // (A line for the window, `Down::Reply`, since round 3 of the review of 2026-12-22: it
+        // was a reminder, said aloud.)
         let notice = |deck: &Device| {
             deck.until(|d| match d {
-                Down::Notice { line } => Some(line.clone()),
+                Down::Reply { line } => Some(line.clone()),
                 _ => None,
             })
         };
@@ -1426,6 +1739,254 @@ mod tests {
         assert_eq!(memory.read("desk").as_deref(), Some("By the window.\n"));
         rig.service.heard(deck.link, Up::Undo { pal: pal.clone(), id: 99 });
         assert!(notice(&deck).contains("no longer in the log"));
+        let _ = std::fs::remove_dir_all(memory.folder());
+    }
+
+    /// **A routed request is told nothing until its router has answered, and stays where it was
+    /// asked when the router says so** (`brain::Routing`; round 3 of the review of 2026-12-22): its
+    /// question is in no file and on no other device until then; then it is kept, shown, answered.
+    #[test]
+    fn a_routed_request_waits_for_its_router_unseen_and_stays_where_it_was_asked() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let answered_at = Arc::new(Mutex::new(None::<Instant>));
+        let at = answered_at.clone();
+        let (server, heard) = stand_in_replies(move |body| match router_asked(body) {
+            // In a chat of its own, with nothing listed that fits: where it is.
+            Some(_) => {
+                *at.lock().unwrap() = Some(Instant::now() + Duration::from_millis(700));
+                router_says(700, "main")
+            }
+            None => Reply::Events(vec![(0, words("Ten past nine."))]),
+        });
+        let deck = Device::attach(&service, "deck");
+        let mac = Device::attach(&service, "mac");
+        let chat = Chat::new();
+        service.heard(deck.link, ask_routed(1, &chat, "what time is it now please", &server));
+        // Its request goes to the model at once; nothing of it is told, kept or shown meanwhile.
+        let began = Instant::now();
+        while !heard.lock().unwrap().iter().any(|h| router_asked(&h.body).is_none()) {
+            assert!(began.elapsed() < Duration::from_secs(10), "the model was not asked");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(Chat::load(&chat.id).is_none(), "the question was kept before the router answered");
+        let (told, when) = deck.until_at(|d| match d {
+            Down::Told { tag: 1, told } => Some(told.clone()),
+            Down::Say { .. } | Down::Thinking { .. } | Down::Generating { .. } => Some(Told::Doing("the voice".into())),
+            _ => None,
+        });
+        let router = answered_at.lock().unwrap().expect("the router was asked");
+        assert!(when >= router, "{told:?} came {:?} before the router answered", router - when);
+        assert_eq!(deck.done(), "Ten past nine.");
+        let (shown, when) = mac.until_at(|d| match d {
+            Down::Chat(c) if c.id == chat.id => Some(c.said.len()),
+            _ => None,
+        });
+        assert!(when >= router && shown >= 1, "the other device was shown the question before the router answered");
+        let kept = Chat::load(&chat.id).expect("kept once it stayed");
+        assert_eq!(kept.said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["what time is it now please", "Ten past nine."]);
+    }
+
+    /// **A routed request that belongs in another chat leaves no trace** where it was asked: nothing
+    /// of its turn is told, its question is kept nowhere and shown on no other device, its request
+    /// to the model is let go at its first piece, and its device is told where it belongs -- to ask
+    /// it there, as it does, without being sorted again.
+    #[test]
+    fn a_routed_request_that_belongs_in_a_topic_is_dropped_unseen_and_asked_there() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let kyoto = topic("Trip to Kyoto", "plan my trip to Kyoto in April");
+        let (server, heard) = stand_in_replies(move |body| match router_asked(body) {
+            // The topic's number, as the list in the request has it.
+            Some(asked) => {
+                let n = asked.lines().find(|l| l.contains("Trip to Kyoto")).and_then(|l| l.split('.').next()).unwrap_or("main").to_string();
+                router_says(300, &n)
+            }
+            None if last_said(body).contains("which temple") && !body.contains("Gladly.") => {
+                Reply::Events(std::iter::once((900, words("Kiyomizu-dera"))).chain((0..10).map(|_| (100, words(" first.")))).collect())
+            }
+            None => Reply::Events(vec![(0, words("Kiyomizu-dera first."))]),
+        });
+        let deck = Device::attach(&service, "deck");
+        let mac = Device::attach(&service, "mac");
+        let everyday = Chat { id: crate::topics::main_id(""), title: crate::topics::MAIN_TITLE.into(), ..Chat::new() };
+        service.heard(deck.link, ask_routed(1, &everyday, "which temple should I see first there", &server));
+        let routed = deck.told_within(Duration::from_secs(5));
+        assert!(matches!(&routed, Some(Down::Routed { tag: 1, chat: Some(id), new: None }) if *id == kyoto.id), "{routed:?}");
+        // Nothing of it was kept, nor shown elsewhere; its request was let go at its first piece.
+        assert!(deck.told_within(Duration::from_millis(1500)).is_none());
+        assert!(Chat::load(&everyday.id).is_none_or(|c| !c.said.iter().any(|s| s.text.contains("which temple"))));
+        assert!(!mac.got.try_iter().any(|d| matches!(&d, Down::Chat(c) if c.id == everyday.id)), "the other device was shown the question");
+        let asked = heard.lock().unwrap().iter().find(|h| router_asked(&h.body).is_none() && h.body.contains("which temple")).cloned().unwrap();
+        assert_eq!(asked.closed_at, Some(1), "{asked:?}");
+        // Asked again in the topic, it is answered there.
+        service.heard(deck.link, ask(2, &kyoto, "which temple should I see first there", &server));
+        assert_eq!(deck.done(), "Kiyomizu-dera first.");
+        let kept = Chat::load(&kyoto.id).unwrap();
+        assert_eq!(kept.said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>()[2..], ["which temple should I see first there", "Kiyomizu-dera first."]);
+        // An older device's way, the router asked before the request (`Up::Route`), still answered.
+        service.heard(deck.link, Up::Route { tag: 9, text: "and the hotel near the temple".into(), current: everyday.id.clone(), pal: String::new(), ai: AiSettings { hemera: server.clone(), ..Default::default() } });
+        let routed = deck.until(|d| match d {
+            Down::Routed { tag: 9, chat, .. } => Some(chat.clone()),
+            _ => None,
+        });
+        assert_eq!(routed, Some(kyoto.id.clone()));
+    }
+
+    /// A routed request that begins a subject of its own: a new topic, by its title.
+    #[test]
+    fn a_routed_request_that_begins_a_new_subject_goes_to_a_new_topic() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let (server, _) = stand_in_replies(|body| match router_asked(body) {
+            Some(_) => router_says(100, "new: Garden plan"),
+            None => Reply::Events(vec![(400, words("Tomatoes first."))]),
+        });
+        let deck = Device::attach(&service, "deck");
+        let everyday = Chat { id: crate::topics::main_id(""), title: crate::topics::MAIN_TITLE.into(), ..Chat::new() };
+        service.heard(deck.link, ask_routed(1, &everyday, "help me plan my vegetable garden", &server));
+        let routed = deck.told_within(Duration::from_secs(5));
+        assert!(matches!(&routed, Some(Down::Routed { tag: 1, chat: None, new: Some(title) }) if title == "Garden plan"), "{routed:?}");
+    }
+
+    /// **A router that is slow does not keep the request** (round 3 of the review of 2026-12-22):
+    /// its four seconds over, the request stays where it was asked and is answered then.
+    #[test]
+    fn a_slow_router_leaves_the_request_where_it_was_asked_on_time() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let (server, _) = stand_in_replies(|body| match router_asked(body) {
+            Some(_) => router_says(7000, "new: Never heard"),
+            None => Reply::Events(vec![(0, words("Ten past nine."))]),
+        });
+        let deck = Device::attach(&service, "deck");
+        let chat = Chat::new();
+        let began = Instant::now();
+        service.heard(deck.link, ask_routed(1, &chat, "what time is it now please", &server));
+        assert!(deck.told_within(Duration::from_millis(3500)).is_none(), "told before the router's time was over");
+        assert_eq!(deck.done(), "Ten past nine.");
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(6), "answered {took:?} after it was asked");
+        assert_eq!(Chat::load(&chat.id).unwrap().said.len(), 2);
+    }
+
+    /// **Two devices that hear the name at once** (round 3 of the review of 2026-12-22): the same
+    /// words from the second a moment after are asked once, and that device is told its turn is
+    /// over and shown the chat; a request from another device that cuts a turn tells that turn's
+    /// device it is over; and a Stop from a device whose turn it is not stops nothing.
+    #[test]
+    fn two_devices_one_session_a_request_heard_by_both_is_asked_once_and_a_cut_turn_is_released() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        // (By the last words asked: the system's text and the tools are words too.)
+        let (server, heard) = stand_in_replies(|body| match last_said(body) {
+            said if said.contains("something else") => Reply::Events(vec![(0, words("Something else, then."))]),
+            _ => Reply::Events(vec![(0, words("One. ")), (500, words("Two. ")), (500, words("Three."))]),
+        });
+        let deck = Device::attach(&service, "deck");
+        let mac = Device::attach(&service, "mac");
+        let chat = Chat::new();
+        service.heard(deck.link, ask(1, &chat, "What is the capital of France?", &server));
+        deck.until(|d| matches!(d, Down::Told { tag: 1, told: Told::Text(_) }).then_some(()));
+        // The Mac heard it too: the same words, asked once.
+        service.heard(mac.link, ask(5, &Chat::new(), "what is the capital of France", &server));
+        let released = mac.until(|d| match d {
+            Down::Told { tag: 5, told: Told::Done(said) } => Some(said.text.clone()),
+            Down::Told { tag: 5, .. } => panic!("the same request was answered twice"),
+            _ => None,
+        });
+        assert_eq!(released, "");
+        let shown = mac.until(|d| match d {
+            Down::Chat(c) => Some(c.id.clone()),
+            _ => None,
+        });
+        assert_eq!(shown, chat.id);
+        // Its Stop is for no turn of this host's: the Deck's goes on, whole.
+        service.heard(mac.link, Up::Stop);
+        assert_eq!(deck.done(), "One. Two. Three.");
+        // (What the model is, asked once of the server, is no request to it.)
+        assert_eq!(heard.lock().unwrap().iter().filter(|h| h.body.contains("\"messages\"")).count(), 1, "the model was asked more than once");
+        // Something else from the Mac, over a turn of the Deck's: the Deck is told its turn is over,
+        // after the chat that keeps what there was of it.
+        service.heard(deck.link, ask(2, &Chat::load(&chat.id).unwrap(), "count again please", &server));
+        deck.until(|d| matches!(d, Down::Told { tag: 2, told: Told::Text(_) }).then_some(()));
+        service.heard(mac.link, ask(6, &Chat::load(&chat.id).unwrap(), "something else", &server));
+        let shown = std::cell::Cell::new(false);
+        let released = deck.until(|d| match d {
+            Down::Chat(c) if c.said.iter().any(|s| s.text == "count again please") => {
+                shown.set(true);
+                None
+            }
+            Down::Told { tag: 2, told: Told::Done(said) } => Some(said.text.clone()),
+            _ => None,
+        });
+        assert!(shown.get(), "told its turn was over before it was shown the chat that keeps its question");
+        assert_eq!(released, "");
+        assert_eq!(mac.done(), "Something else, then.");
+    }
+
+    /// **A deleted chat stays deleted** (round 3 of the review of 2026-12-22): forgotten on a device
+    /// while it is answered in, its answer is stopped and kept nowhere, its file goes and does not
+    /// come back, and a device that comes is not shown it -- nor one whose file is gone otherwise.
+    #[test]
+    fn a_forgotten_chat_stays_gone() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let (server, _) = stand_in_replies(|_| Reply::Events(vec![(0, words("Once ")), (800, words("upon ")), (800, words("a time."))]));
+        let deck = Device::attach(&service, "deck");
+        let chat = Chat::new();
+        service.heard(deck.link, ask(1, &chat, "tell me a story", &server));
+        deck.until(|d| matches!(d, Down::Told { tag: 1, told: Told::Text(_) }).then_some(()));
+        assert!(Chat::load(&chat.id).is_some());
+        service.heard(deck.link, Up::Forget { id: chat.id.clone() });
+        assert!(Chat::load(&chat.id).is_none(), "its file is still there");
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(Chat::load(&chat.id).is_none(), "its file came back");
+        assert!(!deck.got.try_iter().any(|d| matches!(&d, Down::Chat(c) if c.id == chat.id)), "shown again");
+        let mac = Device::attach(&service, "mac");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!mac.got.try_iter().any(|d| matches!(&d, Down::Chat(c) if c.id == chat.id)), "shown to a device that came");
+        // One answered, its file then deleted by another machine (the folder is synchronised).
+        let (quick, _) = stand_in_replies(|_| Reply::Events(vec![(0, words("Done."))]));
+        let other = Chat::new();
+        service.heard(mac.link, ask(2, &other, "do it", &quick));
+        assert_eq!(mac.done(), "Done.");
+        other.forget();
+        let phone = Device::attach(&service, "phone");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!phone.got.try_iter().any(|d| matches!(&d, Down::Chat(c) if c.id == other.id)), "a chat whose file is gone was shown");
+    }
+
+    /// What a change made in the settings did is a line for the window (`Down::Reply`) on a device
+    /// that reads it, and a reminder on an older one (`Down::Notice`), as before.
+    #[test]
+    fn a_settings_change_is_answered_with_a_line_and_an_older_device_with_a_notice() {
+        let rig = Rig::start("host");
+        let pal = format!("made-up-reply-{}", std::process::id());
+        let memory = crate::memory::Memory::of(&pal);
+        let _ = std::fs::remove_dir_all(memory.folder());
+        let kept = memory.write("desk", "where they work", "By the window.").unwrap();
+        let deck = Device::attach(&rig.service, "deck");
+        let old = Device::attach_older(&rig.service, "old");
+        // Welcomed as ever: told it holds the session.
+        assert!(old.until(|d| match d {
+            Down::Welcome { holder, .. } => Some(*holder),
+            _ => None,
+        }));
+        rig.service.heard(deck.link, Up::Undo { pal: pal.clone(), id: kept.id });
+        let line = deck.until(|d| match d {
+            Down::Reply { line } => Some(line.clone()),
+            Down::Notice { line } => panic!("a reminder: {line}"),
+            _ => None,
+        });
+        assert_eq!(line, "Undone: wrote \u{201c}desk\u{201d}");
+        rig.service.heard(old.link, Up::Undo { pal: pal.clone(), id: kept.id });
+        let line = old.until(|d| match d {
+            Down::Notice { line } => Some(line.clone()),
+            Down::Reply { .. } => panic!("a line an older device does not read"),
+            _ => None,
+        });
+        assert_eq!(line, "Done again: wrote \u{201c}desk\u{201d}");
         let _ = std::fs::remove_dir_all(memory.folder());
     }
 }
