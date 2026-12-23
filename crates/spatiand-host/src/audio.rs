@@ -94,6 +94,14 @@ impl Sounds {
         ]
     }
 
+    /// Collect the sinks' programs that have ended: one stayed behind as a zombie until its
+    /// application was launched again.
+    pub fn collect(&mut self) {
+        for child in self.sinks.values_mut() {
+            let _ = child.try_wait();
+        }
+    }
+
     /// Which sink each application has, by catalogue id. What [`crate::route`] aims at.
     pub fn sinks(&self) -> std::collections::HashMap<String, String> {
         self.sinks
@@ -179,4 +187,23 @@ pub fn sink_name(app: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
         .collect();
     format!("spatiand-host.{safe}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sinks_program_that_has_ended_does_not_stay_behind() {
+        let (out, _session) = tokio::sync::mpsc::unbounded_channel();
+        let mut sounds = Sounds::new(out);
+        let ended = Command::new("true").spawn().unwrap();
+        let of_it = std::path::PathBuf::from(format!("/proc/{}", ended.id()));
+        // SAFETY: waits for this test's own child to end, and leaves it to be collected.
+        let waited = unsafe { libc::waitid(libc::P_PID, ended.id(), &mut std::mem::zeroed(), libc::WEXITED | libc::WNOWAIT) };
+        assert_eq!((waited, of_it.exists()), (0, true));
+        sounds.sinks.insert("code".into(), ended);
+        sounds.collect();
+        assert!(!of_it.exists());
+    }
 }

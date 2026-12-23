@@ -890,13 +890,14 @@ fn run_host(
         // **Collect applications that have exited.** Without this every one that quit — or
         // was force-quit — stayed behind as a zombie, and stayed in `app_of_pid`, where a later
         // force-quit would signal whatever process had been given the number since.
-        loop {
-            let mut status = 0;
-            // SAFETY: waitpid with WNOHANG on this process's own children.
-            let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
-            if pid <= 0 {
-                break;
+        let mut ended = Vec::new();
+        if something_has_ended() {
+            ended = collect(host.app_of_pid.keys().chain(host.links.iter().flat_map(|links| &links.openers)).copied());
+            if let Some(sounds) = &mut host.sounds {
+                sounds.collect();
             }
+        }
+        for (pid, status) in ended {
             let opened_a_link = host.links.as_mut().is_some_and(|links| links.openers.remove(&pid));
             if let Some(app) = host.app_of_pid.remove(&pid) {
                 log::info!("{app} (pid {pid}) exited");
@@ -1568,6 +1569,32 @@ fn open_renderer(node: &str) -> Result<GlesRenderer, String> {
     Encoder::new(node, Codec::H265, 1280, 720, 4000, 60)
         .map_err(|e| format!("its GPU's driver has no HEVC encoder by VA-API ({e})"))?;
     Ok(renderer)
+}
+
+/// Whether a program this one started has ended and is not collected yet: one look, whatever runs,
+/// and it is left where it is.
+fn something_has_ended() -> bool {
+    // SAFETY: waitid fills in `which`, and with WNOWAIT takes nothing away.
+    unsafe {
+        let mut which: libc::siginfo_t = std::mem::zeroed();
+        let looked = libc::waitid(libc::P_ALL, 0, &mut which, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
+        looked == 0 && which.si_pid() != 0
+    }
+}
+
+/// Collect those of `children` that have ended: which, and how, as `waitpid` says it.
+///
+/// **Those and no other.** What a thread of this program starts and waits for -- the microphone's
+/// source, the router's look at the audio graph -- is that thread's to collect: when the loop took
+/// whatever had ended, the thread was told "No child processes", and never how it had.
+fn collect(children: impl IntoIterator<Item = i32>) -> Vec<(i32, i32)> {
+    let ended = |child| {
+        let mut status = 0;
+        // SAFETY: waitpid with WNOHANG on a child of this process's own.
+        let pid = unsafe { libc::waitpid(child, &mut status, libc::WNOHANG) };
+        (pid == child).then_some((child, status))
+    };
+    children.into_iter().filter_map(ended).collect()
 }
 
 /// `--check`: what this machine can do as a host, said to the person installing it. Nothing is
@@ -2290,6 +2317,23 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_a_program_that_a_thread_here_waits_for_is_left_to_it() {
+        let ends = |with: &str| std::process::Command::new("sh").args(["-c", &format!("exit {with}")]).spawn().unwrap();
+        let (app, mut other) = (ends("3"), ends("4"));
+        for child in [&app, &other] {
+            // SAFETY: waits for this test's own child to end, and leaves it to be collected.
+            let waited = unsafe { libc::waitid(libc::P_PID, child.id(), &mut std::mem::zeroed(), libc::WEXITED | libc::WNOWAIT) };
+            assert_eq!(waited, 0);
+        }
+        let pid = app.id() as i32;
+        assert!(something_has_ended());
+        let ended = collect([pid]);
+        assert_eq!(other.wait().expect("this one's to collect").code(), Some(4));
+        assert_eq!(ended, [(pid, 3 << 8)]);
+        assert_eq!(collect([pid]), [], "collected already");
+    }
 
     #[test]
     fn a_window_whose_encoder_failed_is_left_alone_for_a_while() {
