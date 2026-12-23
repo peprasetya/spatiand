@@ -475,7 +475,15 @@ automatically."
   chat, goes to the one named -- a "+" chat with nothing else in it is the new topic, or goes; an
   everyday chat begun for the request alone goes too (12-23: its row stayed in the list, empty) --
   lights that chat's title in the window's head for a moment, and asks there, not sorted again.
-  By voice nothing more is said.
+  By voice nothing more is said. **The chat named is shown the device first, as the host has it**
+  (`Down::Chat` before `Down::Routed`; the review of round 3B, 2026-12-23): a device whose list had
+  no such topic yet -- its files come by the settings' link, later -- went to the everyday chat
+  instead and asked there. Shown it, it asks in it with all of it, as in any chat; an older device
+  takes it as it takes any chat a host shows, before its `Up::Route` is answered too. It costs one
+  copy of the chat on the link (a chat of 400 lines of 200 letters: 112 KB); the everyday chat not
+  begun yet is not shown, the device begins it. Tried: a unit test (the topic shown whole before
+  the move) and the rig's `routeabsent` (the topic on the host only: before, asked in the everyday
+  chat; now in the topic, the model given its history).
 - **A dropped turn leaves no trace**: its question was never kept; the tape it was given goes
   back as it was, so the next request of that chat adds to the same one; its request to the
   model is let go **at its first piece, never before** -- shut while the engine still reads it,

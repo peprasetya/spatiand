@@ -188,6 +188,19 @@ impl State {
         kept_of(&self.forgotten, id)
     }
 
+    /// **The chat a request is moved to, shown to its device first, as the host has it** (the review
+    /// of round 3B, 2026-12-23): a device whose list had no such topic yet -- its files come by the
+    /// settings' link, later -- went to the everyday chat instead, and asked there. Shown it, it has
+    /// it, and asks in it with all of it, as it asks in any chat; an older device takes it as it
+    /// takes any chat a host shows. (What it costs is one copy of the chat on the link before the
+    /// request is asked again: 112 KB for a chat of 400 lines of 200 letters.) None for a chat with
+    /// no file here: the everyday chat not begun yet, which the device begins.
+    fn show_routed(&self, link: u64, chat: Option<&str>) {
+        if let Some(shown) = chat.and_then(|id| self.kept(id)) {
+            self.tell(link, Down::Chat(Box::new(shown)));
+        }
+    }
+
     /// The device a turn's words, voice and room requests go to: the one it is told to, while
     /// that is attached.
     fn turn_link(&self) -> Option<u64> {
@@ -838,7 +851,9 @@ impl Service {
                         crate::topics::Routed::Topic(id) => (Some(id), None),
                         crate::topics::Routed::New(title) => (None, Some(title)),
                     };
-                    s.state.lock().unwrap().tell(link, Down::Routed { tag, chat, new });
+                    let state = s.state.lock().unwrap();
+                    state.show_routed(link, chat.as_deref());
+                    state.tell(link, Down::Routed { tag, chat, new });
                 });
             }
             // **Only the turn's own device stops it** (round 3 of the review of 2026-12-22): a
@@ -1028,6 +1043,7 @@ impl Service {
         if elsewhere && state.links.contains_key(&link) && gate.moves() {
             state.answering = None;
             log::info!("pal: the request belongs in {}: its turn is dropped here, unseen, and its device asks it there", if new.is_some() { "a new topic" } else { "another chat" });
+            state.show_routed(link, chat.as_deref());
             state.tell(link, Down::Routed { tag, chat, new });
             drop(state);
             self.brain.let_moved_go();
@@ -1944,6 +1960,42 @@ mod tests {
             _ => None,
         });
         assert_eq!(routed, Some(kyoto.id.clone()));
+    }
+
+    /// **A request moved to a topic is shown its device the topic first, as the host has it** (the
+    /// review of round 3B, 2026-12-23): a device whose list had no such topic yet went to the
+    /// everyday chat instead. Shown it whole, the device has it, and asks there with all of it;
+    /// and what that costs is one copy of the chat on the link.
+    #[test]
+    fn a_request_moved_to_a_topic_shows_its_device_the_topic_first() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let kyoto = topic("Trip to Kyoto", "plan my trip to Kyoto in April");
+        let (server, _) = stand_in_replies(move |body| match router_asked(body) {
+            Some(asked) => {
+                let n = asked.lines().find(|l| l.contains("Trip to Kyoto")).and_then(|l| l.split('.').next()).unwrap_or("main").to_string();
+                router_says(100, &n)
+            }
+            None => Reply::Events(vec![(900, words("Kiyomizu-dera first."))]),
+        });
+        let deck = Device::attach(&service, "deck");
+        let everyday = Chat { id: crate::topics::main_id(""), title: crate::topics::MAIN_TITLE.into(), ..Chat::new() };
+        service.heard(deck.link, ask_routed(1, &everyday, "which temple should I see first there", &server));
+        let shown = std::cell::RefCell::new(None);
+        let routed = deck.until(|d| match d {
+            Down::Chat(c) if c.id == kyoto.id => {
+                *shown.borrow_mut() = Some((**c).clone());
+                None
+            }
+            Down::Routed { tag: 1, chat, .. } => Some(chat.clone()),
+            _ => None,
+        });
+        assert_eq!(routed.as_ref(), Some(&kyoto.id));
+        assert_eq!(shown.into_inner().map(|c| c.said), Some(kyoto.said.clone()), "the topic was not shown whole before the move");
+        // What one copy of a long chat costs on the link: 400 things said of 200 letters each.
+        let long = Chat { said: (0..400).map(|i| Said { role: if i % 2 == 0 { "user" } else { "assistant" }.into(), text: "x".repeat(200), at: store::now(), ..Default::default() }).collect(), ..Chat::new() };
+        let bytes = serde_json::to_string(&Down::Chat(Box::new(long))).unwrap().len();
+        assert!((100_000..130_000).contains(&bytes), "{bytes}");
     }
 
     /// A routed request that begins a subject of its own: a new topic, by its title.

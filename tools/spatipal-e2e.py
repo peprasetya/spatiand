@@ -78,6 +78,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               asked at once, nothing of the answer told before the router's word, kept where it was asked
     routemove a request in the everyday chat that belongs in a topic there is: dropped there unseen, asked
               and answered in the topic, the window gone there with the topic's title lit in its head
+    routeabsent  a request moved to a topic the device has not got yet (the host has it): shown the topic
+              first, it is asked there, with the topic's history -- not in the everyday chat
     routenew  a request that begins a subject of its own: a new topic, and nothing anywhere else
     routeslow its router not heard from in its four seconds: the request stays, and is answered then
     oldhost   a host that says nothing of what it can (SPATIPAL_TEST_CAN= on the host): nothing sorted,
@@ -1889,6 +1891,38 @@ def main():
         check(f"routemove: the model was asked where it was asked, with that chat, and again in the topic, with its own ({len(twice)})",
               len(twice) == 2 and "hello there" in json.dumps(twice[0]["messages"]) and "plan my trip" in json.dumps(twice[1]["messages"]) and "hello there" not in json.dumps(twice[1]["messages"]))
         check(f"routemove: nothing of the dropped turn was told: one turn's first words ({host.count('first words')})", host.count("first words") == 1)
+
+    if want("routeabsent"):
+        # **A topic the router names that the device has not got yet** (the review of round 3B,
+        # 2026-12-23): its files come by the settings' link, later. The host has it, the device not
+        # (its id begins with a dot, which the settings' link passes over: it never comes). Moved
+        # there, the device went to the everyday chat instead and asked there; now the host shows
+        # it the topic first, and it is asked in the topic, with the topic's history.
+        side = {"SPATIAND_SIDE": "1"}
+        text = "which temple there should I see first?"
+        make_host("rowan", moved(47800))
+        try:
+            device("routeabsent", ["rowan"])
+            chat_file(hosts["rowan"]["shared"], ".kyoto-trip", "Trip to Kyoto", [("user", "plan my trip to Kyoto in April"), ("assistant", "Kyoto in April: cherry blossom.")], int(time.time()) - 600)
+            start_host("rowan")
+            time.sleep(2)
+            moved_to = mark("routeabsent", "moved")
+
+            def moving(c):
+                mark_when(moved_to, lambda: "asked there" in open(c["pal_log"], errors="replace").read())
+                mark_when(mark("routeabsent", text), lambda: answer_kept(hosts["rowan"]["shared"], text))
+            run("routeabsent", start + ["wait:2"] + talk(text, 0)[:-1] + [f"waitfor:{moved_to}", f"waitfor:{mark('routeabsent', text)}", "wait:1", "window:Spati", f"dump:{p('routeabsent', 'after')}"],
+                by_words=[("which temple", lambda m: [("text", "Kiyomizu-dera first.")])], route_pause=0.3, environment=side, during=moving, settings={"continue_hours": 4})
+            went = pal_lines("routeabsent", "belongs in another chat")
+            check(f"routeabsent: the device went to the topic it had not got, and asked there ({went})", any("\"Trip to Kyoto\": asked there" in l for l in went))
+            on_host = host_chats("rowan")
+            check(f"routeabsent: asked and answered in the topic, after its history ({on_host})", ["plan my trip to Kyoto in April", "Kyoto in April: cherry blossom.", text, "Kiyomizu-dera first."] in on_host)
+            check("routeabsent: and nowhere else", sum(1 for c in on_host if text in c) == 1)
+            asked = [q for q in results["routeabsent"]["requests"] if q.get("stream") and text in user_text(q["messages"][-1])]
+            check(f"routeabsent: the model was given the topic's history with it ({len(asked)})", bool(asked) and "plan my trip" in json.dumps(asked[-1]["messages"]))
+        finally:
+            for name in list(hosts):
+                stop_host(name)
 
     if want("routenew"):
         text = "let us plan my trip to Kyoto in April"
