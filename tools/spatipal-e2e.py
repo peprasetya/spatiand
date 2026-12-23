@@ -50,6 +50,11 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               (another WAYLAND_DISPLAY, the same runtime folder) is that room's own
     idle      how often SpatiPal is woken in ten seconds with no window open (SPP_OLD=<an older
               spatipal> counts that one too)
+    wakes     the room, its host, the assistant and each of Spatiand's applications open and left
+              alone: how often each thread of each program was woken in 30 s (SPP_WAKES_SECONDS)
+              and what was opened, read and changed under their homes meanwhile -- the windows on
+              show; every window put away; every window back and the glasses off. Kept in
+              wakes.json (SPP_WAKES_MESH=1: SpatiMesh on a still page too)
     pal       a made-up pal's pal.json and persona changed: read again on the folder's event
     page      a made-up page (spatiand-app's example `page`, a stand-in for SpatiMesh that answers
               Chromium's DevTools protocol over the room's `page`): its structure, console, cookies
@@ -279,6 +284,164 @@ def switches(pid):
     except OSError:
         return None
     return total
+
+
+def scope_pids():
+    """The processes of the control group this rig runs in (its `systemd-run --scope`), or every
+    process where that cannot be read."""
+    try:
+        group = open("/proc/self/cgroup").read().strip().split(":", 2)[2]
+        return [int(p) for p in open(f"/sys/fs/cgroup{group}/cgroup.procs").read().split()]
+    except (OSError, ValueError, IndexError):
+        return [int(p) for p in os.listdir("/proc") if p.isdigit()]
+
+
+class Wakes:
+    """How often each thread of every process whose HOME is one of `homes` went to sleep and was
+    woken: the kernel's count of its voluntary context switches, in /proc/<pid>/task/*/status.
+    Each program by its name, its threads by theirs (`comm`; the first thread is `main`), those of
+    one name added up, as are a program's processes. Looked at four times a second while counting,
+    so that a thread or a process that begins meanwhile is counted from its start."""
+
+    def __init__(self, homes):
+        self.homes = [f"HOME={h}".encode() for h in homes]
+        self.ours = {}
+
+    def mine(self, pid):
+        if pid not in self.ours:
+            try:
+                self.ours[pid] = any(h in open(f"/proc/{pid}/environ", "rb").read().split(b"\0") for h in self.homes)
+            except OSError:
+                return False
+        return self.ours[pid]
+
+    def sample(self):
+        seen = {}
+        for pid in scope_pids():
+            if not self.mine(pid):
+                continue
+            try:
+                program = open(f"/proc/{pid}/comm").read().strip()
+                for task in os.listdir(f"/proc/{pid}/task"):
+                    try:
+                        name = "main" if int(task) == pid else open(f"/proc/{pid}/task/{task}/comm").read().strip()
+                        status = open(f"/proc/{pid}/task/{task}/status").read()
+                        woken = int(status.split("voluntary_ctxt_switches:", 1)[1].split()[0])
+                        seen[(pid, int(task))] = (program, name, woken)
+                    except (OSError, IndexError, ValueError):
+                        pass
+            except OSError:
+                pass
+        return seen
+
+    @staticmethod
+    def ticks(pids):
+        used = {}
+        for pid in pids:
+            try:
+                stat = open(f"/proc/{pid}/stat").read()
+                comm, fields = stat[stat.index("(") + 1:stat.rindex(")")], stat[stat.rindex(")") + 2:].split()
+                used[comm] = used.get(comm, 0) + int(fields[11]) + int(fields[12])
+            except (OSError, ValueError, IndexError):
+                pass
+        return used
+
+    def count(self, seconds, during=None):
+        """{program: {"total", "threads": {name: n}, "processes", "new"}} for the next `seconds`,
+        and each program's share of a core meanwhile (%); `during` is called between looks."""
+        first = self.sample()
+        ticks = self.ticks({pid for pid, _ in first})
+        last = dict(first)
+        until = time.time() + seconds
+        while time.time() < until:
+            if during:
+                during()
+            time.sleep(max(0.0, min(0.25, until - time.time())))
+            last.update(self.sample())
+        if during:
+            during()
+        pids = {pid for pid, _ in last}
+        after = self.ticks(pids)
+        old = {pid for pid, _ in first}
+        woken = {}
+        for (pid, task), (program, name, n) in last.items():
+            was = first.get((pid, task), (program, name, 0))[2]
+            entry = woken.setdefault(program, {"total": 0, "threads": {}, "processes": set(), "new": set()})
+            entry["total"] += n - was
+            entry["threads"][name] = entry["threads"].get(name, 0) + n - was
+            entry["processes"].add(pid)
+            if pid not in old:
+                entry["new"].add(pid)
+        for entry in woken.values():
+            entry["processes"], entry["new"] = len(entry["processes"]), len(entry["new"])
+        tick = os.sysconf("SC_CLK_TCK")
+        cpu = {k: round(100 * (after.get(k, 0) - ticks.get(k, 0)) / tick / seconds, 1) for k in sorted(after)}
+        return woken, cpu
+
+
+class Reads:
+    """What is opened, read, written, made and removed under `roots`, told by the kernel (inotify
+    on every folder in them, and on each folder made in them): counted by the file's path under
+    its root and the kind, `<path> <kind>`."""
+
+    KINDS = {0x1: "read", 0x2: "written", 0x4: "attrib", 0x8: "closed-written", 0x10: "closed", 0x20: "opened",
+             0x40: "moved-from", 0x80: "moved-to", 0x100: "made", 0x200: "removed", 0x4000: "OVERFLOW"}
+
+    def __init__(self, roots):
+        import ctypes
+        self.libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        self.roots = [os.path.realpath(r) for r in roots]
+        self.folders = {}
+        self.counted = {}
+        self.watch_new()
+
+    def name(self, path):
+        for i, root in enumerate(self.roots):
+            if path == root or path.startswith(root + os.sep):
+                return ("home" if i == 0 else "host") + path[len(root):]
+        return path
+
+    def watch_new(self):
+        known = set(self.folders.values())
+        for root in self.roots:
+            for here, dirs, _ in os.walk(root):
+                if here not in known:
+                    wd = self.libc.inotify_add_watch(self.fd, here.encode(), 0x3FF)
+                    if wd >= 0:
+                        self.folders[wd] = here
+
+    def read(self):
+        import struct
+        while True:
+            try:
+                data = os.read(self.fd, 1 << 16)
+            except (BlockingIOError, OSError):
+                return
+            i = 0
+            while i + 16 <= len(data):
+                wd, kind, _, n = struct.unpack_from("iIII", data, i)
+                name = data[i + 16:i + 16 + n].rstrip(b"\0").decode(errors="replace")
+                i += 16 + n
+                path = os.path.join(self.folders.get(wd, "?"), name) if name else self.folders.get(wd, "?")
+                if kind & 0x100 and kind & 0x40000000:
+                    # A folder made: watched from now on.
+                    wd2 = self.libc.inotify_add_watch(self.fd, path.encode(), 0x3FF)
+                    if wd2 >= 0:
+                        self.folders[wd2] = path
+                for bit, word in self.KINDS.items():
+                    if kind & bit:
+                        key = f"{self.name(path)} {word}"
+                        self.counted[key] = self.counted.get(key, 0) + 1
+
+    def drain(self):
+        self.read()
+        self.counted = {}
+
+    def take(self):
+        self.read()
+        counted, self.counted = self.counted, {}
+        return counted
 
 
 # ---------------------------------------------------------------------------------------------
@@ -4420,6 +4583,101 @@ def main():
             for n, by in runs:
                 print(f"      idle ({label}): woken {n} times in ten seconds: {by}")
         check("idle: counted", "now" in counted)
+
+    # ---- wakes: the room, its host, its assistant and each of Spatiand's applications open and
+    # left alone -- SpatiReel on a film, SpatiLoupe on a picture, SpatiShelf and the file chooser on
+    # a folder, SpatiQuill, SpatiKey, the SDK's notepad, SpatiPal's window -- and how often each
+    # thread of each program went to sleep and was woken (the kernel's voluntary switches, every
+    # thread of every process with the run's home or its host's) in SPP_WAKES_SECONDS (30), and
+    # what was opened, read and changed under those homes meanwhile (inotify on every folder in
+    # them). Three states: the windows on show with glasses on; every window put away by the
+    # assistant (asked by voice, SPATIPAL_TEST_HEARD, its own window being put away too); every
+    # window back and the glasses off (`glasses:0`). The table is printed and kept (wakes.json).
+    # SPP_WAKES_MESH=1 opens SpatiMesh on a still page as well (SPP_MESH, SPP_FFMPEG).
+    if want("wakes"):
+        made = os.path.join(work, "wakes-media")
+        os.makedirs(os.path.join(made, "folder"), exist_ok=True)
+        film, still = os.path.join(made, "Idle film.mp4"), os.path.join(made, "folder", "still.png")
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                            "-t", "400", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac", "-b:a", "64k", "-shortest", film], check=False)
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x480", "-frames:v", "1", still], check=False)
+        check(f"wakes: a film with sound and a still picture made up for it ({ffmpeg})", os.path.exists(film) and os.path.exists(still))
+        seconds = float(os.environ.get("SPP_WAKES_SECONDS", "30"))
+        apps = [("spatireel", f"own:spatireel|{film}"), ("spatiloupe", f"own:spatiloupe|{still}"), ("spatishelf", f"own:spatishelf|{made}/folder"),
+                ("spatiquill", "quill"), ("spatikey", "own:spatikey"), ("choose", f"own:spatiand-choose|--dir|{made}/folder"),
+                ("notepad", "own:examples/notepad|NOTEPAD_TITLE=Notepad idle"), ("spatipal", None)]
+        if os.environ.get("SPP_WAKES_MESH"):
+            page = os.path.join(made, "still.html")
+            open(page, "w").write("<!doctype html><title>Still page</title><p>Nothing moves here.</p>\n")
+            apps.append(("still page", f"mesh:{page}"))
+        pipe = heard_pipe("wakes")
+        states = []
+
+        def measuring(c):
+            """Each state counted once the room has come to it; the room waits on the marks."""
+            homes = [c["home"], hosts["of-wakes"]["env"]["HOME"]]
+            wakes, reads = Wakes(homes), Reads(homes)
+            log = lambda: open(c["log"], errors="replace").read()
+
+            def count(label):
+                reads.watch_new()
+                reads.drain()
+                began = time.time()
+                woken, cpu = wakes.count(seconds, during=reads.read)
+                states.append({"state": label, "seconds": round(time.time() - began, 1), "woken": woken, "cpu": cpu, "reads": reads.take()})
+
+            def settled(word, times=1, more=4.0, within=150):
+                until = time.time() + within
+                while time.time() < until and c["room"].poll() is None and log().count(word) < times:
+                    time.sleep(0.2)
+                time.sleep(more)
+
+            # Every window up and drawn, the film playing, the controls gone by themselves.
+            until = c["started"] + 45
+            while time.time() < until and c["room"].poll() is None:
+                time.sleep(0.5)
+            count("shown")
+            open(mark("wakes", "shown"), "w").close()
+            tell_heard(pipe, "asked:put every window away")
+            mark_when(mark("wakes", "put every window away"), lambda: answer_kept(c["shared"], "put every window away"))
+            settled("\" is told it is away", times=len(apps) - 1)
+            count("away")
+            open(mark("wakes", "away"), "w").close()
+            tell_heard(pipe, "asked:bring every window back")
+            mark_when(mark("wakes", "back"), lambda: answer_kept(c["shared"], "bring every window back"))
+            settled("glasses: off from here on")
+            count("pocket")
+            open(mark("wakes", "pocket"), "w").close()
+
+        def numbered(m, word):
+            return next((n for n, (app, title) in sorted(windows_in(m).items()) if word in (app + " " + title).lower()), None)
+
+        every = lambda m, act: [call("window", action=act, window=n) for word, _ in apps for n in [numbered(m, word)] if n is not None]
+        os.makedirs(os.path.dirname(mark("wakes", "shown")), exist_ok=True)
+        steps = start + [f"waitfor:{mark('wakes', 'shown')}", f"waitfor:{mark('wakes', 'away')}", f"waitfor:{mark('wakes', 'back')}",
+                         "glasses:0", "wait:1", f"waitfor:{mark('wakes', 'pocket')}"]
+        script = [lambda m: every(m, "hide"), next_round(lambda m: [("text", "They are all put away.")]),
+                  lambda m: every(m, "show"), next_round(lambda m: [("text", "Every window is back.")])]
+        run("wakes", steps, script=script, clients=tuple(how for _, how in apps if how), pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=measuring, timeout=900)
+        json.dump(states, open(os.path.join(out, "wakes.json"), "w"), indent=1)
+        labels = [s["state"] for s in states]
+        programs = sorted({p for s in states for p in s["woken"]}, key=lambda p: -sum(s["woken"].get(p, {}).get("total", 0) for s in states))
+        print(f"      wakes in {seconds:.0f} s ({' / '.join(labels)}), each program, then its threads:")
+        for program in programs:
+            totals = " / ".join(str(s["woken"].get(program, {}).get("total", "-")) for s in states)
+            new = sum(s["woken"].get(program, {}).get("new", 0) for s in states)
+            print(f"      {program:18} {totals}" + (f"  ({new} processes started meanwhile)" if new else ""))
+            names = sorted({t for s in states for t in s["woken"].get(program, {}).get("threads", {})}, key=lambda t: -sum(s["woken"].get(program, {}).get("threads", {}).get(t, 0) for s in states))
+            for name in names:
+                each = [s["woken"].get(program, {}).get("threads", {}).get(name, 0) for s in states]
+                if any(each):
+                    print(f"        {name:18} {' / '.join(map(str, each))}")
+        for s in states:
+            top = sorted(s["reads"].items(), key=lambda kv: -kv[1])[:25]
+            print(f"      under the homes while {s['state']}: {sum(s['reads'].values())} events" + "".join(f"\n        {n:5}  {k}" for k, n in top))
+        check(f"wakes: the three states counted ({labels})", labels == ["shown", "away", "pocket"])
 
     # ---- 15: a made-up pal's files changed.
     if want("pal"):
