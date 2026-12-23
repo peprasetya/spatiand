@@ -767,6 +767,9 @@ or as its window had been before:
     do not offer their wide picture; on the phone and the Mac a moment, and seconds where they do not answer. (By
     the code, not timed: the four are what the same stages take as the Deck's room starts,
     `crates/spatiand/src/startup.rs`, and the ten how long it waits for that picture.)
+  - What was kept is handed on in one go. So a sound that the phone or the Mac makes itself, and that had to
+    wait, is later from then on by as much as it waited, 120 ms at the most, until its next pause; it would be
+    30 ms late. Cut shorter, it would lose its own beginning.
 - *After a pause*: 30 to 40 ms as loud as before the pause, where its window had been muted or turned down
   meanwhile, and so for a sound that went on to another window. It is as its window is from the first sample.
 - *After its window has closed*: what still came of it. Half a second of that is not heard now; an application
