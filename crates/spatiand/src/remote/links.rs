@@ -18,7 +18,7 @@
 //! What crosses is a sign-in: nothing of it is written into a log.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use spatiand_stream::way_back::{self, CONNECTIONS_PER_LINK, LINKS_AT_ONCE, LOWEST_PORT, MOST_PORTS, OPEN_FOR};
@@ -43,16 +43,21 @@ pub enum Refused {
 /// up, and when the connection ends and this goes with it.
 #[derive(Default)]
 pub struct Listening {
-    /// By link: its ports, and what is listening at them.
-    links: std::collections::HashMap<u32, (Vec<u16>, Vec<tokio::task::JoinHandle<()>>)>,
+    links: std::collections::HashMap<u32, Vec<Way>>,
+}
+
+/// What is listening at one port of a link's, on one of this device's loopbacks.
+struct Way {
+    port: u16,
+    /// The task's own, and closed with it.
+    listener: Weak<Listener>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        for (_, (_, tasks)) in self.links.drain() {
-            for task in tasks {
-                task.abort();
-            }
+        for way in self.links.drain().flat_map(|(_, ways)| ways) {
+            way.task.abort();
         }
     }
 }
@@ -67,46 +72,49 @@ impl Listening {
         if ports.len() > MOST_PORTS || ports.iter().any(|port| *port < LOWEST_PORT) {
             return Err(Refused::Ports);
         }
-        self.links.retain(|_, (_, tasks)| tasks.iter().any(|t| !t.is_finished()));
-        let (ours, others): (Vec<u16>, Vec<u16>) = ports.iter().partition(|port| self.links.values().any(|(had, _)| had.contains(port)));
+        self.links.retain(|_, ways| ways.iter().any(|way| !way.task.is_finished()));
+        let (ours, others): (Vec<u16>, Vec<u16>) = ports.iter().partition(|port| self.links.values().flatten().any(|way| way.port == **port));
         let mut listeners = Vec::new();
         for port in others {
             both(port, &mut listeners).await?;
         }
         // **A sign-in begun again** comes back to the same port as the one before it, still
-        // listened for: that one is let go of first -- both were carried to the same port there --
-        // now that no other port of the newer one's is in use here, which would keep it on the host.
-        let older: Vec<u32> = self.links.iter().filter(|(_, (had, _))| had.iter().any(|p| ports.contains(p))).map(|(id, _)| *id).collect();
-        for old in older {
-            if let Some((_, tasks)) = self.links.remove(&old) {
-                for task in tasks {
-                    task.abort();
-                    let _ = task.await;
-                }
-            }
+        // listened for: it takes that one's listeners over -- both are carried to the same port
+        // there -- now that no other port of the newer one's is in use here, which would keep it on
+        // the host. Closed and listened at anew, the port could be found in use for a moment.
+        let older: Vec<u32> = self.links.iter().filter(|(_, ways)| ways.iter().any(|way| ports.contains(&way.port))).map(|(id, _)| *id).collect();
+        let older: Vec<Way> = older.iter().filter_map(|id| self.links.remove(id)).flatten().collect();
+        let taken: Vec<(u16, Option<Vec<_>>)> =
+            ours.into_iter().map(|port| (port, older.iter().filter(|way| way.port == port).map(|way| way.listener.upgrade()).collect())).collect();
+        for way in older {
+            way.task.abort();
+            let _ = way.task.await;
         }
         if self.links.len() >= LINKS_AT_ONCE {
             return Err(Refused::Busy);
         }
-        for port in ours {
-            both(port, &mut listeners).await?;
+        for (port, taken) in taken {
+            match taken {
+                Some(taken) => listeners.extend(taken.into_iter().map(|listener| (listener, port))),
+                // Its time was up just now.
+                None => both(port, &mut listeners).await?,
+            }
         }
         let until = tokio::time::Instant::now() + OPEN_FOR;
         let open = Arc::new(AtomicUsize::new(0));
-        let tasks = listeners
-            .into_iter()
-            .map(|(listener, port)| tokio::spawn(take(listener, port, connection.clone(), open.clone(), until)))
-            .collect();
-        self.links.insert(id, (ports.to_vec(), tasks));
+        let ways = listeners.into_iter().map(|(listener, port)| Way {
+            port,
+            listener: Arc::downgrade(&listener),
+            task: tokio::spawn(take(listener, port, connection.clone(), open.clone(), until)),
+        });
+        self.links.insert(id, ways.collect());
         Ok(())
     }
 
     /// Link `id` is opened on the host instead: what was listening for it is let go of.
     pub fn close(&mut self, id: u32) {
-        if let Some((_, tasks)) = self.links.remove(&id) {
-            for task in tasks {
-                task.abort();
-            }
+        for way in self.links.remove(&id).into_iter().flatten() {
+            way.task.abort();
         }
     }
 }
@@ -119,19 +127,38 @@ impl Listening {
 /// listened at is let go of again and [asked](answered), and one that answers is somebody's. Asked
 /// only then: where the system itself says that it is in use, nobody is connected to -- a program
 /// waiting there for a sign-in of this device's own would take that for its answer.
-async fn both(port: u16, listeners: &mut Vec<(tokio::net::TcpListener, u16)>) -> Result<(), Refused> {
+async fn both(port: u16, listeners: &mut Vec<(Arc<Listener>, u16)>) -> Result<(), Refused> {
     drop(loopbacks(port).await?);
     if answered(port).await {
         return Err(Refused::InUse(port));
     }
-    listeners.extend(loopbacks(port).await?.into_iter().map(|listener| (listener, port)));
+    listeners.extend(loopbacks(port).await?.into_iter().map(|listener| (Arc::new(listener), port)));
     Ok(())
 }
 
+/// A listener that is **gone when it is let go of**. Closed, it would not be yet, where a program is
+/// being started just then: until it runs, that has a copy of every socket open here. [`both`] took
+/// a port of nobody's for somebody's then, and the link was opened on the host for it.
+struct Listener(tokio::net::TcpListener);
+
+impl Listener {
+    async fn at(address: std::net::IpAddr, port: u16) -> std::io::Result<Self> {
+        tokio::net::TcpListener::bind((address, port)).await.map(Self)
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // Ends it for every process that has it. (Not on a Mac, which refuses this for a listener:
+        // what that leaves, and what would cure it, is in docs/remote.md.)
+        unsafe { libc::shutdown(std::os::fd::AsRawFd::as_raw_fd(&self.0), libc::SHUT_RDWR) };
+    }
+}
+
 /// A listener at `port` of each of this device's loopbacks.
-async fn loopbacks(port: u16) -> Result<Vec<tokio::net::TcpListener>, Refused> {
-    let mut at = vec![tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await.map_err(|_| Refused::InUse(port))?];
-    match tokio::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, port)).await {
+async fn loopbacks(port: u16) -> Result<Vec<Listener>, Refused> {
+    let mut at = vec![Listener::at(std::net::Ipv4Addr::LOCALHOST.into(), port).await.map_err(|_| Refused::InUse(port))?];
+    match Listener::at(std::net::Ipv6Addr::LOCALHOST.into(), port).await {
         Ok(v6) => at.push(v6),
         // No IPv6 loopback on this device: what a browser here asks for, it asks of 127.0.0.1.
         Err(e) if matches!(e.kind(), std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported) => {}
@@ -162,10 +189,10 @@ async fn answered(port: u16) -> bool {
 
 /// Take connections at one port until `until`, and carry each to the host: a stream of its own,
 /// [`CONNECTIONS_PER_LINK`] at once for the link at most.
-async fn take(listener: tokio::net::TcpListener, port: u16, connection: quinn::Connection, open: Arc<AtomicUsize>, until: tokio::time::Instant) {
+async fn take(listener: Arc<Listener>, port: u16, connection: quinn::Connection, open: Arc<AtomicUsize>, until: tokio::time::Instant) {
     loop {
         let accepted = tokio::select! {
-            accepted = listener.accept() => accepted,
+            accepted = listener.0.accept() => accepted,
             _ = tokio::time::sleep_until(until) => return,
             _ = connection.closed() => return,
         };
@@ -290,38 +317,73 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             // What is listening already, as another program on the device would be.
-            let held = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            let port = held.local_addr().unwrap().port();
+            let own = OwnPort::new();
+            let port = own.port;
+            let held = Listener::at(V4, port).await.unwrap();
             let (connection, _endpoints) = loopback_connection().await;
             let mut listening = Listening::default();
             assert_eq!(listening.listen(1, &[port], &connection).await, Err(Refused::InUse(port)));
             // And whoever has it is not disturbed: to a program that waits there for one answer, of
             // a sign-in of this device's own, a connection made to find out would be that answer.
-            assert!(tokio::time::timeout(Duration::from_millis(50), held.accept()).await.is_err(), "nobody connected to it");
+            assert!(tokio::time::timeout(Duration::from_millis(50), held.0.accept()).await.is_err(), "nobody connected to it");
             drop(held);
             assert_eq!(listening.listen(1, &[port], &connection).await, Ok(()));
             assert!(tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.is_ok(), "listened at");
-            // A sign-in begun again, to the same port: the one before is let go of for it.
+            // A sign-in begun again, to the same port: it has the listener of the one before, which
+            // was never closed.
+            let before: Vec<Weak<Listener>> = listening.links[&1].iter().map(|way| way.listener.clone()).collect();
             assert_eq!(listening.listen(2, &[port], &connection).await, Ok(()));
-            assert_eq!(listening.links.len(), 1);
+            assert_eq!(listening.links.keys().copied().collect::<Vec<_>>(), [2]);
+            assert!(before.iter().zip(&listening.links[&2]).all(|(before, way)| before.ptr_eq(&way.listener)), "taken over");
+            assert!(tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.is_ok(), "listened at");
             listening.close(2);
             // Closed: the port is free again.
             listening.close(1);
             tokio::time::sleep(Duration::from_millis(20)).await;
-            assert!(tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await.is_ok(), "let go of");
+            assert!(Listener::at(V4, port).await.is_ok(), "let go of");
             // A few links' ways back at once, and no more.
-            let mut ports = Vec::new();
-            for id in 0..LINKS_AT_ONCE as u32 {
-                let free = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap().port();
-                ports.push(free);
-                assert_eq!(listening.listen(10 + id, &[free], &connection).await, Ok(()));
+            let more: Vec<OwnPort> = (0..LINKS_AT_ONCE).map(|_| OwnPort::new()).collect();
+            for (id, own) in (10..).zip(&more) {
+                assert_eq!(listening.listen(id, &[own.port], &connection).await, Ok(()));
             }
             assert_eq!(listening.listen(99, &[port], &connection).await, Err(Refused::Busy));
             drop(listening);
             tokio::time::sleep(Duration::from_millis(20)).await;
-            for free in ports {
-                assert!(tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, free)).await.is_ok(), "gone with the connection");
+            for own in more {
+                assert!(Listener::at(V4, own.port).await.is_ok(), "gone with the connection");
             }
+        });
+    }
+
+    #[test]
+    fn a_sign_in_begun_again_has_its_port_while_programs_are_started() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let own = OwnPort::new();
+            let (connection, _endpoints) = loopback_connection().await;
+            let mut listening = Listening::default();
+            assert_eq!(listening.listen(0, &[own.port], &connection).await, Ok(()));
+            let _starting = Starting::programs();
+            let mut refused = Vec::new();
+            for id in 1..=300 {
+                refused.extend(listening.listen(id, &[own.port], &connection).await.err());
+            }
+            assert!(refused.is_empty(), "{} of 300: {:?}", refused.len(), refused[0]);
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))] // (See `Listener`.)
+    #[test]
+    fn a_port_of_nobodys_is_had_while_programs_are_started() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let own = OwnPort::new();
+            let _starting = Starting::programs();
+            let mut refused = Vec::new();
+            for _ in 0..300 {
+                refused.extend(both(own.port, &mut Vec::new()).await.err());
+            }
+            assert!(refused.is_empty(), "{} of 300: {:?}", refused.len(), refused[0]);
         });
     }
 
@@ -338,12 +400,13 @@ mod tests {
             let mut listening = Listening::default();
             let ways: [IpAddr; 4] = [Ipv4Addr::UNSPECIFIED.into(), Ipv6Addr::UNSPECIFIED.into(), Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()];
             for address in ways {
-                let held = match tokio::net::TcpListener::bind((address, 0)).await {
+                let own = OwnPort::new();
+                let port = own.port;
+                let held = match Listener::at(address, port).await {
                     Ok(held) => held,
-                    Err(_) if address.is_ipv6() => continue, // no IPv6 where this is run
+                    Err(e) if address.is_ipv6() && e.kind() != std::io::ErrorKind::AddrInUse => continue, // no IPv6 where this is run
                     Err(e) => panic!("{address}: {e}"),
                 };
-                let port = held.local_addr().unwrap().port();
                 assert!(answered(port).await, "{address}");
                 assert_eq!(listening.listen(1, &[port], &connection).await, Err(Refused::InUse(port)), "{address}");
                 drop(held);
@@ -365,13 +428,18 @@ mod tests {
             // Nor is one that resets every connection as it takes it in taken for nobody.
             const ASKED: usize = 2000;
             let (said, resets) = std::sync::mpsc::channel();
+            let (asking, mut asked) = tokio::sync::oneshot::channel::<()>();
             let resetting = std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 runtime.block_on(async {
                     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
                     said.send(listener.local_addr().unwrap().port()).unwrap();
-                    for _ in 0..ASKED {
-                        let _ = listener.accept().await.unwrap().0.set_zero_linger();
+                    // (Not so many times: one that found too many waiting never gets here.)
+                    loop {
+                        tokio::select! {
+                            one = listener.accept() => drop(one.unwrap().0.set_zero_linger()),
+                            _ = &mut asked => return,
+                        }
                     }
                 });
             });
@@ -380,6 +448,7 @@ mod tests {
             for _ in 0..ASKED {
                 taken += usize::from(answered(port).await);
             }
+            drop(asking);
             resetting.join().unwrap();
             assert_eq!(taken, ASKED, "reset at once");
         });
@@ -389,8 +458,8 @@ mod tests {
     fn a_host_is_held_to_its_own_rule_for_the_ports_of_a_way_back() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            let free = || async { tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap().port() };
-            let ports = [free().await, free().await, free().await];
+            let own = [OwnPort::new(), OwnPort::new(), OwnPort::new()];
+            let ports = own.each_ref().map(|own| own.port);
             let (connection, _endpoints) = loopback_connection().await;
             let mut listening = Listening::default();
             assert_eq!(listening.listen(1, &ports[..1], &connection).await, Ok(()));
@@ -400,7 +469,7 @@ mod tests {
                 assert_eq!(listening.listen(2, asked, &connection).await, Err(Refused::Ports), "{asked:?}");
                 assert_eq!(listening.links.keys().copied().collect::<Vec<_>>(), [1], "{asked:?}");
             }
-            assert!(tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, ports[1])).await.is_ok(), "not listened at");
+            assert!(Listener::at(V4, ports[1]).await.is_ok(), "not listened at");
             assert!(tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, ports[0])).await.is_ok(), "the older one's");
             // As many as it names, as before.
             assert_eq!(listening.listen(2, &ports[1..], &connection).await, Ok(()));
@@ -411,10 +480,9 @@ mod tests {
     fn an_older_sign_ins_way_back_stays_where_the_newer_ones_cannot_be_had() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            let port = || async { tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap() };
-            let shared = port().await.local_addr().unwrap().port();
-            let held = port().await;
-            let in_use = held.local_addr().unwrap().port();
+            let own = [OwnPort::new(), OwnPort::new()];
+            let [shared, in_use] = own.each_ref().map(|own| own.port);
+            let _held = Listener::at(V4, in_use).await.unwrap();
             let (connection, _endpoints) = loopback_connection().await;
             let mut listening = Listening::default();
             assert_eq!(listening.listen(1, &[shared], &connection).await, Ok(()));
@@ -424,6 +492,63 @@ mod tests {
             assert!(tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, shared)).await.is_ok(), "the older one's way back");
             assert_eq!(listening.links.keys().copied().collect::<Vec<_>>(), [1]);
         });
+    }
+
+    const V4: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    /// **A port of the loopbacks that is a test's own** while it has this, whoever else asks for
+    /// one: bound and not listened at, it is given to nobody, not to another test nor to a
+    /// connection for its own end, and one made to it is refused. What is to listen there still can,
+    /// as all of them say `SO_REUSEADDR`.
+    struct OwnPort {
+        port: u16,
+        _bound: Vec<tokio::net::TcpSocket>,
+    }
+
+    impl OwnPort {
+        fn new() -> Self {
+            loop {
+                let bound = |socket: std::io::Result<tokio::net::TcpSocket>, at: std::net::SocketAddr| {
+                    let socket = socket?;
+                    socket.set_reuseaddr(true)?;
+                    socket.bind(at)?;
+                    std::io::Result::Ok(socket)
+                };
+                let v4 = bound(tokio::net::TcpSocket::new_v4(), (V4, 0).into()).unwrap();
+                let port = v4.local_addr().unwrap().port();
+                let v6 = bound(tokio::net::TcpSocket::new_v6(), (std::net::Ipv6Addr::LOCALHOST, port).into());
+                match v6 {
+                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+                    // (A Mac lets no two have one address, and does not answer at one that is only
+                    // bound: there the port is let go of again.)
+                    _ if cfg!(target_os = "macos") => return Self { port, _bound: Vec::new() },
+                    v6 => return Self { port, _bound: std::iter::once(v4).chain(v6.ok()).collect() },
+                }
+            }
+        }
+    }
+
+    /// Programs started one after the other for as long as a test has this. Each has a copy of every
+    /// socket open here, from its start until it runs.
+    struct Starting(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Starting {
+        fn programs() -> Self {
+            let enough = Self(Arc::default());
+            let until = enough.0.clone();
+            std::thread::spawn(move || {
+                while !until.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").status();
+                }
+            });
+            enough
+        }
+    }
+
+    impl Drop for Starting {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
     }
 
     /// A QUIC connection over the loopback, to have one to listen for.

@@ -1532,6 +1532,22 @@ that program's visitors would go to the host for ten minutes, so the room, on ev
 connection to a port it could have before it takes it. And it holds a host to the rule above: asked
 for a port below 1024, or for more than two, it leaves that link to the host too.
 
+**What is left on a Mac**: now and then a free port is found in use there, and the link is opened on
+the host. To try a port the room has to let go of its own listener at it, and a program that it
+starts just then has a copy of every socket of the room's until it runs. On Linux and Android the room
+ends the listener for all of them (`shutdown`); a Mac refuses that for a listener. It takes a start
+within the few microseconds for which the room listens there to try: the same code on Linux without
+its `shutdown` kept one link in 4,000 on the host with a program started every 20 ms, which makes one
+in 200,000 for a link that comes in the same second as another program's start (not measured on a
+Mac). The Mac's room starts a program, with `posix_spawn`, for each application that is opened and for
+each link, and now and then one of macOS's own; a link's only once its ports are had. A sign-in begun
+again is not touched by it: it takes the listeners themselves over, and nothing is let go of or tried.
+The proper alternative is to ask by a `bind` at all addresses with no `SO_REUSEADDR`, in place of
+listening and connecting: by Apple's published source (xnu's `in_pcbbind`) a Mac refuses that where
+anybody has the port at any address, and a copy of that socket is not in the way of the listener that
+follows. It would also refuse a port where a connection has only just ended. Nobody has tried it on a
+Mac.
+
 **The row: "Open link on computer"**. For fifteen minutes after an application of a host's last
 sent a link, and until it is used, the `⋯` menu of that application's windows has a row more (the
 owner's rule: "New window actions get a menu row, never a header button"): pressed, the device says
