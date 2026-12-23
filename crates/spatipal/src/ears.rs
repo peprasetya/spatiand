@@ -58,6 +58,9 @@ const SLOW_ANSWER: f32 = 6.0;
 /// How long a pause ends a phrase. Longer than dictation's: a phrase cut in two would be two
 /// requests, the second interrupting the answer to the first.
 const PAUSE_MS: u32 = 800;
+/// Heard over its voice in no conversation of voices, what is said is given this long to begin
+/// as a phrase before the voice is all there is again (`cut`).
+const OVER_BEGINS: Duration = Duration::from_millis(600);
 /// A phrase begun before the microphone was the assistant's again and this much more is not
 /// taken ([`Conversation::microphone_back`]).
 const MIC_SETTLES: Duration = Duration::from_millis(700);
@@ -337,8 +340,9 @@ enum Said {
     Gone,
     Draft { job: u64, samples: Vec<i16> },
     Resumed,
-    /// A phrase, whole: its job is its draft's when it ended as drafted.
-    Phrase { job: u64, drafted: bool, samples: Vec<i16>, began: Instant, ended: Instant },
+    /// A phrase, whole: its job is its draft's when it ended as drafted; `over`, said over its
+    /// voice, which went on -- taken only if said with its name.
+    Phrase { job: u64, drafted: bool, samples: Vec<i16>, began: Instant, ended: Instant, over: bool },
     /// Whisper's text for a job.
     Written { job: u64, text: Result<(String, f32), String> },
     /// The microphone's thread has ended: the ears were stopped, or the room's microphone closed.
@@ -411,7 +415,7 @@ pub fn start(
 /// larger model thinking), or with keys clicking under its voice, nothing stops it. `room`: a
 /// test's made-up room ([`test_room`]).
 fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversation>, stopped: Arc<AtomicBool>, said: Sender<Said>, room: Option<SimulatedRoom>) {
-    let mut cutter = Cutter { phrases: Phrases::new(RATE, PAUSE_MS), began: Instant::now(), hearing: false, jobs: 0, draft: None, said };
+    let mut cutter = Cutter { phrases: Phrases::new(RATE, PAUSE_MS), began: Instant::now(), hearing: false, jobs: 0, draft: None, said, over: false };
     let mut bytes = vec![0u8; (RATE as usize / 50) * 2];
     let played = voice.played();
     let mut echo = Echo::new();
@@ -421,6 +425,8 @@ fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversati
     let mut lately: VecDeque<i16> = VecDeque::new();
     // The buddy spoke over it: what follows is theirs, whatever the voice is still finishing.
     let mut over_it = false;
+    // When the buddy was last heard over its voice in no conversation of voices (`cutter.over`).
+    let mut over_from = Instant::now();
     // When the canceller's state was last put in the log.
     let mut told = Instant::now();
     // How many times somebody else had taken the microphone at the last look.
@@ -468,14 +474,22 @@ fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversati
             let clean: Vec<i16> = heard.left.iter().map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16).collect();
             // Spoken over in a conversation of voices (or with everything heard): it stops for
             // what is said. Speaking the answer to something typed, or what it announces, talk
-            // in the room is not for it and does not stop it: its name does, as ever (the owner's
-            // Mac, 2026-12-21: his colleagues' talk stopped it three times and was taken).
-            if heard.barge_in && !over_it && conversation.by_voice() {
-                over_it = true;
-                voice.interrupt();
-                log::info!("ears: the buddy began speaking over it: it stops ({}, its voice back after {:?} ms)", echo.last, echo.delay_ms());
-                if cutter.said.send(Said::Interrupted).is_err() {
-                    return;
+            // in the room is not for it and does not stop it (the owner's Mac, 2026-12-21: his
+            // colleagues' talk stopped it three times and was taken) -- **but its name does**:
+            // what is said is cut and written while its voice goes on, and if it was said with
+            // its name, or is a hush with it, it stops then (`Said::Phrase::over`; until the
+            // review of 2026-12-22 nothing said over it was heard at all, its name neither).
+            if heard.barge_in && !over_it && !cutter.over {
+                if conversation.by_voice() {
+                    over_it = true;
+                    voice.interrupt();
+                    log::info!("ears: the buddy began speaking over it: it stops ({}, its voice back after {:?} ms)", echo.last, echo.delay_ms());
+                    if cutter.said.send(Said::Interrupted).is_err() {
+                        return;
+                    }
+                } else {
+                    cutter.over = true;
+                    log::info!("ears: spoken over in no conversation of voices: heard, its voice going on, and stopped by its name only ({})", echo.last);
                 }
                 // From where they began, heard afresh: what the cutter kept of that same stretch,
                 // heard and let go, would come before its beginning (`Phrases::forget_before`).
@@ -484,8 +498,9 @@ fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversati
                 if !cutter.feed(&start) {
                     return;
                 }
+                over_from = Instant::now();
             }
-            if speaking && !over_it {
+            if speaking && !over_it && !cutter.over {
                 // Its own voice in the room: what is heard then is let go unless it is the buddy
                 // over it. Still fed, so the room's noise goes on being learnt.
                 lately.extend(&clean);
@@ -503,6 +518,12 @@ fn cut(mut microphone: std::fs::File, voice: Voice, conversation: Arc<Conversati
             if over_it && !speaking && !cutter.hearing {
                 over_it = false;
             }
+            // Heard over its voice, and nothing of theirs has begun a moment after it was sure it
+            // was them (the barge-in decided before the cutter heard a phrase begin, under a busy
+            // machine's late pieces): its voice is all there is, and is let go again.
+            if cutter.over && !cutter.hearing && over_from.elapsed() > OVER_BEGINS {
+                cutter.over = false;
+            }
         }
         if !speaking {
             lately.clear();
@@ -518,6 +539,9 @@ struct Cutter {
     jobs: u64,
     draft: Option<u64>,
     said: Sender<Said>,
+    /// The phrase being heard is said over its voice, which goes on: it stops only if it was
+    /// said with its name (`Said::Phrase::over`).
+    over: bool,
 }
 
 impl Cutter {
@@ -549,10 +573,12 @@ impl Cutter {
                             (self.jobs, false)
                         }
                     };
-                    self.said.send(Said::Phrase { job, drafted, samples, began: self.began, ended })
+                    let over = std::mem::take(&mut self.over);
+                    self.said.send(Said::Phrase { job, drafted, samples, began: self.began, ended, over })
                 }
                 Cut::Dropped => {
                     self.hearing = false;
+                    self.over = false;
                     self.said.send(Said::Gone)
                 }
             };
@@ -574,6 +600,7 @@ impl Cutter {
     fn quiet(&mut self, samples: &[i16]) -> bool {
         let _ = self.phrases.listen(samples);
         let _ = self.phrases.flush();
+        self.over = false;
         if std::mem::take(&mut self.hearing) {
             self.draft = None;
             return self.said.send(Said::Gone).is_ok();
@@ -631,8 +658,8 @@ struct Judge {
     written: Vec<(u64, Result<(String, f32), String>)>,
     /// Phrases waiting for their job's text, in the order they ended, each judged after the one
     /// before it: the job, when it began and ended, how long it was, whether its draft is what is
-    /// written.
-    waiting: VecDeque<(u64, Instant, Instant, f32, bool)>,
+    /// written, whether it was said over its voice (`Said::Phrase::over`).
+    waiting: VecDeque<(u64, Instant, Instant, f32, bool, bool)>,
     /// The last phrase could not be written down ([`Heard::Unwritten`]).
     unwritten: bool,
     /// When the window was last told so: not more than once a minute.
@@ -675,10 +702,10 @@ impl Judge {
                     self.start_writing();
                     true
                 }
-                Said::Phrase { job, drafted, samples, began, ended } => {
+                Said::Phrase { job, drafted, samples, began, ended, over } => {
                     self.hearing = false;
                     let seconds = samples.len() as f32 / RATE as f32;
-                    self.waiting.push_back((job, began, ended, seconds, drafted));
+                    self.waiting.push_back((job, began, ended, seconds, drafted, over));
                     // Ended as drafted, its draft is it: written, being written, or to be.
                     if self.drafted == Some(job) {
                         self.drafted = None;
@@ -759,7 +786,7 @@ impl Judge {
     /// The phrases waited for that have their text, judged in the order they ended. `false` when
     /// no one is listening any more.
     fn finish(&mut self) -> bool {
-        while let Some(&(job, began, ended, seconds, drafted)) = self.waiting.front() {
+        while let Some(&(job, began, ended, seconds, drafted, over)) = self.waiting.front() {
             let Some(at) = self.written.iter().position(|(j, _)| *j == job) else { break };
             let (_, text) = self.written.remove(at);
             self.waiting.pop_front();
@@ -769,7 +796,7 @@ impl Judge {
                 ended.elapsed().as_secs_f32(),
                 if drafted { ", from its draft" } else { "" }
             );
-            if !self.judge(text, began, ended, seconds) {
+            if !self.judge(text, began, ended, seconds, over) {
                 return false;
             }
         }
@@ -778,7 +805,7 @@ impl Judge {
 
     /// Whether what was said was meant for SpatiPal, and if so, hand it on. `false` when no one
     /// is listening any more.
-    fn judge(&mut self, text: Result<(String, f32), String>, began: Instant, ended: Instant, seconds: f32) -> bool {
+    fn judge(&mut self, text: Result<(String, f32), String>, began: Instant, ended: Instant, seconds: f32, over: bool) -> bool {
         // What the ears are doing now: someone may have begun speaking again meanwhile, or
         // another phrase is still being written.
         let now = if self.hearing { Ear::Hearing } else if !self.waiting.is_empty() { Ear::Writing } else { Ear::Quiet };
@@ -821,11 +848,30 @@ impl Judge {
                 return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
             }
         };
+        // Said over its voice, which went on (no conversation of voices): taken only if said with
+        // its name, or a hush with it -- and then its voice stops first. Else it goes on.
+        let mut hushed_over = None;
+        if over {
+            let by_name = addressed(&text, &called).is_some();
+            let named_hush = is_hush(&text, &called) && without_name(&text, &called) != text.trim();
+            if !by_name && !named_hush {
+                log::info!("ears: heard over its voice, without its name: let go, and it goes on");
+                return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
+            }
+            log::info!("ears: heard over its voice, with its name: it stops");
+            self.conversation.touch();
+            if !self.tell(Heard::Interrupted) {
+                return false;
+            }
+            hushed_over = (!by_name).then(|| text.trim().to_string());
+        }
         let in_conversation = self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
         let replying = self.conversation.reply_until(&self.voice).is_some_and(|until| began <= until);
         let heard = heard_as(&text, &called, in_conversation, self.conversation.hears_all(), awaiting, replying)
             // While what was said to it is being answered, a hush without its name is still one.
-            .or_else(|| (self.conversation.answering() && is_hush(&text, &called)).then(|| (Heard::Asked { text: text.trim().to_string(), ended, follow_up: true }, false)));
+            .or_else(|| (self.conversation.answering() && is_hush(&text, &called)).then(|| (Heard::Asked { text: text.trim().to_string(), ended, follow_up: true }, false)))
+            // "Stop, Spati" said over it: its name not first, and a hush.
+            .or_else(|| hushed_over.map(|text| (Heard::Asked { text, ended, follow_up: false }, true)));
         let Some((meant, by_name)) = heard else {
             log::debug!("ears: not for us: {} characters", text.chars().count());
             return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
@@ -1533,6 +1579,14 @@ mod tests {
     /// over it from `buddy_at`. When each interruption was told, in seconds, and how many times
     /// the voice was stopped.
     fn the_ears_hear(seconds: f64, typing: f32, buddy_at: Option<f64>) -> (Vec<f64>, u64) {
+        let (told, cuts, _) = the_ears_hear_in(true, seconds, seconds, typing, buddy_at);
+        (told, cuts)
+    }
+
+    /// As [`the_ears_hear`], in a conversation begun by its name (`named`) or one typed, its voice
+    /// playing `voice_for` seconds of the `seconds`; and how many phrases were cut as said over
+    /// its voice (`Said::Phrase::over`).
+    fn the_ears_hear_in(named: bool, seconds: f64, voice_for: f64, typing: f32, buddy_at: Option<f64>) -> (Vec<f64>, u64, usize) {
         use spatiand_voice::speech::SPEECH_RATE;
         use std::io::Write;
         let voice = Voice::silent();
@@ -1540,15 +1594,20 @@ mod tests {
         let microphone = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
         let (said_tx, said_rx) = channel();
         let stopped = Arc::new(AtomicBool::new(false));
+        let mut over = 0;
         let ears = {
             let (voice, stopped) = (voice.clone(), stopped.clone());
-            // (A conversation begun by its name: one in which it is spoken over.)
+            // (A conversation begun by its name: one in which it is spoken over; or one typed.)
             let conversation = Arc::new(Conversation::new());
-            conversation.named();
+            if named {
+                conversation.named();
+            } else {
+                conversation.typed();
+            }
             std::thread::spawn(move || cut(microphone, voice, conversation, stopped, said_tx, Some(SimulatedRoom::new(0.1, 0.12, 0.0))))
         };
         let keys = SimulatedRoom::typing(seconds as f32 + 1.0, typing, 3);
-        let own = SimulatedRoom::voice(seconds as f32, 210.0, 1, SPEECH_RATE);
+        let own = SimulatedRoom::voice(voice_for as f32, 210.0, 1, SPEECH_RATE);
         let buddy = SimulatedRoom::voice(2.5, 120.0, 5, RATE);
         let slice = SPEECH_RATE as usize / 20;
         let piece = RATE as usize / 50;
@@ -1586,6 +1645,7 @@ mod tests {
                 if matches!(said, Said::Interrupted) {
                     told.push(started.elapsed().as_secs_f64());
                 }
+                over += matches!(said, Said::Phrase { over: true, .. }) as usize;
             }
         }
         // The microphone closed: the ears hear what is still on its way to them, and stop.
@@ -1596,9 +1656,10 @@ mod tests {
             if matches!(said, Said::Interrupted) {
                 told.push(started.elapsed().as_secs_f64());
             }
+            over += matches!(said, Said::Phrase { over: true, .. }) as usize;
         }
         drop(stopped);
-        (told, voice.cuts())
+        (told, voice.cuts(), over)
     }
 
     /// The ears as they run ([`cut`]), on a microphone fed in real time: the buddy begins a
@@ -1770,7 +1831,7 @@ mod tests {
             troubled: None,
         };
         let mut say = |began: Instant| {
-            assert!(judge.judge(Ok(("Spati, what time is it?".to_string(), 0.9)), began, began + Duration::from_secs(2), 2.0));
+            assert!(judge.judge(Ok(("Spati, what time is it?".to_string(), 0.9)), began, began + Duration::from_secs(2), 2.0, false));
             told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect::<Vec<_>>()
         };
         let before = Instant::now();
@@ -1834,7 +1895,7 @@ mod tests {
 
     fn phrase(job: u64, drafted: bool) -> Said {
         let now = Instant::now();
-        Said::Phrase { job, drafted, samples: vec![0; RATE as usize * 2], began: now, ended: now }
+        Said::Phrase { job, drafted, samples: vec![0; RATE as usize * 2], began: now, ended: now, over: false }
     }
 
     fn written(job: u64, text: &str) -> Said {
@@ -1881,7 +1942,7 @@ mod tests {
         let (mut judge, told) = judge_of(&conversation, voice);
         let mut say = |text: &str| {
             let now = Instant::now();
-            assert!(judge.judge(Ok((text.to_string(), 0.9)), now, now, 2.0));
+            assert!(judge.judge(Ok((text.to_string(), 0.9)), now, now, 2.0, false));
             told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect::<Vec<_>>()
         };
         assert!(matches!(say("Spati, what is the weather tomorrow?").as_slice(), [Heard::Asked { text, .. }] if text == "what is the weather tomorrow?"));
@@ -1901,6 +1962,38 @@ mod tests {
             let (told, cuts) = the_ears_hear(6.5, typing, None);
             assert!(told.is_empty() && cuts == 0, "typing {typing}: stopped, told at {told:?} s");
         }
+    }
+
+    /// Spoken over in a typed conversation: its voice goes on, and what is said is cut and written
+    /// as said over it -- for the judge to stop it if it was its name ([`Judge::judge`]). (Its voice
+    /// ends before the room does: on a machine as busy as a load of 30, what was left of it under
+    /// the canceller was taken for the buddy going on, and the phrase was not over in time.)
+    #[test]
+    fn spoken_over_in_a_typed_conversation_it_goes_on_and_what_is_said_is_heard() {
+        let (told, cuts, over) = the_ears_hear_in(false, 13.0, 9.5, 0.01, Some(6.0));
+        assert!(told.is_empty() && cuts == 0, "it went on: told at {told:?}, {cuts} cuts");
+        assert_eq!(over, 1, "what was said over it was cut, once");
+    }
+
+    /// Said over its voice in a typed conversation: with its name, or a hush with it, its voice
+    /// stops and it is asked; else it goes on, and nothing is asked.
+    #[test]
+    fn said_over_its_voice_its_name_stops_it_and_other_talk_does_not() {
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let conversation = Arc::new(Conversation::new());
+        conversation.typed();
+        let (mut judge, told) = judge_of(&conversation, voice);
+        let mut over = |text: &str| {
+            let now = Instant::now();
+            assert!(judge.judge(Ok((text.to_string(), 0.9)), now, now, 2.0, true));
+            told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect::<Vec<_>>()
+        };
+        assert_eq!(over("yeah, that is what I told him"), [Heard::LetGo]);
+        assert!(matches!(over("Spati, stop talking").as_slice(), [Heard::Interrupted, Heard::Asked { text, .. }] if text == "stop talking"));
+        assert!(matches!(over("Stop, Spati.").as_slice(), [Heard::Interrupted, Heard::Asked { text, .. }] if text == "Stop, Spati."));
+        assert!(matches!(over("Hey Spati, what time is it?").as_slice(), [Heard::Interrupted, Heard::Asked { text, .. }] if text == "what time is it?"));
+        assert_eq!(over("stop the music"), [Heard::LetGo], "no hush, no name");
     }
 
     #[test]
@@ -2020,7 +2113,7 @@ mod tests {
         };
         let mut say = |text: Result<&str, &str>| {
             let now = Instant::now();
-            assert!(judge.judge(text.map(|t| (t.to_string(), 0.9)).map_err(str::to_string), now, now, 2.0));
+            assert!(judge.judge(text.map(|t| (t.to_string(), 0.9)).map_err(str::to_string), now, now, 2.0, false));
             told.try_iter().filter(|h| !matches!(h, Heard::Ear(_) | Heard::LetGo)).collect::<Vec<_>>()
         };
         let lost = || Heard::Unwritten(Some("hemera could not be reached".into()));

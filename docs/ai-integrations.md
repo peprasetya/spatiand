@@ -691,6 +691,10 @@ button, "when off, it should listen to name".
   itself (a reminder, "Your video is ready") begin no such conversation: what is said after
   needs its name, and talk over its voice then does not stop it. Called by its name, both
   are as they were. The microphone's button is unchanged: off, its name is listened for.
+  **Its name over its voice does stop it** (since 2026-12-23; nothing said over it was heard
+  at all then, its name neither): what is said over it is cut and written while its voice goes
+  on, and only if it begins with its name, or is a hush with it ("stop, Spati"), does it stop
+  and take it -- else it goes on, and nothing is asked (`Said::Phrase::over`).
 - **Nor while what was said to it is being answered** (since 2026-12-23, `Conversation::
   set_answering`): asked by its name, the answer still being thought of, a word to a colleague a
   moment later was its follow-up, and replaced the request. Until its answer is heard, talk
