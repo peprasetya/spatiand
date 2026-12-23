@@ -1629,7 +1629,8 @@ on any machine), three ways, by `links::Links::environment` after the catalogue 
 
 The opener asks the running host over its control socket, `link <app> <url>`, and the host answers
 `sent` or `here <why>` (`links::decide`). Which application asks the host sees for itself, by the
-process at the other end ("Whose a program is", below); the name in the question is for the log. Sent, the session gets `HostMessage::OpenLink` and the
+process at the other end ("Whose a program is", below); the name in the question is for the log.
+Sent, the session gets `HostMessage::OpenLink` and the
 room opens it in SpatiMesh as it opens a link any client asks for (`own::open_link`: a running
 SpatiMesh takes it as a new tab), and says on the corner card that the host opened a link and on
 which site -- its tab may be in a window out of view. The same shared code on the Deck, the Beam Pro
@@ -1915,9 +1916,9 @@ that is in a sandbox. So:
   once, sixteen of them of one process; a line is 257 KB long at most, and no more than that is kept for one
   that does not read. **Whoever goes over that is hung up on**, and an application's link then opens on that
   computer, as where no host answers. With twenty who ask all the time and read nothing, somebody else is
-  answered in about a hundredth of a second, the loop's longest turn is under a millisecond as with nobody
-  asking (five where it is applications that they have started and ended), and the host is not twenty
-  megabytes larger;
+  answered within a few hundredths of a second, the loop's longest turn is under a millisecond as with nobody
+  asking (four where they have the pairing opened again and again, six where an application is started and
+  ended), and the host is less than twenty megabytes larger;
 - *nor does anybody by what they hand over*. A message can bring descriptors, and whoever closes the last of
   one ends what it stands for, which takes as long as its sender likes: a socket made to linger, a file of a
   file system of theirs. So another thread closes them, and has a socket not linger first
@@ -2109,9 +2110,10 @@ variables, one that had left its parents, and one of a Flatpak's shape, whose ro
 the host. Kept there: no session, `SPATIAND_LINKS=here`, a program of nobody's, a link over 2048 bytes,
 fifteen of twenty at once, `mailto:`, and what a browser opened there asked for in its turn. `Response` 2:
 `file:`, nothing to open with, and an `xdg-open` that asked the portal again each time, after three turns.
-The name was let go of for each of the three signs and taken again when it went, left to somebody who had
+The name was let go of for each sign of a desktop and taken again when it went, left to somebody who had
 it first, and taken when they went; with nothing asked of it the thread did not wake once in six seconds.
-Not tried: a real desktop's login and logout; a real Flatpak or Snap, as neither is installed here.
+Not tried here: a real desktop's login and logout, a real Flatpak or Snap. Those were in virtual machines
+(below).
 
 Added the same day, after somebody else had read it to break it. None of these was taken for an
 application of the host's, and what they asked for was opened here, by the host's own opener: a program
@@ -2137,6 +2139,32 @@ reading were tried with the host from before it as well: sixteen failed. Three o
 that what was right has stayed so. The last, a connection whose own process had ended, would have failed
 only where that process's number had come round to another's, which was not made to happen here: what
 tells the two apart has its unit test.
+
+Tried beside real desktops the same day, as it was then, by another session's rig of virtual machines: 122
+logins by way of a login screen -- GNOME and Plasma on Wayland, LXQt and XFCE on X11 -- had the name let go
+of in time, each with the desktop's own portal at the first try; real Flatpaks and Snaps were known for whose
+they are; and a file dialog of a Chromium with no desktop there opened in under a second, where it had taken
+21 with nobody to answer. What was not right there was put right after that: desktops started from a text
+login, which logind goes on calling one, were noticed only after 13 and 15 seconds; after a logout the host
+stayed out for as long as a variable or the desktop's own portal was left behind; two logouts of GNOME's
+within a minute ended this until the host was started again. **Those have been tried since with made-up
+desktops only.** In this rig the name was free within 5 to 7 ms of each sign (it is asked for every 5), also
+where the user manager took a second and a half to answer; a portal that was left behind lost the name to the
+host at once, and ended; and somebody else with that name kept it.
+
+And read a second time to break it. One message as long as the bus takes any, twice, had ended the portal
+for good; another held it for as long as its sender liked, by a socket that lingers as it is closed; and
+twenty programs that asked at the host's own socket and read nothing had its main loop stand still for up to
+41 seconds, and its memory grow by gigabytes a second. Now (`--only portal`, `--only flooded`): calls and
+buses as above; with five callers whose sockets linger for an hour the next link is opened as ever, and the
+host ends in time while those still wait; and twenty who ask in any of sixteen ways, for five seconds each,
+leave the numbers above, a log of less than a hundred lines, and a host that answers the next. (Each program that the
+rig starts has a bound to its memory since.) Two who call again and again at about the same moment are each
+answered at once: what comes while the host asks the bus about somebody else had lain there till the next
+call. At the host's end a device that does not hang up and a bus that stands still are waited for at once, not
+one after the other. And where a second host of the same user's runs beside the first, with an application by
+the name of one of the first's (`--only "another host"`), each says of its own alone that it runs: that one's
+windows are nobody's at the first host, and so are its links.
 
 **[verified]** of the thread for sound, by the same cases: a real PipeWire 1.6.2, with the settings it
 is installed with, had RTKit hear of the same two threads, with the same priorities and time limit,
