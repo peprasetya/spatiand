@@ -11,6 +11,12 @@ picture along the way (dump:):
 
     shown     the PDF in SpatiMesh's viewer, in SpatiLoupe's window under SpatiLoupe's bar; the room's
               speech told it is a PDF shown by SpatiMesh, by name
+    away      SpatiLoupe put away from its menu and shown again from the window list: SpatiMesh's
+              window in its place told it is away with it and back with it (its page hidden and
+              visible again, over DevTools with SPL_MESH_ARGS="--remote-debugging-port=<port>"),
+              drawing again at once
+    awaypage  the same with the SDK's embed example as the holder and a made-up page that moves
+              in its place: SpatiMesh's pictures while away
     picture   the arrow key to the next file, a picture: the place let go of, SpatiMesh's window
               closed, the picture shown
     back      on to the picture and back: the PDF again, in a new place
@@ -102,6 +108,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -276,6 +283,50 @@ def main():
     right, left, wait_mesh = "key:106", "key:105", "wait:14"
     if want("shown"):
         run("shown", first, [wait_mesh, "window:SpatiLoupe", "describe", "wait:1", f"dump:{os.path.join(out, 'shown-loupe.png')}"])
+    # Put away from its menu and shown again from the window list: SpatiMesh's window inside the
+    # place goes with SpatiLoupe's -- told xdg_toplevel `suspended` and back (the room's log, its
+    # `drawn`), its page hidden meanwhile and visible after (document.visibilityState over DevTools,
+    # when SPL_MESH_ARGS gives SpatiMesh a --remote-debugging-port), and drawn again at once.
+    # (`away`, `awaypage`: the room's log and each run's page visibility, read over DevTools.)
+    away_port = re.search(r"--remote-debugging-port=(\d+)", MESH_ARGS)
+    away_seen = {}
+
+    def away_case(name, opened, tab, client=None):
+        """Put away from its menu and shown again from the window list, once SpatiMesh's window has
+        come into the place (it may take half a minute): the page's visibility read as it came,
+        away and back."""
+        crq = os.environ.get("SPL_CRQ", "/media/shared/Linux/App/spatimesh-chromium/test/crq.py")
+        came = os.path.join(work, f"{name}-came")
+        away_seen[name] = []
+
+        def visibility(env, profile):
+            log = os.path.join(out, f"{name}-spatiand.log")
+            until = time.time() + 150
+            for wanted in ("a window is inside another's place now", " is told it is away", " is told it is shown again"):
+                while time.time() < until and wanted not in open(log, errors="replace").read():
+                    time.sleep(0.2)
+                time.sleep(4 if wanted.startswith("a window") else 2.5)
+                if away_port:
+                    asked = subprocess.run([sys.executable, crq, away_port.group(1), f"tab:{tab}", "document.visibilityState"], capture_output=True, text=True, timeout=40)
+                    away_seen[name].append((wanted.strip(), asked.stdout.strip()[-60:] or asked.stderr.strip()[-120:]))
+                if wanted.startswith("a window"):
+                    open(came, "w").close()
+
+        holder = "Embed host" if client else "SpatiLoupe"
+        steps = [f"waitfor:{came}", f"window:{holder}", "drawn", "wait:3", "drawn", "roombar:more", "roomclick", "wait:1", "roomrow:1", "roomclick", "wait:6", "drawn",
+                 "command:switcher", "wait:1", "control:x", "wait:1", "command:switcher", "wait:5", "drawn", "places"]
+        run(name, opened, steps, during=visibility, client=client)
+
+    if want("away"):
+        away_case("away", first, ".pdf")
+    # The same with a page that moves -- a made-up animation, its pictures 60 a second -- inside the
+    # SDK's embed example's place, as a web view inside another application's window.
+    if want("awaypage"):
+        moving = os.path.join(work, "moving.html")
+        open(moving, "w").write("<!doctype html><title>Moving</title><canvas id=c width=400 height=300></canvas><script>"
+                                "let n=0;const g=document.getElementById('c').getContext('2d');"
+                                "(function f(){n++;g.fillStyle=`hsl(${n%360},70%,50%)`;g.fillRect(0,0,400,300);requestAnimationFrame(f)})();</script>")
+        away_case("awaypage", first, "moving", client=f'"{os.path.join(target, "examples", "embed")}" --page "file://{moving}"')
     if want("picture"):
         run("picture", first, [wait_mesh, "window:SpatiLoupe", right, "wait:6"])
     if want("back"):
@@ -364,6 +415,30 @@ def main():
         check("shown: the room's speech is told a PDF shown by SpatiMesh, by name",
               "The PDF 1 report #1.pdf, shown by SpatiMesh's PDF viewer inside SpatiLoupe's window." in room_said("shown"))
         check("shown: no window of SpatiMesh's own in the room", "it stays a window of its own" not in room_said("shown"))
+
+    for name in ("away", "awaypage"):
+        if name not in logs:
+            continue
+        lines = [l.split("] ", 1)[-1] for l in room_said(name).splitlines()]
+        told = [l for l in lines if " is told it is " in l or " drew again " in l]
+        drawn = [json.loads(l.split("drawn: ", 1)[1]) for l in lines if l.startswith("drawn: ")]
+        holder = "Embed host" if name == "awaypage" else "SpatiLoupe"
+        print(f"      ({name}: the room said: {told}; drawn: {[{w['title'][:30]: (w['pictures'], w['hidden'], w['away']) for w in d} for d in drawn]}; the page: {away_seen.get(name)})")
+        guest_away = [l for l in told if " is told it is away" in l and holder not in l]
+        guest_back = [l for l in told if " is told it is shown again" in l and holder not in l]
+        check(f"{name}: {holder} put away, SpatiMesh's window in its place is told it is away with it ({guest_away})", any(holder in l and "away" in l for l in told) and len(guest_away) == 1)
+        # Both told; the holder draws nothing. What SpatiMesh draws in a place told it is away is
+        # Chromium's: on 2026-12-23 a page that moves drew on at a third of its pace, its page left
+        # visible (`the page` above) -- the toplevel's occlusion does not reach a place's page.
+        away_drawn = drawn[2] if len(drawn) > 2 else []
+        check(f"{name}: while it is, both are told they are away and the holder draws nothing ({away_drawn})",
+              len(away_drawn) >= 2 and all(w["away"] for w in away_drawn) and all(w["pictures"] == 0 for w in away_drawn if w["hidden"]))
+        print(f"      ({name}: SpatiMesh's window in the place drew {[w['pictures'] for w in away_drawn if not w['hidden']]} pictures in {[round(w['seconds'] or 0, 1) for w in away_drawn][:1]} s away, "
+              f"{[w['pictures'] for w in (drawn[1] if len(drawn) > 1 else []) if w['title'] in [a['title'] for a in away_drawn if not a['hidden']]]} in the 3 s before)")
+        check(f"{name}: shown again from the list, it is told it is back with it and draws at once ({guest_back}; {[l for l in told if 'drew again' in l]})",
+              len(guest_back) == 1 and any("drew again" in l and holder not in l and int(l.split("drew again ")[1].split(" ms")[0]) < 1000 for l in told))
+        after = drawn[3] if len(drawn) > 3 else []
+        check(f"{name}: and both are on show after ({after})", len(after) >= 2 and not any(w["away"] or w["hidden"] for w in after))
 
     if "picture" in logs:
         orange, violet = counted("picture", ORANGE), counted("picture", VIOLET)

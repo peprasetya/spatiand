@@ -1266,7 +1266,59 @@ impl Spatiand {
     /// below version 6, which may not be sent it; and the room's own connection, whose windows
     /// are a host's, the phone's and the Mac's -- their pictures come from elsewhere, and its
     /// client takes any configure for a size to pass on ([`away_to_tell`]).
+    ///
+    /// **The windows inside its places go with it** (`crate::embed`): SpatiMesh's viewer of a PDF
+    /// in SpatiLoupe's window, a page in another application's. Such a window has no place of its
+    /// own among the windows, is never hidden itself, and drew on while its holder was put away;
+    /// it is away with its holder, and told so here, and as it goes into a place or comes out of
+    /// one ([`crate::embed`]'s `go_in`, `come_out`).
     pub fn tell_away(&mut self, window: &smithay::desktop::Window) {
+        self.tell_away_within(window, PLACES_DEEP);
+    }
+
+    /// [`Self::tell_away`], and the windows inside its places `deeper` levels down at most: two
+    /// clients' windows could each name the other's place, and that went round for ever.
+    fn tell_away_within(&mut self, window: &smithay::desktop::Window, deeper: usize) {
+        self.tell_away_one(window);
+        use smithay::wayland::seat::WaylandFocus;
+        let Some(holder) = window.wl_surface().map(|s| s.into_owned()) else { return };
+        if deeper == 0 {
+            return;
+        }
+        let guests: Vec<smithay::desktop::Window> = self
+            .embeds
+            .slots
+            .iter()
+            .filter(|slot| slot.host == holder)
+            .filter_map(|slot| slot.guest.as_ref())
+            .filter_map(|guest| self.space.elements().find(|w| w.wl_surface().is_some_and(|s| *s == *guest)).cloned())
+            .collect();
+        for guest in guests {
+            self.tell_away_within(&guest, deeper - 1);
+        }
+    }
+
+    /// Whether a window is put away in the room: hidden itself, or the inside of a place in a
+    /// window that is (as far up as places go inside places).
+    fn put_away(&self, window: &smithay::desktop::Window) -> bool {
+        use smithay::wayland::seat::WaylandFocus;
+        if self.layout.is_hidden(window) {
+            return true;
+        }
+        let mut inside = window.wl_surface().map(|s| s.into_owned());
+        for _ in 0..PLACES_DEEP {
+            let Some(host) = inside.as_ref().and_then(|s| crate::embed::host_of(self, s)) else { return false };
+            let Some(holder) = self.space.elements().find(|w| w.wl_surface().is_some_and(|s| *s == host)) else { return false };
+            if self.layout.is_hidden(holder) {
+                return true;
+            }
+            inside = Some(host);
+        }
+        false
+    }
+
+    /// [`Self::tell_away`] for the window alone.
+    fn tell_away_one(&mut self, window: &smithay::desktop::Window) {
         use smithay::reexports::wayland_server::Resource;
         use smithay::utils::IsAlive;
         let toplevel = window.toplevel().filter(|t| t.alive()).cloned();
@@ -1277,7 +1329,7 @@ impl Spatiand {
         let told = away_to_tell(
             toplevel.as_ref().map(|t| t.version()),
             own,
-            self.layout.is_hidden(window),
+            self.put_away(window),
             self.shown_elsewhere(window),
         );
         let (Some(away), Some(toplevel)) = (told, toplevel) else { return };
@@ -2632,6 +2684,10 @@ mod screen_tests {
 /// The `xdg_wm_base` version from which a toplevel may be told `suspended`.
 const SUSPENDED_SINCE: u32 = 6;
 
+/// How many places inside places a window put away takes with it ([`Spatiand::tell_away`]):
+/// more than any application makes, and an end to two windows inside each other's places.
+const PLACES_DEEP: usize = 4;
+
 /// What a window is told of being away ([`Spatiand::tell_away`]): `Some(true)` the state
 /// `suspended`, put away and shown nowhere else; `Some(false)` not; `None` nothing at all -- an
 /// X11 window (no xdg toplevel: `version` None), a client that bound `xdg_wm_base` below version
@@ -2787,6 +2843,7 @@ mod away_tests {
     use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface};
     use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
     use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+    use spatiand_proto::client::{spatiand_xr_embed_v1, spatiand_xr_surface_v1, spatiand_xr_v1};
 
     #[test]
     fn a_window_put_away_is_suspended_and_one_on_show_is_not() {
@@ -2834,6 +2891,8 @@ mod away_tests {
         configures: Vec<bool>,
         /// And the size each asked for.
         sizes: Vec<(i32, i32)>,
+        /// The token of the place this client asked its window for (`spatiand_xr_embed_v1`).
+        token: Option<String>,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
@@ -3043,6 +3102,74 @@ mod away_tests {
         assert!(room.state.space.elements().next().is_none(), "the window is gone from the room");
     }
 
+    /// A place in a client's window for another's: its token, once the room has said it.
+    fn place(room: &mut Room, holder: &mut Client, surface: &wl_surface::WlSurface) -> (spatiand_xr_embed_v1::SpatiandXrEmbedV1, String) {
+        let xr: spatiand_xr_v1::SpatiandXrV1 = holder.bind("spatiand_xr_v1", 13);
+        let object = xr.get_xr_surface(surface, &holder.queue.handle(), ());
+        let embed = object.get_embed(&holder.queue.handle(), ());
+        embed.set_rect(0, 0, 4, 4);
+        surface.commit();
+        turn(room, holder);
+        let token = holder.seen.token.clone().expect("the place's token");
+        (embed, token)
+    }
+
+    /// A client's window that goes into the place of this token from its first commit, as
+    /// SpatiMesh's viewer goes into SpatiLoupe's.
+    fn guest_in(room: &mut Room, guest: &mut Client, token: &str) -> (wl_surface::WlSurface, spatiand_xr_surface_v1::SpatiandXrSurfaceV1) {
+        let (surface, _xdg, _toplevel) = guest.toplevel(6);
+        let xr: spatiand_xr_v1::SpatiandXrV1 = guest.bind("spatiand_xr_v1", 13);
+        let object = xr.get_xr_surface(&surface, &guest.queue.handle(), ());
+        object.set_embedded(token.to_string());
+        surface.commit();
+        turn(room, guest);
+        guest.draw(&surface);
+        turn(room, guest);
+        (surface, object)
+    }
+
+    #[test]
+    fn a_window_inside_a_place_is_away_with_its_holder() {
+        let mut room = room();
+        let mut holder = Client::new(&mut room);
+        let (surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut holder, 6);
+        let (_embed, token) = place(&mut room, &mut holder, &surface);
+        let mut guest = Client::new(&mut room);
+        let (inside, object) = guest_in(&mut room, &mut guest, &token);
+        assert_eq!(guest.seen.configures, [false], "inside a holder on show: not away");
+        assert!(room.state.embeds.slots.iter().any(|s| s.guest.is_some()), "it is the place's inside");
+        // Put away with its holder, and back with it; and back with it pinned.
+        room.state.hide_window(&window);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.last(), Some(&true), "its holder put away: away");
+        room.state.show_window(&window);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.last(), Some(&false), "its holder back: back");
+        room.state.hide_window(&window);
+        turn(&mut room, &mut guest);
+        room.state.pin_window(&window, true);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.last(), Some(&false), "its holder pinned: back");
+        // Out of the place while its holder is away: a window of its own, on show, and told so.
+        room.state.pin_window(&window, false);
+        room.state.hide_window(&window);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.last(), Some(&true));
+        object.set_embedded(String::new());
+        inside.commit();
+        turn(&mut room, &mut guest);
+        assert!(room.state.embeds.slots.iter().all(|s| s.guest.is_none()), "out of the place");
+        assert_eq!(guest.seen.configures.last(), Some(&false), "out of a holder put away: on show");
+        // And another window going into the place of a holder that is away is away from its
+        // first configure.
+        let mut late = Client::new(&mut room);
+        let _ = guest_in(&mut room, &mut late, &token);
+        assert_eq!(late.seen.configures, [true], "into a holder put away: away from the first");
+        room.state.show_window(&window);
+        turn(&mut room, &mut late);
+        assert_eq!(late.seen.configures.last(), Some(&false));
+    }
+
     impl Dispatch<wl_registry::WlRegistry, ()> for Seen {
         fn event(seen: &mut Self, _: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
             if let wl_registry::Event::Global { name, interface, version } = event {
@@ -3082,4 +3209,14 @@ mod away_tests {
     wayland_client::delegate_noop!(Seen: ignore wl_shm::WlShm);
     wayland_client::delegate_noop!(Seen: ignore wl_shm_pool::WlShmPool);
     wayland_client::delegate_noop!(Seen: ignore wl_buffer::WlBuffer);
+    wayland_client::delegate_noop!(Seen: ignore spatiand_xr_v1::SpatiandXrV1);
+    wayland_client::delegate_noop!(Seen: ignore spatiand_xr_surface_v1::SpatiandXrSurfaceV1);
+
+    impl Dispatch<spatiand_xr_embed_v1::SpatiandXrEmbedV1, ()> for Seen {
+        fn event(seen: &mut Self, _: &spatiand_xr_embed_v1::SpatiandXrEmbedV1, event: spatiand_xr_embed_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let spatiand_xr_embed_v1::Event::Token { token } = event {
+                seen.token = Some(token);
+            }
+        }
+    }
 }

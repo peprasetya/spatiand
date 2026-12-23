@@ -254,6 +254,10 @@ fn go_in(state: &mut Spatiand, guest: &WlSurface, token: &str) {
     if let Some(rect) = rect {
         size_guest(state, guest, rect);
     }
+    // Away with its holder, if that is put away, from its first configure (`Spatiand::tell_away`).
+    if let Some(window) = window_of(state, guest) {
+        state.tell_away(&window);
+    }
     log::info!("a window is inside another's place now");
 }
 
@@ -265,6 +269,8 @@ fn come_out(state: &mut Spatiand, guest: &WlSurface) {
     if let Some(window) = window_of(state, guest) {
         state.layout.place(&window, state.spawn_yaw);
         state.layout.focus(&window);
+        // Out of a holder put away: on show, a window of its own, and told so.
+        state.tell_away(&window);
     }
 }
 
