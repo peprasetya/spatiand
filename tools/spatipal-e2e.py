@@ -60,6 +60,9 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     mesh      the same with SpatiMesh itself (SPP_MESH, Chromium patch 0082), on a small site the
               rig serves: outline, console, cookies, storage, tabs; a form filled and submitted as
               the site receives it; a tab and a window opened, a tab closed, a script run
+    meshaway  SpatiMesh's window put away (its pages hidden by Chromium): its page still read by
+              the pal; its picture asked for answered at once that it is put away, and why; back,
+              its picture given
     meshclick SpatiMesh itself, worked by a page's elements: what the page says read with its
               outline; a button pressed by the words on it, as a person's press; a field filled by
               its label; a form's own button, far down the page, held until the yes and then
@@ -4499,6 +4502,51 @@ def main():
         return ""
 
     form_n = lambda m: window_of(m, "Sign up test") or window_of(m, "spatimesh")
+
+    # ---- meshaway: SpatiMesh's window put away -- told xdg_toplevel `suspended`, its pages hidden
+    # by Chromium -- and the pal's tools on it: its page is still read (read_page, the DevTools
+    # bridge, patch 0082); its picture asked for is answered at once that it is put away, and why
+    # (never a wait that ends in a timeout, never a picture of another window); brought back, its
+    # picture is given. SpatiMesh with a profile of the test's own.
+    if want("meshaway"):
+        site = Site()
+        run("meshaway",
+            ["wait:12"] + talk("put the form away", 6) + talk("what is on the form", 8) + talk("show me the form", 8) + talk("bring the form back", 6) + talk("look at it now", 8)
+            + ["window:Spati", f"dump:{p('meshaway', 'end')}"],
+            clients=(f"meshurl||{site.at}/form",),
+            script=[
+                lambda m: [call("window", action="hide", window=form_n(m))], next_round(lambda m: [("text", "It is put away.")]),
+                lambda m: [call("read_page", window=form_n(m))], next_round(lambda m: [("text", "A form to sign up.")]),
+                lambda m: [call("look_at_window", window=form_n(m))], next_round(lambda m: [("text", "I cannot see it: it is put away.")]),
+                lambda m: [call("window", action="show", window=form_n(m))], next_round(lambda m: [("text", "It is back.")]),
+                lambda m: [call("look_at_window", window=form_n(m))], next_round(lambda m: [("text", "I see the form.")]),
+            ])
+        site.stop()
+        r = results["meshaway"]
+        room = [l.split("] ", 1)[-1] for l in r["room"].splitlines()]
+        told = [l for l in room if " is told it is " in l or " drew again " in l]
+        said = tool_answers("meshaway") + [""] * 6
+        print(f"      (the room said: {told}; the tools said: {[a[:160] for a in said[:5]]})")
+        check(f"meshaway: SpatiMesh's window was put away and told so ({told})", any(" is told it is away" in l for l in told))
+        check(f"meshaway: its page was read while it was away ({said[1][:200]!r})", 'heading \\"Create your account\\" (level 1)' in said[1] and 'button \\"Create account\\"' in said[1])
+        pictures = pictures_given("meshaway")
+        # How long each look took: from the request answered with its call (the stand-in answers at
+        # once) to the first that carries what the tool said.
+        requests, waited = r["requests"], []
+        for k, q in enumerate(requests):
+            for m in q.get("messages", []):
+                key = m.get("tool_call_id")
+                if m.get("role") != "tool" or key in [w[0] for w in waited]:
+                    continue
+                made = next((j for j, o in enumerate(requests) for n in o.get("messages", []) for c in (n.get("tool_calls") or []) if c.get("id") == key), None)
+                named = next((c.get("function", {}).get("name") for o in requests for n in o.get("messages", []) for c in (n.get("tool_calls") or []) if c.get("id") == key), None)
+                if named == "look_at_window" and made:
+                    waited.append((key, round(q["at"] - requests[made - 1]["at"], 2)))
+        waited = waited[0][1] if waited else None
+        check(f"meshaway: asked for its picture while it was away, answered at once with no picture, and why ({pictures[:1] and pictures[0][0][:200]!r}, {waited} s after it was asked)",
+              len(pictures) >= 1 and pictures[0][1] is None and "hidden" in pictures[0][0] and waited is not None and waited < 5)
+        check(f"meshaway: brought back, it was told so and drew again at once ({told})", any(" is told it is shown again" in l for l in told) and any(" drew again " in l for l in told))
+        check(f"meshaway: and its picture was given then ({len(pictures)} looks; the second {'with' if len(pictures) > 1 and pictures[1][1] else 'without'} a picture)", len(pictures) >= 2 and pictures[1][1] is not None)
 
     if want("mesh"):
         site = Site()
