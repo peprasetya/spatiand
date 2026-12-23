@@ -3296,6 +3296,10 @@ def main():
                 time.sleep(0.5)
             recording(True)
             if log_has(c["pal_log"], "in another application's use: not listening", times=2, seconds=40):
+                # The host tries its own microphone when the first piece of this second sending
+                # reaches it, and is stopped next: on a busy machine that was before the piece was
+                # there, and two tries were counted where three are looked for. Waited for.
+                log_has(made, "\n", times=3, seconds=20)
                 c["host_stopped"] = time.time()
                 stop_host(host)
         for picture in ("busy", "free"):
