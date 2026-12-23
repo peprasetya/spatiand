@@ -119,7 +119,7 @@ fn watch(wiring: &Receiver<Wiring>, say: &Sender<Word>) {
                     for sink in current.sinks.values().filter(|sink| graph.ids.contains_key(*sink)) {
                         crate::audio::in_the_graph(sink);
                     }
-                    let now = act(&graph, &current, &mut tried);
+                    let now = act(&graph, &current, &mut tried, move_to);
                     if now != recording {
                         recording = now;
                         if say.send(Word::Recording(now)).is_err() {
@@ -142,7 +142,10 @@ fn watch(wiring: &Receiver<Wiring>, say: &Sender<Word>) {
 }
 
 /// Move whatever is in the wrong place, and say whether anything is recording.
-fn act(graph: &Graph, wiring: &Wiring, tried: &mut HashMap<u32, (u64, u8)>) -> bool {
+///
+/// `move_to` is [`move_to`], and in a test one that moves nothing: the numbers a test makes up are
+/// something else's in the graph of whoever runs it.
+fn act(graph: &Graph, wiring: &Wiring, tried: &mut HashMap<u32, (u64, u8)>, mut move_to: impl FnMut(u32, u64)) -> bool {
     let mut recording = false;
     for stream in &graph.streams {
         // The host's own sinks and sources are not applications.
@@ -390,15 +393,19 @@ mod tests {
         assert!(!graph.linked_to(80, 111));
     }
 
+    /// What [`act`] says, and what it moves where.
+    fn acted(graph: &Graph, wiring: &Wiring, tried: &mut HashMap<u32, (u64, u8)>) -> (bool, Vec<(u32, u64)>) {
+        let mut moved = Vec::new();
+        let recording = act(graph, wiring, tried, |stream, to| moved.push((stream, to)));
+        (recording, moved)
+    }
+
     #[test]
     fn a_stream_in_the_wrong_place_is_moved_and_recording_is_noticed() {
         let graph = parse(DUMP).expect("readable");
-        let mut tried = HashMap::new();
         // Both streams are somewhere other than where they belong, so both are moved -- and
         // the capture one means the buddy's microphone is wanted.
-        assert!(act(&graph, &wiring(), &mut tried));
-        assert_eq!(tried.get(&80), Some(&(450, 1)));
-        assert_eq!(tried.get(&81), Some(&(470, 1)));
+        assert_eq!(acted(&graph, &wiring(), &mut HashMap::new()), (true, vec![(80, 450), (81, 470)]));
     }
 
     #[test]
@@ -415,28 +422,23 @@ mod tests {
         let graph = parse(&text).expect("readable");
         let stream = graph.streams.iter().find(|s| s.node == 80).expect("the stream");
         assert_eq!(stream.pid, Some(4242));
-        let mut tried = HashMap::new();
-        act(&graph, &wiring(), &mut tried);
-        assert_eq!(tried.get(&80), Some(&(450, 1)), "moved to its application's sink");
+        let (_, moved) = acted(&graph, &wiring(), &mut HashMap::new());
+        assert!(moved.contains(&(80, 450)), "moved to its application's sink: {moved:?}");
     }
 
     #[test]
     fn a_stream_already_in_the_right_place_is_left_alone() {
         let text = DUMP.replace("\"link.input.node\": 56", "\"link.input.node\": 111");
         let graph = parse(&text).expect("readable");
-        let mut tried = HashMap::new();
-        act(&graph, &wiring(), &mut tried);
-        assert_eq!(tried.get(&80), None);
+        assert_eq!(acted(&graph, &wiring(), &mut HashMap::new()), (true, vec![(81, 470)]));
     }
 
     #[test]
     fn a_stream_that_will_not_move_is_given_up_on() {
         let graph = parse(DUMP).expect("readable");
         let mut tried = HashMap::new();
-        for _ in 0..ATTEMPTS + 2 {
-            act(&graph, &wiring(), &mut tried);
-        }
-        assert_eq!(tried.get(&80), Some(&(450, ATTEMPTS)));
+        let moved: Vec<_> = (0..ATTEMPTS + 2).flat_map(|_| acted(&graph, &wiring(), &mut tried).1).collect();
+        assert_eq!(moved.iter().filter(|(stream, _)| *stream == 80).count(), usize::from(ATTEMPTS));
     }
 
     #[test]
@@ -444,12 +446,10 @@ mod tests {
         // A stream whose process the host never started belongs to whoever is using this
         // computer, and moving their music into a headset in another room would be rude.
         let graph = parse(DUMP).expect("readable");
-        let mut tried = HashMap::new();
         let theirs = Wiring {
             apps: HashMap::new(),
             ..wiring()
         };
-        assert!(!act(&graph, &theirs, &mut tried));
-        assert!(tried.is_empty());
+        assert_eq!(acted(&graph, &theirs, &mut HashMap::new()), (false, vec![]));
     }
 }
