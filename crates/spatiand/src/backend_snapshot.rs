@@ -2181,7 +2181,8 @@ enum Scripted {
     AxisStop,
     /// Two fingers spreading by this factor over the chosen window, as the room hands a pinch:
     /// in Spatiand's own terms to a window that zooms itself, and as the standard pinch to any
-    /// other (`zwp_pointer_gestures_v1`, which Chromium zooms its page by).
+    /// other (`zwp_pointer_gestures_v1`, which Chromium zooms its page by) and to a page shown
+    /// in a place of the window, when the pointer is on that (`crate::xr::tell_window_pinch`).
     Pinch(f64),
     Key(Vec<u32>, u32),
     /// A key held down, or let go: `keydown:42` holds Shift for the clicks after it.
@@ -4078,12 +4079,17 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         }
         Scripted::Pinch(scale) => {
             pointer_event(state, windows, *at, None);
-            let surface = chosen_window(state, windows).and_then(|w| w.window.toplevel().map(|t| t.wl_surface().clone()));
-            let taken = surface.is_some_and(|s| crate::xr::tell_pinch(&s, *scale as f32));
+            let window = chosen_window(state, windows).map(|w| w.window.clone());
+            let taken = window.is_some_and(|w| crate::xr::tell_window_pinch(state, &w, *scale as f32));
             if !taken {
                 standard_pinch(state, *scale);
             }
-            log::info!("pinch {scale}: {}", if taken { "the window zooms its content" } else { "sent as the standard pinch" });
+            let whose = match (taken, crate::embed::pointer_inside(state)) {
+                (true, _) => "the window zooms its content",
+                (false, true) => "sent as the standard pinch to the page in the window's place",
+                (false, false) => "sent as the standard pinch",
+            };
+            log::info!("pinch {scale}: {whose}");
         }
         Scripted::Key(held, code) => {
             if let Some(window) = chosen_window(state, windows).map(|w| w.window.clone()) {

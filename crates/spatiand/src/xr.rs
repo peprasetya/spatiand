@@ -331,6 +331,22 @@ pub fn tell_pinch(surface: &WlSurface, scale: f32) -> bool {
     }
 }
 
+/// Hand a pinch over a window to the window itself, if it takes them and the pinch is its to
+/// take: `false` when not, and the pinch is for the surface the pointer is on, as Wayland's own
+/// (`PointerState::pinch`).
+///
+/// It is not the window's over a page shown in a place of it ([`crate::embed::pointer_inside`]):
+/// that page is another application's, and zooms itself. For the backends that offer a pinch
+/// to the window the ray is on before the surface under the pointer -- the Mac's and the
+/// phone's room, the room of the tests. The Deck's asks the surface under the pointer alone,
+/// which over such a page is the page's, and never asked the window around it.
+pub fn tell_window_pinch(state: &Spatiand, window: &smithay::desktop::Window, scale: f32) -> bool {
+    if crate::embed::pointer_inside(state) {
+        return false;
+    }
+    window.toplevel().map(|t| t.wl_surface().clone()).is_some_and(|surface| tell_pinch(&surface, scale))
+}
+
 /// Hand a media key to a surface that said it is playing (`set_media_keys`): `false` when it
 /// did not, or cannot be told.
 pub fn tell_media_key(surface: &WlSurface, key: u32, pressed: bool) -> bool {

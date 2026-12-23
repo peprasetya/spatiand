@@ -1726,11 +1726,10 @@ pub fn run(
                 // taken for a pinch must not move the window. (It used to move it, and before
                 // that made it wider, which only magnified its pixels.)
                 let on_title = right_aim.as_ref().is_some_and(|a| a.on_title);
-                let taken = !on_title
-                    && target
-                        .as_ref()
-                        .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()))
-                        .is_some_and(|surface| crate::xr::tell_pinch(&surface, pinch));
+                // (Not the window's over a page shown in a place of it: a PDF in SpatiLoupe is
+                // SpatiMesh's viewer's to zoom, by Wayland's own pinch below. The window was
+                // asked first there too, took the pinch and had nothing to zoom.)
+                let taken = !on_title && target.as_ref().is_some_and(|w| crate::xr::tell_window_pinch(&runtime.state, w, pinch));
                 // **An application that has not asked for Spatiand's pinch gets Wayland's own**
                 // (pointer-gestures), as the Deck's room gives it: a browser zooms its page by
                 // it as on any desktop. Here the pinch was offered through `spatiand_xr_v1`

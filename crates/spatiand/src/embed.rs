@@ -446,6 +446,25 @@ pub fn is_guest_window(state: &Spatiand, window: &Window) -> bool {
     window.wl_surface().is_some_and(|s| is_guest(state, &s))
 }
 
+/// Whether the pointer is on the window inside a place: on its page, a subsurface or a menu of
+/// its own.
+///
+/// **What two fingers pinch there is that window's, not its host's.** A PDF in SpatiLoupe is in
+/// SpatiMesh's viewer, which zooms it by Wayland's own pinch as it zooms any page; SpatiLoupe,
+/// which takes the room's pinch for a picture it shows itself, has nothing to zoom there, and
+/// asked first it took the pinch and did nothing with it: "spatloupe view pdf... can't zoom
+/// with pinch to zoom in my mac" (the owner, 2026-12-23). See [`crate::xr::tell_window_pinch`].
+pub fn pointer_inside(state: &Spatiand) -> bool {
+    if state.embeds.slots.is_empty() {
+        return false;
+    }
+    state
+        .seat
+        .get_pointer()
+        .and_then(|pointer| pointer.current_focus())
+        .is_some_and(|surface| is_guest(state, &root_of(state, &surface)))
+}
+
 /// The window a window's sound is heard from: its host's, for the inside of a place.
 pub fn heard_from(state: &Spatiand, window: &Window) -> Window {
     window

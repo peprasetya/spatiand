@@ -29,6 +29,9 @@ picture along the way (dump:):
               SpatiLoupe's: the PDF stays); a press on SpatiLoupe's bar gives it back (the arrow
               key goes to the picture)
     tools     a press on the viewer's annotate button: its tools' side panel, Chromium's own
+    pinch     two fingers spreading over the viewer's page: the pinch is the page's, SpatiMesh's to
+              zoom (the standard pinch), not SpatiLoupe's, which takes the room's pinch for a
+              picture and has nothing to zoom in a PDF; and over a picture it is SpatiLoupe's
     closed    SpatiMesh ended under it: SpatiLoupe says so with Open again, and Open again shows it
               again
     remote    with a storage service (argument 3): a remote's PDF copied into SpatiLoupe's cache
@@ -306,6 +309,16 @@ def main():
         # Where the viewer's annotate button is, as fractions of SpatiLoupe's window: in the
         # viewer's bar, under the infobar Chromium shows for --no-sandbox (Chromium 157's layout).
         run("tools", first, [wait_mesh, "window:SpatiLoupe", f"click:{os.environ.get('SPL_ANNOTATE', '0.573,0.232')}", "wait:4"])
+    # Two fingers spreading over the viewer's page: the pinch is the page's -- SpatiMesh's to zoom,
+    # by the standard pinch -- not SpatiLoupe's, which takes the room's pinch for a picture and has
+    # nothing to zoom in a PDF (asked first, it took the pinch and the page stayed as it was: the
+    # owner on the Mac, 2026-12-23). The room photographed before the pinch (view:) and at the end.
+    # And over a picture the pinch is SpatiLoupe's own, as it was.
+    if want("pinch"):
+        run("pinch", first, [wait_mesh, "window:SpatiLoupe", "move:0.5,0.6", "wait:1", f"view:{os.path.join(out, 'pinch-before.png')}",
+                             "pinch:1.8", "wait:4"])
+        run("pinch-picture", picture, ["wait:5", "window:SpatiLoupe", "move:0.5,0.6", "wait:1",
+                                       f"view:{os.path.join(out, 'pinch-picture-before.png')}", "pinch:1.8", "wait:3"])
 
     # SpatiMesh ended under it, 18 seconds in (killed): said, with Open again; pressed, shown again.
     def end_mesh(env, mesh):
@@ -371,6 +384,26 @@ def main():
     if "resized" in logs and "shown" in logs:
         orange_small, orange_big = counted("resized", ORANGE), counted("shown", ORANGE)
         check(f"resized: the PDF still shown, smaller ({orange_small} orange pixels, {orange_big} before)", 5000 < orange_small < orange_big)
+
+    def share(name, colour, by=34):
+        """How much of the room's picture `name` is of `colour`: 0 to 1, or -1 with no picture."""
+        path = os.path.join(out, f"{name}.png")
+        if not os.path.exists(path):
+            return -1
+        w, h, rows = e2e.read_png(path)
+        return e2e.count(rows, 0, 0, w, h, lambda p: e2e.near(p, colour, by)) / (w * h)
+
+    if "pinch" in logs:
+        before, after = share("pinch-before", ORANGE), share("pinch", ORANGE)
+        check("pinch: over the viewer's page the pinch went to the page, as the standard pinch, not to SpatiLoupe",
+              "sent as the standard pinch to the page in the window's place" in room_said("pinch"))
+        check(f"pinch: SpatiMesh's viewer zoomed the PDF (its band {before:.3f} of the room's picture before, {after:.3f} after)",
+              before > 0.01 and after > before * 1.3)
+    if "pinch-picture" in logs:
+        before, after = share("pinch-picture-before", VIOLET), share("pinch-picture", VIOLET)
+        check("pinch: over a picture the pinch is SpatiLoupe's own", "the window zooms its content" in room_said("pinch-picture"))
+        check(f"pinch: the picture zoomed ({before:.3f} of the room's picture before, {after:.3f} after)",
+              before > 0.01 and after > before * 1.2)
 
     if "info" in logs:
         orange, info = counted("info", ORANGE), os.path.join(out, "info.png")
