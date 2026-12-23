@@ -1046,6 +1046,9 @@ What was done:
 - **Drafts** (`phrases.rs`, `Cut::Draft`): at 0.3 s of quiet the phrase so far goes to Whisper;
   when the pause proves to be the end, the draft's text is the phrase's. Whisper writes on
   helper threads, one job at a time, the latest draft waiting; the ears' state is never late.
+  **Phrases that ended wait in a queue, in order, and are never dropped** (since 2026-12-23):
+  a sound after one that came to nothing, or another phrase that ended before its text was back,
+  lost it -- only the draft of the phrase being heard goes with what is heard after it.
 - **A follow-up counts from when it began**: within 8 s of the last of an answer finished, the
   voice going quiet, or a phrase meant for it.
 - **Whisper's prompt uses the name as it is used** ("Pixel, buka browser. ... Pixel, can you

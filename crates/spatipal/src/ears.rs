@@ -391,9 +391,11 @@ pub fn start(
                 written_tx: written,
                 hearing: false,
                 writing: None,
-                next: None,
-                written: None,
-                waiting: None,
+                queue: VecDeque::new(),
+                draft: None,
+                drafted: None,
+                written: Vec::new(),
+                waiting: VecDeque::new(),
                 unwritten: false,
                 troubled: None,
             };
@@ -614,13 +616,22 @@ struct Judge {
     hearing: bool,
     /// The job Whisper is writing.
     writing: Option<u64>,
-    /// The job to write next.
-    next: Option<(u64, Vec<i16>)>,
-    /// The last job written.
-    written: Option<(u64, Result<(String, f32), String>)>,
-    /// A phrase waiting for its job's text: the job, when it began and ended, how long it was,
-    /// whether its draft is what is written.
-    waiting: Option<(u64, Instant, Instant, f32, bool)>,
+    /// Phrases that ended, to be written, in the order they ended: never dropped. (One was, by a
+    /// sound after it that came to nothing, or another phrase that ended before its text came:
+    /// the review of 2026-12-22.)
+    queue: VecDeque<(u64, Vec<i16>)>,
+    /// The latest draft of the phrase being heard, to be written when Whisper is free: its
+    /// pause may be its end. The next draft, the phrase going on or coming to nothing, takes it.
+    draft: Option<(u64, Vec<i16>)>,
+    /// The job the phrase being heard was last drafted as, written or being written: its text is
+    /// the phrase's if it ends as drafted.
+    drafted: Option<u64>,
+    /// What Whisper wrote, by job, until the phrase it is for is judged.
+    written: Vec<(u64, Result<(String, f32), String>)>,
+    /// Phrases waiting for their job's text, in the order they ended, each judged after the one
+    /// before it: the job, when it began and ended, how long it was, whether its draft is what is
+    /// written.
+    waiting: VecDeque<(u64, Instant, Instant, f32, bool)>,
     /// The last phrase could not be written down ([`Heard::Unwritten`]).
     unwritten: bool,
     /// When the window was last told so: not more than once a minute.
@@ -646,37 +657,38 @@ impl Judge {
                     self.tell(Heard::Interrupted)
                 }
                 Said::Gone => {
+                    // What was being heard came to nothing: its draft goes, and what was written
+                    // of it. What ended before it is still to be judged.
                     self.hearing = false;
-                    self.next = None;
-                    self.waiting = None;
-                    self.tell(Heard::Ear(Ear::Quiet))
+                    self.forget_draft();
+                    self.tell(Heard::Ear(if self.waiting.is_empty() { Ear::Quiet } else { Ear::Writing }))
                 }
                 Said::Resumed => {
-                    // The draft waiting to be written is not the phrase; one being written is let
-                    // finish, and forgotten.
-                    self.next = None;
+                    // The draft is not the phrase; one being written is let finish, and forgotten.
+                    self.forget_draft();
                     true
                 }
                 Said::Draft { job, samples } => {
-                    self.next = Some((job, samples));
+                    self.draft = Some((job, samples));
+                    self.drafted = Some(job);
                     self.start_writing();
                     true
                 }
                 Said::Phrase { job, drafted, samples, began, ended } => {
                     self.hearing = false;
                     let seconds = samples.len() as f32 / RATE as f32;
-                    self.waiting = Some((job, began, ended, seconds, drafted));
-                    match &self.written {
-                        Some((done, _)) if *done == job => {}
-                        _ => {
-                            if self.writing != Some(job) && !(drafted && self.next.as_ref().is_some_and(|(n, _)| *n == job)) {
-                                self.next = Some((job, samples));
-                            }
-                            self.start_writing();
-                        }
+                    self.waiting.push_back((job, began, ended, seconds, drafted));
+                    // Ended as drafted, its draft is it: written, being written, or to be.
+                    if self.drafted == Some(job) {
+                        self.drafted = None;
                     }
-                    let ready = self.written.as_ref().is_some_and(|(done, _)| *done == job);
-                    if ready {
+                    let have = self.writing == Some(job) || self.written.iter().any(|(j, _)| *j == job);
+                    if !have {
+                        let draft = self.draft.take_if(|(j, _)| *j == job);
+                        self.queue.push_back(draft.unwrap_or((job, samples)));
+                    }
+                    self.start_writing();
+                    if self.waiting.front().is_some_and(|(first, ..)| self.written.iter().any(|(j, _)| j == first)) {
                         self.finish()
                     } else {
                         self.tell(Heard::Ear(Ear::Writing))
@@ -684,13 +696,13 @@ impl Judge {
                 }
                 Said::Written { job, text } => {
                     self.writing = None;
-                    self.written = Some((job, text));
-                    self.start_writing();
-                    if self.waiting.is_some_and(|(waited, ..)| waited == job) {
-                        self.finish()
-                    } else {
-                        true
+                    // Kept for a phrase that waits for it, or for the one being heard if it ends
+                    // as drafted; else it was of a draft taken back.
+                    if self.waiting.iter().any(|(j, ..)| *j == job) || self.drafted == Some(job) {
+                        self.written.push((job, text));
                     }
+                    self.start_writing();
+                    self.finish()
                 }
             };
             if !listened {
@@ -699,12 +711,20 @@ impl Judge {
         }
     }
 
-    /// Whisper writes the next job, if it is free.
+    /// The draft of the phrase being heard is not it, nor anything written of it.
+    fn forget_draft(&mut self) {
+        self.draft = None;
+        if let Some(job) = self.drafted.take() {
+            self.written.retain(|(j, _)| *j != job);
+        }
+    }
+
+    /// Whisper writes the next job, if it is free: the phrases that ended first, then the draft.
     fn start_writing(&mut self) {
         if self.writing.is_some() {
             return;
         }
-        let Some((job, samples)) = self.next.take() else { return };
+        let Some((job, samples)) = self.queue.pop_front().or_else(|| self.draft.take()) else { return };
         self.writing = Some(job);
         let hemera = self.hemera.clone();
         let model = self.settings.transcription_model.clone();
@@ -735,24 +755,32 @@ impl Judge {
         }
     }
 
-    /// The phrase waited for has its text: judge it. `false` when no one is listening any more.
+    /// The phrases waited for that have their text, judged in the order they ended. `false` when
+    /// no one is listening any more.
     fn finish(&mut self) -> bool {
-        let Some((job, began, ended, seconds, drafted)) = self.waiting.take() else { return true };
-        let Some((_, text)) = self.written.take().filter(|(done, _)| *done == job) else { return true };
-        log::info!(
-            "ears: {seconds:.1} s of speech {} {:.2} s after it ended{}",
-            if text.is_ok() { "written" } else { "not written," },
-            ended.elapsed().as_secs_f32(),
-            if drafted { ", from its draft" } else { "" }
-        );
-        self.judge(text, began, ended, seconds)
+        while let Some(&(job, began, ended, seconds, drafted)) = self.waiting.front() {
+            let Some(at) = self.written.iter().position(|(j, _)| *j == job) else { break };
+            let (_, text) = self.written.remove(at);
+            self.waiting.pop_front();
+            log::info!(
+                "ears: {seconds:.1} s of speech {} {:.2} s after it ended{}",
+                if text.is_ok() { "written" } else { "not written," },
+                ended.elapsed().as_secs_f32(),
+                if drafted { ", from its draft" } else { "" }
+            );
+            if !self.judge(text, began, ended, seconds) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Whether what was said was meant for SpatiPal, and if so, hand it on. `false` when no one
     /// is listening any more.
     fn judge(&mut self, text: Result<(String, f32), String>, began: Instant, ended: Instant, seconds: f32) -> bool {
-        // What the ears are doing now: someone may have begun speaking again meanwhile.
-        let now = if self.hearing { Ear::Hearing } else { Ear::Quiet };
+        // What the ears are doing now: someone may have begun speaking again meanwhile, or
+        // another phrase is still being written.
+        let now = if self.hearing { Ear::Hearing } else if !self.waiting.is_empty() { Ear::Writing } else { Ear::Quiet };
         // Begun while somebody else had the microphone, or as it came back: theirs, whatever it
         // says (the review of 2026-12-22).
         if self.conversation.began_before_the_microphone_was_back(began) {
@@ -1659,9 +1687,11 @@ mod tests {
             written_tx,
             hearing: false,
             writing: None,
-            next: None,
-            written: None,
-            waiting: None,
+            queue: VecDeque::new(),
+            draft: None,
+            drafted: None,
+            written: Vec::new(),
+            waiting: VecDeque::new(),
             unwritten: false,
             troubled: None,
         };
@@ -1701,13 +1731,69 @@ mod tests {
             written_tx,
             hearing: false,
             writing: None,
-            next: None,
-            written: None,
-            waiting: None,
+            queue: VecDeque::new(),
+            draft: None,
+            drafted: None,
+            written: Vec::new(),
+            waiting: VecDeque::new(),
             unwritten: false,
             troubled: None,
         };
         (judge, told)
+    }
+
+    /// What the judge makes of these events, as the cutter and Whisper's helpers send them: what
+    /// it tells the window, but what the ears are doing. (Its own helpers write nothing here: the
+    /// test is Whisper.)
+    fn judged(said: Vec<Said>) -> Vec<Heard> {
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let conversation = Arc::new(Conversation::new());
+        let (mut judge, told) = judge_of(&conversation, voice);
+        let (tx, rx) = channel();
+        for s in said.into_iter().chain([Said::Closed]) {
+            tx.send(s).unwrap();
+        }
+        judge.run(rx);
+        told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect()
+    }
+
+    fn phrase(job: u64, drafted: bool) -> Said {
+        let now = Instant::now();
+        Said::Phrase { job, drafted, samples: vec![0; RATE as usize * 2], began: now, ended: now }
+    }
+
+    fn written(job: u64, text: &str) -> Said {
+        Said::Written { job, text: Ok((text.to_string(), 0.9)) }
+    }
+
+    fn asked(heard: &[Heard]) -> Vec<String> {
+        heard.iter().filter_map(|h| if let Heard::Asked { text, .. } = h { Some(text.clone()) } else { None }).collect()
+    }
+
+    /// A phrase that ended is judged however what comes after it goes: a sound after it that comes
+    /// to nothing, a phrase after it that ends before its text is back, a draft taken back. Each
+    /// lost one before (the review of 2026-12-22).
+    #[test]
+    fn a_phrase_that_ended_is_judged_whatever_comes_after_it() {
+        // A click after it, while it is being written.
+        let heard = judged(vec![Said::Began, phrase(1, false), Said::Began, Said::Gone, written(1, "Spati, what time is it?")]);
+        assert_eq!(asked(&heard), ["what time is it?"]);
+        // Another ended before its text came; their texts back in the other order: both, in the
+        // order they were said.
+        let heard = judged(vec![Said::Began, phrase(1, false), Said::Began, phrase(2, false), written(2, "Spati, and tomorrow?"), written(1, "Spati, what time is it?")]);
+        assert_eq!(asked(&heard), ["what time is it?", "and tomorrow?"]);
+        // Drafted, the draft taken back as they went on, drafted again and ended so: the second
+        // draft's text is the phrase's, the first's is nobody's.
+        let draft = |job| Said::Draft { job, samples: vec![0; RATE as usize] };
+        let heard = judged(vec![Said::Began, draft(1), Said::Resumed, draft(2), phrase(2, true), written(1, "Spati, what"), written(2, "Spati, what time is it?")]);
+        assert_eq!(asked(&heard), ["what time is it?"]);
+        // Ended as drafted while a phrase before it waits: both, in order.
+        let heard = judged(vec![Said::Began, phrase(1, false), Said::Began, draft(2), phrase(2, true), written(2, "Spati, and tomorrow?"), written(1, "Spati, what time is it?")]);
+        assert_eq!(asked(&heard), ["what time is it?", "and tomorrow?"]);
+        // A sound that comes to nothing while drafted: its draft's text is let go.
+        let heard = judged(vec![Said::Began, draft(1), Said::Gone, written(1, "Spati, what time is it?")]);
+        assert!(asked(&heard).is_empty(), "{heard:?}");
     }
 
     /// Asked by name, and the answer still being thought of: a word to a colleague just after is
@@ -1850,9 +1936,11 @@ mod tests {
             written_tx,
             hearing: false,
             writing: None,
-            next: None,
-            written: None,
-            waiting: None,
+            queue: VecDeque::new(),
+            draft: None,
+            drafted: None,
+            written: Vec::new(),
+            waiting: VecDeque::new(),
             unwritten: false,
             troubled: None,
         };
