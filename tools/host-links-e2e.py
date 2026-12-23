@@ -2154,6 +2154,24 @@ def inside(work, folder, run, only):
                 status = open("/proc/%d/task/%s/status" % (host.pid, task)).read()
                 if status.startswith("Name:\tportal\n"):
                     return [l for l in status.splitlines() if "ctxt_switches" in l]
+
+        def sleeps(host, seconds):
+            """How often it did in each stretch of so many seconds: until it did not once, or did with nothing new in the folders
+            that it hears of. Those are on the way to a bus that is not to be had, and this computer's own: each login over
+            ssh writes a file in /run (its motd). The host is woken for that, and passes over it."""
+            changed = lambda: [os.stat(folder).st_mtime_ns for folder in ("/", "/run", "/run/user")]
+            stretches = []
+            while len(stretches) < 10:
+                then, before = changed(), slept(host)
+                time.sleep(seconds)
+                after, now = slept(host), changed()
+                stretches.append([before, after])
+                if before is None or before == after or then == now:
+                    break
+            return stretches
+
+        def slept_on(stretches):
+            return stretches[-1][0] is not None and stretches[-1][0] == stretches[-1][1]
         for name, variable in (("off", "SPATIAND_PORTAL"), ("here", "SPATIAND_LINKS")):
             buses = Buses(rig, runtime(name))
             buses.say(session="52")
@@ -2196,13 +2214,12 @@ def inside(work, folder, run, only):
         buses.procs["system-bus"].send_signal(signal.SIGSTOP)
         host, log = rig.other_host("still", buses, {"PATH": rig.real_bin})
         time.sleep(1)
-        before = slept(host)
-        time.sleep(6)
-        left = buses.owner() is None and "nothing here says whether" in why(log) and before is not None and slept(host) == before
+        stretches = sleeps(host, 6)
+        left = buses.owner() is None and "nothing here says whether" in why(log) and slept_on(stretches)
         buses.procs["system-bus"].send_signal(signal.SIGCONT)
         buses.say(unit=["inactive", ""])
         check("the system bus stands still as the host starts -> the name is left alone, and nobody goes on asking; it moves again -> the next event gives the host the name",
-              left and buses.until_owned_by(host.pid) is not None, (before, slept(host), buses.owner(), open(log).read()[-900:]))
+              left and buses.until_owned_by(host.pid) is not None, (stretches, buses.owner(), open(log).read()[-900:]))
         time.sleep(1.2)
         buses.procs["system-bus"].send_signal(signal.SIGSTOP)
         env = dict(rig.base_env(os.path.join(work, "still"), runtime("still")), **buses.env())
@@ -2210,13 +2227,11 @@ def inside(work, folder, run, only):
         done_ = sound_said(subprocess.run(sounds(["Get", "MinNiceLevel"]), env=env, capture_output=True, text=True, timeout=30).stdout)
         let_go = buses.owner() is None and first(done_) == ["org.freedesktop.DBus.Error.ServiceUnknown"]
         time.sleep(1)
-        before = slept(host)
-        time.sleep(6)
-        quiet = before is not None and slept(host) == before
+        stretches = sleeps(host, 6)
         buses.procs["system-bus"].send_signal(signal.SIGCONT)
         took = buses.until_owned_by(host.pid)
         check("it stands still later, and the host asks logind -> the name is let go of, and nobody goes on asking; it moves again -> logind's late answer gives the host the name",
-              let_go and quiet and took is not None, (done_, let_go, before, slept(host), took))
+              let_go and slept_on(stretches) and took is not None, (done_, let_go, stretches, took))
         rig.stop(host)
         buses.stop()
         # With no session bus as it starts, then with one, and that one started anew again and again, as when
@@ -2225,13 +2240,11 @@ def inside(work, folder, run, only):
         host, log = rig.other_host("restarted", buses, {"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/run/user/%d/nowhere" % rig.uid})
         none = why(log)
         time.sleep(1)
-        before = slept(host)
-        time.sleep(4)
-        quiet = before is not None and slept(host) == before
+        stretches = sleeps(host, 4)
         buses.start("bus")
         took = [buses.until_owned_by(host.pid)]
         check("a host started where there is no session bus -> its log says so, and nobody goes on trying; when there is one -> it has the name there, at once",
-              "there is no session bus here for an application to ask on" in none and quiet and took[0] is not None and took[0] < 1, (none, before, slept(host), took))
+              "there is no session bus here for an application to ask on" in none and slept_on(stretches) and took[0] is not None and took[0] < 1, (none, stretches, took))
         for _ in range(4):
             rig.stop(buses.procs["bus"])
             time.sleep(0.3)
