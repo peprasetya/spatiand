@@ -577,13 +577,13 @@ method, signal = dbus.service.method, dbus.service.signal
 session_bus, system_bus = (dbus.bus.BusConnection(a) for a in sys.argv[1:3])
 PROPERTIES = "org.freedesktop.DBus.Properties"
 LOGIND, MANAGER = "org.freedesktop.login1.Manager", "org.freedesktop.systemd1.Manager"
-now = {"asked": 0, "subscribed": False, "environment": ["HOME=/home/someone", "PATH=/usr/bin"], "unit": None, "rtkit": None}
+now = {"asked": 0, "subscribed": False, "environment": ["HOME=/home/someone", "PATH=/usr/bin"], "unit": None, "rtkit": None, "slow": 0}
 sessions, limits, threads = {}, [], []
 RTKIT = "org.freedesktop.RealtimeKit1"
 
 class Session(dbus.service.Object):
     def __init__(self, id, is_):
-        self.id, self.is_ = id, dict({"Type": "tty", "Class": "user", "State": "active", "uid": os.getuid()}, **is_)
+        self.id, self.is_ = id, dict({"Type": "tty", "Class": "user", "State": "active", "Leader": 0, "uid": os.getuid()}, **is_)
         self.path = "/org/freedesktop/login1/session/" + ("_%02x" % ord(id[0]) + id[1:] if id[0].isdigit() else id)
         super().__init__(system_bus, self.path)
     @method(PROPERTIES, in_signature="s", out_signature="a{sv}")
@@ -593,6 +593,7 @@ class Session(dbus.service.Object):
         return {"Id": self.id, "User": dbus.Struct((dbus.UInt32(uid), dbus.ObjectPath("/org/freedesktop/login1/user/_%d" % uid)), signature="uo"),
                 "Name": "someone", "Timestamp": dbus.UInt64(1766440000000000), "VTNr": dbus.UInt32(0), "Remote": dbus.Boolean(True),
                 "Seat": dbus.Struct(("", dbus.ObjectPath("/")), signature="so"), "Type": self.is_["Type"], "Class": self.is_["Class"],
+                "Leader": dbus.UInt32(self.is_["Leader"]),
                 "Active": dbus.Boolean(self.is_["State"] == "active"), "State": self.is_["State"], "IdleHint": dbus.Boolean(False)}
     @signal(PROPERTIES, signature="sa{sv}as")
     def PropertiesChanged(self, interface, changed, gone):
@@ -621,12 +622,13 @@ class Manager(dbus.service.Object):
     def Subscribe(self):
         now["asked"] += 1
         now["subscribed"] = True
-    @method(MANAGER, in_signature="asas", out_signature="a(ssssssouso)")
-    def ListUnitsByPatterns(self, states, patterns):
+    @method(MANAGER, in_signature="asas", out_signature="a(ssssssouso)", async_callbacks=("ok", "no"))
+    def ListUnitsByPatterns(self, states, patterns, ok, no):
         now["asked"] += 1
         unit = now["unit"]
-        return [("graphical-session.target", "Current graphical user session", "loaded", unit[0], "dead", "", dbus.ObjectPath(UNIT),
+        said = [("graphical-session.target", "Current graphical user session", "loaded", unit[0], "dead", "", dbus.ObjectPath(UNIT),
                  dbus.UInt32(41 if unit[1] else 0), unit[1], dbus.ObjectPath("/"))] if unit else []
+        GLib.timeout_add(int(now["slow"] * 1000), lambda: ok(said)) if now["slow"] else ok(said)
     @method(PROPERTIES, in_signature="ss", out_signature="v")
     def Get(self, interface, name):
         now["asked"] += 1
@@ -703,6 +705,7 @@ def told(*_):
                 unit.PropertiesChanged("org.freedesktop.systemd1.Unit", {"ActiveState": say["unit"][0]}, dbus.Array([], signature="s"))
     if "environment" in say:                  # which the user manager tells nobody
         now["environment"] = say["environment"]
+    now["slow"] = say.get("slow", now["slow"])  # for so long it has other things to do
     for name, there in say.get("names", {}).items():  # gone, as while its package is upgraded, or back
         bus = system_bus if name.endswith("login1") else session_bus
         bus.request_name(name) if there else bus.release_name(name)
@@ -753,6 +756,22 @@ class Portal(dbus.service.Object):
         return dbus.UInt32(1)
 Portal(bus, "/org/freedesktop/portal/desktop")
 GLib.MainLoop().run()
+'''
+
+# A display server, made up, for whoever only looks whether one answers: `server.py <socket>`. Told to end it
+# takes its socket with it; killed, it leaves that.
+SERVER = r'''
+import os, signal, socket, sys
+listens = socket.socket(socket.AF_UNIX)
+listens.bind(sys.argv[1])
+listens.listen(8)
+def ends(*_):
+    os.unlink(sys.argv[1])
+    os._exit(0)
+signal.signal(signal.SIGTERM, ends)
+print("listens", flush=True)
+while True:
+    signal.pause()
 '''
 
 # A process has its own memory locked from here on, by a page of `NeverWrittenBack`'s. Its number is in the
@@ -840,7 +859,7 @@ for member, *given in json.loads(sys.argv[1]):
         answer = said(bus.call_blocking("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", interface, member, takes, [numbers.get(g, g) for g in given], timeout=10))
     except dbus.DBusException as e:
         answer = [e.get_dbus_name(), e.get_dbus_message()]
-    got.append([answer, round(time.time() - began, 3)])
+    got.append([answer, round(time.time() - began, 4)])
 print(json.dumps({"numbers": numbers, "got": [g[0] for g in got], "seconds": [g[1] for g in got]}))
 '''
 
@@ -1217,7 +1236,7 @@ class Rig:
             "BROWSER": self.made_up_browser,
         })
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
-                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST)):
+                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("server.py", SERVER)):
             write(os.path.join(work, name), text)
         # What a stranger would have the host run for the computer's opener.
         self.forged_bin = os.path.join(work, "forged-bin")
@@ -1310,6 +1329,13 @@ class Rig:
         self.procs.append(host)
         self.wait_log(log, "portal: links asked of the desktop portal here are", 40, "word of the portal from the host " + name)
         return host, log
+
+    def serve(self, at, env):
+        """A display server, which listens at `at` when this returns."""
+        server = subprocess.Popen([sys.executable, "-I", os.path.join(self.work, "server.py"), at], env=env, stdout=subprocess.PIPE, text=True)
+        self.procs.append(server)
+        assert server.stdout.readline() == "listens\n", "no display server at " + at
+        return server
 
     def ask(self, line, wait=8):
         s = socket.socket(socket.AF_UNIX)
@@ -1675,6 +1701,9 @@ def inside(work, folder, run, only):
         has = {"MaxRealtimePriority": ["Int32", 20], "MinNiceLevel": ["Int32", -15], "RTTimeUSecMax": ["Int64", 200000], "version": ["UInt32", 1]}
         said_, _ = sound(*[["Get", one] for one in has], ["GetAll"])
         check("RTKit's limits asked of the portal, one by one and all at once -> as RTKit has them, with the portal's own version", said_["got"] == [*has.values(), has], said_)
+        said_, _ = sound(*[["Get", "version"]] * 100)
+        print("      (a call is answered in %.1f ms, the slowest of a hundred in %.1f ms: each has the host look for a desktop first)"
+              % (sorted(said_["seconds"])[50] * 1000, max(said_["seconds"]) * 1000), flush=True)
         buses.say(rtkit="refuses")
         said_, heard = sound(own, ahead)
         check("RTKit refuses -> its own refusal goes back, as it is",
@@ -1721,6 +1750,7 @@ def inside(work, folder, run, only):
         let_go = buses.until_owned_by(None)
         check("a desktop logs in, as logind tells of it -> the host lets go of the name at once, and says which sign it saw",
               let_go is not None and let_go < 1 and said("a desktop is logged in here (logind's session 60, wayland)", mark), (let_go, open(rig.host_log).read()[mark:]))
+        times = {"logind has a new session": let_go}
         said_ = checked()
         check("... and `--check` says so", said_ == ["no -- a desktop is logged in here (logind's session 60, wayland)"], said_)
         link = url("portal-desktop")
@@ -1742,28 +1772,76 @@ def inside(work, folder, run, only):
         ways = {}
         def sign(what, says, words, away):
             mark = rig.log_size(rig.host_log)
-            says()
+            come = says()
             gone = buses.until_owned_by(None)
             time.sleep(0.1)
-            ok = gone is not None and gone < 1 and said("a desktop is logged in here (%s)" % words, mark)
-            away()
+            ok = gone is not None and gone < 1 and said("a desktop is logged in here (%s)" % (words if isinstance(words, str) else words(come)), mark)
+            away() if isinstance(words, str) else away(come)
             back = ours_again()
             ways[what] = (gone, back, ok and back is not None and back < 1)
+            times[what] = gone
         sign("a session on a terminal becomes a desktop's", lambda: buses.say(session="52", now={"Type": "x11"}), "logind's session 52, x11",
              lambda: buses.say(session="52", now={"Type": "tty"}))
-        # Its end is told to nobody: the next login of anybody's has the host look.
-        sign("a desktop's session is closing", lambda: buses.say(session="61", now={"Type": "wayland"}), "logind's session 61, wayland",
-             lambda: (buses.say(session="61", now={"State": "closing"}), buses.say(session="70", now={"uid": 1234})))
+        # That one's end is told to nobody: it goes on closing for as long as anything of it runs. But the process
+        # that it began with has ended.
+        leader = subprocess.Popen(["sleep", "600"])
+        rig.procs.append(leader)
+        sign("a desktop's session is closing", lambda: buses.say(session="61", now={"Type": "wayland", "Leader": leader.pid}), "logind's session 61, wayland",
+             lambda: (buses.say(session="61", now={"State": "closing"}), rig.stop(leader)))
         sign("graphical-session.target is being started, never loaded before", lambda: buses.say(unit=["inactive", "start"]), "graphical-session.target",
              lambda: buses.say(unit=["inactive", ""]))
         sign("graphical-session.target runs", lambda: buses.say(unit=["active", ""]), "graphical-session.target", lambda: buses.say(unit=["inactive", ""]))
-        check("any other sign of a desktop has the host let go of the name, and its end take it again", len(ways) == 4 and all(w[2] for w in ways.values()), ways)
+        # Nobody is told of a display server's end where it is killed, either. All of these with a text login alone.
+        runtime, desktops = "/run/user/%d" % rig.uid, strangers_env("desktop")
+        for kind, at in (("Wayland", runtime + "/wayland-7"), ("X11", "/tmp/.X11-unix/X7")):
+            for goes, how in (("ends", signal.SIGTERM), ("is killed", signal.SIGKILL)):
+                sign("a display server for %s that %s" % (kind, goes), lambda: rig.serve(at, desktops), lambda server: "the display of python3 (process %d), %s" % (server.pid, at),
+                     lambda server: (server.send_signal(how), server.wait()))
+                if how == signal.SIGKILL:
+                    os.unlink(at)
+        check("any other sign of a desktop has the host let go of the name, and its end take it again", len(ways) == 8 and all(w[2] for w in ways.values()), ways)
+        # With a user manager that takes a second and a half to answer.
+        buses.say(slow=1.5)
+        slow = {}
+        for what, says, away in (("logind has a session", lambda: buses.say(session="62", now={"Type": "wayland"}), lambda _: buses.say(session="62", ended=True)),
+                                 ("a display server", lambda: rig.serve(runtime + "/wayland-7", desktops), rig.stop)):
+            come = says()
+            slow[what] = buses.until_owned_by(None)
+            away(come)
+            time.sleep(0.2)
+            buses.say(slow=0)
+            assert ours_again() is not None
+            buses.say(slow=1.5)
+        buses.say(slow=0)
+        check("a desktop logs in, and the user manager has too much to do to answer -> it is not waited for: the name is let go of at the first sign",
+              all(t is not None and t < 0.2 for t in slow.values()), slow)
+        times.update({what + ", the user manager slow": t for what, t in slow.items()})
+        print("      (let go of after: %s)" % ", ".join("%s %d ms" % (what, t * 1000) for what, t in times.items() if t is not None), flush=True)
         still = []
         for id, now in (("c1", {"Type": "wayland", "Class": "greeter", "uid": 60578}), ("71", {"Type": "wayland", "uid": 1234}), ("72", {"Type": "wayland", "Class": "manager"})):
             buses.say(session=id, now=now)
             time.sleep(0.3)
             still.append(buses.owner() == me)
         check("a greeter's session, another user's, and a manager's are no desktop of this user's -> it stays the host's", all(still), still)
+        # Displays that are nobody's desktop here. (The host's own two are there all the time.)
+        x, elsewhere_ = "/tmp/.X11-unix/X%d", flatpak["XDG_RUNTIME_DIR"]
+        served, still, mark = [], [], rig.log_size(rig.host_log)
+        for n, more in ((20, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=" + elsewhere_ + "/bus"}), (21, {"XDG_RUNTIME_DIR": elsewhere_})):
+            served.append(rig.serve(x % n, dict(desktops, **more)))
+        for n, leaves in ((22, []), (23, ["setsid", "-f"])):
+            rig.run("linker", "a display of its own", leaves + [sys.executable, "-I", os.path.join(work, "server.py"), x % n], background=True)
+        dead = socket.socket(socket.AF_UNIX)
+        dead.bind(x % 24)
+        dead.close()
+        for _ in range(20):
+            time.sleep(0.05)
+            still.append(buses.owner() == me)
+        check("a display on another session bus, one with another runtime folder, two of an application's of the host's, and what is left of a dead one -> it stays the host's",
+              all(still) and all(os.path.exists(x % n) for n in range(20, 25)) and not said("not answered by this host", mark), (still, open(rig.host_log).read()[mark:]))
+        for server in served:
+            rig.stop(server)
+        subprocess.run(["pkill", "-f", "server.py " + x[:-2]])
+        os.unlink(x % 24)
 
         # Taken from the host, as `xdg-desktop-portal --replace` would.
         took = buses.bus.request_name(PORTAL, dbus.bus.NAME_FLAG_REPLACE_EXISTING) == dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER
@@ -1772,22 +1850,33 @@ def inside(work, folder, run, only):
         buses.bus.release_name(PORTAL)
         check("somebody takes the name from the host -> theirs until they let go of it", took and theirs and ours_again() is not None, (took, theirs, buses.owner()))
 
-        # What tells nobody, and the net under it.
+        # What tells nobody: a display in a folder where nobody would look for one, that the user manager is told
+        # of. And the net under it.
         plain = ["HOME=/home/someone", "PATH=/usr/bin"]
-        buses.say(environment=plain + ["WAYLAND_DISPLAY=wayland-0"])
-        time.sleep(1.2)
-        before, mark = buses.owner(), rig.log_size(rig.host_log)
-        done_, name = unanswered(settings)
-        after = buses.owner()
-        check("a display in the user manager's environment, told to nobody -> the first call the host does not answer has it look, and the name is free before its error",
-              before == me and after is None and name.endswith(".UnknownMethod") and said("(WAYLAND_DISPLAY in the user manager's environment)", mark), (before, after, done_))
-        done_ = rig.run("linker", "again", settings)
-        check("... and asked again, the desktop's own portal answers", done_["rc"] == 0 and done_["stdout"].strip() == "(<uint32 1>,)", done_)
-        os.kill(buses.owner(), signal.SIGTERM)
-        buses.until_owned_by(None)
-        buses.say(environment=plain)
+        buses.say(environment=plain + ["DISPLAY=:7", "WAYLAND_DISPLAY=wayland-9"])
         buses.say(session="73")
-        check("... and when it is gone, the next event gives the host the name", ours_again() is not None, buses.owner())
+        time.sleep(0.5)
+        check("the user manager has the displays of a desktop that has gone -> nobody answers there, and the name stays the host's", buses.owner() == me, buses.owner())
+        at = os.path.join(elsewhere_, "a-display")
+        server = rig.serve(at, desktops)
+        buses.say(environment=plain + ["WAYLAND_DISPLAY=" + at])
+        time.sleep(0.5)
+        before, mark, link = buses.owner(), rig.log_size(rig.host_log), url("portal-unseen")
+        done_ = rig.run("linker", "unseen", asker + [link])
+        after, seen = buses.owner(), json.loads(done_["stdout"])["seen"]
+        check("a display in the user manager's environment, told to nobody -> the first link asked for has the host look, and the name is free before the answer: that nobody is here, and nothing is opened",
+              before == me and after is None and [e[:2] for e in seen] == [["error", "org.freedesktop.DBus.Error.ServiceUnknown"]] and places(link) == in_no_place
+              and said("(WAYLAND_DISPLAY in the user manager's environment)", mark), (before, after, done_, places(link)))
+        done_ = rig.run("linker", "again", asker + [link])
+        theirs = buses.owner()
+        check("... and asked again, the desktop's own portal has it", ended_with(done_, 0) and len(rig.with_url("theirs", link)) == 1 and theirs not in (None, me), (done_, theirs))
+        os.kill(theirs, signal.SIGTERM)
+        buses.until_owned_by(None)
+        server.kill()
+        again = ours_again()
+        check("... and when that display's server has been killed, told by its end alone, the host has the name again, though the user manager still names it",
+              again is not None and again < 1, (again, buses.owner()))
+        buses.say(environment=plain)
 
         # logind and the user manager there, and silent.
         time.sleep(1.1)
@@ -1811,16 +1900,15 @@ def inside(work, folder, run, only):
 
         # No clock. The host's own look at the sound graph, once a second, wants no thread for sound and is told
         # so. Else each would ask the portal for RTKit's limits, as every program of PipeWire's does as it
-        # starts; and with a desktop logging in just then, the bus would start that one's portal for it.
+        # starts, and have the host look each time; and with a desktop logging in just then, the bus would start
+        # that one's portal for it.
         time.sleep(1)  # for the look that waited on the bus to end
         looks = lambda: open(rig.looks).read().count("\n")
         asked, before = buses.say(environment=plain)["asked"], looks()
-        time.sleep(3)
-        rig.run("linker", "limits", sounds(["GetAll"]))
-        time.sleep(3)
+        time.sleep(6)
         heard, looked = buses.say(environment=plain), looks() - before
-        check("nothing happens for six seconds but the host's own pw-dump, which asks for no thread, and a program that asks what RTKit allows -> nobody is asked about a desktop",
-              heard["asked"] == asked and heard["limits"] == ["all"] and looked >= 4 and buses.owner() == me, (asked, heard, looked))
+        check("nothing happens for six seconds but the host's own pw-dump, which asks for no thread -> nobody is asked anything",
+              heard["asked"] == asked and heard["limits"] == [] and looked >= 4 and buses.owner() == me, (asked, heard, looked))
 
     def pressed():
         """More asked of the portal than anybody has to ask, and longer things, with nobody attached."""
@@ -1925,6 +2013,19 @@ def inside(work, folder, run, only):
                   buses.owner() is None and why(log) == "not answered by this host: %s=%s is set for this host" % (variable, name), (buses.owner(), why(log)))
             rig.stop(host)
             buses.stop()
+        # A desktop that was there before the host, on a terminal's login.
+        buses = Buses(rig, runtime("desk"))
+        buses.say(session="52")
+        server = rig.serve(buses.runtime + "/wayland-0", strangers_env("desk", buses, buses.runtime))
+        host, log = rig.other_host("desk", buses)
+        words = "a desktop is logged in here (the display of python3 (process %d), %s/wayland-0)" % (server.pid, buses.runtime)
+        time.sleep(1)
+        left = buses.owner() is None and why(log) == "not answered by this host: " + words
+        rig.stop(server)
+        check("a host started where a display server of this user's is running -> it leaves the name alone, and has it at once when that has ended",
+              left and buses.until_owned_by(host.pid) is not None, (words, why(log), buses.owner()))
+        rig.stop(host)
+        buses.stop()
         # Neither logind nor a user manager, as in a container.
         for name, theirs, taken in (("unsaid", True, False), ("alone", False, True)):
             buses = Buses(rig, runtime(name), theirs=theirs)
@@ -1955,8 +2056,9 @@ def inside(work, folder, run, only):
         time.sleep(1.2)
         buses.procs["system-bus"].send_signal(signal.SIGSTOP)
         env = dict(rig.base_env(os.path.join(work, "still"), runtime("still")), **buses.env())
-        done_ = subprocess.run(gdbus("org.freedesktop.portal.Settings.Read", "a", "b"), env=env, capture_output=True, text=True, timeout=30)
-        let_go = buses.owner() is None and "UnknownMethod" in done_.stderr
+        # (`gdbus call` asks twice, and the second would be for the desktop's portal that the first made room for.)
+        done_ = sound_said(subprocess.run(sounds(["Get", "MinNiceLevel"]), env=env, capture_output=True, text=True, timeout=30).stdout)
+        let_go = buses.owner() is None and first(done_) == ["org.freedesktop.DBus.Error.ServiceUnknown"]
         time.sleep(1)
         before = slept(host)
         time.sleep(6)
@@ -2064,15 +2166,15 @@ def inside(work, folder, run, only):
         # Somebody has it already.
         buses = Buses(rig, runtime("second"))
         buses.say(session="52")
-        first = subprocess.Popen(buses.theirs)
-        rig.procs.append(first)
-        buses.until_owned_by(first.pid)
+        somebody = subprocess.Popen(buses.theirs)
+        rig.procs.append(somebody)
+        buses.until_owned_by(somebody.pid)
         # With none of PipeWire's programs to be found: nobody asks this one anything.
         host, log = rig.other_host("second", buses, {"PATH": rig.real_bin})
         time.sleep(1)
         check("somebody has the name before the host -> it is left to them, and the log says to whom",
-              buses.owner() == first.pid and "(process %d) has %s" % (first.pid, PORTAL) in why(log), (buses.owner(), why(log)))
-        first.terminate()
+              buses.owner() == somebody.pid and "(process %d) has %s" % (somebody.pid, PORTAL) in why(log), (buses.owner(), why(log)))
+        somebody.terminate()
         took = buses.until_owned_by(host.pid)
         check("... and the host's when they go, told by the bus", took is not None and took < 1, took)
         time.sleep(1)
@@ -2368,7 +2470,11 @@ def inside(work, folder, run, only):
             with_no_session()
             pressed()
             gone_for_a_moment()
+            mark = rig.log_size(rig.host_log)
             other_hosts()
+            check("each of those hosts had displays of its own, which are no desktop's -> the first host had the name all along",
+                  rig.buses.owner() == rig.host.pid and "links asked of the desktop portal here" not in open(rig.host_log, errors="replace").read()[mark:],
+                  open(rig.host_log, errors="replace").read()[mark:])
 
         if wanted("memory locked"):
             if os.path.isdir(os.path.join(run, "never")):

@@ -873,7 +873,8 @@ pub(crate) fn system_bus() -> Vec<Target> {
     targets(Some(&address), None)
 }
 
-fn targets(address: Option<&str>, runtime: Option<&str>) -> Vec<Target> {
+/// The same of somebody else's `DBUS_SESSION_BUS_ADDRESS` and runtime folder.
+pub(crate) fn targets(address: Option<&str>, runtime: Option<&str>) -> Vec<Target> {
     use std::os::unix::ffi::OsStrExt;
     let mut found = Vec::new();
     for entry in address.unwrap_or_default().split(';') {

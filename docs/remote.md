@@ -1837,15 +1837,39 @@ interface, with its request's `Response` and `Close`. It passes one other thing 
 
 **A desktop's own portal is never kept from the name** (`portal::decide`). It has the file choosers, the
 screen sharing and the settings of every application there, asks for the name without taking it from
-anybody, and gives up if somebody has it. So the host never takes it from anybody either, lets it be
-taken, and has it only while this user has no desktop logged in, by all three signs of one: a session
-that logind calls x11, wayland or mir; the user manager's `graphical-session.target`, running or being
-started; `DISPLAY` or `WAYLAND_DISPLAY` in that manager's environment. One appears: the name is let go of
-at once. The last goes: it is taken again. Somebody else has it: it is asked for when they let go. With
-neither logind nor a user manager to ask, or one of them silent, or gone where it was before -- as each is
-for the moment that its package is upgraded, whoever is logged in -- it is taken, or kept, only where no
-portal is installed that the bus could start. The buses tell of the changes and nothing is polled. The
-host's log says whether it answers the portal, and if not why, and again when that changes;
+anybody, and gives up if somebody has it. So the host never takes it from anybody either, lets it be taken,
+and has it only while this user has no desktop open. It looks for a sign of one, for each by itself and in this order, and at the first there is
+it lets go of the name, before it asks anything more:
+
+1. a display server that answers, that this user started, and whose applications ask on this session bus
+   (`crates/spatiand-host/src/displays.rs`): the sockets `X<n>` in `/tmp/.X11-unix` and `wayland-*` in the
+   runtime folder. Every desktop has one, also one that logind goes on calling a text login: `startx` on a
+   terminal, or a compositor that has its seat from `seatd`. None are a Spatiand host's own displays and
+   those that its applications make; another user's, and the system's, as the login screen's is; a server
+   started for another session bus or with another runtime folder (`dbus-run-session`, a test that is sealed
+   off); and a socket that nobody listens on any more. What cannot be told counts as a desktop's;
+2. a session of theirs that logind calls x11, wayland or mir, and not closing;
+3. the user manager's `graphical-session.target`, running or being started;
+4. a display that `DISPLAY` or `WAYLAND_DISPLAY` names in the user manager's environment, wherever that is,
+   and that answers. The variable stays there after a logout, and alone it is no sign.
+
+None is left: the name is taken again. Somebody else has it: it is theirs, and asked for when they let go.
+
+With neither logind nor a user manager to ask, or one of them silent, or gone where it was before -- as each
+is for the moment that its package is upgraded, whoever is logged in -- the name is taken, or kept, only
+where no portal is installed that the bus could start.
+
+*What has the host look*, by no clock: a login that logind tells of, begun, changed or ended; the target,
+loaded or changed; the name changing hands, or that of logind or of the user manager; a socket of a display
+that is new in either folder, or a desktop's that is gone from it; the end of the process that what it found
+last stands and falls with -- the display's server, or the one that logind's session began with (a session
+may be closing for as long as anything of it runs, which logind tells nobody); a connection to either bus,
+made anew; a device that connects; and **every call that reaches the host's portal, before it is answered**.
+So a desktop that nothing tells of is found by the first program of its that asks for anything. That one is
+told that nobody is here (`ServiceUnknown`), and nothing that it asked for is opened; asked again, the
+desktop's own portal has it.
+
+The host's log says whether it answers the portal, and if not why, and again when that changes;
 `spatiand-host --check` has a row for it. `SPATIAND_PORTAL=off` in the host's own environment, or
 `SPATIAND_LINKS=here` there, and it never asks for the name; nor does a host that shows no applications,
 as it has no links to send.
@@ -1913,13 +1937,14 @@ Its limits:
 - whatever asks something of the portal at the very moment in which a desktop logs in has the bus start that
   desktop's portal, as on a computer with no host: one of an application's own programs for sound too, if
   it starts just then and had been told a moment before that somebody has the name;
-- two things tell nobody: a variable put into the user manager's environment or taken out of it, and a
-  session that begins to close. They are seen at the next event, or when somebody asks for something the
-  host does not answer. So a `DISPLAY` left there after a logout keeps the host out until it is taken out
-  (`systemctl --user unset-environment DISPLAY WAYLAND_DISPLAY`) and something changes, or the host is
-  started again;
-- a desktop that shows none of the three signs is not seen, and its portal would find the name taken:
-  `SPATIAND_PORTAL=off` there;
+- a display that nobody looks at counts as a desktop's: Xvfb, a VNC server's, `waypipe`'s, a room of
+  Spatiand's on the same computer. The host is out of the way until its server ends. So does one of another
+  computer (`ssh -X`), for as long as the user manager has it in its environment;
+- a display server that the system started for this user is known by logind's session alone, and one with
+  another runtime folder or session bus by the user manager's environment alone. A desktop that shows none
+  of the four signs is not seen, and its portal would find the name taken: `SPATIAND_PORTAL=off` there;
+- the end of a process is told from Linux 5.3 on. Before that, a display server that is killed, and a login
+  whose session goes on closing, are noticed at the next event;
 - a session bus that goes and whose address is no file's (`unix:abstract=`): nothing tells of the next, so
   the host goes to it when a device connects, or when something happens on the system bus;
 - while logind or the user manager is away for a moment, on a computer that has a portal of its own, the

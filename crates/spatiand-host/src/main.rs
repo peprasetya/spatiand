@@ -31,6 +31,7 @@ mod clipboard;
 mod xwayland;
 mod compose;
 mod control;
+mod displays;
 mod encode;
 mod input;
 mod links;

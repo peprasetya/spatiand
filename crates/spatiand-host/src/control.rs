@@ -72,7 +72,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::whose::{everything_here, line_of, Process};
+use crate::whose::{everything_here, line_of, peer, Process};
 
 /// How long an answer waits for a client that does not read the ones before it, which is hung up on then:
 /// the main loop writes them, and has more to do.
@@ -201,7 +201,7 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
         }
         let tx = tx.clone();
         let clients = clients.clone();
-        let process = process_of(&stream);
+        let process = peer(&stream).map(|(pid, _)| pid).filter(|pid| *pid > 0);
         let _ = std::thread::Builder::new()
             .name(format!("spatiand-host-control-{client}"))
             .spawn(move || {
@@ -278,16 +278,6 @@ fn accept(listener: UnixListener, tx: Sender<Asked>, clients: Arc<Mutex<HashMap<
                 }
             });
     }
-}
-
-/// The process that connected, as the kernel has it.
-fn process_of(stream: &UnixStream) -> Option<i32> {
-    use std::os::fd::AsRawFd;
-    let mut who = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: SO_PEERCRED writes one struct ucred, the size given, of a socket this holds open.
-    let told = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut who as *mut libc::ucred).cast(), &mut length) };
-    (told == 0 && who.pid > 0).then_some(who.pid)
 }
 
 /// `3 move 640 400`, `3 button 272 1`, `3 keycode 56 0`, `3 text ü` (one character without a key, as

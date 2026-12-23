@@ -22,13 +22,13 @@
 //! ([`Door`]).
 
 use std::collections::VecDeque;
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -92,12 +92,14 @@ pub fn wait(fds: &[RawFd], events: libc::c_short, until: Option<Instant>) -> boo
     polled(&mut fds.iter().map(|&fd| libc::pollfd { fd, events, revents: 0 }).collect::<Vec<_>>(), until)
 }
 
-/// The same for one that is read from, and no longer than `over` has its other end: whether there is
-/// something to read.
-fn wait_unless(over: Option<&UnixStream>, fd: RawFd, until: Option<Instant>) -> bool {
-    let mut set = vec![libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+/// The same for one that is read from, and no longer than `over` has its other end, nor than until one of
+/// `others` has something: whether there is something to read.
+fn wait_unless(over: Option<&UnixStream>, others: &[RawFd], fd: RawFd, until: Option<Instant>) -> bool {
+    let of = |fd, events| libc::pollfd { fd, events, revents: 0 };
+    let mut set = vec![of(fd, libc::POLLIN)];
     // Of its end alone is it told, and of nothing that comes from there.
-    set.extend(over.map(|over| libc::pollfd { fd: over.as_raw_fd(), events: 0, revents: 0 }));
+    set.extend(over.map(|over| of(over.as_raw_fd(), 0)));
+    set.extend(others.iter().map(|&other| of(other, libc::POLLIN)));
     polled(&mut set, until);
     set[0].revents != 0
 }
@@ -213,6 +215,9 @@ pub struct Bus {
     conn: Result<Conn, io::Error>,
     /// No answer is waited for any longer once this has no other end.
     pub over: Option<Arc<UnixStream>>,
+    /// Nor while one of these has something to be read: for whoever would go by that sooner than by the
+    /// answer.
+    pub unless: Vec<RawFd>,
     serial: u32,
     /// This connection's own name.
     me: String,
@@ -249,6 +254,7 @@ impl Bus {
         Bus {
             conn: conn.map(|conn| conn.reading_at_most(LONGEST).reading_by(with_descriptors)),
             over: None,
+            unless: Vec::new(),
             serial: 0,
             me,
             id: String::new(),
@@ -410,7 +416,7 @@ impl Bus {
         // Looked at between any two messages: there may be no end of them.
         while until.is_none_or(|until| Instant::now() < until) {
             match self.hear().map_err(Failed::Gone)? {
-                None if self.fd().is_some_and(|fd| wait_unless(self.over.as_deref(), fd, until)) => {}
+                None if self.fd().is_some_and(|fd| wait_unless(self.over.as_deref(), &self.unless, fd, until)) => {}
                 None => break,
                 Some(Heard::Nothing) => {}
                 Some(Heard::Answer(to, m)) if to == serial => {
@@ -598,7 +604,7 @@ impl Door {
         // Before the try, so that nothing falls between the two.
         self.appearing = Appearing::at(&self.paths).map_err(|e| log::warn!("a bus's coming back will not be told of here ({e})")).ok();
         let over = self.over.clone();
-        let opened = (self.connect)(&|stream| wait_unless(over.as_deref(), stream.as_raw_fd(), until)).map_err(Failed::Gone);
+        let opened = (self.connect)(&|stream| wait_unless(over.as_deref(), &[], stream.as_raw_fd(), until)).map_err(Failed::Gone);
         let opened = opened.and_then(|conn| {
             let mut bus = Bus::open(conn, until, self.over.clone())?;
             (self.start)(&mut bus, until)?;
@@ -632,7 +638,7 @@ impl Door {
 
     /// What tells of its socket, for whoever sleeps to be woken by.
     pub fn fd(&self) -> Option<RawFd> {
-        self.appearing.as_ref().map(|appearing| appearing.inotify.as_raw_fd())
+        self.appearing.as_ref().map(|appearing| appearing.folders.fd())
     }
 
     /// Whether that has told: then there is a reason to try.
@@ -655,66 +661,131 @@ impl Door {
 /// (Seen of dbus-daemon 1.16.2 and of systemd 259 on 2026-12-23. One that did neither after it listens
 /// could be missed, until the next reason to try.)
 struct Appearing {
-    inotify: File,
+    folders: Folders,
     /// Each name that is looked for, with the number of the folder it would be in.
     looked_for: Vec<(i32, OsString)>,
 }
 
 impl Appearing {
     fn at(paths: &[PathBuf]) -> io::Result<Appearing> {
-        // SAFETY: no memory is touched, and what comes of it is a new descriptor that nobody else has.
-        let inotify = unsafe {
-            let inotify = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
-            if inotify < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            File::from(OwnedFd::from_raw_fd(inotify))
-        };
-        let events = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ATTRIB | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_ONLYDIR;
+        let folders = Folders::new()?;
         let mut looked_for = Vec::new();
         for path in paths {
             // From the root on, each before the next is looked at: one that is not there yet is told of by
             // the one before it. (The first is in none.)
             let mut folder = PathBuf::new();
             for name in path.components() {
-                if let Ok(at) = CString::new(folder.as_os_str().as_bytes()) {
-                    // SAFETY: a descriptor that this holds, and a text that ends, which is only read.
-                    let number = unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), at.as_ptr(), events) };
-                    if number >= 0 {
-                        looked_for.push((number, name.as_os_str().to_os_string()));
-                    }
+                if let Some(number) = folders.watch(&folder, libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ATTRIB) {
+                    looked_for.push((number, name.as_os_str().to_os_string()));
                 }
                 folder.push(name);
             }
         }
-        Ok(Appearing { inotify, looked_for })
+        Ok(Appearing { folders, looked_for })
     }
 
     /// Whether it has told of any of them. What else happens in those folders is passed over, so much of it
     /// at a time.
     fn told(&self) -> bool {
-        const LOST_SIGHT: u32 = libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED | libc::IN_UNMOUNT | libc::IN_Q_OVERFLOW;
-        let mut events = [0; 4096];
-        let read = (&self.inotify).read(&mut events).unwrap_or(0);
-        let mut left = &events[..read];
         let mut told = false;
-        // Which folder, what, a number that says nothing here, how long the name is, and the name.
+        self.folders.each(|folder, what, name| {
+            told |= what & Folders::LOST_SIGHT != 0 || self.looked_for.iter().any(|(its, wanted)| *its == folder && wanted == name);
+        });
+        told
+    }
+}
+
+/// **What happens in folders, as the system tells it** (inotify), for whoever sleeps to be woken by.
+pub struct Folders(File);
+
+impl Folders {
+    /// One of them is not there any more; or more has happened than was told.
+    pub const LOST_SIGHT: u32 = libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED | libc::IN_UNMOUNT | libc::IN_Q_OVERFLOW;
+
+    pub fn new() -> io::Result<Folders> {
+        // SAFETY: no memory is touched, and what comes of it is a new descriptor that nobody else has.
+        unsafe {
+            let inotify = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            if inotify < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Folders(File::from(OwnedFd::from_raw_fd(inotify))))
+        }
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+
+    /// Be told of these `events` in a folder, and of its own end. The number it is told of by, if there is
+    /// such a folder.
+    pub fn watch(&self, folder: &Path, events: u32) -> Option<i32> {
+        let at = CString::new(folder.as_os_str().as_bytes()).ok()?;
+        let events = events | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_ONLYDIR;
+        // SAFETY: a descriptor that this holds, and a text that ends, which is only read.
+        let number = unsafe { libc::inotify_add_watch(self.fd(), at.as_ptr(), events) };
+        (number >= 0).then_some(number)
+    }
+
+    /// What has happened, so much of it at a time: in which folder, what, and to which name there.
+    pub fn each(&self, mut told: impl FnMut(i32, u32, &OsStr)) {
+        let mut events = [0; 4096];
+        let read = (&self.0).read(&mut events).unwrap_or(0);
+        let mut left = &events[..read];
+        // The folder, what, a number that says nothing here, how long the name is, and the name.
         while let Some((&head, rest)) = left.split_first_chunk::<16>() {
             let number = |n: usize| u32::from_ne_bytes([head[4 * n], head[4 * n + 1], head[4 * n + 2], head[4 * n + 3]]);
             let (name, others) = rest.split_at(rest.len().min(number(3) as usize));
-            let name = name.split(|b| *b == 0).next().unwrap_or_default();
-            told |= number(1) & LOST_SIGHT != 0 || self.looked_for.iter().any(|(folder, wanted)| *folder == number(0) as i32 && wanted.as_bytes() == name);
+            told(number(0) as i32, number(1), OsStr::from_bytes(name.split(|b| *b == 0).next().unwrap_or_default()));
             left = others;
         }
-        told
     }
+}
+
+/// Connect to a socket, or not, without waiting for whoever listens on it: `WouldBlock`, where so many wait
+/// for that one already as it lets.
+pub fn connect_at_once(to: &Target) -> io::Result<UnixStream> {
+    let (address, length) = address_of(to)?;
+    // SAFETY: a new descriptor that nobody else has; and an address, read for as long as it is.
+    unsafe {
+        let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+        if socket < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stream = UnixStream::from(OwnedFd::from_raw_fd(socket));
+        if libc::connect(socket, (&raw const address).cast(), length) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(stream)
+    }
+}
+
+/// A socket's address as the kernel takes it, and how long that is.
+fn address_of(target: &Target) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
+    // An abstract one begins with a zero, which no path has.
+    let (first, name) = match target {
+        Target::Path(path) => (0, path.as_os_str().as_bytes()),
+        Target::Abstract(name) => (1, &name[..]),
+    };
+    // SAFETY: an address is made of numbers alone, for each of which zero will do.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as _;
+    // A path has a zero after it.
+    if first + name.len() >= address.sun_path.len() || (first == 0 && (name.is_empty() || name.contains(&0))) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for (to, from) in address.sun_path[first..].iter_mut().zip(name) {
+        *to = *from as _;
+    }
+    let length = std::mem::offset_of!(libc::sockaddr_un, sun_path) + name.len() + 1;
+    Ok((address, length as _))
 }
 
 /// The other end of a [`Bus`], for a test to play.
 #[cfg(test)]
 pub mod played {
     use super::*;
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::net::UnixListener;
 
     /// A connection that has said its hello, and is `:1.1`, and the bus.
     pub fn bus() -> (Bus, Conn) {
@@ -777,6 +848,46 @@ pub mod played {
     pub fn answers_with(bus: &Conn, to: u32, signature: &str, body: &W, descriptor: RawFd) {
         let header = Header { sender: Some(BUS), reply_serial: Some(to), ..Header::default() };
         sends_with(bus, &encode(RETURN, 0, 7, &header, signature, &body.b), &[descriptor]);
+    }
+
+    /// A folder of a test's own, for real sockets.
+    pub struct Place(pub PathBuf);
+
+    impl Place {
+        pub fn new(name: &str) -> Place {
+            let place = std::env::temp_dir().join(format!("host-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&place);
+            Place(place)
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Somebody who has made a socket and does not listen on it yet.
+    pub struct Starting(OwnedFd);
+
+    impl Starting {
+        pub fn new(at: &Path) -> Starting {
+            let (address, length) = address_of(&Target::Path(at.to_path_buf())).unwrap_or_else(|_| panic!("{at:?} is too long for a socket"));
+            // SAFETY: as in `connect_at_once`.
+            unsafe {
+                let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+                assert!(socket >= 0);
+                let socket = OwnedFd::from_raw_fd(socket);
+                assert_eq!(libc::bind(socket.as_raw_fd(), (&raw const address).cast(), length), 0, "{}", io::Error::last_os_error());
+                Starting(socket)
+            }
+        }
+
+        pub fn listens(self) -> UnixListener {
+            // SAFETY: a socket that this has.
+            assert_eq!(unsafe { libc::listen(self.0.as_raw_fd(), 64) }, 0);
+            self.0.into()
+        }
     }
 
     /// The number the next question will have.

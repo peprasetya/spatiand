@@ -26,8 +26,10 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
@@ -183,7 +185,8 @@ pub fn line_of(pid: i32) -> Vec<Process> {
     let mut next = Some(pid);
     while let Some(pid) = next.filter(|pid| *pid > 1 && *pid != me && line.len() < GENERATIONS) {
         let (parent, began) = parent_and_began(pid).unzip();
-        let process = Process { began, ..Process::new(pid, &environ_of(pid, until)) };
+        // One that is not to be read is known by what it descends from alone.
+        let process = Process { began, ..Process::new(pid, &read_environ(pid, until).unwrap_or_default()) };
         // Asked again, now that it is read: one that ends leaves its children to another before it gives
         // its number back, so while it is still the parent it was that process all along.
         if line.last().is_some_and(|child| parent_and_began(child.pid).is_none_or(|(parent, _)| parent != pid)) {
@@ -193,6 +196,67 @@ pub fn line_of(pid: i32) -> Vec<Process> {
         next = parent;
     }
     line
+}
+
+/// Who made the other end of a connection, or listened on the socket that it was made to, as the kernel has
+/// it from then: the process and the user.
+pub fn peer(stream: &UnixStream) -> Option<(i32, u32)> {
+    let mut who = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: SO_PEERCRED writes one struct ucred, the size given, of a socket this holds open.
+    let told = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut who).cast(), &mut length) };
+    (told == 0).then_some((who.pid, who.uid))
+}
+
+/// Whether a process is a Spatiand host's: `host` itself, or comes of it, which the kernel says; or has, or
+/// comes of one that has, the key of a launch by any.
+pub fn is_of_a_host(pid: i32, host: i32) -> bool {
+    pid == host || descends(pid, host) || line_of(pid).iter().any(|process| process.key.is_some())
+}
+
+/// Whether a process comes of another, by what the kernel says of it, which is there at once.
+fn descends(mut pid: i32, from: i32) -> bool {
+    for _ in 0..GENERATIONS {
+        let Some((parent, _)) = parent_and_began(pid) else { return false };
+        if parent == from {
+            return true;
+        }
+        pid = parent;
+    }
+    false
+}
+
+/// A process, by a descriptor: that one, whoever has its number after it. It has something to be read once
+/// the process has ended ([`has_ended`]).
+pub fn descriptor_of(pid: i32) -> io::Result<OwnedFd> {
+    // SAFETY: no memory is touched, and what comes of it is a new descriptor that nobody else has.
+    unsafe {
+        let descriptor = libc::syscall(libc::SYS_pidfd_open, pid, 0);
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedFd::from_raw_fd(descriptor as i32))
+    }
+}
+
+pub fn has_ended(process: &OwnedFd) -> bool {
+    crate::bus::wait(&[process.as_raw_fd()], libc::POLLIN, Some(Instant::now()))
+}
+
+/// These of the variables that a process was started with, where they are plain text. `None`: it does not
+/// let them be read, or not by `until`. What it says of itself: whoever goes by it has to bear that it is not
+/// so.
+pub fn started_with(pid: i32, variables: &[&str], until: Instant) -> Option<HashMap<String, String>> {
+    let environ = read_environ(pid, until)?;
+    let mut found = HashMap::new();
+    for pair in environ.split(|b| *b == 0) {
+        let Some((name, value)) = std::str::from_utf8(pair).ok().and_then(|pair| pair.split_once('=')) else { continue };
+        if variables.contains(&name) {
+            // The first of a name, as `getenv` has it.
+            found.entry(name.to_string()).or_insert_with(|| value.to_string());
+        }
+    }
+    Some(found)
 }
 
 /// The parent of a process, and when it began, in the kernel's ticks since this machine did; from
@@ -210,20 +274,18 @@ fn of_stat(stat: &[u8]) -> Option<(i32, u64)> {
     Some((fields.nth(1)?.parse().ok()?, fields.nth(17)?.parse().ok()?))
 }
 
-/// Empty where it may not be read, and where the process does not let it be ([`in_time`]): that one is
-/// known by what it descends from alone.
-fn environ_of(pid: i32, until: Instant) -> Vec<u8> {
+/// `None` where it may not be read, and where the process does not let it be ([`in_time`]).
+fn read_environ(pid: i32, until: Instant) -> Option<Vec<u8>> {
     let read = move || {
         let mut environ = Vec::new();
-        if let Ok(file) = std::fs::File::open(format!("/proc/{pid}/environ")) {
-            let _ = file.take(MOST_READ).read_to_end(&mut environ);
-        }
-        environ
+        let file = std::fs::File::open(format!("/proc/{pid}/environ")).ok()?;
+        file.take(MOST_READ).read_to_end(&mut environ).ok()?;
+        Some(environ)
     };
     in_time(until, pid, read).unwrap_or_else(|| {
         static SAID: Once = Once::new();
         SAID.call_once(|| log::warn!("process {pid} does not let its environment be read: such a one is known by what it descends from alone (said once)"));
-        Vec::new()
+        None
     })
 }
 
