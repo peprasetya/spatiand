@@ -649,6 +649,13 @@ impl Service {
                 let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers, own, route } = *ask;
                 let from = state.links.get(&link).map(|l| l.name.clone()).unwrap_or_default();
                 log::info!("pal: asked from {from}");
+                // **Nothing a device says names a file outside its folder** (the review of round 3B,
+                // 2026-12-23): the chat's id is its file's name, the pal's its folder's.
+                if !store::is_name(&chat.id) || !crate::pack::is_folder(&settings.pal) {
+                    log::warn!("pal: asked in the chat {} of the pal {}, which can be no file's or folder's names: not asked", store::named(&chat.id), store::named(&settings.pal));
+                    state.tell(link, Down::Told { tag, told: Told::Trouble("That chat or that pal has a name no file of the host's can have: nothing was asked.".into()) });
+                    return;
+                }
                 // **The same words from another device a moment after are the same request,
                 // heard by both** (round 3 of the review of 2026-12-22: two devices that heard
                 // the name at once each asked, and the second cut the first's turn): asked once.
@@ -774,7 +781,8 @@ impl Service {
                 let s = self.clone();
                 let _ = std::thread::Builder::new().name("spatipal-route".into()).spawn(move || {
                     let hemera = spatiand_voice::hemera::Hemera::new(&ai.hemera);
-                    let routed = if hemera.is_set() {
+                    // (A pal of a name that can be no folder's has no chats: where it is.)
+                    let routed = if hemera.is_set() && crate::pack::is_folder(&pal) {
                         let chats = store::chats_with(&pal);
                         crate::topics::route(&hemera, &ai.models.everyday, &text, chats.iter().find(|c| c.id == current), &chats)
                     } else {
@@ -807,6 +815,11 @@ impl Service {
             // back on every device (round 3 of the review of 2026-12-22) -- its file deleted, and
             // not shown again. (A task's chat is its record: a task done in it goes on.)
             Up::Forget { id } => {
+                // (An id that is no file's name in the chats' folder is no chat's.)
+                if !store::is_name(&id) {
+                    log::warn!("pal: a chat to forget whose id, {}, can be no file's name: nothing forgotten", store::named(&id));
+                    return;
+                }
                 log::info!("pal: a chat is forgotten on {}", state.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
                 if state.answering.as_ref().is_some_and(|a| a.chat.id == id && a.task.is_none()) {
                     self.brain.stop();
@@ -895,6 +908,11 @@ impl Service {
             }
             // The mind writes the memory, and its log: a window's undo is done here.
             Up::Undo { pal, id } => {
+                if !crate::pack::is_folder(&pal) {
+                    log::warn!("memory: an undo for the pal {}, which can be no folder's name: nothing undone", store::named(&pal));
+                    state.reply(link, "There is no pal of that name: nothing was undone.".into());
+                    return;
+                }
                 let line = match crate::memory::Memory::of(&pal).undo(id) {
                     Ok(done) => {
                         log::info!("memory: change {id} undone or made again, from a device");
@@ -2188,6 +2206,67 @@ mod tests {
         service.heard(desk.link, ask_own(4, &Chat::new(), ready, &server));
         assert!(!phone.hushed_within(Duration::from_millis(1500)), "a turn of the desk's own hushed the phone");
         desk.done();
+    }
+
+    /// **Nothing a device says names a file outside its folder** (the review of round 3B,
+    /// 2026-12-23): a chat's id went into `chats/<id>.json` as it came, so `Up::Forget` of `../x`
+    /// deleted `x.json` beside the chats' folder and an Ask in a chat of such an id was kept
+    /// there; and a pal's name, which is its folder's, took the pal's memory wherever it pointed.
+    #[test]
+    fn nothing_a_device_says_names_a_file_outside_its_folder() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = crate::brain::testing::stand_in_events(|body| {
+            if body.contains("I like tea") && !body.contains("tool_call_id") {
+                let call = json!({"index": 0, "id": "m1", "function": {"name": "memory_write", "arguments": "{\"about\": \"what they drink\", \"name\": \"tea\", \"text\": \"Likes tea.\"}"}});
+                vec![(0, json!({"choices": [{"delta": {"tool_calls": [call]}}]}))]
+            } else {
+                vec![(0, json!({"choices": [{"delta": {"content": "Fine."}}]}))]
+            }
+        });
+        let deck = Device::attach(&service, "deck");
+        let told = |tag: u64| {
+            deck.until(|d| match d {
+                Down::Told { tag: t, told: told @ (Told::Done(_) | Told::Trouble(_)) } if *t == tag => Some(told.clone()),
+                _ => None,
+            })
+        };
+        // A file beside the chats' folder, which an id with a way out of it names.
+        let beside = store::folder().join("beside.json");
+        std::fs::write(&beside, "{}").unwrap();
+        service.heard(deck.link, Up::Forget { id: "../beside".into() });
+        assert!(beside.exists(), "a file outside the chats' folder was deleted");
+        // Asked in a chat of such an id: not answered, and nothing kept outside.
+        let away = Chat { id: "../away".into(), ..Chat::new() };
+        service.heard(deck.link, ask(1, &away, "hello there", &server));
+        assert!(matches!(told(1), Told::Trouble(_)));
+        assert!(!store::folder().join("away.json").exists(), "a chat was kept outside the chats' folder");
+        // A pal of such a name: asked nothing, and its memory written nowhere outside the pals'.
+        let Up::Ask(mut asked) = ask(2, &Chat::new(), "remember that I like tea", &server) else { unreachable!() };
+        asked.settings.pal = "../../outside".into();
+        service.heard(deck.link, Up::Ask(asked));
+        assert!(matches!(told(2), Told::Trouble(_)));
+        assert!(!store::shared().join("outside").exists(), "the pal's memory was written outside the pals' folder");
+        service.heard(deck.link, Up::Undo { pal: "../../outside".into(), id: 1 });
+        let line = deck.until(|d| match d {
+            Down::Reply { line } => Some(line.clone()),
+            _ => None,
+        });
+        assert!(line.contains("no pal"), "{line}");
+        // A chat's file that says another id inside -- one with a way out -- is no chat (another
+        // machine's files come by the settings' link): not read, listed, kept or deleted as one.
+        let sneaky = store::folder().join("chats").join("sneaky.json");
+        std::fs::write(&sneaky, json!({"id": "../beside", "said": [{"role": "user", "text": "hi"}]}).to_string()).unwrap();
+        std::fs::write(&beside, "{}").unwrap();
+        assert!(Chat::load("sneaky").is_none() && !store::chats().iter().any(|c| c.id.contains("..")));
+        // A chat begun here is one name, and kept, read and forgotten in the chats' folder.
+        let mine = Chat { said: vec![Said { role: "user".into(), text: "hi".into(), ..Default::default() }], ..Chat::new() };
+        mine.save().unwrap();
+        assert_eq!(Chat::load(&mine.id).map(|c| c.said.len()), Some(1));
+        mine.forget();
+        assert!(Chat::load(&mine.id).is_none() && beside.exists());
+        let _ = std::fs::remove_file(beside);
+        let _ = std::fs::remove_file(sneaky);
     }
 
     /// **A device whose answer another device ends by deleting its chat stops speaking** too: the

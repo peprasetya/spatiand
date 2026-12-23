@@ -2051,6 +2051,24 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   of a chat deleted on the device is not taken there -- told by its first message: one begun anew
   under the same id, as the everyday chat always is, is another conversation, and is taken
   (deleted once, the everyday chat was refused for the rest of the session, 12-23).
+- **Nothing that comes over the link names a file outside its folder** (the review of round 3B,
+  2026-12-23): a chat's id went into `chats/<id>.json` as it came -- `Up::Forget` of `../x`
+  deleted `x.json` beside the chats' folder, an Ask in a chat of such an id was kept there, and a
+  pal's name, which is its folder's, wrote the pal's notes wherever it pointed and undid them
+  there. One rule says what such a name may be (`store::is_name`: one name, not `.` or `..`, no
+  separator or NUL, at most 250 bytes, so that with `.json` it is a file's name on all three
+  systems), and the chats' paths are made in one place (`Chat::path`): kept, read and deleted only
+  there, and a file that says another id inside is no chat. A pal's name may be none or a folder of
+  `pals/` whose everyday chat's id is one too (`pack::is_folder`: every id the code makes passes --
+  `Chat::new`, `Chat::of_task`, `topics::main_id` of any such folder). The host refuses an Ask in a
+  chat or of a pal of another name (said in the window as a trouble), a Forget and an Undo of one,
+  and sorts no request of such a pal; a device takes no chat of such an id. Swept likewise: a pal's
+  figure and persona, which its `pal.json` names (from every machine), are files inside its folder
+  (`store::is_inside`) -- read, watched and, the persona, written there and nowhere else; a figure
+  among the characters is one name there. Already so: a memory note's name (`memory::slug`), a thing
+  made (`make::kind_and_name`, `named`), a move (`motion::name_of`), a task's chat (`Chat::of_task`
+  of its number), what waits for the buddy (numbers), a file the model names (`files`: what it
+  really is, inside what it may be).
 - **Where the buddy is** is said by the device when they do something there (`Up::Here`): a press,
   a key, a scroll in its window (once in 5 s at most, looked at as they do it), its name heard, its
   window opened again -- with the glasses as that host was last told them; a change of the glasses

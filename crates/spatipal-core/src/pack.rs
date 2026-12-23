@@ -180,9 +180,25 @@ pub fn photos_in(dir: &Path) -> Vec<String> {
     found
 }
 
-/// The folder of the pal chosen as `pal` (`Settings::pal`; none is the built-in one).
+/// **Whether `pal` can be a pal's folder** (`Settings::pal`, which a device says with each request):
+/// none (the built-in pal), or one name in [`root`] (`crate::store::is_name`) short enough that its
+/// everyday chat's id is a chat's too (`crate::topics::main_id`). A pal's name went into its
+/// folder's path as it came, its memory with it: `../..` wrote the pal's notes beside the shared
+/// folder (the review of round 3B, 2026-12-23).
+pub fn is_folder(pal: &str) -> bool {
+    let pal = pal.trim();
+    pal.is_empty() || (crate::store::is_name(pal) && crate::store::is_name(&crate::topics::main_id(pal)))
+}
+
+/// The folder of the pal chosen as `pal` (`Settings::pal`; none is the built-in one) -- and of the
+/// built-in one for a name that can be no pal's folder ([`is_folder`]): never outside [`root`].
+/// (What comes from a device is refused before this: `crate::service`.)
 pub fn dir_of(pal: &str) -> PathBuf {
-    root().join(if pal.trim().is_empty() { BUILT_IN_FOLDER } else { pal.trim() })
+    let pal = pal.trim();
+    if !pal.is_empty() && !is_folder(pal) {
+        log::warn!("pal: {} can be no pal's folder: the built-in pal's in its place", crate::store::named(pal));
+    }
+    root().join(if pal.is_empty() || !is_folder(pal) { BUILT_IN_FOLDER } else { pal })
 }
 
 /// The built-in pal's own folder in [`root`]: its look, its memory and its moves, never a pal of
@@ -201,7 +217,7 @@ fn folders_in(root: &Path) -> Vec<String> {
     let mut all: Vec<String> = std::fs::read_dir(root)
         .map(|entries| entries.flatten().filter(|e| e.path().join("pal.json").is_file()).filter_map(|e| e.file_name().to_str().map(str::to_string)).collect())
         .unwrap_or_default();
-    all.retain(|f| f != BUILT_IN_FOLDER);
+    all.retain(|f| f != BUILT_IN_FOLDER && is_folder(f));
     all.sort();
     all
 }
@@ -361,13 +377,19 @@ impl Pack {
         if folder == BUILT_IN_FOLDER {
             return Err(format!("{BUILT_IN_FOLDER} is the built-in pal's own folder, not one for another"));
         }
+        if folder.trim().is_empty() || !is_folder(folder) {
+            return Err(format!("{} can be no pal's folder", crate::store::named(folder)));
+        }
         let dir = root.join(folder);
         let about_path = dir.join("pal.json");
         let text = std::fs::read_to_string(&about_path).map_err(|e| format!("{}: {e}", about_path.display()))?;
         let mut about: About = serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {e}", about_path.display()))?;
+        // (Its figure and its persona's file are files in its folder, which `pal.json` names, and
+        // that comes from every machine: never read, watched or written outside it,
+        // `store::is_inside`.)
         let persona = match about.persona.trim() {
             "" => String::new(),
-            p => match std::fs::read_to_string(dir.join(p)) {
+            p => match crate::store::is_inside(p).then(|| std::fs::read_to_string(dir.join(p))).unwrap_or_else(|| Err(std::io::ErrorKind::NotFound.into())) {
                 Ok(words) => words,
                 // No such file: the words are the persona -- unless they look like a file's name.
                 Err(_) if p.ends_with(".md") || p.ends_with(".txt") => return Err(format!("{}: its persona {p} is not there", dir.display())),
@@ -375,13 +397,13 @@ impl Pack {
             },
         };
         let persona = without_comments(&persona);
-        let figure = (!about.figure.trim().is_empty()).then(|| dir.join(about.figure.trim())).filter(|p| p.is_file());
+        let figure = crate::store::is_inside(about.figure.trim()).then(|| dir.join(about.figure.trim())).filter(|p| p.is_file());
         let offers = offers_of(figure.as_deref(), &mut about, folder);
         let look = look_in(&dir);
         // Its own to change from its settings only where every file a change writes may be
         // written: the folder (a file is written beside itself and put in its place), pal.json,
         // and its persona's file if it has one.
-        let persona_file = Some(dir.join(about.persona.trim())).filter(|p| !about.persona.trim().is_empty() && p.is_file());
+        let persona_file = crate::store::is_inside(about.persona.trim()).then(|| dir.join(about.persona.trim())).filter(|p| p.is_file());
         let writable = may_write(&dir) && may_write(&about_path) && persona_file.as_deref().is_none_or(may_write);
         let mut pack = Pack { folder: folder.to_string(), dir, about, persona, figure, offers, look, writable, moves: 0, stamps: Vec::new() };
         pack.stamps = pack.stamps_now();
@@ -407,10 +429,10 @@ impl Pack {
             return self.figure.iter().cloned().collect();
         }
         let mut files = vec![self.dir.join("pal.json")];
-        if !self.about.persona.trim().is_empty() {
+        if crate::store::is_inside(self.about.persona.trim()) {
             files.push(self.dir.join(self.about.persona.trim()));
         }
-        if !self.about.figure.trim().is_empty() {
+        if crate::store::is_inside(self.about.figure.trim()) {
             files.push(self.dir.join(self.about.figure.trim()));
         }
         files
@@ -510,7 +532,7 @@ impl Pack {
             let file = if named.is_empty() {
                 Some("persona.md".to_string())
             } else {
-                self.dir.join(&named).is_file().then_some(named)
+                (crate::store::is_inside(&named) && self.dir.join(&named).is_file()).then_some(named)
             };
             match file {
                 Some(file) => {
@@ -1663,6 +1685,33 @@ mod tests {
         #[cfg(unix)]
         std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         dir
+    }
+
+    /// **A pal's files are in its folder** (the review of round 3B, 2026-12-23): its `pal.json` comes
+    /// from every machine, and the figure and persona it names were read, watched and -- the
+    /// persona, when its personality was changed in the settings -- written wherever they pointed.
+    #[test]
+    fn a_pals_figure_and_persona_are_files_in_its_folder_and_nowhere_else() {
+        let root = pals_root("inside");
+        let outside = root.join("secret.md");
+        std::fs::write(&outside, "Not the pal's.").unwrap();
+        installed(&root, "mira", &[("pal.json", r#"{"name": "Mira", "persona": "../secret.md", "figure": "../secret.md"}"#)]);
+        installed(&root, "bo", &[("pal.json", r#"{"name": "Bo", "persona": "words/persona.md"}"#)]);
+        std::fs::create_dir_all(root.join("bo/words")).unwrap();
+        std::fs::write(root.join("bo/words/persona.md"), "You are Bo.").unwrap();
+        // Outside its folder: no persona read from there, no figure.
+        assert!(Pack::load_at(&root, "mira").is_err(), "a persona outside its folder was taken");
+        installed(&root, "mira", &[("pal.json", r#"{"name": "Mira", "persona": "You are Mira, from ../ nowhere.", "figure": "../secret.md"}"#)]);
+        let mira = Pack::load_at(&root, "mira").unwrap();
+        assert!(mira.figure.is_none() && mira.files().iter().all(|f| f.starts_with(root.join("mira"))), "{:?}", mira.files());
+        // In a folder of its own folder, as ever.
+        assert_eq!(Pack::load_at(&root, "bo").unwrap().persona, "You are Bo.");
+        // And a name that can be no pal's folder is none.
+        for bad in ["..", "../mira", "mira/../bo"] {
+            assert!(Pack::load_at(&root, bad).is_err(), "{bad}");
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "Not the pal's.");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

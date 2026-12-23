@@ -126,15 +126,17 @@ fn one_line(text: &str, most: usize) -> String {
 }
 
 impl Memory {
-    /// The memory of the pal in `pals/<pal>/` -- of Spati, the built-in one, for none.
+    /// The memory of the pal in `pals/<pal>/` -- of Spati, the built-in one, for none -- and never
+    /// outside the pals' folder: of a name that can be no pal's folder, the built-in one's
+    /// (`crate::pack::dir_of`; what a device says with such a name is refused before this).
     pub fn of(pal: &str) -> Memory {
-        let pal = if pal.trim().is_empty() { crate::pack::BUILT_IN_FOLDER } else { pal.trim() };
+        let pal = if pal.trim().is_empty() || !crate::pack::is_folder(pal) { crate::pack::BUILT_IN_FOLDER } else { pal.trim() };
         // A test that has not named a folder of its own has no memory: never the buddy's.
         #[cfg(test)]
         if !store::kept_elsewhere() {
             return Memory { dir: std::env::current_exe().unwrap().with_extension("no-memory").join(pal) };
         }
-        Memory { dir: crate::pack::root().join(pal).join("memory") }
+        Memory { dir: crate::pack::dir_of(pal).join("memory") }
     }
 
     pub fn at(dir: &Path) -> Memory {

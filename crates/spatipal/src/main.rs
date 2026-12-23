@@ -1338,7 +1338,9 @@ impl Pal {
     /// deleted here** (round 3 of the review of 2026-12-22): a host that still had it showed it
     /// again, and it was written here again.
     fn take_chat(&mut self, chat: Chat) {
-        if chat.id.is_empty() {
+        // (An id that can be no file's name here is no chat's: `store::is_name`.)
+        if !store::is_name(&chat.id) {
+            log::warn!("a chat from a host whose id, {}, can be no file's name: not taken", store::named(&chat.id));
             return;
         }
         if deleted_here(&self.forgotten, &chat) {

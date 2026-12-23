@@ -54,6 +54,37 @@ pub fn folder() -> PathBuf {
     dir
 }
 
+/// The longest a name of SpatiPal's own files and folders may be, in bytes ([`is_name`]): with
+/// `.json` or `.part` after it, still a file's name (255 bytes at most, on the Deck's, the Beam
+/// Pro's and the Mac's file systems alike).
+pub const NAME_MOST: usize = 250;
+
+/// **Whether a name that comes from elsewhere -- over the link, from another machine's files, from
+/// the model -- may name a file or a folder of SpatiPal's** (the review of round 3B, 2026-12-23): a
+/// chat's id, which is its file's name in `chats/`, and a pal's folder in `pals/`. One name, in its
+/// folder and nowhere else: not empty, not `.` or `..`, no separator and no NUL in it, at most
+/// [`NAME_MOST`] bytes. A chat's id went into its file's path as it came: `Up::Forget` of `../x`
+/// deleted `x.json` beside the chats' folder, and a chat of such an id was kept there, on a host
+/// from a device and on a device from a host. Every id this code makes is one: [`Chat::new`]'s,
+/// [`Chat::of_task`]'s, and the everyday chat's of every pal there can be (`crate::pack::is_folder`).
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && name.len() <= NAME_MOST && !name.chars().any(|c| std::path::is_separator(c) || c == '\0')
+}
+
+/// Whether `path`, written in a file of SpatiPal's -- a pal's `pal.json` names its figure and its
+/// persona so -- is a place inside the folder it is read from: names ([`is_name`]) one in another,
+/// and no way up or out (no `..`, no root). Read as it is written: what the buddy linked there is
+/// theirs.
+pub fn is_inside(path: &str) -> bool {
+    let path = Path::new(path);
+    path.components().next().is_some() && path.components().all(|c| matches!(c, std::path::Component::Normal(name) if name.to_str().is_some_and(is_name)))
+}
+
+/// A name from elsewhere as the log has it: quoted, and not all of it if it is long.
+pub fn named(name: &str) -> String {
+    format!("{:?}", name.chars().take(60).collect::<String>())
+}
+
 /// Seconds since 1970: when things were said and are due.
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -368,13 +399,22 @@ impl Chat {
         Chat { id: format!("{at}-{:04x}-{nanos:08x}{n:x}", std::process::id() & 0xffff), pal: String::new(), title: String::new(), said: Vec::new(), updated: at }
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        write(&folder().join("chats").join(format!("{}.json", self.id)), &serde_json::to_string(self).map_err(|e| e.to_string())?)
+    /// The file of the chat `id`, in the chats' folder: none for an id that is no name there
+    /// ([`is_name`]) -- every path made of a chat's id is made here.
+    fn path(id: &str) -> Option<PathBuf> {
+        is_name(id).then(|| folder().join("chats").join(format!("{id}.json")))
     }
 
-    /// The chat as its file has it now: another machine may have gone on in it.
+    pub fn save(&self) -> Result<(), String> {
+        let path = Chat::path(&self.id).ok_or_else(|| format!("{} is no chat's id: not kept", named(&self.id)))?;
+        write(&path, &serde_json::to_string(self).map_err(|e| e.to_string())?)
+    }
+
+    /// The chat as its file has it now: another machine may have gone on in it. Only the chat the
+    /// file is named for: one that says another id inside is none.
     pub fn load(id: &str) -> Option<Chat> {
-        std::fs::read(folder().join("chats").join(format!("{id}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        let path = Chat::path(id)?;
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Chat>(&b).ok()).filter(|c| c.id == id)
     }
 
     /// Whether `other` (the file's) is newer than this: more said in it, or changed later.
@@ -397,7 +437,9 @@ impl Chat {
     }
 
     pub fn forget(&self) {
-        let _ = std::fs::remove_file(folder().join("chats").join(format!("{}.json", self.id)));
+        if let Some(path) = Chat::path(&self.id) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -422,15 +464,17 @@ pub fn quoted(text: &str) -> String {
     if private() { format!("({} characters, private)", text.chars().count()) } else { format!("{text:?}") }
 }
 
-/// Every chat, the most recent first.
+/// Every chat, the most recent first: each file's whose own id is its name ([`Chat::load`]).
 pub fn chats() -> Vec<Chat> {
     let mut all: Vec<Chat> = std::fs::read_dir(folder().join("chats"))
         .map(|entries| {
             entries
                 .flatten()
                 .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-                .filter_map(|e| std::fs::read(e.path()).ok())
-                .filter_map(|b| serde_json::from_slice::<Chat>(&b).ok())
+                .filter_map(|e| {
+                    let named = e.path().file_stem().and_then(|s| s.to_str()).map(str::to_string)?;
+                    std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Chat>(&b).ok()).filter(|c| c.id == named)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -863,6 +907,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// **Every id this code makes is a name in its folder, and nothing with a way out of it is**
+    /// (the review of round 3B, 2026-12-23): `chats/<id>.json` was made of whatever id came.
+    #[test]
+    fn every_id_this_code_makes_is_one_name_and_nothing_with_a_way_out_is() {
+        for _ in 0..20 {
+            assert!(is_name(&Chat::new().id));
+        }
+        for task in [0, 1, 42, u64::MAX] {
+            assert!(is_name(&Chat::of_task(task)), "{task}");
+        }
+        // The everyday chat of every pal there can be: the built-in one, and a folder of any name a
+        // pal's may have -- the longest of them too.
+        let long = "\u{e4}".repeat(122);
+        let longest = "x".repeat(NAME_MOST - "main-".len());
+        for pal in ["", "  ", "mira", "Mira Rose", "Ünïcødé", "a.b", ".hidden", "tiva-2", "\u{1f388}", "with:colon", "back\\slash", &long, &longest] {
+            assert!(crate::pack::is_folder(pal), "{pal:?}");
+            assert!(is_name(&crate::topics::main_id(pal)), "{pal:?}");
+        }
+        // A name with a way out of its folder, or that is no file's at all: refused.
+        let over = "x".repeat(NAME_MOST + 1);
+        for bad in ["", ".", "..", "../x", "a/b", "/etc", "x/", "x\0y", &over] {
+            assert!(!is_name(bad), "{bad:?}");
+        }
+        for bad in [".", "..", "../x", "a/b", "../../outside", "x\0y", &"x".repeat(NAME_MOST - "main-".len() + 1)] {
+            assert!(!crate::pack::is_folder(bad), "{bad:?}");
+        }
+        assert!(Chat::path("../x").is_none() && Chat::path("..").is_none() && Chat::path("a/b").is_none());
+        // (No file is made, read or deleted here: `Chat::path` alone. The service's tests keep, read
+        // and forget, in a folder of their own.)
+    }
+
     #[test]
     fn chats_begun_in_the_same_second_have_their_own_files() {
         let ids: std::collections::HashSet<String> = (0..50).map(|_| Chat::new().id).collect();
@@ -975,5 +1050,6 @@ pub fn characters() -> Vec<String> {
 /// Where a character's file is, for the room to load: none for the built-in one, which the room
 /// makes by itself.
 pub fn character_path(name: &str) -> Option<PathBuf> {
-    (name != BUILT_IN).then(|| folder().join("characters").join(name)).filter(|p| p.is_file())
+    // (A name in the settings, which come from every machine: one in that folder, [`is_name`].)
+    (name != BUILT_IN && is_name(name)).then(|| folder().join("characters").join(name)).filter(|p| p.is_file())
 }
