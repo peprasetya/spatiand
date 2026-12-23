@@ -46,13 +46,25 @@ fn main() -> Result<(), String> {
     let mut stereo = false;
     let started = Instant::now();
     let mut last: Option<HeadPose> = None;
+    // Its frames and pictures, said every five seconds (for the rig: put away, its frames come on
+    // and nothing is drawn).
+    let (mut frames, mut pictures, mut counted) = (0u32, 0u32, Instant::now());
 
     loop {
         let mut draw = false;
+        if counted.elapsed() >= Duration::from_secs(5) {
+            log::info!("poses: {frames} frames, {pictures} pictures in {:.1} s{}", counted.elapsed().as_secs_f32(), if app.away(window) { ", away" } else { "" });
+            (frames, pictures, counted) = (0, 0, Instant::now());
+        }
         for event in app.wait(Some(Duration::from_millis(100)))? {
+            if matches!(event, Event::Frame { .. }) {
+                frames += 1;
+            }
             match event {
                 Event::CloseRequested { .. } | Event::Quit { .. } => return Ok(()),
-                Event::Ready { .. } | Event::Frame { .. } => draw = true,
+                // And brought back from being put away, at once: while it was away its frames
+                // came on, each drawn as nothing (`App::draw`).
+                Event::Ready { .. } | Event::Frame { .. } | Event::Away { away: false, .. } => draw = true,
                 Event::Poses { available } => {
                     // Two eyes of the application's own while there is a head to draw them
                     // from; a flat window while there is not.
@@ -112,6 +124,7 @@ fn main() -> Result<(), String> {
                 }
             })?;
             if drawn {
+                pictures += 1;
                 seen.drawn += 1;
                 if let Some(pose) = &pose {
                     seen.note(pose);

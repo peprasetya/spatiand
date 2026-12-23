@@ -82,6 +82,13 @@ pub(crate) struct Window {
     configured: bool,
     /// The size the compositor last asked for, waiting for the configure that settles it.
     asked: Option<(i32, i32)>,
+    /// The room has put the window away (xdg-shell's toplevel state `suspended`), as of the
+    /// configure that said so: nothing it draws is seen ([`Wire::is_away`]).
+    away: bool,
+    /// What the toplevel's last configure said of it, until its `xdg_surface.configure` settles it.
+    told_away: bool,
+    /// The size the window is in the room where that is not its picture's ([`Wire::set_shape`]).
+    shape: Option<(u32, u32)>,
     shm: Vec<ShmBuffer>,
     placeholder: Option<Placeholder>,
     /// Buffers made from a GPU's pictures and still the compositor's: by key.
@@ -465,6 +472,9 @@ impl Wire {
                 viewport: None,
                 configured: false,
                 asked: None,
+                away: false,
+                told_away: false,
+                shape: None,
                 shm: Vec::new(),
                 placeholder: None,
                 foreign: HashMap::new(),
@@ -519,6 +529,16 @@ impl Wire {
 
     pub(crate) fn is_ready(&self, id: WindowId) -> bool {
         self.windows.get(&id).is_some_and(|w| w.configured)
+    }
+
+    /// Whether the room has put the window away: see [`crate::Event::Away`].
+    pub(crate) fn is_away(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|w| w.away)
+    }
+
+    /// The size the window is in the room where it is not its picture's ([`Wire::set_shape`]).
+    pub(crate) fn shape_of(&self, id: WindowId) -> Option<(u32, u32)> {
+        self.windows.get(&id).and_then(|w| w.shape)
     }
 
     pub(crate) fn set_title(&mut self, id: WindowId, title: &str) {
@@ -694,11 +714,13 @@ impl Wire {
             Some((width, height)) => {
                 let viewport = window.viewport.get_or_insert_with(|| viewporter.get_viewport(&window.surface, &self.handle, ()));
                 viewport.set_destination(width.max(1) as i32, height.max(1) as i32);
+                window.shape = Some((width.max(1), height.max(1)));
             }
             None => {
                 if let Some(viewport) = window.viewport.take() {
                     viewport.destroy();
                 }
+                window.shape = None;
             }
         }
     }
@@ -1435,25 +1457,89 @@ impl Dispatch<xdg_surface::XdgSurface, WindowId> for Wire {
             surface.ack_configure(serial);
             let Some(window) = state.windows.get_mut(id) else { return };
             let asked = window.asked.take().map(|(w, h)| (w as u32, h as u32));
-            if !std::mem::replace(&mut window.configured, true) {
-                // The first is only the compositor's opening suggestion for a window it knows
-                // nothing about yet: passed on as that, for an application with no better idea.
-                state.events.push(Event::Ready { window: *id, suggested: asked });
-            } else if let Some((width, height)) = asked {
-                state.events.push(Event::Resized { window: *id, width, height });
-            }
+            let first = !std::mem::replace(&mut window.configured, true);
+            let was_away = std::mem::replace(&mut window.away, window.told_away);
+            state.events.extend(configured(*id, first, asked, was_away, window.away));
         }
+    }
+}
+
+/// What a configure, settled by its `xdg_surface.configure`, says to the application: the first
+/// is the window's [`Event::Ready`], with the room's opening suggestion for a window it knows
+/// nothing about yet (passed on as that, for an application with no better idea); a later one's
+/// size is a size asked for ([`Event::Resized`], left out by [`crate::App::wait`] where it is the
+/// size the window is); and the window put away or brought back ([`Event::Away`]), after the size
+/// it is to be drawn at. A window put away before its first configure is ready, and away.
+fn configured(id: WindowId, first: bool, asked: Option<(u32, u32)>, was_away: bool, away: bool) -> Vec<Event> {
+    let mut events = Vec::new();
+    if first {
+        events.push(Event::Ready { window: id, suggested: asked });
+    } else if let Some((width, height)) = asked {
+        events.push(Event::Resized { window: id, width, height });
+    }
+    if away != was_away {
+        events.push(Event::Away { window: id, away });
+    }
+    events
+}
+
+/// Whether a toplevel's configure says the window is put away: xdg-shell's state `suspended`
+/// (version 6), among the states as the protocol sends them, each a 32-bit number.
+fn says_suspended(states: &[u8]) -> bool {
+    let suspended = u32::from(xdg_toplevel::State::Suspended);
+    states.chunks_exact(4).any(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]) == suspended)
+}
+
+#[cfg(test)]
+mod configure_tests {
+    use super::{configured, says_suspended};
+    use crate::{Event, WindowId};
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
+
+    fn states(of: &[State]) -> Vec<u8> {
+        of.iter().flat_map(|s| u32::from(*s).to_ne_bytes()).collect()
+    }
+
+    #[test]
+    fn a_configure_that_says_suspended_is_a_window_put_away() {
+        assert!(says_suspended(&states(&[State::Activated, State::Suspended])));
+        assert!(says_suspended(&states(&[State::Suspended])));
+        assert!(!says_suspended(&states(&[State::Activated, State::Fullscreen])));
+        assert!(!says_suspended(&[]));
+    }
+
+    #[test]
+    fn put_away_and_brought_back_are_said_once_each_after_the_size() {
+        let w = WindowId(3);
+        assert_eq!(configured(w, false, None, false, true), [Event::Away { window: w, away: true }]);
+        // Told again it is away (another state changed meanwhile): nothing more.
+        assert!(configured(w, false, None, true, true).is_empty());
+        assert_eq!(
+            configured(w, false, Some((800, 500)), true, false),
+            [Event::Resized { window: w, width: 800, height: 500 }, Event::Away { window: w, away: false }]
+        );
+    }
+
+    #[test]
+    fn a_window_put_away_before_its_first_configure_is_ready_and_away() {
+        let w = WindowId(1);
+        assert_eq!(configured(w, true, Some((1280, 800)), false, false), [Event::Ready { window: w, suggested: Some((1280, 800)) }]);
+        assert_eq!(
+            configured(w, true, Some((1280, 800)), false, true),
+            [Event::Ready { window: w, suggested: Some((1280, 800)) }, Event::Away { window: w, away: true }]
+        );
     }
 }
 
 impl Dispatch<xdg_toplevel::XdgToplevel, WindowId> for Wire {
     fn event(state: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, id: &WindowId, _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => {
-                if width > 0 && height > 0 {
-                    if let Some(window) = state.windows.get_mut(id) {
+            xdg_toplevel::Event::Configure { width, height, states } => {
+                if let Some(window) = state.windows.get_mut(id) {
+                    if width > 0 && height > 0 {
                         window.asked = Some((width, height));
                     }
+                    window.told_away = says_suspended(&states);
                 }
             }
             xdg_toplevel::Event::Close => state.events.push(Event::CloseRequested { window: *id }),

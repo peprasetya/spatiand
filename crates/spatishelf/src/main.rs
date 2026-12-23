@@ -3114,7 +3114,11 @@ impl Shelf {
         if self.in_flight.is_some() {
             return Some(TabFlight::WAKE);
         }
-        let animating = self.wins().any(|w| w.tabs.iter().any(|t| matches!(t.state, State::Loading(_)) || !t.doing.is_empty()) || w.waiting());
+        // A folder loading and something being done are drawn as they go, but for nobody in a
+        // window put away (`Event::Away`): the work is the tabs' and the long jobs', whose word
+        // wakes the loop itself, and it goes on.
+        let away = |w: &Win| self.app.as_ref().is_some_and(|app| app.away(w.window));
+        let animating = self.wins().any(|w| (!away(w) && w.tabs.iter().any(|t| matches!(t.state, State::Loading(_)) || !t.doing.is_empty())) || w.waiting());
         if animating {
             return Some(Duration::from_millis(33));
         }

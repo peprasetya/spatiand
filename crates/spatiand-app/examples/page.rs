@@ -335,6 +335,8 @@ fn main() -> Result<(), String> {
                     app.resize(window, (width, height));
                     drawn = false;
                 }
+                // Brought back from being put away: drawn at once.
+                Event::Away { away: false, .. } => drawn = false,
                 Event::Describe { window: asked } => {
                     let page = page.lock().unwrap();
                     app.describe(asked, &Description { kind: "web".into(), app: "SpatiMesh".into(), title: page.title.clone(), text: "Create your account".into(), directory: page.url.clone(), ..Default::default() });

@@ -701,6 +701,21 @@ impl Reel {
                     playing.focus(*focused);
                 }
             }
+            // Back from being put away: drawn at once as it is now (marked below). While it was
+            // away a film played on -- its pictures taken from the decoder at their time, so that
+            // the reader reads on and the sound with it -- and only nothing was painted.
+            Event::Away { window, away } => {
+                if let Some((playing, _)) = self.playing.as_mut() {
+                    // Where the film is as its window goes and comes back: that it played on, unseen.
+                    if *window == self.window {
+                        let at = playing.player().position();
+                        log::info!("{}: its window {} at {at:.1} s", playing.name, if *away { "is put away" } else { "is back" });
+                    }
+                    if !*away {
+                        playing.shown_again(*window);
+                    }
+                }
+            }
             Event::Hands => {
                 if let Some((playing, _)) = self.playing.as_mut() {
                     playing.hands();
@@ -840,7 +855,9 @@ impl Reel {
             // due, or nothing: the threads wake the loop when they bring something back (`Work`).
             let wait = match self.playing.as_ref() {
                 Some((playing, _)) => playing.next_wake(),
-                None if self.screen.animating() => Some(Duration::from_millis(33)),
+                // A list loading moves by itself, for nobody while the window is put away: what it
+                // waits for wakes the loop itself (`Work`).
+                None if self.screen.animating() && !self.app.away(self.window) => Some(Duration::from_millis(33)),
                 None => self.screen.next_wake(),
             };
             for event in self.app.wait(wait)? {

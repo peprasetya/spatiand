@@ -251,6 +251,8 @@ pub struct Playing {
     /// The film's own surface while it is the sky.
     sky: Option<WindowId>,
     sky_refused: bool,
+    /// The sky is back from being put away, and to be drawn as the film is now.
+    sky_again: bool,
     /// How large the buddy has made the film's window, of [`WINDOW`]: 1 until they resize it.
     pub scale: f32,
     /// The scale the window was last arranged at (1 for the controls alone): what is drawn
@@ -416,6 +418,7 @@ impl Playing {
             // `SPATIREEL_SKY=off` keeps a sphere in the window even in the room, to be looked
             // about in by hand.
             sky_refused: std::env::var("SPATIREEL_SKY").as_deref() == Ok("off"),
+            sky_again: false,
             scale: 1.0,
             arranged_scale: 1.0,
             skipping: None,
@@ -502,6 +505,16 @@ impl Playing {
     pub fn sky_was_refused(&mut self) {
         self.sky_refused = true;
         self.dirty = true;
+    }
+
+    /// One of the film's windows is back from being put away (`Event::Away`): drawn at once, the
+    /// film as it is now -- the sky too, which is otherwise drawn only for a new picture, and a
+    /// paused film moved meanwhile (a media key) has none to come.
+    pub fn shown_again(&mut self, window: WindowId) {
+        self.dirty = true;
+        if self.sky == Some(window) {
+            self.sky_again = true;
+        }
     }
 
     fn controls_shown(&self) -> bool {
@@ -777,7 +790,7 @@ impl Playing {
         // front of the buddy. The window is the controls, which fade when left alone: the
         // words are not drawn there (they were drawn nowhere).
         if let (Some(sky), Staging::Sky { half, eyes }) = (self.sky, staging) {
-            if new || !self.screen.has_picture() || words_changed {
+            if new || !self.screen.has_picture() || words_changed || std::mem::take(&mut self.sky_again) {
                 let this = &mut *self;
                 app.draw(sky, |gl, size| {
                     if let Some(picture) = picture.as_ref() {

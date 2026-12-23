@@ -40,6 +40,11 @@ fn main() -> Result<(), String> {
                     app.resize(window, (width, height));
                     drawn = false;
                 }
+                // Brought back from being put away: drawn at once, as it is now.
+                Event::Away { away, .. } => {
+                    log::info!("notepad: {}", if away { "put away" } else { "brought back" });
+                    drawn = away;
+                }
                 Event::Key { key, pressed: true, text: typed, .. } => match key {
                     Key::Backspace => changed |= text.pop().is_some(),
                     Key::Enter => {

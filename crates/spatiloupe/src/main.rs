@@ -1165,12 +1165,18 @@ impl Loupe {
     /// carousel letting go, a copy to look at again, the folder's change to be listed (at most once
     /// a second), SpatiMesh given up on -- or, with none, until something happens. What happens
     /// wakes it: the room, and every worker, fetch, send and watcher through `Tell`.
+    ///
+    /// **Put away** (`Event::Away`), nothing moves for anybody: no frame is woken for -- a moving
+    /// picture's, an object turning or playing a motion, a fade, the dots, the carousel's slide --
+    /// and what moves stands until the window is back, then goes on from there. What is due
+    /// besides drawing still wakes it.
     fn next_wait(&self) -> Option<Duration> {
         let now = Instant::now();
-        let animating = self.view.as_ref().map_or(self.folder.animating(), |v| v.animating());
+        let away = self.app.away(self.window);
+        let animating = !away && self.view.as_ref().map_or(self.folder.animating(), |v| v.animating());
         let frame = animating.then(|| Duration::from_millis(16));
         let next = match self.view.as_ref() {
-            Some(view) => view.next_wake(),
+            Some(view) => view.next_wake(away),
             None => self.folder.next_wake(),
         };
         let next = next.map(|n| n.max(Duration::from_millis(4)));

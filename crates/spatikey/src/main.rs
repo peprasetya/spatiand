@@ -993,11 +993,15 @@ impl SpatiKey {
     /// the Mac, for being added, for devices asking -- or a line said going; else until something
     /// happens: the room, or an answer from the asking thread (which wakes it). It woke four times
     /// a second for as long as it ran (the owner, 2026-12-08: checks on events, nothing on a timer).
+    ///
+    /// Put away (`Event::Away`), its screen is seen by nobody: neither the frames of what is
+    /// waited for nor a code's count are woken for, and what `tick` does with time still is.
     fn next_wait(&self) -> Option<Duration> {
-        if self.animating() {
+        let away = self.app.away(self.window);
+        if self.animating() && !away {
             return Some(Duration::from_millis(33));
         }
-        if self.screen.ticking() {
+        if self.screen.ticking() && !away {
             return Some(Duration::from_millis(250));
         }
         let now = Instant::now();

@@ -178,6 +178,11 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               draws at once: put away from its menu, shown by the assistant, then put away and
               brought back as its application is the room and no longer; a client of xdg_wm_base 5
               is told nothing and draws on
+    appsaway  Spatiand's own applications and the SDK's examples, put away and brought back by the
+              assistant: each told it is away draws nothing while what it does besides goes on (a
+              film plays on, SpatiPal asked by voice answers, a frame loop turns), and draws at once
+              when it is back; each program's processor time on show, away and back (SPP_OWN=<folder>
+              runs another build's applications: master's, for a before)
     sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
               Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
@@ -1383,6 +1388,18 @@ def main():
                 # (crates/spatiand/examples/sight-probe.rs).
                 lines.append(f'env -u SPATIAND_ASSIST_KEY "{target}/examples/sight-probe" {client[6:]} 2>>"{out}/{name}-sight.log" &')
                 lines.append("sleep 0.7")
+            elif client.startswith("own:"):
+                # "own:<program>[|<argument>|NAME=value...]": one of Spatiand's own applications, or
+                # an SDK example (`examples/<name>`), with those arguments and that environment, its
+                # log in <case>-<program>.log. SPP_OWN=<folder>: that folder's programs instead (the
+                # applications of another build -- master's, for a before).
+                program, *more = client[4:].split("|")
+                named = lambda m: re.match(r"^[A-Z][A-Z_]*=", m)
+                path = os.path.join(os.environ["SPP_OWN"], os.path.basename(program)) if os.environ.get("SPP_OWN") else os.path.join(target, program)
+                given = " ".join(f"'{m}'" for m in more if named(m))
+                arguments = " ".join(f"'{m}'" for m in more if not named(m))
+                lines.append(f'env -u SPATIAND_ASSIST_KEY {given} "{path}" {arguments} 2>>"{out}/{name}-{os.path.basename(program)}.log" &')
+                lines.append("sleep 1.5")
             elif client == "page" or client.startswith("page|"):
                 # "page", or "page|NAME=value|...": the made-up page, with that environment.
                 given = " ".join(f"'{pair}'" for pair in client.split("|")[1:])
@@ -3491,6 +3508,116 @@ def main():
         last = [json.loads(l.split("places: ", 1)[1]) for l in room if l.startswith("places: ")]
         shown = {w["title"]: w["hidden"] for w in (last[-1] if last else [])}
         check(f"awayback: a and old are on show at the end ({shown})", shown.get("sight away a") is False and shown.get("sight away old") is False)
+
+    # ---- appsaway: Spatiand's own applications and the SDK's examples put away and brought back
+    # (spatiand-app's `Event::Away`): told they are away (xdg_toplevel `suspended`), they draw
+    # nothing -- each window's count of pictures stands (the test room's `drawn`) -- while what they
+    # do besides drawing goes on: SpatiReel's film plays on (where it is, said by SpatiReel as its
+    # window goes and comes), SpatiPal, put away with the rest, is asked by voice
+    # (SPATIPAL_TEST_HEARD) and answers, and the poses example's frames, which its loop turns on,
+    # keep coming. Brought back by the assistant, each draws at once ("drew again N ms"). Each
+    # program's processor time on show, away and back, from /proc. SPP_OWN=<folder> (and SPP_BIN)
+    # run another build's applications instead: master's, for the before.
+    if want("appsaway"):
+        made = os.path.join(work, "appsaway-media")
+        os.makedirs(os.path.join(made, "folder"), exist_ok=True)
+        film, moving = os.path.join(made, "Away film.mp4"), os.path.join(made, "folder", "moving.gif")
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                            "-t", "240", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac", "-b:a", "64k", "-shortest", film], check=False)
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10", "-t", "3", moving], check=False)
+        check(f"appsaway: a film with sound and a moving picture made up for it ({ffmpeg})", os.path.exists(film) and os.path.exists(moving))
+        # (program, the word it is known by in the room's note and its log, how it is started)
+        apps = [("spatireel", f"own:spatireel|{film}"), ("spatiloupe", f"own:spatiloupe|{moving}"), ("spatishelf", f"own:spatishelf|{made}/folder"),
+                ("spatiquill", "quill"), ("spatikey", "own:spatikey"), ("choose", f"own:spatiand-choose|--dir|{made}/folder"),
+                ("notepad", "own:examples/notepad|NOTEPAD_TITLE=Notepad away"), ("poses", "own:examples/poses"), ("spatipal", None)]
+        pipe = heard_pipe("appsaway")
+        marks = []
+
+        def cpu(home):
+            """Each program's processor time so far, in ticks, every process of it with this home."""
+            used = {}
+            for pid in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    if f"HOME={home}".encode() not in open(f"/proc/{pid}/environ", "rb").read().split(b"\0"):
+                        continue
+                    stat = open(f"/proc/{pid}/stat").read()
+                    comm, fields = stat[stat.index("(") + 1:stat.rindex(")")], stat[stat.rindex(")") + 2:].split()
+                    used[comm] = used.get(comm, 0) + int(fields[11]) + int(fields[12])
+                except (OSError, ValueError, IndexError):
+                    pass
+            return used
+
+        def away_and_back(c):
+            """Each `drawn` the room logs, marked with the time and every program's processor time;
+            SpatiPal asked by voice once its window is away and the turn that put the windows away
+            is over (the room waits for that: `ask_then`), and every window asked back once the room
+            has counted the pictures drawn away."""
+            threading.Thread(target=answers_marked, args=(c, "appsaway", "put every window away"), daemon=True).start()
+            asked = back = False
+            until = time.time() + 400
+            while time.time() < until and c["room"].poll() is None:
+                text = open(c["log"], errors="replace").read()
+                if text.count("] drawn: ") > len(marks):
+                    marks.append((time.time(), cpu(c["home"])))
+                if not asked and len(marks) >= 3 and re.search(r'"Spati[^"]*" is told it is away', text):
+                    tell_heard(pipe, "asked:what is two and two")
+                    asked = True
+                if not back and len(marks) >= 4:
+                    tell_heard(pipe, "asked:bring every window back")
+                    back = True
+                time.sleep(0.1)
+
+        def numbered(m, word):
+            """The number of the window the room's note names by `word`, if it names one (0 is a number)."""
+            return next((n for n, (app, title) in sorted(windows_in(m).items()) if word in (app + " " + title).lower()), None)
+
+        every = lambda m, act: [call("window", action=act, window=n) for word, _ in apps for n in [numbered(m, word)] if n is not None]
+        steps = start + ["wait:20", "drawn", "wait:10", "drawn"] + ask_then("appsaway", "put every window away") + ["drawn", "wait:14", "drawn", "wait:12", "drawn", "wait:10", "drawn", "places"]
+        script = [lambda m: every(m, "hide"), next_round(lambda m: [("text", "They are all put away.")]), lambda m: [("text", "Four.")],
+                  lambda m: every(m, "show"), next_round(lambda m: [("text", "Every window is back.")])]
+        run("appsaway", steps, script=script, clients=tuple(how for _, how in apps if how), pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=away_and_back)
+        r = results["appsaway"]
+        room = [l.split("] ", 1)[-1] for l in r["room"].splitlines()]
+        drawn = [json.loads(l.split("drawn: ", 1)[1]) for l in room if l.startswith("drawn: ")]
+        print(f"      (the room said: {[l for l in room if any(w in l for w in (' is told ', 'drew again'))]})")
+        print(f"      (drawn: {[{w['title'][:24]: (w['pictures'], round(w['seconds'] or 0, 1), 'A' if w['away'] else '') for w in d} for d in drawn]})")
+        titles = sorted({w["title"] for d in drawn for w in d})
+
+        def counted(phase):
+            """Each window's pictures in a `drawn`'s span, and whether it was away then."""
+            return {w["title"]: (w["pictures"], w["seconds"], w["away"]) for w in (drawn[phase] if len(drawn) > phase else [])}
+
+        shown, away, after = counted(1), counted(3), counted(5)
+        check(f"appsaway: every window is told it is away and draws nothing while it is ({ {t: away.get(t) for t in titles} })",
+              len(away) >= len(apps) and all(a for _, _, a in away.values()) and all(n == 0 for n, _, _ in away.values()))
+        check(f"appsaway: and is back, on show, after ({ {t: after.get(t) for t in titles} })", len(after) >= len(apps) and not any(a for _, _, a in after.values()))
+        again = {m.group(1): int(m.group(2)) for l in room for m in [re.search(r'^"(.*)" drew again (\d+) ms after', l)] if m}
+        check(f"appsaway: each draws at once when it is back ({again})", len(again) >= len(apps) - 1 and all(ms < 1000 for ms in again.values()))
+        # SpatiReel's film: where it was as its window went and came, by SpatiReel's own clock.
+        reel = [(l[1:20], float(m.group(2))) for l in open(os.path.join(out, "appsaway-spatireel.log"), errors="replace").read().splitlines()
+                for m in [re.search(r"its window (is put away|is back) at ([\d.]+) s", l)] if m]
+        if len(reel) >= 2:
+            span = (time.mktime(time.strptime(reel[1][0], "%Y-%m-%dT%H:%M:%S")) - time.mktime(time.strptime(reel[0][0], "%Y-%m-%dT%H:%M:%S")))
+            check(f"appsaway: SpatiReel's film played on while it was away, a second a second ({reel}: {reel[1][1] - reel[0][1]:.1f} s of the film in {span:.0f} s)",
+                  span > 0 and abs((reel[1][1] - reel[0][1]) - span) <= 2.0)
+        else:
+            check(f"appsaway: SpatiReel said where its film was as it went and came ({reel})", False)
+        said = [s.get("text", "") for s in r["said"] if s.get("role") == "assistant"]
+        heard = [l for l in r["pal"].splitlines() if "test: heard" in l]
+        check(f"appsaway: SpatiPal, put away, was asked by voice and answered ({heard}; {said})", any("two and two" in l for l in heard) and "Four." in said)
+        poses = [l.split("] ", 1)[-1] for l in open(os.path.join(out, "appsaway-poses.log"), errors="replace").read().splitlines() if "poses: " in l and " frames, " in l]
+        check(f"appsaway: the poses example's frames came on while it was away, and it drew nothing ({poses})",
+              any(l.endswith(", away") and not l.startswith("poses: 0 frames") and " 0 pictures" in l for l in poses))
+        # Processor time, each span's own, as each `drawn` marked it: on show, away, back.
+        def share(a, b):
+            if len(marks) <= b:
+                return {}
+            (ta, ca), (tb, cb) = marks[a], marks[b]
+            tick = os.sysconf("SC_CLK_TCK")
+            return {k: round(100 * (cb.get(k, 0) - ca.get(k, 0)) / tick / (tb - ta), 1) for k in sorted(cb) if k in ca}
+        print(f"      (processor, % of a core: on show {share(0, 1)}; away {share(2, 3)}; back {share(4, 5)})")
 
     # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
     # test's own (its own home and ports) starts the made-up window, encodes it, and the room

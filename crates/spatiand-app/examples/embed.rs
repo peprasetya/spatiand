@@ -110,6 +110,12 @@ fn host() -> Result<(), String> {
                     }
                     fill(&mut app, window, BLUE);
                 }
+                Event::Away { away, .. } => {
+                    log::info!("host: {}", if away { "put away" } else { "brought back" });
+                    if !away {
+                        fill(&mut app, window, BLUE);
+                    }
+                }
                 Event::EmbedAttached { .. } => log::info!("host: a window is inside the place"),
                 Event::EmbedDetached { .. } => log::info!("host: the window inside has gone"),
                 Event::EmbedMessage { embed: place, message, .. } => {
@@ -142,6 +148,7 @@ fn old_spatimesh() -> Result<(), String> {
                     app.resize(window, (width, height));
                     fill(&mut app, window, GREEN);
                 }
+                Event::Away { away: false, .. } => fill(&mut app, window, GREEN),
                 Event::CloseRequested { .. } | Event::Quit { .. } => return Ok(()),
                 _ => {}
             }
@@ -168,6 +175,13 @@ fn inside() -> Result<(), String> {
                 Event::Key { pressed: true, code, .. } => {
                     log::info!("inside: a key ({code})");
                     app.post_to_host(window, &format!("key {code}"));
+                }
+                // Away with the window whose place it is in, and back with it.
+                Event::Away { away, .. } => {
+                    log::info!("inside: {}", if away { "put away" } else { "brought back" });
+                    if !away {
+                        fill(&mut app, window, colour);
+                    }
                 }
                 Event::Button { pressed: true, .. } => log::info!("inside: a press"),
                 Event::Focus { focused, .. } => log::info!("inside: keyboard {}", if focused { "here" } else { "gone" }),

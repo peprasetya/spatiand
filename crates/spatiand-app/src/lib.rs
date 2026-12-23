@@ -34,6 +34,10 @@
 //! the room's poses ([`App::ask_poses`]), reads the newest just before it draws ([`App::pose`])
 //! and says which it drew from ([`App::set_frame_pose`]): see [`pose`].
 //!
+//! **Put away.** A window the room puts away is drawn for nobody: [`Event::Away`] says so and
+//! [`App::away`] asks it. Meanwhile drawing paints nothing and sends nothing, and everything
+//! else goes on; brought back, a window is drawn at once as it is then.
+//!
 //! [`ui`] is the room's own look as widgets: what the launcher and the settings are drawn
 //! with, for an application's lists, grids and fields. [`live_text`] is the text in a picture,
 //! read by hemera, chosen, copied and translated as text.
@@ -223,7 +227,18 @@ pub enum Event {
     /// it knows nothing about, for an application with no idea of its own.
     Ready { window: WindowId, suggested: Option<(u32, u32)> },
     /// The buddy resized a window: draw it at this size, or at the nearest the content allows.
+    /// Never the size the window already is: the room says a window's size with everything else
+    /// it says of it (the keyboard, being put away), and that is no resize.
     Resized { window: WindowId, width: u32, height: u32 },
+    /// The room put the window away -- hidden from its menu or the window list, or as the other
+    /// window of an application that is the room -- or brought it back: xdg-shell's toplevel
+    /// state `suspended`. While it is away nothing drawn is seen, so nothing is drawn:
+    /// [`App::draw`] paints nothing and [`App::show_pixels`] fills nothing, and neither sends a
+    /// picture. What the application does besides drawing goes on -- its sound, its work, its
+    /// answers -- and so do the frame callbacks it asks for ([`App::ask_frame`]). **Brought
+    /// back, draw it at once as it is now**: an application that draws only when something
+    /// changed draws on this. [`App::away`] says it at any time.
+    Away { window: WindowId, away: bool },
     /// The buddy closed a window. It stays until the application closes it.
     CloseRequested { window: WindowId },
     /// The buddy asked the application to quit, in this window: Command-Q, Control-Q
@@ -320,6 +335,7 @@ impl Event {
             | Event::EyeSize { .. } => None,
             Event::Ready { window, .. }
             | Event::Resized { window, .. }
+            | Event::Away { window, .. }
             | Event::CloseRequested { window }
             | Event::Quit { window }
             | Event::Frame { window, .. }
@@ -451,6 +467,12 @@ impl App {
 
     pub fn size(&self, window: WindowId) -> (u32, u32) {
         self.windows.get(&window).map_or((0, 0), |w| w.0)
+    }
+
+    /// Whether the room has put the window away, and nothing drawn for it is seen: see
+    /// [`Event::Away`].
+    pub fn away(&self, window: WindowId) -> bool {
+        self.wire.is_away(window)
     }
 
     /// Change the size of a window's picture, which takes effect with the next one drawn.
@@ -821,9 +843,17 @@ impl App {
     /// viewport set, and the picture's size. **Row 0 is the top**: use a projection with y
     /// downwards, as [`ui::Painter`] does.
     ///
-    /// Does nothing, and says so with `false`, before the window is [`Event::Ready`].
+    /// Does nothing, and says so with `false`, before the window is [`Event::Ready`]; and while
+    /// it is away ([`Event::Away`]), paints nothing (`paint` is not called) and sends no picture,
+    /// saying so with `false` too -- but what was said of the window takes effect, with a commit
+    /// of its own, and so a frame callback asked for comes: it comes only after a commit, and a
+    /// loop that turns on [`Event::Frame`] turns on.
     pub fn draw(&mut self, window: WindowId, paint: impl FnOnce(&Gl, (u32, u32))) -> Result<bool, String> {
         if !self.wire.is_ready(window) {
+            return Ok(false);
+        }
+        if self.wire.is_away(window) {
+            self.wire.commit(window);
             return Ok(false);
         }
         self.gl()?;
@@ -843,8 +873,14 @@ impl App {
     }
 
     /// Show a picture drawn in ordinary memory: `fill` is given `size.0 * size.1 * 4` bytes,
-    /// blue, green, red, alpha, colour already multiplied by alpha, top row first.
+    /// blue, green, red, alpha, colour already multiplied by alpha, top row first. While the
+    /// window is away ([`Event::Away`]) nothing is filled or sent, and the window is committed
+    /// as [`App::draw`] commits it.
     pub fn show_pixels(&mut self, window: WindowId, fill: impl FnOnce(&mut [u8])) -> Result<(), String> {
+        if self.wire.is_away(window) {
+            self.wire.commit(window);
+            return Ok(());
+        }
         let size = self.size(window);
         self.wire.show_pixels(window, size, fill)
     }
@@ -986,7 +1022,8 @@ impl App {
         wire::pump(&mut self.wire, &mut self.queue, wake.map(|at| at.saturating_duration_since(now)), &self.watched)?;
         self.woken.drain();
         self.wire.repeat(Instant::now());
-        let mut events = std::mem::take(&mut self.wire.events);
+        let events = std::mem::take(&mut self.wire.events);
+        let mut events = sizes_asked_anew(events, |window| self.wire.shape_of(window).or_else(|| self.windows.get(&window).map(|w| w.0)));
         let changed = self.settings.as_ref().is_some_and(|s| s.changed());
         let due = self.look_checked.elapsed() >= look::EVERY;
         if changed || due {
@@ -1000,6 +1037,50 @@ impl App {
             }
         }
         Ok(events)
+    }
+}
+
+/// `events` without the resizes to the size a window already is: the room says a window's size
+/// with whatever else it says of it -- the keyboard gone to another window, the window put away
+/// -- and a `Resized` of its own size had it drawn again for nothing. `size` is the size a window
+/// is in the room, its shape where it has one ([`App::set_shape`]); each resize kept is the size
+/// it is from then, for the next.
+fn sizes_asked_anew(events: Vec<Event>, size: impl Fn(WindowId) -> Option<(u32, u32)>) -> Vec<Event> {
+    let mut is: HashMap<WindowId, Option<(u32, u32)>> = HashMap::new();
+    events
+        .into_iter()
+        .filter(|event| {
+            let Event::Resized { window, width, height } = *event else { return true };
+            let now = is.entry(window).or_insert_with(|| size(window));
+            if *now == Some((width, height)) {
+                return false;
+            }
+            *now = Some((width, height));
+            true
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::{sizes_asked_anew, Event, WindowId};
+
+    #[test]
+    fn a_resize_to_the_size_a_window_is_is_none() {
+        let (a, b) = (WindowId(1), WindowId(2));
+        let size = |w: WindowId| Some(if w == a { (800, 500) } else { (1920, 1080) });
+        let resized = |window, width, height| Event::Resized { window, width, height };
+        // Its own size, said with its focus or its being put away: nothing.
+        assert!(sizes_asked_anew(vec![resized(a, 800, 500)], size).is_empty());
+        // Another window's size is that window's.
+        assert_eq!(sizes_asked_anew(vec![resized(b, 800, 500)], size), [resized(b, 800, 500)]);
+        // Resized and back in one round: both, the second being a size it is no longer.
+        assert_eq!(
+            sizes_asked_anew(vec![resized(a, 1000, 600), resized(a, 1000, 600), Event::Away { window: a, away: false }, resized(a, 800, 500)], size),
+            [resized(a, 1000, 600), Event::Away { window: a, away: false }, resized(a, 800, 500)]
+        );
+        // A window not known here is passed on as it comes.
+        assert_eq!(sizes_asked_anew(vec![resized(a, 800, 500)], |_| None), [resized(a, 800, 500)]);
     }
 }
 

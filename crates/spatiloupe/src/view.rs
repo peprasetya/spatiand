@@ -1410,9 +1410,11 @@ impl View {
     }
 
     /// When the next picture is wanted: a moving picture's next frame, or the moment a scroll
-    /// that has stopped coming is over and the carousel lets it go.
-    pub fn next_wake(&self) -> Option<Duration> {
+    /// that has stopped coming is over and the carousel lets it go. `away`: the window is put
+    /// away, and no frame of a moving picture or object is wanted, only what is due besides.
+    pub fn next_wake(&self, away: bool) -> Option<Duration> {
         let doc = match &self.doc {
+            _ if away && !matches!(self.doc, Doc::Pdf(_)) => None,
             Doc::Picture(shown) if !shown.picture.frames.is_empty() => {
                 let length = if shown.frame == 0 { shown.picture.first } else { shown.picture.frames[shown.frame - 1].1 };
                 Some(length.saturating_sub(shown.frame_since.elapsed()))
@@ -3114,7 +3116,7 @@ mod tests {
         }
         view.clock = AutoHide::new(Instant::now() - CONTROLS_SHOWN - Duration::from_secs(2));
         assert!(!view.animating(), "not drawn every 16 ms");
-        let wake = view.next_wake().expect("woken for the next frame");
+        let wake = view.next_wake(false).expect("woken for the next frame");
         assert!(wake > Duration::from_millis(400) && wake <= Duration::from_millis(500), "{wake:?}");
     }
 
@@ -3858,7 +3860,7 @@ mod tests {
         assert_eq!(shown_rect(&view), (0, 0, 0, 0), "still hidden: Saving… is in its place");
         assert!(view.describe().1.starts_with("Saving plan.pdf\u{2026}"));
         assert!(view.animating(), "the dots");
-        assert!(view.next_wake().is_some_and(|w| w <= VIEWER_SAVES_WITHIN));
+        assert!(view.next_wake(false).is_some_and(|w| w <= VIEWER_SAVES_WITHIN));
         view.input(&key(Key::Left, ""));
         view.input(&key(Key::Escape, ""));
         assert!(view.carousel.resting() && view.viewer_asked.is_some(), "keys wait for the answer");
