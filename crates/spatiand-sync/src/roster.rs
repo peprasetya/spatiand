@@ -351,14 +351,34 @@ impl Roster {
         Ok(entry)
     }
 
-    /// Keeps the list up on a thread of its own, every two seconds, and says when it has changed.
-    /// `known` is what this machine already trusts, which goes on the list: (fingerprint, address).
-    pub fn watch(mut known: impl FnMut() -> Vec<(String, String)> + Send + 'static) -> std::sync::mpsc::Receiver<Vec<Entry>> {
+    /// Keeps the list up on a thread of its own and says when it has changed: read at the start
+    /// and again whenever something in its folder changes -- an entry brought by another machine's
+    /// sync, a pairing or a removal here -- as the system tells it (`crate::watched`: inotify on
+    /// Linux and Android, FSEvents on the Mac), not on a timer. `known` is what this machine already
+    /// trusts, which goes on the list: (fingerprint, address), asked for then too. (It was read
+    /// every two seconds by each program that keeps it, whatever happened: some ten wakes a second
+    /// of the room's and the host's threads, and their reads woke other programs' watchers.)
+    ///
+    /// What `known` reads is not watched here: every list of trusted machines Spatiand writes
+    /// (a pairing, `--trust`) is written with the roster, which wakes this; one changed by hand is
+    /// on the list at the next change of it or the next start.
+    pub fn watch(known: impl FnMut() -> Vec<(String, String)> + Send + 'static) -> std::sync::mpsc::Receiver<Vec<Entry>> {
+        let (shared, local) = crate::default_folders();
+        Roster::watch_in(shared, local, known)
+    }
+
+    /// [`Roster::watch`], of the roster in these folders.
+    fn watch_in(shared: PathBuf, local: PathBuf, mut known: impl FnMut() -> Vec<(String, String)> + Send + 'static) -> std::sync::mpsc::Receiver<Vec<Entry>> {
         let (tx, rx) = std::sync::mpsc::channel();
         let run = move || {
-            let roster = Roster::open_default();
+            let roster = Roster::open(&shared, &local);
+            // Watched before it is read: what changes while it is read is read again. (Made first,
+            // as the sync makes it: a machine that has never had a setting has no folder yet.)
+            let _ = std::fs::create_dir_all(&shared);
+            let mut watched = crate::watched::shared(&shared);
             let mut said: Option<Vec<Entry>> = None;
             loop {
+                let at = watched.as_ref().map_or(0, |w| w.roster_changes());
                 for (fp, address) in known() {
                     roster.note(&fp, "", &address, false);
                 }
@@ -369,7 +389,21 @@ impl Roster {
                     }
                     said = Some(entries);
                 }
-                std::thread::sleep(Duration::from_secs(2));
+                match &watched {
+                    Some(w) => {
+                        w.wait_for_roster(at);
+                        if w.lost() {
+                            watched = crate::watched::shared(&shared);
+                        }
+                    }
+                    // The workaround where the folder cannot be watched (not there yet, or the
+                    // system's watches all taken): read every two seconds, as before, and watched
+                    // as soon as it can be. Said in the log, by `shared`.
+                    None => {
+                        std::thread::sleep(Duration::from_secs(2));
+                        watched = crate::watched::shared(&shared);
+                    }
+                }
             }
         };
         if let Err(e) = std::thread::Builder::new().name("roster".into()).spawn(run) {
@@ -529,6 +563,55 @@ mod tests {
         // The owner pairing it again brings it back.
         a.pair(B, "beam", "");
         assert!(a.all().iter().any(|e| e.fp == B && !e.removed()));
+    }
+
+    /// The list kept up by its folder's events: read once while nothing changes, however long; an
+    /// entry another machine's sync brings, and a removal made there, said at once.
+    #[test]
+    fn the_list_is_read_when_its_folder_changes_and_not_otherwise() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let (here, dir) = roster("watch-here");
+        let (there, dir_there) = roster("watch-there");
+        here.note(A, "deck", "", true);
+        copy(&dir, &dir_there);
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let lists = Roster::watch_in(dir.join("apps"), dir.join("local"), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        });
+        let first = lists.recv_timeout(Duration::from_secs(5)).expect("the list at the start");
+        assert_eq!(first.iter().map(|e| e.fp.as_str()).collect::<Vec<_>>(), [A]);
+        // Nothing changes: nothing is read again (it was, every two seconds).
+        std::thread::sleep(Duration::from_millis(4500));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "read again with nothing changed");
+        assert!(lists.try_recv().is_err());
+        // Another machine pairs a device, and its sync brings the entry here.
+        there.note(B, "beam", "", true);
+        let brought = Instant::now();
+        copy(&dir_there, &dir);
+        let now = lists.recv_timeout(Duration::from_secs(5)).expect("the new entry said");
+        assert!(brought.elapsed() < Duration::from_millis(1500), "said {:?} after", brought.elapsed());
+        assert!(now.iter().any(|e| e.fp == B && !e.removed()));
+        // Removed there, which signs everything again with a new key: said here at once too.
+        std::thread::sleep(Duration::from_millis(400));
+        there.remove("beam").unwrap();
+        let brought = Instant::now();
+        copy(&dir_there, &dir);
+        let mut last = None;
+        while let Ok(list) = lists.recv_timeout(Duration::from_secs(3)) {
+            let removed = list.iter().any(|e| e.fp == B && e.removed());
+            last = Some(list);
+            if removed {
+                break;
+            }
+        }
+        assert!(last.is_some_and(|l| l.iter().any(|e| e.fp == B && e.removed())), "the removal said");
+        assert!(brought.elapsed() < Duration::from_millis(2500), "said {:?} after", brought.elapsed());
+        drop(lists);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir_there);
     }
 
     #[test]

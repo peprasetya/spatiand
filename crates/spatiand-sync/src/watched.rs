@@ -1,0 +1,155 @@
+//! The shared folder watched, once for a process: what changes in it is told by the system
+//! (`notify`: inotify on Linux and Android, FSEvents on the Mac), never looked for on a timer.
+//!
+//! Two read it whatever happened before: the roster, every two seconds in each program that keeps
+//! it ([`crate::roster::Roster::watch`]), and the settings' sync, which listed the whole folder each
+//! time a link asked what had changed (every second in the host, every three in the room;
+//! [`crate::Sync::changed`]). With nothing changing, that was some ten wakes a second of the room's
+//! and the host's roster threads, forty listings of every folder in thirty seconds, and reads that
+//! woke other programs' watchers (the rig's `wakes`, 2026-12-24). Now the roster is read when its
+//! folder changes, and a sync lists the folder again only after a change in it.
+//!
+//! **One watch for the process** (for each folder), made when first asked for and kept: a room makes
+//! a new roster watch each time it takes its hosts again (on the phone and the Mac, each time the
+//! glasses come) and a settings' sync for each session, and a watcher each would take one of the
+//! system's watches (inotify's instances, 128 for a user on Linux and Android). Only changes are
+//! asked for (`EventKindMask::CORE`: made, removed, written, renamed, its details changed), never a
+//! file opened or read. A watch that has lost track -- events lost, the folder itself removed or
+//! moved away -- says so ([`Watched::lost`]) and is made again by the next to ask.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a change of the roster is given to be whole -- a file written beside and renamed over,
+/// several entries brought by one sync -- before it is read: until this has gone by with nothing
+/// more, and never more than [`SETTLED_MOST`] after the first.
+const SETTLED: Duration = Duration::from_millis(150);
+const SETTLED_MOST: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct Counts {
+    /// Changes anywhere in the folder, counted.
+    any: AtomicU64,
+    /// Changes in the roster's folder (`roster/`), or of it, counted; told to those waiting.
+    roster: Mutex<u64>,
+    roster_changed: Condvar,
+    /// Nothing more is told by this watch.
+    lost: AtomicBool,
+}
+
+impl Counts {
+    fn roster_changed(&self) {
+        *self.roster.lock().unwrap() += 1;
+        self.roster_changed.notify_all();
+    }
+
+    fn lose(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+        self.any.fetch_add(1, Ordering::SeqCst);
+        self.roster_changed();
+    }
+}
+
+/// A folder watched, and what has changed in it.
+pub(crate) struct Watched {
+    counts: Arc<Counts>,
+    _watcher: notify::RecommendedWatcher,
+}
+
+impl Watched {
+    /// How many changes there have been anywhere in the folder: when it is what it was, nothing
+    /// in the folder has changed since.
+    pub(crate) fn changes(&self) -> u64 {
+        self.counts.any.load(Ordering::SeqCst)
+    }
+
+    /// How many changes there have been in the roster's folder.
+    pub(crate) fn roster_changes(&self) -> u64 {
+        *self.counts.roster.lock().unwrap()
+    }
+
+    /// Until the roster's folder has changed since its count was `seen`, and then until the change
+    /// has settled; at once if this watch has lost track.
+    pub(crate) fn wait_for_roster(&self, seen: u64) {
+        let mut count = self.counts.roster_changed.wait_while(self.counts.roster.lock().unwrap(), |count| *count == seen).unwrap();
+        let first = Instant::now();
+        loop {
+            let at = *count;
+            let left = SETTLED_MOST.saturating_sub(first.elapsed()).min(SETTLED);
+            if left.is_zero() || self.lost() {
+                return;
+            }
+            count = self.counts.roster_changed.wait_timeout_while(count, left, |count| *count == at).unwrap().0;
+            if *count == at {
+                return;
+            }
+        }
+    }
+
+    /// Whether this watch has lost track: whoever uses it asks for the folder again ([`shared`]).
+    pub(crate) fn lost(&self) -> bool {
+        self.counts.lost.load(Ordering::SeqCst)
+    }
+}
+
+/// The folder `folder` watched for this process, made if it is not yet or if the one there was has
+/// lost track. `None` where it cannot be watched -- it is not there, or the system's watches are all
+/// taken: said once in the log --, and then whoever asked looks for themselves, as before, and asks
+/// again the next time.
+pub(crate) fn shared(folder: &Path) -> Option<Arc<Watched>> {
+    static ALL: Mutex<Vec<(PathBuf, Arc<Watched>)>> = Mutex::new(Vec::new());
+    let mut all = ALL.lock().unwrap();
+    all.retain(|(_, watched)| !watched.lost());
+    if let Some((_, watched)) = all.iter().find(|(f, _)| f == folder) {
+        return Some(watched.clone());
+    }
+    let watched = Arc::new(watch(folder)?);
+    all.push((folder.to_path_buf(), watched.clone()));
+    Some(watched)
+}
+
+fn watch(folder: &Path) -> Option<Watched> {
+    use notify::Watcher;
+    let counts = Arc::new(Counts::default());
+    // By the path as given and as the system has it (FSEvents tells the real one).
+    let roots: Vec<PathBuf> = [Some(folder.to_path_buf()), std::fs::canonicalize(folder).ok()].into_iter().flatten().collect();
+    let rosters: Vec<PathBuf> = roots.iter().map(|r| r.join("roster")).collect();
+    let told = counts.clone();
+    let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+    let watcher = notify::RecommendedWatcher::new(
+        move |event: notify::Result<notify::Event>| match &event {
+            // The watch saying it lost track of what changed ("rescan": events dropped; FSEvents
+            // names an ancestor of the folder, inotify nothing): everything is looked at again.
+            Ok(event) if event.need_rescan() || event.paths.is_empty() => {
+                told.any.fetch_add(1, Ordering::SeqCst);
+                told.roster_changed();
+            }
+            Ok(event) => {
+                // The folder itself removed or moved away: nothing more will be told of it.
+                let gone = matches!(event.kind, notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)));
+                if gone && event.paths.iter().any(|p| roots.contains(p)) {
+                    told.lose();
+                    return;
+                }
+                told.any.fetch_add(1, Ordering::SeqCst);
+                if event.paths.iter().any(|p| rosters.iter().any(|r| p.starts_with(r))) {
+                    told.roster_changed();
+                }
+            }
+            // Events lost, or the watch broken: made again by the next to ask.
+            Err(_) => told.lose(),
+        },
+        config,
+    )
+    .and_then(|mut watcher| watcher.watch(folder, notify::RecursiveMode::Recursive).map(|()| watcher));
+    match watcher {
+        Ok(watcher) => Some(Watched { counts, _watcher: watcher }),
+        Err(e) => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| log::warn!("settings: {} cannot be watched ({e}): the roster is read every two seconds and the folder listed whenever a link asks, until it can be", folder.display()));
+            None
+        }
+    }
+}

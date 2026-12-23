@@ -17,6 +17,7 @@
 //! to a media server -- is kept in `local/`, which is never sent.
 
 pub mod roster;
+mod watched;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -87,6 +88,14 @@ pub struct Sync {
     /// and hashed again only when either differs. The folder is looked at every few seconds, and
     /// with figures in it that was tens of megabytes read and hashed each time.
     hashes: BTreeMap<String, (u64, u64, u64)>,
+    /// The folder watched for this process (`watched`), and what the last look found with the
+    /// count of its changes then: looked at again only once something in it has changed. A link
+    /// asks every second or three what has changed, and each time the whole folder was listed.
+    watch: bool,
+    watched: Option<std::sync::Arc<watched::Watched>>,
+    looked: Option<(u64, BTreeMap<String, (u64, u64)>, Vec<String>)>,
+    /// How many times the folder was listed: for the tests.
+    looks: u64,
     /// Files arriving in pieces: the version, its size, and how much of it is here.
     arriving: BTreeMap<String, Arriving>,
 }
@@ -130,12 +139,20 @@ fn ignored(name: &str) -> bool {
 impl Sync {
     /// The settings in `shared`, with what is remembered of them in `local`.
     pub fn open(shared: PathBuf, local: PathBuf) -> Sync {
+        Sync::open_with(shared, local, true)
+    }
+
+    /// `watch`: the folder watched, and listed only once something in it has changed; or
+    /// listed at each look, as where it cannot be watched (the tests that write into the folder
+    /// and look at once, as no other program does).
+    fn open_with(shared: PathBuf, local: PathBuf, watch: bool) -> Sync {
         let _ = std::fs::create_dir_all(&shared);
         let _ = std::fs::create_dir_all(&local);
         let state_path = local.join("sync-state.json");
         let state = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let bin = local.join("sync-bin");
-        Sync { shared, bin, state_path, state, said: None, hashes: BTreeMap::new(), arriving: BTreeMap::new() }
+        let watched = if watch { watched::shared(&shared) } else { None };
+        Sync { shared, bin, state_path, state, said: None, hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0 }
     }
 
     /// The usual folders.
@@ -155,7 +172,31 @@ impl Sync {
 
     /// Every file here now, with its time and hash; and what could not be looked at, or is too
     /// large to send, which is not the same as gone. A folder that could not be read is all of it.
+    /// What the last look found, if nothing in the folder has changed since (`watched`); where it
+    /// cannot be watched, looked at each time, as before.
     fn scan(&mut self) -> (BTreeMap<String, (u64, u64)>, Vec<String>) {
+        if self.watch && self.watched.as_ref().is_none_or(|w| w.lost()) {
+            // Not watched yet, or the watch lost track (events lost, the folder removed): watched
+            // anew if it can be, and looked at.
+            self.watched = watched::shared(&self.shared);
+            self.looked = None;
+        }
+        // Counted before the look: a change while it looks is looked at the next time.
+        let at = self.watched.as_ref().map(|w| w.changes());
+        if let (Some(at), Some((then, found, unsure))) = (at, self.looked.as_ref()) {
+            if at == *then {
+                return (found.clone(), unsure.clone());
+            }
+        }
+        let (found, unsure) = self.look();
+        if let Some(at) = at {
+            self.looked = Some((at, found.clone(), unsure.clone()));
+        }
+        (found, unsure)
+    }
+
+    fn look(&mut self) -> (BTreeMap<String, (u64, u64)>, Vec<String>) {
+        self.looks += 1;
         let mut found = BTreeMap::new();
         let mut unsure = Vec::new();
         let mut stack = vec![PathBuf::new()];
@@ -250,7 +291,8 @@ impl Sync {
         files
     }
 
-    /// The manifest, if it has changed since last said: what a link says every few seconds.
+    /// The manifest, if it has changed since last said: what a link says every few seconds. With
+    /// nothing changed in the folder since the last look, nothing is read or listed (`scan`).
     pub fn changed(&mut self) -> Option<ConfigSync> {
         let files = self.manifest();
         if self.said.as_ref() == Some(&files) {
@@ -423,8 +465,19 @@ impl Sync {
         Vec::new()
     }
 
-    /// What the other end said, and what to say back.
+    /// What the other end said, and what to say back. Decided on the folder as it is now, not on
+    /// the last look ([`Sync::scan`]), and none is kept after: a file another program wrote a
+    /// moment ago, whose change the watch has yet to tell, is not overwritten with an older one,
+    /// and what this takes or deletes is not then missed -- a file taken, missing from a look made
+    /// before, would be taken for one deleted here.
     pub fn handle(&mut self, message: ConfigSync) -> Vec<ConfigSync> {
+        self.looked = None;
+        let replies = self.take(message);
+        self.looked = None;
+        replies
+    }
+
+    fn take(&mut self, message: ConfigSync) -> Vec<ConfigSync> {
         match message {
             ConfigSync::Manifest { files } => {
                 let mine: BTreeMap<String, ConfigFile> = self.manifest().into_iter().map(|f| (f.path.clone(), f)).collect();
@@ -605,6 +658,8 @@ impl Sync {
             }
         }
         self.save_state();
+        // Looked at anew: what came back is here now, whatever the watch has told yet.
+        self.looked = None;
         back
     }
 
@@ -644,7 +699,7 @@ mod tests {
     fn end(name: &str) -> (Sync, PathBuf) {
         let dir = std::env::temp_dir().join(format!("spatiand-sync-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        (Sync::open(dir.join("apps"), dir.join("local")), dir)
+        (Sync::open_with(dir.join("apps"), dir.join("local"), false), dir)
     }
 
     #[test]
@@ -812,6 +867,78 @@ mod tests {
         std::fs::write(&full, text).unwrap();
         let f = std::fs::OpenOptions::new().write(true).open(&full).unwrap();
         f.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(ms)).unwrap();
+    }
+
+    /// The next manifest that says something changed, as a link asks for one: within `within`.
+    fn change_said(sync: &mut Sync, within: std::time::Duration) -> Option<Vec<ConfigFile>> {
+        let until = std::time::Instant::now() + within;
+        while std::time::Instant::now() < until {
+            if let Some(ConfigSync::Manifest { files }) = sync.changed() {
+                return Some(files);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    }
+
+    /// The folder watched, as every link's sync has it: listed once while nothing in it changes,
+    /// however often a link asks; a file another program writes there -- the room's card keeping
+    /// the AI settings, written beside and renamed over -- said once its change is told, at once;
+    /// what this end takes from the other in its next manifest at once and not taken for deleted;
+    /// and the folder removed and made again, watched anew.
+    #[test]
+    fn the_folder_is_listed_only_after_something_in_it_changed() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("spatiand-sync-{}-watched", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("apps/assistant")).unwrap();
+        std::fs::write(dir.join("apps/ai.json"), b"{}").unwrap();
+        let mut a = Sync::open(dir.join("apps"), dir.join("local"));
+        assert!(a.watched.is_some(), "the folder is watched");
+        assert!(a.changed().is_some(), "the first manifest");
+        let listed = a.looks;
+        for _ in 0..20 {
+            assert!(a.changed().is_none());
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(a.looks, listed, "listed again with nothing changed");
+        std::fs::write(dir.join("apps/ai.json.new"), b"{\"hemera\":\"elsewhere\"}").unwrap();
+        let written = Instant::now();
+        std::fs::rename(dir.join("apps/ai.json.new"), dir.join("apps/ai.json")).unwrap();
+        let files = change_said(&mut a, Duration::from_secs(3)).expect("the change said");
+        assert!(written.elapsed() < Duration::from_secs(1), "said {:?} after", written.elapsed());
+        let ai = files.iter().find(|f| f.path == "ai.json").expect("ai.json");
+        assert_eq!(ai.hash, hash(b"{\"hemera\":\"elsewhere\"}"));
+        // A pal's file taken from another machine: in the next manifest at once, with that
+        // machine's time, and still there -- not taken for a file deleted here.
+        let (mut b, dir_b) = end("watched-b");
+        write_at(&dir_b, "assistant/pals/p/pal.json", "{\"name\":\"P\"}", 1_700_000_000_000);
+        converse(&mut a, &mut b);
+        let now = a.manifest();
+        let pal = now.iter().find(|f| f.path == "assistant/pals/p/pal.json").expect("taken");
+        assert!(!pal.deleted && pal.modified_ms == 1_700_000_000_000, "{pal:?}");
+        assert!(!a.state.deleted.contains_key("assistant/pals/p/pal.json"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!a.manifest().iter().any(|f| f.deleted), "nothing taken for deleted");
+        // The whole folder removed and made again (a backup put back): watched anew, and what is
+        // in it said.
+        let _ = change_said(&mut a, Duration::from_millis(300));
+        std::fs::remove_dir_all(dir.join("apps")).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::create_dir_all(dir.join("apps")).unwrap();
+        std::fs::write(dir.join("apps/remotes.json"), b"[]").unwrap();
+        let mut seen = false;
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until && !seen {
+            seen = a.manifest().iter().any(|f| f.path == "remotes.json" && !f.deleted);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(seen, "the folder made again is looked at");
+        std::fs::write(dir.join("apps/later.json"), b"{}").unwrap();
+        let files = change_said(&mut a, Duration::from_secs(3)).expect("and watched anew");
+        assert!(files.iter().any(|f| f.path == "later.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 
     #[test]

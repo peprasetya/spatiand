@@ -15,3 +15,6 @@ aws-lc-rs = "1"
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The roster's folder and the shared folder watched for a change, rather than read and listed every
+# few seconds: inotify on Linux and Android, FSEvents on the Mac, as the SDK's and SpatiPal's are.
+notify = "9"
