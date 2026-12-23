@@ -7,10 +7,10 @@
 //! makes either side wait for the other to finish.
 //!
 //! Exactly one thread writes and exactly one reads, which is what makes this possible without
-//! locks: each side owns one of the two counters, so neither ever has to modify what the other
-//! is reading. The counters run forever and are wrapped only when used, so a full ring and an
-//! empty one are never mistaken for each other — the bug that a plain pair of wrapped indices
-//! invites.
+//! locks: each side has one of the two counters. Only where there is no more room does the writer
+//! move the reader's, and then neither may take it back: see [`Ring::read_to`]. The counters run
+//! forever and are wrapped only when used, so a full ring and an empty one are never mistaken for
+//! each other — the bug that a plain pair of wrapped indices invites.
 //!
 //! ## What happens when it runs dry, and why that is the right answer
 //!
@@ -23,33 +23,26 @@
 //! the card consumes is drifting, and the listener would rather lose a moment than fall
 //! progressively further behind the picture.
 
-use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 /// A single-producer, single-consumer queue of samples.
 pub struct Ring {
-    /// Only ever touched through the two disciplines below: the writer writes the range it
-    /// owns, the reader reads the range it owns, and the counters keep those ranges apart.
-    samples: UnsafeCell<Box<[f32]>>,
+    /// The samples, as their bits. The counters keep apart what is written and what is read, but for
+    /// the oldest where there is no more room: of that a reader gets the old one or the new.
+    samples: Box<[AtomicU32]>,
     /// How many samples have ever been written. Owned by the producer.
     written: AtomicUsize,
-    /// How many samples have ever been read. Owned by the consumer.
+    /// How many samples have ever been read, or never will be. The consumer's; see [`Ring::read_to`].
     read: AtomicUsize,
     capacity: usize,
 }
-
-// SAFETY: the two counters partition the buffer between the producer and the consumer so that
-// no byte is ever written by one while being read by the other, and the acquire/release pairs
-// below make each side's writes visible to the other before the index that exposes them.
-unsafe impl Send for Ring {}
-unsafe impl Sync for Ring {}
 
 impl Ring {
     /// A ring holding `capacity` samples, rounded up to a power of two so wrapping is a mask.
     pub fn new(capacity: usize) -> Ring {
         let capacity = capacity.next_power_of_two().max(2);
         Ring {
-            samples: UnsafeCell::new(vec![0.0; capacity].into_boxed_slice()),
+            samples: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
             capacity,
@@ -90,11 +83,8 @@ impl Ring {
         };
         let dropped = trimmed + input.len().saturating_sub(free);
 
-        // SAFETY: the producer owns every slot from `written` up to `read + capacity`, and
-        // `input` has been trimmed above so it cannot reach past that.
-        let samples = unsafe { &mut *self.samples.get() };
         for (i, &s) in input.iter().enumerate() {
-            samples[written.wrapping_add(i) % self.capacity] = s;
+            self.samples[written.wrapping_add(i) % self.capacity].store(s.to_bits(), Ordering::Relaxed);
         }
         self.written
             .store(written.wrapping_add(input.len()), Ordering::Release);
@@ -102,10 +92,7 @@ impl Ring {
         if dropped > 0 {
             // The oldest audio is now behind the reader; move it up so the reader does not
             // read samples that have been overwritten underneath it.
-            self.read.store(
-                written.wrapping_add(input.len()) - self.capacity,
-                Ordering::Release,
-            );
+            self.read_to(written.wrapping_add(input.len()).wrapping_sub(self.capacity));
         }
         dropped
     }
@@ -120,21 +107,30 @@ impl Ring {
         let written = self.written.load(Ordering::Acquire);
         let ready = written.wrapping_sub(read).min(out.len());
 
-        // SAFETY: the consumer owns every slot from `read` up to `written`, and `ready` is
-        // clamped to that range.
-        let samples = unsafe { &*self.samples.get() };
         for (i, slot) in out[..ready].iter_mut().enumerate() {
-            *slot = samples[read.wrapping_add(i) % self.capacity];
+            *slot = f32::from_bits(self.samples[read.wrapping_add(i) % self.capacity].load(Ordering::Relaxed));
         }
         out[ready..].fill(0.0);
-        self.read.store(read.wrapping_add(ready), Ordering::Release);
+        self.read_to(read.wrapping_add(ready));
         out.len() - ready
+    }
+
+    /// Move the reader on to this place, unless it is further on by now. Whichever of the two sides
+    /// does it, the other may have in the meantime; taken back behind that, the reader would be further
+    /// behind the writer than the ring is long, and some of the sound be heard twice.
+    fn read_to(&self, place: usize) {
+        let mut read = self.read.load(Ordering::Relaxed);
+        while place.wrapping_sub(read) as isize > 0 {
+            match self.read.compare_exchange_weak(read, place, Ordering::Release, Ordering::Relaxed) {
+                Ok(_) => return,
+                Err(now) => read = now,
+            }
+        }
     }
 
     /// Throw away everything waiting, for when a window's sound is no longer wanted.
     pub fn clear(&self) {
-        self.read
-            .store(self.written.load(Ordering::Acquire), Ordering::Release);
+        self.read_to(self.written.load(Ordering::Acquire));
     }
 }
 
@@ -259,5 +255,26 @@ mod tests {
             }
         }
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn the_reader_keeps_its_place_while_more_is_written_than_there_is_room_for() {
+        // As what a link has held back is, all at once.
+        use std::sync::Arc;
+        let ring = Arc::new(Ring::new(1024));
+        let writer = {
+            let ring = Arc::clone(&ring);
+            std::thread::spawn(move || {
+                for n in 0..200_000 {
+                    ring.write(&[n as f32; 64]);
+                }
+            })
+        };
+        let mut out = [0.0; 48];
+        while !writer.is_finished() {
+            ring.read(&mut out);
+        }
+        writer.join().expect("there is room again for what comes next");
+        assert!(ring.available() <= ring.capacity(), "{} samples wait in a ring of {}", ring.available(), ring.capacity());
     }
 }
