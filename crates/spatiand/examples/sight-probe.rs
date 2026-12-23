@@ -27,6 +27,9 @@
 //!   a` and `sight room b`, then 25 seconds on a third, `sight room`, side by side and made the
 //!   room (`projection`), which 10 seconds later is a window again (`window`, `mono`) and 5 seconds
 //!   after that is closed.
+//! - `second`: a plain window, `sight second a`, then 20 seconds on a second one, `sight second b`,
+//!   opened over it as a page's `window.open` window is and closed 10 seconds later
+//!   (`tools/spatipal-e2e.py`, case `windowback`).
 //!
 //! The title is `sight <kind>`. What it did is said on its standard error. A test client, not
 //! one of Spatiand's applications: it speaks Wayland by hand, to hand the room exactly the
@@ -94,7 +97,8 @@ mod probe {
         }
     }
 
-    /// The window's own xdg surface is 0, the menu's 1.
+    /// The window's own xdg surface is 0, the menu's 1, the room's or the second window's of kind
+    /// `second` 2.
     impl Dispatch<xdg_surface::XdgSurface, u32> for State {
         fn event(state: &mut Self, surface: &xdg_surface::XdgSurface, event: xdg_surface::Event, which: &u32, _: &Connection, _: &QueueHandle<Self>) {
             if let xdg_surface::Event::Configure { serial } = event {
@@ -242,7 +246,11 @@ mod probe {
         let surface = compositor.create_surface(&qh, ());
         let xdg = wm.get_xdg_surface(&surface, &qh, 0);
         let toplevel = xdg.get_toplevel(&qh, ());
-        toplevel.set_title(if kind == "room" { "sight room a".to_string() } else { format!("sight {kind}") });
+        toplevel.set_title(match kind.as_str() {
+            "room" => "sight room a".to_string(),
+            "second" => "sight second a".to_string(),
+            _ => format!("sight {kind}"),
+        });
         toplevel.set_app_id(if kind == "secret" { SPATIKEY.to_string() } else { format!("sight.{kind}") });
         let xr_surface = matches!(kind.as_str(), "sbs" | "env").then(|| xr.as_ref().expect("spatiand_xr_v1").get_xr_surface(&surface, &qh, ()));
         let _viewport = match (kind.as_str(), xr_surface.as_ref()) {
@@ -323,6 +331,39 @@ mod probe {
             say(&kind, "the second window is shown: sight room b");
             (second, second_xdg, second_toplevel, green)
         });
+        if kind == "second" {
+            let configured = state.room_configured.clone();
+            let (compositor, wm, shm, qh, kind) = (compositor.clone(), wm.clone(), shm.clone(), qh.clone(), kind.clone());
+            let connection = connection.clone();
+            std::thread::spawn(move || {
+                use std::sync::atomic::Ordering;
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                let second = compositor.create_surface(&qh, ());
+                let second_xdg = wm.get_xdg_surface(&second, &qh, 2);
+                let second_toplevel = second_xdg.get_toplevel(&qh, ());
+                second_toplevel.set_title("sight second b".to_string());
+                second_toplevel.set_app_id("sight.second".to_string());
+                second.commit();
+                let _ = connection.flush();
+                while !configured.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                let green = shm_buffer(&shm, &qh, (W, H), |_, _| [0, 255, 0]);
+                second.attach(Some(&green), 0, 0);
+                second.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                second.commit();
+                let _ = connection.flush();
+                say(&kind, "sight second b is shown");
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                second_toplevel.destroy();
+                second_xdg.destroy();
+                second.destroy();
+                let _ = connection.flush();
+                say(&kind, "sight second b is closed");
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+                drop(green);
+            });
+        }
         if kind == "room" {
             let configured = state.room_configured.clone();
             let (compositor, wm, shm, xr, qh, kind) = (compositor.clone(), wm.clone(), shm.clone(), xr.clone(), qh.clone(), kind.clone());

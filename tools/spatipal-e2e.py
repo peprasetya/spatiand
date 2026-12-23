@@ -148,6 +148,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     roomback  an application that becomes the room has its other windows put away while it is, and
               back after; one the buddy put away before stays away; and every window stands where
               it stood, while the window placed over them is the room and after it has gone
+    windowback  a window that opens over others and closes, as a page's window.open window does:
+              the others stand where they stood before it (the room's own places)
     sightremote  a host's window (a spatiand-host of the test's own, on SPP_PORTS): decoded as on the
               Deck, and shown to the pal as made
     meshreal  (only with SPP_MODEL=real SPP_SMALL=<a model hemera has loaded>) a real model asked
@@ -3001,6 +3003,32 @@ def main():
                   len(titles) == 3 and all(t in after and where(after[t]) == where(before[t]) for t in titles))
             check(f"roomback: a, its application the room no longer, is on show again, b still away ({ {t: after[t]['hidden'] for t in titles if t in after} })",
                   after.get("sight room a", {}).get("hidden") is False and after.get("sight room b", {}).get("hidden") is True)
+
+    # ---- windowback: a window that opens over others and closes leaves them where they stood (the
+    # owner, 2026-12-23: "give the distance back when the newest window closes"). The probe's window
+    # a, the assistant's window placed after it and so in front of it, then 20 s on a second window
+    # of the probe's, b, over both for 10 s (crates/spatiand/examples/sight-probe.rs, kind `second`).
+    # The room's own places before b, while it is open and after it has closed.
+    if want("windowback"):
+        steps = start + ["places", "wait:13", "places", "wait:12", "places"]
+        run("windowback", steps, clients=("sight:second",), settings={"continue_hours": 4})
+        r = results["windowback"]
+        probe = [l for l in open(os.path.join(out, "windowback-sight.log")).read().splitlines() if "sight second" in l]
+        places = [{w["title"]: w for w in json.loads(l.split("places: ", 1)[1])} for l in r["room"].splitlines() if "] places: " in l]
+        print(f"      (the probe: {probe}; places: {[{t: (round(w['yaw'], 1), round(w['radius'], 3)) for t, w in ws.items()} for ws in places]})")
+        first_b = next((i for i, ws in enumerate(places) if "sight second b" in ws), None)
+        before = [ws for ws in places[:first_b or 0] if "sight second b" not in ws]
+        during = [ws for ws in places if "sight second b" in ws]
+        after = [ws for ws in places[(first_b or len(places)):] if "sight second b" not in ws]
+        check(f"windowback: the room's places read before b opened, while it was open and after it closed ({len(before)}, {len(during)}, {len(after)})", before and during and after)
+        if before and during and after:
+            where = lambda w: (round(w["yaw"], 3), round(w["pitch"], 3), round(w["radius"], 4), round(w["width"], 4))
+            titles = sorted(t for t in before[-1] if t in ("sight second a", "Spati"))
+            b = during[0]["sight second b"]
+            check(f"windowback: b opened in front of a and the assistant's window, which it moved back ({ {t: (where(before[-1][t]), where(during[0][t])) for t in titles} }; b {where(b)})",
+                  len(titles) == 2 and all(during[0][t]["radius"] > before[-1][t]["radius"] and during[0][t]["radius"] > b["radius"] for t in titles))
+            check(f"windowback: a and the assistant's window stand where they stood once b has closed ({ {t: (where(before[-1][t]), where(after[-1].get(t, before[-1][t]))) for t in titles} })",
+                  len(titles) == 2 and all(t in after[-1] and where(after[-1][t]) == where(before[-1][t]) for t in titles))
 
     # ---- sightremote: a host's window, as one comes to the Deck: a real spatiand-host of the
     # test's own (its own home and ports) starts the made-up window, encodes it, and the room
