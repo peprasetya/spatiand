@@ -630,6 +630,27 @@ because everything in it goes straight into the pipe to `pw-cat`. The log said "
 in 10 s". The pipe is the buffer (32 KB, ~170 ms) with `pw-cat` holding 40 ms; the queue only
 bounds the delay. What remains is a counter for gaps over 250 ms, which are gaps that were heard.
 
+**It crackled after a pause** (2026-12-23). What lay in the pipe was what had gathered there while
+`pw-cat` started. The host sends nothing during silence, so after any pause there was nothing left, and
+a `pw-cat` that is given its sound as it arrives never comes to be ahead of it: the rest of a video, and
+whatever an application played within a minute of its last sound, had gaps for as long as it went on. So a
+sound that finds nothing before it begins with 60 ms in hand now, silence as far as it has not come yet;
+what a stall of the link held back counts for that, and is not put off any further. The first sound of a
+`pw-cat` begins with 40, since the rest gathers while it starts, as before: by how long that took, a first
+sound was 44 to 121 ms late, until its first pause. Measured in a room and a host with a PipeWire each, a
+tone of five seconds, three of nothing and twenty more, over the links described under the buddy's
+microphone:
+
+| | gaps in the 20 s, before | missing | later than the application plays it | gaps since | missing | later |
+|---|---|---|---|---|---|---|
+| cable | 85 | 402 ms | 36 ms | none | none | 67 ms |
+| wireless | 29 | 167 ms | 58 ms | 1 | 34 ms | 64, then 96 ms |
+| and stalls | 5 | 301 ms | 87 to 285 ms | 1 | the stall | 294 ms |
+
+In the five seconds before the pause there were 11 gaps on the wireless link, and none since. On a cable
+40 ms do, over the wireless link they left 9 gaps and 50 left 7. The phone and the Mac wait for 150 ms of
+a sound before they play it, and have not had this.
+
 ## Resizing a window resizes the application — 2026-09-20
 
 Dragging a remote window's frame only stretched the picture: the session sent
