@@ -130,6 +130,12 @@ impl Held {
         self.sound.available() > 0
     }
 
+    /// Whether nothing of it is heard any more, so that what is written next follows a silence. The writer's
+    /// to ask.
+    pub fn is_silent(&self) -> bool {
+        !self.waits() && (self.cleared.load(Ordering::Relaxed) || self.silence.load(Ordering::Relaxed) == NOTHING)
+    }
+
     /// Nothing that is in hand is to be played, and what comes next begins as a sound does. Anybody's to
     /// say, whoever writes and reads meanwhile.
     pub fn clear(&self) {
@@ -324,6 +330,24 @@ mod tests {
             assert!(first - came <= frames(150), "after {} frames", first - came);
             assert_eq!(playing.heard[first..first + frames(40)], (click * frames(40) + 1..=(click + 1) * frames(40)).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn a_sound_is_silent_when_the_output_has_found_nothing_of_it_and_not_before() {
+        let held = Held::new(12_000, SPEAKERS);
+        let asks = |frames: usize| held.read(Cushion { ahead: 480, most: 4_800 }, &mut vec![0.0; frames * 2], None);
+        let comes = |frames: usize| held.write(&vec![0.5; frames * 2], None);
+        assert!(held.is_silent(), "nothing of it has come");
+        comes(480);
+        assert!(!held.is_silent(), "its first piece is still to be heard");
+        // The output has had all of it, and what comes now is heard right after that.
+        asks(480);
+        assert!(!held.is_silent());
+        asks(480);
+        assert!(held.is_silent(), "it has ended");
+        comes(480);
+        held.clear();
+        assert!(held.is_silent(), "what was to be heard of it is let go of");
     }
 
     #[test]

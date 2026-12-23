@@ -213,6 +213,13 @@ impl Voice {
         self.history.len() / 2
     }
 
+    /// It is heard from where it is aimed, and nothing went before it.
+    fn begins(&mut self) {
+        self.history.fill(0.0);
+        self.crossfading = false;
+        self.bed_was = self.bed;
+    }
+
     /// Add a sample and return what the two ears hear, `t` being how far through a crossfade
     /// this sample is.
     #[inline]
@@ -258,6 +265,15 @@ fn dot2(window: &[f32], ears: &Ears) -> (f32, f32) {
     (left, right)
 }
 
+/// What a block follows, and so what there is to fade from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum After {
+    Silence,
+    /// The same sound, at another window.
+    Elsewhere,
+    Itself,
+}
+
 /// One stream, rendered to two ears.
 pub struct Binaural {
     layout: Layout,
@@ -275,8 +291,7 @@ pub struct Binaural {
     gain: f32,
     muted: bool,
     settle: f32,
-    /// Whether any of it has been rendered yet.
-    begun: bool,
+    after: After,
     peak: f32,
     /// Loudest sample in the last block, per channel. What the shell shows as "this window is
     /// sending 5.1", and what decides which voices are worth convolving.
@@ -317,7 +332,7 @@ impl Binaural {
             gain: 1.0,
             muted: false,
             settle: 1.0 - (-1.0 / (LEVEL_SETTLE * rate as f32)).exp(),
-            begun: false,
+            after: After::Silence,
             peak: 0.0,
             channel_peak: vec![0.0; layout.count()],
             // Start silent, so a stream that never uses its surrounds never pays for them.
@@ -447,6 +462,21 @@ impl Binaural {
         }
     }
 
+    /// What comes next follows a silence in which nothing was rendered. The window may have been muted, turned
+    /// down or put elsewhere meanwhile, and it is as that is from its first sample: there is nothing to fade
+    /// from, and nothing of what went before the silence is heard after it.
+    pub fn begins(&mut self) {
+        self.after = After::Silence;
+    }
+
+    /// What comes next is heard at another window: at once as loud as that one is, and as plain. It goes there
+    /// within a block, as where a window moves.
+    pub fn changes_window(&mut self) {
+        if self.after == After::Itself {
+            self.after = After::Elsewhere;
+        }
+    }
+
     /// Render one block.
     ///
     /// `input` is interleaved in the layout's channel order; `out` is interleaved stereo and
@@ -461,10 +491,14 @@ impl Binaural {
             return;
         }
         let step = (frames as f32).recip();
-        // The first of it has nothing to fade from: in a window that is muted it begins silent.
-        if !std::mem::replace(&mut self.begun, true) {
+        let after = std::mem::replace(&mut self.after, After::Itself);
+        if after != After::Itself {
+            // Nothing of it is heard in a window that is muted, not even as it fades.
             self.level = self.level_target;
             self.dry = self.dry_target;
+        }
+        if after == After::Silence {
+            self.voices.iter_mut().for_each(Voice::begins);
         }
 
         // Which channels are carrying anything. A stereo app connected to a twelve-channel
@@ -774,16 +808,67 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_begins_as_loud_as_its_window_is() {
-        for (muted, gain) in [(true, 1.0), (false, 0.25), (false, 3.0)] {
-            let mut b = stereo(Directness::PLAIN);
+    fn a_sound_is_as_its_window_is_from_its_first_sample() {
+        // How loud it is, how much as it was recorded, and from where.
+        let blend = Directness { centred: 1.0, off_axis: 0.0, fade_by: 1.0 };
+        let at = |b: &mut Binaural, (muted, gain, off_axis, yaw): (bool, f32, f64, f64)| {
             b.set_gain(gain);
             b.set_muted(muted);
-            b.aim(&ahead(), 0.0);
-            let wanted = if muted { 0.0 } else { gain * 0.1 };
-            for (n, (left, _)) in run(&mut b, &[0.1; 960]).into_iter().enumerate() {
-                assert!((left - wanted).abs() < 1e-3, "{left} at its frame {n}, and {wanted} wanted");
+            b.aim(&place(Layout::Stereo, &Stage { yaw, pitch: 0.0, half_width: 0.25 }, glam::DQuat::IDENTITY), off_axis);
+        };
+        let windows = [(true, 1.0, 0.0, 0.0), (false, 0.25, 0.0, 0.5), (false, 3.0, 1.0, 1.5), (false, 1.0, 0.5, -1.5)];
+        for window in windows {
+            let mut b = stereo(blend);
+            at(&mut b, window);
+            let begun = run(&mut b, &[0.1; 960]);
+            let settled = *run(&mut b, &[0.1; 96_000]).last().unwrap();
+            let is = |heard: Vec<(f32, f32)>, when: &str| {
+                for (n, (left, right)) in heard.into_iter().enumerate() {
+                    let off = (left - settled.0).abs().max((right - settled.1).abs());
+                    assert!(off < 1e-4, "{when} {window:?}: {:?} at frame {n}, and {settled:?} wanted", (left, right));
+                }
+            };
+            is(begun, "as it begins at");
+            for before in windows {
+                let mut b = stereo(blend);
+                at(&mut b, before);
+                run(&mut b, &[0.1; 960]);
+                at(&mut b, window);
+                b.begins();
+                is(run(&mut b, &[0.1; 960]), &format!("after a pause that began at {before:?}, at"));
+                // Without one it is as loud and as plain at once, and is taken to where the other is.
+                let mut b = stereo(blend);
+                at(&mut b, (before.0, before.1, before.2, window.3));
+                run(&mut b, &[0.1; 960]);
+                at(&mut b, window);
+                b.changes_window();
+                is(run(&mut b, &[0.1; 960]), &format!("after {before:?}, at"));
             }
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_sound_is_not_heard_after_the_silence_that_follows_it() {
+        // A room with an echo in it, as a measured one may have.
+        struct Echo;
+        impl Spatialise for Echo {
+            fn ears_into(&self, _: DVec3, out: &mut Ears) {
+                out.blank(64);
+                (out.left[0], out.right[0], out.left[60], out.right[60]) = (1.0, 1.0, 0.5, 0.5);
+            }
+            fn taps(&self) -> usize {
+                64
+            }
+        }
+        for paused in [false, true] {
+            let mut b = Binaural::new(Layout::Stereo, Box::new(Echo), Directness::SPATIAL, RATE);
+            b.aim(&ahead(), 0.0);
+            run(&mut b, &[0.1; 960]);
+            if paused {
+                b.begins();
+            }
+            let heard = run(&mut b, &[0.0; 64]).into_iter().filter(|ears| ears.0 != 0.0).count();
+            assert_eq!(heard, if paused { 0 } else { 32 });
         }
     }
 

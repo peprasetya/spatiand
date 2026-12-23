@@ -239,10 +239,11 @@ impl Player {
         let input: Vec<f32> = pcm[..frames * channels].iter().map(|s| *s as f32 / 32768.0).collect();
         // The recording's surround: the same aim, as speakers instead of ears.
         let mut bed = SURROUND_ON.load(Ordering::Relaxed).then(|| vec![0.0f32; frames * SURROUND_CHANNELS]);
-        self.playing.slot.store(slot.unwrap_or(NOWHERE), Ordering::Relaxed);
         let output = match slot.zip(window.as_deref()) {
             Some((slot, window)) => self.place(slot, window, &input, channels, bed.as_deref_mut()),
             None => {
+                self.playing.slot.store(NOWHERE, Ordering::Relaxed);
+                self.render = None;
                 let stereo = unplaced(&input, channels);
                 if let Some(bed) = &mut bed {
                     front_pair(&stereo, bed);
@@ -270,6 +271,12 @@ impl Player {
             self.aimed = None;
         }
         let Some(render) = self.render.as_mut() else { return Vec::new() };
+        if self.playing.slot.swap(slot, Ordering::Relaxed) != slot {
+            render.changes_window();
+        }
+        if self.playing.queue.is_silent() {
+            render.begins();
+        }
         render.set_directness(directness);
         {
             let aim = window.aim.lock().unwrap();
@@ -1219,6 +1226,50 @@ mod tests {
         }
         fn taps(&self) -> usize {
             1
+        }
+    }
+
+    #[test]
+    fn a_sound_is_as_its_window_is_after_a_pause_and_in_another_window() {
+        // The second window is muted, or turned down.
+        for (muted, gain, wanted) in [(true, 1.0, 0.0), (false, 0.25, 2_000.0)] {
+            for pauses in [true, false] {
+                let (engine, _one) = alone();
+                engine.set_directness(Directness::PLAIN);
+                engine.open(1, Width::Full);
+                engine.open(2, Width::Full);
+                let mut player = Player::local();
+                // Each piece says which it is: those at the first window are odd in the right ear.
+                let mut plays = |slot: Slot, pieces: usize| -> Vec<(f32, f32)> {
+                    let of = |v: f32| v * 32_768.0;
+                    let piece = [8_000, if slot == 1 { 4_000 } else { 8_000 }].repeat(PIECE);
+                    (0..pieces)
+                        .flat_map(|_| {
+                            player.feed(Some(slot), &piece, 2);
+                            played(PIECE)
+                        })
+                        .collect::<Vec<f32>>()
+                        .chunks(2)
+                        .map(|two| (of(two[0]), of(two[1])))
+                        .collect()
+                };
+                plays(1, 10);
+                let slot = if pauses {
+                    (0..20).for_each(|_| drop(played(PIECE)));
+                    1
+                } else {
+                    2
+                };
+                engine.set_muted(slot, muted);
+                engine.set_gain(slot, gain);
+                let heard = plays(slot, 10);
+                // What was in hand still, at the first window, and then nothing but what is right.
+                let second = heard.iter().position(|two| *two != (8_000.0, 4_000.0)).unwrap();
+                let right = |two: &&(f32, f32)| two.0 == 0.0 || (two.0 - wanted).abs() < 0.1;
+                let wrong = heard[second..].iter().find(|two| !right(two));
+                assert_eq!(wrong, None, "of 8000, after a pause: {pauses}, in a window that is muted: {muted}, and at {gain}");
+                assert!(heard[second..].iter().any(|two| two.0 != 0.0) != muted);
+            }
         }
     }
 
