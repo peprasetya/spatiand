@@ -1840,11 +1840,16 @@ def main():
 
     if want("routenew"):
         text = "let us plan my trip to Kyoto in April"
-        run("routenew", start + ask_then("routenew", text) + ["window:Spati", f"dump:{p('routenew', 'after')}"],
+        # (Then a press where a second row of the list would be, below the topic's, and the window
+        # asked what it shows: a row of an everyday chat begun for this request alone, left empty and
+        # kept nowhere, would open it -- the review of round 3B, 2026-12-23.)
+        run("routenew", start + ask_then("routenew", text) + ["window:Spati", f"dump:{p('routenew', 'after')}", "click:0.17,0.227", "wait:0.5", "describe"],
             by_words=[("plan my trip", lambda m: [("text", "Kyoto in April: cherry blossom.")])], during=lambda c: answers_marked(c, "routenew", text))
         kept = kept_titled("routenew")
         check(f"routenew: a new topic, the request and its answer in it, and nothing anywhere else ({kept})", kept == {"Trip to Kyoto": [text, "Kyoto in April: cherry blossom."]})
         check("routenew: its turn where it was asked was dropped", "belongs in a new topic: its turn is dropped here, unseen" in host_said("routenew"))
+        shows = [d.get("text", "") for d in described("routenew")]
+        check(f"routenew: and the window lists the topic alone, no empty everyday chat under it ({shows[-1:]})", bool(shows) and "Kyoto in April" in shows[-1])
 
     if want("routeslow"):
         text = "is it going to rain later today"

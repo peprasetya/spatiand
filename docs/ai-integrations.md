@@ -472,7 +472,8 @@ automatically."
   piece; the room is read for the request (its windows, what is seen), which shows the buddy
   nothing. Where it was asked, the turn goes on, and the question is kept then. Elsewhere, the
   turn is dropped unseen and the device told (`Down::Routed`): it takes the question out of the
-  chat, goes to the one named -- a "+" chat with nothing else in it is the new topic, or goes --
+  chat, goes to the one named -- a "+" chat with nothing else in it is the new topic, or goes; an
+  everyday chat begun for the request alone goes too (12-23: its row stayed in the list, empty) --
   lights that chat's title in the window's head for a moment, and asks there, not sorted again.
   By voice nothing more is said.
 - **A dropped turn leaves no trace**: its question was never kept; the tape it was given goes

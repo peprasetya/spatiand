@@ -1014,7 +1014,7 @@ impl Pal {
     /// everyday chat stays. **Where it went is shown as the window goes there** (`ui::Window::went`),
     /// and nothing is stored of it in either chat; by voice nothing more is said.
     fn move_request(&mut self, moving: Moving, chat: Option<String>, new: Option<String>) {
-        match moved_out(&mut self.chats, &moving.chat, &moving.text, new.as_deref()) {
+        match moved_out(&mut self.chats, &moving.chat, &moving.text, new.as_deref(), Chat::load(&moving.chat).is_some()) {
             Some(id) => self.current = Some(id),
             None => self.go_to(chat, new),
         }
@@ -2905,14 +2905,18 @@ fn taken_out(chat: &mut Chat, text: &str) -> bool {
 /// A request the host moved elsewhere (`Down::Routed`), out of the chat it was put in (`chat`, by
 /// its id). A chat that leaves with nothing in it -- begun with "+" and not used -- is the new topic
 /// `new`, if it is one to begin: then its id, and it is the chat to ask in. For a move to a chat
-/// there is, it goes from the list. The everyday chat stays, whatever is in it.
-fn moved_out(chats: &mut Vec<Chat>, chat: &str, text: &str, new: Option<&str>) -> Option<String> {
+/// there is, it goes from the list. The everyday chat stays, whatever is in it, if it is `kept` (it
+/// has a file); **begun for this request alone, and left with nothing, it goes** (the review of
+/// round 3B, 2026-12-23: its row stayed in the list, empty, kept nowhere and on no other device) --
+/// never the new topic: its id is the everyday chat's.
+fn moved_out(chats: &mut Vec<Chat>, chat: &str, text: &str, new: Option<&str>, kept: bool) -> Option<String> {
     let i = chats.iter().position(|c| c.id == chat)?;
     taken_out(&mut chats[i], text);
-    if !chats[i].said.is_empty() || spatipal_core::topics::is_main(&chats[i]) {
+    let main = spatipal_core::topics::is_main(&chats[i]);
+    if !chats[i].said.is_empty() || (main && kept) {
         return None;
     }
-    match new {
+    match new.filter(|_| !main) {
         Some(title) => {
             chats[i].title = title.to_string();
             Some(chats[i].id.clone())
@@ -3355,18 +3359,18 @@ mod tests {
         let plus = Chat { id: "plus".into(), title: "plan my garden".into(), said: vec![asked("plan my garden")], ..Default::default() };
         let mut chats = vec![main.clone(), plus.clone()];
         // Out of the everyday chat, which keeps the rest.
-        assert_eq!(moved_out(&mut chats, &main.id, "plan my trip to Kyoto", Some("Trip to Kyoto")), None);
+        assert_eq!(moved_out(&mut chats, &main.id, "plan my trip to Kyoto", Some("Trip to Kyoto"), true), None);
         assert_eq!(chats[0].said, [asked("hello"), answered.clone()]);
         // A "+" chat with nothing else in it: the new topic itself.
-        assert_eq!(moved_out(&mut chats, "plus", "plan my garden", Some("Garden plan")).as_deref(), Some("plus"));
+        assert_eq!(moved_out(&mut chats, "plus", "plan my garden", Some("Garden plan"), false).as_deref(), Some("plus"));
         assert!(chats[1].said.is_empty() && chats[1].title == "Garden plan");
-        // Moved to a chat there is: it goes. The everyday chat stays, even empty.
+        // Moved to a chat there is: it goes. The everyday chat stays, even empty, when it is kept.
         let mut chats = vec![Chat { id: spatipal_core::topics::main_id(""), said: vec![asked("tell me more")], ..Default::default() }, plus.clone()];
-        assert_eq!(moved_out(&mut chats, "plus", "plan my garden", None), None);
-        assert_eq!(moved_out(&mut chats, &main.id, "tell me more", None), None);
+        assert_eq!(moved_out(&mut chats, "plus", "plan my garden", None, false), None);
+        assert_eq!(moved_out(&mut chats, &main.id, "tell me more", None, true), None);
         assert_eq!(chats.iter().map(|c| (c.id.as_str(), c.said.len())).collect::<Vec<_>>(), [(main.id.as_str(), 0)]);
         // A chat not in the list, or words not in it: nothing changes.
-        assert_eq!(moved_out(&mut chats, "gone", "plan my garden", None), None);
+        assert_eq!(moved_out(&mut chats, "gone", "plan my garden", None, false), None);
         assert!(!taken_out(&mut chats[0], "never said"));
     }
 
@@ -3390,6 +3394,23 @@ mod tests {
         assert!(!deleted_here(&forgotten, &Chat { id: main.clone(), said: vec![said("user", "what time is it right now please", 200), said("assistant", "Ten past nine.", 201)], ..Default::default() }));
         // A chat never deleted here: taken.
         assert!(!deleted_here(&forgotten, &Chat { id: "other".into(), said: vec![said("user", "hello there", 100)], ..Default::default() }));
+    }
+
+    /// **An everyday chat begun for a request alone goes with it** (the review of round 3B,
+    /// 2026-12-23): from a fresh start the first request is put in a new everyday chat; moved to a
+    /// topic, the chat was left in the list empty -- a row "Everyday" with nothing in it, no file
+    /// and on no other device. It goes, and is never taken for the new topic: its id is the
+    /// everyday chat's.
+    #[test]
+    fn an_everyday_chat_begun_for_a_moved_request_alone_goes_with_it() {
+        let asked = |text: &str| Said { role: "user".into(), text: text.into(), ..Default::default() };
+        let fresh = || vec![Chat { id: spatipal_core::topics::main_id(""), title: spatipal_core::topics::MAIN_TITLE.into(), said: vec![asked("plan my trip to Kyoto")], ..Default::default() }];
+        let mut chats = fresh();
+        assert_eq!(moved_out(&mut chats, &spatipal_core::topics::main_id(""), "plan my trip to Kyoto", Some("Trip to Kyoto"), false), None);
+        assert!(chats.is_empty(), "{chats:?}");
+        let mut chats = fresh();
+        assert_eq!(moved_out(&mut chats, &spatipal_core::topics::main_id(""), "plan my trip to Kyoto", None, false), None);
+        assert!(chats.is_empty(), "{chats:?}");
     }
 
     #[test]
