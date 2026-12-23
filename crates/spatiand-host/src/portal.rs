@@ -59,9 +59,11 @@
 //!
 //! The bus is spoken to on a thread of its own (`bus`). The main loop never waits for it, nor it for the
 //! main loop, but at the host's end, for so long ([`LAST_WORDS`]): whoever still waits for a link is told
-//! that it was not opened. A connection that is lost is made again, and a failure in this file's own code
-//! costs the one message it came of; twice in a minute ([`serve`]), and it is over until the host is
-//! started again, which the log says.
+//! that it was not opened.
+//!
+//! **Nothing else ends it** ([`Service::run`]). A connection that is lost is made again, at once or when
+//! the bus is there again, also where there was none as the host started (`bus::Door`, which says what that
+//! costs at most); and a failure in this file's own code costs the one thing that it came of.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -75,8 +77,8 @@ use std::time::{Duration, Instant};
 use spatiand_host_open::var;
 use spatiand_stream::control::{link_for_log, scheme};
 
-use crate::bus::{holding, text, wait, Bus, Failed, Heard, To, LIMITS_EXCEEDED, THE_BUS};
-use crate::notifications::{machine_id, Conn, Header, Msg, ALLOW_REPLACEMENT, DO_NOT_QUEUE, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
+use crate::bus::{holding, text, wait, Bus, Door, Failed, Heard, To, LIMITS_EXCEEDED, THE_BUS};
+use crate::notifications::{self, machine_id, Header, Msg, ALLOW_REPLACEMENT, DO_NOT_QUEUE, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
 use crate::whose::{in_time, line_of, soon, Process};
 
 /// The portal's name on the session bus, its object, and what is answered there.
@@ -158,12 +160,9 @@ const LONGEST_LINK: usize = 128 * 1024 - 1;
 /// The longest name that is looked at: an interface's, a property's, or a request's token.
 const LONGEST_NAME: usize = 255;
 
-/// How long the host waits, at its end, for this thread's last words. A look at a logind and a user
-/// manager that both say nothing takes four seconds, and could have begun just then.
+/// How long the host waits, at its end, for this thread's last words. They take a moment, but where the
+/// session bus itself is slow, or stands still.
 const LAST_WORDS: Duration = Duration::from_secs(5);
-
-/// How soon after it was made good once this thread's failing is its end.
-const NOT_AGAIN: Duration = Duration::from_secs(60);
 
 /// How many lines anybody else can have written in the log at once ([`Sparing`]).
 const LINES: u64 = 20;
@@ -233,6 +232,8 @@ enum Why {
     Login(Sign),
     CannotTell,
     Refused(String),
+    /// There is nobody to have it from.
+    NoBus(String),
 }
 
 impl std::fmt::Display for Why {
@@ -245,6 +246,7 @@ impl std::fmt::Display for Why {
             Why::Login(Sign::Display(variable)) => write!(f, "a desktop is logged in here ({variable} in the user manager's environment)"),
             Why::CannotTell => write!(f, "this computer has a desktop portal of its own, and nothing here says whether a desktop is logged in"),
             Why::Refused(error) => write!(f, "the session bus did not give this host the name ({error})"),
+            Why::NoBus(error) => write!(f, "there is no session bus here for an application to ask on ({error})"),
         }
     }
 }
@@ -436,14 +438,12 @@ fn list(m: &Msg) -> Result<Vec<String>, String> {
 
 // --- looking ---
 
-/// The way to a bus: [`session`] and [`Conn::system`], or a test's.
-type Door = Box<dyn FnMut() -> io::Result<Conn> + Send>;
-
 /// Both buses, and what is asked of them.
 struct Watch {
     bus: Bus,
-    /// The system bus, while there is one.
-    system: Option<Bus>,
+    to_bus: Door,
+    /// The system bus, which is gone to when it is asked something.
+    system: Bus,
     to_system: Door,
     /// Which of those that would know of a desktop there ever were here, while this host ran.
     seen: Seen,
@@ -458,51 +458,56 @@ struct Seen {
     manager: bool,
 }
 
-/// The session bus, which tells by a descriptor who is on it ([`Connected`]).
-fn session() -> io::Result<Conn> {
-    Conn::session(true)
-}
-
-/// The session bus, asked to tell of all that decides whose the name should be.
-fn session_bus(conn: Conn) -> Result<Bus, Failed> {
-    let mut bus = Bus::open(conn, None)?;
-    bus.follow(NAME, true, None)?;
-    bus.follow(MANAGER, true, None)?;
+/// The session bus is asked to tell of all that decides whose the name should be.
+fn on_the_session_bus(bus: &mut Bus, until: Option<Instant>) -> Result<(), Failed> {
+    bus.follow(NAME, true, until)?;
+    bus.follow(MANAGER, true, until)?;
     for rule in SESSION_EVENTS {
-        bus.listen(rule, None)?;
+        bus.listen(rule, until)?;
     }
-    // And looked at for the first time.
-    bus.news = true;
-    Ok(bus)
+    Ok(())
 }
 
 /// The system bus, the same. RTKit's coming and going says nothing of a desktop.
-fn system_bus(conn: Conn, until: Option<Instant>) -> Result<Bus, Failed> {
-    let mut bus = Bus::open(conn, until)?;
+fn on_the_system_bus(bus: &mut Bus, until: Option<Instant>) -> Result<(), Failed> {
     bus.follow(LOGIND, true, until)?;
     bus.follow(RTKIT, false, until)?;
     for rule in SYSTEM_EVENTS {
         bus.listen(rule, until)?;
     }
-    Ok(bus)
+    Ok(())
 }
 
 impl Watch {
-    fn open(conn: Conn, to_system: Door) -> Result<Watch, Failed> {
-        Ok(Watch { bus: session_bus(conn)?, system: None, to_system, seen: Seen::default(), tells_of_units: None })
+    /// With neither gone to yet.
+    fn new(to_bus: Door, to_system: Door) -> Watch {
+        Watch { bus: Bus::none(), to_bus, system: Bus::none(), to_system, seen: Seen::default(), tells_of_units: None }
     }
 
-    /// Whether anything has changed since the last look began.
-    fn news(&self) -> bool {
-        self.bus.news || self.system.as_ref().is_some_and(|system| system.news)
+    /// This computer's own.
+    fn here() -> Watch {
+        // The session bus tells by a descriptor who is on it ([`Connected`]).
+        Watch::new(Door::to(notifications::session_bus(), true, on_the_session_bus), Door::to(notifications::system_bus(), false, on_the_system_bus))
+    }
+
+    /// Whether anything has changed since the last look began, or since this was asked. What happens on one
+    /// bus is a reason to go to the other, if that is away. (Not to the same: one that says something and
+    /// hangs up, over and over, would be a reason without end.)
+    fn has_news(&mut self) -> bool {
+        let (here, there) = (std::mem::take(&mut self.bus.news), std::mem::take(&mut self.system.news));
+        if here && self.system.gone().is_some() {
+            self.to_system.knock();
+        }
+        if there && self.bus.gone().is_some() {
+            self.to_bus.knock();
+        }
+        here || there
     }
 
     /// Everything that decides whose the name should be, asked for again.
     fn look(&mut self) -> Look {
         self.bus.news = false;
-        if let Some(system) = self.system.as_mut() {
-            system.news = false;
-        }
+        self.system.news = false;
         // To each its own. The user manager is not to be late because logind was: its answer would come
         // after all, be news, and have this look again, for as long as logind said nothing.
         let until = || Some(Instant::now() + PATIENCE);
@@ -550,19 +555,17 @@ impl Watch {
     }
 
     fn sessions(&mut self, until: Option<Instant>) -> Told<Vec<Session>> {
-        if self.system.is_none() {
-            let conn = match (self.to_system)() {
-                Ok(conn) => conn,
+        if self.system.gone().is_some() && self.to_system.is_due() {
+            match self.to_system.open(until) {
+                Ok(system) => self.system = system,
                 // There never was one. Any other failure is of one that is here and does not answer.
-                Err(e) if !self.seen.system_bus && matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Told::Absent,
-                Err(_) => return Told::Silent,
-            };
+                Err(Failed::Gone(e)) if !self.seen.system_bus && matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Told::Absent,
+                Err(_) => {}
+            }
             self.seen.system_bus = true;
-            self.system = system_bus(conn, until).ok();
         }
-        let Some(system) = self.system.as_mut() else { return Told::Silent };
-        let sessions = logind_sessions(system, until);
-        self.seen.logind |= system.seen(LOGIND);
+        let sessions = logind_sessions(&mut self.system, until);
+        self.seen.logind |= self.system.seen(LOGIND);
         Told::of(sessions, self.seen.logind)
     }
 
@@ -762,8 +765,18 @@ pub fn log_for_a_caller(line: &str) {
     }
 }
 
+/// What the main loop says to this thread.
+enum Word {
+    /// Whether the link asked for as this was opened, on the device or here.
+    Answer(u64, bool),
+    /// It is a good moment to look at everything again.
+    Look,
+}
+
 struct Service {
     watch: Watch,
+    /// To be looked at again, for a reason that is no event.
+    to_look: bool,
     /// When it was last looked at whose the name should be.
     looked: Instant,
     /// What the log was last told: `None`, that this host answers.
@@ -779,15 +792,24 @@ struct Service {
     /// What was passed on to RTKit and is not answered yet, oldest first.
     passed: VecDeque<Passed>,
     waiting: Waiting,
-    answers: Receiver<(u64, bool)>,
-    /// A byte comes for each answer, and the end when the host is done with this.
-    wake: UnixStream,
+    words: Receiver<Word>,
+    /// A byte comes for each word, and the end when the host is done with this.
+    wake: Arc<UnixStream>,
+    over: bool,
+    /// Which bus the requests were asked for on.
+    on: String,
+    /// The last connection has been lost, for this, which the log is told of with what comes of it.
+    lost: Option<String>,
 }
 
 impl Service {
-    fn new(watch: Watch, waiting: Waiting, answers: Receiver<(u64, bool)>, wake: UnixStream) -> Service {
+    fn new(mut watch: Watch, waiting: Waiting, words: Receiver<Word>, wake: Arc<UnixStream>) -> Service {
+        for door in [&mut watch.to_bus, &mut watch.to_system] {
+            door.over = Some(wake.clone());
+        }
         Service {
             watch,
+            to_look: false,
             looked: Instant::now(),
             said: None,
             sparing: Sparing::default(),
@@ -796,8 +818,11 @@ impl Service {
             answered: Vec::new(),
             passed: VecDeque::new(),
             waiting,
-            answers,
+            words,
             wake,
+            over: false,
+            on: String::new(),
+            lost: None,
         }
     }
 
@@ -806,71 +831,118 @@ impl Service {
         self.watch.bus.has(NAME)
     }
 
-    /// Until the host is done with this, or the session bus has gone: then why.
-    fn run(&mut self) -> Option<io::Error> {
-        loop {
+    /// **Until the host is done with this, and nothing else ends it.** Whatever this takes up is taken off
+    /// its list before it is done, so that a failure on the way costs that one thing, and is not come back to.
+    fn run(&mut self) {
+        while !self.over {
             // So many of each at a time. Whoever calls without end keeps this neither from the other
             // bus, nor from a look that is due, nor from the host's end.
-            let mut more = match self.hear() {
-                Ok(more) => more,
-                Err(gone) => return Some(gone),
-            };
+            let mut more = self.hear();
             more |= self.hear_the_system_bus();
             self.give_up_on_rtkit();
             if self.woken() {
+                self.over = true;
                 self.last_words();
-                return None;
+                return;
             }
-            // One look for all that has arrived.
-            if self.watch.news() {
+            self.watch.to_bus.listen();
+            self.to_look |= self.watch.to_system.listen() | self.watch.has_news();
+            if self.watch.bus.gone().is_some() {
+                more |= self.go_to_the_bus();
+            } else if self.to_look {
+                // Once for all that has arrived.
                 self.look();
                 more = true;
             }
-            let mut fds = vec![self.watch.bus.fd(), self.wake.as_raw_fd()];
-            fds.extend(self.watch.system.as_ref().map(Bus::fd));
+            let ways = [&self.watch.to_bus, &self.watch.to_system];
+            let fds = [self.watch.bus.fd(), self.watch.system.fd()].into_iter().chain(ways.map(Door::fd)).flatten();
+            let fds: Vec<_> = fds.chain([self.wake.as_raw_fd()]).collect();
             // For as long as it takes, or while somebody waits for RTKit's word, as long as it is given.
             let until = if more { Some(Instant::now()) } else { self.passed.front().map(|passed| passed.until) };
             wait(&fds, libc::POLLIN, until);
         }
     }
 
-    /// What the main loop has said of the links it took goes out. Whether the host is done with this.
+    /// What the main loop has said, of the links it took, goes out. Whether the host is done with this.
     fn woken(&mut self) -> bool {
         // Its bytes first, and then what they came for: what comes in between has one that is still to
         // be read.
-        let over = match self.wake.read(&mut [0; 64]) {
+        let over = match (&*self.wake).read(&mut [0; 64]) {
             Ok(read) => read == 0,
             Err(e) => !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted),
         };
-        while let Ok((id, opened)) = self.answers.try_recv() {
-            self.respond(id, opened);
+        while let Ok(word) = self.words.try_recv() {
+            match word {
+                Word::Answer(id, opened) => self.respond(id, opened),
+                Word::Look => {
+                    self.watch.to_bus.knock();
+                    self.watch.to_system.knock();
+                    self.to_look = true;
+                }
+            }
         }
         over
     }
 
-    /// What has arrived on the session bus, [`ROUND`] at most. Whether there may be more.
-    fn hear(&mut self) -> io::Result<bool> {
-        for _ in 0..ROUND {
-            match self.watch.bus.next()? {
-                Some(Heard::Call(m)) => self.call(&m),
-                // Nothing is asked there whose answer is not waited for.
-                Some(Heard::Answer(..) | Heard::Nothing) => {}
-                None => return Ok(false),
+    /// **To the session bus again, or for the first time**, if there is a reason to believe that somebody is
+    /// there ([`Door`]). Whether there may be another at once.
+    fn go_to_the_bus(&mut self) -> bool {
+        let why = |bus: &Bus| bus.gone().map(io::Error::to_string).unwrap_or_default();
+        if self.watch.to_bus.is_lost() {
+            self.lost = Some(why(&self.watch.bus));
+        }
+        if self.watch.to_bus.is_due() {
+            match self.watch.to_bus.open(None) {
+                Ok(bus) => {
+                    self.begin_again(bus);
+                    return true;
+                }
+                Err(Failed::Gone(e)) => self.watch.bus.is_gone_for(e),
+                Err(failed) => self.watch.bus.is_gone_for(io::Error::other(failed.to_string())),
+            }
+            if self.watch.to_bus.is_due() {
+                return true;
             }
         }
-        Ok(true)
+        self.log_the_loss("it is made again when something says that the bus is there");
+        if !matches!(self.said, Some(Some(Why::NoBus(_)))) {
+            self.say(Some(Why::NoBus(why(&self.watch.bus))));
+        }
+        false
+    }
+
+    /// That the last connection was lost, with what has come of it.
+    fn log_the_loss(&mut self, and: &str) {
+        let Some(lost) = self.lost.take() else { return };
+        if let Some(more) = self.sparing.say(Instant::now()) {
+            log::warn!("portal: the session bus has closed this host's connection ({lost}); {and}{more}");
+        }
+    }
+
+    /// What has arrived on the session bus, [`ROUND`] at most. Whether there may be more.
+    fn hear(&mut self) -> bool {
+        for _ in 0..ROUND {
+            match self.watch.bus.next() {
+                Ok(Some(Heard::Call(m))) => self.call(&m),
+                // Nothing is asked there whose answer is not waited for.
+                Ok(Some(Heard::Answer(..) | Heard::Nothing)) => {}
+                // It has gone, which is seen to in its turn.
+                Ok(None) | Err(_) => return false,
+            }
+        }
+        true
     }
 
     /// And on the system bus, where RTKit's word for somebody comes.
     fn hear_the_system_bus(&mut self) -> bool {
         for _ in 0..ROUND {
-            match self.watch.system.as_mut().map(Bus::next) {
-                Some(Ok(Some(Heard::Answer(serial, m)))) => self.rtkit_says(serial, &m),
-                Some(Ok(Some(_))) => {}
-                Some(Ok(None)) | None => return false,
-                Some(Err(_)) => {
-                    self.watch.system = None;
-                    self.watch.bus.news = true;
+            match self.watch.system.next() {
+                Ok(Some(Heard::Answer(serial, m))) => self.rtkit_says(serial, &m),
+                Ok(Some(_)) => {}
+                Ok(None) => return false,
+                Err(_) => {
+                    // Nobody tells of a desktop any more, until there is another ([`Watch::sessions`]).
+                    self.to_look |= self.watch.to_system.is_lost();
                     return false;
                 }
             }
@@ -880,7 +952,13 @@ impl Service {
 
     /// Look at it all again, and do what follows.
     fn look(&mut self) {
-        let look = self.watch.look();
+        self.to_look = false;
+        let looked = catch_unwind(AssertUnwindSafe(|| self.watch.look()));
+        let look = looked.unwrap_or_else(|_| {
+            log_for_a_caller("this host's own code failed as it looked whether a desktop is logged in here, as said above");
+            // It cannot tell then, and no desktop's portal is kept from the name for that.
+            Look { owner: if self.ours() { Owner::Us } else { Owner::Nobody }, login: Login::Unknown, startable: true }
+        });
         self.looked = Instant::now();
         let why = match decide(&look) {
             Stance::Keep => None,
@@ -897,9 +975,14 @@ impl Service {
             }
             Stance::Leave(why) => Some(why),
         };
-        // One that is left out is said at the next look, if it is still so.
+        self.say(why);
+    }
+
+    /// Whether this host answers the portal, and why not, where that has changed. One that is left out is
+    /// said the next time, if it is still so.
+    fn say(&mut self, why: Option<Why>) {
         if self.said.as_ref() != Some(&why) {
-            if let Some(more) = self.sparing.say(self.looked) {
+            if let Some(more) = self.sparing.say(Instant::now()) {
                 match &why {
                     None => log::info!("portal: links asked of the desktop portal here are answered by this host{more}"),
                     Some(why) => log::info!("portal: links asked of the desktop portal here are not answered by this host: {why}{more}"),
@@ -924,15 +1007,16 @@ impl Service {
     /// This is over: whoever still waits is told that their link was not opened, and the name is free.
     /// All of it has reached the bus when this returns.
     fn last_words(&mut self) {
+        // For which the bus is waited for, though the host's end has come.
+        self.watch.bus.over = None;
         self.woken();
         self.release();
     }
 
     /// Go on on a new connection to the session bus. What was asked for on the last one is still opened,
     /// and its `Response` owed; whoever had a call open has had the bus end it.
-    fn begin_again(&mut self, conn: Conn) -> Result<(), Failed> {
-        let bus = session_bus(conn)?;
-        if bus.id != self.watch.bus.id {
+    fn begin_again(&mut self, bus: Bus) {
+        if std::mem::replace(&mut self.on, bus.id.clone()) != bus.id {
             // Another bus, where nobody has asked for anything yet: who did is gone with the last one,
             // and their names here are other people's.
             self.requests.clear();
@@ -940,15 +1024,14 @@ impl Service {
         self.watch.bus = bus;
         self.watch.tells_of_units = None;
         for passed in std::mem::take(&mut self.passed) {
-            if let Some(system) = self.watch.system.as_mut() {
-                system.forget(passed.serial);
-            }
+            self.watch.system.forget(passed.serial);
         }
+        self.log_the_loss("it has been made again");
         self.said = None;
         // The name before anything else: GIO hears a `Response` only from who has it.
+        self.watch.to_system.knock();
         self.look();
         self.respond_to_the_answered();
-        Ok(())
     }
 
     /// RTKit's answer to what was passed on to it as `serial`, or the bus's in its place.
@@ -977,6 +1060,7 @@ impl Service {
         // **The net under a missed event**: somebody wants what a desktop's portal does. If there is
         // a desktop after all the name is let go of before they hear, so that asked again they get it.
         if answer.is_err() && self.ours() && self.looked.elapsed() >= LOOK_AGAIN {
+            self.watch.to_system.knock();
             self.look();
         }
         self.reply(&Caller::of(m), answer);
@@ -1026,11 +1110,10 @@ impl Service {
                 (RTKIT, *call, *takes, thread_of(m, takes, caller.as_ref())?)
             }
         };
-        let not_found = || (FAILED, "RealtimeKit was not found".to_string());
-        let system = self.watch.system.as_mut().ok_or_else(not_found)?;
         let until = Instant::now() + PATIENCE;
         // It is started if it does not run yet, as it is for whoever asks it themselves.
-        let serial = system.put(To(RTKIT, RTKIT_PATH, interface), member, signature, &body, 0, Some(until)).map_err(|_| not_found())?;
+        let asked = self.watch.system.put(To(RTKIT, RTKIT_PATH, interface), member, signature, &body, 0, Some(until));
+        let serial = asked.map_err(|_| (FAILED, "RealtimeKit was not found".to_string()))?;
         self.passed.push_back(Passed { serial, question, caller: Caller::of(m), until });
         Ok(())
     }
@@ -1038,11 +1121,9 @@ impl Service {
     /// Whoever has waited for RTKit's word as long as it is given, or waits for one that cannot come
     /// any more, is told that there is none.
     fn give_up_on_rtkit(&mut self) {
-        let (now, no_bus) = (Instant::now(), self.watch.system.is_none());
+        let (now, no_bus) = (Instant::now(), self.watch.system.gone().is_some());
         while let Some(passed) = self.passed.pop_front_if(|passed| no_bus || passed.until <= now) {
-            if let Some(system) = self.watch.system.as_mut() {
-                system.forget(passed.serial);
-            }
+            self.watch.system.forget(passed.serial);
             self.reply(&passed.caller, Err((NO_REPLY, "RealtimeKit gave no answer".into())));
         }
     }
@@ -1456,7 +1537,7 @@ pub struct Portal {
     waiting: Waiting,
     /// When the main loop last took one.
     taken: Option<Instant>,
-    answers: Sender<(u64, bool)>,
+    words: Sender<Word>,
     wake: UnixStream,
     /// Nothing comes here but the end, when the thread is done, whatever ended it.
     done: Receiver<()>,
@@ -1470,32 +1551,30 @@ impl Portal {
             log::info!("portal: links asked of the desktop portal here are not answered by this host: {}", Why::Off(variable));
             return None;
         }
-        Portal::on(Box::new(session), Box::new(Conn::system))
+        Portal::on(Watch::here())
     }
 
     /// The same, on these buses.
-    fn on(to_session: Door, to_system: Door) -> Option<Portal> {
-        let waiting = Waiting::default();
-        let (outbox, answers) = channel();
-        let (end, done) = channel();
-        let (wake, woken) = UnixStream::pair().ok()?;
-        wake.set_nonblocking(true).ok()?;
-        woken.set_nonblocking(true).ok()?;
-        let theirs = waiting.clone();
-        let thread = move || {
-            // Gone when this is, after everything else here.
-            let _end: Sender<()> = end;
-            if catch_unwind(AssertUnwindSafe(|| serve(to_session, to_system, theirs, answers, woken))).is_err() {
-                log::error!("portal: this host's own code for it failed, as said above; it answers no desktop portal until it is started again");
-            }
+    fn on(watch: Watch) -> Option<Portal> {
+        let start = || -> io::Result<Portal> {
+            let waiting = Waiting::default();
+            let (words, said) = channel();
+            let (end, done) = channel();
+            let (wake, woken) = UnixStream::pair()?;
+            wake.set_nonblocking(true)?;
+            woken.set_nonblocking(true)?;
+            let mut service = Service::new(watch, waiting.clone(), said, Arc::new(woken));
+            let thread = move || {
+                // Gone when this is, after everything else here.
+                let _end: Sender<()> = end;
+                while catch_unwind(AssertUnwindSafe(|| service.run())).is_err() {
+                    log_for_a_caller("this host's own code failed at something it heard, as said above; it goes on without it");
+                }
+            };
+            std::thread::Builder::new().name("portal".into()).spawn(thread)?;
+            Ok(Portal { waiting, taken: None, words, wake, done })
         };
-        match std::thread::Builder::new().name("portal".into()).spawn(thread) {
-            Ok(_) => Some(Portal { waiting, taken: None, answers: outbox, wake, done }),
-            Err(e) => {
-                log::warn!("portal: could not be started ({e})");
-                None
-            }
-        }
+        start().map_err(|e| log::warn!("portal: could not be started ({e})")).ok()
     }
 
     /// The next link asked for, if one waits: one in [`PACE`] at most, however many do. Never waits
@@ -1511,7 +1590,17 @@ impl Portal {
 
     /// Whether the link asked for as `id` was opened, on the device or here.
     pub fn answer(&self, id: u64, opened: bool) {
-        if self.answers.send((id, opened)).is_ok() {
+        self.say(Word::Answer(id, opened));
+    }
+
+    /// Look at everything again: whether there is a bus, and whose the name should be. For when somebody is
+    /// there to whom it matters, so that no event that was missed, or never told, is missed for them.
+    pub fn look(&self) {
+        self.say(Word::Look);
+    }
+
+    fn say(&self, word: Word) {
+        if self.words.send(word).is_ok() {
             // Full of bytes not yet read, it wakes for those.
             let _ = (&self.wake).write(&[1]);
         }
@@ -1525,59 +1614,16 @@ impl Drop for Portal {
     }
 }
 
-/// The thread, until the host is done with it. **What would end it before that is said in the log,
-/// whatever it is**, and made good: a connection that the bus has closed, though the bus is still there, is
-/// made again; and after a failure in this host's own code it goes on without the message that it came of.
-/// One that fails again within a minute ([`NOT_AGAIN`]) would only go on failing, and is over.
-fn serve(mut to_session: Door, to_system: Door, waiting: Waiting, answers: Receiver<(u64, bool)>, wake: UnixStream) {
-    let mut service = match to_session().map_err(Failed::Gone).and_then(|conn| Watch::open(conn, to_system)) {
-        Ok(watch) => Service::new(watch, waiting, answers, wake),
-        Err(e) => {
-            log::info!("portal: there is no session bus here for an application to ask on ({e})");
-            return;
-        }
-    };
-    let mut before: Option<Instant> = None;
-    loop {
-        let ended = catch_unwind(AssertUnwindSafe(|| service.run()));
-        let twice = before.replace(Instant::now()).is_some_and(|at| at.elapsed() < NOT_AGAIN);
-        let (why, made_good) = match ended {
-            Ok(None) => return,
-            Ok(Some(gone)) => {
-                let again = if twice {
-                    Err("for the second time in a minute".to_string())
-                } else {
-                    let again = to_session().map_err(Failed::Gone).and_then(|conn| service.begin_again(conn));
-                    again.map_err(|e| format!("and it could not be made again ({e})"))
-                };
-                (format!("the session bus has closed this host's connection ({gone})"), again.map(|()| "it has been made again"))
-            }
-            Err(_) => {
-                // It may have been in the middle of a look.
-                service.watch.bus.news = true;
-                let why = "this host's own code failed at something it heard, as said above".to_string();
-                (why, if twice { Err("for the second time in a minute".into()) } else { Ok("it goes on without it") })
-            }
-        };
-        match made_good {
-            Ok(how) => log::warn!("portal: {why}; {how}"),
-            Err(over) => {
-                log::error!("portal: {why}, {over}; this host answers no desktop portal until it is started again");
-                service.last_words();
-                return;
-            }
-        }
-    }
-}
-
 /// For `--check`: whether a host here answers the portal, or would, and why not. Nothing is taken, and
 /// nothing asked of the name itself, for which the bus might start a portal.
 pub fn check() -> Result<(), String> {
     if let Some(variable) = off(&from_environment) {
         return Err(Why::Off(variable).to_string());
     }
-    let watch = session().map_err(Failed::Gone).and_then(|conn| Watch::open(conn, Box::new(Conn::system)));
-    let look = watch.map_err(|e| format!("there is no session bus here ({e})"))?.look();
+    let mut watch = Watch::here();
+    // Asked here as a person waits for it.
+    watch.bus = watch.to_bus.open(Some(Instant::now() + LAST_WORDS)).map_err(|e| format!("there is no session bus here ({e})"))?;
+    let look = watch.look();
     if matches!(&look.owner, Owner::Other(who) if who.starts_with("spatiand-host (")) {
         return Ok(());
     }
@@ -1590,9 +1636,11 @@ pub fn check() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bus::played;
-    use crate::notifications::{BUS, CALL};
+    use crate::bus::{played, IN_A_ROW};
+    use crate::notifications::{Conn, Target, BUS, CALL};
     use std::os::fd::FromRawFd;
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
 
     fn look(owner: Owner, login: Login, startable: bool) -> Look {
         Look { owner, login, startable }
@@ -1681,15 +1729,21 @@ mod tests {
         let soon = || Some(Instant::now() + Duration::from_secs(5));
         // No system bus, and there never was one; and then one that was there.
         let mut stage = Stage::new();
-        assert_eq!(stage.service.watch.sessions(soon()), Told::Absent);
-        stage.service.watch.seen.system_bus = true;
-        assert_eq!(stage.service.watch.sessions(soon()), Told::Silent);
+        let watch = &mut stage.service.watch;
+        assert_eq!(watch.sessions(soon()), Told::Absent);
+        watch.to_system.knock();
+        assert_eq!(watch.sessions(soon()), Told::Absent);
+        watch.seen.system_bus = true;
+        watch.to_system.knock();
+        assert_eq!(watch.sessions(soon()), Told::Silent);
+        // And while there is no reason to go to it.
+        assert_eq!(watch.sessions(soon()), Told::Silent);
 
         // logind on it, and then for a moment not. The bus's own answer is the same as for one that
         // never was.
         let look = |was: Option<&str>| {
             let mut stage = Stage::with_rtkit();
-            let (system, theirs) = (stage.service.watch.system.as_mut().unwrap(), stage.system.as_ref().unwrap());
+            let (system, theirs) = (&mut stage.service.watch.system, stage.system.as_ref().unwrap());
             played::following(system, LOGIND, true, was);
             if let Some(was) = was {
                 played::changes_hands(theirs, BUS, LOGIND, was, "");
@@ -1698,7 +1752,7 @@ mod tests {
             played::says(theirs, BUS, ERROR, header, "s", &text("nobody"));
             let told = stage.service.watch.sessions(soon());
             // Its going is news, for which it is looked at again; and its coming back will be.
-            assert_eq!(stage.service.watch.news(), was.is_some());
+            assert_eq!(stage.service.watch.has_news(), was.is_some());
             told
         };
         assert_eq!(look(None), Told::Absent);
@@ -1941,7 +1995,7 @@ mod tests {
         system: Option<Conn>,
         /// The process that the bus says a caller is.
         pid: u32,
-        _outbox: Sender<(u64, bool)>,
+        _outbox: Sender<Word>,
         _wake: UnixStream,
         serial: u32,
     }
@@ -1956,9 +2010,8 @@ mod tests {
             let (_outbox, answers) = channel();
             let (_wake, wake) = UnixStream::pair().unwrap();
             wake.set_nonblocking(true).unwrap();
-            let nowhere = || Err(io::ErrorKind::NotFound.into());
-            let watch = Watch { bus, system: None, to_system: Box::new(nowhere), seen: Seen::default(), tells_of_units: None };
-            let mut service = Service::new(watch, Waiting::default(), answers, wake);
+            let watch = Watch { bus, ..Watch::new(nowhere(), nowhere()) };
+            let mut service = Service::new(watch, Waiting::default(), answers, Arc::new(wake));
             // Not so long ago that an error has it look again: there is nobody here to ask.
             service.looked = Instant::now() + Duration::from_secs(3600);
             Stage { service, bus: theirs, system: None, pid: std::process::id(), _outbox, _wake, serial: 100 }
@@ -1969,7 +2022,7 @@ mod tests {
             let mut stage = Stage::new();
             let (mut system, theirs) = played::bus();
             played::following(&mut system, RTKIT, false, Some(IT));
-            stage.service.watch.system = Some(system);
+            stage.service.watch.system = system;
             stage.system = Some(theirs);
             stage
         }
@@ -2377,7 +2430,7 @@ mod tests {
 
         // And the name no longer this host's: that nobody is here.
         played::changes_hands(&stage.bus, BUS, NAME, ":1.1", ":1.7");
-        stage.service.hear().unwrap();
+        stage.service.hear();
         assert_eq!(stage.open("https://example.com/", None)[0].error.as_deref(), Some("org.freedesktop.DBus.Error.ServiceUnknown"));
         assert!(stage.taken().is_none());
     }
@@ -2502,7 +2555,7 @@ mod tests {
         let asked = stage.asked_of_rtkit().unwrap();
         assert_eq!(stage.rtkit_says(&asked, Ok(("s", text("fifteen"))))[0].error.as_deref(), Some(FAILED));
         // None of it is a reason to look for a desktop.
-        assert!(stage.service.passed.is_empty() && !stage.service.watch.news());
+        assert!(stage.service.passed.is_empty() && !stage.service.watch.has_news());
     }
 
     #[test]
@@ -2630,9 +2683,9 @@ mod tests {
         stage.service.give_up_on_rtkit();
         let sent = stage.sent();
         assert_eq!((sent.len(), sent[0].reply_serial, sent[0].error.as_deref()), (1, Some(stage.serial - 1), Some(NO_REPLY)));
-        assert!(stage.rtkit_says(&asked, Ok(("v", number("x", 200_000)))).is_empty() && !stage.service.watch.news());
+        assert!(stage.rtkit_says(&asked, Ok(("v", number("x", 200_000)))).is_empty() && !stage.service.watch.has_news());
         // The system bus goes while somebody waits.
-        stage.service.watch.system = None;
+        stage.service.watch.system = Bus::none();
         stage.service.give_up_on_rtkit();
         assert_eq!(stage.sent()[0].error.as_deref(), Some(NO_REPLY));
         assert!(stage.service.passed.is_empty());
@@ -2645,6 +2698,8 @@ mod tests {
         id: &'static str,
         /// The connection's name.
         host: &'static str,
+        /// Whether it has the portal's.
+        has_it: bool,
     }
 
     impl Drop for Daemon {
@@ -2677,10 +2732,16 @@ mod tests {
             self.until(|m| m.kind == CALL && m.member.as_deref() == Some(member));
         }
 
-        fn answer(&self, m: &Msg) {
+        fn answer(&mut self, m: &Msg) {
             let mut one = W::default();
             one.u(1);
-            let (signature, body) = match m.member.as_deref().unwrap_or_default() {
+            let member = m.member.as_deref().unwrap_or_default();
+            self.has_it = match member {
+                "RequestName" | "ReleaseName" => member == "RequestName",
+                _ => self.has_it,
+            };
+            let (signature, body) = match member {
+                "GetNameOwner" if self.has_it && first_string(m) == NAME => ("s", text(self.host)),
                 "Hello" => ("s", text(self.host)),
                 "GetId" => ("s", text(self.id)),
                 "AddMatch" => ("", W::default()),
@@ -2713,18 +2774,19 @@ mod tests {
     /// test gives out, and with none to come there is no bus.
     fn on_played_buses(to_system: Door) -> (Portal, impl FnMut(&'static str, &'static str) -> Daemon) {
         let (to, connections) = channel();
-        let to_session = move || connections.recv().map_err(|_| io::ErrorKind::ConnectionRefused.into());
-        let portal = Portal::on(Box::new(to_session), to_system).unwrap();
+        let to_bus = Door::new(Box::new(move |_| connections.recv().map_err(|_| io::ErrorKind::ConnectionRefused.into())), Vec::new(), on_the_session_bus);
+        let portal = Portal::on(Watch::new(to_bus, to_system)).unwrap();
         let connect = move |id, host| {
             let (ours, theirs) = played::pair();
             to.send(ours).expect("it connects no more");
-            Daemon { conn: theirs, id, host }
+            Daemon { conn: theirs, id, host, has_it: false }
         };
         (portal, connect)
     }
 
-    fn no_system_bus() -> Door {
-        Box::new(|| Err(io::ErrorKind::NotFound.into()))
+    /// The way to a bus that is not here.
+    fn nowhere() -> Door {
+        Door::new(Box::new(|_| Err(io::ErrorKind::NotFound.into())), Vec::new(), |_, _| Ok(()))
     }
 
     /// The next link, as the main loop has it.
@@ -2741,7 +2803,7 @@ mod tests {
 
     #[test]
     fn a_connection_that_is_lost_is_made_again_and_the_last_word_is_waited_for() {
-        let (mut portal, mut connect) = on_played_buses(no_system_bus());
+        let (mut portal, mut connect) = on_played_buses(nowhere());
         let mut bus = connect("this bus", ":1.1");
         bus.asked("RequestName");
         let path = bus.link("https://one.example/");
@@ -2774,7 +2836,7 @@ mod tests {
     #[test]
     fn a_response_that_cannot_be_sent_is_owed_on_the_next_connection() {
         let mut stage = Stage::new();
-        stage.service.watch.bus.id = "this bus".into();
+        stage.service.on = "this bus".into();
         let paths: Vec<_> = (0..2).map(|_| first_string(&stage.open("https://a.example/", None)[0])).collect();
         let asked: Vec<_> = (0..2).map(|_| stage.taken().unwrap()).collect();
         stage.bus.stream.shutdown(std::net::Shutdown::Both).unwrap();
@@ -2784,13 +2846,15 @@ mod tests {
 
         // The name first, and then each as it was answered, once.
         let (ours, theirs) = played::pair();
-        let mut bus = Daemon { conn: theirs, id: "this bus", host: ":1.2" };
+        let mut bus = Daemon { conn: theirs, id: "this bus", host: ":1.2", has_it: false };
         let bus = std::thread::spawn(move || {
             bus.asked("RequestName");
             let heard = [bus.response(), bus.response()];
             (heard, bus)
         });
-        stage.service.begin_again(ours).unwrap();
+        let mut again = Bus::open(ours, None, None).unwrap();
+        on_the_session_bus(&mut again, None).unwrap();
+        stage.service.begin_again(again);
         let (heard, mut bus) = bus.join().unwrap();
         assert_eq!(heard, [(paths[1].clone(), 0), (paths[0].clone(), 2)]);
         assert!(stage.service.requests.is_empty() && stage.service.answered.is_empty());
@@ -2799,22 +2863,171 @@ mod tests {
         }
     }
 
+    /// How long to be sure that something is not done.
+    const A_WHILE: Duration = Duration::from_millis(300);
+
     #[test]
-    fn a_connection_lost_twice_in_a_minute_is_the_end() {
-        let (portal, mut connect) = on_played_buses(no_system_bus());
-        for host in [":1.1", ":1.2"] {
-            connect("this bus", host).asked("RequestName");
+    fn a_bus_that_hangs_up_over_and_over_ends_nothing_and_costs_no_more_than_so() {
+        let (mut portal, mut connect) = on_played_buses(nowhere());
+        for round in 0..3 {
+            // The last of the round before is the first of these.
+            for _ in round.min(1)..IN_A_ROW {
+                connect("this bus", ":1.1").asked("RequestName");
+            }
+            // And not one more, until there is another reason: here, that somebody comes to whom it matters.
+            let mut bus = connect("this bus", ":1.2");
+            std::thread::sleep(A_WHILE);
+            assert!(bus.conn.next().unwrap().is_none(), "one more in round {round}");
+            portal.look();
+            bus.asked("RequestName");
+            let path = bus.link("https://one.example/");
+            let asked = next(&mut portal);
+            portal.answer(asked.id, true);
+            assert_eq!(bus.response(), (path, 0));
         }
-        assert_eq!(portal.done.recv_timeout(Duration::from_secs(20)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
-        // Nothing is left to wait for.
-        let began = Instant::now();
-        drop(portal);
-        assert!(began.elapsed() < Duration::from_secs(1));
+        assert_eq!(portal.done.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    }
+
+    /// A folder of this test's own, for a real socket.
+    struct Place(PathBuf);
+
+    impl Place {
+        fn new(name: &str) -> Place {
+            let place = std::env::temp_dir().join(format!("portal-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&place);
+            Place(place)
+        }
+    }
+
+    impl Drop for Place {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The portal, on whatever bus has its socket there.
+    fn on_the_bus_at(at: &Path) -> Portal {
+        Portal::on(Watch::new(Door::to(vec![Target::Path(at.to_path_buf())], true, on_the_session_bus), nowhere())).unwrap()
+    }
+
+    /// A bus as libdbus starts one: its socket, on which it does not listen yet; and then it does, and gives
+    /// it its mode.
+    struct Starting(OwnedFd, PathBuf);
+
+    impl Starting {
+        fn new(at: &Path) -> Starting {
+            // SAFETY: a socket's address is made of zeroes and of a text that has the room, and read as long
+            // as it is; what comes of it is a new descriptor that nobody else has.
+            unsafe {
+                let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+                assert!(socket >= 0);
+                let mut address: libc::sockaddr_un = std::mem::zeroed();
+                address.sun_family = libc::AF_UNIX as _;
+                let path = at.to_str().unwrap().as_bytes();
+                assert!(path.len() < address.sun_path.len(), "{at:?} is too long for a socket");
+                for (to, from) in address.sun_path.iter_mut().zip(path) {
+                    *to = *from as _;
+                }
+                assert_eq!(libc::bind(socket, (&raw const address).cast(), size_of_val(&address) as _), 0, "{}", io::Error::last_os_error());
+                Starting(OwnedFd::from_raw_fd(socket), at.to_path_buf())
+            }
+        }
+
+        fn listens(self) -> UnixListener {
+            // SAFETY: a socket that this has.
+            assert_eq!(unsafe { libc::listen(self.0.as_raw_fd(), 64) }, 0);
+            touch(&self.1);
+            self.0.into()
+        }
+    }
+
+    fn touch(at: &Path) {
+        std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+    }
+
+    /// The next connection to it, if one comes in so long.
+    fn comes(listener: &UnixListener, within: Duration) -> Option<UnixStream> {
+        wait(&[listener.as_raw_fd()], libc::POLLIN, Some(Instant::now() + within)).then(|| listener.accept().unwrap().0)
+    }
+
+    /// And the bus on it, once it has let the host in.
+    fn lets_in(listener: &UnixListener, id: &'static str, host: &'static str) -> Daemon {
+        let stream = comes(listener, Duration::from_secs(20)).expect("it does not come");
+        let line = || {
+            let (mut line, mut byte) = (Vec::new(), [0]);
+            while !line.ends_with(b"\r\n") {
+                (&stream).read_exact(&mut byte).unwrap();
+                line.push(byte[0]);
+            }
+            String::from_utf8(line).unwrap()
+        };
+        assert!(line().starts_with("\0AUTH EXTERNAL "));
+        (&stream).write_all(b"OK 0123456789abcdef\r\n").unwrap();
+        assert_eq!(line(), "NEGOTIATE_UNIX_FD\r\n");
+        (&stream).write_all(b"AGREE_UNIX_FD\r\n").unwrap();
+        assert_eq!(line(), "BEGIN\r\n");
+        stream.set_nonblocking(true).unwrap();
+        Daemon { conn: Conn::over(stream), id, host, has_it: false }
+    }
+
+    #[test]
+    fn a_bus_is_found_when_its_socket_is_there_whenever_that_is() {
+        let place = Place::new("later");
+        // Not even the folder is there as the host starts, nor the one that would be in.
+        let at = place.0.join("run").join("bus");
+        let mut portal = on_the_bus_at(&at);
+        std::thread::sleep(A_WHILE);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at.with_extension("other"), "").unwrap();
+        let starting = Starting::new(&at);
+        std::thread::sleep(A_WHILE);
+        let mut listener = starting.listens();
+        let mut bus = lets_in(&listener, "the first", ":1.1");
+        bus.asked("RequestName");
+        let first = bus.link("https://one.example/");
+        let asked = next(&mut portal);
+
+        // It ends, and another is there in its place: twice and more in a minute, as when it is upgraded.
+        for (id, host) in [("the second", ":1.7"), ("the third", ":1.1"), ("the fourth", ":1.3")] {
+            std::fs::remove_file(&at).unwrap();
+            drop((listener, bus));
+            listener = Starting::new(&at).listens();
+            bus = lets_in(&listener, id, host);
+            bus.asked("RequestName");
+        }
+        // There nobody is told of what was asked on the first.
+        portal.answer(asked.id, true);
+        let path = bus.link("https://two.example/");
+        assert_eq!(path, first);
+        let asked = next(&mut portal);
+        portal.answer(asked.id, false);
+        assert_eq!(bus.response(), (path, 2));
+    }
+
+    #[test]
+    fn a_socket_with_somebody_on_it_who_hangs_up_is_come_back_to_when_something_happens_to_it() {
+        let place = Place::new("hangs-up");
+        std::fs::create_dir_all(&place.0).unwrap();
+        let at = place.0.join("bus");
+        let listener = Starting::new(&at).listens();
+        let _portal = on_the_bus_at(&at);
+        for _ in 0..3 {
+            let mut came = 0;
+            while let Some(stream) = comes(&listener, Duration::from_secs(1)) {
+                came += 1;
+                stream.shutdown(std::net::Shutdown::Both).unwrap();
+            }
+            assert_eq!(came, IN_A_ROW);
+            // What happens beside it is nothing.
+            std::fs::write(at.with_extension("other"), "").unwrap();
+            assert!(comes(&listener, A_WHILE).is_none());
+            touch(&at);
+        }
     }
 
     #[test]
     fn on_another_bus_nobody_is_told_what_somebody_else_asked() {
-        let (mut portal, mut connect) = on_played_buses(no_system_bus());
+        let (mut portal, mut connect) = on_played_buses(nowhere());
         let mut bus = connect("this bus", ":1.1");
         bus.asked("RequestName");
         bus.link("https://one.example/");
@@ -2830,40 +3043,76 @@ mod tests {
         assert_eq!(bus.response(), (path, 2));
     }
 
+    /// Where nothing should fail, for once something does: here it is the way to the system bus.
     #[test]
-    fn a_failure_in_this_hosts_own_code_is_not_the_end_unless_it_goes_on() {
-        // Where nothing should fail, for once something does: the connection is kept, and it is looked at
-        // again whose the name should be.
-        let mut failed = false;
-        let once = move || if std::mem::replace(&mut failed, true) { Err(io::ErrorKind::NotFound.into()) } else { panic!("made up, for this test") };
-        let (mut portal, mut connect) = on_played_buses(Box::new(once));
+    fn a_look_that_fails_cannot_tell_and_ends_nothing() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        // How often it fails yet.
+        let fails = Arc::new(AtomicU32::new(1));
+        let left = fails.clone();
+        let to_system = move |_: &dyn Fn(&UnixStream) -> bool| {
+            let fails = left.try_update(SeqCst, SeqCst, |left| left.checked_sub(1)).is_ok();
+            assert!(!fails, "made up, for this test");
+            Err(io::ErrorKind::NotFound.into())
+        };
+        let (mut portal, mut connect) = on_played_buses(Door::new(Box::new(to_system), Vec::new(), |_, _| Ok(())));
         let mut bus = connect("this bus", ":1.1");
-        bus.asked("RequestName");
+        // Who has the name is asked as it is followed, and as it is looked at; and then that fails. The name
+        // is not asked for, before it is looked at again.
+        for _ in 0..2 {
+            bus.until(|m| m.member.as_deref() == Some("GetNameOwner") && first_string(m) == NAME);
+        }
+        while fails.load(SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let first = |bus: &mut Daemon, fail: bool, portal: &Portal| {
+            fails.store(fail.into(), SeqCst);
+            portal.look();
+            bus.until(|m| ["RequestName", "ReleaseName"].contains(&m.member.as_deref().unwrap_or_default())).member.unwrap()
+        };
+        assert_eq!(first(&mut bus, false, &portal), "RequestName");
+        // It has the name, and cannot tell: it is let go of. However often.
+        for _ in 0..20 {
+            assert_eq!(first(&mut bus, true, &portal), "ReleaseName");
+            assert_eq!(first(&mut bus, false, &portal), "RequestName");
+        }
+        // And everybody is answered as ever.
         let path = bus.link("https://one.example/");
         let asked = next(&mut portal);
         portal.answer(asked.id, true);
         assert_eq!(bus.response(), (path, 0));
-
-        // One that always does.
-        let (portal, mut connect) = on_played_buses(Box::new(|| panic!("made up, for this test")));
-        let mut bus = connect("this bus", ":1.1");
-        bus.asked("ReleaseName");
-        assert_eq!(portal.done.recv_timeout(Duration::from_secs(20)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
     }
 
     #[test]
-    fn a_bus_that_says_nothing_holds_the_hosts_end_up_no_longer_than_so() {
-        let (portal, mut connect) = on_played_buses(no_system_bus());
-        // Not even to hello.
+    fn a_bus_that_stands_still_holds_the_hosts_end_up_no_longer_than_so() {
+        let ends = |portal: Portal| {
+            let began = Instant::now();
+            drop(portal);
+            began.elapsed()
+        };
+        // Not even let in, or with no answer to hello: there is nothing to be said to anybody.
+        let place = Place::new("still");
+        std::fs::create_dir_all(&place.0).unwrap();
+        let at = place.0.join("bus");
+        let listener = Starting::new(&at).listens();
+        let portal = on_the_bus_at(&at);
+        let _stream = comes(&listener, Duration::from_secs(20)).unwrap();
+        assert!(ends(portal) < Duration::from_secs(1));
+        let (portal, mut connect) = on_played_buses(nowhere());
         let _bus = connect("this bus", ":1.1");
-        let began = Instant::now();
-        drop(portal);
-        assert!((LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&began.elapsed()), "{:?}", began.elapsed());
+        std::thread::sleep(A_WHILE);
+        assert!(ends(portal) < Duration::from_secs(1));
+        // With the name, which is to be let go of.
+        let (portal, mut connect) = on_played_buses(nowhere());
+        let mut bus = connect("this bus", ":1.1");
+        bus.asked("RequestName");
+        let held = ends(portal);
+        assert!((LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&held), "{held:?}");
     }
 
     #[test]
     fn the_main_loop_has_one_link_at_a_time() {
-        let (mut portal, mut connect) = on_played_buses(no_system_bus());
+        let (mut portal, mut connect) = on_played_buses(nowhere());
         let mut bus = connect("this bus", ":1.1");
         bus.asked("RequestName");
         for _ in 0..EACH {

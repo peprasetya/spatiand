@@ -852,13 +852,27 @@ fn parse(bytes: &[u8]) -> Result<Msg, String> {
     Ok(m)
 }
 
-enum Target {
+/// Where a bus's socket is.
+pub(crate) enum Target {
     Path(PathBuf),
     Abstract(Vec<u8>),
 }
 
 /// Where the session bus may be: every `unix:` address in `DBUS_SESSION_BUS_ADDRESS`, in order,
 /// or failing any, the usual socket in the runtime folder.
+pub(crate) fn session_bus() -> Vec<Target> {
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+    let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
+    targets(address.as_deref(), runtime.as_deref())
+}
+
+/// And the system bus. The host's alone: the room asks nothing of it here.
+#[allow(dead_code)]
+pub(crate) fn system_bus() -> Vec<Target> {
+    let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_else(|_| "unix:path=/run/dbus/system_bus_socket".into());
+    targets(Some(&address), None)
+}
+
 fn targets(address: Option<&str>, runtime: Option<&str>) -> Vec<Target> {
     use std::os::unix::ffi::OsStrExt;
     let mut found = Vec::new();
@@ -948,34 +962,24 @@ impl Conn {
         self
     }
 
-    /// The session bus.
+    /// The session bus, which has five seconds for each of its words.
     pub(crate) fn open() -> io::Result<Conn> {
-        Conn::session(false)
+        Conn::first_of(&session_bus(), |stream| {
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            authenticate(stream, false, &|_| false)
+        })
     }
 
-    /// The session bus, which is told whether descriptors are taken here ([`Conn::reading_by`]): it sends
-    /// none to who has not said so.
-    pub(crate) fn session(descriptors: bool) -> io::Result<Conn> {
-        let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
-        let runtime = std::env::var("XDG_RUNTIME_DIR").ok();
-        Conn::first_of(targets(address.as_deref(), runtime.as_deref()), descriptors)
-    }
-
-    /// The system bus. The host's alone: the room asks nothing of it here.
-    #[allow(dead_code)]
-    pub(crate) fn system() -> io::Result<Conn> {
-        let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_else(|_| "unix:path=/run/dbus/system_bus_socket".into());
-        Conn::first_of(targets(Some(&address), None), false)
-    }
-
-    fn first_of(targets: Vec<Target>, descriptors: bool) -> io::Result<Conn> {
+    /// The first of these that is there and lets this process in, for which `greet` asks it
+    /// ([`authenticate`]).
+    pub(crate) fn first_of(targets: &[Target], greet: impl Fn(&UnixStream) -> io::Result<()>) -> io::Result<Conn> {
         let mut last = io::Error::new(io::ErrorKind::NotFound, "no address for the bus");
         for target in targets {
-            let stream = match &target {
+            let stream = match target {
                 Target::Path(path) => UnixStream::connect(path),
                 Target::Abstract(name) => connect_abstract(name),
             };
-            match stream.and_then(|stream| authenticate(stream, descriptors)) {
+            match stream.and_then(|stream| greet(&stream).map(|()| stream)) {
                 Ok(stream) => return Ok(Conn::over(stream)),
                 Err(e) => last = e,
             }
@@ -1044,26 +1048,36 @@ fn connect_abstract(_name: &[u8]) -> io::Result<UnixStream> {
 }
 
 /// The `EXTERNAL` handshake: this process's uid, which the bus checks against the socket's own
-/// word for who connected; and that `descriptors` are taken here, which it may not know of.
-fn authenticate(mut stream: UnixStream, descriptors: bool) -> io::Result<UnixStream> {
-    fn answer(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
+/// word for who connected; and whether `descriptors` are taken here ([`Conn::reading_by`]), of which it
+/// may not know: it sends none to who has not said so. Where the bus has said nothing for as long as the
+/// stream waits for it, `more` says whether it is waited for any longer.
+pub(crate) fn authenticate(stream: &UnixStream, descriptors: bool, more: &dyn Fn(&UnixStream) -> bool) -> io::Result<()> {
+    let (mut from, mut to) = (stream, stream);
+    let mut answer = || -> io::Result<Vec<u8>> {
         let mut line = Vec::new();
         let mut byte = [0u8; 1];
         while !line.ends_with(b"\r\n") {
-            if line.len() > 1024 || stream.read(&mut byte)? == 0 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "the bus said nothing sensible"));
+            match from.read(&mut byte) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the bus closed the connection")),
+                Ok(_) if line.len() > 1024 => return Err(io::Error::new(io::ErrorKind::InvalidData, "the bus said nothing sensible")),
+                Ok(_) => line.push(byte[0]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    if !more(stream) {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "the bus gave no answer"));
+                    }
+                }
+                Err(e) => return Err(e),
             }
-            line.push(byte[0]);
         }
         Ok(line)
-    }
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    };
     // SAFETY: getuid cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() }.to_string();
     let hex: String = uid.bytes().map(|b| format!("{b:02x}")).collect();
-    stream.write_all(b"\0")?;
-    stream.write_all(format!("AUTH EXTERNAL {hex}\r\n").as_bytes())?;
-    let line = answer(&mut stream)?;
+    to.write_all(b"\0")?;
+    to.write_all(format!("AUTH EXTERNAL {hex}\r\n").as_bytes())?;
+    let line = answer()?;
     if !line.starts_with(b"OK ") {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -1072,11 +1086,10 @@ fn authenticate(mut stream: UnixStream, descriptors: bool) -> io::Result<UnixStr
     }
     if descriptors {
         // `AGREE_UNIX_FD`, or an error, and then none come.
-        stream.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
-        answer(&mut stream)?;
+        to.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
+        answer()?;
     }
-    stream.write_all(b"BEGIN\r\n")?;
-    Ok(stream)
+    to.write_all(b"BEGIN\r\n")
 }
 
 /// Writing, little-endian, each value at its alignment from the start of the message (a body

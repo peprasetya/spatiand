@@ -17,14 +17,22 @@
 //! that is longer; a descriptor that comes with it is closed, but for the bus's own; while an answer is
 //! waited for, [`KEPT`] calls are kept and the rest refused at once; and a question with a time to be
 //! answered in is given up on then, however much else arrives.
+//!
+//! **A bus that has gone is come back to when it is there again**, told by the system and by no clock
+//! ([`Door`]).
 
 use std::collections::VecDeque;
-use std::io::{self, Write};
+use std::ffi::{CString, OsString};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::notifications::{encode, Conn, Header, Msg, BUS, BUS_PATH, CALL, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
+use crate::notifications::{authenticate, encode, Conn, Header, Msg, Target, BUS, BUS_PATH, CALL, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
 
 /// The longest message read whole, and the longest sent. The longest thing asked of this host is a link,
 /// and none longer than an argument of a command (128 KiB) could be opened.
@@ -35,6 +43,12 @@ const KEPT: usize = 128;
 
 /// How many of the questions given up on are remembered, whose answers may still come.
 const LATE: usize = 32;
+
+/// How many connections to a bus are lost one after the other, each within so long, before the next is
+/// made only for a reason from elsewhere ([`Door`]). GNOME has the session bus started again at every
+/// logout, and nobody logs in and out within ten seconds.
+pub const IN_A_ROW: u32 = 8;
+const LASTED: Duration = Duration::from_secs(10);
 
 /// How many descriptors are taken with one message. The one that is ever asked for comes alone.
 const DESCRIPTORS: usize = 4;
@@ -75,8 +89,21 @@ impl From<String> for Failed {
 /// Sleep until one of these has something -- to read, or for `POLLOUT` room to write, or its end --
 /// or `until` has passed; `None` is for as long as it takes. Whether one has.
 pub fn wait(fds: &[RawFd], events: libc::c_short, until: Option<Instant>) -> bool {
+    polled(&mut fds.iter().map(|&fd| libc::pollfd { fd, events, revents: 0 }).collect::<Vec<_>>(), until)
+}
+
+/// The same for one that is read from, and no longer than `over` has its other end: whether there is
+/// something to read.
+fn wait_unless(over: Option<&UnixStream>, fd: RawFd, until: Option<Instant>) -> bool {
+    let mut set = vec![libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+    // Of its end alone is it told, and of nothing that comes from there.
+    set.extend(over.map(|over| libc::pollfd { fd: over.as_raw_fd(), events: 0, revents: 0 }));
+    polled(&mut set, until);
+    set[0].revents != 0
+}
+
+fn polled(set: &mut [libc::pollfd], until: Option<Instant>) -> bool {
     loop {
-        let mut set: Vec<libc::pollfd> = fds.iter().map(|&fd| libc::pollfd { fd, events, revents: 0 }).collect();
         let patience = match until.map(|until| until.saturating_duration_since(Instant::now())) {
             None => -1,
             Some(Duration::ZERO) => 0,
@@ -182,7 +209,10 @@ struct Question {
 }
 
 pub struct Bus {
-    conn: Conn,
+    /// Or why there is none.
+    conn: Result<Conn, io::Error>,
+    /// No answer is waited for any longer once this has no other end.
+    pub over: Option<Arc<UnixStream>>,
     serial: u32,
     /// This connection's own name.
     me: String,
@@ -199,10 +229,10 @@ pub struct Bus {
 
 impl Bus {
     /// Say hello: until `until`, as for [`Bus::ask`].
-    pub fn open(conn: Conn, until: Option<Instant>) -> Result<Bus, Failed> {
+    pub fn open(conn: Conn, until: Option<Instant>, over: Option<Arc<UnixStream>>) -> Result<Bus, Failed> {
         // Read for as much as is there, and waited for only in `wait`.
         conn.stream.set_nonblocking(true).map_err(Failed::Gone)?;
-        let mut bus = Bus::over(conn, String::new());
+        let mut bus = Bus { over, ..Bus::on(Ok(conn), String::new()) };
         let hello = bus.ask(THE_BUS, "Hello", "", W::default(), until)?;
         bus.me = holding(&hello, "s")?.s()?;
         let id = bus.ask(THE_BUS, "GetId", "", W::default(), until)?;
@@ -210,9 +240,15 @@ impl Bus {
         Ok(bus)
     }
 
-    fn over(conn: Conn, me: String) -> Bus {
+    /// None at all: whatever is asked of it fails at once.
+    pub fn none() -> Bus {
+        Bus::on(Err(io::ErrorKind::NotConnected.into()), String::new())
+    }
+
+    fn on(conn: Result<Conn, io::Error>, me: String) -> Bus {
         Bus {
-            conn: conn.reading_at_most(LONGEST).reading_by(with_descriptors),
+            conn: conn.map(|conn| conn.reading_at_most(LONGEST).reading_by(with_descriptors)),
+            over: None,
             serial: 0,
             me,
             id: String::new(),
@@ -223,8 +259,18 @@ impl Bus {
         }
     }
 
-    pub fn fd(&self) -> RawFd {
-        self.conn.stream.as_raw_fd()
+    /// Why there is no connection, where there is none (any more).
+    pub fn gone(&self) -> Option<&io::Error> {
+        self.conn.as_ref().err()
+    }
+
+    /// And there is still none, for this.
+    pub fn is_gone_for(&mut self, why: io::Error) {
+        self.conn = Err(why);
+    }
+
+    pub fn fd(&self) -> Option<RawFd> {
+        self.conn.as_ref().ok().map(|conn| conn.stream.as_raw_fd())
     }
 
     /// Whether a connection's name is this one's.
@@ -314,14 +360,15 @@ impl Bus {
             log::error!("a message of {} bytes was to be sent on the bus, and was not", message.len());
             return Err(io::ErrorKind::InvalidData.into());
         }
+        let conn = self.conn.as_ref().map_err(the_same)?;
         let mut left = message;
         while !left.is_empty() {
-            match (&self.conn.stream).write(left) {
+            match (&conn.stream).write(left) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => left = &left[n..],
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if !wait(&[self.fd()], libc::POLLOUT, until) {
-                        let _ = self.conn.stream.shutdown(std::net::Shutdown::Both);
+                    if !wait(&[conn.stream.as_raw_fd()], libc::POLLOUT, until) {
+                        let _ = conn.stream.shutdown(std::net::Shutdown::Both);
                         return Err(io::ErrorKind::TimedOut.into());
                     }
                 }
@@ -356,15 +403,15 @@ impl Bus {
     }
 
     /// Ask, and wait for the answer: until `until`, or for the bus itself, without which there is
-    /// nothing to do here at all, for as long as it takes. What else arrives meanwhile is kept.
+    /// nothing to do here at all, for as long as it takes, but not beyond the end of `over`. What else
+    /// arrives meanwhile is kept.
     pub fn ask(&mut self, to: To, member: &str, signature: &str, body: W, until: Option<Instant>) -> Result<Msg, Failed> {
         let serial = self.put(to, member, signature, &body, NO_AUTO_START, until)?;
         // Looked at between any two messages: there may be no end of them.
         while until.is_none_or(|until| Instant::now() < until) {
             match self.hear().map_err(Failed::Gone)? {
-                None => {
-                    wait(&[self.fd()], libc::POLLIN, until);
-                }
+                None if self.fd().is_some_and(|fd| wait_unless(self.over.as_deref(), fd, until)) => {}
+                None => break,
                 Some(Heard::Nothing) => {}
                 Some(Heard::Answer(to, m)) if to == serial => {
                     return if m.kind == ERROR { Err(Failed::Refused(m.error.unwrap_or_default())) } else { Ok(m) };
@@ -402,7 +449,16 @@ impl Bus {
 
     /// One message, and what it is by who sent it.
     fn hear(&mut self) -> io::Result<Option<Heard>> {
-        let Some(mut m) = self.conn.next()? else { return Ok(None) };
+        let next = self.conn.as_mut().map_err(|gone| the_same(gone))?.next();
+        let mut m = match next {
+            Ok(Some(m)) => m,
+            Ok(None) => return Ok(None),
+            Err(gone) => {
+                let said = the_same(&gone);
+                self.is_gone_for(gone);
+                return Err(said);
+            }
+        };
         if !m.from_the_bus() {
             // Closed: nothing is asked for here with one. Whoever sent them would have this host run out.
             m.descriptors.clear();
@@ -463,6 +519,197 @@ impl Bus {
     }
 }
 
+fn the_same(e: &io::Error) -> io::Error {
+    io::Error::new(e.kind(), e.to_string())
+}
+
+// --- the way to one ---
+
+/// Goes to a bus, given what says whether its word is waited for any longer
+/// (`notifications::authenticate`).
+pub type Connect = Box<dyn FnMut(&dyn Fn(&UnixStream) -> bool) -> io::Result<Conn> + Send>;
+
+/// **The way to a bus, which may be away for a while.**
+///
+/// A connection that is lost is made again at once. Where there is no socket to connect to nothing is tried
+/// before there is a reason to: it is made, of which the system tells ([`Appearing`]), or whoever has this
+/// knows of another ([`Door::knock`]). One whose socket stays while the bus is started again, as systemd has
+/// it, lets this connect, and answers when it is there: that is waited for.
+///
+/// So no clock runs. **And a bus that hangs up on this host over and over**, each time within [`LASTED`],
+/// has it make [`IN_A_ROW`] connections, one after the other; then none, until something happens; and for
+/// each such thing as many again.
+pub struct Door {
+    connect: Connect,
+    /// Where its socket is, if that is a place.
+    paths: Vec<PathBuf>,
+    /// What each connection begins with.
+    start: fn(&mut Bus, Option<Instant>) -> Result<(), Failed>,
+    /// As for a [`Bus`].
+    pub over: Option<Arc<UnixStream>>,
+    /// Whether there is a reason to try, which nobody has tried for.
+    due: bool,
+    /// When that was done last.
+    tried: Instant,
+    /// Whether it led to a connection, which is not known to be lost.
+    open: bool,
+    /// How many were lost before it, one after the other.
+    lost: u32,
+    appearing: Option<Appearing>,
+}
+
+impl Door {
+    pub fn new(connect: Connect, paths: Vec<PathBuf>, start: fn(&mut Bus, Option<Instant>) -> Result<(), Failed>) -> Door {
+        Door { connect, paths, start, over: None, due: true, tried: Instant::now(), open: false, lost: 0, appearing: None }
+    }
+
+    /// The way to whichever of these is there, with descriptors or without.
+    pub fn to(targets: Vec<Target>, descriptors: bool, start: fn(&mut Bus, Option<Instant>) -> Result<(), Failed>) -> Door {
+        let place = |target: &Target| match target {
+            Target::Path(path) => Some(path.clone()),
+            Target::Abstract(_) => None,
+        };
+        let paths = targets.iter().filter_map(place).collect();
+        let connect = move |more: &dyn Fn(&UnixStream) -> bool| {
+            Conn::first_of(&targets, |stream| {
+                stream.set_nonblocking(true)?;
+                authenticate(stream, descriptors, more)
+            })
+        };
+        Door::new(Box::new(connect), paths, start)
+    }
+
+    /// Something has happened, for which it is worth trying (again).
+    pub fn knock(&mut self) {
+        self.due = true;
+        self.lost = 0;
+    }
+
+    /// Whether there is a reason to try.
+    pub fn is_due(&self) -> bool {
+        self.due
+    }
+
+    /// A connection to it, which is waited for until `until`. Where there is no bus, whatever becomes of its
+    /// socket from here on is a reason to try again.
+    pub fn open(&mut self, until: Option<Instant>) -> Result<Bus, Failed> {
+        self.due = false;
+        self.tried = Instant::now();
+        // Before the try, so that nothing falls between the two.
+        self.appearing = Appearing::at(&self.paths).map_err(|e| log::warn!("a bus's coming back will not be told of here ({e})")).ok();
+        let over = self.over.clone();
+        let opened = (self.connect)(&|stream| wait_unless(over.as_deref(), stream.as_raw_fd(), until)).map_err(Failed::Gone);
+        let opened = opened.and_then(|conn| {
+            let mut bus = Bus::open(conn, until, self.over.clone())?;
+            (self.start)(&mut bus, until)?;
+            Ok(bus)
+        });
+        self.open = opened.is_ok();
+        match &opened {
+            // Its socket is of no interest now; but for the last in a row, after which nothing is tried.
+            Ok(_) if self.lost + 1 < IN_A_ROW => self.appearing = None,
+            Ok(_) => {}
+            // No socket, or nobody who listens on it.
+            Err(Failed::Gone(e)) if [io::ErrorKind::NotFound, io::ErrorKind::ConnectionRefused].contains(&e.kind()) => {}
+            Err(_) => self.has_lost_one(),
+        }
+        opened
+    }
+
+    fn has_lost_one(&mut self) {
+        self.lost = if self.tried.elapsed() < LASTED { self.lost + 1 } else { 1 };
+        self.due = self.lost < IN_A_ROW;
+    }
+
+    /// There is no connection (any more). Whether there was one, which is lost now: once for each.
+    pub fn is_lost(&mut self) -> bool {
+        let lost = std::mem::replace(&mut self.open, false);
+        if lost {
+            self.has_lost_one();
+        }
+        lost
+    }
+
+    /// What tells of its socket, for whoever sleeps to be woken by.
+    pub fn fd(&self) -> Option<RawFd> {
+        self.appearing.as_ref().map(|appearing| appearing.inotify.as_raw_fd())
+    }
+
+    /// Whether that has told: then there is a reason to try.
+    pub fn listen(&mut self) -> bool {
+        let told = self.appearing.as_ref().is_some_and(Appearing::told);
+        if told {
+            self.knock();
+        }
+        // It has done what it is for; and so has that of the last connection in a row, which has lasted.
+        if told || (self.open && self.tried.elapsed() >= LASTED) {
+            self.appearing = None;
+        }
+        told
+    }
+}
+
+/// **Who tells when a socket is made at one of these places**: the system, of whatever happens in the
+/// folders on the way there. A bus makes its socket, listens on it, and then gives it its mode, or its time:
+/// it is told of at both ends of that, and who comes too soon after the first comes again after the second.
+/// (Seen of dbus-daemon 1.16.2 and of systemd 259 on 2026-12-23. One that did neither after it listens
+/// could be missed, until the next reason to try.)
+struct Appearing {
+    inotify: File,
+    /// Each name that is looked for, with the number of the folder it would be in.
+    looked_for: Vec<(i32, OsString)>,
+}
+
+impl Appearing {
+    fn at(paths: &[PathBuf]) -> io::Result<Appearing> {
+        // SAFETY: no memory is touched, and what comes of it is a new descriptor that nobody else has.
+        let inotify = unsafe {
+            let inotify = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            if inotify < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            File::from(OwnedFd::from_raw_fd(inotify))
+        };
+        let events = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ATTRIB | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_ONLYDIR;
+        let mut looked_for = Vec::new();
+        for path in paths {
+            // From the root on, each before the next is looked at: one that is not there yet is told of by
+            // the one before it. (The first is in none.)
+            let mut folder = PathBuf::new();
+            for name in path.components() {
+                if let Ok(at) = CString::new(folder.as_os_str().as_bytes()) {
+                    // SAFETY: a descriptor that this holds, and a text that ends, which is only read.
+                    let number = unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), at.as_ptr(), events) };
+                    if number >= 0 {
+                        looked_for.push((number, name.as_os_str().to_os_string()));
+                    }
+                }
+                folder.push(name);
+            }
+        }
+        Ok(Appearing { inotify, looked_for })
+    }
+
+    /// Whether it has told of any of them. What else happens in those folders is passed over, so much of it
+    /// at a time.
+    fn told(&self) -> bool {
+        const LOST_SIGHT: u32 = libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED | libc::IN_UNMOUNT | libc::IN_Q_OVERFLOW;
+        let mut events = [0; 4096];
+        let read = (&self.inotify).read(&mut events).unwrap_or(0);
+        let mut left = &events[..read];
+        let mut told = false;
+        // Which folder, what, a number that says nothing here, how long the name is, and the name.
+        while let Some((&head, rest)) = left.split_first_chunk::<16>() {
+            let number = |n: usize| u32::from_ne_bytes([head[4 * n], head[4 * n + 1], head[4 * n + 2], head[4 * n + 3]]);
+            let (name, others) = rest.split_at(rest.len().min(number(3) as usize));
+            let name = name.split(|b| *b == 0).next().unwrap_or_default();
+            told |= number(1) & LOST_SIGHT != 0 || self.looked_for.iter().any(|(folder, wanted)| *folder == number(0) as i32 && wanted.as_bytes() == name);
+            left = others;
+        }
+        told
+    }
+}
+
 /// The other end of a [`Bus`], for a test to play.
 #[cfg(test)]
 pub mod played {
@@ -472,7 +719,7 @@ pub mod played {
     /// A connection that has said its hello, and is `:1.1`, and the bus.
     pub fn bus() -> (Bus, Conn) {
         let (ours, theirs) = pair();
-        (Bus::over(ours, ":1.1".into()), theirs)
+        (Bus::on(Ok(ours), ":1.1".into()), theirs)
     }
 
     /// The two ends of a connection.

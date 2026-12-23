@@ -1070,7 +1070,8 @@ class Buses:
 </busconfig>
 """
 
-    def __init__(self, rig, runtime, theirs=True, also=None):
+    def __init__(self, rig, runtime, theirs=True, also=None, there=True):
+        """`there`: whether the session bus is, from the beginning ([`Buses.start`])."""
         self.rig = rig
         self.runtime = runtime
         self.procs = {}
@@ -1085,16 +1086,23 @@ class Buses:
             path = os.path.join(runtime, name)
             listens = "".join("<listen>unix:path=%s</listen>" % one for one in (path, also if name == "bus" else None) if one)
             write(path + ".conf", self.CONFIG % (listens + more))
-            self.procs[name] = subprocess.Popen(["dbus-daemon", "--nofork", "--nopidfile", "--config-file=" + path + ".conf"],
-                                                env=rig.base_env(os.path.join(rig.work, "bus-home"), runtime), stderr=open(os.path.join(rig.work, "bus.log"), "a"))
-            for _ in range(100):
-                if os.path.exists(path):
-                    break
-                time.sleep(0.05)
-            else:
-                raise SystemExit("no bus at " + path)
-        self.bus = dbus.bus.BusConnection(self.session)
-        self.says = None
+        self.says = self.bus = None
+        self.start("system-bus")
+        if there:
+            self.start("bus")
+
+    def start(self, name):
+        path = os.path.join(self.runtime, name)
+        self.procs[name] = subprocess.Popen(["dbus-daemon", "--nofork", "--nopidfile", "--config-file=" + path + ".conf"],
+                                            env=self.rig.base_env(os.path.join(self.rig.work, "bus-home"), self.runtime), stderr=open(os.path.join(self.rig.work, "bus.log"), "a"))
+        for _ in range(100):
+            if os.path.exists(path):
+                break
+            time.sleep(0.05)
+        else:
+            raise SystemExit("no bus at " + path)
+        if name == "bus":
+            self.bus = dbus.bus.BusConnection(self.session)
 
     def env(self):
         return {"DBUS_SESSION_BUS_ADDRESS": self.session, "DBUS_SYSTEM_BUS_ADDRESS": self.system}
@@ -1959,6 +1967,32 @@ def inside(work, folder, run, only):
               let_go and quiet and took is not None, (done_, let_go, before, slept(host), took))
         rig.stop(host)
         buses.stop()
+        # With no session bus as it starts, then with one, and that one started anew again and again, as when
+        # it is upgraded. (Nobody to ask about a desktop: they would have to come back too.)
+        buses = Buses(rig, runtime("restarted"), theirs=False, there=False)
+        host, log = rig.other_host("restarted", buses, {"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/run/user/%d/nowhere" % rig.uid})
+        none = why(log)
+        time.sleep(1)
+        before = slept(host)
+        time.sleep(4)
+        quiet = before is not None and slept(host) == before
+        buses.start("bus")
+        took = [buses.until_owned_by(host.pid)]
+        check("a host started where there is no session bus -> its log says so, and nobody goes on trying; when there is one -> it has the name there, at once",
+              "there is no session bus here for an application to ask on" in none and quiet and took[0] is not None and took[0] < 1, (none, before, slept(host), took))
+        for _ in range(4):
+            rig.stop(buses.procs["bus"])
+            time.sleep(0.3)
+            buses.start("bus")
+            took.append(buses.until_owned_by(host.pid))
+        env, link = strangers_env("restarted-asker", buses, buses.runtime), url("portal-restarted")
+        done_ = subprocess.run(asker + [link], env=env, capture_output=True, text=True, timeout=30)
+        settle()
+        check("... and the session bus is restarted four times within a minute -> the host has the name each time, and a link asked of it is opened",
+              all(t is not None and t < 1 for t in took) and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link)) == 1,
+              (took, done_, open(log).read()[-900:]))
+        rig.stop(host)
+        buses.stop()
         # Thrown off the bus, which goes on. (The host comes to it by way of the rig.)
         buses = Buses(rig, runtime("cut"))
         buses.say(session="52")
@@ -1988,8 +2022,21 @@ def inside(work, folder, run, only):
         check("the bus closes the host's connection, and is still there -> the host has the name again at once on another, and a link asked of it is opened",
               again is not None and again < 1 and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link)) == 1
               and "the session bus has closed this host's connection" in open(log).read() and "it has been made again" in open(log).read(), (again, done_, open(log).read()[-900:]))
-        check("... and closes it again within a minute -> the host lets it be, which its log says, and runs on",
-              cut() is None and who() is None and host.poll() is None and "this host answers no desktop portal until it is started again" in open(log).read(), (who(), open(log).read()[-900:]))
+        # The first of so many (`bus::IN_A_ROW`) is behind it.
+        took, ways = [cut() for _ in range(6)], len(through.ways)
+        last = cut()
+        time.sleep(1)
+        alone = last is None and who() is None and host.poll() is None and not through.ways
+        buses.say(session="90")
+        until = time.time() + 5
+        while who() is None and time.time() < until:
+            time.sleep(0.005)
+        done_ = subprocess.run(asker + [link + "&again"], env=env, capture_output=True, text=True, timeout=30)
+        settle()
+        check("... and does so seven times more within a minute -> it has it again each time but the last, when it waits for a reason; somebody logs in, and it has the name and opens a link",
+              all(t is not None and t < 1 for t in took) and ways == 1 and alone and "it is made again when something says that the bus is there" in open(log).read()
+              and who() is not None and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link + "&again")) == 1,
+              (took, ways, last, alone, who(), done_, open(log).read()[-1500:]))
         rig.stop(host)
         buses.stop()
         # Stopped in the middle of it.

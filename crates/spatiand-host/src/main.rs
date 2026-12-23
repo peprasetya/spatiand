@@ -698,6 +698,10 @@ fn run_host(
                             }
                             greet(net, &host, &library.served, &mut streams, recording);
                             refresh_all = true;
+                            // Links go to somebody from here on.
+                            if let Some(portal) = &portal {
+                                portal.look();
+                            }
                         }
                     }
                     // **A stranger at the door.** It has taken nobody's place, and whoever is

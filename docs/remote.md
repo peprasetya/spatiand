@@ -1874,13 +1874,18 @@ that is in a sandbox. So:
   scheme alone, since what follows `myapp://` is that program's own and may be the code its sign-in waits
   for.
 
-**When something goes wrong.** Where the bus closes the host's connection and is still there, the host
-connects again at once and has the name again; what was asked for before is still opened, and its
-`Response` sent, on the new connection where it could not be on the old. A failure in the host's own
-code for this costs the one message that it came of. When either happens twice within a minute the host
-lets it be, and answers the portal again only after its own next start. The log says each of these. As
-the host stops, whoever waits for a link is told that it was not opened, before the name is let go of,
-and the host waits up to five seconds for that to have gone out.
+**When something goes wrong** the host goes on, and nothing ends this for as long as it runs. Where the
+bus closes the host's connection, the host connects again at once and has the name again; what was asked
+for before is still opened, and its `Response` sent, on the new connection where it could not be on the
+old. A session bus that goes away and comes back is ordinary: GNOME has it started again at every logout.
+Where systemd keeps its socket the host connects and is answered when the new one is there; where the
+socket goes too, or there was none as the host started, the system tells when one is made (inotify), and
+no clock runs. A bus that hangs up on the host over and over, each time within ten seconds, has it connect
+eight times, one after the other. Then it waits for a reason to try: something happens to the bus's socket
+or on the system bus, or a device connects. Each is good for eight more. A failure in the host's own code
+for this costs the one message that it came of. The log says each of these. As the host stops, whoever
+waits for a link is told that it was not opened, before the name is let go of, and the host waits up to
+five seconds for that to have gone out.
 
 **A thread for sound** (`org.freedesktop.portal.Realtime`). Each of PipeWire's programs asks, as it
 starts, whether somebody has the portal's name. If nobody has, it asks RTKit for a real-time thread; if
@@ -1915,8 +1920,8 @@ Its limits:
   started again;
 - a desktop that shows none of the three signs is not seen, and its portal would find the name taken:
   `SPATIAND_PORTAL=off` there;
-- a session bus that goes, with no other there at once: the host answers the portal again only after its
-  own next start, and its log says so when it happens;
+- a session bus that goes and whose address is no file's (`unix:abstract=`): nothing tells of the next, so
+  the host goes to it when a device connects, or when something happens on the system bus;
 - while logind or the user manager is away for a moment, on a computer that has a portal of its own, the
   name is let go of, and a link still waiting then is not opened;
 - a program of this account's that means to can keep the sixty-four places full, so that others' links are
@@ -2052,8 +2057,11 @@ process had ended; an application of the host's last run; and the opener run wit
 asked for by such a program ran nothing, and of twelve links at once five were opened. Of two thousand
 asked for at once the host opened those there was room for, once each, refused the rest, and answered
 its control socket at once all the while. Names, addresses and options of up to 28 MiB had an error at
-once, and the next link was opened as ever. Thrown off the bus the host had the name again at once, and
-thrown off twice in a minute it ran on without. With a desktop logged in, and logind or the user manager
+once, and the next link was opened as ever. Thrown off the bus the host had the name again at once, seven
+times one after the other; the eighth time it waited, and had it when somebody logged in. A session bus
+that was started after the host had it within a second, and so did each of four that were started in its
+place. Calls as long as the bus takes any, which it hands on longer than that, had an error, and the
+connection stayed the same. With a desktop logged in, and logind or the user manager
 gone for a moment, the name was free and was not taken. Stopped with sixteen links waiting, the host
 gave each its `Response` first. A program that had its memory locked had its link opened within a
 second, as one of its application's, and the next link was opened as ever; a window of such a program
