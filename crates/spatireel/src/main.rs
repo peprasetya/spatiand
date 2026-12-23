@@ -854,7 +854,8 @@ impl Reel {
             // While a film plays there is a next picture to be on time for; otherwise what is
             // due, or nothing: the threads wake the loop when they bring something back (`Work`).
             let wait = match self.playing.as_ref() {
-                Some((playing, _)) => playing.next_wake(),
+                // Seen while its window, or the sky it is drawn in, is on show.
+                Some((playing, _)) => playing.next_wake(!self.app.away(self.window) || playing.sky().is_some_and(|sky| !self.app.away(sky))),
                 // A list loading moves by itself, for nobody while the window is put away: what it
                 // waits for wakes the loop itself (`Work`).
                 None if self.screen.animating() && !self.app.away(self.window) => Some(Duration::from_millis(33)),

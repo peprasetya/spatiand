@@ -1304,6 +1304,35 @@ impl Player {
         due && shared.wall.lock().unwrap().since.elapsed() < Duration::from_secs(3)
     }
 
+    /// How long until [`Player::picture`] takes a new picture, by the clock it takes them by: the
+    /// first of those decoded and waiting -- or, `all`, the last of them, for a film nobody sees
+    /// (its windows put away), whose pictures are only taken off the decoder, all at once, to let
+    /// it make more and the sound play on. `None` where it cannot be said: paused, a move on its
+    /// way or its first picture not yet shown, or none in hand -- the decoder behind, a film of
+    /// sound alone, the end.
+    ///
+    /// An application waits that long rather than looking every few milliseconds whether a
+    /// picture is due: SpatiReel looked every 8 ms, 125 times a second for a film of 30 pictures,
+    /// on show or put away.
+    pub fn picture_in(&self, all: bool) -> Option<Duration> {
+        let shared = &self.shared;
+        let moving = shared.moved.load(Ordering::Relaxed) != shared.asked.load(Ordering::Relaxed);
+        if self.paused() || moving || shared.seek.lock().unwrap().is_some() || !shared.target.lock().unwrap().1 {
+            return None;
+        }
+        // Read before the pictures' lock: the clock takes it itself.
+        let now = self.position() - self.lip;
+        let serial = shared.serial.load(Ordering::Relaxed);
+        let time = {
+            let pictures = shared.pictures.lock().unwrap();
+            let mut ours = pictures.iter().filter(|p| p.serial == serial);
+            if all { ours.last() } else { ours.next() }?.time
+        };
+        // As `picture` takes one: within 4 ms of its time.
+        let film_seconds = (time - 0.004 - now).max(0.0);
+        Some(Duration::from_secs_f64(film_seconds / self.speed().max(0.1) as f64))
+    }
+
     pub fn picture(&mut self) -> (Option<Arc<Picture>>, bool) {
         self.watch_decoder();
         self.learn_length();
@@ -2851,6 +2880,46 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert_eq!(film_switches().1, 0, "film threads were left behind");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When the next picture is due is said while a film plays, by the clock its pictures are
+    /// taken by -- the next within a picture's time, the last of those in hand no sooner and
+    /// within as many --, so that an application waits for it rather than looking every few
+    /// milliseconds; nothing is said paused, nor before the first picture after a move is shown.
+    #[test]
+    fn the_time_of_the_next_picture_is_said_while_a_film_plays() {
+        let Some(film) = made(
+            "due",
+            "film.mkv",
+            &["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=10", "-f", "lavfi", "-i", "sine=frequency=440:duration=10", "-map", "0", "-map", "1", "-c:v", "mpeg4", "-c:a", "flac"],
+        ) else {
+            return;
+        };
+        let mut player = open(&film, Heard::Unpulled);
+        let sound = player.shared.sound.clone().expect("a voice");
+        let mut said = Vec::new();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(2) {
+            sound.pull(0.01, Instant::now());
+            player.picture();
+            if let (Some(first), Some(last)) = (player.picture_in(false), player.picture_in(true)) {
+                said.push((first, last));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Twenty-five pictures a second, four in hand at most.
+        assert!(said.len() > 50, "the next picture's time said {} times in two seconds of playing", said.len());
+        let picture = Duration::from_millis(40);
+        assert!(
+            said.iter().all(|(first, last)| *first <= picture + Duration::from_millis(5) && last >= first && *last <= picture * 4 + Duration::from_millis(5)),
+            "{said:?}"
+        );
+        player.set_paused(true);
+        assert_eq!((player.picture_in(false), player.picture_in(true)), (None, None), "said while paused");
+        player.set_paused(false);
+        player.seek(5.0);
+        assert_eq!(player.picture_in(false), None, "said before the picture after the move was shown");
+        drop(player);
     }
 
     /// A web server for `file` that gives no more than its first `given` bytes, whatever is

@@ -1187,6 +1187,29 @@ pub(crate) fn never_waits(connection: &Connection) {
 
 /// Send what is pending, and wait up to `timeout` for the compositor to say something -- or,
 /// with what is pending not all sent, for its socket to take more.
+/// What `poll` is given for `timeout`: whole milliseconds, rounded up, and -1 for none. Rounded down,
+/// a deadline less than a millisecond away was a wait of none, and a loop waiting for it --
+/// SpatiReel's next picture -- went round without sleeping until it came.
+fn poll_wait(timeout: Option<Duration>) -> i32 {
+    timeout.map_or(-1, |t| t.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32)
+}
+
+#[cfg(test)]
+mod poll_wait_tests {
+    use super::poll_wait;
+    use std::time::Duration;
+
+    #[test]
+    fn a_wait_is_whole_milliseconds_rounded_up() {
+        assert_eq!(poll_wait(None), -1);
+        assert_eq!(poll_wait(Some(Duration::ZERO)), 0, "none is none: it returns at once");
+        assert_eq!(poll_wait(Some(Duration::from_micros(300))), 1, "under a millisecond is one, not none");
+        assert_eq!(poll_wait(Some(Duration::from_millis(1))), 1);
+        assert_eq!(poll_wait(Some(Duration::from_micros(33_100))), 34);
+        assert_eq!(poll_wait(Some(Duration::from_secs(1 << 40))), i32::MAX);
+    }
+}
+
 pub(crate) fn pump(wire: &mut Wire, queue: &mut EventQueue<Wire>, timeout: Option<Duration>, watched: &[i32]) -> Result<(), String> {
     let lost = |e: &dyn std::fmt::Display| format!("lost Spatiand: {e}");
     queue.dispatch_pending(wire).map_err(|e| lost(&e))?;
@@ -1201,8 +1224,7 @@ pub(crate) fn pump(wire: &mut Wire, queue: &mut EventQueue<Wire>, timeout: Optio
     // The application's own files too -- a child's output -- so that it is woken for them.
     let mut fds = vec![libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN | if sent { 0 } else { libc::POLLOUT }, revents: 0 }];
     fds.extend(watched.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
-    let wait = timeout.map_or(-1, |t| t.as_millis().min(i32::MAX as u128) as i32);
-    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait) };
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, poll_wait(timeout)) };
     // A compositor that has gone leaves the socket hung up. Whatever a read of it then says, the
     // application is not wanted any more: it must end, not turn round the loop at a full core.
     if ready > 0 && fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 && fds[0].revents & libc::POLLIN == 0 {

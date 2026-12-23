@@ -608,9 +608,21 @@ impl Playing {
     /// or the controls' clock running out. Paused, with nothing due, `None`: the application
     /// sleeps until something happens. It woke four times a second for as long as a film was
     /// paused (the owner, 2026-12-08: checks on events, nothing on a timer).
-    pub fn next_wake(&self) -> Option<Duration> {
-        if self.skipping.is_some() || !self.player.paused() {
+    ///
+    /// Playing, the next picture at its time (`Player::picture_in`); `seen` false -- every
+    /// window of the film put away -- the last of the pictures in hand, which are then all taken
+    /// at once, as nothing of them is drawn: the decoder makes more and the sound plays on. It
+    /// woke every 8 ms whatever the pictures' times, 125 times a second on show and put away. Where
+    /// the player has no picture in hand to say the time of -- the decoder behind, a move on its
+    /// way, a film of sound alone, its end -- every 8 ms still, as before.
+    pub fn next_wake(&self, seen: bool) -> Option<Duration> {
+        if self.skipping.is_some() {
             return Some(Duration::from_millis(8));
+        }
+        if !self.player.paused() {
+            let picture = self.player.picture_in(!seen).unwrap_or(Duration::from_millis(8));
+            let controls = self.clock.left(Instant::now()).map(|left| left + Duration::from_millis(5));
+            return Some(controls.map_or(picture, |controls| controls.min(picture)));
         }
         // Moved while paused: the picture where it was moved to is on its way, and shown when it
         // comes (the decoder has no word of its own to wake the window with).
