@@ -2160,11 +2160,16 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
     Tried: a unit test with bounds of 300 KB / 1 s and 4 MB and 64 KB at a time (before: a device
     that read nothing was never let go; now at once past each), and a device that reads being told
     more than both, never let go.
-  - *The device's questions from the room* (`host::Hosts::waiting`, each a thread waiting on the
-    room's answer): left. A host asks the room one question at a time for a turn and waits 15 s at
-    most (`tools::Room::ask`); the device answers each in 15 s at most, in order; so what waits is
-    about one question for each turn begun in the last 15 s, a few hundred bytes and a thread each.
-    The host's side of it (`State::asked`) is answered or ended likewise.
+  - *The device's questions from the room* (`host::Hosts::waiting`): left. A host asks the room one
+    question at a time for a turn and waits 15 s at most (`tools::Room::ask`); the device answers each
+    in 15 s at most, in order; so what waits is about one question for each turn begun in the last
+    15 s, a few hundred bytes each. The host's side of it (`State::asked`) is answered or ended
+    likewise. **The room's answer itself held a thread** (`App::room_ask`) until the room answered or
+    went -- also after the device's 15 s, and for each of SpatiPal's own asks, whose answers it does
+    not wait for: a room that left questions unanswered had a thread kept for each, for good (200
+    questions, 200 threads, 2026-12-24). Now the SDK waits for every answer on one thread (`poll`, no
+    time limit: asleep while nothing is asked), and of the questions not answered the oldest are let
+    go past 64, their callers told so.
   - *The voice's* (`crates/spatipal/src/voice.rs`, the ears' and voice's own, not changed here):
     left, and named. A sentence is made into sound faster than it is heard (2.5 times alone, 0.6
     times beside a writing model) and nothing holds the making back, so the sound made and not yet

@@ -1272,26 +1272,25 @@ impl Wire {
     }
 
     /// Ask the room: the answer is read from the returned end.
-    pub(crate) fn assist_ask(&mut self, json: &str) -> Option<std::os::fd::OwnedFd> {
+    /// Ask the room, as its assistant: the end its answer is read from, and -- for a question too
+    /// long for a message (`ask_long`) -- the end the question is to be written into, with its
+    /// bytes, as the room reads it (`crate::answers`). None where it cannot be asked.
+    pub(crate) fn assist_ask(&mut self, json: &str) -> Option<(std::os::fd::OwnedFd, Option<(std::os::fd::OwnedFd, Vec<u8>)>)> {
         let assist = self.assist.as_ref()?;
         let (read, write) = pipe()?;
         if json.len() <= STRING_MOST {
             assist.ask(json.to_string(), std::os::fd::AsFd::as_fd(&write));
-            return Some(read);
+            return Some((read, None));
         }
-        // Too long for a message: written into a pipe for the room, on a thread of its own
-        // (`ask_long`). A room from before that cannot be asked it.
+        // Too long for a message: written into a pipe for the room (`ask_long`). A room from
+        // before that cannot be asked it.
         if assist.version() < 2 {
             fits("a question to the room", json);
             return None;
         }
         let (question, ours) = pipe()?;
         assist.ask_long(std::os::fd::AsFd::as_fd(&question), std::os::fd::AsFd::as_fd(&write));
-        let json = json.to_string();
-        std::thread::spawn(move || {
-            let _ = std::io::Write::write_all(&mut std::fs::File::from(ours), json.as_bytes());
-        });
-        Some(read)
+        Some((read, Some((ours, json.as_bytes().to_vec()))))
     }
 
     /// Ask the room what only it can ask the system (`spatiand_xr_v1.ask_system`): the answer
@@ -1313,7 +1312,7 @@ impl Wire {
 }
 
 /// A pipe's two ends, closed on exec.
-fn pipe() -> Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+pub(crate) fn pipe() -> Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
     use std::os::fd::FromRawFd;
     let mut ends = [0i32; 2];
     if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {

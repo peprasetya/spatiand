@@ -46,6 +46,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub mod ai;
+mod answers;
 pub mod browser;
 pub mod clipboard;
 pub mod config;
@@ -388,6 +389,8 @@ pub struct App {
     look_first: bool,
     /// The AI settings' file, read again when it changed: [`Event::AiSettings`].
     ai: ai::Watch,
+    /// What the room was asked as its assistant and has not answered ([`App::room_ask`]).
+    answers: answers::Answers,
 }
 
 impl App {
@@ -410,7 +413,7 @@ impl App {
         let (waker, woken) = wake::pair()?;
         wake::set_first(&waker);
         let watched = vec![woken.fd()];
-        let mut app = App { app_id, wire, queue, gl: None, windows: HashMap::new(), watched, waker, woken, settings: None, look_checked: Instant::now(), look_first: true, ai };
+        let mut app = App { app_id, wire, queue, gl: None, windows: HashMap::new(), watched, waker, woken, settings: None, look_checked: Instant::now(), look_first: true, ai, answers: Default::default() };
         ui::theme::set_dark(look::platform_dark());
         // Once round, so the mode is the compositor's word and not this crate's guess by the
         // time anything is decided on it.
@@ -584,22 +587,19 @@ impl App {
     }
 
     /// Ask the room something, as its assistant: one JSON object, `{"do": ...}`. The answer, as
-    /// JSON, is sent on `reply` when it comes, from a thread of its own; an error is
-    /// `{"error": "..."}`. The question goes when the application next waits or draws.
+    /// JSON, is sent on `reply` when it comes, from the one thread that waits for all of the room's
+    /// answers (`answers`); an error is `{"error": "..."}`. The question goes when the application
+    /// next waits or draws. A room that leaves questions unanswered holds no thread for them, and
+    /// of those it has not answered the oldest are let go past 64 (`answers::WAITING_MOST`), told so.
     pub fn room_ask(&mut self, json: &str, reply: std::sync::mpsc::Sender<String>) {
         // Longer than a message holds, it goes by a pipe (`spatiand_assist_v1.ask_long`).
-        let Some(read) = self.wire.assist_ask(json) else {
+        let Some((read, question)) = self.wire.assist_ask(json) else {
             let why = if self.wire.assisting() { "that is too long to ask this room, which is an older one" } else { "this is not the room's assistant" };
             let _ = reply.send(serde_json::json!({ "error": why }).to_string());
             return;
         };
         let _ = self.queue.flush();
-        std::thread::spawn(move || {
-            let mut file = std::fs::File::from(read);
-            let mut answer = String::new();
-            let _ = std::io::Read::read_to_string(&mut file, &mut answer);
-            let _ = reply.send(answer);
-        });
+        self.answers.wait_for(read, reply, question);
     }
 
     /// A place in this window for another application's window, drawn in it at the rectangle
