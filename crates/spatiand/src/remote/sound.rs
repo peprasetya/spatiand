@@ -407,6 +407,7 @@ impl Drop for Output {
 /// `server_fed.rs`). The engine's queue is the buffer the pipe is on the Deck.
 #[cfg(any(target_os = "android", target_os = "macos"))]
 fn play(app_id: &str, shared: &Shared) {
+    let mut player = spatiand_audio::server::Player::from_afar();
     let mut samples: Vec<i16> = Vec::with_capacity(4096);
     let mut slot = None;
     let mut checked: Option<Instant> = None;
@@ -437,7 +438,7 @@ fn play(app_id: &str, shared: &Shared) {
         }
         samples.clear();
         samples.extend(chunk.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
-        spatiand_audio::server::feed(slot, &samples, shared.channels as usize);
+        player.feed(slot, &samples, shared.channels as usize);
     }
 }
 

@@ -5,10 +5,12 @@
 //! the Mac's pointer and keyboard, screen capture, the menu. The compositor runs on a thread of
 //! its own, started by [`sp_begin`], and the two meet only here.
 
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use spatiand_audio::server::Player;
 use spatiand_input::Control;
 
 use super::controller::{self, Typed};
@@ -1041,8 +1043,20 @@ pub unsafe extern "C" fn sp_app_sound(bundle: *const c_char, pcm: *const i16, fr
         return;
     }
     let samples = std::slice::from_raw_parts(pcm, (frames * channels) as usize);
-    let slot = crate::remote::sound::slot_for(&local::app_id(&text(bundle)));
-    spatiand_audio::server::feed_local(slot, samples, channels as usize);
+    let app = local::app_id(&text(bundle));
+    let slot = crate::remote::sound::slot_for(&app);
+    tapped(app).lock().unwrap_or_else(PoisonError::into_inner).feed(slot, samples, channels as usize);
+}
+
+/// An application's player, made as its sound first comes: each is tapped on a thread of its own. It is kept until
+/// another is made and its windows have gone.
+fn tapped(app: String) -> Arc<Mutex<Player>> {
+    static TAPPED: Mutex<BTreeMap<String, Arc<Mutex<Player>>>> = Mutex::new(BTreeMap::new());
+    let mut tapped = TAPPED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !tapped.contains_key(&app) {
+        tapped.retain(|app, _| crate::remote::sound::slot_for(app).is_some());
+    }
+    tapped.entry(app).or_insert_with(|| Arc::new(Mutex::new(Player::local()))).clone()
 }
 
 /// A line saying how the session is, for the app's menu. Returns its length; at most `size − 1`

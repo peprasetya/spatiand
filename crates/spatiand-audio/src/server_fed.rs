@@ -3,19 +3,17 @@
 //!
 //! On the Deck an application plays into a sink of its window's, and the engine renders what
 //! arrives there binaurally -- a measured head through [`crate::hrtf`] when there is one,
-//! [`crate::Panner`] when not -- and plays it out. On the Beam Pro every window is a remote one
-//! whose sound arrives over the network, so there is no sink to play into: the session hands
-//! each window's sound to [`feed`] instead, and from there it is the Deck's path exactly -- the
-//! same [`Binaural`] renderer, aimed by the same calls from the compositor, into a queue -- with
-//! one AAudio stream mixing the queues out to whatever the phone is playing to.
+//! [`crate::Panner`] when not -- and plays it out. On the Beam Pro there is no sink to play into:
+//! a host's sound arrives over the network, the phone's own applications' is taken off its
+//! speakers, and Spatiand's hand theirs over. So each of them is given to a [`Player`] instead,
+//! and from there it is the Deck's path exactly -- the same [`Binaural`] renderer, aimed by the
+//! same calls from the compositor, into a queue -- with one AAudio stream mixing the queues out to
+//! whatever the phone is playing to. On the Mac it is the same: its own applications' sound is
+//! tapped by the app.
 //!
-//! On the Mac it is the same: remote windows' sound arrives over the network, and this Mac's own
-//! applications' sound is tapped by the app and handed to [`feed_local`].
-//!
-//! Spatiand's own applications hand theirs over themselves, and more than one player may sound in
-//! one window -- a film, and the blips of the page around it. Each is a [`Player`], with a
-//! renderer and a queue of its own, as on the Deck each has a stream of its own into the window's
-//! sink.
+//! **Every sound has a player of its own**, with a renderer and a queue of its own, and one thread
+//! at a time that hands it over. More than one may be heard in one window -- a film, and the blips
+//! of the page around it -- as on the Deck each has a stream of its own into the window's sink.
 //!
 //! The interface is `server.rs`'s, so the compositor drives it unchanged. What differs between
 //! the two platforms is only the device at the end, which is [`device`].
@@ -149,8 +147,6 @@ struct Window {
     muted: AtomicBool,
     /// This window's own volume, as an f32's bits.
     gain: AtomicU32,
-    /// The player of what is fed for the window rather than by a player of its own: see [`feed`].
-    fed: Mutex<Option<Player>>,
 }
 
 /// Where a window's speakers are.
@@ -181,9 +177,9 @@ struct Playing {
 /// No window's slot.
 const NOWHERE: Slot = Slot::MAX;
 
-/// What hands over one sound, on one thread. It has a cushion of its own, whatever else sounds in the same
-/// window: what two of them give is added together only as the output asks for it. So neither waits for the
-/// other, and one that stops or is late makes no hole in the other.
+/// What hands over one sound, on one thread at a time. It has a cushion of its own, whatever else sounds in the
+/// same window, or in none: what two of them give is added together only as the output asks for it. So neither
+/// waits for the other, and one that stops or is late makes no hole in the other.
 pub struct Player {
     playing: Arc<Playing>,
     render: Option<Binaural>,
@@ -192,10 +188,16 @@ pub struct Player {
 }
 
 impl Player {
-    /// One for a sound that is made on this machine: it arrives steadily, and needs only a short wait
-    /// before it is played.
+    /// One for a sound that is made on this machine -- Spatiand's own applications', or another's that is taken
+    /// off its speakers: it arrives like clockwork, and needs only a short wait before it is played. With more
+    /// it would only be behind its picture.
     pub fn local() -> Player {
         Player::with(FROM_HERE_MS)
+    }
+
+    /// One for a sound from another computer, which waits longer, so that a late burst is not heard.
+    pub fn from_afar() -> Player {
+        Player::with(FROM_AFAR_MS)
     }
 
     fn with(cushion: (usize, usize)) -> Player {
@@ -213,8 +215,8 @@ impl Player {
     }
 
     /// The next of it, interleaved 16-bit, `channels` of it: heard at this slot's window, or as it is
-    /// where it has none yet. One whose window has closed is not heard, rather than heard unplaced in
-    /// both ears.
+    /// where it has none, as a VR application's own mix. One whose window has closed is not heard, rather
+    /// than heard unplaced in both ears.
     pub fn feed(&mut self, slot: Option<Slot>, pcm: &[i16], channels: usize) {
         let frames = pcm.len().checked_div(channels).unwrap_or(0);
         if frames == 0 {
@@ -346,8 +348,6 @@ struct Shared {
     playing: Mutex<Players>,
     /// The output's own, and so there for it whenever it asks.
     mixer: Mutex<Mixer>,
-    /// Sound with no window to be placed at, or with placing off: played as it came.
-    unplaced: Held,
     /// The session's own short sounds -- the keyboard's click -- written only by its render
     /// thread, since a ring has one writer.
     cues: Ring,
@@ -381,7 +381,6 @@ fn shared() -> &'static Shared {
             slots: Mutex::new(HashMap::new()),
             mixer: Mutex::new(Mixer::new(playing.now.clone())),
             playing: Mutex::new(playing),
-            unplaced: Held::new(QUEUE_FRAMES, 0),
             cues: Ring::new(QUEUE_FRAMES * 2),
             cues_unrecorded: Ring::new(QUEUE_FRAMES * 2),
             heard: Mutex::new(None),
@@ -406,49 +405,12 @@ fn unplaced(input: &[f32], channels: usize) -> Vec<f32> {
     input.chunks_exact(channels).flat_map(|frame| [frame[0], frame[usize::from(channels > 1)]]).collect()
 }
 
-/// A stereo sound that has no place, as the front pair of the surround, as it is.
+/// A stereo sound that has no place -- a VR application's own mix -- as the front pair of the surround, as it is.
 fn front_pair(stereo: &[f32], bed: &mut [f32]) {
     for (speakers, pair) in bed.chunks_exact_mut(SURROUND_CHANNELS).zip(stereo.chunks_exact(2)) {
         speakers[0] += pair[0];
         speakers[1] += pair[1];
     }
-}
-
-/// A window's sound, as it arrives: interleaved 16-bit, `channels` of it. `None` plays it
-/// unplaced. For a window whose sound comes from one place: two that feed one window take turns,
-/// and each needs a [`Player`].
-pub fn feed(slot: Option<Slot>, pcm: &[i16], channels: usize) {
-    if channels == 0 || pcm.is_empty() {
-        return;
-    }
-    if !feed_window(slot, pcm, channels, FROM_AFAR_MS) {
-        let input: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
-        shared().unplaced.write(&unplaced(&input, channels), None);
-    }
-}
-
-/// Sound made on this machine -- an application's, tapped -- for a window's slot.
-///
-/// The same as [`feed`], except for how long it waits: network sound is held back 150 ms so that
-/// a late burst is not heard, and sound that was made a moment ago in the next process arrives
-/// like clockwork and would only be 150 ms behind its picture for it.
-pub fn feed_local(slot: Option<Slot>, pcm: &[i16], channels: usize) {
-    match slot {
-        // Its window has closed, where there is none: what it still sends is not heard, rather
-        // than heard unplaced in both ears.
-        Some(_) => {
-            feed_window(slot, pcm, channels, FROM_HERE_MS);
-        }
-        None => feed(None, pcm, channels),
-    }
-}
-
-/// Feed the window at this slot, if there is one.
-fn feed_window(slot: Option<Slot>, pcm: &[i16], channels: usize, cushion: (usize, usize)) -> bool {
-    let Some(window) = slot.and_then(window) else { return false };
-    let Ok(mut fed) = window.fed.lock() else { return false };
-    fed.get_or_insert_with(|| Player::with(cushion)).feed(slot, pcm, channels);
-    true
 }
 
 /// Copy what the output plays, stereo at the engine's rate, into `into` from now on, or stop.
@@ -554,12 +516,6 @@ impl Mixer {
         let surround = shared.surround.try_lock();
         let surround = surround.as_ref().ok().and_then(|into| into.as_deref());
         bed.fill(0.0);
-        read_cushioned(&shared.unplaced, FROM_AFAR_MS, rate, scratch, None);
-        for (o, s) in out.iter_mut().zip(&*scratch) {
-            *o += *s;
-        }
-        // Unplaced sound -- a VR application's own mix -- is the front pair of the surround, as is.
-        front_pair(scratch, bed);
         // The session's own clicks are made here and never late: straight out.
         scratch.fill(0.0);
         shared.cues.read(scratch);
@@ -650,6 +606,9 @@ pub struct Engine {
 impl Engine {
     pub fn start(rate: u32, head: Head, directness: Directness) -> Engine {
         let shared = shared();
+        // On the phone one session may follow another in one process, and its windows are numbered from the
+        // first again: none is to have what another of its number had, a volume or a place.
+        shared.slots.lock().unwrap_or_else(PoisonError::into_inner).clear();
         *shared.directness.lock().unwrap() = directness;
         shared.rate.store(rate, Ordering::Relaxed);
         if !shared.running.swap(true, Ordering::SeqCst) {
@@ -722,15 +681,14 @@ impl Engine {
                 aim: Mutex::default(),
                 muted: AtomicBool::new(false),
                 gain: AtomicU32::new(1.0f32.to_bits()),
-                fed: Mutex::new(None),
             })
         });
     }
 
     pub fn close(&self, slot: Slot) {
-        let gone = shared().slots.lock().ok().and_then(|mut slots| slots.remove(&slot));
-        // Taken apart once the others may look their windows up again.
-        drop(gone);
+        if let Ok(mut slots) = shared().slots.lock() {
+            slots.remove(&slot);
+        }
     }
 
     pub fn aim(&self, slot: Slot, speakers: Vec<Speaker>, off_axis: f64) {
@@ -847,24 +805,24 @@ mod tests {
     /// One window's sound, and what is heard of it.
     struct Fed {
         slot: Slot,
-        feed: fn(Option<Slot>, &[i16], usize),
+        player: Player,
         /// What a recording has of it, as speakers.
         surround: Arc<Ring>,
     }
 
     impl Fed {
         /// So many pieces of its sound arrive, the first with a click at its start or not.
-        fn arrives(&self, pieces: usize, click: bool) {
+        fn arrives(&mut self, pieces: usize, click: bool) {
             for piece in 0..pieces {
                 let mut pcm = [0i16; PIECE * 2];
                 pcm[..2].fill(if click && piece == 0 { 20_000 } else { 0 });
-                (self.feed)(Some(self.slot), &pcm, 2);
+                self.player.feed(Some(self.slot), &pcm, 2);
             }
         }
 
         /// So many are played, and as many arrive meanwhile or none: when a click is heard, in frames
         /// from now, and when a recording has it.
-        fn plays(&self, pieces: usize, arrive: bool) -> (Option<usize>, Option<usize>) {
+        fn plays(&mut self, pieces: usize, arrive: bool) -> (Option<usize>, Option<usize>) {
             let loud = |all: Vec<f32>, channels: usize| all.chunks(channels).position(|frame| frame.iter().any(|v| v.abs() > 0.05));
             let (mut heard, mut recorded) = (vec![0.0; pieces * PIECE * 2], vec![0.0; pieces * PIECE * SURROUND_CHANNELS]);
             for (out, speakers) in heard.chunks_mut(PIECE * 2).zip(recorded.chunks_mut(PIECE * SURROUND_CHANNELS)) {
@@ -876,7 +834,7 @@ mod tests {
         }
 
         /// How late it is heard now, in milliseconds.
-        fn late(&self) -> usize {
+        fn late(&mut self) -> usize {
             self.arrives(1, true);
             let (heard, recorded) = self.plays(100, true);
             let (heard, recorded) = (heard.expect("it is heard"), recorded.expect("it is recorded"));
@@ -890,11 +848,11 @@ mod tests {
         let (engine, _one) = alone();
         let surround = Arc::new(Ring::new(48_000 * SURROUND_CHANNELS));
         record_surround(Some(surround.clone()));
-        for (slot, feed, (ahead, most)) in [(1, feed as fn(_, &_, _), FROM_AFAR_MS), (2, feed_local, FROM_HERE_MS)] {
+        for (slot, player, (ahead, most)) in [(1, Player::from_afar(), FROM_AFAR_MS), (2, Player::local(), FROM_HERE_MS)] {
             engine.open(slot, Width::Stereo);
             let at = |channel, y: f64| Speaker { channel, direction: Some(glam::DVec3::new(1.0, y, 0.0).normalize()) };
             engine.aim(slot, vec![at(Channel::FrontLeft, 0.3), at(Channel::FrontRight, -0.3)], 0.0);
-            let window = Fed { slot, feed, surround: surround.clone() };
+            let mut window = Fed { slot, player, surround: surround.clone() };
             window.plays(100, true);
             let before = window.late();
             assert!((ahead - 10..=ahead + 10).contains(&before), "{before} ms late");
@@ -929,17 +887,16 @@ mod tests {
         let (engine, _one) = alone();
         let asked = Arc::new(AtomicU32::new(0));
         *shared().head.lock().unwrap() = OneHead::of(Box::new(Asked(asked.clone())));
-        let mut film = Player::local();
-        let mut chime = Player::local();
+        let (mut film, mut chime, mut hosts) = (Player::local(), Player::local(), Player::from_afar());
         let mut plays = |slot: Slot, yaw: f64, channels: usize| {
             engine.open(slot, Width::Full);
             engine.aim(slot, place(Layout::Surround714, &Stage { yaw, pitch: 0.0, half_width: 0.3 }, glam::DQuat::IDENTITY), 0.0);
             film.feed(Some(slot), &vec![0; PIECE * channels], channels);
             chime.feed(Some(slot), &[0; PIECE], 1);
-            feed_local(Some(slot), &[0; PIECE * 2], 2);
+            hosts.feed(Some(slot), &[0; PIECE * 2], 2);
             asked.swap(0, Ordering::Relaxed)
         };
-        // The film's two channels, the one of a chime, and two that are fed for the window as a whole.
+        // The film's two channels, the one of a chime, and two of a host's.
         assert_eq!(plays(1, 0.0, 2), 5);
         assert_eq!(plays(1, 0.0, 2), 0, "nothing has moved");
         assert_eq!(plays(1, 0.5, 2), 5, "the window has");
@@ -1185,6 +1142,49 @@ mod tests {
         for speakers in recorded(&surround, SURROUND_CHANNELS).chunks(SURROUND_CHANNELS) {
             assert!(is(&speakers[..2], 8_000.0) && is(&speakers[2..], 0.0));
         }
+    }
+
+    #[test]
+    fn each_sound_without_a_window_is_heard_whole_whoever_else_has_none() {
+        // A host's application that takes the view, one of this machine's before its window is here, and
+        // Spatiand's own: each is handed over on a thread of its own.
+        let (_engine, _one) = alone();
+        let mut players = [(Player::from_afar(), [1_000, 0]), (Player::local(), [0, 2_000]), (Player::local(), [4_000, 0])];
+        let mut heard = Vec::new();
+        for _ in 0..60 {
+            for (player, frame) in &mut players {
+                player.feed(None, &frame.repeat(PIECE), 2);
+            }
+            heard = played(PIECE);
+        }
+        let as_sent = heard.chunks(2).all(|frame| (frame[0] * 32_768.0 - 5_000.0).abs() < 0.1 && (frame[1] * 32_768.0 - 2_000.0).abs() < 0.1);
+        assert!(as_sent, "{:?}", &heard[..2]);
+    }
+
+    #[test]
+    fn a_session_has_nothing_of_the_one_before_it() {
+        let (engine, _one) = alone();
+        engine.open(1, Width::Full);
+        engine.set_muted(1, true);
+        engine.set_gain(1, 0.5);
+        engine.aim(1, place(Layout::Surround714, &Stage { yaw: 1.5, pitch: 0.0, half_width: 0.1 }, glam::DQuat::IDENTITY), 1.5);
+        let mut hosts = Player::from_afar();
+        hosts.feed(Some(1), &[8_000; PIECE * 2], 2);
+        let engine = Engine::start(48_000, Head::Reasoned, Directness::PLAIN);
+        // What still sounds of the last one finds no window of this one until there is one.
+        assert!(engine.status(1).is_none() && engine.sounding(0.0).is_empty());
+        engine.open(1, Width::Full);
+        let status = engine.status(1).unwrap();
+        assert_eq!((status.muted, status.gain), (false, 1.0));
+        assert_eq!(window(1).unwrap().aim.lock().unwrap().times, 0);
+        // And a sound made here is heard as soon there as any, whoever sounded in a window of that number.
+        (0..60).for_each(|_| drop(played(PIECE)));
+        let mut player = Player::local();
+        let first = (0..30).position(|_| {
+            player.feed(Some(1), &[8_000; PIECE * 2], 2);
+            played(PIECE).iter().any(|v| *v != 0.0)
+        });
+        assert_eq!(first, Some(2), "in tens of milliseconds");
     }
 
     /// Counts how often a thread takes memory and gives some back.
