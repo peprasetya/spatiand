@@ -6,7 +6,9 @@
 //! virtual pad instead, and a pad that also reached it directly would be a second controller.
 //!
 //! Found by rescanning `/proc/bus/input/devices` every couple of seconds, which is how a pad
-//! paired mid-session joins without anything having to listen for hotplug.
+//! paired mid-session joins without anything having to listen for hotplug. On Linux only: an
+//! Android app is refused that list and a Mac has none, and their pads are handed over
+//! ([`external`]).
 //!
 //! A PlayStation pad is three devices to the kernel, not one: the pad, its "Touchpad" and its
 //! "Motion Sensors". They are read together here, as parts of the pad they came with -- told
@@ -19,6 +21,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 const RESCAN: Duration = Duration::from_secs(2);
+/// Whether there is a list of the kernel's to find pads in. On Android there was none to be had
+/// and it was asked for all the same: refused, and written down twice in Android's own log, every
+/// two seconds for as long as the room ran.
+const SCANS: bool = cfg!(target_os = "linux");
 
 /// What one pad currently reads, in the Deck's terms.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -532,9 +538,9 @@ impl Gamepads {
         }
     }
 
-    /// Read every pad, looking for new ones every couple of seconds.
+    /// Read every pad, looking for new ones every couple of seconds where they can be found.
     pub fn poll(&mut self) -> Vec<GamepadState> {
-        if self.scanned.is_none_or(|t| t.elapsed() >= RESCAN) {
+        if SCANS && self.scanned.is_none_or(|t| t.elapsed() >= RESCAN) {
             self.scanned = Some(Instant::now());
             self.rescan();
         }
