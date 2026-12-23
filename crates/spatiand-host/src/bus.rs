@@ -781,6 +781,32 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_that_lingers_over_a_descriptor_does_not_hold_the_portal() {
+        // A stranger's call may carry a descriptor of the caller's own, which `hear` closes as it reads
+        // the message. The portal has one thread, which reads for every caller; if that close waits, the
+        // whole portal waits with it, answering nobody. A TCP socket with SO_LINGER on and bytes its peer
+        // never reads makes close() wait the linger out -- a time the caller chooses. So reading the
+        // message, and closing what came with it, must not wait on the descriptor.
+        let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sent = std::net::TcpStream::connect(at.local_addr().unwrap()).unwrap();
+        let (_unread, _) = at.accept().unwrap(); // kept: a peer that never reads, so close() lingers
+        let linger = libc::linger { l_onoff: 1, l_linger: 2 };
+        // SAFETY: an option of a socket that is open, read from this frame.
+        let set = unsafe { libc::setsockopt(sent.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const linger).cast(), size_of_val(&linger) as _) };
+        assert_eq!(set, 0);
+        sent.set_nonblocking(true).unwrap();
+        while (&sent).write(&[0; 1 << 16]).is_ok() {} // fill the send buffer, so there is data to linger over
+
+        let (mut bus, theirs) = bus();
+        let header = Header { path: Some("/"), member: Some("M"), sender: Some(":1.9"), ..Header::default() };
+        sends_with(&theirs, &encode(CALL, 0, 7, &header, "", &[]), &[sent.as_raw_fd()]);
+        drop(sent); // the host's copy, received below, is now the last
+        let began = Instant::now();
+        assert!(matches!(bus.next().unwrap(), Some(Heard::Call(_))));
+        assert!(began.elapsed() < Duration::from_millis(500), "closing the caller's lingering descriptor held the portal for {:?}", began.elapsed());
+    }
+
+    #[test]
     fn a_message_no_bus_would_carry_is_not_sent() {
         let (mut bus, mut theirs) = bus();
         bus.tell(ERROR, &Header { error: Some("x.y"), ..Header::default() }, "s", &text(&"x".repeat(LONGEST)));
