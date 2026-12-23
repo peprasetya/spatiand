@@ -35,6 +35,8 @@ use spatiand_stream::audio::{AudioHeader, Coding, RATE};
 const CHANNELS: u16 = 1;
 /// Ten milliseconds, to match the sound coming the other way.
 const CHUNK_BYTES: usize = (RATE as usize / 100) * CHANNELS as usize * 2;
+/// How many of them may wait for the link: see [`send`].
+const QUEUE: usize = 4;
 
 /// The buddy's microphone, if it is being sent.
 #[derive(Default)]
@@ -121,7 +123,7 @@ async fn send(connection: &quinn::Connection, stop: &AtomicBool) -> Result<(), S
     // roughly now: a queue deep enough to ride out a stall is also deep enough to put every
     // word behind it late by the length of the stall, and unlike a file this never catches
     // up. So it is kept short and the overflow is dropped rather than waited on.
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(QUEUE);
     let capture = record(tx)?;
 
     log::info!("remote: sending the microphone");
@@ -198,6 +200,17 @@ impl Drop for Recording {
     }
 }
 
+/// The samples `pw-record` is asked for, and the bytes of one: **twice as wide as what is sent, to have
+/// them sooner.** It writes through C's own buffer and hands over 4096 bytes at a time, whatever
+/// latency it was asked for. In 16 bits that is 43 ms of a voice, which is more than the queue holds:
+/// six per cent of it was dropped here, on a link that took all it was given (2026-12-23). In 32 bits
+/// it is 21 ms.
+///
+/// **That is a way round `pw-record`**; a PipeWire client of the room's own would be handed every
+/// quantum as it is recorded, about ten milliseconds.
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+const RECORDED: (&str, usize) = ("s32", 4);
+
 /// Record the microphone in ten-millisecond chunks into `tx`, dropping what the link has no
 /// room for.
 #[cfg(not(any(target_os = "android", target_os = "macos")))]
@@ -209,7 +222,7 @@ fn record(tx: tokio::sync::mpsc::Sender<Vec<u8>>) -> Result<Recording, String> {
         .args([
             "--raw",
             "--format",
-            "s16",
+            RECORDED.0,
             "--rate",
             &RATE.to_string(),
             "--channels",
@@ -225,34 +238,45 @@ fn record(tx: tokio::sync::mpsc::Sender<Vec<u8>>) -> Result<Recording, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("could not start pw-record: {e}"))?;
-    let mut out = child.stdout.take().ok_or("pw-record has no output")?;
+    let out = child.stdout.take().ok_or("pw-record has no output")?;
     std::thread::Builder::new()
         .name("microphone".into())
-        .spawn(move || {
-            let mut chunk = vec![0u8; CHUNK_BYTES];
-            let mut lost = 0usize;
-            let mut complained = false;
-            while out.read_exact(&mut chunk).is_ok() {
-                match tx.try_send(chunk.clone()) {
-                    Ok(()) => {}
-                    // The link has stopped taking it. Speaking into a queue would only make
-                    // the delay it comes back with longer.
-                    Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                        lost += 1;
-                        if !complained && lost > 100 {
-                            complained = true;
-                            log::warn!(
-                                "remote: the microphone is going out slower than it comes in; \
-                                 dropping some of it rather than falling behind"
-                            );
-                        }
-                    }
-                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return,
-                }
-            }
-        })
+        .spawn(move || pass_on(out, &tx))
         .map_err(|e| format!("could not read the microphone: {e}"))?;
     Ok(Recording(child))
+}
+
+/// Cut what is recorded into chunks for `tx`, until either end is closed.
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+fn pass_on(mut out: impl Read, tx: &tokio::sync::mpsc::Sender<Vec<u8>>) {
+    let mut recorded = vec![0u8; CHUNK_BYTES / 2 * RECORDED.1];
+    let mut lost = 0usize;
+    let mut complained = false;
+    while out.read_exact(&mut recorded).is_ok() {
+        match tx.try_send(sixteen_bits(&recorded)) {
+            Ok(()) => {}
+            // The link has stopped taking it. Speaking into a queue would only make
+            // the delay it comes back with longer.
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                lost += 1;
+                if !complained && lost > 100 {
+                    complained = true;
+                    log::warn!(
+                        "remote: the microphone is going out slower than it comes in; \
+                         dropping some of it rather than falling behind"
+                    );
+                }
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return,
+        }
+    }
+}
+
+/// The samples as they are sent, rounded as PipeWire would have.
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+fn sixteen_bits(recorded: &[u8]) -> Vec<u8> {
+    let samples = recorded.chunks_exact(RECORDED.1).map(|s| i32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    samples.flat_map(|sample| ((sample.saturating_add(1 << 15) >> 16) as i16).to_le_bytes()).collect()
 }
 
 /// On Android: Android's microphone through AAudio, in the same chunks.
@@ -272,4 +296,55 @@ fn record(tx: tokio::sync::mpsc::Sender<Vec<u8>>) -> Result<spatiand_audio::serv
             }
         }),
     )
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "macos"))))]
+mod tests {
+    use super::*;
+
+    /// A recording as `pw-record` hands it over: C's buffer full at a time. The link has taken what
+    /// was queued before the next is there, and no sooner.
+    struct Recorded {
+        samples: Vec<u8>,
+        read: usize,
+        queued: tokio::sync::mpsc::Receiver<Vec<u8>>,
+        sent: Vec<u8>,
+    }
+
+    impl Read for Recorded {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.read % 4096 == 0 {
+                while let Ok(chunk) = self.queued.try_recv() {
+                    self.sent.extend(chunk);
+                }
+            }
+            let left = (4096 - self.read % 4096).min(self.samples.len() - self.read).min(into.len());
+            into[..left].copy_from_slice(&self.samples[self.read..][..left]);
+            self.read += left;
+            Ok(left)
+        }
+    }
+
+    #[test]
+    fn nothing_is_lost_of_what_pw_record_hands_over_at_once() {
+        let (tx, queued) = tokio::sync::mpsc::channel(QUEUE);
+        let second: Vec<i16> = (0..RATE as i32).map(|sample| (sample - 20_000) as i16).collect();
+        let samples = second.iter().flat_map(|sample| (i32::from(*sample) << 16).to_le_bytes()).collect();
+        let mut recorded = Recorded { samples, read: 0, queued, sent: Vec::new() };
+        pass_on(&mut recorded, &tx);
+        while let Ok(chunk) = recorded.queued.try_recv() {
+            recorded.sent.extend(chunk);
+        }
+        let sent: Vec<i16> = recorded.sent.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect();
+        assert_eq!(sent.len(), second.len(), "samples of a second");
+        assert!(sent == second);
+    }
+
+    #[test]
+    fn a_sample_is_rounded_to_the_nearest_it_can_be_sent_as() {
+        // A quiet room's noise is not made louder, and nothing wraps round at the top.
+        for (recorded, sent) in [(0, 0), (30_000, 0), (-30_000, 0), (40_000, 1), (-40_000, -1), (i32::MAX, i16::MAX), (i32::MIN, i16::MIN)] {
+            assert_eq!(sixteen_bits(&i32::to_le_bytes(recorded)), i16::to_le_bytes(sent), "{recorded}");
+        }
+    }
 }

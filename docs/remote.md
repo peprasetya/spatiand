@@ -786,6 +786,14 @@ was said as a recording ended; whoever recorded next heard that first, and the b
 Measured with a PipeWire of its own, spoken 0.2 and 0.4 s after the recording began: 490 and
 340 ms late, and 20 to 35 ms since. The silence goes only into a pipe that is empty.
 
+**The Deck records it in 32 bits** (2026-12-23), and sends 16, to have it sooner. `pw-record` writes
+through C's own buffer and hands its sound over 4096 bytes at a time, whatever latency it is asked for:
+in 16 bits that is 43 ms of a voice, more than the four chunks that may wait, and six per cent of it was
+dropped there, on a link that took all it was given. In 32 bits it is 21 ms, and none is. The phone and
+the Mac do not go this way: theirs is handed over as it is recorded. **It is a way round `pw-record`**; a
+PipeWire client of the room's own, as its sound engine is one, would be handed every quantum as it comes
+and save some 25 ms of delay (measured with C's buffer turned off, `stdbuf -o0 pw-record`).
+
 **It is Opus now, not samples.** Mono at 48 kHz raw is 768 kbit/s spent on one person talking,
 on the uplink, which is the direction with the least to spare; the same voice in Opus is about
 24. Nothing was installed for it: the ffmpeg both ends already link carries Opus through
