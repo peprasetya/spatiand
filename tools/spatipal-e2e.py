@@ -55,6 +55,10 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               and what was opened, read and changed under their homes meanwhile -- the windows on
               show; every window put away; every window back and the glasses off. Kept in
               wakes.json (SPP_WAKES_MESH=1: SpatiMesh on a still page too)
+    notify    desktop applications' notifications on a bus of the test's own, its name held by a
+              stand-in desktop server: the host and the room wait for it, woken by nothing; the
+              host hears one on its way; the stand-in gone, the name taken at once; a notification
+              closed as expired at its time; idle again, nothing woken
     pal       a made-up pal's pal.json and persona changed: read again on the folder's event
     page      a made-up page (spatiand-app's example `page`, a stand-in for SpatiMesh that answers
               Chromium's DevTools protocol over the room's `page`): its structure, console, cookies
@@ -284,6 +288,37 @@ def switches(pid):
     except OSError:
         return None
     return total
+
+
+# A desktop's notification server, standing in for Plasma's on a bus of the rig's own (the case
+# `notify`): owns org.freedesktop.Notifications, answers Notify with a number, and says so.
+NOTIFY_STAND_IN = r"""
+import sys
+from gi.repository import Gio, GLib
+XML = ('<node><interface name="org.freedesktop.Notifications">'
+       '<method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>'
+       '<arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/></method>'
+       '<method name="GetCapabilities"><arg type="as" direction="out"/></method>'
+       '<method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/></method>'
+       '<method name="CloseNotification"><arg type="u" direction="in"/></method></interface></node>')
+conn = Gio.DBusConnection.new_for_address_sync(sys.argv[1], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+count = [0]
+def call(conn, sender, path, interface, method, params, invocation):
+    if method == "Notify":
+        count[0] += 1
+        print("notified", params.unpack()[3], flush=True)
+        invocation.return_value(GLib.Variant("(u)", (count[0],)))
+    elif method == "GetCapabilities":
+        invocation.return_value(GLib.Variant("(as)", (["body"],)))
+    elif method == "GetServerInformation":
+        invocation.return_value(GLib.Variant("(ssss)", ("stand-in", "rig", "1", "1.2")))
+    else:
+        invocation.return_value(None)
+conn.register_object("/org/freedesktop/Notifications", Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], call, None, None)
+owned = conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", ("org.freedesktop.Notifications", 4)), None, 0, -1, None)
+print("owned", owned.unpack()[0], flush=True)
+GLib.MainLoop().run()
+"""
 
 
 def scope_pids():
@@ -4683,6 +4718,96 @@ def main():
             top = sorted(s["reads"].items(), key=lambda kv: -kv[1])[:25]
             print(f"      under the homes while {s['state']}: {sum(s['reads'].values())} events" + "".join(f"\n        {n:5}  {k}" for k, n in top))
         check(f"wakes: the three states counted ({labels})", labels == ["shown", "away", "pocket"])
+
+    # ---- notify: desktop applications' notifications on a session bus of the test's own (a
+    # dbus-daemon in the run's folder, with no services to start) whose name a stand-in for the
+    # desktop's own server holds (GLib's, in Python): the host and the room both leave it be and
+    # wait for it, the host watching what it is told; idle, none of their threads for it wake
+    # (they read the bus a second at a time, and asked for the name every ten seconds); a
+    # notification is heard by the host on its way; the stand-in gone, the name is taken at once
+    # (NameOwnerChanged); a notification for two seconds is closed as expired at its time
+    # (NotificationClosed, reason 1, seen by dbus-monitor); and idle again, nothing woken.
+    if want("notify"):
+        folder = os.path.join(work, "notify-bus")
+        os.makedirs(folder, exist_ok=True)
+        bus = os.path.join(folder, "bus")
+        config_file = os.path.join(folder, "bus.conf")
+        open(config_file, "w").write(f"""<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:path={bus}</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
+""")
+        desktop_py = os.path.join(folder, "desktop.py")
+        open(desktop_py, "w").write(NOTIFY_STAND_IN)
+        address = f"unix:path={bus}"
+        quiet = {k: v for k, v in os.environ.items() if k != "DBUS_SESSION_BUS_ADDRESS"}
+        quiet["HOME"] = folder
+        daemon = subprocess.Popen(["dbus-daemon", f"--config-file={config_file}", "--nofork"], env=quiet, stdout=subprocess.DEVNULL, stderr=open(os.path.join(out, "notify-dbus.log"), "w"))
+        atexit.register(end, daemon)
+        until = time.time() + 10
+        while not os.path.exists(bus) and time.time() < until:
+            time.sleep(0.1)
+        closed_log = os.path.join(out, "notify-closed.log")
+        monitor = subprocess.Popen(["dbus-monitor", "--address", address, "type='signal',member='NotificationClosed'"], env=quiet, stdout=open(closed_log, "w"), stderr=subprocess.STDOUT)
+        atexit.register(end, monitor)
+        desktop_log = os.path.join(out, "notify-desktop.log")
+        desktop = subprocess.Popen([sys.executable, "-I", desktop_py, address], env=quiet, stdout=open(desktop_log, "w"), stderr=subprocess.STDOUT)
+        atexit.register(end, desktop)
+        log_has(desktop_log, "owned 1", seconds=10)
+        told = {}
+
+        def send(summary, seconds):
+            """A notification, as an application sends it (gdbus), to stay `seconds`."""
+            done = subprocess.run(["gdbus", "call", "--address", address, "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",
+                                   "--method", "org.freedesktop.Notifications.Notify", "Rig", "0", "", summary, "a made-up notification", "[]", "{}", str(int(seconds * 1000))],
+                                  env=quiet, capture_output=True, text=True, timeout=10)
+            told.setdefault("sent", []).append((summary, done.stdout.strip() or done.stderr.strip()))
+
+        def ours(woken):
+            return {p: {t: n for t, n in e["threads"].items() if t.startswith("notifications")} for p, e in woken.items() if any(t.startswith("notifications") for t in e["threads"])}
+
+        def notifying(c):
+            name = "of-notify"
+            homes = [c["home"], hosts[name]["env"]["HOME"]]
+            log_has(hosts[name]["log"], "watching what they are told", seconds=40)
+            log_has(c["log"], "is someone else's; left to them", seconds=40)
+            time.sleep(3)
+            told["idle"] = ours(Wakes(homes).count(20)[0])
+            send("Heard on its way", 3)
+            log_has(hosts[name]["log"], "heard on its way to this desktop's own server", seconds=10)
+            released = time.time()
+            end(desktop)
+            until = time.time() + 10
+            while time.time() < until and "owner" not in told:
+                for who, text in (("host", open(hosts[name]["log"], errors="replace").read()), ("room", open(c["log"], errors="replace").read())):
+                    if "notifications: serving org.freedesktop.Notifications" in text:
+                        told["owner"], told["taken"] = who, time.time() - released
+                time.sleep(0.05)
+            time.sleep(1)
+            send("Two seconds", 2)
+            time.sleep(4)
+            told["closed"] = open(closed_log, errors="replace").read()
+            time.sleep(1)
+            told["idle again"] = ours(Wakes(homes).count(10)[0])
+            open(mark("notify", "done"), "w").close()
+
+        os.makedirs(os.path.dirname(mark("notify", "done")), exist_ok=True)
+        run("notify", start + [f"waitfor:{mark('notify', 'done')}"], clients=(), environment={"DBUS_SESSION_BUS_ADDRESS": address, "SPATIAND_NOTIFICATIONS": "1"},
+            host_environment={"DBUS_SESSION_BUS_ADDRESS": address}, during=notifying, timeout=400)
+        r = results["notify"]
+        hosted = r["pal"]
+        print(f"      (sent: {told.get('sent')}; idle: {told.get('idle')}; owner: {told.get('owner')} after {told.get('taken', 0):.2f} s; idle again: {told.get('idle again')})")
+        asleep = lambda counted: counted is not None and len(counted) >= 2 and all(n == 0 for threads in counted.values() for n in threads.values())
+        check(f"notify: the host and the room leave the name to the desktop's server and wait for it, the host watching; neither woken meanwhile ({told.get('idle')})",
+              "is someone else's; left to them, asked for again when they let it go" in r["room"] and "watching what they are told" in hosted and asleep(told.get("idle")))
+        check("notify: the host hears a notification on its way to the desktop's server", "heard on its way to this desktop's own server" in hosted)
+        check(f"notify: the desktop's server gone, the name is taken at once ({told.get('owner')}, {told.get('taken', 99):.2f} s)", told.get("taken", 99) < 2)
+        closed = told.get("closed", "")
+        owner_log = hosted if told.get("owner") == "host" else r["room"]
+        check(f"notify: a notification for two seconds is shown by its new server and closed as expired ({closed.count('member=NotificationClosed')} closed)",
+              'from "Rig"' in owner_log and "member=NotificationClosed" in closed and "uint32 1" in closed)
+        check(f"notify: idle again, nothing woken ({told.get('idle again')})", asleep(told.get("idle again")))
+        end(monitor)
+        end(daemon)
 
     # ---- 15: a made-up pal's files changed.
     if want("pal"):

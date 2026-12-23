@@ -9,8 +9,12 @@
 //! forward), and the card goes.
 //!
 //! **Plasma is not fought for the name.** It is asked for with `ALLOW_REPLACEMENT` and
-//! `DO_NOT_QUEUE`: if someone has it, it is left to them and asked for again every ten seconds,
-//! and if someone takes it away (`NameLost`) the card stops showing and the asking begins again.
+//! `DO_NOT_QUEUE`: if someone has it, it is left to them and asked for again when the bus says
+//! they have let it go (`NameOwnerChanged`), and if someone takes it away (`NameLost`) the card
+//! stops showing until then. **Nothing here is on a timer**: the bus is read until it says
+//! something, or until the card's notification is due to go, never once a second to look (it
+//! was, on both threads, and asked for the name again every ten seconds: a room on the Deck woke
+//! once a second for as long as it ran, and a host beside a desktop twice).
 //! The room is its own session on the Deck, where Plasma's shell does not run, so in practice the
 //! name is free; a room started anywhere else leaves the desktop's server be.
 //!
@@ -87,6 +91,32 @@ static OUT: Mutex<Option<UnixStream>> = Mutex::new(None);
 static SERIAL: AtomicU32 = AtomicU32::new(1);
 /// Whether the name is this process's now. While it is not, a host watches the bus instead.
 static OWNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Told when `OWNED` changes, to the watching thread waiting for the name not to be ours.
+static OWNED_CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+static OWNED_LOCK: Mutex<()> = Mutex::new(());
+/// The watching connection while there is one: ended from here when the name becomes this
+/// process's, which ends the watching (it read the bus a second at a time to look).
+static MONITOR: Mutex<Option<UnixStream>> = Mutex::new(None);
+
+/// Whether the name is this process's now: told to the watching thread, and the watching ended
+/// once it is.
+fn set_owned(owned: bool) {
+    let _held = OWNED_LOCK.lock().unwrap();
+    if OWNED.swap(owned, Ordering::SeqCst) != owned {
+        if owned {
+            if let Some(monitor) = MONITOR.lock().unwrap().take() {
+                let _ = monitor.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        OWNED_CHANGED.notify_all();
+    }
+}
+
+/// Until the name is not this process's.
+fn while_owned() {
+    let held = OWNED_LOCK.lock().unwrap();
+    let _held = OWNED_CHANGED.wait_while(held, |_| OWNED.load(Ordering::SeqCst)).unwrap();
+}
 /// Counts the notifications heard while watching: they have no number of this server's.
 static WATCHED: AtomicU32 = AtomicU32::new(0);
 
@@ -216,7 +246,7 @@ fn serve() {
                 if let Err(e) = session(conn) {
                     log::warn!("notifications: the session bus went away ({e})");
                 }
-                OWNED.store(false, Ordering::Relaxed);
+                set_owned(false);
                 *OUT.lock().unwrap() = None;
                 STATE.lock().unwrap().card.clear();
             }
@@ -249,21 +279,28 @@ fn session(mut conn: Conn) -> io::Result<()> {
             }
         }
     }
+    // Told when the name's owner changes -- whoever has it lets it go -- rather than asking for it
+    // again every ten seconds.
+    let mut w = W::default();
+    w.s(OWNER_RULE);
+    call(BUS, BUS_PATH, BUS, "AddMatch", "s", &w.b)?;
     let mut owned = false;
-    // What was last said in the log about the name, so that asking every ten seconds does not
-    // say it every ten seconds.
+    // What was last said in the log about the name, so that asking again does not say it again.
     let mut said: Option<bool> = None;
     let mut asking: Option<u32> = None;
-    let mut next_ask = Instant::now();
+    // Asked for at the start, and again whenever its owner has let it go.
+    let mut ask = true;
     loop {
-        if !owned && asking.is_none() && Instant::now() >= next_ask {
+        if !owned && asking.is_none() && std::mem::take(&mut ask) {
             let mut w = W::default();
             w.s(NAME);
             w.u(ALLOW_REPLACEMENT | DO_NOT_QUEUE);
             asking = Some(call(BUS, BUS_PATH, BUS, "RequestName", "su", &w.b)?);
-            next_ask = Instant::now() + ASK_AGAIN;
         }
         expire();
+        // Read until the bus says something, or until the notification on the card is due to go.
+        let due = STATE.lock().unwrap().card.until().map(|at| at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+        conn.stream.set_read_timeout(due)?;
         let Some(m) = conn.next()? else { continue };
         match m.kind {
             RETURN | ERROR if m.reply_serial.is_some() && m.reply_serial == asking => {
@@ -276,14 +313,21 @@ fn session(mut conn: Conn) -> io::Result<()> {
                 owned = matches!(answer, Some(1) | Some(4));
             }
             SIGNAL if m.interface.as_deref() == Some(BUS) => {
-                let about = R::new(&m.body, m.big).s().ok();
+                let mut body = R::new(&m.body, m.big);
+                let about = body.s().ok();
                 if about.as_deref() == Some(NAME) {
                     match m.member.as_deref() {
                         Some("NameAcquired") => owned = true,
                         Some("NameLost") => {
                             owned = false;
                             STATE.lock().unwrap().card.clear();
-                            next_ask = Instant::now() + ASK_AGAIN;
+                        }
+                        // (name, old owner, new owner): nobody's now, so asked for again.
+                        Some("NameOwnerChanged") => {
+                            let _old = body.s();
+                            if body.s().is_ok_and(|new| new.is_empty()) && !owned {
+                                ask = true;
+                            }
                         }
                         _ => {}
                     }
@@ -292,12 +336,12 @@ fn session(mut conn: Conn) -> io::Result<()> {
             CALL => answer(&m),
             _ => {}
         }
-        OWNED.store(owned, Ordering::Relaxed);
+        set_owned(owned);
         if said != Some(owned) && (asking.is_none() || owned) {
             if owned {
                 log::info!("notifications: serving {NAME}; desktop applications' notifications are shown on the card");
             } else {
-                log::info!("notifications: {NAME} is someone else's; left to them, asked again every {}s", ASK_AGAIN.as_secs());
+                log::info!("notifications: {NAME} is someone else's; left to them, asked for again when they let it go");
             }
             said = Some(owned);
         }
@@ -309,22 +353,34 @@ fn session(mut conn: Conn) -> io::Result<()> {
 /// What a monitor of the bus is sent: the calls asking for a notification, and nothing else.
 const WATCH_RULE: &str = "type='method_call',interface='org.freedesktop.Notifications',member='Notify'";
 
+/// What the server is told besides what is addressed to it: the name's owner changing.
+const OWNER_RULE: &str = "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.Notifications'";
+
 fn watch() {
     let mut said = false;
+    let mut reached = false;
     loop {
-        // Ours: they come to the server itself. (Looked at again as often as the name is asked for.)
-        if OWNED.load(Ordering::Relaxed) {
-            said = false;
-            std::thread::sleep(Duration::from_secs(1));
-            continue;
-        }
+        // Ours: they come to the server itself. Waited out, not looked at each second.
+        while_owned();
         // A moment for the server to have asked for the name first.
         std::thread::sleep(Duration::from_secs(2));
-        if OWNED.load(Ordering::Relaxed) {
+        if OWNED.load(Ordering::SeqCst) {
             continue;
         }
-        match Conn::open().and_then(|conn| watching(conn, &mut said)) {
+        let watched = Conn::open().and_then(|conn| {
+            reached = true;
+            watching(conn, &mut said)
+        });
+        match watched {
             Ok(()) => {}
+            // Ended because the name became this process's (`set_owned`).
+            Err(_) if OWNED.load(Ordering::SeqCst) => said = false,
+            // No bus at all: nothing more is tried, as the server tries nothing more.
+            Err(e) if !reached => {
+                log::info!("notifications: the bus cannot be watched ({e}); what a desktop here is told is not heard");
+                return;
+            }
+            // The bus went: tried again, as the server tries it again.
             Err(e) => {
                 if !said {
                     log::info!("notifications: the bus cannot be watched ({e}); what a desktop here is told is not heard");
@@ -375,8 +431,13 @@ fn watching(mut conn: Conn, said: &mut bool) -> io::Result<()> {
     answered(&mut conn, 2, "BecomeMonitor")?;
     log::info!("notifications: {NAME} is someone else's here; watching what they are told");
     *said = false;
+    // Read until the bus says something: the name becoming this process's ends the connection
+    // from the server's thread (`set_owned`), where it was looked at once a second.
+    conn.stream.set_read_timeout(None)?;
+    *MONITOR.lock().unwrap() = Some(conn.stream.try_clone()?);
     loop {
-        if OWNED.load(Ordering::Relaxed) {
+        if OWNED.load(Ordering::SeqCst) {
+            MONITOR.lock().unwrap().take();
             return Ok(());
         }
         let Some(m) = conn.next()? else { continue };

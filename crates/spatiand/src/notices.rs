@@ -159,6 +159,13 @@ impl Card {
         None
     }
 
+    /// When the notification on the card is due to go, if one is on it: what the Deck's and a
+    /// host's server wait for (`notifications`), rather than looking each second.
+    #[allow(dead_code)] // the Deck's and a host's
+    pub fn until(&self) -> Option<Instant> {
+        self.shown.as_ref().map(|s| s.until)
+    }
+
     /// What the card says now; empty when nothing is on it. One whose time is over is taken off.
     pub fn text(&mut self, now: Instant) -> String {
         self.expire(now);
