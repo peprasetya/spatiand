@@ -40,6 +40,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -388,6 +389,8 @@ trait Pipe: Write {
     fn unread(&self) -> usize;
     /// Whether nobody holds the other end any more.
     fn ended(&self) -> bool;
+    /// Take back what is unread: how much it was.
+    fn take_back(&mut self) -> usize;
 }
 
 impl Pipe for ChildStdin {
@@ -402,6 +405,15 @@ impl Pipe for ChildStdin {
         let mut end = libc::pollfd { fd: self.as_raw_fd(), events: 0, revents: 0 };
         // SAFETY: one descriptor, this pipe's own, and it is not waited for.
         unsafe { libc::poll(&mut end, 1, 0) > 0 && end.revents & libc::POLLERR != 0 }
+    }
+
+    /// Through the other end, opened for as long as it takes: whoever held it would not be told that the
+    /// source has ended.
+    fn take_back(&mut self) -> usize {
+        let end = format!("/proc/self/fd/{}", self.as_raw_fd());
+        let Ok(mut end) = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(end) else { return 0 };
+        let mut some = [0; 4096];
+        std::iter::from_fn(|| end.read(&mut some).ok().filter(|read| *read > 0)).sum()
     }
 }
 
@@ -442,6 +454,10 @@ fn in_packets(stdin: &ChildStdin, per_second: f64) {
 /// to push back, and [`LEAD_BYTES`] for what goes in front of speech that finds the source dry. A piece
 /// with nothing in it says that a voice begins: see [`BEGINS_BYTES`].
 ///
+/// What is left of a voice once a recording is over is taken back, or whoever records next, for another
+/// application perhaps, would hear the end of it first. **As far as it is in the pipe**: `pw-cat` has some
+/// of it already, which a PipeWire client of the host's own could drop as well.
+///
 /// How much the source took, once it has ended; nothing if it is the microphone that has gone.
 fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> Option<usize> {
     let mut wrote = 0usize;
@@ -449,6 +465,8 @@ fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> 
     let allowance = (per_second * ALLOWANCE.as_secs_f64()) as usize;
     let mut thrown_away = 0usize;
     let mut complained = false;
+    // Whether what was written last was said.
+    let mut speech = false;
     loop {
         let said = match waiting.recv_timeout(PATIENCE) {
             Ok(said) => Some(said),
@@ -460,6 +478,13 @@ fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> 
             return Some(wrote.saturating_sub(stdin.unread()));
         }
         let ahead = stdin.unread();
+        if said.is_none() && ahead > 0 {
+            // Nobody has taken it in all this time.
+            if std::mem::take(&mut speech) {
+                wrote -= stdin.take_back();
+            }
+            continue;
+        }
         if ahead > allowance {
             // Late sound is worse than missing sound: a voice half a second behind a face is
             // harder to talk over than one with a gap in it.
@@ -473,10 +498,8 @@ fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> 
             }
             continue;
         }
-        let bytes = match said.as_deref() {
-            None if ahead > 0 => continue,
-            said => said.unwrap_or(&silence),
-        };
+        speech = said.is_some();
+        let bytes = said.as_deref().unwrap_or(&silence);
         let lead = match &said {
             Some(said) if said.is_empty() => BEGINS_BYTES.saturating_sub(ahead).div_ceil(LEAD_BYTES),
             Some(_) if ahead == 0 => 1,
@@ -616,6 +639,9 @@ mod tests {
     }
 
     impl Pipe for &Playing {
+        fn take_back(&mut self) -> usize {
+            self.0.borrow_mut().pipe.drain(..).sum()
+        }
         fn unread(&self) -> usize {
             self.0.borrow().pipe.iter().sum()
         }
@@ -881,6 +907,11 @@ mod tests {
     }
 
     impl<F: Fn(usize) -> usize> Pipe for &mut Takes<F> {
+        fn take_back(&mut self) -> usize {
+            let unread = self.unread();
+            self.written.truncate(self.written.len() - unread);
+            unread
+        }
         fn unread(&self) -> usize {
             self.written.len() - (self.taken)(self.written.len())
         }
@@ -912,12 +943,29 @@ mod tests {
     }
 
     #[test]
+    fn what_nobody_took_of_a_recording_is_not_heard_as_the_next_begins() {
+        let (pcm, waiting) = sync_channel(QUEUE);
+        for _ in 0..QUEUE {
+            pcm.send(vec![7; SILENCE_BYTES]).unwrap();
+        }
+        // It has taken a little of it when nobody records any more.
+        let mut source = Takes { written: Vec::new(), looks: 0.into(), taken: |written: usize| written.min(LEAD_BYTES + 2), until: QUEUE + 4 };
+        assert_eq!(write(&mut source, &waiting, PER_SECOND), Some(LEAD_BYTES + 2), "so much of it was taken");
+        let said: Vec<usize> = source.written.iter().enumerate().filter(|(_, byte)| **byte != 0).map(|(at, _)| at).collect();
+        assert_eq!(said, [LEAD_BYTES, LEAD_BYTES + 1], "what it has taken, and no more of it");
+        assert_eq!(source.written.len(), LEAD_BYTES + 2 + SILENCE_BYTES, "silence is what lies before it");
+    }
+
+    #[test]
     fn what_a_program_has_not_taken_is_read_from_its_pipe() {
         // It takes nothing, as the source does while nobody records from it.
         let mut child = Command::new("sleep").arg("60").stdin(Stdio::piped()).spawn().expect("sleep");
         let mut stdin = child.stdin.take().expect("piped");
         assert_eq!((stdin.unread(), stdin.ended()), (0, false));
         stdin.write_all(&[1, 2, 3]).expect("it is there");
+        assert_eq!((stdin.unread(), stdin.ended()), (3, false));
+        assert_eq!((stdin.take_back(), stdin.unread(), stdin.ended()), (3, 0, false));
+        stdin.write_all(&[4, 5, 6]).expect("it is still there");
         assert_eq!((stdin.unread(), stdin.ended()), (3, false));
         child.kill().expect("it is still running");
         child.wait().expect("it is this one's");

@@ -903,6 +903,12 @@ What is still missing of a first word is the time until the voice is there at al
 application began to record: the host reads the graph once a second to see whether anybody records, and
 asks for the microphone only then.
 
+**And not with the end of the last recording** (2026-12-23). As one was over, 70 to 80 ms of the voice were
+left in the pipe, which nobody took until the next application recorded: 61 to 87 ms of what had been said
+into the last one were the first thing it heard. They are taken back now, once nothing has come for 200 ms
+and nobody has taken them. 2 to 10 ms are left, which `pw-cat` has read by then; a PipeWire client of the
+host's own could drop those too.
+
 `pw-cat` reads through C's own buffer, which took up to 43 ms of a voice out of the pipe, so that it
 looked dry when it was not and was given more silence than it needs. So the pipe keeps each write
 apart (`O_DIRECT`), ten milliseconds, and a read gets one of them. **That is a way round `pw-cat`**; a
