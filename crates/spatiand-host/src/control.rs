@@ -462,4 +462,40 @@ mod tests {
         assert_eq!((said.as_str(), url.as_str()), ("claude", "https://a.example/"));
         assert_eq!(line.iter().map(|process| (process.pid, process.turn)).collect::<Vec<_>>(), [(other.id() as i32, 2)]);
     }
+
+    #[test]
+    fn unread_control_clients_freeze_the_main_loop() {
+        use std::os::fd::AsRawFd;
+        // Callers that reach the control socket flood `list` and never read a byte back. The main loop
+        // answers every one it finds in a turn (`poll`) with a blocking write (`tell`), each able to wait
+        // UNREAD before the client is dropped. One such caller holds the loop UNREAD; several hold it that
+        // much each, with no limit on how many may connect. The main loop is what sends pictures to the
+        // glasses, where a stall of even tens of milliseconds shows, so it must not wait on a caller at all.
+        let (control, socket) = control("flood");
+        let how_many = 6;
+        let mut floods = Vec::new();
+        for _ in 0..how_many {
+            let client = UnixStream::connect(&socket).unwrap();
+            // A small receive buffer: the host's answers fill it after a few hundred, and the next write
+            // blocks -- what a caller brings about by setting SO_RCVBUF low, or simply by never reading.
+            let small: libc::c_int = 1024;
+            // SAFETY: SO_RCVBUF of a socket open for this call.
+            unsafe { libc::setsockopt(client.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF, (&small as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as _); }
+            (&client).write_all(&b"list\n".repeat(2000)).unwrap();
+            floods.push(client);
+        }
+        // Let every `list` arrive, then take them as the main loop does with poll().
+        std::thread::sleep(Duration::from_millis(500));
+        let lists: Vec<u64> = control.poll().into_iter().filter_map(|a| matches!(a, Asked::List { .. }).then(|| if let Asked::List { client } = a { client } else { 0 })).collect();
+        assert!(lists.len() >= how_many, "only {} lists arrived", lists.len());
+        // The main loop answers them, exactly as main.rs does for Asked::List: one `tell` apiece.
+        let began = std::time::Instant::now();
+        for client in lists {
+            control.tell(client, "end");
+        }
+        let held = began.elapsed();
+        drop(floods);
+        let _ = std::fs::remove_file(&socket);
+        assert!(held < Duration::from_millis(200), "answering unread control clients held the main loop {held:?}");
+    }
 }
