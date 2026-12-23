@@ -614,11 +614,15 @@ solved.
     pictures are still taken from its decoder at their time, or its sound stops
     with them. A window inside another's place (`App::embed`) is away with that
     window and back with it.
-  * **Every configure says the size your window is.** The room keeps the size
-    it proposes in step with the size you draw at, so a configure that tells you
-    of your focus or of being put away asks for the size you have -- which the
-    SDK passes on as no `Resized` at all -- and a window full screen or
-    maximised is the size the room says.
+  * **Every configure says the size your window is, or the size it was last
+    asked.** The room keeps the size it proposes in step with the size you draw
+    at, so a configure that tells you of your focus or of being put away asks for
+    the size you have -- which the SDK passes on as no `Resized` at all. While a
+    resize it asked has not been drawn yet, it is that size: a picture of the
+    size you were, drawn after you acknowledged the configure, is no answer to
+    it. Draw the size asked or a size of your own; a size of your own is taken
+    as your answer, and not asked again. A window full screen or maximised is
+    the size the room says.
 
 ## 8. Should the compositor play the film instead?
 

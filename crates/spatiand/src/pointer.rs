@@ -614,9 +614,13 @@ pub fn resize(
             width,
             ..*start
         },
+        // Whole pairs of pixels (the bounds are even): a host makes every size it is asked even,
+        // its encoder working in pairs, and answered three asks in four with a size of its own a
+        // pixel less -- not the size asked on the way that its picture was, which the room keeps
+        // the size last asked proposed through (`spatiand_stream::sizes`).
         pixels: (
-            (width * density).round().clamp(160.0, 4096.0) as u32,
-            (height * density).round().clamp(120.0, 4096.0) as u32,
+            (width * density).round().clamp(160.0, 4096.0) as u32 & !1,
+            (height * density).round().clamp(120.0, 4096.0) as u32 & !1,
         ),
     }
 }
@@ -1971,6 +1975,23 @@ mod tests {
             pointers.menu_ray(at(9.0), false, i * 16);
         }
         assert_eq!(pointers.menu_ray(at(9.5), true, 40 * 16), at(9.5));
+    }
+
+    #[test]
+    fn a_resize_asks_whole_pairs_of_pixels_within_the_bounds() {
+        // A host answers an odd size with an even one of its own.
+        let start = crate::window::Placement { width: 1.1, ..Default::default() };
+        for pixels in [(1280, 800), (1281, 801), (777, 333), (160, 120), (4095, 4095)] {
+            for edge in [Edge::Left, Edge::Right, Edge::Bottom, Edge::BottomLeft, Edge::BottomRight] {
+                for step in 0..60 {
+                    let d = step as f64 * 0.0137 - 0.4;
+                    let resized = resize(edge, &start, pixels, d, d * 0.7);
+                    let (w, h) = resized.pixels;
+                    assert!(w % 2 == 0 && h % 2 == 0, "{pixels:?} {edge:?} {d}: {w}x{h}");
+                    assert!((160..=4096).contains(&w) && (120..=4096).contains(&h), "{pixels:?} {edge:?} {d}: {w}x{h}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -115,6 +115,23 @@ pub struct X11Sizing {
     pub aspect: Option<f64>,
 }
 
+/// What the room has asked of an xdg toplevel's size and not yet seen answered
+/// (`spatiand_stream::sizes::Asked`, the same arithmetic a host keeps), kept with its surface:
+/// asked in [`Spatiand::request_size`], answered or not at its commits
+/// ([`Spatiand::keep_size_in_step`]).
+fn sizes_asked<T>(toplevel: &ToplevelSurface, f: impl FnOnce(&mut spatiand_stream::sizes::Asked) -> T) -> T {
+    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        states.data_map.insert_if_missing_threadsafe(|| std::sync::Mutex::new(spatiand_stream::sizes::Asked::default()));
+        let mut asked = states.data_map.get::<std::sync::Mutex<spatiand_stream::sizes::Asked>>().expect("inserted above").lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut asked)
+    })
+}
+
+/// A size as `spatiand_stream::sizes` counts it.
+fn wh(size: smithay::utils::Size<i32, Logical>) -> spatiand_stream::sizes::Size {
+    (size.w, size.h)
+}
+
 pub struct Spatiand {
     pub display_handle: DisplayHandle,
     /// Windows that have appeared since the render loop last looked, each with the process id
@@ -721,9 +738,24 @@ impl Spatiand {
                 }
             }
         } else if let Some(toplevel) = window.toplevel() {
-            if toplevel.current_state().size != Some(size) {
+            // What was asked and not yet answered, as the window's commits answer it
+            // (`keep_size_in_step`), not as it acks: the last configure it acked and committed
+            // was the room's first offer to a window of a size of its own, which was then never
+            // asked for exactly that, and a window that resized itself after the room had resized
+            // it could not be asked back.
+            // Not asked: the last asked and not answered yet; none in flight and the window is
+            // that size; asked exactly this and answered with a size of its own, which it still is
+            // (a drag held does not ask and is refused for ever, a frame each).
+            let is = window.geometry().size;
+            let proposed = toplevel.with_pending_state(|s| s.size);
+            let ask = sizes_asked(toplevel, |asked| asked.ask(wh(size), wh(is), proposed.map(wh)));
+            if ask {
                 toplevel.with_pending_state(|s| s.size = Some(size));
-                toplevel.send_pending_configure();
+                // Sent whatever smithay last sent: what is proposed now may be what it sent last
+                // (the first offer) while what the window is, is not.
+                if toplevel.is_initial_configure_sent() {
+                    toplevel.send_configure();
+                }
             }
         }
     }
@@ -1366,24 +1398,37 @@ impl Spatiand {
     /// back, its decoration -- goes with the size it has, never with a size nobody meant. Every
     /// configure carries a size, and smithay's is the last one sent: for a window that chose its
     /// own, the room's first offer (1280x800), which the Rust SDK -- it opens its windows at their
-    /// own size -- took for a resize as the focus came and went. Not while a configure of the
-    /// room's is yet to be answered (a resize by the room's handles in flight, which would be
-    /// undone), nor for a window full screen or maximised, which is the size the room says, nor
-    /// for the inside of a place, which is the place's size ([`crate::embed`]).
+    /// own size -- took for a resize as the focus came and went. Not for a window full screen or
+    /// maximised, which is the size the room says, nor for the inside of a place, which is the
+    /// place's size ([`crate::embed`]), nor while a configure is yet to be acked.
+    ///
+    /// **Nor while a resize the room asked is in flight** (`spatiand_stream::sizes`): a picture of the size
+    /// the window was, or of a size asked on the way to the last, is no answer to it, and the size
+    /// last asked stays proposed. A client may ack first and draw later -- the room's own client
+    /// acks each configure at once, and a host's pictures at the new size come a while after:
+    /// taken for the answer, the next configure for any reason asked the host for its old size,
+    /// and a window resized by the handles was resized back. The size last asked is the answer;
+    /// another is a size of its own (a terminal's grid, a shape it keeps), followed, and kept as
+    /// its answer to what was asked. A window that stays the size it was is asked the room's
+    /// size again with each configure, as it always was.
     fn keep_size_in_step(&self, window: &smithay::desktop::Window) {
         let Some(toplevel) = window.toplevel() else { return };
         let size = window.geometry().size;
         if size.w <= 0 || size.h <= 0 || !toplevel.is_initial_configure_sent() || crate::embed::is_guest(self, toplevel.wl_surface()) {
             return;
         }
-        let answered = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        let acked = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
             states
                 .data_map
                 .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
                 .and_then(|data| data.lock().ok().map(|d| d.pending_configures().is_empty()))
                 .unwrap_or(false)
         });
-        if !answered {
+        if !acked {
+            return;
+        }
+        let proposed = toplevel.with_pending_state(|s| s.size);
+        if !sizes_asked(toplevel, |asked| asked.drawn(wh(size), proposed.map(wh))) {
             return;
         }
         toplevel.with_pending_state(|s| {
@@ -3277,6 +3322,141 @@ mod away_tests {
         room.state.show_window(&window);
         turn(&mut room, &mut client);
         assert_eq!(client.seen.sizes.last(), Some(&(4, 4)), "floating, its own size: {:?}", client.seen.sizes);
+    }
+
+    /// Two clients' windows, each drawn once at 4x4: the one to resize, and one for its focus to
+    /// go to.
+    fn two_windows(room: &mut Room) -> (Client, wl_surface::WlSurface, xdg_toplevel::XdgToplevel, smithay::desktop::Window, Client, smithay::desktop::Window) {
+        let mut client = Client::new(room);
+        let (surface, _xdg, toplevel, window) = shown_window(room, &mut client, 6);
+        let mut other = Client::new(room);
+        let (_s, _x, _t, elsewhere) = shown_window(room, &mut other, 6);
+        (client, surface, toplevel, window, other, elsewhere)
+    }
+
+    /// The window's focus comes, then goes to `elsewhere`: two configures for another reason than a size.
+    fn focus_comes_and_goes(room: &mut Room, client: &mut Client, window: &smithay::desktop::Window, elsewhere: &smithay::desktop::Window) {
+        activate(room, window);
+        turn(room, client);
+        activate(room, elsewhere);
+        turn(room, client);
+    }
+
+    #[test]
+    fn a_window_resized_that_draws_its_old_size_after_the_ack_is_not_asked_it_back() {
+        // The room's own client for a host's windows acks every configure at once, and the
+        // host's pictures at the new size come a while after: one at the old size after the
+        // ack was taken for the answer, and the next configure asked the host for its old size.
+        let mut room = room();
+        let (mut client, surface, _toplevel, window, _other, elsewhere) = two_windows(&mut room);
+        room.state.request_size(&window, (8, 8).into());
+        turn(&mut room, &mut client);
+        let told = client.seen.sizes.len();
+        client.draw_sized(&surface, 4, 4);
+        turn(&mut room, &mut client);
+        focus_comes_and_goes(&mut room, &mut client, &window, &elsewhere);
+        assert!(client.seen.sizes.len() > told && client.seen.sizes[told - 1..].iter().all(|s| *s == (8, 8)), "the size asked, not the old: {:?}", client.seen.sizes);
+    }
+
+    #[test]
+    fn a_window_that_draws_a_size_asked_on_the_way_is_still_asked_the_last() {
+        // A drag is many asks, and the pictures lag them.
+        let mut room = room();
+        let (mut client, surface, _toplevel, window, _other, elsewhere) = two_windows(&mut room);
+        room.state.request_size(&window, (8, 8).into());
+        turn(&mut room, &mut client);
+        room.state.request_size(&window, (12, 12).into());
+        turn(&mut room, &mut client);
+        client.draw_sized(&surface, 8, 8);
+        turn(&mut room, &mut client);
+        let told = client.seen.sizes.len();
+        focus_comes_and_goes(&mut room, &mut client, &window, &elsewhere);
+        assert!(client.seen.sizes.len() > told && client.seen.sizes[told..].iter().all(|s| *s == (12, 12)), "the last asked: {:?}", client.seen.sizes);
+        client.draw_sized(&surface, 12, 12);
+        turn(&mut room, &mut client);
+        let told = client.seen.sizes.len();
+        focus_comes_and_goes(&mut room, &mut client, &window, &elsewhere);
+        assert!(client.seen.sizes.len() > told && client.seen.sizes[told..].iter().all(|s| *s == (12, 12)), "answered, the size it is: {:?}", client.seen.sizes);
+    }
+
+    #[test]
+    fn a_window_that_answers_with_a_size_of_its_own_is_left_it_and_not_asked_again() {
+        // A terminal's grid, a shape it keeps: asked 8x8, it is 6x6.
+        let mut room = room();
+        let (mut client, surface, _toplevel, window, _other, elsewhere) = two_windows(&mut room);
+        room.state.request_size(&window, (8, 8).into());
+        turn(&mut room, &mut client);
+        client.draw_sized(&surface, 6, 6);
+        turn(&mut room, &mut client);
+        let told = client.seen.sizes.len();
+        focus_comes_and_goes(&mut room, &mut client, &window, &elsewhere);
+        assert!(client.seen.sizes.len() > told && client.seen.sizes[told..].iter().all(|s| *s == (6, 6)), "its own answer: {:?}", client.seen.sizes);
+        // A drag held on 8x8 asks it again and again: refused once, asked no more.
+        let told = client.seen.sizes.len();
+        for _ in 0..3 {
+            room.state.request_size(&window, (8, 8).into());
+            turn(&mut room, &mut client);
+        }
+        assert_eq!(client.seen.sizes.len(), told, "not asked again: {:?}", client.seen.sizes);
+        room.state.request_size(&window, (9, 9).into());
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.last(), Some(&(9, 9)), "another size is asked: {:?}", client.seen.sizes);
+    }
+
+    #[test]
+    fn a_window_that_stays_the_size_it_was_is_asked_the_rooms_size_with_every_configure() {
+        // Refused outright: as before, the size asked goes with each configure, and is not asked
+        // again by itself.
+        let mut room = room();
+        let (mut client, surface, _toplevel, window, _other, elsewhere) = two_windows(&mut room);
+        room.state.request_size(&window, (8, 8).into());
+        turn(&mut room, &mut client);
+        let told = client.seen.sizes.len();
+        client.draw_sized(&surface, 4, 4);
+        turn(&mut room, &mut client);
+        client.draw_sized(&surface, 4, 4);
+        turn(&mut room, &mut client);
+        focus_comes_and_goes(&mut room, &mut client, &window, &elsewhere);
+        room.state.hide_window(&window);
+        turn(&mut room, &mut client);
+        assert!(client.seen.sizes.len() > told + 1 && client.seen.sizes[told..].iter().all(|s| *s == (8, 8)), "the room's size each time: {:?}", client.seen.sizes);
+        let told = client.seen.sizes.len();
+        room.state.request_size(&window, (8, 8).into());
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.len(), told, "asked it again, nothing sent: {:?}", client.seen.sizes);
+    }
+
+    #[test]
+    fn a_window_of_a_size_of_its_own_asked_for_the_rooms_first_offer_is_asked_it() {
+        // Drawn at 4x4 where 1280x800 was offered: the last configure it took was 1280x800, and
+        // a size the window was compared with that was never asked.
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let told = client.seen.sizes.len();
+        room.state.request_size(&window, (1280, 800).into());
+        turn(&mut room, &mut client);
+        assert!(client.seen.sizes.len() > told && client.seen.sizes.last() == Some(&(1280, 800)), "asked: {:?}", client.seen.sizes);
+    }
+
+    #[test]
+    fn a_resize_asked_while_full_screen_is_asked_again_once_floating() {
+        // What was asked while full screen was undone by its end, which said a size of its own.
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, toplevel, window) = shown_window(&mut room, &mut client, 6);
+        toplevel.set_fullscreen(None);
+        turn(&mut room, &mut client);
+        room.state.request_size(&window, (8, 8).into());
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.last(), Some(&(8, 8)));
+        toplevel.unset_fullscreen();
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.sizes.last(), Some(&(4, 4)), "floating at the size it is: {:?}", client.seen.sizes);
+        let told = client.seen.sizes.len();
+        room.state.request_size(&window, (8, 8).into());
+        turn(&mut room, &mut client);
+        assert!(client.seen.sizes.len() > told && client.seen.sizes.last() == Some(&(8, 8)), "asked again: {:?}", client.seen.sizes);
     }
 
     impl Dispatch<wl_registry::WlRegistry, ()> for Seen {

@@ -43,6 +43,7 @@ pub mod keys;
 pub mod link;
 pub mod pairing;
 pub mod side;
+pub mod sizes;
 pub mod transport;
 pub mod video;
 pub mod way_back;
