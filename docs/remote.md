@@ -882,7 +882,26 @@ three seconds. Before and since, with the Deck's own loss below cured as well:
 So it costs 21 ms of delay on a cable and 34 on the wireless one. It does not grow: over 75 seconds it
 stood at 80 ms on the cable, at 109 on the wireless one from the tenth second on, and between 79 and 114
 with the stalls, since what a stall leaves before the source is within the sixty milliseconds, as it
-was. As a recording begins there are four or five gaps of ten milliseconds, in which the voice gets ahead.
+was.
+
+**It begins that far ahead** (2026-12-23). To get there by itself took the voice up to four gaps of ten
+milliseconds on a cable and six on the wireless link, all in the first second of a recording, into which
+the first word of a dictation falls. Now there are forty milliseconds of silence before it as the session
+starts to send, which is about where it came to be on a cable. Eighteen recordings for each link, six in
+each of three applications (one asks for nothing, one for 10 ms at a time, one for 1024 samples), on
+average:
+
+| | missing of the first second, before | later than on the device | missing since | later |
+|---|---|---|---|---|
+| cable | 32 ms | 78 ms | 7 ms, up to two gaps | 77 ms |
+| wireless | 41 ms | 92 ms | 16 ms, up to three | 92 ms |
+
+With fifty the cable's last gap goes as well, but the voice comes 5 ms later on either link, and 14 for
+the application that takes ten milliseconds at a time.
+
+What is still missing of a first word is the time until the voice is there at all, 0.1 to 1.1 s after the
+application began to record: the host reads the graph once a second to see whether anybody records, and
+asks for the microphone only then.
 
 `pw-cat` reads through C's own buffer, which took up to 43 ms of a voice out of the pipe, so that it
 looked dry when it was not and was given more silence than it needs. So the pipe keeps each write

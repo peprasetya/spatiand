@@ -77,12 +77,19 @@ const SILENCE_BYTES: usize = (RATE as usize / 50) * CHANNELS as usize * 2;
 ///
 /// Each time the source has run dry, this much silence puts the voice that much further ahead of it. So
 /// what lies before the source is found by trying, and is no more than this device and this link need:
-/// four or five times as a recording begins, on a cable, and hardly ever again. What a stall of the link
-/// leaves there is within [`ALLOWANCE`], as it was. The measurements, and what this costs in delay, are
-/// in docs/remote.md.
+/// from [`BEGINS_BYTES`] on. What a stall of the link leaves there is within [`ALLOWANCE`], as it was. The
+/// measurements, and what this costs in delay, are in docs/remote.md.
 ///
 /// Also how much is written at a time: see [`in_packets`].
 const LEAD_BYTES: usize = SILENCE_BYTES / 2;
+
+/// How much lies before the source as a voice begins, silence as far as there is nothing else: forty
+/// milliseconds.
+///
+/// It comes to that by itself, on a cable and with every program that records, or to ten more; but in
+/// gaps of ten milliseconds each, and in the first second, into which the first word of a dictation
+/// falls. More than that at once would put the voice off for some that need no more.
+const BEGINS_BYTES: usize = 4 * LEAD_BYTES;
 
 /// How much speech may wait for the writer before some is dropped.
 ///
@@ -195,6 +202,10 @@ impl Microphone {
         let Some(live) = self.live.as_ref() else {
             return;
         };
+        if starts {
+            // See [`write`].
+            let _ = live.pcm.try_send(Vec::new());
+        }
         match live.pcm.try_send(pcm.to_vec()) {
             Ok(()) => self.complained = false,
             Err(TrySendError::Full(_)) => {
@@ -428,7 +439,8 @@ fn in_packets(stdin: &ChildStdin, per_second: f64) {
 /// Keep the source fed: what the buddy said when there is any, silence when there is not and
 /// nothing is left in front of it, and nothing at all when what is already in front of it would
 /// be heard as delay. See [`ALLOWANCE`] for why this is looked at rather than trusting the pipe
-/// to push back, and [`LEAD_BYTES`] for what goes in front of speech that finds the source dry.
+/// to push back, and [`LEAD_BYTES`] for what goes in front of speech that finds the source dry. A piece
+/// with nothing in it says that a voice begins: see [`BEGINS_BYTES`].
 ///
 /// How much the source took, once it has ended; nothing if it is the microphone that has gone.
 fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> Option<usize> {
@@ -465,8 +477,12 @@ fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> 
             None if ahead > 0 => continue,
             said => said.unwrap_or(&silence),
         };
-        let lead = if said.is_some() && ahead == 0 { &silence[..LEAD_BYTES] } else { &[] };
-        for packet in lead.chunks(LEAD_BYTES).chain(bytes.chunks(LEAD_BYTES)) {
+        let lead = match &said {
+            Some(said) if said.is_empty() => BEGINS_BYTES.saturating_sub(ahead).div_ceil(LEAD_BYTES),
+            Some(_) if ahead == 0 => 1,
+            _ => 0,
+        };
+        for packet in std::iter::repeat_n(&silence[..LEAD_BYTES], lead).chain(bytes.chunks(LEAD_BYTES)) {
             if stdin.write_all(packet).is_err() {
                 return Some(wrote.saturating_sub(stdin.unread()));
             }
@@ -521,8 +537,7 @@ mod tests {
         for lump in [480, 1024, 2048] {
             for offset in 0..11 {
                 let lump = f64::from(lump) / f64::from(RATE);
-                let arrivals = (1..500).map(|piece| (f64::from(piece) * 0.02 / lump - 1e-9).ceil() * lump + f64::from(offset) * 1e-3);
-                let graph = heard(arrivals.collect());
+                let graph = heard(arrivals(lump, offset), false, 512);
                 let missed = graph.missed.iter().filter(|at| **at > 1.0).count();
                 assert_eq!(missed, 0, "in nine seconds, of {lump} s at a time, from {offset} ms");
                 // And it is not a delay that it is paid with: no more lies before the source than it needs.
@@ -532,12 +547,37 @@ mod tests {
         }
     }
 
-    /// A source as `pw-cat` is one, in a time of its own: with every cycle of the graph it takes 512
+    #[test]
+    fn a_voice_begins_as_far_ahead_of_the_source_as_it_comes_to_be() {
+        // With the cycles the source asks for, and wherever in one the first of it arrives.
+        for lump in [480, 1024, 2048] {
+            for offset in 0..22 {
+                let lump = f64::from(lump) / f64::from(RATE);
+                let arrivals = arrivals(lump, offset);
+                let first = arrivals[0];
+                let missed = |graph: &Graph| graph.missed.iter().filter(|at| (first + 0.02..1.0).contains(*at)).count();
+                let later = |graph: &Graph| graph.before.iter().filter(|(at, _)| *at > 1.0).map(|(_, bytes)| *bytes).min();
+                let (by_itself, begun) = (heard(arrivals.clone(), false, 1024), heard(arrivals, true, 1024));
+                assert_eq!(missed(&begun), 0, "in its first second, of {lump} s at a time, from {offset} ms");
+                assert!(later(&begun) <= later(&by_itself), "{:?} bytes ahead, and {:?} by itself", later(&begun), later(&by_itself));
+            }
+        }
+    }
+
+    /// When the pieces of a voice arrive, in seconds: of 20 ms each, from a program that hands on so much of
+    /// what it records at a time, and so many milliseconds into a cycle of the graph.
+    fn arrivals(lump: f64, offset: i32) -> Vec<f64> {
+        (1..500).map(|piece| (f64::from(piece) * 0.02 / lump - 1e-9).ceil() * lump + f64::from(offset) * 1e-3).collect()
+    }
+
+    /// A source as `pw-cat` is one, in a time of its own: with every cycle of the graph it takes so many
     /// samples. Where the pipe has fewer it waits for the rest, the cycles that pass meanwhile are
     /// missed, and what it is given then is not heard. It reads as C does: what the pipe gives it at one
     /// read, and what it does not need yet it keeps.
     #[derive(Default)]
     struct Graph {
+        /// How many bytes it takes.
+        cycle: usize,
         arrivals: std::collections::VecDeque<f64>,
         now: f64,
         pipe: std::collections::VecDeque<usize>,
@@ -550,15 +590,13 @@ mod tests {
     }
 
     impl Graph {
-        const QUANTUM: usize = 1024;
-
         /// Whether there was enough for one cycle.
         fn takes(&mut self) -> bool {
-            while self.kept < Self::QUANTUM {
+            while self.kept < self.cycle {
                 let Some(read) = self.pipe.pop_front() else { return false };
                 self.kept += read;
             }
-            self.kept -= Self::QUANTUM;
+            self.kept -= self.cycle;
             true
         }
     }
@@ -591,7 +629,7 @@ mod tests {
                     let now = graph.now;
                     graph.missed.push(now);
                 }
-                graph.now += Graph::QUANTUM as f64 / PER_SECOND;
+                graph.now += graph.cycle as f64 / PER_SECOND;
             }
             let before = graph.kept + graph.pipe.iter().sum::<usize>();
             graph.before.push((arrives, before));
@@ -599,14 +637,19 @@ mod tests {
         }
     }
 
-    /// What becomes of a voice whose pieces, of 20 ms, arrive at these times, in seconds.
-    fn heard(arrivals: Vec<f64>) -> Graph {
-        let (pcm, waiting) = sync_channel(arrivals.len());
-        for _ in &arrivals {
+    /// What becomes of a voice whose pieces, of 20 ms, arrive at these times, in seconds; and whether it
+    /// is said that it begins. With cycles of so many samples.
+    fn heard(mut arrivals: Vec<f64>, begins: bool, cycle: usize) -> Graph {
+        let (pcm, waiting) = sync_channel(arrivals.len() + 1);
+        if begins {
+            pcm.send(Vec::new()).unwrap();
+            arrivals.insert(0, arrivals[0]);
+        }
+        for _ in usize::from(begins)..arrivals.len() {
             pcm.send(vec![7u8; SILENCE_BYTES]).unwrap();
         }
         drop(pcm);
-        let playing = Playing(Graph { arrivals: arrivals.into(), ..Graph::default() }.into());
+        let playing = Playing(Graph { cycle: cycle * 2, arrivals: arrivals.into(), ..Graph::default() }.into());
         write(&playing, &waiting, PER_SECOND);
         playing.0.into_inner()
     }
@@ -740,6 +783,27 @@ mod tests {
         let heard = work.with_extension("heard");
         until(|| std::fs::read(&heard).is_ok_and(|heard| heard.windows(2).any(|two| two == [3, 4])));
         assert_eq!(microphone.source.known().why, "");
+        clear(&work);
+    }
+
+    #[test]
+    fn each_time_the_session_starts_to_send_a_voice_begins() {
+        let (work, _, mut microphone) = with_a_source("exec cat > \"$0.heard\"");
+        let heard = work.with_extension("heard");
+        let before = |said: [u8; 2]| {
+            let place = || std::fs::read(&heard).ok()?.windows(2).position(|two| two == said);
+            until(|| place().is_some());
+            place().unwrap()
+        };
+        microphone.feed(&[1, 2], RATE, CHANNELS);
+        let first = before([1, 2]);
+        microphone.quiet();
+        microphone.feed(&[3, 4], RATE, CHANNELS);
+        // And what is written while nothing is said, twenty milliseconds at a time, and in front of
+        // a voice that found all of it taken already, ten.
+        for silence in [first, before([3, 4]) - first - 2] {
+            assert!(silence >= BEGINS_BYTES && silence % LEAD_BYTES == 0, "{silence} bytes");
+        }
         clear(&work);
     }
 
