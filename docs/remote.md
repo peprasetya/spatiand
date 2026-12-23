@@ -815,7 +815,13 @@ was. As a recording begins there are four or five gaps of ten milliseconds, in w
 `pw-cat` reads through C's own buffer, which took up to 43 ms of a voice out of the pipe, so that it
 looked dry when it was not and was given more silence than it needs. So the pipe keeps each write
 apart (`O_DIRECT`), ten milliseconds, and a read gets one of them. **That is a way round `pw-cat`**; a
-PipeWire client of the host's own would need no pipe.
+PipeWire client of the host's own would need no pipe. It holds as long as nobody reads less than that at
+once, since the rest of it would be gone, and C's buffer never does, however short the graph's cycle is.
+With cycles of 64 and 128 samples, on a cable, between nothing and five gaps were left in fourteen
+seconds, 30 ms at most, with PipeWire 0.3.52, 1.0.5 and 1.6.2, at 58 to 76 ms. And it takes sixteen
+places in the pipe, of which somebody with a thousand pipes open is given two. The voice was then 210 ms
+late for good after one stall; with so few the pipe is left as it was, and the voice is whole at 91 to
+98 ms on a cable, and at 96 to 110 with the stalls.
 
 **The Deck records it in 32 bits** (2026-12-23), and sends 16, to have it sooner. `pw-record` writes
 through C's own buffer and hands its sound over 4096 bytes at a time, whatever latency it is asked for:

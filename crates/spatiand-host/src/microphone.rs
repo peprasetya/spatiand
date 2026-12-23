@@ -305,10 +305,11 @@ impl Source {
     fn run(&self, rate: u32, channels: u16, waiting: &Receiver<Vec<u8>>) -> std::io::Result<Option<(usize, String)>> {
         let mut child = goes_with_the_host(&mut (self.program)(rate, channels)).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
         let (stdin, stderr) = (child.stdin.take().expect("piped"), child.stderr.take().expect("piped"));
-        in_packets(&stdin);
+        let per_second = f64::from(rate) * f64::from(channels) * 2.0;
+        in_packets(&stdin, per_second);
         // Read as they come, so that it never waits for room to say something.
         let words = std::thread::spawn(move || words(stderr));
-        let took = write(stdin, waiting, f64::from(rate) * f64::from(channels) * 2.0);
+        let took = write(stdin, waiting, per_second);
         let _ = child.kill();
         let ended = child.wait().map_or_else(|e| e.to_string(), |status| status.to_string());
         Ok(took.map(|took| {
@@ -400,9 +401,28 @@ impl Pipe for ChildStdin {
 /// when it has not, and is given more silence than it needs. A pipe that keeps each write apart hands
 /// over one at each read. **That is a way round `pw-cat`**; a PipeWire client of the host's own would
 /// need neither the pipe nor this. A kernel that cannot do it leaves the voice whole and later.
-fn in_packets(stdin: &ChildStdin) {
-    // SAFETY: this pipe's own descriptor, and a flag.
-    unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, libc::O_DIRECT) };
+///
+/// **It rests on this: whoever reads asks for [`LEAD_BYTES`] at least.** Of a write that is longer than
+/// the read the rest is gone, and nobody is told. C's buffer asks for 4096 bytes (glibc) or 1024 (musl),
+/// however short the graph's cycle is, and every `pw-cat` that plays from a pipe reads through it, from
+/// PipeWire 0.3.52 to 1.6.2. Heard whole on 0.3.52, 1.0.5 and 1.6.2 with cycles of 64 and 128 samples.
+///
+/// **And on this: each write takes a place of its own in the pipe.** There are sixteen, and no more than
+/// eight are needed: six by [`ALLOWANCE`], and two for the piece that goes behind them. Somebody with more
+/// than a thousand pipes open is given two. The writer would wait for a place there, what is said meanwhile
+/// would wait for the writer, and the voice be 0.2 s late after one stall of the link, for good: with
+/// so few it is left as it was, which holds as much.
+fn in_packets(stdin: &ChildStdin, per_second: f64) {
+    let pipe = stdin.as_raw_fd();
+    let needed = (per_second * ALLOWANCE.as_secs_f64()) as usize + SILENCE_BYTES;
+    // SAFETY: this pipe's own descriptor, and numbers.
+    unsafe {
+        let places = i64::from(libc::fcntl(pipe, libc::F_GETPIPE_SZ)) / libc::sysconf(libc::_SC_PAGESIZE);
+        let flags = libc::fcntl(pipe, libc::F_GETFL);
+        if places >= needed.div_ceil(LEAD_BYTES) as i64 {
+            libc::fcntl(pipe, libc::F_SETFL, flags | libc::O_DIRECT);
+        }
+    }
 }
 
 /// Keep the source fed: what the buddy said when there is any, silence when there is not and
@@ -598,7 +618,7 @@ mod tests {
         let work = std::env::temp_dir().join(format!("spatiand-host-packets-{}", std::process::id()));
         let mut child = Command::new("sh").args(["-c", script]).arg(&work).stdin(Stdio::piped()).stderr(Stdio::null()).spawn().expect("sh");
         let mut stdin = child.stdin.take().expect("piped");
-        in_packets(&stdin);
+        in_packets(&stdin, PER_SECOND);
         for piece in 0..8 {
             stdin.write_all(&[piece; LEAD_BYTES]).expect("there is room");
         }
@@ -608,6 +628,29 @@ mod tests {
         assert_eq!(std::fs::read(work.with_extension("heard")).expect("it has read").len(), LEAD_BYTES);
         assert_eq!(stdin.unread(), 7 * LEAD_BYTES);
         clear(&work);
+    }
+
+    #[test]
+    fn a_pipe_with_few_places_is_left_to_hold_what_may_lie_before_the_source() {
+        // As somebody with a thousand pipes open is given them. It is not waited for here, but refused.
+        let mut child = Command::new("sleep").arg("60").stdin(Stdio::piped()).spawn().expect("sleep");
+        let mut stdin = child.stdin.take().expect("piped");
+        let pipe = stdin.as_raw_fd();
+        // SAFETY: this test's own pipe, and numbers.
+        let flags = unsafe {
+            libc::fcntl(pipe, libc::F_SETPIPE_SZ, 2 * libc::sysconf(libc::_SC_PAGESIZE));
+            libc::fcntl(pipe, libc::F_SETFL, libc::O_NONBLOCK);
+            in_packets(&stdin, PER_SECOND);
+            libc::fcntl(pipe, libc::F_GETFL)
+        };
+        assert_ne!(flags & libc::O_NONBLOCK, 0, "what else the pipe was told is kept");
+        let most = (PER_SECOND * ALLOWANCE.as_secs_f64()) as usize + SILENCE_BYTES;
+        for packet in vec![7; most].chunks(LEAD_BYTES) {
+            stdin.write_all(packet).expect("there is room for it");
+        }
+        assert_eq!(stdin.unread(), most);
+        child.kill().expect("it is still running");
+        child.wait().expect("it is this one's");
     }
 
     #[test]
