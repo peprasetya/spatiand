@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "android")]
@@ -286,16 +286,31 @@ impl Drop for Player {
     }
 }
 
+/// Every player's sound, as a list that is replaced and never changed.
+type List = Arc<Vec<Arc<Playing>>>;
+
+/// So the output always has one to play: where it cannot look, as somebody is at it, the one that it had.
+#[derive(Default)]
+struct Players {
+    now: List,
+    /// Those before it, for as long as anybody has them: the last of a list is let go of here, and never by
+    /// the output, whose callback has no time to take one apart.
+    before: Vec<List>,
+}
+
 /// Changes what the output plays: this is added, and what has ended is taken out, once it has been heard to
 /// its end. Where there is no output to hear it, that is a second later.
 fn now_playing(new: Option<Arc<Playing>>) {
-    let over = |playing: &mut Arc<Playing>| {
+    let over = |playing: &Playing| {
         playing.ended.get().is_some_and(|at| !playing.queue.waits() || at.elapsed() > Duration::from_secs(1))
     };
-    let mut all = shared().playing.write().unwrap_or_else(PoisonError::into_inner);
-    let gone: Vec<_> = all.extract_if(.., over).collect();
-    all.extend(new);
-    // The output may look again before what has gone is taken apart.
+    let mut all = shared().playing.lock().unwrap_or_else(PoisonError::into_inner);
+    let next = all.now.iter().filter(|playing| !over(playing)).cloned().chain(new).collect();
+    let last = std::mem::replace(&mut all.now, Arc::new(next));
+    all.before.push(last);
+    // Nobody can come to have one of these again: only the list there is now is ever given out.
+    let gone: Vec<_> = all.before.extract_if(.., |list| Arc::strong_count(list) == 1).collect();
+    // The others may look again before what has gone is taken apart.
     drop(all);
     drop(gone);
 }
@@ -326,10 +341,11 @@ fn layout_from_code(code: u32) -> Option<Layout> {
 /// Everything the engine shares with the session's sound threads and the device's callback.
 struct Shared {
     slots: Mutex<HashMap<Slot, Arc<Window>>>,
-    /// Every player's sound. The output's callback does not wait for it: it plays nothing while it is being
-    /// changed, which is only as a player comes or goes ([`now_playing`]). That the room looks at it, as it
-    /// does with every picture, is nothing to the callback.
-    playing: RwLock<Vec<Arc<Playing>>>,
+    /// Every player's sound, changed as one comes or goes ([`now_playing`]), and looked at by the room with
+    /// every picture. The output's callback waits for neither.
+    playing: Mutex<Players>,
+    /// The output's own, and so there for it whenever it asks.
+    mixer: Mutex<Mixer>,
     /// Sound with no window to be placed at, or with placing off: played as it came.
     unplaced: Held,
     /// The session's own short sounds -- the keyboard's click -- written only by its render
@@ -359,21 +375,25 @@ struct Shared {
 
 fn shared() -> &'static Shared {
     static SHARED: OnceLock<Shared> = OnceLock::new();
-    SHARED.get_or_init(|| Shared {
-        slots: Mutex::new(HashMap::new()),
-        playing: RwLock::new(Vec::new()),
-        unplaced: Held::new(QUEUE_FRAMES, 0),
-        cues: Ring::new(QUEUE_FRAMES * 2),
-        cues_unrecorded: Ring::new(QUEUE_FRAMES * 2),
-        heard: Mutex::new(None),
-        one: Mutex::new(None),
-        surround: Mutex::new(None),
-        head: Mutex::new(OneHead::of(Box::new(crate::Panner::new(48_000)))),
-        directness: Mutex::new(Directness::default()),
-        rate: AtomicU32::new(48_000),
-        device: AtomicI32::new(0),
-        reopen: AtomicBool::new(false),
-        running: AtomicBool::new(false),
+    SHARED.get_or_init(|| {
+        let playing = Players::default();
+        Shared {
+            slots: Mutex::new(HashMap::new()),
+            mixer: Mutex::new(Mixer::new(playing.now.clone())),
+            playing: Mutex::new(playing),
+            unplaced: Held::new(QUEUE_FRAMES, 0),
+            cues: Ring::new(QUEUE_FRAMES * 2),
+            cues_unrecorded: Ring::new(QUEUE_FRAMES * 2),
+            heard: Mutex::new(None),
+            one: Mutex::new(None),
+            surround: Mutex::new(None),
+            head: Mutex::new(OneHead::of(Box::new(crate::Panner::new(48_000)))),
+            directness: Mutex::new(Directness::default()),
+            rate: AtomicU32::new(48_000),
+            device: AtomicI32::new(0),
+            reopen: AtomicBool::new(false),
+            running: AtomicBool::new(false),
+        }
     })
 }
 
@@ -482,69 +502,112 @@ pub fn set_output_device(id: i32) {
 }
 
 /// Fill `out`, interleaved stereo, with everything that is to be heard now. The device's own
-/// callback calls this, on its own thread.
+/// callback calls this, on its own thread: it waits for nobody, and neither takes memory nor
+/// gives any back.
 fn mix(out: &mut [f32]) {
-    let shared = shared();
-    out.fill(0.0);
-    let mut scratch = vec![0.0f32; out.len()];
-    // Short reads come back as silence rather than a stall, as on the Deck.
-    let rate = shared.rate.load(Ordering::Relaxed) as usize;
-    let frames = out.len() / 2;
-    let surround = shared.surround.try_lock().ok().and_then(|s| s.clone());
-    let mut bed = vec![0.0f32; if surround.is_some() { frames * SURROUND_CHANNELS } else { 0 }];
-    let mut bed_scratch = bed.clone();
-    read_cushioned(&shared.unplaced, FROM_AFAR_MS, rate, &mut scratch, None);
-    for (o, s) in out.iter_mut().zip(&scratch) {
-        *o += *s;
+    let mut mixer = shared().mixer.lock().unwrap_or_else(PoisonError::into_inner);
+    for out in out.chunks_mut(Mixer::MOST * 2) {
+        mixer.fill(out);
     }
-    // Unplaced sound -- a VR application's own mix -- is the front pair of the surround, as is.
-    front_pair(&scratch, &mut bed);
-    // The session's own clicks are made here and never late: straight out.
-    scratch.fill(0.0);
-    shared.cues.read(&mut scratch);
-    for (o, s) in out.iter_mut().zip(&scratch) {
-        *o += *s;
+}
+
+/// What the output plays, and the room it needs to add it together.
+struct Mixer {
+    playing: List,
+    scratch: Vec<f32>,
+    alone: Vec<f32>,
+    bed: Vec<f32>,
+    bed_scratch: Vec<f32>,
+}
+
+impl Mixer {
+    /// The most frames that are filled at a time: more than any device asks for.
+    const MOST: usize = 4096;
+
+    fn new(playing: List) -> Mixer {
+        let room = |channels: usize| vec![0.0f32; Mixer::MOST * channels];
+        Mixer {
+            playing,
+            scratch: room(2),
+            alone: room(2),
+            bed: room(SURROUND_CHANNELS),
+            bed_scratch: room(SURROUND_CHANNELS),
+        }
     }
-    let one = shared.one.try_lock().ok().and_then(|one| one.clone());
-    let mut alone = vec![0.0f32; if one.is_some() { out.len() } else { 0 }];
-    if let Ok(playing) = shared.playing.try_read() {
-        for sound in playing.iter() {
-            read_cushioned(&sound.queue, sound.cushion, rate, &mut scratch, surround.is_some().then_some(&mut bed_scratch[..]));
+
+    fn fill(&mut self, out: &mut [f32]) {
+        let shared = shared();
+        if let Ok(all) = shared.playing.try_lock() {
+            if !Arc::ptr_eq(&all.now, &self.playing) {
+                // The one it had is not the last of its list: that is among those before.
+                self.playing = all.now.clone();
+            }
+        }
+        let frames = out.len() / 2;
+        let scratch = &mut self.scratch[..out.len()];
+        let alone = &mut self.alone[..out.len()];
+        let bed = &mut self.bed[..frames * SURROUND_CHANNELS];
+        let bed_scratch = &mut self.bed_scratch[..frames * SURROUND_CHANNELS];
+        out.fill(0.0);
+        // Short reads come back as silence rather than a stall, as on the Deck.
+        let rate = shared.rate.load(Ordering::Relaxed) as usize;
+        let surround = shared.surround.try_lock();
+        let surround = surround.as_ref().ok().and_then(|into| into.as_deref());
+        bed.fill(0.0);
+        read_cushioned(&shared.unplaced, FROM_AFAR_MS, rate, scratch, None);
+        for (o, s) in out.iter_mut().zip(&*scratch) {
+            *o += *s;
+        }
+        // Unplaced sound -- a VR application's own mix -- is the front pair of the surround, as is.
+        front_pair(scratch, bed);
+        // The session's own clicks are made here and never late: straight out.
+        scratch.fill(0.0);
+        shared.cues.read(scratch);
+        for (o, s) in out.iter_mut().zip(&*scratch) {
+            *o += *s;
+        }
+        let one = shared.one.try_lock();
+        let one = one.as_ref().ok().and_then(|one| one.as_ref());
+        alone.fill(0.0);
+        for sound in self.playing.iter() {
+            read_cushioned(&sound.queue, sound.cushion, rate, scratch, surround.is_some().then_some(&mut *bed_scratch));
             // The one window being recorded by itself: its sound alone, as it is heard.
-            if one.as_ref().is_some_and(|(slot, _)| sound.slot.load(Ordering::Relaxed) == *slot) {
-                for (o, s) in alone.iter_mut().zip(&scratch) {
+            if one.is_some_and(|(slot, _)| sound.slot.load(Ordering::Relaxed) == *slot) {
+                for (o, s) in alone.iter_mut().zip(&*scratch) {
                     *o += *s;
                 }
             }
-            for (o, s) in out.iter_mut().zip(&scratch) {
+            for (o, s) in out.iter_mut().zip(&*scratch) {
                 *o += *s;
             }
-            for (b, s) in bed.iter_mut().zip(&bed_scratch) {
-                *b += *s;
+            if surround.is_some() {
+                for (b, s) in bed.iter_mut().zip(&*bed_scratch) {
+                    *b += *s;
+                }
             }
         }
-    }
-    if let Some((_, ring)) = one {
-        ring.write(&alone);
-    }
-    for o in out.iter_mut() {
-        *o = o.clamp(-1.0, 1.0);
-    }
-    // Never waits: a callback that cannot look this once leaves the recording a gap, which
-    // the recorder fills with silence, rather than the output a glitch.
-    if let Ok(heard) = shared.heard.try_lock() {
-        if let Some(ring) = heard.as_ref() {
-            ring.write(out);
+        if let Some((_, ring)) = one {
+            ring.write(alone);
         }
-    }
-    if let Some(ring) = surround {
-        ring.write(&bed);
-    }
-    // After the recording has taken what it hears: the shutter is heard and not recorded.
-    scratch.fill(0.0);
-    shared.cues_unrecorded.read(&mut scratch);
-    for (o, s) in out.iter_mut().zip(&scratch) {
-        *o = (*o + *s).clamp(-1.0, 1.0);
+        for o in out.iter_mut() {
+            *o = o.clamp(-1.0, 1.0);
+        }
+        // Never waits: a callback that cannot look this once leaves the recording a gap, which
+        // the recorder fills with silence, rather than the output a glitch.
+        if let Ok(heard) = shared.heard.try_lock() {
+            if let Some(ring) = heard.as_ref() {
+                ring.write(out);
+            }
+        }
+        if let Some(ring) = surround {
+            ring.write(bed);
+        }
+        // After the recording has taken what it hears: the shutter is heard and not recorded.
+        scratch.fill(0.0);
+        shared.cues_unrecorded.read(scratch);
+        for (o, s) in out.iter_mut().zip(&*scratch) {
+            *o = (*o + *s).clamp(-1.0, 1.0);
+        }
     }
 }
 
@@ -701,7 +764,7 @@ impl Engine {
     /// What plays in a window, of all its players the loudest and the widest.
     pub fn status(&self, slot: Slot) -> Option<Status> {
         let window = window(slot)?;
-        let playing = shared().playing.read().ok()?;
+        let playing = shared().playing.lock().ok()?.now.clone();
         let its = || playing.iter().filter(|sound| sound.slot.load(Ordering::Relaxed) == slot);
         // One that has stopped is not sounding, whatever the last of it was.
         let heard = || its().filter(|sound| sound.queue.waits());
@@ -748,6 +811,9 @@ pub type Sink = Box<dyn FnMut(&[i16]) + Send>;
 mod tests {
     use super::*;
     use crate::stage::{place, Channel, Stage};
+    use std::alloc::{GlobalAlloc, System};
+    use std::any::Any;
+    use std::cell::Cell;
     use std::sync::MutexGuard;
 
     /// A millisecond, in frames, and ten of them: so much is fed at a time.
@@ -760,7 +826,9 @@ mod tests {
         let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         // What the last one has left.
         shared().slots.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        shared().playing.write().unwrap_or_else(PoisonError::into_inner).clear();
+        let none = Players::default();
+        shared().mixer.lock().unwrap_or_else(PoisonError::into_inner).playing = none.now.clone();
+        *shared().playing.lock().unwrap_or_else(PoisonError::into_inner) = none;
         *shared().head.lock().unwrap_or_else(PoisonError::into_inner) = OneHead::of(Box::new(crate::Panner::new(48_000)));
         record_slot(None);
         record_surround(None);
@@ -1072,14 +1140,19 @@ mod tests {
             drop(blip);
             assert_eq!(heard(8), PIECE * 2);
         }
-        assert_eq!(shared().playing.read().unwrap().len(), 1);
+        let stay = || {
+            let all = shared().playing.lock().unwrap();
+            (all.now.len(), all.before.len())
+        };
+        // (And the list that the output has still, until there is another.)
+        assert_eq!(stay(), (1, 1));
         // Nor where there is no output that they could be heard from.
         for _ in 0..20 {
             Player::local().feed(None, &[1_000; PIECE * 2], 2);
         }
         std::thread::sleep(Duration::from_millis(1_100));
         let _player = Player::local();
-        assert_eq!(shared().playing.read().unwrap().len(), 1);
+        assert_eq!(stay(), (1, 1));
     }
 
     #[test]
@@ -1114,18 +1187,77 @@ mod tests {
         }
     }
 
+    /// Counts how often a thread takes memory and gives some back.
+    struct Counted;
+
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+
+    // SAFETY: it is the system's, and a thread's own number has no part in it.
+    unsafe impl GlobalAlloc for Counted {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            COUNT.set(COUNT.get() + 1);
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn dealloc(&self, memory: *mut u8, layout: std::alloc::Layout) {
+            COUNT.set(COUNT.get() + 1);
+            unsafe { System.dealloc(memory, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static MEMORY: Counted = Counted;
+
+    /// A sound that goes on, while others do this: it is heard without a hole, by an output that takes no
+    /// memory and gives none back.
+    fn goes_on(what: &str, pieces: usize, mut meanwhile: impl FnMut(usize) -> Box<dyn Any>) {
+        let mut player = Player::local();
+        let mut out = vec![0.0; PIECE * 2];
+        for piece in 0..pieces {
+            player.feed(Some(1), &[1_000; PIECE * 2], 2);
+            let held = meanwhile(piece);
+            let before = COUNT.get();
+            mix(&mut out);
+            assert_eq!(COUNT.get(), before, "{what}: memory taken or given back with piece {piece}");
+            drop(held);
+            assert!(piece < 3 || out.iter().all(|v| *v != 0.0), "{what}: a hole in piece {piece}");
+        }
+    }
+
     #[test]
     fn what_the_room_does_with_its_windows_makes_no_hole() {
-        // It looks at every window's sound and aims it with every picture, and each piece finds its window.
         let (engine, _one) = alone();
         engine.open(1, Width::Full);
-        let mut player = Player::local();
-        for piece in 0..10 {
-            player.feed(Some(1), &[1_000; PIECE * 2], 2);
-            let _windows = shared().slots.lock().unwrap();
-            let _looking = shared().playing.read().unwrap();
-            let heard = played(PIECE);
-            assert!(piece < 3 || heard.iter().all(|v| *v != 0.0), "a hole in piece {piece}");
-        }
+        // Whoever is at the windows and at the list of what plays as the output asks: a player that comes or
+        // goes, and has been held up in the middle of it, or the room. (The first time it has seen the list.)
+        goes_on("somebody is at the list", 20, |piece| {
+            Box::new((piece > 0).then(|| (shared().slots.lock().unwrap(), shared().playing.lock().unwrap())))
+        });
+        // And one comes or goes in between.
+        let mut others = Vec::new();
+        goes_on("others come and go", 100, |_| {
+            if others.len() < 7 { others.push(Player::local()) } else { others.clear() }
+            Box::new(())
+        });
+        // All of it together, as fast as they can: players that come and sound and go, and the room, which looks
+        // at every window's sound and aims it with every picture.
+        let over = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| {
+                    while !over.load(Ordering::Relaxed) {
+                        Player::local().feed(None, &[0; PIECE * 2], 2);
+                    }
+                });
+            }
+            threads.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    engine.aim(1, Vec::new(), 0.0);
+                    engine.sounding(0.0);
+                }
+            });
+            let ends = std::panic::catch_unwind(|| goes_on("all together", 3_000, |_| Box::new(())));
+            over.store(true, Ordering::Relaxed);
+            ends.unwrap_or_else(|e| std::panic::resume_unwind(e));
+        });
     }
 }
