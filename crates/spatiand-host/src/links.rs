@@ -761,6 +761,14 @@ impl Links {
 /// its name, icon and types, and the opener to run, with the application's own command after it for
 /// what is not a link (`spatiand_host_open::ELSE`): it is also what starts that application, and
 /// what opens a file with it. `None` if the opener's path cannot be written in an `Exec`.
+///
+/// Of what else says how the application starts, **`Path`**, the folder it starts in, is carried where
+/// that is there: GIO starts nothing of an entry whose folder is not, and links would stop with it. One
+/// that is not absolute is somewhere in wherever the application is then, and is left out too. Left out
+/// always: `Terminal`, with the command that needs one, as the opener has none to give (what is not a
+/// link goes to this computer's own opener then); `DBusActivatable`, for which GIO would ask the bus and
+/// not the opener; `TryExec`, as the program that has to be there is the opener; and `StartupNotify`,
+/// which promises a window, where a link that crosses brings none here.
 fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<String> {
     let exec = exec_word(&opener.to_string_lossy())?;
     let mut out = String::from("[Desktop Entry]\nType=Application\n");
@@ -768,6 +776,7 @@ fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<St
     let mut has_types = false;
     let mut own = String::new();
     if let Some(original) = original {
+        let (mut command, mut folder, mut terminal) = (None, None, false);
         for (key, value) in desktop_group(&entry_text(original), "Desktop Entry") {
             let base = key.split('[').next().unwrap_or_default();
             if matches!(base, "Name" | "GenericName" | "Icon" | "MimeType") {
@@ -775,10 +784,21 @@ fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<St
                 has_types |= key == "MimeType";
                 out.push_str(&format!("{key}={value}\n"));
             }
-            // One address at a time, as the opener takes them.
-            if key == "Exec" && (value.contains("%u") || value.contains("%U")) {
-                own = format!("{} {}", spatiand_host_open::ELSE, value.replace("%U", "%u"));
+            match key.as_str() {
+                "Exec" => command = Some(unescaped(&value)),
+                "Path" => folder = Some(value),
+                "Terminal" => terminal = matches!(value.as_str(), "true" | "1"),
+                _ => {}
             }
+        }
+        // Gone into, as well as there.
+        let folder = folder.map(|written| (unescaped(&written), written)).filter(|(path, _)| path.starts_with('/') && Path::new(path).join(".").is_dir());
+        if let Some((_, written)) = &folder {
+            out.push_str(&format!("Path={written}\n"));
+        }
+        let command = command.filter(|_| !terminal).and_then(|command| own_command(&command, folder.as_ref().map(|(path, _)| path.as_str()), original));
+        if let Some(command) = command {
+            own = format!("{} {command}", spatiand_host_open::ELSE);
         }
     }
     if !has_name {
@@ -795,6 +815,31 @@ fn stand_in_entry(opener: &Path, id: &str, original: Option<&Path>) -> Option<St
         out.push_str(&format!("X-Spatiand-Stands-In-For={}\n", original.display()));
     }
     Some(out)
+}
+
+/// An application's `Exec` (`line`, its value) as it goes into its stand-in's after `ELSE`: with one
+/// address at a time, as the opener takes them, and `None` where it takes none. GIO looks for the
+/// program in the entry's own `Path` (`folder`, where that is there) before `PATH`, in which alone the
+/// opener does: found there, it is written whole (but for one that [`exec_word`] cannot write, which the
+/// opener finds only if its name has a slash in it). `%k` is the application's own `entry`.
+fn own_command(line: &str, folder: Option<&str>, entry: &Path) -> Option<String> {
+    let (program, rest) = first_word(line)?;
+    let whole = folder.filter(|dir| !program.starts_with('/') && program_there(&program, Some(dir), "")).and_then(|dir| exec_word(Path::new(dir).join(&program).to_str()?));
+    let line = whole.map_or(line.to_string(), |program| program + rest);
+    let (mut out, mut takes_one, mut chars) = (String::new(), false, line.chars());
+    while let Some(c) = chars.next() {
+        match (c, if c == '%' { chars.next() } else { None }) {
+            ('%', Some('u' | 'U')) => {
+                takes_one = true;
+                out.push_str("%u");
+            }
+            ('%', Some('k')) => out.push_str(&exec_word(&entry.to_string_lossy()).unwrap_or_default()),
+            ('%', Some(code)) => out.extend(['%', code]),
+            (c, _) => out.push(c),
+        }
+    }
+    // As a key file has it: [`unescaped`]'s other way.
+    takes_one.then(|| out.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t").replace('\r', "\\r"))
 }
 
 /// The `mimeinfo.cache` of the stand-ins' folder; `opens` says which of them opens each scheme.
@@ -894,7 +939,7 @@ fn taken(text: &str, search: &str) -> bool {
     first == Some("Desktop Entry")
         && own("Type") == Some("Application")
         && own("TryExec").is_none_or(there)
-        && own("Exec").is_none_or(|exec| first_word(exec).is_some_and(|program| there(&program)))
+        && own("Exec").is_none_or(|exec| first_word(exec).is_some_and(|(program, _)| there(&program)))
 }
 
 /// A key file's value, its escapes undone.
@@ -916,28 +961,32 @@ fn unescaped(value: &str) -> String {
     out
 }
 
-/// The first word of a command line as a shell reads it; `None` where there is none, or where a
-/// quote in the line is not closed (`g_shell_parse_argv`).
-fn first_word(line: &str) -> Option<String> {
-    let mut words = Vec::new();
+/// The first word of a command line as a shell reads it, and the line after it; `None` where there is
+/// none, or where a quote in the line is not closed (`g_shell_parse_argv`).
+fn first_word(line: &str) -> Option<(String, &str)> {
+    let mut first = None;
     let mut word: Option<String> = None;
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
+    let mut chars = line.char_indices();
+    while let Some((at, c)) = chars.next() {
         match c {
-            ' ' | '\t' | '\n' => words.extend(word.take()),
-            '#' if word.is_none() => {
-                chars.by_ref().find(|c| *c == '\n');
+            ' ' | '\t' | '\n' => {
+                if let Some(word) = word.take() {
+                    first.get_or_insert((word, &line[at..]));
+                }
             }
-            '\\' => match chars.next()? {
+            '#' if word.is_none() => {
+                chars.by_ref().find(|(_, c)| *c == '\n');
+            }
+            '\\' => match chars.next()?.1 {
                 '\n' => {}
                 c => word.get_or_insert_default().push(c),
             },
             '\'' | '"' => {
                 let word = word.get_or_insert_default();
                 loop {
-                    match chars.next()? {
+                    match chars.next()?.1 {
                         end if end == c => break,
-                        '\\' if c == '"' => match chars.next()? {
+                        '\\' if c == '"' => match chars.next()?.1 {
                             escaped @ ('"' | '\\' | '`' | '$' | '\n') => word.push(escaped),
                             other => word.extend(['\\', other]),
                         },
@@ -948,8 +997,7 @@ fn first_word(line: &str) -> Option<String> {
             c => word.get_or_insert_default().push(c),
         }
     }
-    words.extend(word);
-    words.into_iter().next()
+    first.or(word.map(|word| (word, "")))
 }
 
 /// Whether there is a program `name` to run, where GIO looks for one (`g_find_program_for_path`): as
@@ -1820,6 +1868,46 @@ mod tests {
         // Nothing to run that takes an address: the opener alone.
         assert_eq!(exec("Exec=/usr/bin/viewer %F"), "/bin/opener %u");
         assert_eq!(exec("DBusActivatable=true"), "/bin/opener %u");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What GIO starts from the browser's own entry is what the opener starts from the stand-in's.
+    #[test]
+    fn a_stand_in_starts_the_browser_as_its_own_entry_does() {
+        let dir = folder("own-start");
+        let entry = dir.join("browser.desktop");
+        let work = dir.join("a work");
+        program(&work.join("bin/browser"));
+        let (w, e, spaced) = (work.display(), entry.display(), work.display().to_string().replace(' ', "\\s"));
+        for (own, command, path) in [
+            // GIO looks for the program in the entry's own folder before PATH, where alone the opener does.
+            (format!("Path={w}\nExec=bin/browser %U"), format!("--else \"{w}/bin/browser\" %u"), Some(w.to_string())),
+            (format!("Path={w}/bin\nExec=browser --title 'a b' %u"), format!("--else \"{w}/bin/browser\" --title 'a b' %u"), Some(format!("{w}/bin"))),
+            (format!("Path={spaced}/bin\nExec=\"browser\" %u"), format!("--else \"{w}/bin/browser\" %u"), Some(format!("{spaced}/bin"))),
+            (format!("Path={w}\nExec=browser %u"), "--else browser %u".into(), Some(w.to_string())),
+            (format!("Path={w}\nExec=/usr/bin/browser %u"), "--else /usr/bin/browser %u".into(), Some(w.to_string())),
+            ("Exec=browser %u".into(), "--else browser %u".into(), None),
+            // Nothing at all of an entry whose folder is not there: the links would stop with it.
+            (format!("Path={w}/gone\nExec=/usr/bin/browser %u"), "--else /usr/bin/browser %u".into(), None),
+            (format!("Path={w}/bin/browser\nExec=/usr/bin/browser %u"), "--else /usr/bin/browser %u".into(), None),
+            ("Path=somewhere\nExec=/usr/bin/browser %u".into(), "--else /usr/bin/browser %u".into(), None),
+            ("Path=\nExec=/usr/bin/browser %u".into(), "--else /usr/bin/browser %u".into(), None),
+            // The opener has no terminal to give one that needs it.
+            ("Terminal=true\nExec=/usr/bin/w3m %u".into(), "%u".into(), None),
+            ("Terminal=false\nExec=/usr/bin/browser %u".into(), "--else /usr/bin/browser %u".into(), None),
+            // Its own entry is what %k is; and what is written as text stays that.
+            ("Exec=/usr/bin/browser --entry %k %u".into(), format!("--else /usr/bin/browser --entry {e} %u"), None),
+            ("Exec=/usr/bin/browser --title 100%%Up%%k %U".into(), "--else /usr/bin/browser --title 100%%Up%%k %u".into(), None),
+            ("Exec=/usr/bin/browser %%U".into(), "%u".into(), None),
+            ("Exec=/usr/bin/browser \"\\\\$HOME\" 'a\\tb' %u".into(), "--else /usr/bin/browser \"\\\\$HOME\" 'a\\tb' %u".into(), None),
+        ] {
+            write(&entry, &format!("[Desktop Entry]\nType=Application\nName=Browser\n{own}\n"));
+            let text = stand_in_entry(Path::new("/bin/opener"), "browser.desktop", Some(&entry)).unwrap();
+            let said = desktop_group(&text, "Desktop Entry");
+            let one = |key: &str| said.iter().find(|(k, _)| k == key).map(|(_, value)| value.clone());
+            assert_eq!((one("Exec"), one("Path")), (Some(format!("/bin/opener {command}")), path), "{own}");
+            assert_eq!(one("Terminal").as_deref(), Some("false"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

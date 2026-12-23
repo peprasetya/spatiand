@@ -336,7 +336,7 @@ kind, folder = %r, %r
 record = {"argv": sys.argv[1:], "turn": os.environ.get("SPATIAND_LINKS_TURN"), "browser": os.environ.get("BROWSER"),
           "path": os.environ.get("PATH"), "data_dirs": os.environ.get("XDG_DATA_DIRS"),
           "socket": os.environ.get("SPATIAND_LINKS_SOCKET"), "links": os.environ.get("SPATIAND_LINKS"),
-          "app": os.environ.get("SPATIAND_REMOTE_APP"), "pid": os.getpid(), "at": time.time()}
+          "app": os.environ.get("SPATIAND_REMOTE_APP"), "pid": os.getpid(), "at": time.time(), "in": os.getcwd()}
 name = os.path.join(folder, "%%s-%%d-%%d.json" %% (kind, os.getpid(), time.time_ns()))
 with open(name + ".new", "w") as f:
     json.dump(record, f)
@@ -377,11 +377,16 @@ class Rig:
         # The host's home.
         self.host_home = os.path.join(work, "host-home")
         self.sysdata = os.path.join(work, "sysdata")
+        # Another, whose program is only to be found from the folder its entry says it starts in.
+        self.other_browser = os.path.join(work, "other browser")
+        os.makedirs(self.other_browser)
+        os.symlink(self.made_up_browser, os.path.join(self.other_browser, "other-browser"))
         write(os.path.join(self.sysdata, "applications", "madeup-browser.desktop"),
               "[Desktop Entry]\nType=Application\nName=Made-up Browser\nExec=%s %%u\n"
               "MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;\n" % self.made_up_browser)
         write(os.path.join(self.sysdata, "applications", "other-browser.desktop"),
-              "[Desktop Entry]\nType=Application\nName=Other Browser\nExec=%s %%u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n" % self.made_up_browser)
+              "[Desktop Entry]\nType=Application\nName=Other Browser\nPath=%s\nExec=other-browser %%u\n"
+              "MimeType=x-scheme-handler/http;x-scheme-handler/https;\n" % self.other_browser)
         write(os.path.join(self.sysdata, "applications", "gone-browser.desktop"),
               "[Desktop Entry]\nType=Application\nName=Gone Browser\nExec=/opt/gone-browser/run %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n")
         write(os.path.join(work, "own-config", "mimeapps.list"),
@@ -778,12 +783,12 @@ def inside(work, folder, run, only):
             write(page, "<p>a page of this computer's\n")
             rig.run("own", "gio-page", ["gio", "open", page], env={"PATH": no_links_bin, "BROWSER": None})
             for _ in range(30):
-                opened = [r["argv"] for r in rig.seen("browser") if any("own%20page" in a or "own page" in a for a in r["argv"])]
+                opened = [r["in"] for r in rig.seen("browser") if any("own%20page" in a or "own page" in a for a in r["argv"])]
                 if opened:
                     break
                 time.sleep(0.1)
-            check("... and a page of this computer's in the browser that is there, where the one before it in the list has gone but for its entry",
-                  len(opened) == 1, opened)
+            check("... and a page of this computer's in the browser that is there, from the folder it is found in, where the one before it in the "
+                  "list has gone but for its entry", opened == [rig.other_browser], opened)
             link = url("gio-since")
             crosses("... and still in one that was running when that one was started", link,
                     ["gio", "open", link], env={"PATH": no_links_bin, "BROWSER": None})

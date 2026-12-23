@@ -1286,6 +1286,11 @@ on any machine), three ways, by `links::Links::environment` after the catalogue 
   that a folder before it has. With no browser for a scheme at all, an entry of the host's own
   stands in. The entry is also what starts that browser, and what opens a file with it ("Open
   with"): it gives the opener the browser's own command too (`--else`), run for anything but a link.
+  It starts in the browser's own folder (`Path`), and a program found only from there is given whole:
+  GIO looks there before `PATH`, the opener in `PATH` alone. A folder that is not there is left out, as
+  GIO would start nothing of the entry then, and no link would cross either. A browser that needs a
+  terminal (`Terminal=true`) is not started this way, as the opener has none to give it: what is not a
+  link goes to this computer's own opener.
 
 The opener asks the running host over its control socket, `link <app> <url>`, and the host answers
 `sent` or `here <why>` (`links::decide`). Sent, the session gets `HostMessage::OpenLink` and the
