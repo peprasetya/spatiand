@@ -786,13 +786,45 @@ was said as a recording ended; whoever recorded next heard that first, and the b
 Measured with a PipeWire of its own, spoken 0.2 and 0.4 s after the recording began: 490 and
 340 ms late, and 20 to 35 ms since. The silence goes only into a pipe that is empty.
 
+**And the voice is kept a little ahead of the source** (2026-12-23), because a source that runs dry
+does not only pause. `pw-cat` takes a quantum with every cycle of the graph, about ten milliseconds,
+and where the pipe has less it waits for the rest in the middle of the cycle. The cycle is missed, and
+what it had waited for is lost and not only late, so a voice written as it arrives never came to be
+ahead of the source, however long it went on. Now ten milliseconds of silence go in front of a piece
+that finds nothing left there. Each time the source has run dry the voice is that much further ahead,
+and no more lies before it than this device and this link need.
+
+Measured in the whole path: a room and a host with a PipeWire each, a tone in the device's microphone,
+three applications of the host's that record it in turn (as they come, 10 ms at a time, 1024 samples at
+a time), thirteen seconds each, without the first. The wireless link delays every datagram by 4.5 ms on
+average, exponentially: what the round trips over Wi-Fi above differ by, p50 to p90, all put on the way
+up. The third also holds everything for 250 ms every three seconds. Before and since, with the Deck's
+own loss below cured as well:
+
+| | gaps before | missing | later than on the device | gaps since | missing | later |
+|---|---|---|---|---|---|---|
+| cable | 302 to 310 | 17 to 30 % | 56 ms | none | none | 77 ms |
+| wireless | 201 to 217 | 14 to 23 % | 61 ms | 1 or 2 | 9 to 20 ms | 95 ms |
+| and stalls | 120 to 126 | 17 to 20 % | 72 ms | 6 | the stalls | 102 ms |
+
+So it costs 21 ms of delay on a cable and 34 on the wireless one. It does not grow: over 75 seconds it
+stood at 80 ms on the cable, at 109 on the wireless one from the tenth second on, and between 79 and 114
+with the stalls, since what a stall leaves before the source is within the sixty milliseconds, as it
+was. As a recording begins there are four or five gaps of ten milliseconds, in which the voice gets ahead.
+
+`pw-cat` reads through C's own buffer, which took up to 43 ms of a voice out of the pipe, so that it
+looked dry when it was not and was given more silence than it needs. So the pipe keeps each write
+apart (`O_DIRECT`), ten milliseconds, and a read gets one of them. **That is a way round `pw-cat`**; a
+PipeWire client of the host's own would need no pipe.
+
 **The Deck records it in 32 bits** (2026-12-23), and sends 16, to have it sooner. `pw-record` writes
 through C's own buffer and hands its sound over 4096 bytes at a time, whatever latency it is asked for:
 in 16 bits that is 43 ms of a voice, more than the four chunks that may wait, and six per cent of it was
 dropped there, on a link that took all it was given. In 32 bits it is 21 ms, and none is. The phone and
 the Mac do not go this way: theirs is handed over as it is recorded. **It is a way round `pw-record`**; a
 PipeWire client of the room's own, as its sound engine is one, would be handed every quantum as it comes
-and save some 25 ms of delay (measured with C's buffer turned off, `stdbuf -o0 pw-record`).
+and save some 20 ms of delay (measured with C's buffer turned off, by `stdbuf -o0 pw-record`: 53 ms on
+the cable, against 73 in the same runs).
 
 **It is Opus now, not samples.** Mono at 48 kHz raw is 768 kbit/s spent on one person talking,
 on the uplink, which is the direction with the least to spare; the same voice in Opus is about

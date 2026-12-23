@@ -66,6 +66,24 @@ const PATIENCE: Duration = Duration::from_millis(200);
 /// milliseconds, so that speech starting again is never behind more than that.
 const SILENCE_BYTES: usize = (RATE as usize / 50) * CHANNELS as usize * 2;
 
+/// How much silence goes in front of a piece of speech that finds nothing left before the source: ten
+/// milliseconds.
+///
+/// **What a source is given late is lost, not only late.** It takes a little with every cycle of the
+/// graph, about ten milliseconds, and where the pipe has less than that `pw-cat` waits for the rest in
+/// the middle of the cycle: the cycle is missed, and what it had waited for with it. So a voice written
+/// as it arrives never comes to be ahead of the source, however long it goes on. A quarter of it was
+/// missing, in some twenty gaps a second, on a link with no jitter at all (2026-12-23).
+///
+/// Each time the source has run dry, this much silence puts the voice that much further ahead of it. So
+/// what lies before the source is found by trying, and is no more than this device and this link need:
+/// four or five times as a recording begins, on a cable, and hardly ever again. What a stall of the link
+/// leaves there is within [`ALLOWANCE`], as it was. The measurements, and what this costs in delay, are
+/// in docs/remote.md.
+///
+/// Also how much is written at a time: see [`in_packets`].
+const LEAD_BYTES: usize = SILENCE_BYTES / 2;
+
 /// How much speech may wait for the writer before some is dropped.
 ///
 /// Reaching this means the source has stopped draining, and holding the network task until it
@@ -287,6 +305,7 @@ impl Source {
     fn run(&self, rate: u32, channels: u16, waiting: &Receiver<Vec<u8>>) -> std::io::Result<Option<(usize, String)>> {
         let mut child = goes_with_the_host(&mut (self.program)(rate, channels)).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
         let (stdin, stderr) = (child.stdin.take().expect("piped"), child.stderr.take().expect("piped"));
+        in_packets(&stdin);
         // Read as they come, so that it never waits for room to say something.
         let words = std::thread::spawn(move || words(stderr));
         let took = write(stdin, waiting, f64::from(rate) * f64::from(channels) * 2.0);
@@ -375,10 +394,22 @@ impl Pipe for ChildStdin {
     }
 }
 
+/// Let the program at the other end read no more at a time than was written at a time.
+///
+/// `pw-cat` reads through C's own buffer, which takes all the pipe has, up to 4096 bytes: 43 ms of a
+/// voice that is still before the source and not to be seen from here, so that it seems to have run dry
+/// when it has not, and is given more silence than it needs. A pipe that keeps each write apart hands
+/// over one at each read. **That is a way round `pw-cat`**; a PipeWire client of the host's own would
+/// need neither the pipe nor this. A kernel that cannot do it leaves the voice whole and later.
+fn in_packets(stdin: &ChildStdin) {
+    // SAFETY: this pipe's own descriptor, and a flag.
+    unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, libc::O_DIRECT) };
+}
+
 /// Keep the source fed: what the buddy said when there is any, silence when there is not and
 /// nothing is left in front of it, and nothing at all when what is already in front of it would
 /// be heard as delay. See [`ALLOWANCE`] for why this is looked at rather than trusting the pipe
-/// to push back.
+/// to push back, and [`LEAD_BYTES`] for what goes in front of speech that finds the source dry.
 ///
 /// How much the source took, once it has ended; nothing if it is the microphone that has gone.
 fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> Option<usize> {
@@ -415,10 +446,13 @@ fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) -> 
             None if ahead > 0 => continue,
             said => said.unwrap_or(&silence),
         };
-        if stdin.write_all(bytes).is_err() {
-            return Some(wrote.saturating_sub(stdin.unread()));
+        let lead = if said.is_some() && ahead == 0 { &silence[..LEAD_BYTES] } else { &[] };
+        for packet in lead.chunks(LEAD_BYTES).chain(bytes.chunks(LEAD_BYTES)) {
+            if stdin.write_all(packet).is_err() {
+                return Some(wrote.saturating_sub(stdin.unread()));
+            }
+            wrote += packet.len();
         }
-        wrote += bytes.len();
     }
 }
 
@@ -454,7 +488,127 @@ mod tests {
 
     #[test]
     fn what_the_buddy_says_is_written_whole_and_in_order() {
-        assert_eq!(said(&[&[1, 2, 3, 4], &[5, 6]], |written| written), [1, 2, 3, 4, 5, 6]);
+        // Behind a little silence, since nothing was left before the source; and only behind that.
+        let written = said(&[&[1, 2, 3, 4], &[5, 6]], |_| 0);
+        let (before, said) = written.split_at(LEAD_BYTES);
+        assert!(before.iter().all(|byte| *byte == 0));
+        assert_eq!(said, [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_voice_is_heard_whole_once_it_is_a_little_ahead_of_the_source() {
+        // As the devices' programs hand on what they record: 480, 1024 or 2048 samples at a time, out of
+        // which go pieces of 960. And wherever in a cycle of the graph the first of them arrives.
+        for lump in [480, 1024, 2048] {
+            for offset in 0..11 {
+                let lump = f64::from(lump) / f64::from(RATE);
+                let arrivals = (1..500).map(|piece| (f64::from(piece) * 0.02 / lump - 1e-9).ceil() * lump + f64::from(offset) * 1e-3);
+                let graph = heard(arrivals.collect());
+                let missed = graph.missed.iter().filter(|at| **at > 1.0).count();
+                assert_eq!(missed, 0, "in nine seconds, of {lump} s at a time, from {offset} ms");
+                // And it is not a delay that it is paid with: no more lies before the source than it needs.
+                let least = graph.before.iter().filter(|(at, _)| *at > 1.0).map(|(_, bytes)| *bytes).min();
+                assert!(least.is_some_and(|least| least < SILENCE_BYTES), "{least:?} bytes, of {lump} s at a time, from {offset} ms");
+            }
+        }
+    }
+
+    /// A source as `pw-cat` is one, in a time of its own: with every cycle of the graph it takes 512
+    /// samples. Where the pipe has fewer it waits for the rest, the cycles that pass meanwhile are
+    /// missed, and what it is given then is not heard. It reads as C does: what the pipe gives it at one
+    /// read, and what it does not need yet it keeps.
+    #[derive(Default)]
+    struct Graph {
+        arrivals: std::collections::VecDeque<f64>,
+        now: f64,
+        pipe: std::collections::VecDeque<usize>,
+        kept: usize,
+        waits: bool,
+        /// When a cycle was missed.
+        missed: Vec<f64>,
+        /// When a piece arrived, and how much was still before the source, in the pipe or kept.
+        before: Vec<(f64, usize)>,
+    }
+
+    impl Graph {
+        const QUANTUM: usize = 1024;
+
+        /// Whether there was enough for one cycle.
+        fn takes(&mut self) -> bool {
+            while self.kept < Self::QUANTUM {
+                let Some(read) = self.pipe.pop_front() else { return false };
+                self.kept += read;
+            }
+            self.kept -= Self::QUANTUM;
+            true
+        }
+    }
+
+    struct Playing(std::cell::RefCell<Graph>);
+
+    impl Write for &Playing {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            let mut graph = self.0.borrow_mut();
+            graph.pipe.push_back(buffer.len());
+            graph.waits = graph.waits && !graph.takes();
+            Ok(buffer.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Pipe for &Playing {
+        fn unread(&self) -> usize {
+            self.0.borrow().pipe.iter().sum()
+        }
+        /// Asked once for every piece that arrives, so this is where the time until then passes.
+        fn ended(&self) -> bool {
+            let mut graph = self.0.borrow_mut();
+            let Some(arrives) = graph.arrivals.pop_front() else { return false };
+            while graph.now <= arrives {
+                graph.waits = graph.waits || !graph.takes();
+                if graph.waits {
+                    let now = graph.now;
+                    graph.missed.push(now);
+                }
+                graph.now += Graph::QUANTUM as f64 / PER_SECOND;
+            }
+            let before = graph.kept + graph.pipe.iter().sum::<usize>();
+            graph.before.push((arrives, before));
+            false
+        }
+    }
+
+    /// What becomes of a voice whose pieces, of 20 ms, arrive at these times, in seconds.
+    fn heard(arrivals: Vec<f64>) -> Graph {
+        let (pcm, waiting) = sync_channel(arrivals.len());
+        for _ in &arrivals {
+            pcm.send(vec![7u8; SILENCE_BYTES]).unwrap();
+        }
+        drop(pcm);
+        let playing = Playing(Graph { arrivals: arrivals.into(), ..Graph::default() }.into());
+        write(&playing, &waiting, PER_SECOND);
+        playing.0.into_inner()
+    }
+
+    #[test]
+    fn a_program_reads_no_more_ahead_than_was_written_at_a_time() {
+        // It has room for 4096 bytes, as C's buffer does, and finds more than that when it reads.
+        let script = "while [ ! -e \"$0.end\" ]; do sleep 0.02; done; exec dd bs=4096 count=1 of=\"$0.heard\"";
+        let work = std::env::temp_dir().join(format!("spatiand-host-packets-{}", std::process::id()));
+        let mut child = Command::new("sh").args(["-c", script]).arg(&work).stdin(Stdio::piped()).stderr(Stdio::null()).spawn().expect("sh");
+        let mut stdin = child.stdin.take().expect("piped");
+        in_packets(&stdin);
+        for piece in 0..8 {
+            stdin.write_all(&[piece; LEAD_BYTES]).expect("there is room");
+        }
+        assert_eq!(stdin.unread(), 8 * LEAD_BYTES);
+        std::fs::write(work.with_extension("end"), "").expect("a folder to write in");
+        child.wait().expect("it is this one's");
+        assert_eq!(std::fs::read(work.with_extension("heard")).expect("it has read").len(), LEAD_BYTES);
+        assert_eq!(stdin.unread(), 7 * LEAD_BYTES);
+        clear(&work);
     }
 
     #[test]
