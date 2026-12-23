@@ -29,7 +29,9 @@ beside the owner's host and room:
                      steps open a window's menu and press its rows as tools/window-menu-e2e.py
                      drives it, both SPATIAND_HMD=null SPATIAND_INPUT=off, attached as the session
                      -- SpatiMesh a stand-in that writes down what it was started with, which is
-                     what arrived on the device -- and one with no SpatiMesh; and probe-session, a
+                     what arrived on the device -- and one with no SpatiMesh; the first also with its
+                     loop held still, as that of a room with no display to show itself on is, while its
+                     sessions go on; and probe-session, a
                      session that never says it opens links, or says so and no more, as a device
                      built before it could say which links it has.
 
@@ -47,7 +49,7 @@ may make one.) The device side is driven over a socket of its own, by the host s
 Each case is pass or fail; it exits 0 only if every case passed. Its records and logs are kept in
 the folder it says if anything failed (or with --keep).
 """
-import json, os, secrets, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import ctypes, json, os, secrets, selectors, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -170,6 +172,31 @@ class Relay:
                     pass
 
 
+def stands_still(pid, still):
+    """Hold the first thread of `pid` still where it waits for its next turn, or let it go on: a
+    room's loop, with its sessions, which are threads of their own, going on all the while."""
+    SEIZE, INTERRUPT, DETACH, ANY_THREAD = 0x4206, 0x4207, 17, 0x40000000
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.ptrace.argtypes = [ctypes.c_long] * 4
+
+    def trace(request):
+        if libc.ptrace(request, pid, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "ptrace: " + os.strerror(ctypes.get_errno()))
+
+    if not still:
+        return trace(DETACH)
+    for _ in range(500):
+        trace(SEIZE)
+        trace(INTERRUPT)
+        os.waitpid(pid, ANY_THREAD)
+        # epoll_wait or one of its kin (x86-64, arm64): nothing is held there that a session wants.
+        if open("/proc/%d/syscall" % pid).read().split()[0] in ("232", "281", "441", "22"):
+            return
+        trace(DETACH)
+        time.sleep(0.003)
+    raise RuntimeError("its loop never waits")
+
+
 def device_agent(work, run):
     """The device side: the relay's end, and whatever the host side asks of it over a socket."""
     Relay(run, "b", ports=(PORT, PORT + 1))
@@ -200,6 +227,8 @@ def device_agent(work, run):
                         out = {"rc": procs[asked["name"]].wait(timeout=asked["timeout"])}
                     except subprocess.TimeoutExpired:
                         out = {"rc": None}
+                elif op == "still":
+                    stands_still(procs[asked["name"]].pid, asked["still"])
                 elif op == "alive":
                     out = {"alive": procs[asked["name"]].poll() is None}
                 elif op == "run":
@@ -595,6 +624,13 @@ def inside(work, folder, run, only):
         check(name, done_["rc"] == 0 and len(device) == 1 and not host and not browsed,
               {"done": done_, "device": device, "host": host, "browser": browsed})
 
+    # Where a link was opened: on the host, by its opener and in its browser; or on the device.
+    here, there = {"host": 1, "browser": 1, "device": 0}, {"host": 0, "browser": 0, "device": 1}
+    nowhere = dict.fromkeys(here, 0)
+
+    def opened(link):
+        return {kind: len(rig.with_url(kind, link)) for kind in here}
+
     def rows_said(log):
         """Each `roomrow:` step's list of the menu's rows, with the window the menu is of, in order."""
         said, of = [], None
@@ -944,10 +980,6 @@ def inside(work, folder, run, only):
                 rig.device.ask(op="wait", name="opens", timeout=5)
                 yield
 
-            def opened(link):
-                return {kind: len(rig.with_url(kind, link)) for kind in ("host", "browser", "device")}
-
-            here, there = {"host": 1, "browser": 1, "device": 0}, {"host": 0, "browser": 0, "device": 1}
             time.sleep(11)
             device = goes_without_a_word()
             next(device)
@@ -967,7 +999,7 @@ def inside(work, folder, run, only):
             settle()
             after = [opened(lost), opened(launched)]
             check("links sent to a device that had gone without a word -> opened on the host once it knows, each once",
-                  sent == 2 and before == [dict.fromkeys(here, 0)] * 2 and after == [here] * 2, {"sent": sent, "before": before, "after": after})
+                  sent == 2 and before == [nowhere] * 2 and after == [here] * 2, {"sent": sent, "before": before, "after": after})
             check("... each in its application's environment, one of them of an application that has ended itself",
                   [[(r["links"], r["app"]) for r in rig.with_url("host", link)] for link in (lost, launched)] == [[("here", "linker")], [("here", "launched")]],
                   [rig.with_url("host", link) for link in (lost, launched)])
@@ -995,7 +1027,77 @@ def inside(work, folder, run, only):
             rig.wait_log(rig.host_log, " left", 40, "the end of the older device's session", mark)
             settle()
             check("a device built before it could say what it has -> nothing is opened on the host when its session ends",
-                  opened(link) == dict.fromkeys(here, 0) and "never said that it had it" not in open(rig.host_log).read()[mark:], opened(link))
+                  opened(link) == nowhere and "never said that it had it" not in open(rig.host_log).read()[mark:], opened(link))
+
+        if wanted("waits"):
+            # A room with no display to show itself on -- a phone whose glasses are unplugged, a Deck
+            # that makes its displays ready -- goes on with its sessions, and what they bring waits.
+            def attach():
+                mark = rig.log_size(rig.host_log)
+                rig.start_room("opens", spatimesh=True)
+                rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 60, "the room once more", mark)
+                time.sleep(1)
+
+            def with_no_display(case):
+                """Two links, of an application and of one whose launcher has ended, sent as the room has none."""
+                rig.device.ask(op="still", name="opens", still=True)
+                links = [url("waits-%s-%s" % (case, app)) for app in ("linker", "launched")]
+                mark = rig.log_size(rig.host_log)
+                for app, link in zip(("linker", "launched"), links):
+                    rig.run(app, "waits", ["xdg-open", link])
+                settle()
+                sent = open(rig.host_log).read()[mark:].count(": sent to the session, for SpatiMesh")
+                assert (sent, [opened(link) for link in links]) == (2, [nowhere] * 2), (sent, [opened(link) for link in links])
+                return links
+
+            def display_comes():
+                rig.device.ask(op="still", name="opens", still=False)
+
+            time.sleep(11)
+            attach()
+            had = with_no_display("shown")
+            display_comes()
+            settle()
+            after = [opened(link) for link in had]
+            check("links that wait for a room with no display -> opened on the device when it has one, each once", after == [there] * 2, after)
+            links = with_no_display("taken-over")
+            asked = time.time()
+            mark = rig.log_size(rig.host_log)
+            probe = rig.start_probe("--links")
+            rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the probe session", mark)
+            took = time.time() - asked
+            settle()
+            before = [opened(link) for link in links]
+            display_comes()
+            settle()
+            after = [opened(link) for link in links]
+            check("... when another device has taken the session over -> on the host, at once, and not on the device as its display comes",
+                  took < 12 and before == [here] * 2 and after == [here] * 2, {"seconds": round(took, 1), "before": before, "after": after})
+            check("... and those the first device was given are left alone", [opened(link) for link in had] == [there] * 2, [opened(link) for link in had])
+            rig.stop_room(probe)
+            rig.stop_room("opens")
+            attach()
+            links = with_no_display("asleep")
+            mark = rig.log_size(rig.host_log)
+            rig.device.ask(op="signal", name="opens", sig=signal.SIGSTOP)
+            rig.wait_log(rig.host_log, "never said that it had it", 30, "the end of the sleeping device's session", mark)
+            settle()
+            before = [opened(link) for link in links]
+            mark = rig.log_size(rig.host_log)
+            display_comes()
+            rig.device.ask(op="signal", name="opens", sig=signal.SIGCONT)
+            rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the device awake", mark)
+            settle()
+            after = [opened(link) for link in links]
+            check("... when the device sleeps until its session is over -> on the host, and not on the device as it wakes with a display",
+                  before == [here] * 2 and after == [here] * 2, {"before": before, "after": after})
+            links = with_no_display("stopped")
+            rig.device.ask(op="signal", name="opens", sig=signal.SIGTERM)
+            display_comes()
+            rig.device.ask(op="wait", name="opens", timeout=10)
+            settle()
+            after = [opened(link) for link in links]
+            check("... when the room is stopped -> on the host, each once", after == [here] * 2, after)
 
         if wanted("install"):
             got = install_script(rig.host_env["XDG_RUNTIME_DIR"])

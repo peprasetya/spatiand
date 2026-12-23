@@ -39,7 +39,8 @@
 //! this computer's own opener, in the environment the application was started with, and belonging
 //! to that application as a browser it started itself would. So is every link that a session was sent
 //! and never said it had (`LinkHad`), when that session ends ([`Links::session_changed`]): its
-//! connection had died, which is not known at once, and the link never arrived.
+//! connection had died, which is not known at once, and the link never arrived, or it still waited
+//! there for a display to be shown on.
 //!
 //! **Not covered**: Flatpak and Snap applications, which ask the desktop's portal; a GIO
 //! application whose default browser's entry is in `XDG_DATA_HOME`, which no folder of the host's
@@ -64,10 +65,11 @@ use spatiand_stream::App;
 pub const SENT_AT_MOST: usize = 5;
 pub const SENT_WITHIN: Duration = Duration::from_secs(10);
 
-/// How many links that crossed are kept, for `LinkHere` and for the session's end: more than can go
-/// into a connection that has died before that is known ([`SENT_AT_MOST`] in [`SENT_WITHIN`], for
+/// How many links that crossed are kept, for `LinkHere` and for the session's end: more than can wait
+/// at a device with no display to show them on (eight, the room's `LINKS_WAITING`) and then go into a
+/// connection that has died before that is known ([`SENT_AT_MOST`] in [`SENT_WITHIN`], for
 /// `transport::IDLE_TIMEOUT_MS`), so that every one of those is still here to be opened here.
-const CROSSED_KEPT: usize = 16;
+const CROSSED_KEPT: usize = 24;
 
 /// What `XDG_DATA_DIRS` means when it is not set.
 const DEFAULT_DATA_DIRS: &str = "/usr/local/share:/usr/share";
@@ -1312,18 +1314,22 @@ mod tests {
         links.had(lost + 1); // no link of this host's
         assert_eq!(left(&mut links), ["https://example.com/lost"]);
         assert!(left(&mut links).is_empty(), "once");
-        // As many as can be sent before it is known that nobody is there: none pushes another out.
+        // As many as can wait at a device with no display, and then be sent before it is known that
+        // nobody is there: none pushes another out.
         links.says_had = true;
+        let mut lost: Vec<String> = (0..8).map(|n| format!("https://example.com/waits/{n}")).collect();
+        for url in &lost {
+            sent(&mut links, url);
+        }
         let start = now + SENT_WITHIN;
         let silent = Duration::from_millis(spatiand_stream::transport::IDLE_TIMEOUT_MS as u64);
-        let mut lost = Vec::new();
         for tick in 0..=silent.as_millis() as u64 / 100 {
             let url = format!("https://example.com/{tick}");
             if links.ask("claude", &url, Session::Opens, start + Duration::from_millis(tick * 100)).is_ok() {
                 lost.push(url);
             }
         }
-        assert_eq!(lost.len(), 2 * SENT_AT_MOST);
+        assert_eq!(lost.len(), 8 + 2 * SENT_AT_MOST);
         assert_eq!(left(&mut links), lost);
         let _ = std::fs::remove_dir_all(&dir);
     }

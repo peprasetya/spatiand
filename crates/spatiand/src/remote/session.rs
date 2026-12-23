@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use spatiand_stream::link::{hear, resolve};
 use spatiand_stream::video::{Arrival, Packet, Reassembler};
@@ -104,7 +104,7 @@ const BACKLOG: usize = 36;
 /// given up after `IDLE_TIMEOUT_MS`, fifteen seconds, which is right for windows -- a stall
 /// that is going to end should not close them -- and far too long to stand inside a world that
 /// stopped moving while the head did. So the room goes first, and comes back by itself.
-const QUIET_AFTER: Duration = Duration::from_secs(3);
+pub(super) const QUIET_AFTER: Duration = Duration::from_secs(3);
 /// How often the link's counters are read for that.
 const QUIET_CHECK: Duration = Duration::from_millis(250);
 
@@ -238,7 +238,7 @@ pub fn run(
         while !stop.load(Ordering::Relaxed) {
             set(Link::Connecting);
             let ended = match connect(&identity, &config).await {
-                Ok(connection) => {
+                Ok((endpoint, connection)) => {
                     log::info!("remote: connected to {}", config.host);
                     pause = Duration::from_secs(1);
                     last_said.clear();
@@ -253,11 +253,18 @@ pub fn run(
                         launch_first.take(),
                     )
                     .await;
+                    super::links_let_go(&config.host, &view);
                     let ended = match ended {
                         Ended::Lost(_) if taken_over(&connection) => Ended::TakenOver,
                         ended => ended,
                     };
                     connection.close(0u32.into(), b"session ended");
+                    // Sent by a task of the connection's own, which has no turn left where this thread
+                    // ends now: the host then held the session for the fifteen seconds it takes to find
+                    // that a silent one is gone, and what waited here was opened there that much later.
+                    if matches!(ended, Ended::Stopped | Ended::NoCompositor(_)) {
+                        let _ = tokio::time::timeout(Duration::from_millis(200), endpoint.wait_idle()).await;
+                    }
                     ended
                 }
                 Err(e) => Ended::Lost(e),
@@ -418,7 +425,7 @@ async fn serve(
     let mut carried = connection.stats();
     // When a packet last arrived, as far as the counters say. See `QUIET_AFTER`.
     let mut heard = (carried.udp_rx.datagrams, Instant::now());
-    let mut listened = Instant::now();
+    let mut listened = SystemTime::now();
     let mut quiet = false;
     let mut worked = Instant::now();
     let mut turned = 0u64;
@@ -448,8 +455,8 @@ async fn serve(
         // the links its applications ask to open, to be opened in SpatiMesh (`OpenLink` below),
         // where they used to open in that computer's own browser, on a screen nobody was looking
         // at. One that does not know of it passes this over and opens them there, as before.
-        // And this device says of each that it has it (`LinkHad` below): one that was on its way
-        // as the connection died is then opened there, and not nowhere.
+        // And this device says of each when SpatiMesh has it (`LinkHad` below): one that was on its
+        // way as the connection died, or still waited here, is then opened there, and not nowhere.
         say(&out, ClientMessage::Links { opens: crate::own::chromium_spatimesh().is_some(), says_had: true });
         // Spatiand's applications' settings, the same here and there: what this machine has,
         // said first; a host that knows of it answers, one that does not ignores it.
@@ -647,7 +654,6 @@ async fn serve(
                                                 log::info!("remote {}: a link to {site} comes back to port {back:?} there, listened for here", config.host);
                                             }
                                             if super::link_arrived(&config.host, view, super::LinkToOpen { id, url }) {
-                                                say(&out, ClientMessage::LinkHad { id });
                                                 super::links::crossed(&config.host, &name, &super::app_id(&config.host, &app), id);
                                             } else {
                                                 listening.close(id);
@@ -866,6 +872,9 @@ async fn serve(
                             listening.close(id);
                             super::links::forget(&config.host, id);
                             say(&out, ClientMessage::LinkHere { id });
+                        }
+                        Some(Command::LinkHad(id)) => {
+                            say(&out, ClientMessage::LinkHad { id });
                         }
                         Some(Command::Glasses(on)) => {
                             say(&out, ClientMessage::Glasses { on });
@@ -1130,11 +1139,20 @@ async fn serve(
                 });
             }
 
-            if listened.elapsed() >= QUIET_CHECK {
-                listened = Instant::now();
+            // By the clock that goes on while this device sleeps; one that was set back is looked at.
+            let since = listened.elapsed().unwrap_or(QUIET_CHECK);
+            if since >= QUIET_CHECK {
+                listened = SystemTime::now();
                 let received = connection.stats().udp_rx.datagrams;
                 if received != heard.0 {
                     heard = (received, Instant::now());
+                    // What the first look after a sleep finds came before it, and what ended the
+                    // session is no word from the host either (`super::Remote::take_links`).
+                    if since < QUIET_AFTER && connection.close_reason().is_none() {
+                        if let Ok(mut v) = view.lock() {
+                            v.heard = Some(listened);
+                        }
+                    }
                 }
                 let now_quiet = heard.1.elapsed() >= QUIET_AFTER;
                 if now_quiet != quiet {
@@ -1208,7 +1226,7 @@ async fn serve(
 async fn connect(
     identity: &Identity,
     config: &Config,
-) -> Result<quinn::Connection, String> {
+) -> Result<(quinn::Endpoint, quinn::Connection), String> {
     let endpoint = spatiand_stream::transport::client(identity, config.fingerprint)?;
     let address = resolve(&config.host).await?;
     let connecting = endpoint
@@ -1216,10 +1234,11 @@ async fn connect(
         .map_err(|e| format!("cannot reach {address}: {e}"))?;
     // Bounded, because an unreachable address otherwise waits out QUIC's own handshake
     // timeout, and "offline" should not take that long to say.
-    tokio::time::timeout(Duration::from_secs(5), connecting)
+    let connection = tokio::time::timeout(Duration::from_secs(5), connecting)
         .await
         .map_err(|_| format!("{} does not answer", config.host))?
-        .map_err(|e| format!("{address} would not have this session: {e}"))
+        .map_err(|e| format!("{address} would not have this session: {e}"))?;
+    Ok((endpoint, connection))
 }
 
 /// One message, one stream.

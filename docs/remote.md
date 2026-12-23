@@ -1359,21 +1359,34 @@ its windows come to the room as that application's. The card says so. It is the 
 sign-in that cannot end on the device: one whose page goes on to an address of the application's
 own (`claude://...`). The device says `LinkHere` itself for a link it cannot open (no SpatiMesh, not
 an address of the web, eight already waiting) or whose way back it cannot have. A link the host no
-longer keeps (sixteen, for this session) is not opened, and the card says that instead. If what it
+longer keeps (twenty-four, for this session) is not opened, and the card says that instead. If what it
 was opened with fails, the host's log says how that ended and for which application, and no more.
 
 **A link that never arrived** (2026-12-23) opens on the host. A device that goes to sleep or out of
 reach says nothing: the host only knows when its connection has been silent for fifteen seconds
 (`transport::IDLE_TIMEOUT_MS`), and until then a link was sent into it, the application told that it
-was open, and it opened nowhere. So the device answers each link, with `ClientMessage::LinkHad` as
-soon as it has it or with `LinkHere`; that it does so it says once, in `Links` (`says_had`). When the
-session ends, or another device takes it over, the host opens every link it had sent it and heard
-neither of, once, by the same pass-through as the row's. Nothing is timed for it and nothing asked:
-there is only the device's word and the session's end. A device built before this says nothing of
-the links it has, and nothing is opened for it when it goes; a host built before it passes the word
-over. **The case that stays**: the device had the link and its word was lost with the connection --
-the link is then open in both places. And a host that is itself stopped opens nothing: the
-applications it started lose their display with it.
+was open, and it opened nowhere. So the device answers each link, with `ClientMessage::LinkHad` when
+SpatiMesh has been handed it or with `LinkHere`; that it does so it says once, in `Links`
+(`says_had`). When the session ends, or another device takes it over, the host opens every link it
+had sent it and heard neither of, once, by the same pass-through as the row's. Nothing is timed for
+it and nothing asked: there is only the device's word and the session's end. A device built before
+this says nothing of the links it has, and nothing is opened for it when it goes; a host built
+before it passes the word over. **The case that stays**: the device had the link and its word was
+lost with the connection -- the link is then open in both places. And a host that is itself stopped
+opens nothing: the applications it started lose their display with it.
+
+**A link that waits at the device** (2026-12-23) is the host's until it is opened. A room with no
+display to show itself on -- a phone whose glasses are unplugged, a Deck that is making its displays
+ready -- goes on with its sessions, and a link sent to it waits until it has one: eight of a host's
+at most, and the next is opened on the host at once. The device does not say that it has such a link,
+however long that lasts, which is nothing to the host: it has no clock for it, and keeps the last
+twenty-four it sent, which are those eight and what can still go into a dead connection after them.
+When the session ends the device lets go of what waits, and the host opens it. So **what waited at a
+device that went to sleep, was stopped, or lost its session to another is not opened there when it
+has its display again: it is open on the computer**, as it would be with no device there. A device
+that wakes may have its display before it finds that its session is long over, so it hands a link to
+SpatiMesh only while the host is heard from, by the clock that goes on while it sleeps. Where the
+host itself was stopped meanwhile, what waited is open nowhere.
 
 `tools/host-links-e2e.py` photographs the row in the snapshot room, as a window's menu is
 photographed by `tools/window-menu-e2e.py`.

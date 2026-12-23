@@ -73,7 +73,11 @@ pub struct HostView {
     /// Links an application on the host asked to open, which the host sent here to be opened in
     /// SpatiMesh (`HostMessage::OpenLink`), and nothing has opened yet: a few at most
     /// ([`LINKS_WAITING`]). Taken by the compositor, which starts SpatiMesh; see [`open_links`].
+    /// They are the host's until then, and go with the session ([`links_let_go`]).
     pub links: Vec<LinkToOpen>,
+    /// When the session last heard from the host, by the clock that goes on while this device
+    /// sleeps, as `Instant`'s does not. See [`Remote::take_links`].
+    pub heard: Option<std::time::SystemTime>,
 }
 
 /// A link a host sent, for SpatiMesh to open: its number there, for `LinkHere`, and what it is.
@@ -232,6 +236,8 @@ pub enum Command {
     /// Open the link of this number on the host instead (`ClientMessage::LinkHere`): its ways back
     /// close here.
     LinkHere(u32),
+    /// SpatiMesh has been handed the link of this number (`ClientMessage::LinkHad`).
+    LinkHad(u32),
     /// The buddy is using a window's application menus. See [`menu`].
     Menu(spatiand_stream::MenuAsk),
     /// The buddy pressed the card this host's notification is on.
@@ -392,13 +398,26 @@ fn queue_link(view: &mut HostView, link: LinkToOpen) -> Queued {
     Queued::Waiting
 }
 
+/// A session with a host has ended: the links of it that still wait here are the host's to open,
+/// which it does with every one it was not told is had here (`LinkHad`). Opened here as well, once
+/// there is a display to show it on, such a link would be open in both places.
+pub(crate) fn links_let_go(host: &str, view: &Mutex<HostView>) {
+    let Ok(mut v) = view.lock() else { return };
+    v.heard = None;
+    let waited = std::mem::take(&mut v.links).len();
+    if waited > 0 {
+        log::info!("remote {host}: the session ended with {waited} of its links waiting to be opened here; they are left to that computer");
+    }
+}
+
 /// **A link an application on a host asked to open, opened here.** Once a frame, from every
 /// backend that holds hosts, as [`crate::clipboard::exchange`] is: each link a host sent
 /// ([`link_arrived`]) is opened in SpatiMesh as a link a client of the room asks for is
 /// (`own::open_link`: a SpatiMesh that is running takes it as a new tab, else it starts), and
 /// said on the card, because its tab may be in a window out of view. Nothing here moves a window
 /// or focus: SpatiMesh opens it where it opens every other. One that SpatiMesh is not given --
-/// none here, say -- is opened on the host instead (`LinkHere`).
+/// none here, say -- is opened on the host instead (`LinkHere`). The host is told of each as it is
+/// handed over and not before (`LinkHad`): one that still waits is its own, should the session end.
 ///
 /// The owner, 2026-12-22: "when an app offer to open a link, instead using default browser on the
 /// host, send the link to the running spatiand and open in spatimesh on device".
@@ -418,6 +437,7 @@ pub fn open_links(remotes: &Remotes, state: &mut crate::state::Spatiand) {
                 .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string));
             match error {
                 None => {
+                    remote.link_had(id);
                     log::info!("remote {host}: a link to {site} from an application there, opened in SpatiMesh");
                     opened.push(site);
                 }
@@ -723,13 +743,20 @@ impl Remote {
         let _ = self.commands.send(Command::LinkHere(id));
     }
 
+    /// Tell the host that link `id` has been handed to SpatiMesh (`LinkHad`).
+    fn link_had(&self, id: u32) {
+        let _ = self.commands.send(Command::LinkHad(id));
+    }
+
     /// The links it has sent since the last look, with what it calls itself (or what it was
-    /// added as, before it has said).
+    /// added as, before it has said). **None while it is not heard from**, and they wait on: what it
+    /// has not been told is had here it opens itself when the session ends, and a device that wakes
+    /// may have its display before it finds that this one ended long ago.
     fn take_links(&self) -> (String, Vec<LinkToOpen>) {
-        match self.view.lock() {
-            Ok(mut v) => (v.name.clone().unwrap_or_else(|| self.host.clone()), std::mem::take(&mut v.links)),
-            Err(_) => (self.host.clone(), Vec::new()),
-        }
+        let Ok(mut v) = self.view.lock() else { return (self.host.clone(), Vec::new()) };
+        let heard = v.heard.and_then(|at| at.elapsed().ok()).is_some_and(|ago| ago < session::QUIET_AFTER);
+        let links = if heard { std::mem::take(&mut v.links) } else { Vec::new() };
+        (v.name.clone().unwrap_or_else(|| self.host.clone()), links)
     }
 }
 
@@ -1440,6 +1467,37 @@ mod tests {
         assert_eq!(view.lock().unwrap().links.iter().map(|l| l.id).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7], "and none is lost");
         // What is shown of one, and logged: its host, never the rest.
         assert_eq!(site_of("https://accounts.example.com/sign-in?code=SECRET"), "accounts.example.com");
+    }
+
+    /// The host opens every link it was not told is had here, when the session ends.
+    #[test]
+    fn a_link_that_waits_is_its_hosts_until_it_is_handed_over() {
+        let (commands, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let remote = Remote { stop: Arc::default(), host: "test-waits".into(), view: Arc::default(), commands };
+        let arrives = |n: u32| link_arrived("test-waits", &remote.view, LinkToOpen { id: n, url: format!("https://example.com/{n}") });
+        let heard = |ago: u64| remote.view.lock().unwrap().heard = std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(ago));
+        let taken = || remote.take_links().1.iter().map(|l| l.id).collect::<Vec<_>>();
+        // A device that wakes: it has its display before it knows that its session ended as it slept.
+        heard(0);
+        assert!(arrives(1) && arrives(2));
+        heard(3600);
+        assert!(taken().is_empty());
+        links_let_go("test-waits", &remote.view);
+        heard(0);
+        assert!(taken().is_empty(), "the host has opened them");
+        // One whose session goes on: handed over once the host is heard again, and said to be had then.
+        heard(3600);
+        assert!(arrives(3));
+        assert!(taken().is_empty());
+        heard(0);
+        assert!(said.try_recv().is_err(), "nothing is said of a link that waits");
+        assert_eq!(taken(), [3]);
+        remote.link_had(3);
+        assert!(matches!(said.try_recv(), Ok(Command::LinkHad(3))));
+        // A clock that was set back says nothing of when that was.
+        assert!(arrives(4));
+        remote.view.lock().unwrap().heard = Some(std::time::SystemTime::now() + std::time::Duration::from_secs(3600));
+        assert!(taken().is_empty());
     }
 
     #[test]

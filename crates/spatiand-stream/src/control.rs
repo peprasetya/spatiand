@@ -176,13 +176,14 @@ pub enum ClientMessage {
     ///
     /// After `Links`: a host built before it passes it over.
     LinkHere { id: u32 },
-    /// **This session has that link** ([`HostMessage::OpenLink`]'s `id`): said as soon as it is
-    /// here and to be opened here, by a session that says so of every one
-    /// ([`ClientMessage::Links`]'s `says_had`). One it cannot open is answered with `LinkHere`
-    /// instead, and `LinkHere` may still follow this, when the buddy asks for it. Of a link it has
-    /// heard neither, a host knows when the session ends that it never arrived -- a device that
-    /// went to sleep, or out of reach, is only known to be gone a quarter of a minute later -- and
-    /// opens it itself.
+    /// **This session has that link** ([`HostMessage::OpenLink`]'s `id`): said when it has been
+    /// handed to SpatiMesh, by a session that says so of every one ([`ClientMessage::Links`]'s
+    /// `says_had`). One it cannot open is answered with `LinkHere` instead, and `LinkHere` may
+    /// still follow this, when the buddy asks for it. While one waits at a device with no display
+    /// to show it on, however long, nothing is said of it. Of a link it has heard neither, a host
+    /// knows when the session ends that it was not opened there -- it waited still, or it never
+    /// arrived: a device that went to sleep, or out of reach, is only known to be gone a quarter of
+    /// a minute later -- and opens it itself; the session lets go of those that wait.
     ///
     /// Last, and must stay so: a host built before it passes it over.
     LinkHad { id: u32 },
@@ -337,8 +338,9 @@ pub enum HostMessage {
     /// A link carries what signs somebody in as often as not: neither end writes one whole into
     /// its log, only its scheme and host.
     ///
-    /// Answered with [`ClientMessage::LinkHad`] or [`ClientMessage::LinkHere`], by a session that
-    /// says so ([`ClientMessage::Links`]'s `says_had`).
+    /// Answered with [`ClientMessage::LinkHad`] once it has been opened there, or with
+    /// [`ClientMessage::LinkHere`], by a session that says so ([`ClientMessage::Links`]'s
+    /// `says_had`).
     ///
     /// After `Part`, and last: a session built before it reports it as unknown.
     OpenLink {
