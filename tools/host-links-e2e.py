@@ -371,8 +371,19 @@ http.server.HTTPServer(("127.0.0.1", port), Answer).serve_forever()
 
 # What a Mac can have, and this system cannot: a port that a room may listen at beside a program that is
 # there at all addresses, which has as many waiting as it lets wait and leaves one more without an answer.
-# Linux lets nobody listen beside a listener, so the rooms' own connections to that port are led to
-# another one, whose listener is full, by this, loaded into them (LD_PRELOAD).
+# Linux lets nobody listen beside a listener. **So this is a workaround**: a library loaded into the rooms
+# (LD_PRELOAD) leads their own connections to that port to another one, whose listener is full.
+#
+# The proper way leaves the rooms as they are: a rule in the device side's own network that drops what goes
+# to that port,
+#     nft add table inet rig
+#     nft add chain inet rig in '{ type filter hook input priority 0; }'
+#     nft add rule inet rig in tcp dport 48733 drop
+# with CAP_NET_ADMIN in its sandbox (bwrap --cap-add). It was refused here on 2026-12-24 (Ubuntu, bubblewrap
+# 0.11.1): the first of these says "Could not process rule: Operation not permitted". The sandbox has the
+# capability, but AppArmor lets nothing that bubblewrap starts use one, not even in a network of its own
+# (/etc/apparmor.d/bwrap-userns-restrict, `profile unpriv_bwrap`: `audit deny capability`), which the kernel's
+# log says as well: profile="unpriv_bwrap" comm="nft" capname="net_admin".
 LED = r'''
 #define _GNU_SOURCE
 #include <dlfcn.h>
