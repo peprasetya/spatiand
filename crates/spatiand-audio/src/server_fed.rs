@@ -494,6 +494,15 @@ fn mix(out: &mut [f32]) {
     }
 }
 
+/// What is played next, so many frames of it: for the tests, here and in the room, which ask for it as a device
+/// does.
+#[cfg(target_os = "linux")]
+pub fn played(frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0; frames * 2];
+    mix(&mut out);
+    out
+}
+
 /// What the output plays, and the room it needs to add it together.
 struct Mixer {
     playing: List,
@@ -818,13 +827,6 @@ mod tests {
         let engine = Engine { rate: 48_000 };
         engine.set_directness(Directness::default());
         (engine, one)
-    }
-
-    /// What is played next, so many frames of it.
-    fn played(frames: usize) -> Vec<f32> {
-        let mut out = vec![0.0; frames * 2];
-        mix(&mut out);
-        out
     }
 
     /// One window's sound, and what is heard of it.

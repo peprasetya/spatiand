@@ -586,10 +586,9 @@ pub fn xr_runtime_environment() -> Vec<(String, String)> {
 #[cfg(any(target_os = "macos", target_os = "android", test))]
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub mod sound {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::io::Read;
     use std::os::unix::net::{UnixListener, UnixStream};
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     #[cfg(not(target_os = "linux"))]
@@ -598,25 +597,7 @@ pub mod sound {
     #[cfg(target_os = "linux")]
     use spatiand_audio::server_fed as engine;
 
-    use engine::Slot;
-
-    /// Each name sound comes with (an application's instance, or a window of it: see
-    /// `set_sound_key`), the connections it comes on, and the slot of its window once that is
-    /// known.
-    ///
-    /// More than one connection may hand sound over under one name: a film and the blips of the
-    /// page around it, a browser's own player and its engine's. Each is a player of its own to
-    /// the engine, which adds them together as they are heard: none is waited for.
-    #[derive(Default)]
-    struct Named {
-        feeds: HashSet<u64>,
-        slot: Option<Slot>,
-    }
-
-    fn senders() -> &'static Mutex<HashMap<String, Named>> {
-        static SENDERS: OnceLock<Mutex<HashMap<String, Named>>> = OnceLock::new();
-        SENDERS.get_or_init(Default::default)
-    }
+    use crate::heard::Sound;
 
     /// Feeds' own names, to the window names they are heard under.
     fn routes() -> &'static Mutex<HashMap<String, String>> {
@@ -628,22 +609,11 @@ pub mod sound {
         routes().lock().unwrap().get(name).cloned().unwrap_or_else(|| name.to_string())
     }
 
-    /// This connection sends nothing under that name any more. The name goes with its last one.
-    fn leave(all: &mut HashMap<String, Named>, name: &str, feed: u64) {
-        if let Some(named) = all.get_mut(name) {
-            named.feeds.remove(&feed);
-            if named.feeds.is_empty() {
-                all.remove(name);
-            }
-        }
-    }
-
     pub fn socket_path() -> Option<std::path::PathBuf> {
         std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("spatiand-sound"))
     }
 
     fn serve(mut stream: UnixStream) {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut head = [0u8; 12];
         // A sink seeing whether the session is there says nothing and goes.
         if stream.read_exact(&mut head).is_err() {
@@ -685,12 +655,12 @@ pub mod sound {
             return;
         }
         let own = String::from_utf8_lossy(&id).into_owned();
-        let me = NEXT.fetch_add(1, Ordering::Relaxed);
         // Heard under its route, if it has one, and followed as that changes.
         let mut app = routed(&own);
         log::info!("sound from {own}: {channels} channels, heard as {app}");
-        senders().lock().unwrap().entry(app.clone()).or_default().feeds.insert(me);
-        let mut player = engine::Player::local();
+        // One of its own for every connection, however many come under one name: a film and the blips of the
+        // page around it, a browser's own player and its engine's. None is waited for.
+        let sound = Sound::new(engine::Player::local());
         // A hundredth of a second at a time, as it comes.
         const FRAMES: usize = 480;
         let mut bytes = vec![0u8; FRAMES * channels * 2];
@@ -710,30 +680,21 @@ pub mod sound {
                     (peak, blocks) = (0, 0);
                 }
             }
-            // Heard at once, and where its name's window is by now.
-            let slot = {
-                let now = routed(&own);
-                let mut all = senders().lock().unwrap();
-                if now != app {
-                    // The tab moved to another window: so does its sound.
-                    leave(&mut all, &app, me);
-                    all.entry(now.clone()).or_default().feeds.insert(me);
-                    log::info!("sound from {own} is now heard as {now}");
-                    app = now;
-                }
-                all.get(&app).and_then(|named| named.slot)
-            };
-            player.feed(slot, &pcm, channels);
+            let now = routed(&own);
+            if now != app {
+                // The tab moved to another window: so does its sound.
+                log::info!("sound from {own} is now heard as {now}");
+                app = now;
+            }
+            sound.feed(&app, &pcm, channels);
         };
-        leave(&mut senders().lock().unwrap(), &app, me);
         log::info!("sound from {own} has ended ({ended})");
     }
 
-    /// On Linux, where the engine has nothing at its end.
     #[cfg(all(test, target_os = "linux"))]
     mod tests {
         use super::*;
-        use engine::{Engine, Head, Width};
+        use crate::heard::tests::{heard, until, Windows, LOUD};
         use std::io::Write;
         use std::time::{Duration, Instant};
 
@@ -748,59 +709,107 @@ pub mod sound {
         /// A stereo sound that comes under this name.
         fn sound(name: &str) -> UnixStream {
             let (channels, rate, length) = (2u16.to_le_bytes(), 48_000u32.to_le_bytes(), (name.len() as u16).to_le_bytes());
-            let stream = connects(&[b"SPSN", &channels, &rate, &length, name.as_bytes()]);
-            until("its name is known", || senders().lock().unwrap().contains_key(name));
-            stream
+            connects(&[b"SPSN", &channels, &rate, &length, name.as_bytes()])
+        }
+
+        /// What comes under one name is heard at the window of another.
+        fn goes(from: &str, to: &str) {
+            let length = |name: &str| (name.len() as u16).to_le_bytes();
+            let _route = connects(&[b"SPRT", &length(from), from.as_bytes(), &length(to), to.as_bytes()]);
+            until("it is routed", || routed(from) == to);
         }
 
         /// A hundredth of a second of a sound, so loud.
-        fn sends(stream: &mut UnixStream, loud: i16) {
-            stream.write_all(&loud.to_le_bytes().repeat(480 * 2)).unwrap();
+        fn sends(stream: &mut UnixStream, loud: f32) {
+            stream.write_all(&((loud * 32768.0) as i16).to_le_bytes().repeat(480 * 2)).unwrap();
         }
 
-        fn until(what: &str, is_so: impl Fn() -> bool) {
-            let began = Instant::now();
-            while !is_so() {
-                assert!(began.elapsed() < Duration::from_secs(10), "not after ten seconds: {what}");
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-
-        /// How loud the last of a window's sound was, as it was sent.
-        fn loud(engine: &Engine, slot: Slot) -> i16 {
-            (engine.status(slot).unwrap().peak * 32768.0) as i16
+        /// A window for what comes under this name, muted, and what comes is there.
+        fn muted(windows: &mut Windows, name: &str, slot: engine::Slot) -> UnixStream {
+            windows.opens(&format!("own:{name}"), slot, 0.0);
+            let mut stream = sound(name);
+            until("it is at its window", || {
+                windows.goes_round();
+                sends(&mut stream, LOUD);
+                windows.came(slot) == LOUD
+            });
+            heard();
+            stream
         }
 
         #[test]
         fn a_sound_is_handed_on_as_it_comes_whoever_else_sends_under_its_name() {
-            let engine = Engine::start(48_000, Head::Reasoned, Default::default());
-            engine.open(1, Width::Full);
-            engine.open(2, Width::Full);
-            // A film, and beside it one that has sounded and is still there, and one that never did.
-            let mut film = sound("id.prasetya.spatiand.film");
-            let mut blip = sound("id.prasetya.spatiand.film");
-            let silent = sound("id.prasetya.spatiand.film");
-            until("it waits for a window", || waiting() == ["id.prasetya.spatiand.film"]);
-            assign("id.prasetya.spatiand.film", 1);
-            sends(&mut blip, 1);
-            // Each piece is with the engine before there is a next.
-            for piece in 2..20 {
-                sends(&mut film, piece);
-                until("the piece is there", || loud(&engine, 1) == piece);
+            let mut windows = Windows::none();
+            let (page, tab, other) = ("id.prasetya.spatiand.pages@7", "id.prasetya.spatiand.pages@7/tab", "id.prasetya.spatiand.pages@7/window2");
+            // A film, and beside it a sound that has ended and is still there, and one that never comes.
+            let mut film = sound(page);
+            let mut blip = sound(tab);
+            let _silent = sound(page);
+            goes(tab, page);
+            // They come before their window has been seen, and are there with the first look at it.
+            for sound in [&mut film, &mut blip] {
+                sends(sound, LOUD / 2.0);
             }
-            // Its tab goes to another window, and it with it; the other stays.
-            let (from, to) = ("id.prasetya.spatiand.film", "id.prasetya.spatiand.film/window2");
-            let mut other = sound(to);
-            assign(to, 2);
-            sends(&mut other, 1);
-            let length = |name: &str| (name.len() as u16).to_le_bytes();
-            let _route = connects(&[b"SPRT", &length(from), from.as_bytes(), &length(to), to.as_bytes()]);
-            until("it is routed", || routed(from) == to);
-            sends(&mut film, 100);
-            until("it is heard in the other window", || loud(&engine, 2) == 100);
-            // Nobody is left under a name once all have gone.
-            drop((film, blip, silent, other));
-            until("all have gone", || senders().lock().unwrap().is_empty());
+            std::thread::sleep(Duration::from_millis(50));
+            windows.opens(&format!("own:{page}"), 1, 1.0);
+            windows.goes_round();
+            until("they are at the window", || windows.came(1) == LOUD / 2.0);
+            // Each piece is with the engine before there is a next, and neither has waited for a time to be over.
+            // (The quickest: any one may be late on a machine that is busy.)
+            let quickest = (1..20).map(|piece| {
+                let (sent, loud) = (Instant::now(), LOUD * (1.0 + piece as f32 / 64.0));
+                sends(&mut film, loud);
+                until("the piece is there", || windows.came(1) == loud);
+                sent.elapsed()
+            });
+            let quickest = quickest.min().unwrap();
+            assert!(quickest < Duration::from_millis(30), "a piece takes {quickest:?} at the least");
+            heard();
+
+            // The tab goes to another window, and its sound with it. The film stays where it is.
+            windows.opens(&format!("own:{other}"), 2, 1.0);
+            windows.goes_round();
+            goes(tab, other);
+            sends(&mut blip, LOUD);
+            until("it is at the other window", || windows.came(2) == LOUD);
+            sends(&mut film, LOUD / 2.0);
+            until("the film is where it was", || windows.came(1) == LOUD / 2.0);
+            assert_eq!(windows.came(2), LOUD, "the other window has the tab's alone");
+        }
+
+        #[test]
+        fn a_sound_that_goes_to_another_window_is_heard_nowhere_else_on_its_way() {
+            let mut windows = Windows::none();
+            let (page, other) = ("id.prasetya.spatiand.page@7", "id.prasetya.spatiand.page@7/window2");
+            let mut film = muted(&mut windows, page, 1);
+            // The room has not seen the other window yet.
+            goes(page, other);
+            sends(&mut film, LOUD);
+            std::thread::sleep(Duration::from_millis(50));
+            windows.opens(&format!("own:{other}"), 2, 0.0);
+            until("it is at the other window", || {
+                windows.goes_round();
+                sends(&mut film, LOUD / 2.0);
+                windows.came(2) == LOUD / 2.0
+            });
+            assert_eq!(heard().0, 0.0, "the other window is muted too");
+        }
+
+        #[test]
+        fn a_sound_that_begins_when_the_last_of_its_name_has_ended_is_heard_at_its_window() {
+            let mut windows = Windows::none();
+            let film = "id.prasetya.spatiand.film@7";
+            drop(muted(&mut windows, film, 1));
+            std::thread::sleep(Duration::from_millis(50));
+            let mut again = sound(film);
+            sends(&mut again, LOUD / 2.0);
+            std::thread::sleep(Duration::from_millis(50));
+            until("it is at its window", || {
+                windows.goes_round();
+                sends(&mut again, LOUD / 2.0);
+                windows.came(1) == LOUD / 2.0
+            });
+            assert_eq!(heard().0, 0.0, "its window is muted");
         }
     }
 
@@ -824,11 +833,6 @@ pub mod sound {
         });
     }
 
-    /// The applications sounding that have no slot yet, by id.
-    pub fn waiting() -> Vec<String> {
-        senders().lock().unwrap().iter().filter(|(_, s)| s.slot.is_none()).map(|(a, _)| a.clone()).collect()
-    }
-
     /// Hear sound sent under `feed` as `to`'s, or under its own name again (`None`): what an
     /// application's own `SPRT` does, done by the room for a name nothing routes -- SpatiMesh's
     /// tabs before they are routed to their windows (`spatimesh-chromium`), heard as its newest
@@ -847,28 +851,6 @@ pub mod sound {
         }
         if before.as_deref() != to {
             log::info!("sound from {feed} is heard at {}", to.unwrap_or("its own name"));
-        }
-    }
-
-    /// Only these slots are any window's now: a name placed through any other has lost its window,
-    /// and is placed afresh. Kept, a closed window's slot silenced what went on sounding under it
-    /// -- a SpatiMesh tab not yet routed, after the window it had been placed at closed.
-    pub fn keep_slots(live: &std::collections::HashSet<Slot>) {
-        for (app, named) in senders().lock().unwrap().iter_mut() {
-            if let Some(slot) = named.slot.filter(|s| !live.contains(s)) {
-                log::info!("sound from {app} lost slot {slot} with its window");
-                named.slot = None;
-            }
-        }
-    }
-
-    /// Say which slot a sounding application's windows have.
-    pub fn assign(app: &str, slot: Slot) {
-        if let Some(entry) = senders().lock().unwrap().get_mut(app) {
-            if entry.slot.is_none() {
-                log::info!("sound from {app} is placed through slot {slot}");
-            }
-            entry.slot = Some(slot);
         }
     }
 }

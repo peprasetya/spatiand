@@ -7,8 +7,8 @@
 //! a remote browser sounds from the browser.
 //!
 //! Which sink that is, is the compositor's to say, because the compositor is what gives a window
-//! its sink. It says so through [`set_sinks`]; a player looks it up and moves when it changes —
-//! the sound usually starts before the window has been placed. With nowhere to aim, or spatial
+//! its sink. It says so in `crate::heard`; a player looks it up and moves when it changes. A sound that
+//! comes before its window has been seen waits for that. With nowhere to aim, or spatial
 //! sound turned off, it plays on the default output, which is still better than on a computer in
 //! another room.
 //!
@@ -30,13 +30,15 @@
 //! would bring it back. So what is more than the cushion waits here, where it can still be left out, and
 //! once there is too much of it the oldest is, by the rule every device has (`spatiand_audio::cushion`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(not(any(target_os = "android", target_os = "macos")))]
+use crate::heard::Place;
 #[cfg(not(any(target_os = "android", target_os = "macos")))]
 use spatiand_audio::cushion::Cushion;
 use spatiand_stream::audio::{channel_map, frame_bytes, is_supported, AudioHeader, RATE};
@@ -87,29 +89,6 @@ static RECORDING: AtomicBool = AtomicBool::new(false);
 /// front pair exactly as it was mixed.
 pub fn set_recording(on: bool) {
     RECORDING.store(on, Ordering::Relaxed);
-}
-
-fn sinks() -> &'static Mutex<HashMap<String, String>> {
-    static SINKS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    SINKS.get_or_init(Default::default)
-}
-
-/// Which sink each remote application's sound belongs in, by app id. The compositor's call.
-pub fn set_sinks(map: HashMap<String, String>) {
-    if let Ok(mut s) = sinks().lock() {
-        *s = map;
-    }
-}
-
-/// The engine's slot for an application's sound, where the engine is fed rather than played
-/// into: for sound that does not come from a host -- the Mac's own applications'.
-#[cfg(any(target_os = "android", target_os = "macos"))]
-pub fn slot_for(app_id: &str) -> Option<spatiand_audio::server::Slot> {
-    sink_for(app_id).and_then(|sink| spatiand_audio::server::slot_of_sink(&sink))
-}
-
-fn sink_for(app_id: &str) -> Option<String> {
-    sinks().lock().ok().and_then(|s| s.get(app_id).cloned())
 }
 
 /// Read one sound stream from the host until it ends, playing it as it comes.
@@ -407,10 +386,8 @@ impl Drop for Output {
 /// `server_fed.rs`). The engine's queue is the buffer the pipe is on the Deck.
 #[cfg(any(target_os = "android", target_os = "macos"))]
 fn play(app_id: &str, shared: &Shared) {
-    let mut player = spatiand_audio::server::Player::from_afar();
+    let sound = crate::heard::Sound::new(spatiand_audio::server::Player::from_afar());
     let mut samples: Vec<i16> = Vec::with_capacity(4096);
-    let mut slot = None;
-    let mut checked: Option<Instant> = None;
     let frame = frame_bytes(shared.channels);
     while !shared.stop.load(Ordering::Relaxed) {
         let chunk: Vec<u8> = match shared.queue.lock() {
@@ -424,21 +401,9 @@ fn play(app_id: &str, shared: &Shared) {
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
-        // Follow the window's slot: it is often given one only after the sound has started.
-        if checked.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
-            checked = Some(Instant::now());
-            let now = sink_for(app_id).and_then(|sink| spatiand_audio::server::slot_of_sink(&sink));
-            if now != slot {
-                log::info!(
-                    "remote sound: {app_id} plays {}",
-                    if now.is_some() { "at its window" } else { "unplaced" }
-                );
-                slot = now;
-            }
-        }
         samples.clear();
         samples.extend(chunk.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
-        player.feed(slot, &samples, shared.channels as usize);
+        sound.feed(app_id, &samples, shared.channels as usize);
     }
 }
 
@@ -448,7 +413,7 @@ fn play(app_id: &str, shared: &Shared) {
     // A second copy for the recording's surround track; see `set_recording`.
     let mut surround: Option<Output> = None;
     let mut last_sound = Instant::now();
-    let mut checked = Instant::now();
+    let mut name = crate::heard::Name::new(app_id);
     let mut chunk = Vec::new();
     // Gaps long enough to hear, and how much was left out, for the log: the evidence when someone
     // reports a flicker.
@@ -480,13 +445,26 @@ fn play(app_id: &str, shared: &Shared) {
         }
         last_sound = Instant::now();
         playing = true;
-        // Follow the window's sink: it is often given one only after the sound has started.
-        if output.is_none() || checked.elapsed() > Duration::from_millis(500) {
-            checked = Instant::now();
-            let target = sink_for(app_id);
-            if output.as_ref().map(|o| &o.target) != Some(&target) {
-                output = Output::start(app_id, target, channels);
+        // Follow the window's sink.
+        let waits = shared.queue.lock().map_or(0, |queue| queue.len() / frame_bytes(channels));
+        let target = match name.place(waits) {
+            Place::At(sink) => Some(sink),
+            Place::Nowhere => None,
+            Place::NotYet => {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
             }
+            Place::Closed => {
+                // Nor what is in the pipe still, which would go to the default output with its sink gone.
+                (output, surround) = (None, None);
+                if let Ok(mut queue) = shared.queue.lock() {
+                    queue.clear();
+                }
+                continue;
+            }
+        };
+        if output.as_ref().map(|o| &o.target) != Some(&target) {
+            output = Output::start(app_id, target, channels);
         }
         let Some(out) = output.as_mut() else {
             std::thread::sleep(Duration::from_millis(100));

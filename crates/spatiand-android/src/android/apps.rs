@@ -696,7 +696,7 @@ fn hear(display: i32, package: &str) {
         let mut bytes = vec![0u8; 3840];
         let mut held: Vec<u8> = Vec::new();
         let mut samples: Vec<i16> = Vec::new();
-        let mut player = spatiand_audio::server::Player::local();
+        let sound = crate::heard::Sound::new(spatiand_audio::server::Player::local());
         // The first second of sound is measured and said once: what reached the room, how loud.
         let mut heard = false;
         let mut measured = 0usize;
@@ -718,11 +718,11 @@ fn hear(display: i32, package: &str) {
                 measured += samples.len();
                 loudest = loudest.max(peak);
                 if measured >= 48000 * 2 {
-                    let slot = crate::remote::sound::slot_for(&app_id);
+                    let slot = crate::heard::slot_of(&app_id);
                     log::info!("{app_id}: its sound has reached the room (slot {slot:?}, peak {loudest} in its first second)");
                 }
             }
-            player.feed(crate::remote::sound::slot_for(&app_id), &samples, 2);
+            sound.feed(&app_id, &samples, 2);
         }
         log::info!("{app_id}: its sound has ended");
     });

@@ -100,6 +100,8 @@ mod install;
 /// The room's card for the Mac's banners: the Deck's and the Beam Pro's card logic (`mac::notice`).
 #[path = "../../spatiand/src/notices.rs"]
 mod notices;
+#[path = "../../spatiand/src/heard.rs"]
+mod heard;
 #[path = "../../spatiand/src/own.rs"]
 mod own;
 #[path = "../../spatiand/src/embed.rs"]

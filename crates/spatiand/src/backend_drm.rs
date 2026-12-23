@@ -544,6 +544,7 @@ pub fn run(
     // and its apps be retained while the glasses are unplugged: only the output is torn
     // down and recreated, never the session.
     loop {
+        crate::heard::been_round();
         // Re-open on every rebuild. The device may have just appeared, and a handle from a
         // previous session refers to hardware that has since been unplugged.
         //
@@ -1081,6 +1082,7 @@ pub fn run(
         let mut app_menu_at: Option<(f64, f64)> = None;
 
         while runtime.state.running {
+            crate::heard::been_round();
             // --- input ---
             //
             // Polled once a frame and read from a snapshot, so the menus, the pointer and the
@@ -2511,7 +2513,7 @@ pub fn run(
                 sinks_changed = true;
             }
             if sinks_changed {
-                crate::remote::sound::set_sinks(spatial_audio.keyed_sinks());
+                crate::heard::say(spatial_audio.keyed_sinks());
                 crate::audio::write_sink_map(&spatial_audio.keyed_sinks());
             }
             // Where every window's sound is, now, and what it is doing. The head has moved

@@ -8,13 +8,14 @@
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use spatiand_audio::server::Player;
 use spatiand_input::Control;
 
 use super::controller::{self, Typed};
 use super::{local, pads, shared, NativeWindow};
+use crate::heard::Sound;
 
 /// What the compositor asks of the app, or tells it. The numbers are the header's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1044,19 +1045,19 @@ pub unsafe extern "C" fn sp_app_sound(bundle: *const c_char, pcm: *const i16, fr
     }
     let samples = std::slice::from_raw_parts(pcm, (frames * channels) as usize);
     let app = local::app_id(&text(bundle));
-    let slot = crate::remote::sound::slot_for(&app);
-    tapped(app).lock().unwrap_or_else(PoisonError::into_inner).feed(slot, samples, channels as usize);
+    tapped(&app).feed(&app, samples, channels as usize);
 }
 
-/// An application's player, made as its sound first comes: each is tapped on a thread of its own. It is kept until
-/// another is made and its windows have gone.
-fn tapped(app: String) -> Arc<Mutex<Player>> {
-    static TAPPED: Mutex<BTreeMap<String, Arc<Mutex<Player>>>> = Mutex::new(BTreeMap::new());
+/// An application's sound, with a player of its own from its first piece on: each is tapped on a thread of its own.
+/// It is kept until another is made and its windows have gone.
+fn tapped(app: &str) -> Sound {
+    static TAPPED: Mutex<BTreeMap<String, Sound>> = Mutex::new(BTreeMap::new());
     let mut tapped = TAPPED.lock().unwrap_or_else(PoisonError::into_inner);
-    if !tapped.contains_key(&app) {
-        tapped.retain(|app, _| crate::remote::sound::slot_for(app).is_some());
+    if let Some(sound) = tapped.get(app) {
+        return sound.clone();
     }
-    tapped.entry(app).or_insert_with(|| Arc::new(Mutex::new(Player::local()))).clone()
+    tapped.retain(|app, _| crate::heard::slot_of(app).is_some());
+    tapped.entry(app.to_string()).or_insert_with(|| Sound::new(Player::local())).clone()
 }
 
 /// A line saying how the session is, for the app's menu. Returns its length; at most `size − 1`

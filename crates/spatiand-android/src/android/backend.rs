@@ -215,6 +215,9 @@ pub fn run(
     keyboard.set_frequent(&prefs.emoji_frequent);
     // The keyboard's mic key: what is said is typed (`crate::dictate`).
     let mut dictation = crate::dictate::Dictation::default();
+    // The windows of a session before this one, on the phone in the same process, had numbers that its own have
+    // again.
+    crate::heard::say(Default::default());
     let mut spatial_audio = crate::audio::Audio::new(prefs.spatial_audio, prefs.directness());
     // Spatiand's own applications hand their sound to the session (crate::own::sound), and
     // take the microphone from it (crate::own::mic: SpatiMesh's pages).
@@ -338,6 +341,7 @@ pub fn run(
     // One pass per glasses window. The Wayland state -- clients, windows, the layout -- lives
     // in `runtime` and outlives every pass, as it outlives a rebuild on the Deck.
     while shared.running.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::heard::been_round();
         // The old glasses let go of first, then any new ones opened: replugged, the app says
         // both at once, and the other way round closed the glasses just opened -- the world
         // came back as "Plug in your XR glasses".
@@ -540,6 +544,7 @@ pub fn run(
         shell.set_recording(false);
 
         while shared.running.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::heard::been_round();
             // A new window, a window taken away, or new glasses: go round again.
             if shared.glasses.generation.load(std::sync::atomic::Ordering::SeqCst) != generation
                 || super::glasses_waiting(shared, hmd.is_some())
@@ -1472,6 +1477,7 @@ pub fn run(
                     sources.push(crate::audio::Audio::voice_source(at));
                 }
                 spatial_audio.aim_all(&sources, head);
+                crate::audio::say_where_sounds_go(&mut spatial_audio);
                 for quad in windows.iter_mut() {
                     let Some(id) = runtime.state.layout.id_of(&quad.window) else {
                         continue;

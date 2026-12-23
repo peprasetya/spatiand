@@ -94,6 +94,10 @@ pub struct Audio {
     aimed: HashMap<Slot, usize>,
     /// When each sink was last heard making a sound.
     sounded: HashMap<Slot, std::time::Instant>,
+    /// Whether the sinks kept by name are others than was said last: see [`say_where_sounds_go`]. At first
+    /// they may be those of a session before this one.
+    #[cfg(any(target_os = "macos", target_os = "android"))]
+    unsaid: bool,
     next: Slot,
 }
 
@@ -117,6 +121,8 @@ impl Audio {
             keyed: HashMap::new(),
             aimed: HashMap::new(),
             sounded: HashMap::new(),
+            #[cfg(any(target_os = "macos", target_os = "android"))]
+            unsaid: true,
             next: 1,
         }
     }
@@ -272,6 +278,10 @@ impl Audio {
                 engine.open(slot, width);
                 self.widths.insert(slot, width);
                 self.keyed.insert(key.to_string(), slot);
+                #[cfg(any(target_os = "macos", target_os = "android"))]
+                {
+                    self.unsaid = true;
+                }
                 slot
             }
         };
@@ -369,6 +379,10 @@ impl Audio {
     fn close_slot(&mut self, slot: Slot) {
         self.launched.retain(|(_, s)| *s != slot);
         self.keyed.retain(|_, s| *s != slot);
+        #[cfg(any(target_os = "macos", target_os = "android"))]
+        {
+            self.unsaid = true;
+        }
         self.widths.remove(&slot);
         if let Some(engine) = &self.engine {
             engine.close(slot);
@@ -527,7 +541,7 @@ pub fn write_sink_map(sinks: &HashMap<String, String>) {
 /// applications hand their sound to the session (the Mac's and the Beam Pro's, and the
 /// snapshot room's when it is asked for sound): each window given its slot -- a remote
 /// application's by its name, SpatiMesh's by its window key, Spatiand's own by the name their
-/// sound comes with, any other by its process -- and SpatiMesh told where its windows' sinks are.
+/// sound comes with, any other by its process. What plays is told by [`say_where_sounds_go`].
 /// A window whose key is not known yet waits in `awaiting`, which the caller keeps.
 #[cfg(any(target_os = "macos", target_os = "android"))]
 pub fn place_window_sounds(
@@ -536,7 +550,6 @@ pub fn place_window_sounds(
     awaiting_app_id: &mut Vec<(usize, std::time::Instant, Option<u32>)>,
 ) {
     use std::time::{Duration, Instant};
-    let mut sinks_changed = false;
     // One of Spatiand's own applications: its sound comes over `own::sound`, from its
     // process, and every window it opens shares that process's slot.
     let own_app = |app_id: &str| app_id.starts_with("id.prasetya.spatiand.");
@@ -544,7 +557,6 @@ pub fn place_window_sounds(
         match app_id {
             Some(app_id) if app_id.starts_with("remote.") => {
                 spatial_audio.adopt_keyed(id, &app_id, crate::remote::sound_width(&app_id));
-                sinks_changed = true;
             }
             // A SpatiMesh window: a sink of its own, keyed as on the Deck by its process
             // and surface. Chromium reads which sink that is from `spatiand-sinks` and
@@ -553,7 +565,6 @@ pub fn place_window_sounds(
             Some(app_id) if app_id == crate::audio::CHROMIUM_APP_ID => {
                 if let Some(key) = state.window_sound_key_of_id(id, pid) {
                     spatial_audio.adopt_keyed(id, &key, spatiand_audio::server::Width::Full);
-                    sinks_changed = true;
                 } else {
                     // On the Mac the key is the window's own word, which comes with
                     // its next commit: looked for again below.
@@ -574,13 +585,9 @@ pub fn place_window_sounds(
         Some(app_id) => {
             if app_id.starts_with("remote.") {
                 spatial_audio.adopt_keyed(*id, &app_id, crate::remote::sound_width(&app_id));
-                sinks_changed = true;
             } else if app_id == crate::audio::CHROMIUM_APP_ID {
                 match state.window_sound_key_of_id(*id, *pid) {
-                    Some(key) => {
-                        spatial_audio.adopt_keyed(*id, &key, spatiand_audio::server::Width::Full);
-                        sinks_changed = true;
-                    }
+                    Some(key) => spatial_audio.adopt_keyed(*id, &key, spatiand_audio::server::Width::Full),
                     // Its key not said yet: a while longer, then by its process as any.
                     None if since.elapsed() < Duration::from_secs(10) => return true,
                     None => spatial_audio.adopt(*id, *pid),
@@ -599,45 +606,33 @@ pub fn place_window_sounds(
             false
         }
     });
-    // A process of Spatiand's own sounding before its slot was known: told it now.
-    let unplaced = crate::own::sound::waiting();
-    if !unplaced.is_empty() {
-        let sinks = spatial_audio.keyed_sinks();
-        for app in unplaced {
-            let slot = sinks
-                .get(&format!("own:{app}"))
-                .and_then(|s| spatiand_audio::server::slot_of_sink(s))
-                // A SpatiMesh tab's, under its window's sink, while that window is here.
-                .or_else(|| sinks.values().any(|s| *s == app).then(|| spatiand_audio::server::slot_of_sink(&app)).flatten());
-            if let Some(slot) = slot {
-                crate::own::sound::assign(&app, slot);
-            }
-        }
-    }
     for id in std::mem::take(&mut state.departed_windows) {
         awaiting_app_id.retain(|(w, _, _)| *w != id);
         spatial_audio.forget(id);
-        sinks_changed = true;
     }
-    if sinks_changed {
-        let sinks = spatial_audio.keyed_sinks();
-        crate::remote::sound::set_sinks(sinks.clone());
-        // Where SpatiMesh's windows' sinks are, for its tabs (as on the Deck).
-        crate::audio::write_sink_map(&sinks);
-        // A SpatiMesh tab not yet routed to its window is heard as SpatiMesh's newest
-        // window's -- slots are never numbered again, so the highest is the newest --
-        // and with it, again, when that one closes.
-        let newest = sinks
-            .iter()
-            .filter(|(key, _)| key.starts_with("wl:"))
-            .filter_map(|(_, sink)| spatiand_audio::server::slot_of_sink(sink).map(|slot| (slot, sink.clone())))
-            .max_by_key(|(slot, _)| *slot)
-            .map(|(_, sink)| sink);
-        crate::own::sound::route(crate::audio::CHROMIUM_APP_ID, newest.as_deref());
-        // A closed window's slot is no one's: what was placed through it is placed again.
-        let live = sinks.values().filter_map(|sink| spatiand_audio::server::slot_of_sink(sink)).collect();
-        crate::own::sound::keep_slots(&live);
+}
+
+/// Tell what plays which sinks the windows have, where that has changed. Once they have been aimed: told
+/// before it, a sound that came right then would be heard at a window that is nowhere yet.
+#[cfg(any(target_os = "macos", target_os = "android"))]
+pub fn say_where_sounds_go(spatial_audio: &mut Audio) {
+    if !std::mem::take(&mut spatial_audio.unsaid) {
+        return;
     }
+    let sinks = spatial_audio.keyed_sinks();
+    crate::heard::say(sinks.clone());
+    // Where SpatiMesh's windows' sinks are, for its tabs (as on the Deck).
+    crate::audio::write_sink_map(&sinks);
+    // A SpatiMesh tab not yet routed to its window is heard as SpatiMesh's newest
+    // window's -- slots are never numbered again, so the highest is the newest --
+    // and with it, again, when that one closes.
+    let newest = sinks
+        .iter()
+        .filter(|(key, _)| key.starts_with("wl:"))
+        .filter_map(|(_, sink)| spatiand_audio::server::slot_of_sink(sink).map(|slot| (slot, sink.clone())))
+        .max_by_key(|(slot, _)| *slot)
+        .map(|(_, sink)| sink);
+    crate::own::sound::route(crate::audio::CHROMIUM_APP_ID, newest.as_deref());
 }
 
 /// One window, and what its sound would be if it were the one making it.

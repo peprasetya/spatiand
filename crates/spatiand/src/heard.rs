@@ -1,0 +1,459 @@
+//! Where a sound that is handed to the room is heard: at the window of the name it comes under.
+//!
+//! Each comes on a thread of its own: a host's application's, one of Spatiand's own, one of the phone's or the
+//! Mac's that is taken off its speakers. Which window has which sink only the room knows (`crate::audio`). It
+//! says so here ([`say`]), and every sound looks with every piece of it that comes.
+//!
+//! **A name whose window is not known yet is not one that has none.** As it comes, a sound is in both ears at
+//! its full volume, whatever has been done to its window: muted, or turned down. So one that comes before the
+//! room has seen its window waits. But some have none, and are heard as they come on purpose: the assistant's
+//! voice while no figure is shown, or a VR application's own mix. It is the room that tells the two apart: once
+//! it has been round all its windows since the name came ([`been_round`]), it has seen the window if there is
+//! one. So no time is guessed, and nobody waits meanwhile: what comes is kept, and handed on when it is known.
+//!
+//! **What comes from a window that has closed is not heard**: a host's is still on its way then, and an
+//! application ends a little after its window. One that goes on for half a second is heard as it comes.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+/// What the room has said.
+#[derive(Default)]
+struct Room {
+    /// The sink of each window that has one, by the name its sound comes under.
+    sinks: HashMap<String, String>,
+    /// How often it has begun to go round its windows.
+    rounds: u64,
+    #[cfg(any(target_os = "macos", target_os = "android", test))]
+    kept: handed::Kept,
+}
+
+fn room() -> MutexGuard<'static, Room> {
+    static ROOM: OnceLock<Mutex<Room>> = OnceLock::new();
+    ROOM.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Room {
+    /// Spatiand's own applications' windows are kept under `own:`, and SpatiMesh is told the sinks themselves
+    /// (`crate::audio::write_sink_map`): each of its tabs comes under its window's.
+    fn sink_of(&self, name: &str) -> Option<&String> {
+        let own = || self.sinks.get(&format!("own:{name}"));
+        self.sinks.get(name).or_else(own).or_else(|| self.sinks.values().find(|sink| *sink == name))
+    }
+}
+
+/// The sink of each window that has one, by name. The room says so once each of them has been given its place.
+pub fn say(sinks: HashMap<String, String>) {
+    let mut room = room();
+    room.sinks = sinks;
+    #[cfg(any(target_os = "macos", target_os = "android", test))]
+    room.kept.look_again();
+}
+
+/// The room begins to go round its windows, those among them that have opened since the last time.
+pub fn been_round() {
+    let mut room = room();
+    room.rounds += 1;
+    #[cfg(any(target_os = "macos", target_os = "android", test))]
+    room.kept.look_again();
+}
+
+/// The slot of the window of this name, while there is one.
+#[cfg(any(target_os = "macos", target_os = "android"))]
+pub fn slot_of(name: &str) -> Option<spatiand_audio::server::Slot> {
+    room().sink_of(name).and_then(|sink| spatiand_audio::server::slot_of_sink(sink))
+}
+
+/// Where a sound is heard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// At the window that has this sink.
+    At(String),
+    /// As it comes: it has no window.
+    Nowhere,
+    /// Not to be said yet: the room may not have seen its window.
+    NotYet,
+    /// Nowhere at all: its window has closed.
+    Closed,
+}
+
+/// The name a sound comes under, and what is known of its window.
+#[derive(Default)]
+pub struct Name {
+    name: String,
+    /// How often the room had begun to go round when the name came. None once it has seen its window.
+    since: Option<u64>,
+    /// Whether the sound has had a window, under this name or one before it.
+    had_one: bool,
+    /// How much of the sound has come with no window for it, in frames.
+    without: usize,
+}
+
+/// So much of a sound is not heard after its window has closed: half a second, in frames.
+const CLOSING: usize = 24_000;
+
+impl Name {
+    pub fn new(name: &str) -> Name {
+        let mut new = Name::default();
+        new.becomes(name);
+        new
+    }
+
+    /// The sound comes under this name from now on.
+    fn becomes(&mut self, name: &str) {
+        if self.name != name {
+            self.name = name.to_string();
+            self.since = Some(room().rounds);
+            // Only a window that was there has a sink to be named after.
+            self.had_one |= name.starts_with("spatiand.window.");
+        }
+    }
+
+    /// Where the next so many frames of it are heard.
+    pub fn place(&mut self, frames: usize) -> Place {
+        let room = room();
+        if let Some(sink) = room.sink_of(&self.name) {
+            (self.since, self.had_one, self.without) = (None, true, 0);
+            return Place::At(sink.clone());
+        }
+        // When the name came the room may have been on its way round, and past the window.
+        if self.since.is_some_and(|since| room.rounds < since + 2) {
+            return Place::NotYet;
+        }
+        self.without += frames;
+        if self.had_one && self.without <= CLOSING {
+            Place::Closed
+        } else {
+            Place::Nowhere
+        }
+    }
+}
+
+/// Sounds that go to an engine which is handed them, the phone's and the Mac's.
+#[cfg(any(target_os = "macos", target_os = "android", test))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+mod handed {
+    use std::sync::{Arc, Condvar, Mutex, Once, PoisonError};
+
+    #[cfg(not(target_os = "linux"))]
+    use spatiand_audio::server as engine;
+    /// The phone's and the Mac's, with nothing at its end.
+    #[cfg(target_os = "linux")]
+    use spatiand_audio::server_fed as engine;
+
+    use super::{room, Name, Place};
+
+    /// Of a sound that waits for its window so much is kept, in frames: the 120 ms its cushion has room for.
+    const MOST: usize = 5_760;
+
+    /// One sound, from whichever thread it is handed over.
+    #[derive(Clone)]
+    pub struct Sound(Arc<Mutex<Handed>>);
+
+    struct Handed {
+        player: engine::Player,
+        name: Name,
+        channels: usize,
+        /// What has not been handed on yet, interleaved.
+        pieces: Vec<i16>,
+        /// Where the last of it was heard, for the log.
+        last: Option<Place>,
+    }
+
+    impl Sound {
+        pub fn new(player: engine::Player) -> Sound {
+            Sound(Arc::new(Mutex::new(Handed { player, name: Name::default(), channels: 0, pieces: Vec::new(), last: None })))
+        }
+
+        /// The next of it, interleaved 16-bit, `channels` of it, and the name it comes under.
+        pub fn feed(&self, name: &str, pcm: &[i16], channels: usize) {
+            let mut handed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            handed.name.becomes(name);
+            if handed.channels != channels {
+                handed.pieces.clear();
+                handed.channels = channels;
+            }
+            let waited = !handed.pieces.is_empty();
+            handed.pieces.extend_from_slice(pcm);
+            if handed.waits() && !waited {
+                room().kept.sounds.push(self.clone());
+            }
+        }
+
+        fn waits(&self) -> bool {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).waits()
+        }
+
+        #[cfg(test)]
+        pub fn is_handed_on(&self) -> bool {
+            self.0.lock().unwrap().pieces.is_empty()
+        }
+    }
+
+    impl Handed {
+        /// Hands on what has come, unless it is still to be known where to: then it waits.
+        fn waits(&mut self) -> bool {
+            if self.pieces.is_empty() {
+                return false;
+            }
+            let place = self.name.place(self.pieces.len() / self.channels.max(1));
+            if self.last.as_ref() != Some(&place) {
+                self.say(&place);
+                self.last = Some(place.clone());
+            }
+            let slot = match place {
+                Place::NotYet => {
+                    let too_old = self.pieces.len().saturating_sub(MOST * self.channels);
+                    self.pieces.drain(..too_old);
+                    return true;
+                }
+                Place::Closed => {
+                    self.pieces.clear();
+                    return false;
+                }
+                Place::At(sink) => engine::slot_of_sink(&sink),
+                Place::Nowhere => None,
+            };
+            self.player.feed(slot, &self.pieces, self.channels);
+            self.pieces.clear();
+            false
+        }
+
+        fn say(&self, place: &Place) {
+            let name = &self.name.name;
+            match place {
+                Place::At(sink) => log::info!("sound from {name} is placed through slot {}", engine::slot_of_sink(sink).unwrap_or(0)),
+                Place::Nowhere => log::info!("sound from {name} has no window, and is heard as it comes"),
+                Place::Closed => log::info!("sound from {name} is not heard: its window has closed"),
+                Place::NotYet => {}
+            }
+        }
+    }
+
+    /// The sounds that wait. They are handed on when it is known where to, also if nothing more of them comes,
+    /// as after a click.
+    #[derive(Default)]
+    pub(super) struct Kept {
+        sounds: Vec<Sound>,
+        /// Whether the room has said something since they were looked at.
+        news: bool,
+    }
+
+    static NEWS: Condvar = Condvar::new();
+
+    impl Kept {
+        /// The room does this with every picture: the rest is not for its thread, and while none waits there is
+        /// nothing to do.
+        pub(super) fn look_again(&mut self) {
+            if self.sounds.is_empty() {
+                return;
+            }
+            static STARTED: Once = Once::new();
+            STARTED.call_once(|| {
+                if let Err(e) = std::thread::Builder::new().name("sound-kept".into()).spawn(hand_on) {
+                    log::warn!("a sound that comes before its window is heard only as more of it comes: {e}");
+                }
+            });
+            self.news = true;
+            NEWS.notify_one();
+        }
+    }
+
+    /// Asleep while nothing waits, or the room says nothing.
+    fn hand_on() {
+        loop {
+            let mut room = NEWS.wait_while(super::room(), |room| !room.kept.news).unwrap_or_else(PoisonError::into_inner);
+            room.kept.news = false;
+            let mut sounds = std::mem::take(&mut room.kept.sounds);
+            drop(room);
+            sounds.retain(Sound::waits);
+            super::room().kept.sounds.append(&mut sounds);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "android", test))]
+pub use handed::Sound;
+
+/// On Linux, where the engine has nothing at its end.
+#[cfg(all(test, target_os = "linux"))]
+pub mod tests {
+    use super::*;
+    use spatiand_audio::server_fed::{self as engine, Engine, Head, Player, Slot, Width};
+    use std::time::{Duration, Instant};
+
+    /// So loud everything is sent here, and heard where nothing is done to it.
+    pub const LOUD: f32 = 0.25;
+    /// A hundredth of a second of it, for two ears.
+    const PIECE: [i16; 960] = [(LOUD * 32768.0) as i16; 960];
+
+    /// The room and its engine, which there is one of: a test has it to itself.
+    pub struct Windows {
+        engine: Engine,
+        sinks: HashMap<String, String>,
+        /// Whether that is still to be said.
+        unsaid: bool,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl Windows {
+        pub fn none() -> Windows {
+            static ALONE: Mutex<()> = Mutex::new(());
+            let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+            // What the last one has left.
+            *room() = Room::default();
+            let engine = Engine::start(48_000, Head::Reasoned, Default::default());
+            heard();
+            Windows { engine, sinks: HashMap::new(), unsaid: false, _alone }
+        }
+
+        pub fn opens(&mut self, name: &str, slot: Slot, gain: f32) {
+            self.engine.open(slot, Width::Full);
+            self.engine.set_gain(slot, gain);
+            self.sinks.insert(name.to_string(), engine::sink_name(slot));
+            self.unsaid = true;
+        }
+
+        fn closes(&mut self, name: &str) {
+            let sink = self.sinks.remove(name).unwrap();
+            self.engine.close(engine::slot_of_sink(&sink).unwrap());
+            self.unsaid = true;
+        }
+
+        /// As it does with every picture. It says which sinks there are only if they are others.
+        pub fn goes_round(&mut self) {
+            been_round();
+            self.says();
+        }
+
+        fn says(&mut self) {
+            if std::mem::take(&mut self.unsaid) {
+                say(self.sinks.clone());
+            }
+        }
+
+        /// How loud the last of what came for a window was, as it was sent.
+        pub fn came(&self, slot: Slot) -> f32 {
+            self.engine.status(slot).unwrap().peak
+        }
+    }
+
+    /// What is heard until it is silent again: how loud, and for how many frames.
+    pub fn heard() -> (f32, usize) {
+        let all: Vec<f32> = (0..100).flat_map(|_| engine::played(480)).collect();
+        let loudest = all.iter().fold(0.0, |loudest: f32, sample| loudest.max(sample.abs()));
+        (loudest, all.chunks(2).filter(|ears| ears.iter().any(|sample| sample.abs() > 0.001)).count())
+    }
+
+    pub fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !is_so() {
+            assert!(began.elapsed() < Duration::from_secs(10), "not after ten seconds: {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Time enough for what waits to be handed on, if it were.
+    fn moment() {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    #[test]
+    fn what_comes_before_its_window_has_been_seen_waits_for_it_and_is_heard_there_from_its_beginning() {
+        let mut windows = Windows::none();
+        let sound = Sound::new(Player::local());
+        // The room is on its way round as the sound comes, and past the window that has just opened.
+        been_round();
+        sound.feed("remote.host.player", &PIECE, 2);
+        windows.says();
+        // A round later it sees the window, and says so at the end of it.
+        been_round();
+        sound.feed("remote.host.player", &PIECE, 2);
+        moment();
+        assert_eq!(heard(), (0.0, 0), "nobody knows yet where it belongs");
+        windows.opens("remote.host.player", 1, 0.25);
+        windows.says();
+        until("it is at its window", || windows.came(1) == LOUD);
+        let (loudest, long) = heard();
+        assert!(loudest > 0.0 && loudest <= LOUD * 0.25 + 0.001, "{loudest} is heard of it, turned down to a quarter of {LOUD}");
+        assert_eq!(long, 960, "all of it is heard");
+    }
+
+    #[test]
+    fn what_has_no_window_is_heard_as_it_comes_from_its_beginning() {
+        let mut windows = Windows::none();
+        // One click of the assistant's voice, and nothing after it; and the sound of an application.
+        let (click, long) = (Sound::new(Player::local()), Sound::new(Player::from_afar()));
+        click.feed("spatipal-voice", &PIECE, 2);
+        windows.goes_round();
+        moment();
+        assert_eq!(heard(), (0.0, 0), "the room may not have seen its window yet");
+        windows.goes_round();
+        let mut loud = (0.0, 0);
+        until("it is heard", || {
+            loud = heard();
+            loud.0 > 0.0
+        });
+        assert_eq!(loud, (LOUD, 480));
+        // What was kept, and what comes after it, one behind the other.
+        for piece in 0..12 {
+            long.feed("remote.host.game", &PIECE, 2);
+            if piece % 5 == 4 {
+                windows.goes_round();
+            }
+        }
+        until("nothing of it waits", || long.is_handed_on());
+        assert_eq!(heard(), (LOUD, 12 * 480));
+    }
+
+    #[test]
+    fn what_comes_from_a_window_that_has_closed_is_not_heard() {
+        let mut windows = Windows::none();
+        let sound = Sound::new(Player::local());
+        windows.opens("remote.host.player", 1, 1.0);
+        windows.goes_round();
+        sound.feed("remote.host.player", &PIECE, 2);
+        assert_eq!(heard().1, 480);
+        windows.closes("remote.host.player");
+        windows.goes_round();
+        for _ in 0..50 {
+            sound.feed("remote.host.player", &PIECE, 2);
+        }
+        assert_eq!(heard(), (0.0, 0), "it was still on its way");
+        // It goes on, so it is no end of anything.
+        sound.feed("remote.host.player", &PIECE, 2);
+        assert_eq!(heard(), (LOUD, 480));
+
+        // A tab of SpatiMesh's comes under its window's sink. It is the same when that has gone already, and
+        // when it is then heard under its own name again.
+        let tab = Sound::new(Player::local());
+        for name in ["spatiand.window.2", "spatimesh-chromium"] {
+            tab.feed(name, &PIECE, 2);
+            windows.goes_round();
+            windows.goes_round();
+            until("nothing of it waits", || tab.is_handed_on());
+            tab.feed(name, &PIECE, 2);
+            assert_eq!(heard(), (0.0, 0), "{name}");
+        }
+        // Its next window, and nothing of what was not heard is heard there.
+        windows.opens("wl:7:1", 3, 1.0);
+        windows.goes_round();
+        tab.feed("spatiand.window.3", &PIECE, 2);
+        assert_eq!(heard().1, 480);
+    }
+
+    #[test]
+    fn no_more_is_kept_than_a_cushion_takes_and_that_is_the_newest() {
+        let mut windows = Windows::none();
+        let sound = Sound::new(Player::local());
+        // The room is held up for a second.
+        for piece in 0..100 {
+            let loud = if piece < 88 { LOUD } else { LOUD / 2.0 };
+            sound.feed("remote.host.player", &[(loud * 32768.0) as i16; 960], 2);
+        }
+        windows.opens("remote.host.player", 1, 1.0);
+        windows.goes_round();
+        until("it is at its window", || windows.came(1) == LOUD / 2.0);
+        assert_eq!(heard().1, 120 * 48);
+    }
+}

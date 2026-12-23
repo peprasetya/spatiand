@@ -42,6 +42,7 @@ mod dmabuf;
 mod environment;
 mod figure;
 mod gl;
+mod heard;
 mod icon;
 #[cfg(not(target_os = "macos"))]
 mod input_method;

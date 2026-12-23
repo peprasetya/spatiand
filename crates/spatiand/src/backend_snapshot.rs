@@ -4517,9 +4517,11 @@ impl SnapSound {
     }
 
     fn tick(&mut self, state: &mut crate::state::Spatiand) {
+        crate::heard::been_round();
         #[cfg(any(target_os = "macos", target_os = "android"))]
         if let Some((audio, awaiting)) = self.inner.as_mut() {
             crate::audio::place_window_sounds(state, audio, awaiting);
+            crate::audio::say_where_sounds_go(audio);
         }
         #[cfg(not(any(target_os = "macos", target_os = "android")))]
         let _ = state;

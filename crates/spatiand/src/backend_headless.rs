@@ -82,6 +82,7 @@ pub fn run(
             log::info!("headless: asked to stop");
             break;
         }
+        crate::heard::been_round();
         remotes.tick(&mut runtime.display_handle, &mut prefs, &mut shell);
         if let Some(control) = &control {
             control.serve(&mut runtime.state);

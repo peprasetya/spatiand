@@ -92,6 +92,8 @@ mod install;
 /// The phone's notifications on the room's card (`android::notices`).
 #[path = "../../spatiand/src/notices.rs"]
 mod notices;
+#[path = "../../spatiand/src/heard.rs"]
+mod heard;
 #[path = "../../spatiand/src/own.rs"]
 mod own;
 #[path = "../../spatiand/src/embed.rs"]
