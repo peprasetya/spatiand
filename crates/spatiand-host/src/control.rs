@@ -234,8 +234,10 @@ impl Control {
 }
 
 impl Drop for Control {
-    /// The host is at its end, and `restarting`, say, was said just now.
+    /// The host is at its end: nobody is answered any more, and whoever asks is hung up on at once, not left to
+    /// wait for the rest of what the host does then. `restarting`, say, was said just now, and is written first.
     fn drop(&mut self) {
+        (self.quick, self.long) = (sync_channel(0).1, sync_channel(0).1);
         let until = Instant::now() + LAST_WORDS;
         let served: Vec<_> = held(&self.clients.here).served.values().cloned().collect();
         for client in served {

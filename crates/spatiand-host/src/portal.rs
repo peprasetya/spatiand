@@ -1792,13 +1792,16 @@ const STANDARD_XML: &str = r#"  <interface name="org.freedesktop.DBus.Properties
 
 // --- the main loop's side ---
 
-/// The portal, as the main loop has it. Dropped, its thread answers whoever still waits, lets go of
-/// the name and ends, and that is waited for ([`LAST_WORDS`]).
+/// The portal, as the main loop has it. Told that the host ends ([`Portal::end`]), or dropped, its thread answers
+/// whoever still waits, lets go of the name and ends. That is waited for as this is dropped, [`LAST_WORDS`] from
+/// when it was told.
 pub struct Portal {
     waiting: Waiting,
     /// When the main loop last took one.
     taken: Option<Instant>,
     says: Says,
+    /// When it was told that the host ends.
+    told: Option<Instant>,
     /// Nothing comes here but the end, when the thread is done, whatever ended it.
     done: Receiver<()>,
 }
@@ -1828,7 +1831,7 @@ impl Portal {
                 }
             };
             std::thread::Builder::new().name("portal".into()).spawn(thread)?;
-            Ok(Portal { waiting, taken: None, says, done })
+            Ok(Portal { waiting, taken: None, says, told: None, done })
         };
         start().map_err(|e| log::warn!("portal: could not be started ({e})")).ok()
     }
@@ -1854,12 +1857,19 @@ impl Portal {
     pub fn look(&self) {
         self.says.say(Word::Look);
     }
+
+    /// The host ends: nothing that is asked for is opened any more, and whoever waits is told so, from now on.
+    pub fn end(&mut self) {
+        self.told.get_or_insert_with(Instant::now);
+        let _ = self.says.wake.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 impl Drop for Portal {
     fn drop(&mut self) {
-        let _ = self.says.wake.shutdown(std::net::Shutdown::Both);
-        let _ = self.done.recv_timeout(LAST_WORDS);
+        self.end();
+        let waited = self.told.map_or(Duration::ZERO, |told| told.elapsed());
+        let _ = self.done.recv_timeout(LAST_WORDS.saturating_sub(waited));
     }
 }
 
@@ -3838,8 +3848,15 @@ mod tests {
         let (portal, mut connect) = on_played_buses(nowhere(), Displays::none());
         let mut bus = connect("this bus", ":1.1");
         bus.asked("RequestName");
-        let held = ends(portal);
-        assert!((LAST_WORDS..LAST_WORDS + Duration::from_secs(2)).contains(&held), "{held:?}");
+        // Whatever else the host waits for at its end, it waits for that at the same time.
+        let mut portal = portal;
+        let (began, else_) = (Instant::now(), Duration::from_secs(2));
+        portal.end();
+        assert!(began.elapsed() < Duration::from_secs(1));
+        std::thread::sleep(else_);
+        ends(portal);
+        let held = began.elapsed();
+        assert!((LAST_WORDS..LAST_WORDS + else_).contains(&held), "{held:?}");
     }
 
     #[test]

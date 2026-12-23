@@ -1540,8 +1540,16 @@ fn run_host(
             host.running = false;
         }
     }
-    // The device, first: the links that wait there for a display are its own from here on, as nothing is
-    // opened here any more.
+    // Nobody is answered at the host's own socket from here on. An application's opener that asks there now, or
+    // has asked, opens its link here itself, at once.
+    drop(control);
+    // Whoever still waits for a link asked of the portal is told that it was not opened: nothing else would ever
+    // tell them. That may take a while, which goes on beside what follows.
+    if let Some(portal) = &mut portal {
+        portal.end();
+    }
+    // The device: the links that wait there for a display are its own from here on, as nothing is opened here any
+    // more.
     if let Some(net) = &net {
         net.stop();
     }
@@ -1549,8 +1557,7 @@ fn run_host(
     if let Some(minder) = &minder {
         minder.stop();
     }
-    // And whoever still waits for a link asked of the portal, that it was not opened: for as long as
-    // that takes, within a bound. Nothing else would ever tell them.
+    // The rest of what the portal still has to say, within a bound.
     drop(portal);
     Ok(())
 }

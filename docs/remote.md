@@ -1944,7 +1944,9 @@ eight times, one after the other. Then it waits for a reason to try: something h
 or on the system bus, or a device connects. Each is good for eight more. A failure in the host's own code
 for this costs the one message that it came of. The log says each of these. As the host stops, whoever
 waits for a link is told that it was not opened, before the name is let go of, and the host waits up to
-five seconds for that to have gone out.
+five seconds for that to have gone out, the second for the device to hang up being one of them. Whoever
+asks at the host's own socket is hung up on at once then, so an application's `xdg-open` opens its link
+itself.
 
 **A thread for sound** (`org.freedesktop.portal.Realtime`). Each of PipeWire's programs asks, as it
 starts, whether somebody has the portal's name. If nobody has, it asks RTKit for a real-time thread; if

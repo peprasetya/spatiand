@@ -3335,6 +3335,28 @@ def inside(work, folder, run, only):
             after = [places(link) for link in links]
             check("... when it is killed, which nobody is told -> nowhere, and so never twice", after == [in_no_place] * 2, after)
             rig.stop_room("opens")
+            # All that the host waits for at its end: a device that does not hang up when it is told (probe-session, as
+            # one built before there was the word), and a bus that stands still.
+            rig.start_host()
+            rig.launch_again("linker")
+            mark = rig.log_size(rig.host_log)
+            probe = rig.start_probe("--links")
+            rig.wait_log(rig.host_log, "the session opens links: those the applications here open go to it", 30, "the probe session", mark)
+            rig.buses.until_owned_by(rig.host.pid)
+            rig.buses.procs["bus"].send_signal(signal.SIGSTOP)
+            link, asked = url("host-stopping"), time.time()
+            rig.host.terminate()
+            time.sleep(0.3)
+            done_ = rig.run("linker", "host-stopping", ["xdg-open", link])
+            meanwhile = rig.host.poll() is None
+            rig.host.wait(timeout=20)
+            took = time.time() - asked
+            rig.buses.procs["bus"].send_signal(signal.SIGCONT)
+            check("a host stopped with a device that does not hang up and a bus that stands still -> it waits for both at once",
+                  4.5 < took < 5.8, round(took, 1))
+            check("... and a link that an application opens meanwhile -> opened on the host, without waiting for that",
+                  meanwhile and done_["rc"] == 0 and "the host hung up without an answer" in done_["stderr"] and places(link) == on_the_host, (meanwhile, done_, places(link)))
+            rig.stop_room(probe)
 
         # Over the whole run, sessions that ended with links they had among it.
         both = {link for r in rig.seen("device") for link in r["argv"] if "://" in link and rig.with_url("host", link)}
