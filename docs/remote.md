@@ -701,8 +701,9 @@ list of devices once.**
 **A device in the graph is not an open microphone in somebody's room.** The two questions stay
 separate. The source here is always present; the headset is only asked to *capture* while an
 application is actually recording, which is still what the graph watcher decides, and
-`remote_microphone = false` in the preferences means it never is at all. Silence costs 96 kB a
-second on a pipe inside one machine and nothing on the link.
+`remote_microphone = false` in the preferences means it never is at all. Silence costs 10 kB a
+second on a pipe inside one machine while an application records, nothing while none does, and
+nothing on the link.
 
 Nothing is left behind. `pw-cat` reads a pipe the host holds, so when the host goes the pipe
 closes and it leaves with it, rather than staying in the desktop's sound menu as a microphone
@@ -744,11 +745,17 @@ sound per second and not a byte more. Nothing drains it. The old arrangement mad
 as possible: a queue thirty-two deep on the host, sixteen on the Deck, and a `blocking_send`
 that would rather wait than lose anything.
 
-So both ends now throw sound away instead of falling behind. The host keeps its own reckoning
-of how much it has written that nobody has played yet and stops writing past sixty
-milliseconds of it; the Deck keeps four chunks, forty milliseconds, and drops the overflow
-rather than waiting on it. A gap in a sentence is easy to talk over. A voice half a second
-behind a face is not.
+So both ends now throw sound away instead of falling behind. The host looks at how much of what
+it has written the source has not taken yet and stops writing past sixty milliseconds of it; the
+Deck keeps four chunks, forty milliseconds, and drops the overflow rather than waiting on it. A
+gap in a sentence is easy to talk over. A voice half a second behind a face is not.
+
+**The host looks into the pipe, and does not reckon by the clock** (2026-12-23), as it did at
+first: a source that nobody records from takes nothing at all, and by the clock it was playing.
+The pipe filled with silence, 64 kB of it in seven seconds, or with the last half second of what
+was said as a recording ended; whoever recorded next heard that first, and the buddy behind it.
+Measured with a PipeWire of its own, spoken 0.2 and 0.4 s after the recording began: 490 and
+340 ms late, and 20 to 35 ms since. The silence goes only into a pipe that is empty.
 
 **It is Opus now, not samples.** Mono at 48 kHz raw is 768 kbit/s spent on one person talking,
 on the uplink, which is the direction with the least to spare; the same voice in Opus is about

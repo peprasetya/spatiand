@@ -39,10 +39,11 @@
 //! left behind would be a microphone in the desktop's sound menu that hears nothing.
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::os::fd::AsRawFd;
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use spatiand_stream::audio::RATE;
 
@@ -82,10 +83,16 @@ const QUEUE: usize = 8;
 /// runs at a quantum of 512 samples or less, about ten milliseconds. The delay was never in
 /// the audio graph. It was in the queue in front of it.
 ///
-/// So the writer keeps its own reckoning of how much it has put in that nobody has played
-/// yet, and when that passes this, it throws sound away instead of adding to it. Sixty
-/// milliseconds is enough to ride out ordinary jitter and short enough that a conversation
-/// does not feel like one held over a satellite.
+/// So the writer looks at how much of what it has put in is still there ([`Pipe::unread`]), and
+/// when that passes this, it throws sound away instead of adding to it. Sixty milliseconds is
+/// enough to ride out ordinary jitter and short enough that a conversation does not feel like
+/// one held over a satellite.
+///
+/// **It looks, and does not reckon by the clock** (2026-12-23): a source that nobody records from
+/// takes nothing at all, for as long as nobody does, and by the clock it was playing. The pipe
+/// filled with silence, or with the last half second of what was said as a recording ended, and
+/// whoever recorded next heard that first, and the buddy behind it for as long as he spoke: half
+/// a second late, measured with PipeWire 1.6.2, and 20 to 45 ms late since.
 const ALLOWANCE: Duration = Duration::from_millis(60);
 
 /// The one microphone, made when the host starts and lasting as long as it does.
@@ -225,18 +232,36 @@ fn open(rate: u32, channels: u16) -> Option<Live> {
     })
 }
 
-/// Keep the source fed: what the buddy said when there is any, silence when there is not,
-/// and nothing at all when what is already in front of it would be heard as delay.
-///
-/// `ahead` is how much has been written that the far end has not played yet, in bytes. It
-/// grows by every write and falls with the clock, because the far end plays in real time and
-/// at no other speed. See [`ALLOWANCE`] for why this is kept rather than trusting the pipe to
-/// push back.
-fn write(mut stdin: impl Write, waiting: &Receiver<Vec<u8>>, per_second: f64) {
+/// The way into the source.
+trait Pipe: Write {
+    /// How much of what was written the source has not taken, in bytes; also once it has ended.
+    fn unread(&self) -> usize;
+    /// Whether nobody holds the other end any more.
+    fn ended(&self) -> bool;
+}
+
+impl Pipe for ChildStdin {
+    fn unread(&self) -> usize {
+        let mut unread: libc::c_int = 0;
+        // SAFETY: this pipe's own descriptor, and the one number the call fills in.
+        unsafe { libc::ioctl(self.as_raw_fd(), libc::FIONREAD, &mut unread) };
+        unread as usize
+    }
+
+    fn ended(&self) -> bool {
+        let mut end = libc::pollfd { fd: self.as_raw_fd(), events: 0, revents: 0 };
+        // SAFETY: one descriptor, this pipe's own, and it is not waited for.
+        unsafe { libc::poll(&mut end, 1, 0) > 0 && end.revents & libc::POLLERR != 0 }
+    }
+}
+
+/// Keep the source fed: what the buddy said when there is any, silence when there is not and
+/// nothing is left in front of it, and nothing at all when what is already in front of it would
+/// be heard as delay. See [`ALLOWANCE`] for why this is looked at rather than trusting the pipe
+/// to push back.
+fn write(mut stdin: impl Pipe, waiting: &Receiver<Vec<u8>>, per_second: f64) {
     let silence = vec![0u8; SILENCE_BYTES];
-    let allowance = per_second * ALLOWANCE.as_secs_f64();
-    let mut ahead = 0.0f64;
-    let mut last = Instant::now();
+    let allowance = (per_second * ALLOWANCE.as_secs_f64()) as usize;
     let mut thrown_away = 0usize;
     let mut complained = false;
     loop {
@@ -246,9 +271,10 @@ fn write(mut stdin: impl Write, waiting: &Receiver<Vec<u8>>, per_second: f64) {
             // Nobody will ever send again: the microphone itself has been dropped.
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let now = Instant::now();
-        ahead = (ahead - now.duration_since(last).as_secs_f64() * per_second).max(0.0);
-        last = now;
+        if stdin.ended() {
+            return;
+        }
+        let ahead = stdin.unread();
         if ahead > allowance {
             // Late sound is worse than missing sound: a voice half a second behind a face is
             // harder to talk over than one with a gap in it.
@@ -262,11 +288,13 @@ fn write(mut stdin: impl Write, waiting: &Receiver<Vec<u8>>, per_second: f64) {
             }
             continue;
         }
-        let bytes = said.as_deref().unwrap_or(&silence);
+        let bytes = match said.as_deref() {
+            None if ahead > 0 => continue,
+            said => said.unwrap_or(&silence),
+        };
         if stdin.write_all(bytes).is_err() {
             return;
         }
-        ahead += bytes.len() as f64;
     }
 }
 
@@ -288,31 +316,21 @@ mod tests {
     fn a_quiet_link_still_feeds_the_device() {
         // Nothing to say, and the source is still written to -- which is what keeps it in the
         // graph for an application that has not started yet.
-        let (pcm, waiting) = sync_channel::<Vec<u8>>(QUEUE);
-        let written = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let sink = Recorder(written.clone());
-        let writer = std::thread::spawn(move || write(sink, &waiting, PER_SECOND));
-        std::thread::sleep(PATIENCE * 2);
-        drop(pcm);
-        writer.join().expect("the writer finished");
-        let written = written.lock().expect("nothing panicked");
-        assert!(!written.is_empty(), "silence was written");
-        assert!(written.iter().all(|b| *b == 0), "and it was silence");
+        let (written, looks) = with_nothing_said(|written| written);
+        assert_eq!(written, vec![0; SILENCE_BYTES * looks], "silence was written, at every look");
+    }
+
+    #[test]
+    fn silence_does_not_pile_up_before_a_source_that_nobody_records_from() {
+        // It takes nothing then, and all that lies in front of it is heard before the buddy is.
+        let (written, looks) = with_nothing_said(|_| 0);
+        assert!(looks > 1);
+        assert_eq!(written, vec![0; SILENCE_BYTES]);
     }
 
     #[test]
     fn what_the_buddy_says_is_written_whole_and_in_order() {
-        let (pcm, waiting) = sync_channel::<Vec<u8>>(QUEUE);
-        let written = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let sink = Recorder(written.clone());
-        let writer = std::thread::spawn(move || write(sink, &waiting, PER_SECOND));
-        pcm.send(vec![1, 2, 3, 4]).expect("the writer is there");
-        pcm.send(vec![5, 6]).expect("the writer is there");
-        // Well inside PATIENCE, so no silence can be mistaken for part of it.
-        std::thread::sleep(Duration::from_millis(20));
-        drop(pcm);
-        writer.join().expect("the writer finished");
-        assert_eq!(*written.lock().expect("nothing panicked"), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(said(&[&[1, 2, 3, 4], &[5, 6]], |written| written), [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
@@ -340,17 +358,8 @@ mod tests {
         // that plays one second per second, and every word after it would be a second late for
         // as long as the session lasted. What must come out the other side is the allowance
         // and not much more.
-        let (pcm, waiting) = sync_channel::<Vec<u8>>(QUEUE);
-        let written = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let sink = Recorder(written.clone());
-        let writer = std::thread::spawn(move || write(sink, &waiting, PER_SECOND));
         let chunk = vec![7u8; 1920];
-        for _ in 0..50 {
-            pcm.send(chunk.clone()).expect("the writer is there");
-        }
-        drop(pcm);
-        writer.join().expect("the writer finished");
-        let written = written.lock().expect("nothing panicked").len();
+        let written = said(&[chunk.as_slice(); 50], |_| 0).len();
         let allowance = (PER_SECOND * ALLOWANCE.as_secs_f64()) as usize;
         assert!(
             written <= allowance + chunk.len(),
@@ -359,15 +368,79 @@ mod tests {
         assert!(written > 0, "it must still write what it can play");
     }
 
-    struct Recorder(std::sync::Arc<Mutex<Vec<u8>>>);
+    /// A source that, of so many bytes written, has taken as many as `taken` says. By nobody's
+    /// clock: how busy this machine is makes no difference to it.
+    struct Takes<F> {
+        written: Vec<u8>,
+        looks: std::cell::Cell<usize>,
+        taken: F,
+        /// It ends once it has been looked at so often.
+        until: usize,
+    }
 
-    impl Write for Recorder {
+    impl<F: Fn(usize) -> usize> Write for &mut Takes<F> {
         fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("nothing panicked").extend_from_slice(buffer);
+            self.written.extend_from_slice(buffer);
             Ok(buffer.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    impl<F: Fn(usize) -> usize> Pipe for &mut Takes<F> {
+        fn unread(&self) -> usize {
+            self.looks.set(self.looks.get() + 1);
+            self.written.len() - (self.taken)(self.written.len())
+        }
+        fn ended(&self) -> bool {
+            self.looks.get() == self.until
+        }
+    }
+
+    /// What a source is given of these pieces, all of them there when the writer first looks.
+    fn said(pieces: &[&[u8]], taken: impl Fn(usize) -> usize) -> Vec<u8> {
+        let (pcm, waiting) = sync_channel(pieces.len());
+        for piece in pieces {
+            pcm.send(piece.to_vec()).unwrap();
+        }
+        drop(pcm);
+        let mut source = Takes { written: Vec::new(), looks: 0.into(), taken, until: usize::MAX };
+        write(&mut source, &waiting, PER_SECOND);
+        source.written
+    }
+
+    /// What it is given while nobody says anything, and how often it was looked at.
+    fn with_nothing_said(taken: impl Fn(usize) -> usize) -> (Vec<u8>, usize) {
+        let (_pcm, waiting) = sync_channel(QUEUE);
+        let mut source = Takes { written: Vec::new(), looks: 0.into(), taken, until: 4 };
+        write(&mut source, &waiting, PER_SECOND);
+        (source.written, source.looks.into_inner())
+    }
+
+    #[test]
+    fn what_a_program_has_not_taken_is_read_from_its_pipe() {
+        // It takes nothing, as the source does while nobody records from it.
+        let mut child = Command::new("sleep").arg("60").stdin(Stdio::piped()).spawn().expect("sleep");
+        let mut stdin = child.stdin.take().expect("piped");
+        assert_eq!((stdin.unread(), stdin.ended()), (0, false));
+        stdin.write_all(&[1, 2, 3]).expect("it is there");
+        assert_eq!((stdin.unread(), stdin.ended()), (3, false));
+        child.kill().expect("it is still running");
+        child.wait().expect("it is this one's");
+        // What another test starts in this moment has the other end as well, until it is the program.
+        until(|| stdin.ended());
+        assert_eq!(stdin.unread(), 3);
+    }
+
+    /// Something this machine does in its own time: waited for, however busy it is, within reason.
+    fn until(done: impl Fn() -> bool) {
+        for _ in 0..6000 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("it did not happen");
     }
 }
