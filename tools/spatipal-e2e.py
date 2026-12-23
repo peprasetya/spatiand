@@ -1880,22 +1880,39 @@ def main():
             same, story, other = "what is the capital of France", "tell me a long story please", "something else entirely now"
             b_ready, a_asked, a_told, a_story, b_other = (mark("twodevices", w) for w in ("b-ready", "a-asked", "a-told", "a-story", "b-other"))
             host = lambda: host_log("maple")
+            # **The first device's voice stops with its story cut** (the review of round 3B, 2026-12-23:
+            # a phone whose story the desk's request cut spoke 15 more sentences of it, 40 s, over the
+            # desk's answer). Its voice is on, and from the story on the stand-ins' speech is held, so
+            # that what it was given to say waits there; let go once the second's request is answered,
+            # what was still to be said of the story would be said then.
+            story_later = ("It walked far", "It talked a lot", "It sang at night")
+            b_context = {}
+
+            def a_said():
+                return [l for l in open(os.path.join(out, "twodevices-a-spatipal.log"), errors="replace").read().splitlines() if "voice: sentence" in l]
             # (Both devices' stand-ins answer alike: the shared settings are kept in step through
             # the host, and the AI settings written last -- either room's -- name the one asked.)
-            both_say = [("capital of France", lambda m: [("text", "Paris."), ("sleep", 2), ("text", " Since long ago.")]), ("long story", lambda m: [("text", "Once upon a time"), ("sleep", 12), ("text", " the end.")]),
+            both_say = [("capital of France", lambda m: [("text", "Paris."), ("sleep", 2), ("text", " Since long ago.")]), ("long story", lambda m: [("text", "Once upon a time there was a pal. It walked far. It talked a lot. It sang at night."), ("sleep", 12), ("text", " The end.")]),
                        ("something else", lambda m: [("text", "Something else, then.")])]
 
             def second(c):
                 threading.Thread(target=lambda: run("twodevices-b", start + [f"waitfor:{a_asked}"] + talk(same, 0)[:-1] + [f"waitfor:{a_story}"] + talk(other, 0)[:-1] + [f"waitfor:{b_other}", "window:Spati", f"dump:{p('twodevices-b', 'after')}"],
-                                                    by_words=both_say, environment=side, settings={"continue_hours": 4}), daemon=True).start()
+                                                    by_words=both_say, environment=side, settings={"continue_hours": 4}, during=b_context.update), daemon=True).start()
                 b_log = os.path.join(out, "twodevices-b-spatipal.log")
                 mark_when(b_ready, lambda: os.path.exists(b_log) and "holds the session" in open(b_log, errors="replace").read())
                 mark_when(a_asked, lambda: host().count("pal: asked from") >= 1)
                 mark_when(a_told, lambda: "heard by both, asked once" in host() and answer_kept(c["shared"], same))
-                mark_when(a_story, lambda: host().count("first words") >= 2)
+                for stand_in in (c["hemera"], b_context.get("hemera")):
+                    if stand_in:
+                        stand_in.speech_stalled = True
+                # (Its story begun in its voice: the second's request comes over it.)
+                mark_when(a_story, lambda: host().count("first words") >= 2 and any("Once upon a time there was a pal" in l for l in a_said()))
                 mark_when(b_other, lambda: answer_kept(c["shared"], other))
-            run("twodevices-a", start + [f"waitfor:{b_ready}"] + talk(same, 0)[:-1] + [f"waitfor:{a_told}"] + talk(story, 0)[:-1] + [f"waitfor:{b_other}", "wait:1", "window:Spati", f"dump:{p('twodevices-a', 'after')}"],
-                by_words=both_say, environment=side, settings={"continue_hours": 4}, during=second)
+                for stand_in in (c["hemera"], b_context.get("hemera")):
+                    if stand_in:
+                        stand_in.release.set()
+            run("twodevices-a", start + [f"waitfor:{b_ready}"] + talk(same, 0)[:-1] + [f"waitfor:{a_told}"] + talk(story, 0)[:-1] + [f"waitfor:{b_other}", "wait:3", "window:Spati", f"dump:{p('twodevices-a', 'after')}"],
+                by_words=both_say, environment=side, settings={"continue_hours": 4, "spoken": True}, during=second)
             # (The second room runs on as long as its steps: waited for here.)
             began = time.time()
             while "twodevices-b" not in results and time.time() - began < 120:
@@ -1907,6 +1924,9 @@ def main():
             check(f"twodevices: the model was asked them once ({len(asked_same)})", len(asked_same) == 1)
             check("twodevices: the second device was told its turn was over", "a turn of the host's is over with nothing of it" in b["pal"])
             check("twodevices: the first device, its story cut by the second's request, was told so", "a turn of the host's is over with nothing of it" in a["pal"])
+            a_spoken = [l.split(": ", 1)[-1][-40:] for l in a_said()]
+            check(f"twodevices: and its voice stopped: nothing more of the story said ({a_spoken})",
+                  any("Once upon a time there was a pal" in l for l in a_spoken) and not any(w in l for l in a_spoken for w in story_later))
             check(f"twodevices: the second's request answered ({[c for c in kept_said(hosts['maple']['shared']) if any(s.get('text') == other for s in c)][:1]})", answer_kept(hosts["maple"]["shared"], other))
         finally:
             for name in list(hosts):

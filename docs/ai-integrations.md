@@ -1948,8 +1948,14 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
 - **Two devices that hear the buddy at once**: the same words from another device within 5 s of a
   turn's asking are asked once; that device is told its turn is over and shown the chat. A request
   from one device that cuts another's turn tells that device its turn is over (`Told::Done` of
-  nothing): it stayed "answering", and its Stop then stopped the other's answer. A Stop counts
-  only from the turn's own device, and never stops a scheduled task.
+  nothing): it stayed "answering", and its Stop then stopped the other's answer. **It is quieted
+  first** -- hushed, its tone and its waiting for the model ended, as a Stop there would
+  (`State::quiet`) --, and so is a device whose chat another deletes while it answers in it: a
+  phone whose story the desk's request cut spoke 15 more sentences of it over the desk's answer
+  (12-23). The buddy's own words at a device hush every other device (`Down::Hush`): one still
+  saying an answer that was whole went on under the new one. Not a turn of the window's own,
+  which quiets only the answer it cuts, nor the same words heard by both. A Stop counts only from
+  the turn's own device, and never stops a scheduled task.
 - **A deleted chat stays deleted**: to a host that can, the device says `Up::Forget` -- an answer
   being given in it is stopped and kept nowhere (stopped with `Up::Stop`, what there was of it was
   kept, its file written again, and the chat came back on every device), its file is deleted on the

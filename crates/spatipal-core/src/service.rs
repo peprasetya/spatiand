@@ -272,6 +272,18 @@ impl State {
         self.tell(link, Down::Told { tag, told: Told::Done(Said::default()) });
     }
 
+    /// **What the device `link` was saying stops**: its voice is hushed, and its thinking tone and
+    /// its waiting for the model end -- as a Stop pressed there ends them (the review of round 3B,
+    /// 2026-12-23). A turn's voice is told only to the turn's device, so one whose turn another
+    /// device ended was told nothing more: a phone whose story the desk's request cut spoke 15 more
+    /// sentences of it, 40 s, over the desk's answer, and a tone on would have played on. (Before
+    /// it is told its turn is over: a device takes a tone or a wait only of its own turn.)
+    fn quiet(&self, link: u64) {
+        self.tell(link, Down::Thinking { on: false });
+        self.tell(link, Down::Generating { on: false });
+        self.tell(link, Down::Hush);
+    }
+
     /// A routed turn goes on where it was asked (`brain::Routing`): its question is kept in the
     /// chat's file now -- after whatever another device said in it meanwhile -- and the other
     /// devices are shown it. Nothing when it is kept already.
@@ -316,8 +328,9 @@ impl State {
                 }
                 None => {
                     self.keep(a.chat, said);
-                    // (After the chat it is shown, which holds its question.)
+                    // (After the chat it is shown, which holds its question; quiet first.)
                     if by.is_some_and(|by| by != link) {
+                        self.quiet(link);
                         self.release(link, tag);
                     }
                 }
@@ -334,6 +347,7 @@ impl State {
                 routing.stays();
             }
             if by.is_some_and(|by| by != a.link) {
+                self.quiet(a.link);
                 self.release(a.link, a.tag);
             }
         }
@@ -659,10 +673,23 @@ impl Service {
                 // the request -- what falls due while it is sorted goes there.
                 state.active = Some(link);
                 // Asked over an answer, from here or another device: that one ends as it is, and
-                // another device whose turn it was is told so.
+                // another device whose turn it was is told so, quiet (`State::quiet`).
+                let quieted = state.answering.as_ref().filter(|a| a.task.is_none() && a.link != link).map(|a| a.link);
                 if state.answering.is_some() {
                     self.brain.stop();
                     state.cut(Some(link));
+                }
+                // **The buddy's own words here end what any other device is saying** (the review of
+                // round 3B, 2026-12-23): one still saying an answer that was whole went on under this
+                // one's answer -- on one device the next answer waits for the voice, two devices
+                // cannot wait for each other. Not for a turn of the window's own, which is not the
+                // buddy's: it ends only the answer it cuts (above); nor for the same words heard by
+                // both (before), which the other device's answer is the answer to.
+                if !own {
+                    let others: Vec<u64> = state.links.keys().copied().filter(|l| *l != link && Some(*l) != quieted).collect();
+                    for other in others {
+                        state.tell(other, Down::Hush);
+                    }
                 }
                 let Some(question) = chat.said.pop() else { return };
                 // Gone on with from another device meanwhile: the question is added to that.
@@ -1988,5 +2015,163 @@ mod tests {
         });
         assert_eq!(line, "Done again: wrote \u{201c}desk\u{201d}");
         let _ = std::fs::remove_dir_all(memory.folder());
+    }
+
+    impl Device {
+        /// What reaches its voice, in order -- hushed, its tone or its waiting for the model
+        /// switched, a sentence to say -- until `end` picks a message, which is the last ("end").
+        fn voice_until(&self, end: impl Fn(&Down) -> bool) -> Vec<String> {
+            let heard = std::cell::RefCell::new(Vec::new());
+            self.until(|d| {
+                match d {
+                    Down::Hush => heard.borrow_mut().push("hush".to_string()),
+                    Down::Thinking { on } => heard.borrow_mut().push(format!("thinking {on}")),
+                    Down::Generating { on } => heard.borrow_mut().push(format!("generating {on}")),
+                    Down::Say { text } => heard.borrow_mut().push(format!("say {text}")),
+                    _ => {}
+                }
+                end(d).then_some(())
+            });
+            let mut heard = heard.into_inner();
+            heard.push("end".into());
+            heard
+        }
+
+        /// Whether it is hushed within `long`; what else comes is passed over (and the room
+        /// answered).
+        fn hushed_within(&self, long: Duration) -> bool {
+            let until = Instant::now() + long;
+            loop {
+                match self.got.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(Down::Hush) => return true,
+                    Ok(Down::Room { id, .. }) => self.service.heard(self.link, Up::Room { id, answer: "{}".into() }),
+                    Ok(_) => {}
+                    Err(_) => return false,
+                }
+            }
+        }
+    }
+
+    /// [`ask`], as one of the window's own turns (`Ask::own`): not the buddy's words.
+    fn ask_own(tag: u64, chat: &Chat, text: &str, server: &str) -> Up {
+        let Up::Ask(mut asked) = ask(tag, chat, text, server) else { unreachable!() };
+        asked.own = true;
+        Up::Ask(asked)
+    }
+
+    /// A story of many sentences, a piece every 200 ms: what a device is still saying when
+    /// another asks; what is asked about seven times eight is answered at once.
+    fn storyteller() -> String {
+        stand_in_replies(|body| match last_said(body) {
+            said if said.contains("seven times eight") => Reply::Events(vec![(0, words("Fifty-six."))]),
+            said if said.contains("short story") => Reply::Events(vec![(0, words("Once upon a time. The end."))]),
+            _ => Reply::Events(std::iter::once((0, words("Once upon a time there was a pal. It walked far. "))).chain((0..30).map(|_| (200, words("It went on. ")))).collect()),
+        })
+        .0
+    }
+
+    /// Whether what reached a device's voice ends what it was saying of a turn cut elsewhere --
+    /// its voice hushed, its tone and its waiting for the model ended -- before the turn's end.
+    fn quieted(heard: &[String]) -> bool {
+        let end = heard.iter().position(|h| h == "end").unwrap_or(heard.len());
+        ["hush", "thinking false", "generating false"].iter().all(|w| heard[..end].iter().any(|h| h == w))
+    }
+
+    /// **A device whose answer another device's request cuts stops speaking** (the review of round
+    /// 3B, 2026-12-23: a phone whose story the desk's request cut spoke 15 more sentences of it,
+    /// 40 s, over the desk's answer; a tone still on would have played on). A host tells a turn's
+    /// voice only to the turn's device: told that its turn was over, the phone was never told to be
+    /// quiet. Now its voice is hushed and its tone and its waiting for the model end -- as a Stop
+    /// pressed there ends them -- before it is told its turn is over.
+    #[test]
+    fn a_device_whose_answer_another_devices_request_cuts_stops_speaking() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = storyteller();
+        let phone = Device::attach(&service, "phone");
+        let desk = Device::attach(&service, "desk");
+        service.heard(phone.link, ask(1, &Chat::new(), "tell me a long story please", &server));
+        phone.until(|d| matches!(d, Down::Say { .. }).then_some(()));
+        service.heard(desk.link, ask(2, &Chat::new(), "what is seven times eight", &server));
+        let heard = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(said) } if said.text.is_empty()));
+        assert!(quieted(&heard), "{heard:?}");
+        assert_eq!(desk.done(), "Fifty-six.");
+        assert!(!phone.got.try_iter().any(|d| matches!(d, Down::Say { .. })), "more of the story was sent to the phone");
+    }
+
+    /// **The buddy's words at one device end what another is still saying of an answer that is
+    /// whole** (the same run: the phone went on with its story while the desk said its answer --
+    /// the two voices heard at once). On one device the next answer waits for the voice; two
+    /// devices cannot wait for each other.
+    #[test]
+    fn a_device_still_saying_a_whole_answer_is_hushed_when_the_buddy_asks_at_another() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = storyteller();
+        let phone = Device::attach(&service, "phone");
+        let desk = Device::attach(&service, "desk");
+        service.heard(phone.link, ask(1, &Chat::new(), "tell me a short story please", &server));
+        assert_eq!(phone.done(), "Once upon a time. The end.");
+        service.heard(desk.link, ask(2, &Chat::new(), "what is seven times eight", &server));
+        assert!(phone.hushed_within(Duration::from_secs(3)), "the phone was not hushed");
+        assert_eq!(desk.done(), "Fifty-six.");
+    }
+
+    /// **The same words heard by both hush nothing of the answer to them**: the device answering is
+    /// answering what the other asked too.
+    #[test]
+    fn the_same_words_heard_by_both_hush_nothing_of_the_answer_to_them() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let (server, _) = stand_in_replies(|_| Reply::Events(vec![(0, words("Paris. ")), (600, words("Since long ago."))]));
+        let deck = Device::attach(&service, "deck");
+        let mac = Device::attach(&service, "mac");
+        service.heard(deck.link, ask(1, &Chat::new(), "What is the capital of France?", &server));
+        deck.until(|d| matches!(d, Down::Told { tag: 1, told: Told::Text(_) }).then_some(()));
+        service.heard(mac.link, ask(5, &Chat::new(), "what is the capital of France", &server));
+        let heard = deck.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(_) }));
+        assert!(!heard.iter().any(|h| h == "hush") && heard.iter().any(|h| h == "say Since long ago."), "{heard:?}");
+    }
+
+    /// **A turn of the window's own hushes only the answer it cuts**: not the buddy's words, it
+    /// leaves another device saying the rest of an answer that is whole -- the buddy may be
+    /// listening to it.
+    #[test]
+    fn a_turn_of_the_windows_own_hushes_only_the_answer_it_cuts() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = storyteller();
+        let phone = Device::attach(&service, "phone");
+        let desk = Device::attach(&service, "desk");
+        let ready = "(The picture you began is ready: /made-up/bay.png. Look at it.)";
+        service.heard(phone.link, ask(1, &Chat::new(), "tell me a long story please", &server));
+        phone.until(|d| matches!(d, Down::Say { .. }).then_some(()));
+        service.heard(desk.link, ask_own(2, &Chat::new(), ready, &server));
+        let heard = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(said) } if said.text.is_empty()));
+        assert!(quieted(&heard), "{heard:?}");
+        desk.done();
+        // Whole on the phone, its voice still going: a turn of the desk's own leaves it.
+        service.heard(phone.link, ask(3, &Chat::new(), "tell me a short story please", &server));
+        assert_eq!(phone.done(), "Once upon a time. The end.");
+        service.heard(desk.link, ask_own(4, &Chat::new(), ready, &server));
+        assert!(!phone.hushed_within(Duration::from_millis(1500)), "a turn of the desk's own hushed the phone");
+        desk.done();
+    }
+
+    /// **A device whose answer another device ends by deleting its chat stops speaking** too: the
+    /// answer is for a chat that is no more, as when it is deleted where it is said.
+    #[test]
+    fn a_device_whose_chat_another_device_deletes_while_it_answers_stops_speaking() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = storyteller();
+        let phone = Device::attach(&service, "phone");
+        let desk = Device::attach(&service, "desk");
+        let chat = Chat::new();
+        service.heard(phone.link, ask(1, &chat, "tell me a long story please", &server));
+        phone.until(|d| matches!(d, Down::Say { .. }).then_some(()));
+        service.heard(desk.link, Up::Forget { id: chat.id.clone() });
+        let heard = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(said) } if said.text.is_empty()));
+        assert!(quieted(&heard), "{heard:?}");
     }
 }
