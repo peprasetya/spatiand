@@ -30,9 +30,14 @@ use crate::store::{Chat, Settings};
 ///   that reads it ([`DEVICE_CAN`]).
 pub const CAN: &[&str] = &["route", "forget", "reply"];
 
-/// What a device of this build reads that the first builds did not, as its [`Up::Hello`] says:
-/// `reply`, [`Down::Reply`]. A device that does not say so is answered with a [`Down::Notice`].
-pub const DEVICE_CAN: &[&str] = &["reply"];
+/// What a device of this build does that the first builds did not, as its [`Up::Hello`] says:
+///
+/// - `reply`: it reads [`Down::Reply`]; one that does not say so is answered with a
+///   [`Down::Notice`];
+/// - `hush`: a [`Down::Hush`] while it says nothing takes nothing from what it is hearing, and
+///   opens no time in which its name is not needed (it did both, 2026-12-23). Only such a device
+///   is hushed whenever the buddy asks at another; any is, when that cuts its own answer.
+pub const DEVICE_CAN: &[&str] = &["reply", "hush"];
 
 /// A turn asked of the host: what [`crate::brain::Turn`] is on a device, and the chat whole --
 /// the host may not have it yet.

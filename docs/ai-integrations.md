@@ -1957,6 +1957,13 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   saying an answer that was whole went on under the new one. Not a turn of the window's own,
   which quiets only the answer it cuts, nor the same words heard by both. A Stop counts only from
   the turn's own device, and never stops a scheduled task.
+- **A hushed device's conversation is over**: it is one conversation, and it is at the device the
+  buddy asked. What is said near the others needs its name, as after something typed there
+  (`Conversation::typed`). A hush while a device says nothing -- most say nothing just then --
+  was taken for its voice having just been heard: its ears let go what they were hearing (the
+  phone lost a question so), and for eight seconds talk near it needed no name (12-23). Its voice
+  is quiet since when it was now, and a device says so in its hello (`hush`): one that does not is
+  hushed only when its own answer is cut.
 - **A deleted chat stays deleted**: to a host that can, the device says `Up::Forget` -- an answer
   being given in it is stopped and kept nowhere (stopped with `Up::Stop`, what there was of it was
   kept, its file written again, and the chat came back on every device), its file is deleted on the

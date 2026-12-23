@@ -1495,7 +1495,14 @@ impl Pal {
                 }
                 Down::Generating { on } if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == from) => self.voice.set_generating(on),
                 Down::Say { .. } | Down::Thinking { .. } | Down::Generating { .. } => log::debug!("a host spoke of no turn of this device's: not taken"),
-                Down::Hush => self.voice.hush(),
+                // The buddy asked at another device (or deleted there the chat this one was
+                // answering in): what is being said here ends, **and so does the conversation** --
+                // it is one, and it is there now. What is said near this device after needs its
+                // name, as after something typed here: talk in the room is not for it (12-23).
+                Down::Hush => {
+                    self.voice.hush();
+                    self.conversation.typed();
+                }
                 Down::Services { shown } => {
                     self.services = shown;
                     self.dirty = true;
@@ -1988,6 +1995,9 @@ impl Pal {
                 self.let_go();
                 self.held = None;
                 self.voice.hush();
+                // The buddy is here: in a conversation of voices their next words need no name,
+                // stopped while it was speaking or while it was thinking.
+                self.conversation.touch();
             }
             Want::Settings => {
                 self.ui.page = Page::Settings;

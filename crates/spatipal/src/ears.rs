@@ -1378,6 +1378,68 @@ mod tests {
         assert!(told.len() == 1 && told[0] > 6.0 && told[0] < 6.9, "the buddy began at 6.0 s; told at {told:?} s");
     }
 
+    /// **Told to be quiet while it says nothing, its ears go on hearing** (2026-12-23): a host
+    /// hushes every other device when the buddy asks at one, and the phone let go the question it
+    /// was hearing -- taken, for a third of a second, for its own voice.
+    #[test]
+    fn a_hush_while_it_says_nothing_loses_nothing_of_what_is_being_heard() {
+        use std::io::Write;
+        let voice = Voice::to_nobody();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let microphone = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+        let (said_tx, said_rx) = channel();
+        let ears = {
+            let voice = voice.clone();
+            std::thread::spawn(move || cut(microphone, voice, Arc::new(Conversation::new()), Arc::new(AtomicBool::new(false)), said_tx, None))
+        };
+        // The buddy speaks from 0.5 s to 3 s, and it is hushed at 1.5 s.
+        let buddy = SimulatedRoom::voice(2.5, 120.0, 5, RATE);
+        let piece = RATE as usize / 50;
+        let started = Instant::now();
+        let mut seed = 99u32;
+        for k in 0..5 * 50 {
+            if let Some(wait) = (started + Duration::from_millis(k * 20 + 20)).checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+            if k == 75 {
+                voice.hush_and_wait();
+            }
+            let mut bytes = Vec::with_capacity(piece * 2);
+            for i in k as usize * piece..(k as usize + 1) * piece {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.002;
+                let s = noise + i.checked_sub(RATE as usize / 2).and_then(|j| buddy.get(j)).map_or(0.0, |w| w * 0.9);
+                bytes.extend_from_slice(&((s * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes());
+            }
+            writer.write_all(&bytes).unwrap();
+        }
+        drop(writer);
+        ears.join().unwrap();
+        let (mut phrases, mut gone) = (Vec::new(), 0);
+        for said in said_rx.try_iter() {
+            match said {
+                Said::Phrase { samples, .. } => phrases.push(samples.len() as f32 / RATE as f32),
+                Said::Gone => gone += 1,
+                _ => {}
+            }
+        }
+        assert!(gone == 0 && phrases.len() == 1 && phrases[0] > 2.2, "let go {gone} times, heard {phrases:?} s of 2.5 s");
+    }
+
+    /// Nor does it open any time in which its name is not needed: the conversation goes by what
+    /// was heard of its voice, and nothing was. (And a host's hush ends it: `Down::Hush`.)
+    #[test]
+    fn a_hush_while_it_says_nothing_opens_no_time_without_its_name() {
+        let voice = Voice::to_nobody();
+        let conversation = Conversation::new();
+        conversation.named();
+        let until = conversation.open_until(&voice);
+        assert!(until.is_some());
+        std::thread::sleep(Duration::from_millis(50));
+        voice.hush_and_wait();
+        assert_eq!(conversation.open_until(&voice), until);
+    }
+
     #[test]
     fn a_follow_up_counts_from_when_it_began() {
         let voice = Voice::silent();

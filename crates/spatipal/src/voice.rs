@@ -360,6 +360,44 @@ impl Voice {
         Voice { lines, sounds, shared }
     }
 
+    /// A voice with its player running, into a room where nobody hears it, for tests: what a hush
+    /// and a sentence's sound do to when it was last heard ([`Voice::hush_and_wait`],
+    /// [`Voice::sound_of`]).
+    #[cfg(test)]
+    pub fn to_nobody() -> Voice {
+        struct Nobody;
+        impl Outlet for Nobody {
+            fn push(&mut self, _: &[f32]) {}
+            fn clear(&mut self) {}
+        }
+        let (sounds, heard) = channel::<Sound>();
+        let voice = Voice { sounds, ..Voice::unheard(true) };
+        let shared = voice.shared.clone();
+        std::thread::spawn(move || play_into(Nobody, heard, shared));
+        voice
+    }
+
+    /// For tests, of [`Voice::to_nobody`]: hushed, and the player has taken it.
+    #[cfg(test)]
+    pub fn hush_and_wait(&self) {
+        let (taken, wait) = channel();
+        self.set_waker(move || {
+            let _ = taken.send(());
+        });
+        self.hush();
+        wait.recv_timeout(Duration::from_secs(20)).expect("the player takes a hush");
+        self.set_waker(|| {});
+    }
+
+    /// For tests, of [`Voice::to_nobody`]: a sentence's sound, `seconds` long, comes to the player.
+    #[cfg(test)]
+    pub fn sound_of(&self, seconds: f32) {
+        let cut = self.shared.cuts.load(Ordering::Relaxed);
+        for sound in [Sound::Begin(seconds, cut), Sound::Pcm(vec![3000; (seconds * SPEECH_RATE as f32) as usize], cut), Sound::End(cut)] {
+            self.sounds.send(sound).expect("a player");
+        }
+    }
+
     /// For tests: a line waiting to be said -- busy, and nothing heard -- or none.
     #[cfg(test)]
     pub fn pretend_waiting(&self, waiting: bool) {
@@ -595,18 +633,40 @@ fn spoken_form(text: &str) -> String {
     said.replace(['*', '`', '#', '_'], "").replace("\u{2014}", ", ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Where the player's sound goes: into the room, or nowhere, in a test.
+trait Outlet {
+    /// Mono samples at the speech's rate, heard after what was pushed before.
+    fn push(&mut self, samples: &[f32]);
+    /// What was pushed and is not on its way yet is not heard.
+    fn clear(&mut self);
+}
+
+impl Outlet for spatiand_media::Stream {
+    fn push(&mut self, samples: &[f32]) {
+        spatiand_media::Stream::push(self, samples, 1, SPEECH_RATE);
+    }
+
+    fn clear(&mut self) {
+        spatiand_media::Stream::clear(self);
+    }
+}
+
 fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
     let group = spatiand_media::SoundGroup::keyed(SOUND_KEY);
-    let mut stream = match spatiand_media::Stream::open_in(&group, 1) {
-        Ok(s) => s,
+    match spatiand_media::Stream::open_in(&group, 1) {
+        Ok(stream) => play_into(stream, heard, shared),
         Err(e) => {
             log::warn!("voice: no way to be heard: {e}");
             for _ in heard {}
-            return;
         }
-    };
-    // The moment the sound handed over so far will have been heard by.
-    let mut heard_by = Instant::now();
+    }
+}
+
+/// The player, for as long as something may still be said.
+fn play_into(mut stream: impl Outlet, heard: Receiver<Sound>, shared: Arc<Shared>) {
+    // The moment the sound handed over so far will have been heard by; the voice's beginning while
+    // nothing has been.
+    let mut heard_by = shared.epoch;
     let mut next_tone = Instant::now();
     let seconds_of = |n: usize| n as f32 / SPEECH_RATE as f32;
     // What has come and not been handed over; whether it is being held to let more come.
@@ -663,7 +723,12 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
                 // Not even what the room has yet to play.
                 waiting.clear();
                 stream.clear();
-                heard_by = Instant::now();
+                // **Quiet already, it stays quiet since when it was** (2026-12-23): a host hushes
+                // every other device when the buddy asks at one, and a device that was saying
+                // nothing was taken for just heard. Its ears let go what they were hearing, as
+                // its own voice -- the phone lost a question so -- and its conversation opened
+                // again: eight seconds in which talk in the room needed no name.
+                heard_by = heard_by.min(Instant::now());
                 // And what the room dropped was not heard: kept as played, the canceller took
                 // away an echo that never came -- "the canceller went wrong (4.5 dB added)" after
                 // each interruption on the owner's Mac, 2026-11-19 -- and started again from
@@ -692,7 +757,7 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
                 if heard_by < now {
                     heard_by = now;
                 }
-                stream.push(&slice, 1, SPEECH_RATE);
+                stream.push(&slice);
                 shared.played.lock().unwrap().push(heard_by, &slice, SPEECH_RATE);
                 if let Some(ended) = shared.mark.lock().unwrap().take() {
                     log::info!("voice: first sound {:.2} s after the buddy stopped speaking", ended.elapsed().as_secs_f32());
@@ -717,7 +782,7 @@ fn play(heard: Receiver<Sound>, shared: Arc<Shared>) {
         }
         if waiting.is_empty() && shared.thinking.load(Ordering::Relaxed) && shared.waiting.load(Ordering::Relaxed) == 0 && now >= next_tone && now >= heard_by {
             let tone = thinking_tone();
-            stream.push(&tone, 1, SPEECH_RATE);
+            stream.push(&tone);
             // Not kept with what it says: the tone is not its voice, and nothing is spoken over
             // it. Kept, the buddy could "speak over" a model thinking -- a key's click, under the
             // tone's echo (a pure tone, which repeats as a voice does), was taken for them -- the
@@ -850,6 +915,40 @@ mod tests {
         *voice.shared.saying.lock().unwrap() = Some(saying.clone());
         voice.hush();
         assert!(saying.cancelled());
+    }
+
+    /// **A hush while it says nothing is not its being heard** (2026-12-23): it is quiet since when
+    /// it was -- since never, if it never spoke. Cut while it is heard, it is quiet from then.
+    #[test]
+    fn a_hush_while_it_says_nothing_is_not_its_being_heard() {
+        let soon = |what: &str, done: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !done() {
+                assert!(began.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let voice = Voice::to_nobody();
+        // (Its first moments count as busy, whatever it says.)
+        soon("busy from its beginning", &|| !voice.busy());
+        voice.hush_and_wait();
+        assert!(!voice.busy() && voice.quiet_at().is_none(), "never heard, and hushed: quiet since {:?} after its beginning", voice.quiet_at().map(|at| at - voice.shared.epoch));
+        // Something said, and heard out.
+        voice.sound_of(0.4);
+        soon("never heard", &|| voice.speaking());
+        soon("never heard out", &|| !voice.busy());
+        let quiet = voice.quiet_at();
+        voice.hush_and_wait();
+        assert!(!voice.busy(), "hushed when it had been heard out, it is busy again");
+        assert_eq!(voice.quiet_at(), quiet);
+        // Cut in the middle of what it says.
+        voice.sound_of(30.0);
+        soon("not heard", &|| voice.speaking());
+        let cut = Instant::now();
+        voice.hush_and_wait();
+        assert!(!voice.speaking(), "cut, and still heard");
+        let quiet = voice.quiet_at().unwrap();
+        assert!(quiet + Duration::from_millis(5) >= cut && quiet <= Instant::now(), "quiet {:?} after it was cut", quiet.saturating_duration_since(cut));
     }
 
     #[test]

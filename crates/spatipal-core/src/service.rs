@@ -45,6 +45,13 @@ struct Link {
     can: Vec<String>,
 }
 
+impl Link {
+    /// Whether the device said it does `what` (`link::DEVICE_CAN`).
+    fn can(&self, what: &str) -> bool {
+        self.can.iter().any(|c| c == what)
+    }
+}
+
 /// The request a turn was last begun for: its words, plain ([`plain_words`]), the device, when,
 /// and its chat.
 struct LatelyAsked {
@@ -261,7 +268,7 @@ impl State {
     /// What a change made in the settings did, for the device `link` that made it: a line to show
     /// (`Down::Reply`) to a device that reads one, else a reminder (`Down::Notice`), as before.
     fn reply(&self, link: u64, line: String) {
-        let reads = self.links.get(&link).is_some_and(|l| l.can.iter().any(|c| c == "reply"));
+        let reads = self.links.get(&link).is_some_and(|l| l.can("reply"));
         self.tell(link, if reads { Down::Reply { line } } else { Down::Notice { line } });
     }
 
@@ -684,9 +691,12 @@ impl Service {
                 // one's answer -- on one device the next answer waits for the voice, two devices
                 // cannot wait for each other. Not for a turn of the window's own, which is not the
                 // buddy's: it ends only the answer it cuts (above); nor for the same words heard by
-                // both (before), which the other device's answer is the answer to.
+                // both (before), which the other device's answer is the answer to. **Nor to a
+                // device that does not say it can** (`link::DEVICE_CAN`): most say nothing just then,
+                // and an older one hushed in its silence let go what it was hearing, and took what
+                // was said near it in the next eight seconds without its name.
                 if !own {
-                    let others: Vec<u64> = state.links.keys().copied().filter(|l| *l != link && Some(*l) != quieted).collect();
+                    let others: Vec<u64> = state.links.iter().filter(|(l, of)| **l != link && Some(**l) != quieted && of.can("hush")).map(|(l, _)| *l).collect();
                     for other in others {
                         state.tell(other, Down::Hush);
                     }
@@ -2115,6 +2125,28 @@ mod tests {
         service.heard(desk.link, ask(2, &Chat::new(), "what is seven times eight", &server));
         assert!(phone.hushed_within(Duration::from_secs(3)), "the phone was not hushed");
         assert_eq!(desk.done(), "Fifty-six.");
+    }
+
+    /// **An older device is hushed only when its own answer is cut** (`link::DEVICE_CAN`): hushed
+    /// while it said nothing, such a one lost what it was hearing, and took what was said near it
+    /// for eight seconds without its name (2026-12-23).
+    #[test]
+    fn an_older_device_is_hushed_only_when_its_own_answer_is_cut() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = storyteller();
+        let older = Device::attach_older(&service, "older");
+        let phone = Device::attach(&service, "phone");
+        let desk = Device::attach(&service, "desk");
+        service.heard(desk.link, ask(1, &Chat::new(), "what is seven times eight", &server));
+        assert_eq!(desk.done(), "Fifty-six.");
+        assert!(phone.hushed_within(Duration::from_secs(3)), "the phone, which says it can, was not hushed");
+        assert!(!older.hushed_within(Duration::from_millis(500)), "the older device was hushed, saying nothing");
+        service.heard(older.link, ask(2, &Chat::new(), "tell me a long story please", &server));
+        older.until(|d| matches!(d, Down::Say { .. }).then_some(()));
+        service.heard(desk.link, ask(3, &Chat::new(), "and once more, seven times eight", &server));
+        let heard = older.voice_until(|d| matches!(d, Down::Told { tag: 2, told: Told::Done(said) } if said.text.is_empty()));
+        assert!(quieted(&heard), "{heard:?}");
     }
 
     /// **The same words heard by both hush nothing of the answer to them**: the device answering is
