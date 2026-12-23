@@ -661,6 +661,7 @@ fn run_host(
         }
         event_loop.dispatch(Some(Duration::from_millis(4)), &mut host)?;
         display.dispatch_clients(&mut host)?;
+        host.go_on_with_the_known();
         let now = started.elapsed();
 
         // --- what the session said ---

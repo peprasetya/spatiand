@@ -32,7 +32,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use spatiand_host_open::{turn, var, Env};
@@ -48,7 +48,7 @@ const MOST_READ: u64 = 1 << 20;
 
 /// How long is waited for what a process has in its own memory ([`in_time`]): this for all of a line, and
 /// for each of it no less than this, or one that does not let itself be read would have its parents not
-/// read either. And how many processes may be left that did not.
+/// read either. And how many processes may be left that did not, and lines be read at once ([`line_later`]).
 const SOON: Duration = Duration::from_millis(500);
 const AT_LEAST: Duration = Duration::from_millis(20);
 const LEFT: usize = 64;
@@ -177,11 +177,14 @@ impl Process {
 /// that is not to be had by `until` ([`soon`]), or in [`AT_LEAST`] where that has passed.
 ///
 /// **Whoever reads it waits while the process has its memory locked, and a process can have it locked for
-/// as long as it likes**: it maps a file of a file system of its own, which does not answer. This host's
-/// main loop asks here, and so does the thread that has the desktop portal's name, and nobody may keep
-/// either. So another thread reads, and is left to wait: one for each such process, which is not waited
-/// for again while it goes on, and [`LEFT`] at most. What the kernel says of a process (`stat`, `status`,
-/// `comm`) is there at once whatever the process does.
+/// as long as it likes**: it maps a file of a file system of its own, which does not answer. So another
+/// thread reads, and is left to wait: one for each such process, which is not waited for again while it goes
+/// on, and no more are begun while [`LEFT`] of them wait. **What is known by its key alone is nobody's
+/// then.** They cannot be counted for each who causes them, as whose such a process is, is what cannot be
+/// read. What the kernel says of a process (`stat`, `status`, `comm`) is there at once whatever it does.
+///
+/// Whoever calls this waits, for no longer than that. The host's main loop does not, nor does the desktop
+/// portal's thread for whoever asks something of it: they have a line read by another ([`line_later`]).
 pub fn in_time<T: Send + 'static>(until: Instant, pid: i32, read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     static WAITED_FOR: Mutex<Vec<i32>> = Mutex::new(Vec::new());
     in_time_among(&WAITED_FOR, until, pid, read)
@@ -221,9 +224,34 @@ fn in_time_among<T: Send + 'static>(waited_for: &'static Mutex<Vec<i32>>, until:
 /// The process `pid` and those it descends from, nearest first: up to this host itself, or to the first
 /// process of all.
 pub fn line_of(pid: i32) -> Vec<Process> {
-    let until = soon();
     // One that is not to be read is known by what it descends from alone.
-    let read = |pid| Process::new(pid, &read_environ(pid, until).unwrap_or_default());
+    let until = soon();
+    line(pid, |pid| read_environ(pid, until).unwrap_or_default())
+}
+
+/// **The same, for one that has to go on meanwhile**: another thread reads it, and there `hear` has it. Where
+/// [`LEFT`] are read already, or there is no thread to be had, `hear` has it here and now, by the kernel's word
+/// alone.
+pub fn line_later(pid: i32, hear: impl FnOnce(Vec<Process>) + Clone + Send + 'static) {
+    static READ: LazyLock<Arc<()>> = LazyLock::new(Arc::default);
+    line_later_among(&READ, pid, hear);
+}
+
+/// [`line_later`], with what everybody has who reads one.
+fn line_later_among(read: &Arc<()>, pid: i32, hear: impl FnOnce(Vec<Process>) + Clone + Send + 'static) {
+    let (reads, hears) = (read.clone(), hear.clone());
+    let thread = move || {
+        let _reads = reads;
+        hears(line_of(pid));
+    };
+    let begun = Arc::strong_count(read) <= LEFT + 1 && std::thread::Builder::new().name("spatiand-host-whose".into()).spawn(thread).is_ok();
+    if !begun {
+        hear(line(pid, |_| Vec::new()));
+    }
+}
+
+fn line(pid: i32, environ: impl Fn(i32) -> Vec<u8>) -> Vec<Process> {
+    let read = |pid| Process::new(pid, &environ(pid));
     let mut line = Vec::new();
     up_from(pid, read, |_, began, process| {
         line.push(Process { began, ..process });
@@ -351,11 +379,14 @@ fn read_environ(pid: i32, until: Instant) -> Option<Vec<u8>> {
 /// Every process of this computer as [`line_of`] has it, with the name the kernel has for it. There are
 /// hundreds: not for the main loop.
 pub fn everything_here() -> std::io::Result<Vec<(Vec<Process>, String)>> {
+    // For all of them together, however many do not let themselves be read.
+    let until = soon();
     let mut here = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
         let Some(pid) = entry?.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };
         let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-        here.push((line_of(pid), name.trim_end().replace(char::is_control, " ")));
+        let line = line(pid, |pid| read_environ(pid, until).unwrap_or_default());
+        here.push((line, name.trim_end().replace(char::is_control, " ")));
     }
     Ok(here)
 }
@@ -569,6 +600,34 @@ mod tests {
         // One that fails is no one to wait for.
         assert_eq!(ask(ELSE, Box::new(|| panic!("reading it fails"))).0, None);
         assert_eq!(ask(ELSE, Box::new(|| 7)).0, Some(7));
+    }
+
+    #[test]
+    fn a_line_is_read_by_another_thread_or_where_there_are_too_many_not_waited_for() {
+        let mut keys = Keys::default();
+        let key = keys.cut("code").unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").env(KEY, key).spawn().unwrap();
+        let pid = child.id() as i32;
+        let read = Arc::new(());
+        let line = || {
+            let (tell, told) = channel();
+            line_later_among(&read, pid, move |line| tell.send((line, std::thread::current().id())).unwrap());
+            let (line, by) = told.recv().unwrap();
+            assert_eq!((line.len(), line[0].pid, line[0].began), (1, pid, began(pid)));
+            (line[0].key.is_some(), by == std::thread::current().id())
+        };
+        once(|| (line() == (true, false)).then_some(()));
+        // It has given its place back, and one is enough.
+        let mut others: Vec<_> = (1..LEFT).map(|_| read.clone()).collect();
+        once(|| (Arc::strong_count(&read) == LEFT).then_some(()));
+        assert_eq!(line(), (true, false));
+        once(|| (Arc::strong_count(&read) == LEFT).then_some(()));
+        // With none left, it is the kernel's word alone, here and now.
+        others.push(read.clone());
+        assert_eq!(line(), (false, true));
+        drop(others);
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

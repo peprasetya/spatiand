@@ -791,17 +791,29 @@ def lock(page):
     mmap.mmap(os.open(page, os.O_RDONLY), 4096, mmap.MAP_PRIVATE, mmap.PROT_READ)
 '''
 
-# A Wayland client whose connection a process made that has its memory locked: `locked.py <page> <command...>`.
+# A Wayland client whose connection a process made that had its memory locked by then: `locked.py <page>
+# <command...>`. Another thread of it connects, with nothing that it would have to ask any memory for.
 LOCKED = LOCK + r'''
-import os, signal, socket, sys
-made = socket.socket(socket.AF_UNIX)
-made.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
+import ctypes, os, signal, socket, struct, sys, threading, time
+made, connect = socket.socket(socket.AF_UNIX), ctypes.CDLL(None).connect
 made.set_inheritable(True)
+at = struct.pack("H108s", socket.AF_UNIX, os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]).encode())
 child = os.fork()
 if not child:
-    while open("/proc/%d/stat" % os.getppid()).read().rsplit(")", 1)[1].split()[0] != "D":
-        pass
+    while True:
+        try:
+            made.getpeername()
+            break
+        except OSError:
+            time.sleep(0.001)
     os.execve(sys.argv[2], sys.argv[2:], dict(os.environ, WAYLAND_SOCKET=str(made.fileno())))
+stat = os.open("/proc/self/stat", os.O_RDONLY)
+def connects(sized):
+    while sized and b") D " not in os.pread(stat, 400, 0):
+        time.sleep(0.001)
+    connect(made.fileno(), at, sized)
+connects(0)  # refused: that all it takes is there
+threading.Thread(target=connects, args=[len(at)], daemon=True).start()
 lock(sys.argv[1])
 os.kill(child, signal.SIGKILL)
 '''
@@ -975,6 +987,17 @@ try:
         pass
 except socket.timeout:
     pass
+'''
+
+# One that asks for next to nothing over and over, for so long: `pings.py <seconds>`. How long it waits each time.
+PINGS = STRAIGHT + r'''
+waits, until = [], time.time() + float(sys.argv[1])
+while time.time() < until:
+    began = time.time()
+    ask(NAME, PATH, "org.freedesktop.DBus.Peer", "Ping")
+    waits.append(round(time.time() - began, 4))
+    time.sleep(0.005)
+print(json.dumps(waits))
 '''
 
 # One that sends calls as long as a bus takes any, to the byte and a little less: it writes the sender's
@@ -1287,7 +1310,7 @@ class Rig:
             "BROWSER": self.made_up_browser,
         })
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
-                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("server.py", SERVER)):
+                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("pings.py", PINGS), ("server.py", SERVER)):
             write(os.path.join(work, name), text)
         # What a desktop's portal is started as. The host goes by that.
         self.xdg_desktop_portal = os.path.join(work, "libexec", "xdg-desktop-portal")
@@ -2412,17 +2435,18 @@ def inside(work, folder, run, only):
               {kind: sum(n) for kind, n in went.items()})
 
     def locked():
-        """Two programs of linker's whose memory nobody can read, as they have it locked (`NeverWrittenBack`):
-        one asks the portal, one has a window. With nobody attached."""
+        """Programs whose memory nobody can read, as they have it locked (`NeverWrittenBack`): one of linker's
+        that asks the portal, one that has a window, and a stranger with a window. With nobody attached."""
         page = lambda name: os.path.join(run, "never", name)
         rig.buses.until_owned_by(rig.host.pid)
+        display = rig.app_env("linker")
 
         def is_locked(name):
             """The number of the program that has locked its memory with this page, once it waits."""
             waits = 0
             for _ in range(200):
                 try:
-                    pid = open(os.path.join(rig.app_env("linker")["XDG_RUNTIME_DIR"], name + ".locked")).read()
+                    pid = open(os.path.join(display["XDG_RUNTIME_DIR"], name + ".locked")).read()
                     waits = waits + 1 if open("/proc/%s/stat" % pid).read().rsplit(")", 1)[1].split()[0] == "D" else 0
                 except OSError:
                     pass  # not yet
@@ -2430,9 +2454,22 @@ def inside(work, folder, run, only):
                     return pid
                 time.sleep(0.05)
 
+        def window_shows(title):
+            """The host's line of this window once it lists it, and how long it took to say each list till then."""
+            waits, until = [], time.time() + 8
+            while time.time() < until:
+                began, listed = time.time(), rig.ask("list")
+                waits.append(time.time() - began)
+                line = next((line for line in listed.splitlines() if title in line.split()), None)
+                if line:
+                    return line, waits
+                time.sleep(0.02)
+            return None, waits
+
         link = url("portal-locked")
         out, began = in_background("linker", "locked-asks", asker + [link, "mine_1", page("asks")]), time.time()
         asks = is_locked("asks")
+        pings = subprocess.Popen([sys.executable, "-I", os.path.join(work, "pings.py"), "3"], env=strangers_env("pings"), stdout=subprocess.PIPE, text=True)
         while not open(out).read() and time.time() < began + 12:
             time.sleep(0.05)
         took = time.time() - began
@@ -2440,21 +2477,25 @@ def inside(work, folder, run, only):
         records = rig.with_url("host", link)
         check("asked for by a program that lets nobody read its memory -> its application's all the same, by what it descends from, and soon",
               asks and ended_with({"stdout": open(out).read()}, 0) and took < 4 and [r["app"] for r in records] == ["linker"], (asks, open(out).read(), took, records))
+        waits = json.loads(pings.communicate(timeout=20)[0])
+        check("... while it is waited for, whoever else calls is answered as soon as ever", len(waits) > 100 and max(waits) < 0.1, (len(waits), max(waits)))
         stays("... and the next link of linker's is opened as ever", url("portal-after-the-locked"), by_portal=True)
         rig.run("linker", "locked-window", [sys.executable, "-I", os.path.join(work, "locked.py"), page("window")] + window_client + ["lockedwin", "300", "200", "8"], background=True)
-        shows, listed, waits, until = is_locked("window"), "", [], time.time() + 8
-        while "lockedwin" not in listed and time.time() < until:
-            began, listed = time.time(), rig.ask("list")
-            waits.append(time.time() - began)
-            time.sleep(0.02)
+        shows, (line, waits) = is_locked("window"), window_shows("lockedwin")
         check("a window of such a one -> its application's too, and the host goes on answering what else it is asked",
-              shows and any(line.split()[2:] == ["linker", "lockedwin"] for line in listed.splitlines()) and max(waits) < 1, (shows, listed, max(waits)))
+              shows and line and line.split()[2] == "linker" and max(waits) < 0.2, (shows, line, max(waits)))
+        stranger = subprocess.Popen([sys.executable, "-I", os.path.join(work, "locked.py"), page("stranger")] + window_client + ["strangewin", "300", "200", "8"],
+                                    env=dict(strangers_env("locked"), WAYLAND_DISPLAY=display["WAYLAND_DISPLAY"]))
+        rig.procs.append(stranger)
+        began, (line, waits) = time.time(), window_shows("strangewin")
+        check("... a window of a stranger that is such a one -> nobody's, once it is given up, which nobody waits for: neither the main loop nor whoever asks it something",
+              is_locked("stranger") == str(stranger.pid) and line and line.split()[2] == "unknown" and max(waits) < 0.2, (line, time.time() - began, len(waits), max(waits)))
         began, running = time.time(), rig.ask("running", wait=20).splitlines()
         check("... and both are named when somebody asks what runs here", all(any(line.startswith("program %s linker " % pid) for line in running) for pid in (asks, shows)),
               (asks, shows, time.time() - began, running))
         os.path.exists(page("let-go"))
         for _ in range(50):
-            if "lockedwin" not in rig.ask("list"):
+            if not any(title in rig.ask("list") for title in ("lockedwin", "strangewin")):
                 break
             time.sleep(0.1)
 

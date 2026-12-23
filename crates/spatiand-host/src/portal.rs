@@ -16,9 +16,9 @@
 //! **Whoever asks is a stranger, and may mean harm**: the session bus is open to all that this account
 //! runs, and to much of it that is in a sandbox. So whose a link is, is found from the process that the
 //! bus names (`whose`), never from what it says; an answer counts only from whom it was asked (`bus`);
-//! what is longer than anything real is refused, and little of it said back; and a caller has [`EACH`]
+//! what is longer than anything real is refused, and little of it said back; a caller has [`EACH`]
 //! links waiting at most, and all of them together [`TOGETHER`], of which the main loop takes one at a
-//! time ([`PACE`]).
+//! time ([`PACE`]); and one that does not let itself be read has nobody wait but itself ([`Asking`]).
 //!
 //! **A desktop's own portal is never kept from the name** ([`decide`]). Where one is open, its portal has
 //! the file choosers, screen sharing and settings of every application there; it asks for the name without
@@ -87,7 +87,7 @@ use spatiand_stream::control::{link_for_log, scheme};
 use crate::bus::{holding, text, wait, Bus, Door, Failed, Heard, To, LIMITS_EXCEEDED, THE_BUS};
 use crate::displays::{Displays, Server, Whose};
 use crate::notifications::{self, machine_id, Header, Msg, ALLOW_REPLACEMENT, DO_NOT_QUEUE, ERROR, NO_REPLY_EXPECTED, R, REPLACE_EXISTING, RETURN, SIGNAL, W};
-use crate::whose::{began, descriptor_of, has_ended, in_time, line_of, soon, started_with, Process};
+use crate::whose::{began, descriptor_of, has_ended, in_time, line_later, soon, started_with, Process};
 
 /// The portal's name on the session bus, its object, and what is answered there.
 const NAME: &str = "org.freedesktop.portal.Desktop";
@@ -685,13 +685,6 @@ impl Watch {
         Some(Connected { pid: i32::try_from(pid).ok()?, itself: None })
     }
 
-    /// That process and those it descends from (`whose::line_of`): none, where it has gone.
-    fn line_of(&mut self, connection: &str) -> Vec<Process> {
-        let Some(asks) = self.process_of(connection) else { return Vec::new() };
-        let line = line_of(asks.pid);
-        if asks.is_there() { line } else { Vec::new() }
-    }
-
     /// The bus has something it could start for the name.
     fn startable(&mut self) -> bool {
         let names = self.bus.ask(THE_BUS, "ListActivatableNames", "", W::default(), None);
@@ -838,8 +831,21 @@ pub struct Asked {
     pub id: u64,
     pub url: String,
     /// The process that asked and those it descends from (`whose::line_of`), as they were when it
-    /// did: it may have gone since.
+    /// did: it may have gone since. None, where it had gone already.
     pub line: Vec<Process>,
+}
+
+/// **A link while it is read who asks for it**, by a thread of its own (`whose::line_later`): a process can keep
+/// whoever reads it waiting, and everybody else is answered meanwhile. Whoever asks has their answer after that,
+/// and not before: a script's `gdbus call` is gone with it, and its parents with it.
+struct Asking {
+    id: u64,
+    url: String,
+    /// Its request's object, which is the answer.
+    handle: String,
+    caller: Caller,
+    asks: Option<Connected>,
+    line: Option<Vec<Process>>,
 }
 
 /// The links asked for that the main loop has not taken yet, oldest first: this thread puts them there,
@@ -916,12 +922,30 @@ pub fn log_for_a_caller(line: &str) {
     }
 }
 
-/// What the main loop says to this thread.
+/// What this thread is told by another.
 enum Word {
     /// Whether the link asked for as this was opened, on the device or here.
     Answer(u64, bool),
     /// It is a good moment to look at everything again.
     Look,
+    /// Who asked for this, as `whose` has it.
+    Asks(u64, Vec<Process>),
+}
+
+/// How it is told: a word, and a byte that has it look.
+#[derive(Clone)]
+struct Says {
+    words: Sender<Word>,
+    wake: Arc<UnixStream>,
+}
+
+impl Says {
+    fn say(&self, word: Word) {
+        if self.words.send(word).is_ok() {
+            // Full of bytes not yet read, it wakes for those.
+            let _ = (&*self.wake).write(&[1]);
+        }
+    }
 }
 
 struct Service {
@@ -940,10 +964,14 @@ struct Service {
     answered: Vec<(u64, bool)>,
     /// What was passed on to RTKit and is not answered yet, oldest first.
     passed: VecDeque<Passed>,
+    /// The links of which it is not known yet who asks, oldest first.
+    asking: VecDeque<Asking>,
     waiting: Waiting,
     words: Receiver<Word>,
     /// A byte comes for each word, and the end when the host is done with this.
     wake: Arc<UnixStream>,
+    /// For the threads that read who asks.
+    says: Says,
     over: bool,
     /// Which bus the requests were asked for on.
     on: String,
@@ -952,11 +980,17 @@ struct Service {
 }
 
 impl Service {
-    fn new(mut watch: Watch, waiting: Waiting, words: Receiver<Word>, wake: Arc<UnixStream>) -> Service {
+    /// With what the main loop says it things by.
+    fn new(mut watch: Watch, waiting: Waiting) -> io::Result<(Service, Says)> {
+        let (words, said) = channel();
+        let (wake, woken) = UnixStream::pair()?;
+        wake.set_nonblocking(true)?;
+        woken.set_nonblocking(true)?;
+        let (says, wake) = (Says { words, wake: Arc::new(wake) }, Arc::new(woken));
         for door in [&mut watch.to_bus, &mut watch.to_system] {
             door.over = Some(wake.clone());
         }
-        Service {
+        let service = Service {
             watch,
             to_look: false,
             said: None,
@@ -965,13 +999,16 @@ impl Service {
             next: 0,
             answered: Vec::new(),
             passed: VecDeque::new(),
+            asking: VecDeque::new(),
             waiting,
-            words,
+            words: said,
             wake,
+            says: says.clone(),
             over: false,
             on: String::new(),
             lost: None,
-        }
+        };
+        Ok((service, says))
     }
 
     /// Whether the name is this host's.
@@ -1010,7 +1047,8 @@ impl Service {
         }
     }
 
-    /// What the main loop has said, of the links it took, goes out. Whether the host is done with this.
+    /// What the main loop has said, of the links it took, goes out, and what is known now of who asks. Whether
+    /// the host is done with this.
     fn woken(&mut self) -> bool {
         // Its bytes first, and then what they came for: what comes in between has one that is still to
         // be read.
@@ -1026,6 +1064,7 @@ impl Service {
                     self.watch.to_system.knock();
                     self.to_look = true;
                 }
+                Word::Asks(id, line) => self.is_known(id, line),
             }
         }
         over
@@ -1172,6 +1211,10 @@ impl Service {
     /// Let go of the name. Nobody is left waiting for a link: what the main loop has not taken is not
     /// opened any more, and every request ends.
     fn release(&mut self) {
+        // Its request's object to each first, which the `Response` is of.
+        for asking in std::mem::take(&mut self.asking) {
+            self.reply(&asking.caller, Ok(("o", text(&asking.handle))));
+        }
         held(&self.waiting).clear();
         // While the name is still this host's: GIO does not hear a `Response` from one that no
         // longer has it, and whoever waited for it would wait for good.
@@ -1193,6 +1236,9 @@ impl Service {
     /// Go on on a new connection to the session bus. What was asked for on the last one is still opened,
     /// and its `Response` owed; whoever had a call open has had the bus end it.
     fn begin_again(&mut self, bus: Bus) {
+        for asking in std::mem::take(&mut self.asking) {
+            self.requests.retain(|_, request| request.id != asking.id);
+        }
         if std::mem::replace(&mut self.on, bus.id.clone()) != bus.id {
             // Another bus, where nobody has asked for anything yet: who did is gone with the last one,
             // and their names here are other people's.
@@ -1227,12 +1273,14 @@ impl Service {
             return;
         }
         let answer = match self.ours() {
-            true if m.cut => Err((INVALID_ARGS, "The call is longer than anything that is answered here".into())),
+            true if m.cut => Some(Err((INVALID_ARGS, "The call is longer than anything that is answered here".into()))),
             true => self.answer(m),
             // On its way here as the name was let go of, or sent to this connection by its own name.
-            false => Err(("org.freedesktop.DBus.Error.ServiceUnknown", format!("{NAME} is not here any more"))),
+            false => Some(Err(("org.freedesktop.DBus.Error.ServiceUnknown", format!("{NAME} is not here any more")))),
         };
-        self.reply(&Caller::of(m), answer);
+        if let Some(answer) = answer {
+            self.reply(&Caller::of(m), answer);
+        }
         self.respond_to_the_answered();
     }
 
@@ -1297,9 +1345,10 @@ impl Service {
         }
     }
 
-    /// What a call is answered with. Where this and the portal of a desktop both have an answer it is
-    /// the same, down to the name of the error: applications know that one.
-    fn answer(&mut self, m: &Msg) -> Answer<'static> {
+    /// What a call is answered with; `None`, when it is known who asks ([`Service::is_known`]). Where this and
+    /// the portal of a desktop both have an answer it is the same, down to the name of the error: applications
+    /// know that one.
+    fn answer(&mut self, m: &Msg) -> Option<Answer<'static>> {
         let path = m.path.as_deref().unwrap_or("/");
         let member = m.member.as_deref().unwrap_or_default();
         let sender = m.sender.as_deref().unwrap_or_default();
@@ -1307,12 +1356,12 @@ impl Service {
         let of = |interface: &str| m.interface.as_deref().is_none_or(|i| i == interface);
         let request = self.requests.get(path);
         let here = path == OBJECT || request.is_some();
-        match member {
-            "OpenURI" if path == OBJECT && of(OPEN_URI) => self.open_uri(m, sender),
+        Some(match member {
+            "OpenURI" if path == OBJECT && of(OPEN_URI) => return self.open_uri(m, sender).transpose(),
+            "Close" if request.is_some_and(|r| r.sender != sender) && of(REQUEST) => {
+                Err(("org.freedesktop.DBus.Error.AccessDenied", "Portal operation not allowed: Unmatched caller".into()))
+            }
             "Close" if request.is_some() && of(REQUEST) => {
-                if request.is_some_and(|r| r.sender != sender) {
-                    return Err(("org.freedesktop.DBus.Error.AccessDenied", "Portal operation not allowed: Unmatched caller".into()));
-                }
                 // No `Response` follows. The link is not opened, if the main loop has not taken it yet.
                 if let Some(request) = self.requests.remove(path) {
                     held(&self.waiting).retain(|asked| asked.id != request.id);
@@ -1330,14 +1379,17 @@ impl Service {
                 Err((UNKNOWN_METHOD, format!("{} at {} has no method \"{}\" here", shown(m.interface.as_deref().unwrap_or("The object")), shown(path), shown(member))))
             }
             _ => Err((UNKNOWN_METHOD, format!("There is no object at {}", shown(path)))),
-        }
+        })
     }
 
     /// `OpenURI(parent_window, uri, options)`: answered with the request's object, and the link handed
-    /// to the main loop, whose answer is the request's `Response`.
-    fn open_uri(&mut self, m: &Msg, sender: &str) -> Answer<'static> {
-        // Before anything is done for it.
-        if self.requests.len() >= TOGETHER || self.requests.values().filter(|request| request.sender == sender).count() >= EACH {
+    /// to the main loop, whose answer is the request's `Response`. `None`: both when it is known who asks.
+    fn open_uri(&mut self, m: &Msg, sender: &str) -> Result<Option<(&'static str, W)>, (&'static str, String)> {
+        // Before anything is done for it. (Of one that was closed before it was known who asks, there is no
+        // request any more.)
+        let open = self.requests.values().filter(|request| request.sender == sender).count();
+        let asking = self.asking.iter().filter(|asking| asking.caller.name.as_deref() == Some(sender)).count();
+        if self.requests.len().max(self.asking.len()) >= TOGETHER || open.max(asking) >= EACH {
             log_for_a_caller("too many links are asked for at once; the rest are not opened");
             return Err((LIMITS_EXCEEDED, "Too many links are waiting to be opened".into()));
         }
@@ -1357,18 +1409,44 @@ impl Service {
         self.next += 1;
         let id = self.next;
         self.requests.insert(handle.clone(), Request { id, sender: sender.into() });
-        let mut body = W::default();
-        body.s(&handle);
-        if opens(&url) {
-            // Who asks, before they hear: a script's `gdbus call` is gone with its reply, and its
-            // parents with it.
-            let line = self.watch.line_of(sender);
-            held(&self.waiting).push_back(Asked { id, url, line });
-        } else {
+        if !opens(&url) {
             log_for_a_caller(&format!("{} is not for OpenURI to open", link_for_log(&url)));
             self.answered.push((id, false));
+            return Ok(Some(("o", text(&handle))));
         }
-        Ok(("o", body))
+        let asks = self.watch.process_of(sender);
+        let pid = asks.as_ref().map(|asks| asks.pid);
+        self.asking.push_back(Asking { id, url, handle, caller: Caller::of(m), asks, line: None });
+        match pid {
+            Some(pid) => {
+                let says = self.says.clone();
+                line_later(pid, move |line| says.say(Word::Asks(id, line)));
+            }
+            None => self.is_known(id, Vec::new()),
+        }
+        Ok(None)
+    }
+
+    /// It is known who asks for that link: they are answered, and the main loop has it, unless its request has
+    /// been closed. One caller's links go on in the order that they were asked for.
+    fn is_known(&mut self, id: u64, line: Vec<Process>) {
+        if let Some(asking) = self.asking.iter_mut().find(|asking| asking.id == id) {
+            asking.line = Some(line);
+        }
+        let mut at = 0;
+        while let Some(next) = self.asking.get(at) {
+            if next.line.is_none() || self.asking.range(..at).any(|before| before.caller.name == next.caller.name) {
+                at += 1;
+                continue;
+            }
+            let Some(Asking { id, url, handle, caller, asks, line }) = self.asking.remove(at) else { return };
+            // Its number was its own while it was read, if it is now.
+            let line = line.filter(|_| asks.is_some_and(|asks| asks.is_there())).unwrap_or_default();
+            self.reply(&caller, Ok(("o", text(&handle))));
+            if self.requests.get(&handle).is_some_and(|request| request.id == id) {
+                held(&self.waiting).push_back(Asked { id, url, line });
+            }
+        }
     }
 
     /// The end of a request: whether its link was opened, said to whoever asked and nobody else. If that
@@ -1706,8 +1784,7 @@ pub struct Portal {
     waiting: Waiting,
     /// When the main loop last took one.
     taken: Option<Instant>,
-    words: Sender<Word>,
-    wake: UnixStream,
+    says: Says,
     /// Nothing comes here but the end, when the thread is done, whatever ended it.
     done: Receiver<()>,
 }
@@ -1727,12 +1804,8 @@ impl Portal {
     fn on(watch: Watch) -> Option<Portal> {
         let start = || -> io::Result<Portal> {
             let waiting = Waiting::default();
-            let (words, said) = channel();
             let (end, done) = channel();
-            let (wake, woken) = UnixStream::pair()?;
-            wake.set_nonblocking(true)?;
-            woken.set_nonblocking(true)?;
-            let mut service = Service::new(watch, waiting.clone(), said, Arc::new(woken));
+            let (mut service, says) = Service::new(watch, waiting.clone())?;
             let thread = move || {
                 // Gone when this is, after everything else here.
                 let _end: Sender<()> = end;
@@ -1741,7 +1814,7 @@ impl Portal {
                 }
             };
             std::thread::Builder::new().name("portal".into()).spawn(thread)?;
-            Ok(Portal { waiting, taken: None, words, wake, done })
+            Ok(Portal { waiting, taken: None, says, done })
         };
         start().map_err(|e| log::warn!("portal: could not be started ({e})")).ok()
     }
@@ -1759,26 +1832,19 @@ impl Portal {
 
     /// Whether the link asked for as `id` was opened, on the device or here.
     pub fn answer(&self, id: u64, opened: bool) {
-        self.say(Word::Answer(id, opened));
+        self.says.say(Word::Answer(id, opened));
     }
 
     /// Look at everything again: whether there is a bus, and whose the name should be. For when somebody is
     /// there to whom it matters, so that no event that was missed, or never told, is missed for them.
     pub fn look(&self) {
-        self.say(Word::Look);
-    }
-
-    fn say(&self, word: Word) {
-        if self.words.send(word).is_ok() {
-            // Full of bytes not yet read, it wakes for those.
-            let _ = (&self.wake).write(&[1]);
-        }
+        self.says.say(Word::Look);
     }
 }
 
 impl Drop for Portal {
     fn drop(&mut self) {
-        let _ = self.wake.shutdown(std::net::Shutdown::Both);
+        let _ = self.says.wake.shutdown(std::net::Shutdown::Both);
         let _ = self.done.recv_timeout(LAST_WORDS);
     }
 }
@@ -2176,8 +2242,7 @@ mod tests {
         system: Option<Conn>,
         /// The process that the bus says a caller is.
         pid: u32,
-        _outbox: Sender<Word>,
-        _wake: UnixStream,
+        _says: Says,
         serial: u32,
     }
 
@@ -2188,12 +2253,9 @@ mod tests {
         fn new() -> Stage {
             let (mut bus, theirs) = played::bus();
             played::following(&mut bus, NAME, true, Some(":1.1"));
-            let (_outbox, answers) = channel();
-            let (_wake, wake) = UnixStream::pair().unwrap();
-            wake.set_nonblocking(true).unwrap();
             let watch = Watch { bus, ..Watch::new(nowhere(), nowhere(), Displays::none()) };
-            let service = Service::new(watch, Waiting::default(), answers, Arc::new(wake));
-            Stage { service, bus: theirs, system: None, pid: std::process::id(), _outbox, _wake, serial: 100 }
+            let (service, _says) = Service::new(watch, Waiting::default()).unwrap();
+            Stage { service, bus: theirs, system: None, pid: std::process::id(), _says, serial: 100 }
         }
 
         /// With a system bus too, where the test is RTKit.
@@ -2236,12 +2298,26 @@ mod tests {
             self.sent()
         }
 
-        /// A call from `:1.42`, and all that is sent for it.
+        /// A call from `:1.42`, and all that is sent for it, once it is known who asks.
         fn call(&mut self, path: &str, interface: &str, member: &str, signature: &str, body: W) -> Vec<Msg> {
             self.call_from(":1.42", path, interface, member, signature, body)
         }
 
         fn call_from(&mut self, sender: &str, path: &str, interface: &str, member: &str, signature: &str, body: W) -> Vec<Msg> {
+            self.calls(sender, path, interface, member, signature, body);
+            self.know_who_asks();
+            self.sent()
+        }
+
+        /// Until it is known of everybody who they are.
+        fn know_who_asks(&mut self) {
+            while !self.service.asking.is_empty() {
+                wait(&[self.service.wake.as_raw_fd()], libc::POLLIN, Some(Instant::now() + Duration::from_secs(10)));
+                self.service.woken();
+            }
+        }
+
+        fn calls(&mut self, sender: &str, path: &str, interface: &str, member: &str, signature: &str, body: W) {
             self.serial += 1;
             // The bus's own answer, for the one question that a link or a thread has asked of it:
             // which process. Written before it is asked, under the number the question will have.
@@ -2261,7 +2337,6 @@ mod tests {
             });
             // Refused before the bus was asked: then its answer is to no question.
             while self.service.watch.bus.next().unwrap().is_some() {}
-            self.sent()
         }
 
         fn sent(&mut self) -> Vec<Msg> {
@@ -2353,7 +2428,10 @@ mod tests {
                 Some(descriptor) => played::answers_with(&stage.bus, question, "a{sv}", &said, descriptor.as_raw_fd()),
                 None => played::answers(&stage.bus, BUS, question, "a{sv}", &said),
             }
-            stage.service.watch.line_of(":1.42").iter().map(|process| process.pid as u32).collect::<Vec<_>>()
+            assert_eq!(stage.open("https://example.com/", None).len(), 1, "it is answered whoever it is");
+            let asked = stage.taken().unwrap();
+            stage.service.requests.clear();
+            asked.line.iter().map(|process| process.pid as u32).collect::<Vec<_>>()
         };
         assert_eq!(line(credentials(first.id(), Some(0)), Some(&one)), [first.id()]);
         // A bus that has no descriptors to give: by the number, which is all there is.
@@ -2419,6 +2497,89 @@ mod tests {
         let sent = stage.call(OBJECT, OPEN_URI, "OpenURI", "s", text("https://example.com/"));
         assert_eq!(sent[0].error.as_deref(), Some(INVALID_ARGS));
         assert!(stage.taken().is_none() && stage.service.requests.is_empty());
+    }
+
+    /// A process can keep whoever reads what it has in its memory waiting. What is read here comes when the
+    /// test looks for it, and no sooner.
+    #[test]
+    fn while_it_is_read_who_asks_nobody_else_waits() {
+        let mut stage = Stage::new();
+        let asks = |stage: &mut Stage, sender: &str, url: &str, token: &str| {
+            stage.calls(sender, OBJECT, OPEN_URI, "OpenURI", "ssa{sv}", link(url, Some(token)));
+            stage.service.asking.back().unwrap().id
+        };
+        let first = asks(&mut stage, ":1.42", "https://one.example/", "one");
+        let second = asks(&mut stage, ":1.42", "https://two.example/", "two");
+        let other = asks(&mut stage, ":1.43", "https://other.example/", "other");
+        let closed = asks(&mut stage, ":1.43", "https://closed.example/", "closed");
+        assert!(stage.sent().is_empty() && stage.taken().is_none());
+        // Others are answered, and so is whoever closes a request that has no answer yet.
+        stage.calls(":1.44", "/", PEER, "Ping", "", W::default());
+        stage.calls(":1.43", "/org/freedesktop/portal/desktop/request/1_43/closed", REQUEST, "Close", "", W::default());
+        assert_eq!(stage.sent().iter().map(|m| (m.kind, m.reply_serial)).collect::<Vec<_>>(), [(RETURN, Some(105)), (RETURN, Some(106))]);
+        // Whoever is known first goes on first, but for one caller's own, which stay in their order.
+        for (known, answered, url) in [
+            (second, &[][..], None),
+            (other, &[103], Some("https://other.example/")),
+            (closed, &[104], None),
+            (first, &[101, 102], Some("https://one.example/")),
+        ] {
+            stage.service.is_known(known, Vec::new());
+            assert_eq!(stage.sent().iter().map(|m| (m.kind, m.reply_serial.unwrap())).collect::<Vec<_>>(), answered.iter().map(|to| (RETURN, *to)).collect::<Vec<_>>());
+            assert_eq!(stage.taken().map(|asked| asked.url).as_deref(), url);
+        }
+        assert_eq!(stage.taken().unwrap().url, "https://two.example/");
+        assert!(stage.taken().is_none() && stage.service.asking.is_empty());
+
+        // No more of them at once than of requests, whatever is closed.
+        for n in 0..2 * EACH {
+            stage.calls(":1.50", OBJECT, OPEN_URI, "OpenURI", "ssa{sv}", link("https://a.example/", Some("t")));
+            stage.calls(":1.50", "/org/freedesktop/portal/desktop/request/1_50/t", REQUEST, "Close", "", W::default());
+            assert_eq!(stage.sent()[0].error.as_deref(), (n >= EACH).then_some(LIMITS_EXCEEDED));
+        }
+        assert_eq!(stage.service.asking.len(), EACH);
+    }
+
+    #[test]
+    fn whoever_asks_as_the_name_is_let_go_of_has_an_answer_and_one_whose_call_the_bus_ended_none() {
+        let asks = |stage: &mut Stage| stage.calls(":1.42", OBJECT, OPEN_URI, "OpenURI", "ssa{sv}", link("https://a.example/", None));
+        let mut stage = Stage::new();
+        asks(&mut stage);
+        assert!(stage.sent().is_empty());
+        let mut one = W::default();
+        one.u(1);
+        played::answers(&stage.bus, BUS, played::next_question(&stage.service.watch.bus) + 2, "u", &one);
+        stage.service.release();
+        // What it asked for is the request that then ends, before the name is let go of.
+        let sent: Vec<_> = (0..3).map(|_| stage.bus.next().unwrap().unwrap()).collect();
+        assert_eq!((sent[0].kind, sent[0].reply_serial, code(&sent[1])), (RETURN, Some(101), 2));
+        assert_eq!(Some(first_string(&sent[0])), sent[1].path);
+        assert_eq!(sent[2].member.as_deref(), Some("ReleaseName"));
+        // Who it was is known too late, and nothing comes of it.
+        stage.know_who_asks();
+        std::thread::sleep(Duration::from_millis(50));
+        stage.service.woken();
+        assert!(stage.sent().is_empty() && stage.taken().is_none());
+
+        let mut stage = Stage::new();
+        stage.service.on = "this bus".into();
+        asks(&mut stage);
+        let (ours, theirs) = played::pair();
+        let bus = std::thread::spawn(move || {
+            let mut bus = Daemon::on(theirs, "this bus", ":1.2");
+            bus.asked("RequestName");
+            bus
+        });
+        let mut again = Bus::open(ours, true, None, None).unwrap();
+        on_the_session_bus(&mut again, None).unwrap();
+        stage.service.begin_again(again);
+        std::thread::sleep(Duration::from_millis(50));
+        stage.service.woken();
+        assert!(stage.service.requests.is_empty() && stage.taken().is_none(), "whoever asked was told that it failed");
+        let mut bus = bus.join().unwrap();
+        while let Some(m) = bus.conn.next().unwrap() {
+            assert_ne!(m.kind, RETURN);
+        }
     }
 
     #[test]

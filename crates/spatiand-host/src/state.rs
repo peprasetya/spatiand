@@ -15,6 +15,7 @@
 //! streamed, which is the thing this exists not to be.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use smithay::backend::allocator::Format;
@@ -64,6 +65,8 @@ const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// Which catalogue entry the process that connected belongs to, or `unknown`.
+    app: String,
 }
 
 impl ClientData for ClientState {
@@ -124,6 +127,8 @@ pub struct Host {
     pub started: whose::Started,
     /// The key each launch was given, for what has left the process it was started as. See `whose`.
     pub keys: whose::Keys,
+    /// Those whose application is not known yet, and what waits for that. See [`Host::when_known`].
+    asked_about: Vec<AskedAbout>,
     /// Applications started and not yet seen: the process each was started as and when, by
     /// catalogue id, until its first window opens or the process ends. What makes a second
     /// request for one of them, in that gap, not a second copy; see `start_app` in `main.rs`.
@@ -321,6 +326,7 @@ impl Host {
             session_focus: None,
             started: whose::Started::default(),
             keys: whose::Keys::default(),
+            asked_about: Vec::new(),
             starting: HashMap::new(),
             sounds: None,
             pose_fd: None,
@@ -365,12 +371,15 @@ impl Host {
         loop_handle
             .insert_source(source, |stream, _, host| {
                 spatiand_proto::connection::roomy(&stream);
-                if let Err(e) = host
-                    .display_handle
-                    .insert_client(stream, Arc::new(ClientState::default()))
-                {
-                    log::warn!("could not accept a client: {e}");
-                }
+                // What it asks waits in its connection until it is known whose it is, so that every window
+                // is its application's from the first.
+                let pid = whose::peer(&stream).map_or(0, |(pid, _)| pid);
+                host.when_known(pid, |host, app| {
+                    let client = ClientState { app, ..ClientState::default() };
+                    if let Err(e) = host.display_handle.insert_client(stream, Arc::new(client)) {
+                        log::warn!("could not accept a client: {e}");
+                    }
+                });
             })
             .expect("could not register the wayland socket");
         log::info!("host listening on WAYLAND_DISPLAY={name}");
@@ -430,18 +439,24 @@ impl Host {
 
     /// Track a newly mapped X11 window exactly as a new toplevel is tracked.
     pub fn adopt_x11(&mut self, surface: smithay::xwayland::X11Surface) {
-        if self
-            .windows
-            .iter()
-            .any(|t| t.window.x11_surface() == Some(&surface))
-        {
+        if self.space.elements().any(|w| w.x11_surface() == Some(&surface)) {
             return;
         }
-        let app = self.app_of_x11(&surface);
+        let pid = process_of_x11(&surface);
         let window = Window::new_x11_window(surface);
         self.space.map_element(window.clone(), (0, 0), false);
+        self.when_known(pid, |host, app| {
+            // It may have gone since.
+            if host.space.elements().any(|w| *w == window) {
+                host.track(window, app);
+            }
+        });
+    }
+
+    /// This window, which is in the space, is one of this application's: the session hears of it.
+    fn track(&mut self, window: Window, app: String) {
         let id = self.next_id();
-        log::info!("window {} opened for {app} (X11)", id.0);
+        log::info!("window {} opened for {app}{}", id.0, if window.is_x11() { " (X11)" } else { "" });
         self.starting.remove(&app);
         self.windows.push(Tracked {
             id,
@@ -455,58 +470,71 @@ impl Host {
 
     pub fn forget_x11(&mut self, surface: &smithay::xwayland::X11Surface) {
         self.forget_x11_menu(surface);
-        let gone: Vec<WindowId> = self
-            .windows
-            .iter()
-            .filter(|t| t.window.x11_surface() == Some(surface))
-            .map(|t| t.id)
-            .collect();
-        for window in self
-            .windows
-            .iter()
-            .filter(|t| gone.contains(&t.id))
-            .map(|t| t.window.clone())
-            .collect::<Vec<_>>()
-        {
-            self.space.unmap_elem(&window);
-        }
-        self.windows.retain(|t| !gone.contains(&t.id));
-        self.x11_menus.retain(|m| !gone.contains(&m.owner));
-        for id in gone {
-            log::info!("window {} closed", id.0);
-            self.departed.push(id);
-        }
+        let gone = self.untrack(|window| window.x11_surface() == Some(surface));
+        self.x11_menus.retain(|m| !m.owner.is_some_and(|owner| gone.contains(&owner)));
     }
 
-    /// Which application a client belongs to, worked out from the process that connected.
+    /// These windows are not here any more, neither in the space nor for the session: which they were.
+    fn untrack(&mut self, which: impl Fn(&Window) -> bool) -> Vec<WindowId> {
+        for window in self.space.elements().filter(|w| which(w)).cloned().collect::<Vec<_>>() {
+            self.space.unmap_elem(&window);
+        }
+        let gone: Vec<WindowId> = self.windows.iter().filter(|t| which(&t.window)).map(|t| t.id).collect();
+        self.windows.retain(|t| !gone.contains(&t.id));
+        for id in &gone {
+            log::info!("window {} closed", id.0);
+            self.departed.push(*id);
+        }
+        gone
+    }
+
+    /// Which application a client belongs to, as it was when it connected.
     ///
     /// A client that was not launched from the catalogue — something a launched application
     /// started for itself, or anything else that found the socket — is still served, and is
     /// attributed to whatever its parent was launched as when that can be seen.
     pub(crate) fn app_for(&self, client: Option<&Client>) -> String {
-        let Some(client) = client else {
-            return "unknown".into();
-        };
-        let Some(credentials) = client.get_credentials(&self.display_handle).ok() else {
-            return "unknown".into();
-        };
-        self.app_of_process(credentials.pid)
+        client.and_then(|client| client.get_data::<ClientState>()).map_or_else(|| "unknown".into(), |ours| ours.app.clone())
     }
 
-    /// Which catalogue entry an X11 window belongs to, worked out from the process that connected: as
-    /// the X server knows it, from the kernel's credentials on its client's socket. Only where the
-    /// server cannot say, by the window's own word (`_NET_WM_PID`), which may be anybody's number and in
-    /// a sandbox is the sandbox's own. One with neither is still served.
-    pub(crate) fn app_of_x11(&self, surface: &smithay::xwayland::X11Surface) -> String {
-        let known = surface.get_client_pid().ok().filter(|pid| *pid > 1);
-        known.or_else(|| surface.pid()).map_or_else(|| "unknown".into(), |pid| self.app_of_process(pid as i32))
+    /// **Go on with this when it is known which catalogue entry a process belongs to**, or that it is
+    /// `unknown`: one with a window here, which is served whoever it is.
+    ///
+    /// By what it descends from, that is at once. One that has left its parents -- whose launcher ended once
+    /// it ran, as VS Code's `code` does -- is known by the key of its launch, which it has in its own memory;
+    /// and a process can keep whoever reads that waiting. So another thread does, and everything else here goes
+    /// on. What waits for one process is gone on with in the order that it came.
+    pub(crate) fn when_known(&mut self, pid: i32, then: impl FnOnce(&mut Host, String) + 'static) {
+        let process = (pid, whose::began(pid));
+        if let Some(asked) = self.asked_about.iter_mut().find(|asked| asked.process == process) {
+            asked.then.push(Box::new(then));
+        } else if let Some(app) = self.started.above(pid).map(str::to_string) {
+            then(self, app);
+        } else {
+            let (tell, line) = channel();
+            whose::line_later(pid, move |read| {
+                let _ = tell.send(read);
+            });
+            self.asked_about.push(AskedAbout { process, line, then: vec![Box::new(then)] });
+        }
     }
 
-    /// Which catalogue entry a process belongs to, as a window of its is said to: by what it descends
-    /// from, or for one that has left its parents -- whose launcher ended once it ran, as VS Code's
-    /// `code` does -- by the key of its launch.
-    fn app_of_process(&self, process: i32) -> String {
-        self.whose(&whose::line_of(process)).unwrap_or_else(|| "unknown".into())
+    /// Go on with what has waited for that, where it is known now. In each turn of the main loop.
+    pub fn go_on_with_the_known(&mut self) {
+        let mut at = 0;
+        while let Some(asked) = self.asked_about.get(at) {
+            let line = match asked.line.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    at += 1;
+                    continue;
+                }
+                line => line.unwrap_or_default(),
+            };
+            let app = self.whose(&line).unwrap_or_else(|| "unknown".into());
+            for then in self.asked_about.remove(at).then {
+                then(self, app.clone());
+            }
+        }
     }
 
     /// Which application of this host's a process is, by the process and those it descends from. `None`:
@@ -586,6 +614,23 @@ impl Host {
         let of_applications = here.into_iter().filter_map(|(line, name)| Some((line.first()?.pid, self.whose(&line)?, name)));
         of_applications.chain(since).collect()
     }
+}
+
+/// Of whom it is asked whose it is, while another thread reads what it has in its memory: its number and when
+/// it began, and what is gone on with once that is known ([`Host::when_known`]).
+struct AskedAbout {
+    process: (i32, Option<u64>),
+    line: Receiver<Vec<whose::Process>>,
+    then: Vec<Box<dyn FnOnce(&mut Host, String)>>,
+}
+
+/// The process an X11 window is of: the one that connected, as the X server knows it, from the kernel's
+/// credentials on its client's socket. Only where the server cannot say, by the window's own word
+/// (`_NET_WM_PID`), which may be anybody's number and in a sandbox is the sandbox's own. 0, which is none, where
+/// there is neither.
+pub(crate) fn process_of_x11(surface: &smithay::xwayland::X11Surface) -> i32 {
+    let known = surface.get_client_pid().ok().filter(|pid| *pid > 1);
+    known.or_else(|| surface.pid()).and_then(|pid| i32::try_from(pid).ok()).unwrap_or(0)
 }
 
 /// The first window id at or after `from` that no open window has, going round.
@@ -751,19 +796,8 @@ impl XdgShellHandler for Host {
         });
         surface.send_configure();
 
-        let client = surface.wl_surface().client();
-        let app = self.app_for(client.as_ref());
-        let id = self.next_id();
-        log::info!("window {} opened for {app}", id.0);
-        self.starting.remove(&app);
-        self.windows.push(Tracked {
-            id,
-            app,
-            window,
-            commits: 0,
-            last_commit: None,
-        });
-        self.arrived.push(id);
+        let app = self.app_for(surface.wl_surface().client().as_ref());
+        self.track(window, app);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
@@ -799,33 +833,13 @@ impl XdgShellHandler for Host {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let gone: Vec<WindowId> = self
-            .windows
-            .iter()
-            .filter(|t| t.window.toplevel().is_some_and(|s| s == &surface))
-            .map(|t| t.id)
-            .collect();
-        // Out of the space too, as an X11 window is in `forget_x11`. Nothing else ever took
-        // one out, so every window an application had closed stayed in it for as long as the
-        // host ran -- a service, for weeks -- still holding its surface's state, and gone
-        // over again at every change of focus.
-        for window in self
-            .windows
-            .iter()
-            .filter(|t| gone.contains(&t.id))
-            .map(|t| t.window.clone())
-            .collect::<Vec<_>>()
-        {
-            self.space.unmap_elem(&window);
-        }
+        // Out of the space too. Nothing else ever took one out, so every window an application
+        // had closed stayed in it for as long as the host ran -- a service, for weeks -- still
+        // holding its surface's state, and gone over again at every change of focus.
+        self.untrack(|window| window.toplevel() == Some(&surface));
         // And the menus that closed with it, or before it: the popup manager keeps each until
         // it is asked to let the dead ones go, and this is the only place that asks.
         self.popups.cleanup();
-        self.windows.retain(|t| !gone.contains(&t.id));
-        for id in gone {
-            log::info!("window {} closed", id.0);
-            self.departed.push(id);
-        }
     }
 }
 

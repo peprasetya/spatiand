@@ -15,12 +15,12 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 use smithay::xwayland::X11Surface;
 use spatiand_stream::WindowId;
 
-use crate::state::Host;
+use crate::state::{process_of_x11, Host};
 
-/// One menu, and the window it is drawn in.
+/// One menu, and the window it is drawn in: none, until it is known which.
 pub struct Menu {
     pub surface: X11Surface,
-    pub owner: WindowId,
+    pub owner: Option<WindowId>,
 }
 
 /// A window a menu could belong to.
@@ -86,38 +86,51 @@ impl Host {
                     self.x11_menus
                         .iter()
                         .find(|m| m.surface.window_id() == parent)
-                        .map(|m| m.owner)
+                        .and_then(|m| m.owner)
                 })
         });
-        let owner = named.or_else(|| {
-            let app = self.app_of_x11(&surface);
-            let windows: Vec<Candidate> = self
+        self.x11_menus.push(Menu { surface: surface.clone(), owner: None });
+        if named.is_some() {
+            return self.place_x11_menu(&surface, named);
+        }
+        self.when_known(process_of_x11(&surface), move |host, app| {
+            let windows: Vec<Candidate> = host
                 .windows
                 .iter()
                 .filter(|t| t.window.x11_surface().is_some())
                 .map(|t| Candidate { id: t.id, app: &t.app })
                 .collect();
-            choose(&windows, &app, self.pointer_window, self.session_focus)
+            let owner = choose(&windows, &app, host.pointer_window, host.session_focus);
+            host.place_x11_menu(&surface, owner);
         });
-        let Some(owner) = owner else {
-            log::debug!("an X11 menu {:?} with no window to draw it in", surface.title());
+    }
+
+    /// This menu is drawn in this window, if both are still there.
+    fn place_x11_menu(&mut self, surface: &X11Surface, owner: Option<WindowId>) {
+        let Some(index) = self.x11_menus.iter().position(|m| &m.surface == surface) else {
             return;
         };
-        log::debug!("an X11 menu on window {} at {:?}", owner.0, surface.geometry());
-        self.x11_menus.push(Menu { surface, owner });
-        self.redraw(owner);
+        let Some(window) = owner else {
+            log::debug!("an X11 menu {:?} with no window to draw it in", surface.title());
+            self.x11_menus.remove(index);
+            return;
+        };
+        log::debug!("an X11 menu on window {} at {:?}", window.0, surface.geometry());
+        self.x11_menus[index].owner = owner;
+        self.redraw(window);
     }
 
     pub fn forget_x11_menu(&mut self, surface: &X11Surface) {
         let Some(index) = self.x11_menus.iter().position(|m| &m.surface == surface) else {
             return;
         };
-        let owner = self.x11_menus.remove(index).owner;
-        self.redraw(owner);
+        if let Some(owner) = self.x11_menus.remove(index).owner {
+            self.redraw(owner);
+        }
     }
 
     pub fn x11_menu_moved(&mut self, surface: &X11Surface) {
-        if let Some(owner) = self.x11_menus.iter().find(|m| &m.surface == surface).map(|m| m.owner) {
+        if let Some(owner) = self.x11_menus.iter().find(|m| &m.surface == surface).and_then(|m| m.owner) {
             self.redraw(owner);
         }
     }
@@ -135,7 +148,7 @@ impl Host {
         };
         self.x11_menus
             .iter()
-            .filter(|m| m.owner == window)
+            .filter(|m| m.owner == Some(window))
             .filter_map(|m| Some((m.surface.wl_surface()?, place(m.surface.geometry(), rect)?)))
             .collect()
     }
@@ -146,7 +159,7 @@ impl Host {
             .x11_menus
             .iter()
             .find(|m| m.surface.wl_surface().as_ref() == Some(surface))?;
-        let owner = self.windows.iter().find(|t| t.id == menu.owner)?;
+        let owner = self.windows.iter().find(|t| Some(t.id) == menu.owner)?;
         crate::state::surface_of(&owner.window)
     }
 

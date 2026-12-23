@@ -1899,10 +1899,17 @@ that is in a sandbox. So:
   once, and then one a second;
 - *nobody who asks keeps the host waiting*. What a process was started with is in its own memory, and a
   process can have that locked for as long as it likes (it maps a file of a file system of its own, which
-  does not answer): whoever reads it waits too, as `ps` does. So another thread reads it, and after half a
-  second the host goes by what the kernel says of that process, which is whose child it is. That holds for
-  a window's program too, whose name the main loop asks for, and for `running`. And a client of the
-  control socket that does not read its answers is hung up on;
+  does not answer): whoever reads it waits too, as `ps` does. What comes of a process that the host started
+  is known without that, by the kernel's word. For the rest another thread reads it, and after half a second
+  goes by the kernel's word alone. **Whoever it is waits for that, and nobody else**: the portal answers
+  their call then, and what they ask of the host's Wayland socket, or an X11 window of theirs, is seen to
+  then, while the main loop and the portal's thread go on with everybody else. And a client of the
+  control socket that does not read its answers is hung up on. At most sixty-four are left waiting to be
+  read. While there are that many, **what is known by its key alone is nobody's**: a window that an
+  application then opens which has left its parents (VS Code, a Flatpak) is in no application's bubble, and
+  its links are opened on that computer. So that costs such an application something, and gives nobody
+  anything. They are not counted for each who causes them, since whose such a process is, is what cannot be
+  read;
 - *nor does anybody by what they hand over*. A message can bring descriptors, and whoever closes the last of
   one ends what it stands for, which takes as long as its sender likes: a socket made to linger, a file of a
   file system of theirs. So another thread closes them, and has a socket not linger first
