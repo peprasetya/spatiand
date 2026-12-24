@@ -17,10 +17,7 @@ libloading = "0.9"
 # development one with no PipeWire at all -- and so that a platform with a different audio
 # server is a new module here rather than a fork of the crate.
 [target.'cfg(target_os = "linux")'.dependencies]
-# `v0_3_49` is what exposes `Buffer::requested`, which is how many frames the graph is
-# asking for this cycle. The bindings gate it because the field arrived in PipeWire
-# 0.3.49; SteamOS ships 1.6, and everything this runs on is far past it.
-pipewire = { version = "0.10", optional = true, features = ["v0_3_49"] }
+spatiand-pipewire = { path = "../spatiand-pipewire", optional = true }
 
 # On Android the engine plays out through AAudio; see `server_fed.rs`.
 [target.'cfg(target_os = "android")'.dependencies]
@@ -28,6 +25,9 @@ ndk-sys = { version = "0.6", features = ["audio"] }
 
 [dev-dependencies]
 env_logger.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+spatiand-pipewire = { path = "../spatiand-pipewire", features = ["made-up"] }
 
 [[example]]
 name = "spatial-check"
@@ -39,7 +39,7 @@ required-features = ["server"]
 
 [features]
 default = []
-server = ["dep:pipewire"]
+server = ["dep:spatiand-pipewire"]
 # The phone's and the Mac's engine on Linux too, beside the other and with nothing at its end: for the
 # tests of what hands it sound. Never in a program.
 fed = []

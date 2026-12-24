@@ -771,8 +771,8 @@ to a host for its application or to hemera for SpatiPal, never to both.
       system's mixer. Left out: the room's own streams (named Spatiand...), level meters, and
       streams that record what is played. **PipeWire started again** (its service restarted, an
       update) breaks the connection, and the watcher heard nothing after it, for good: since
-      2026-12-23 it connects again at once, and while PipeWire is not back, after pauses that grow
-      to half a minute, for two minutes -- only after the connection broke, never while it runs.
+      2026-12-24 it is connected again as soon as PipeWire is back, however long that takes, by
+      the same client as the room's sound (`crates/spatiand-pipewire`).
     - **Mac** (`mic_use_coreaudio.rs`): CoreAudio's process objects (macOS 14 on), each saying
       whether its process has input running, or has an input device in its list of devices (the
       list is what gives notice); this process and the system's own wake-word listeners are left

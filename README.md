@@ -413,6 +413,7 @@ The room:
 | `spatiand-render` | GLES 3.2: stereo cameras, skybox, glass, text |
 | `spatiand-shell` | scene graph, launcher, HUD, keyboard |
 | `spatiand-audio` | spatial audio: geometry, HRTF, PipeWire |
+| `spatiand-pipewire` | Spatiand's own PipeWire client, for everything here that plays, records or asks what does; its library is loaded by name, where there is one |
 | `spatiand-platform` | session install, launching, desktop settings |
 | `spatiand-proto` | private Wayland protocols, `spatiand_xr_v1` among them |
 | `spatiand-openxr` | an OpenXR runtime: the loader finds it, its frames become a stereo window |

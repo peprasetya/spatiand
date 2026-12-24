@@ -7,6 +7,7 @@ members = [
     "crates/spatiand-input",
     "crates/spatiand-pad",
     "crates/spatiand-mapper",
+    "crates/spatiand-pipewire",
     "crates/spatiand-audio",
     "crates/spatiand-shell",
     "crates/spatiand-platform",

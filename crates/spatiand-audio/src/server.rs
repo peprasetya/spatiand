@@ -29,24 +29,26 @@
 //!
 //! Three threads, and the split matters because two of them have deadlines:
 //!
-//! * The **compositor** thread calls the methods on [`Engine`]. Everything it does is a
-//!   message on a queue and returns immediately.
-//! * The **loop** thread owns the PipeWire connection and creates and destroys nodes.
+//! * The **compositor** thread calls the methods on [`Engine`]. Everything it does is a word
+//!   left for another thread, and returns immediately.
+//! * The **connection's** thread (`spatiand-pipewire`'s, as the third) makes and ends the
+//!   streams, and makes a head for each sound once it is known how many channels it has.
 //! * The **data** thread is PipeWire's, and runs the process callbacks. Nothing here may
-//!   block it: no allocation, no waiting on a lock. Where it needs something the loop thread
+//!   block it: no allocation, no waiting on a lock. Where it needs something another thread
 //!   also touches, it takes the lock only if it is free and skips the update otherwise —
 //!   which is safe precisely because every such update is the *latest* state rather than a
 //!   step in a sequence, so missing one costs a few milliseconds of staleness and nothing else.
+//!
+//! **PipeWire may be started again under a room that runs**, by an update as a rule. Every
+//! window's sink is in the next one as it was in the last, by the same name, so what plays into
+//! it by that name finds it there again. (Until 2026-12-24 the connection was not made anew, and
+//! no window had a sound until the room was started again.)
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use pipewire as pw;
-use pw::spa;
-use pw::spa::pod::Pod;
+use spatiand_pipewire::{position, Client, Options, State, Stream, Wish};
 
 use crate::render::{Binaural, Directness};
 use crate::ring::Ring;
@@ -135,26 +137,24 @@ pub struct Status {
     pub gain: f32,
 }
 
-/// The SPA channel-position constant for one of our channels.
-///
-/// Transcribed from `spa/param/audio/raw.h`, which is an enum with no gaps in the part we use.
-/// The app's own channel map is matched against this, so an error here does not fail loudly —
-/// it puts somebody's surrounds where their mains should be.
+/// Where one of our channels is, as PipeWire says it. The app's own channel map is matched against
+/// this, so an error here does not fail loudly — it puts somebody's surrounds where their mains
+/// should be.
 fn spa_position(channel: Channel) -> u32 {
     match channel {
-        Channel::Mono => 2,
-        Channel::FrontLeft => 3,
-        Channel::FrontRight => 4,
-        Channel::FrontCentre => 5,
-        Channel::Lfe => 6,
-        Channel::SideLeft => 7,
-        Channel::SideRight => 8,
-        Channel::RearLeft => 12,
-        Channel::RearRight => 13,
-        Channel::TopFrontLeft => 15,
-        Channel::TopFrontRight => 17,
-        Channel::TopRearLeft => 18,
-        Channel::TopRearRight => 20,
+        Channel::Mono => position::MONO,
+        Channel::FrontLeft => position::FRONT_LEFT,
+        Channel::FrontRight => position::FRONT_RIGHT,
+        Channel::FrontCentre => position::FRONT_CENTRE,
+        Channel::Lfe => position::LFE,
+        Channel::SideLeft => position::SIDE_LEFT,
+        Channel::SideRight => position::SIDE_RIGHT,
+        Channel::RearLeft => position::REAR_LEFT,
+        Channel::RearRight => position::REAR_RIGHT,
+        Channel::TopFrontLeft => position::TOP_FRONT_LEFT,
+        Channel::TopFrontRight => position::TOP_FRONT_RIGHT,
+        Channel::TopRearLeft => position::TOP_REAR_LEFT,
+        Channel::TopRearRight => position::TOP_REAR_RIGHT,
     }
 }
 
@@ -189,54 +189,87 @@ pub fn routing_env(slot: Slot) -> Vec<(String, String)> {
     ]
 }
 
-/// Everything one window's sound needs, shared between the loop and data threads.
+/// Something for the data thread, left where it takes it as soon as it is free. What it had before is
+/// left in its place, so that it is not the one to give it back.
+struct Left<T> {
+    new: bool,
+    this: T,
+}
+
+/// Everything one window's sound needs, whatever thread it is needed on.
 struct SlotState {
     /// Rendered stereo, waiting to go out.
     queue: Ring,
-    /// Where the sound should be. Written by the loop thread, taken by the data thread when
-    /// it happens to be free — the latest one is all that matters, so a skipped update costs
-    /// a few milliseconds of staleness.
-    aim: Mutex<Option<(Vec<Speaker>, f64)>>,
-    /// A new blend, waiting to be picked up. Same discipline as `aim`.
-    directness: Mutex<Option<Directness>>,
-    muted: AtomicBool,
+    /// Where the sound should be.
+    aim: Mutex<Left<(Vec<Speaker>, f64)>>,
+    /// What makes two ears of it, once it is known how many channels the app sends.
+    render: Mutex<Left<Option<Binaural>>>,
+    /// The blend, and whether it is new.
+    directness: Mutex<Left<Directness>>,
+    muted: std::sync::atomic::AtomicBool,
     /// This window's own volume, as an f32's bits.
-    gain: std::sync::atomic::AtomicU32,
+    gain: AtomicU32,
     /// Last block's peak, as `f32` bits, so the shell can read it without a lock.
     peak: AtomicU32,
     /// What the app negotiated, as a layout code, or 0 for "not yet".
     layout: AtomicU32,
     /// What it is actually using of that, as a layout code, or 0 for silence.
     sounding: AtomicU32,
+    /// How many times the app has handed over more than there was room for, and how many of those
+    /// have been said: see [`SlotState::complain`].
     dropped: AtomicU32,
+    dropped_said: AtomicU32,
     /// How many times the output callback found the queue short *while the app was
     /// producing*. See the note on [`crate::ring::Ring`]: a run of these is a stutter.
     starved: AtomicU32,
+    starved_said: AtomicU32,
     /// Bumped every time the app hands over audio, so the output side can tell a window whose
     /// app has gone quiet from one whose sound is not arriving fast enough.
     fed: AtomicU32,
-    /// The same sound as the recording's surround track, waiting to go out; and whether it is
-    /// wanted. See [`Engine::record`].
-    bed: Ring,
-    bed_on: AtomicBool,
+    /// Where the same sound goes for the recording's surround track, while there is one. See
+    /// [`Engine::record`].
+    bed: Mutex<Option<Arc<Ring>>>,
 }
 
 impl SlotState {
-    fn new() -> SlotState {
+    fn new(directness: Directness) -> SlotState {
         SlotState {
             queue: Ring::new(QUEUE_FRAMES * 2),
-            aim: Mutex::new(None),
-            directness: Mutex::new(None),
-            muted: AtomicBool::new(false),
-            gain: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+            aim: Mutex::new(Left { new: false, this: (Vec::new(), 0.0) }),
+            render: Mutex::new(Left { new: false, this: None }),
+            directness: Mutex::new(Left { new: false, this: directness }),
+            muted: false.into(),
+            gain: AtomicU32::new(1.0f32.to_bits()),
             peak: AtomicU32::new(0),
             layout: AtomicU32::new(0),
             sounding: AtomicU32::new(0),
             dropped: AtomicU32::new(0),
+            dropped_said: AtomicU32::new(0),
             starved: AtomicU32::new(0),
+            starved_said: AtomicU32::new(0),
             fed: AtomicU32::new(0),
-            bed: Ring::of(QUEUE_FRAMES, BED_CHANNELS),
-            bed_on: AtomicBool::new(false),
+            bed: Mutex::new(None),
+        }
+    }
+
+    /// Say in the log what the data thread has only counted, as it must not wait for a log. The first
+    /// of either and then one in two hundred: a clock that runs away from the other, or a stream that
+    /// has stopped, would otherwise say so sixty times a second.
+    fn complain(&self) {
+        let more = |count: &AtomicU32, said: &AtomicU32| {
+            let now = count.load(Ordering::Relaxed);
+            let before = said.load(Ordering::Relaxed);
+            let much = now != before && (before == 0 || now.wrapping_sub(before) >= 200);
+            if much {
+                said.store(now, Ordering::Relaxed);
+            }
+            much
+        };
+        if more(&self.dropped, &self.dropped_said) {
+            log::warn!("spatial audio: a window is producing faster than the glasses consume");
+        }
+        if more(&self.starved, &self.starved_said) {
+            log::warn!("spatial audio: a window's sound ran dry; this is what a stutter sounds like");
         }
     }
 
@@ -274,23 +307,6 @@ fn layout_from_code(code: u32) -> Option<Layout> {
     })
 }
 
-enum Command {
-    Open(Slot, Layout),
-    Close(Slot),
-    Aim {
-        slot: Slot,
-        speakers: Vec<Speaker>,
-        off_axis: f64,
-    },
-    Mute {
-        slot: Slot,
-        muted: bool,
-    },
-    Directness(Directness),
-    Record(Option<Arc<Ring>>),
-    Stop,
-}
-
 /// The sink a recording's surround track is mixed in: every window's sound, placed on 7.1.4
 /// speakers rather than in two ears, summed by PipeWire exactly as their stereo is summed on
 /// its way to the glasses. Present only while recording.
@@ -311,42 +327,55 @@ pub enum Head {
 
 /// The audio engine: a PipeWire connection, and one sink per window that makes a sound.
 pub struct Engine {
-    to_loop: pw::channel::Sender<Command>,
-    slots: Arc<Mutex<HashMap<Slot, Arc<SlotState>>>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    client: Option<Client>,
     rate: u32,
+    head: Head,
+    kept: Mutex<Kept>,
+}
+
+/// What the engine has made.
+struct Kept {
+    nodes: HashMap<Slot, Node>,
+    directness: Directness,
+    /// The recording's mixing sink, while recording: see [`SURROUND_SINK`].
+    surround: Option<Stream>,
+}
+
+/// One window's: a stream is in the graph for as long as it is held here.
+struct Node {
+    state: Arc<SlotState>,
+    _sink: Option<Stream>,
+    _out: Option<Stream>,
+    /// The surround sound going out to [`SURROUND_SINK`], while recording.
+    bed: Option<Stream>,
 }
 
 impl Engine {
-    /// Start the engine on its own thread.
+    /// Start the engine.
     ///
-    /// Returns as soon as the thread is running; whether PipeWire could actually be reached is
-    /// reported in the log rather than here, because a desktop with no sound server should
-    /// still be a working desktop.
+    /// Whether PipeWire could be reached is reported in the log rather than here, because a
+    /// desktop with no sound server should still be a working desktop; and it is reached as soon
+    /// as there is one.
     pub fn start(rate: u32, head: Head, directness: Directness) -> Engine {
-        let (to_loop, from_engine) = pw::channel::channel();
-        let slots: Arc<Mutex<HashMap<Slot, Arc<SlotState>>>> = Arc::default();
-        let thread = {
-            let slots = Arc::clone(&slots);
-            std::thread::Builder::new()
-                .name("spatiand-audio".into())
-                .spawn(move || {
-                    if let Err(e) = run(rate, head, directness, slots, from_engine) {
-                        log::error!("spatial audio stopped: {e}");
-                    }
-                })
-                .ok()
-        };
-        Engine {
-            to_loop,
-            slots,
-            thread,
-            rate,
-        }
+        Engine::over(Options::default(), rate, head, directness)
+    }
+
+    fn over(options: Options, rate: u32, head: Head, directness: Directness) -> Engine {
+        let client = Client::start(options).map_err(|e| log::error!("spatial audio: no thread for it: {e}")).ok();
+        log::info!("spatial audio: running at {rate} Hz");
+        Engine { client, rate, head, kept: Mutex::new(Kept { nodes: HashMap::new(), directness, surround: None }) }
     }
 
     pub fn rate(&self) -> u32 {
         self.rate
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn state(&self, slot: Slot) -> Option<Arc<SlotState>> {
+        self.kept().nodes.get(&slot).map(|node| node.state.clone())
     }
 
     /// Give a window somewhere to play.
@@ -356,35 +385,54 @@ impl Engine {
     /// `width` is how many channels the sink offers, and it is a decision about the app that
     /// will play into it rather than about the machine — see [`Width`].
     pub fn open(&self, slot: Slot, width: Width) {
-        let _ = self.to_loop.send(Command::Open(slot, width.layout()));
+        let mut kept = self.kept();
+        let kept = &mut *kept;
+        if kept.nodes.contains_key(&slot) {
+            return;
+        }
+        let state = Arc::new(SlotState::new(kept.directness));
+        let node = kept.nodes.entry(slot).or_insert(Node {
+            _sink: self.client.as_ref().map(|client| open_sink(client, slot, self.rate, self.head, width.layout(), state.clone())),
+            _out: self.client.as_ref().map(|client| open_out(client, slot, self.rate, state.clone())),
+            state,
+            bed: None,
+        });
+        // A window opened while recording joins the surround track at once.
+        if kept.surround.is_some() {
+            self.start_bed(slot, node);
+        }
     }
 
     /// Take a window's sink away, when the window has gone.
     pub fn close(&self, slot: Slot) {
-        let _ = self.to_loop.send(Command::Close(slot));
+        self.kept().nodes.remove(&slot);
     }
 
     /// Say where a window's sound is now. Called every frame; cheap when nothing has moved.
     pub fn aim(&self, slot: Slot, speakers: Vec<Speaker>, off_axis: f64) {
-        let _ = self.to_loop.send(Command::Aim {
-            slot,
-            speakers,
-            off_axis,
-        });
+        let Some(state) = self.state(slot) else { return };
+        *lock(&state.aim) = Left { new: true, this: (speakers, off_axis) };
+        state.complain();
     }
 
     pub fn set_gain(&self, slot: Slot, gain: f32) {
-        if let Some(state) = self.slots.lock().ok().and_then(|s| s.get(&slot).cloned()) {
+        if let Some(state) = self.state(slot) {
             state.gain.store(gain.clamp(0.0, 4.0).to_bits(), Ordering::Relaxed);
         }
     }
 
     pub fn set_muted(&self, slot: Slot, muted: bool) {
-        let _ = self.to_loop.send(Command::Mute { slot, muted });
+        if let Some(state) = self.state(slot) {
+            state.muted.store(muted, Ordering::Relaxed);
+        }
     }
 
     pub fn set_directness(&self, directness: Directness) {
-        let _ = self.to_loop.send(Command::Directness(directness));
+        let mut kept = self.kept();
+        kept.directness = directness;
+        for node in kept.nodes.values() {
+            *lock(&node.state.directness) = Left { new: true, this: directness };
+        }
     }
 
     /// Start or stop the recording's surround track.
@@ -394,166 +442,51 @@ impl Engine {
     /// twelve-channel frames. With `None` all of that goes away, and a window costs what it
     /// did before. The binaural path is not touched either way.
     pub fn record(&self, into: Option<Arc<Ring>>) {
-        let _ = self.to_loop.send(Command::Record(into));
+        let mut kept = self.kept();
+        // A recording that was never stopped -- its displays rebuilt under it -- is replaced
+        // rather than kept: its ring belongs to a file that is finished.
+        for node in kept.nodes.values_mut() {
+            *lock(&node.state.bed) = None;
+            node.bed = None;
+        }
+        let had = kept.surround.take().is_some();
+        let (Some(client), Some(into)) = (&self.client, into) else {
+            if had {
+                log::info!("spatial audio: the surround track stopped");
+            }
+            return;
+        };
+        kept.surround = Some(open_surround(client, self.rate, into));
+        for (slot, node) in &mut kept.nodes {
+            self.start_bed(*slot, node);
+        }
+        log::info!("spatial audio: recording the surround track");
+    }
+
+    /// Send a window's surround sound to [`SURROUND_SINK`], for as long as the node holds it.
+    fn start_bed(&self, slot: Slot, node: &mut Node) {
+        let Some(client) = &self.client else { return };
+        let ring = Arc::new(Ring::of(QUEUE_FRAMES, BED_CHANNELS));
+        node.bed = Some(open_bed(client, slot, self.rate, ring.clone()));
+        *lock(&node.state.bed) = Some(ring);
     }
 
     /// What a window's sound is doing, for the shell to show. `None` if it has no sink.
     pub fn status(&self, slot: Slot) -> Option<Status> {
-        self.slots.lock().ok()?.get(&slot).map(|s| s.status())
+        self.kept().nodes.get(&slot).map(|node| node.state.status())
     }
 
     /// Every window currently making a sound, loudest first.
     pub fn sounding(&self, floor: f32) -> Vec<(Slot, Status)> {
-        let Ok(slots) = self.slots.lock() else {
-            return Vec::new();
-        };
-        let mut out: Vec<(Slot, Status)> = slots
-            .iter()
-            .map(|(k, v)| (*k, v.status()))
-            .filter(|(_, s)| s.peak >= floor)
-            .collect();
+        let mut out: Vec<(Slot, Status)> =
+            self.kept().nodes.iter().map(|(k, node)| (*k, node.state.status())).filter(|(_, s)| s.peak >= floor).collect();
         out.sort_by(|a, b| b.1.peak.total_cmp(&a.1.peak));
         out
     }
 }
 
-impl Drop for Engine {
-    fn drop(&mut self) {
-        let _ = self.to_loop.send(Command::Stop);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-/// Everything the loop thread keeps, for as long as a slot exists.
-struct Node {
-    state: Arc<SlotState>,
-    /// Both streams are kept alive by being held here; dropping them removes the nodes.
-    _sink: pw::stream::StreamRc,
-    _sink_listener: pw::stream::StreamListener<SinkData>,
-    _out: pw::stream::StreamRc,
-    _out_listener: pw::stream::StreamListener<OutData>,
-    /// The surround sound going out to [`SURROUND_SINK`], while recording.
-    bed: Option<(pw::stream::StreamRc, pw::stream::StreamListener<BedData>)>,
-}
-
-/// The recording's mixing sink, kept alive by being held.
-struct Surround {
-    _sink: pw::stream::StreamRc,
-    _listener: pw::stream::StreamListener<Arc<Ring>>,
-}
-
-fn run(
-    rate: u32,
-    head: Head,
-    directness: Directness,
-    slots: Arc<Mutex<HashMap<Slot, Arc<SlotState>>>>,
-    commands: pw::channel::Receiver<Command>,
-) -> Result<(), pw::Error> {
-    pw::init();
-    let mainloop = pw::main_loop::MainLoopRc::new(None)?;
-    let context = pw::context::ContextRc::new(&mainloop, None)?;
-    let core = context.connect_rc(None)?;
-
-    let nodes: Rc<RefCell<HashMap<Slot, Node>>> = Rc::default();
-    let directness = Rc::new(RefCell::new(directness));
-    let surround: Rc<RefCell<Option<Surround>>> = Rc::default();
-
-    let _receiver = commands.attach(mainloop.loop_(), {
-        let mainloop = mainloop.clone();
-        let nodes = Rc::clone(&nodes);
-        let slots = Arc::clone(&slots);
-        let directness = Rc::clone(&directness);
-        let surround = Rc::clone(&surround);
-        let core = core.clone();
-        move |command| match command {
-            Command::Stop => mainloop.quit(),
-            Command::Open(slot, width) => {
-                if nodes.borrow().contains_key(&slot) {
-                    return;
-                }
-                match open_slot(&core, slot, rate, head, *directness.borrow(), width) {
-                    Ok(mut node) => {
-                        // A window opened while recording joins the surround track at once.
-                        if surround.borrow().is_some() {
-                            start_bed(&core, slot, rate, &mut node);
-                        }
-                        if let Ok(mut s) = slots.lock() {
-                            s.insert(slot, Arc::clone(&node.state));
-                        }
-                        nodes.borrow_mut().insert(slot, node);
-                        log::info!("spatial audio: opened {}", sink_name(slot));
-                    }
-                    Err(e) => log::warn!("spatial audio: could not open {}: {e}", sink_name(slot)),
-                }
-            }
-            Command::Close(slot) => {
-                nodes.borrow_mut().remove(&slot);
-                if let Ok(mut s) = slots.lock() {
-                    s.remove(&slot);
-                }
-            }
-            Command::Aim {
-                slot,
-                speakers,
-                off_axis,
-            } => {
-                if let Some(node) = nodes.borrow().get(&slot) {
-                    if let Ok(mut aim) = node.state.aim.lock() {
-                        *aim = Some((speakers, off_axis));
-                    }
-                }
-            }
-            Command::Mute { slot, muted } => {
-                if let Some(node) = nodes.borrow().get(&slot) {
-                    node.state.muted.store(muted, Ordering::Relaxed);
-                }
-            }
-            Command::Record(Some(into)) => {
-                // A recording that was never stopped -- its displays rebuilt under it -- is
-                // replaced rather than kept: its ring belongs to a file that is finished.
-                if surround.borrow_mut().take().is_some() {
-                    for node in nodes.borrow_mut().values_mut() {
-                        node.state.bed_on.store(false, Ordering::Relaxed);
-                        node.bed = None;
-                    }
-                }
-                match open_surround(&core, rate, into) {
-                    Ok(sink) => {
-                        *surround.borrow_mut() = Some(sink);
-                        for (slot, node) in nodes.borrow_mut().iter_mut() {
-                            start_bed(&core, *slot, rate, node);
-                        }
-                        log::info!("spatial audio: recording the surround track");
-                    }
-                    Err(e) => log::warn!("spatial audio: no surround track ({e})"),
-                }
-            }
-            Command::Record(None) => {
-                for node in nodes.borrow_mut().values_mut() {
-                    node.state.bed_on.store(false, Ordering::Relaxed);
-                    node.bed = None;
-                    node.state.bed.clear();
-                }
-                if surround.borrow_mut().take().is_some() {
-                    log::info!("spatial audio: the surround track stopped");
-                }
-            }
-            Command::Directness(d) => {
-                *directness.borrow_mut() = d;
-                for node in nodes.borrow().values() {
-                    if let Ok(mut pending) = node.state.directness.lock() {
-                        *pending = Some(d);
-                    }
-                }
-            }
-        }
-    });
-
-    log::info!("spatial audio: running at {rate} Hz");
-    mainloop.run();
-    Ok(())
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn make_head(head: &Head, rate: u32) -> Box<dyn crate::Spatialise> {
@@ -572,444 +505,272 @@ fn make_head(head: &Head, rate: u32) -> Box<dyn crate::Spatialise> {
     }
 }
 
-/// Build the format the sink offers: float, at the graph's rate, in the given layout.
-fn format_pod(layout: Layout, rate: u32) -> Vec<u8> {
-    let mut info = spa::param::audio::AudioInfoRaw::new();
-    info.set_format(spa::param::audio::AudioFormat::F32LE);
-    info.set_rate(rate);
-    info.set_channels(layout.count() as u32);
-    let mut position = [0u32; 64];
-    for (i, channel) in layout.channels().iter().enumerate() {
-        position[i] = spa_position(*channel);
-    }
-    info.set_position(position);
-    let object = spa::pod::Object {
-        type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
-        id: spa::param::ParamType::EnumFormat.as_raw(),
-        properties: info.into(),
-    };
-    spa::pod::serialize::PodSerializer::serialize(
-        std::io::Cursor::new(Vec::new()),
-        &spa::pod::Value::Object(object),
-    )
-    .expect("an audio format is always serialisable")
-    .0
-    .into_inner()
+/// Where each channel of a layout is, in its order.
+fn positions(layout: Layout) -> Vec<u32> {
+    layout.channels().iter().map(|channel| spa_position(*channel)).collect()
 }
 
-/// Everything the sink's callbacks own. Touched only by PipeWire's own threads, which is what
-/// lets the renderer live here rather than behind a lock.
-struct SinkData {
+/// How many frames are rendered at once: a longer block, which no graph asks for as a rule, in parts.
+const BLOCK: usize = 4096;
+
+/// What the data thread has of a window's sink.
+struct Renders {
     state: Arc<SlotState>,
     render: Option<Binaural>,
-    head: Head,
-    rate: u32,
-    directness: Directness,
-    /// De-interleaved input and rendered output, sized once the format is known.
-    input: Vec<f32>,
     output: Vec<f32>,
     bed_output: Vec<f32>,
 }
 
-/// Everything the output stream's callbacks own.
-struct OutData {
-    state: Arc<SlotState>,
-    scratch: Vec<f32>,
-    /// The value of `SlotState::fed` at the last output cycle, so this one can tell whether
-    /// the app has produced anything since. A queue that runs dry while nothing is being put
-    /// into it is a silent window, not a fault.
-    last_fed: u32,
-}
-
-fn open_slot(
-    core: &pw::core::CoreRc,
-    slot: Slot,
-    rate: u32,
-    head: Head,
-    directness: Directness,
-    width: Layout,
-) -> Result<Node, pw::Error> {
-    let state = Arc::new(SlotState::new());
-    let name = sink_name(slot);
-
-    // ---- The sink the app plays into.
-    //
-    // `Audio/Sink` is what makes this a device as far as every application is concerned, so
-    // nothing has to be taught about any of this. It is deliberately not a candidate for the
-    // machine's default sink: a window's sink is for that window's app, and anything that
-    // landed here by accident would be placed at a window it has nothing to do with.
-    let sink = pw::stream::StreamRc::new(
-        core.clone(),
-        &name,
-        pw::properties::properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Capture",
-            *pw::keys::MEDIA_CLASS => "Audio/Sink",
-            *pw::keys::NODE_NAME => name.as_str(),
-            *pw::keys::NODE_DESCRIPTION => SINK_DESCRIPTION,
-            *pw::keys::NODE_VIRTUAL => "true",
-            // The sink is as wide as the widest thing we can place, and an app narrower than
-            // that must be left alone rather than spread to fill it. Without this PipeWire
-            // helpfully upmixes a stereo song into twelve speakers, and what then gets placed
-            // is its idea of a surround mix rather than the two channels the app sent -- the
-            // opposite of keeping the stereo. Silent channels cost nothing downstream, so the
-            // one wide sink serves a song and a film equally.
-            "channelmix.upmix" => "false",
-        },
-    )?;
-
-    let sink_listener = sink
-        .add_local_listener_with_user_data(SinkData {
-            state: Arc::clone(&state),
-            render: None,
-            head,
-            rate,
-            directness,
-            input: Vec::new(),
-            output: Vec::new(),
-            bed_output: Vec::new(),
-        })
-        .param_changed(|_, data, id, param| {
-            let Some(param) = param else { return };
-            if id != spa::param::ParamType::Format.as_raw() {
-                return;
+impl Renders {
+    /// What the app has just played.
+    fn takes(&mut self, sound: &[f32]) {
+        let state = &self.state;
+        // Whatever is new, if whoever writes it is not in the middle of that: see the top.
+        if let Ok(mut left) = state.render.try_lock() {
+            if std::mem::take(&mut left.new) {
+                std::mem::swap(&mut left.this, &mut self.render);
             }
-            let mut info = spa::param::audio::AudioInfoRaw::default();
-            if info.parse(param).is_err() {
-                return;
-            }
-            // What the app actually settled on, which need not be what was offered: a stereo
-            // app connecting to a 7.1 sink negotiates stereo, and rendering it as though it
-            // were 7.1 would read six channels of somebody else's memory.
-            let Some(layout) = Layout::from_count(info.channels() as usize) else {
-                log::warn!(
-                    "spatial audio: {} channels is not a layout we can place",
-                    info.channels()
-                );
-                return;
-            };
-            log::info!("spatial audio: a window's app is sending {layout:?}");
-            data.state
-                .layout
-                .store(layout_code(layout), Ordering::Relaxed);
-            data.render = Some(Binaural::new(
-                layout,
-                make_head(&data.head, data.rate),
-                data.directness,
-                data.rate,
-            ));
-        })
-        .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let Some(render) = data.render.as_mut() else {
-                return;
-            };
-            let channels = render.layout().count();
-            let datas = buffer.datas_mut();
-            let Some(first) = datas.first_mut() else {
-                return;
-            };
-            let size = first.chunk().size() as usize;
-            let Some(bytes) = first.data() else { return };
-            let bytes = &bytes[..size.min(bytes.len())];
-            let frames = bytes.len() / (4 * channels);
-            if frames == 0 {
-                return;
-            }
-
-            // Latest geometry, if the loop thread is not in the middle of writing it. Skipping
-            // one is harmless -- it is the current state rather than a step in a sequence --
-            // and this is a real-time callback where waiting is a dropout.
-            if let Ok(mut aim) = data.state.aim.try_lock() {
-                if let Some((speakers, off_axis)) = aim.take() {
-                    render.aim(&speakers, off_axis);
-                }
-            }
-            if let Ok(mut pending) = data.state.directness.try_lock() {
-                if let Some(d) = pending.take() {
-                    render.set_directness(d);
-                }
-            }
-            render.set_gain(f32::from_bits(data.state.gain.load(Ordering::Relaxed)));
-            render.set_muted(data.state.muted.load(Ordering::Relaxed));
-
-            data.input.resize(frames * channels, 0.0);
-            data.output.resize(frames * 2, 0.0);
-            for (i, slot) in data.input.iter_mut().enumerate() {
-                let at = i * 4;
-                *slot =
-                    f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-            }
-            render.render(&data.input, &mut data.output);
-            if data.state.bed_on.load(Ordering::Relaxed) {
-                data.bed_output.resize(frames * BED_CHANNELS, 0.0);
-                render.render_bed(&data.input, &mut data.bed_output);
-                data.state.bed.write(&data.bed_output);
-            }
-            data.state
-                .peak
-                .store(render.peak().to_bits(), Ordering::Relaxed);
-            data.state.sounding.store(
-                render.sounding_layout().map(layout_code).unwrap_or(0),
-                Ordering::Relaxed,
-            );
-
-            data.state.fed.fetch_add(1, Ordering::Relaxed);
-            let dropped = data.state.queue.write(&data.output);
-            if dropped > 0 {
-                let total = data.state.dropped.fetch_add(1, Ordering::Relaxed);
-                // Only occasionally, because a genuinely diverged clock would otherwise fill
-                // the log faster than anything else could be read in it.
-                if total % 200 == 0 {
-                    log::warn!(
-                        "spatial audio: a window is producing faster than the glasses consume"
-                    );
-                }
-            }
-        })
-        .register()?;
-
-    let format = format_pod(width, rate);
-    let mut params = [Pod::from_bytes(&format).expect("a serialised format is a pod")];
-    sink.connect(
-        spa::utils::Direction::Input,
-        None,
-        pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
-
-    // ---- The stereo that comes back out, into whatever the glasses are.
-    let out = pw::stream::StreamRc::new(
-        core.clone(),
-        &format!("{name}.out"),
-        pw::properties::properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Playback",
-            *pw::keys::MEDIA_ROLE => "Music",
-            *pw::keys::NODE_NAME => format!("{name}.out").as_str(),
-            *pw::keys::NODE_DESCRIPTION => "Spatiand window, placed",
-        },
-    )?;
-
-    let out_listener = out
-        .add_local_listener_with_user_data(OutData {
-            state: Arc::clone(&state),
-            scratch: Vec::new(),
-            last_fed: 0,
-        })
-        .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            // How many frames the graph is asking for this cycle, which is not the same as how
-            // many the buffer can hold: a buffer is sized for the largest quantum it was
-            // negotiated against, and the quantum in force changes whenever something joins
-            // the graph asking for a shorter one -- which a game does. Filling the buffer
-            // regardless takes more out of the queue every cycle than the app puts in, and
-            // what comes out of that is a stutter rather than a sound.
-            let wanted = buffer.requested() as usize;
-            let datas = buffer.datas_mut();
-            let Some(first) = datas.first_mut() else {
-                return;
-            };
-            const STRIDE: usize = 8; // two channels of f32
-            let frames = match first.data() {
-                Some(slice) => {
-                    let room = slice.len() / STRIDE;
-                    let frames = if wanted > 0 { wanted.min(room) } else { room };
-                    data.scratch.resize(frames * 2, 0.0);
-                    // Short reads come back as silence rather than as a stall: making the
-                    // sound card wait would take out every other window's audio too.
-                    let short = data.state.queue.read(&mut data.scratch);
-                    let fed = data.state.fed.load(Ordering::Relaxed);
-                    let producing = fed != data.last_fed;
-                    data.last_fed = fed;
-                    if short > 0 && producing {
-                        let total = data.state.starved.fetch_add(1, Ordering::Relaxed);
-                        // Throttled for the same reason the other direction is: a stream that
-                        // has genuinely stopped would otherwise say so sixty times a second.
-                        if total % 200 == 0 {
-                            log::warn!(
-                                "spatial audio: a window's sound ran dry ({short} samples of \
-                                 silence); this is what a stutter sounds like"
-                            );
-                        }
-                    }
-                    for (i, sample) in data.scratch.iter().enumerate() {
-                        let at = i * 4;
-                        slice[at..at + 4].copy_from_slice(&sample.to_le_bytes());
-                    }
-                    frames
-                }
-                None => 0,
-            };
-            let chunk = first.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = STRIDE as _;
-            *chunk.size_mut() = (STRIDE * frames) as _;
-        })
-        .register()?;
-
-    let out_format = format_pod(Layout::Stereo, rate);
-    let mut out_params = [Pod::from_bytes(&out_format).expect("a serialised format is a pod")];
-    out.connect(
-        spa::utils::Direction::Output,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut out_params,
-    )?;
-
-    Ok(Node {
-        state,
-        _sink: sink,
-        _sink_listener: sink_listener,
-        _out: out,
-        _out_listener: out_listener,
-        bed: None,
-    })
-}
-
-/// What a window's surround stream owns.
-struct BedData {
-    state: Arc<SlotState>,
-    scratch: Vec<f32>,
-}
-
-/// Send a window's surround sound to [`SURROUND_SINK`], for as long as the node holds it.
-fn start_bed(core: &pw::core::CoreRc, slot: Slot, rate: u32, node: &mut Node) {
-    if node.bed.is_some() {
-        return;
-    }
-    node.state.bed.clear();
-    match open_bed(core, slot, rate, Arc::clone(&node.state)) {
-        Ok(bed) => {
-            node.bed = Some(bed);
-            node.state.bed_on.store(true, Ordering::Relaxed);
         }
-        Err(e) => log::warn!("spatial audio: {} left out of the surround track: {e}", sink_name(slot)),
+        let Some(render) = self.render.as_mut() else { return };
+        if let Ok(mut left) = state.aim.try_lock() {
+            if std::mem::take(&mut left.new) {
+                render.aim(&left.this.0, left.this.1);
+            }
+        }
+        if let Ok(mut left) = state.directness.try_lock() {
+            if std::mem::take(&mut left.new) {
+                render.set_directness(left.this);
+            }
+        }
+        render.set_gain(f32::from_bits(state.gain.load(Ordering::Relaxed)));
+        render.set_muted(state.muted.load(Ordering::Relaxed));
+
+        let channels = render.layout().count();
+        let bed = state.bed.try_lock().ok();
+        for input in sound.chunks(BLOCK * channels) {
+            let frames = input.len() / channels;
+            let output = &mut self.output[..frames * 2];
+            render.render(input, output);
+            if let Some(bed) = bed.as_deref().and_then(Option::as_ref) {
+                let output = &mut self.bed_output[..frames * BED_CHANNELS];
+                render.render_bed(input, output);
+                bed.write(output);
+            }
+            state.fed.fetch_add(1, Ordering::Relaxed);
+            if state.queue.write(output) > 0 {
+                state.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        state.peak.store(render.peak().to_bits(), Ordering::Relaxed);
+        state.sounding.store(render.sounding_layout().map(layout_code).unwrap_or(0), Ordering::Relaxed);
     }
 }
 
-fn open_bed(
-    core: &pw::core::CoreRc,
-    slot: Slot,
-    rate: u32,
-    state: Arc<SlotState>,
-) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<BedData>), pw::Error> {
+/// The sink the app plays into.
+///
+/// `Audio/Sink` is what makes this a device as far as every application is concerned, so
+/// nothing has to be taught about any of this. It is deliberately not a candidate for the
+/// machine's default sink: a window's sink is for that window's app, and anything that
+/// landed here by accident would be placed at a window it has nothing to do with.
+fn open_sink(client: &Client, slot: Slot, rate: u32, head: Head, width: Layout, state: Arc<SlotState>) -> Stream {
+    let name = sink_name(slot);
+    let properties = [
+        ("media.class", "Audio/Sink"),
+        ("node.name", name.as_str()),
+        ("node.description", SINK_DESCRIPTION),
+        ("node.virtual", "true"),
+        // The sink is as wide as the widest thing we can place, and an app narrower than
+        // that must be left alone rather than spread to fill it. Without this PipeWire
+        // helpfully upmixes a stereo song into twelve speakers, and what then gets placed
+        // is its idea of a surround mix rather than the two channels the app sent -- the
+        // opposite of keeping the stereo. Silent channels cost nothing downstream, so the
+        // one wide sink serves a song and a film equally.
+        ("channelmix.upmix", "false"),
+    ];
+    let mut renders = Renders { state: state.clone(), render: None, output: vec![0.0; BLOCK * 2], bed_output: vec![0.0; BLOCK * BED_CHANNELS] };
+    let told = {
+        let name = name.clone();
+        move |now| match now {
+            State::There => log::info!("spatial audio: opened {name}"),
+            State::Channels(channels) => {
+                // What the app actually settled on, which need not be what was offered: to render
+                // stereo as though it were 7.1 would read six channels of somebody else's memory.
+                let Some(layout) = Layout::from_count(channels) else {
+                    log::warn!("spatial audio: {channels} channels is not a layout we can place");
+                    return;
+                };
+                log::info!("spatial audio: a window's app is sending {layout:?}");
+                state.layout.store(layout_code(layout), Ordering::Relaxed);
+                let directness = lock(&state.directness).this;
+                let render = Binaural::new(layout, make_head(&head, rate), directness, rate);
+                // It begins where the last one was: that is said once, however often a head is made.
+                let mut aim = lock(&state.aim);
+                aim.new |= !aim.this.0.is_empty();
+                drop(aim);
+                *lock(&state.render) = Left { new: true, this: Some(render) };
+            }
+            State::Gone => {
+                // Neither of its two streams runs now. What was left in between would be heard behind
+                // everything from here on.
+                state.queue.clear();
+                state.peak.store(0, Ordering::Relaxed);
+                state.sounding.store(0, Ordering::Relaxed);
+            }
+            State::Failed(why) => log::warn!("spatial audio: no {name}: {why}"),
+        }
+    };
+    client.records(&Wish { name: &name, properties: &properties, rate, positions: &positions(width) }, move |sound: &[f32]| renders.takes(sound), told)
+}
+
+/// The stereo that comes back out, into whatever the glasses are.
+fn open_out(client: &Client, slot: Slot, rate: u32, state: Arc<SlotState>) -> Stream {
+    let name = format!("{}.out", sink_name(slot));
+    let properties = [("media.role", "Music"), ("node.name", name.as_str()), ("node.description", "Spatiand window, placed")];
+    // The value of `SlotState::fed` at the last output cycle, so this one can tell whether
+    // the app has produced anything since. A queue that runs dry while nothing is being put
+    // into it is a silent window, not a fault.
+    let mut last_fed = 0;
+    let fill = move |out: &mut [f32]| {
+        // Short reads come back as silence rather than as a stall: making the
+        // sound card wait would take out every other window's audio too.
+        let short = state.queue.read(out);
+        let fed = state.fed.load(Ordering::Relaxed);
+        if short > 0 && fed != last_fed {
+            state.starved.fetch_add(1, Ordering::Relaxed);
+        }
+        last_fed = fed;
+    };
+    client.plays(&Wish { name: &name, properties: &properties, rate, positions: &positions(Layout::Stereo) }, fill, failed(name.clone()))
+}
+
+fn open_bed(client: &Client, slot: Slot, rate: u32, ring: Arc<Ring>) -> Stream {
     let name = format!("{}.surround", sink_name(slot));
-    let stream = pw::stream::StreamRc::new(
-        core.clone(),
-        &name,
-        pw::properties::properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Playback",
-            *pw::keys::NODE_NAME => name.as_str(),
-            *pw::keys::NODE_DESCRIPTION => "Spatiand window, for the recording",
-            // Only ever to the recording's own sink: a surround mix turning up on the glasses
-            // would be the window's sound twice, once of it not placed.
-            "target.object" => SURROUND_SINK,
-            "node.dont-reconnect" => "true",
-        },
-    )?;
-    let listener = stream
-        .add_local_listener_with_user_data(BedData { state, scratch: Vec::new() })
-        .process(|stream, data| {
-            let Some(mut buffer) = stream.dequeue_buffer() else { return };
-            let wanted = buffer.requested() as usize;
-            let datas = buffer.datas_mut();
-            let Some(first) = datas.first_mut() else { return };
-            let stride = 4 * BED_CHANNELS;
-            let frames = match first.data() {
-                Some(slice) => {
-                    let room = slice.len() / stride;
-                    let frames = if wanted > 0 { wanted.min(room) } else { room };
-                    data.scratch.resize(frames * BED_CHANNELS, 0.0);
-                    data.state.bed.read(&mut data.scratch);
-                    for (i, sample) in data.scratch.iter().enumerate() {
-                        slice[i * 4..i * 4 + 4].copy_from_slice(&sample.to_le_bytes());
-                    }
-                    frames
-                }
-                None => 0,
-            };
-            let chunk = first.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = stride as _;
-            *chunk.size_mut() = (stride * frames) as _;
-        })
-        .register()?;
-    let format = format_pod(crate::stage::BED, rate);
-    let mut params = [Pod::from_bytes(&format).expect("a serialised format is a pod")];
-    stream.connect(
-        spa::utils::Direction::Output,
-        None,
-        pw::stream::StreamFlags::AUTOCONNECT
-            | pw::stream::StreamFlags::MAP_BUFFERS
-            | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
-    Ok((stream, listener))
+    let properties = [
+        ("node.name", name.as_str()),
+        ("node.description", "Spatiand window, for the recording"),
+        // Only ever to the recording's own sink: a surround mix turning up on the glasses
+        // would be the window's sound twice, once of it not placed.
+        ("target.object", SURROUND_SINK),
+        ("node.dont-reconnect", "true"),
+    ];
+    let fill = move |out: &mut [f32]| {
+        ring.read(out);
+    };
+    client.plays(&Wish { name: &name, properties: &properties, rate, positions: &positions(crate::stage::BED) }, fill, failed(name.clone()))
 }
 
 /// The sink every window's surround stream plays into, which hands the mix to `into`.
 ///
 /// Always processed, even with nothing playing into it, so the recording's surround track runs
 /// at the audio clock's pace through the silences too rather than stopping and starting.
-fn open_surround(core: &pw::core::CoreRc, rate: u32, into: Arc<Ring>) -> Result<Surround, pw::Error> {
-    let sink = pw::stream::StreamRc::new(
-        core.clone(),
-        SURROUND_SINK,
-        pw::properties::properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Capture",
-            *pw::keys::MEDIA_CLASS => "Audio/Sink",
-            *pw::keys::NODE_NAME => SURROUND_SINK,
-            *pw::keys::NODE_DESCRIPTION => "Spatiand recording (7.1.4)",
-            *pw::keys::NODE_VIRTUAL => "true",
-            "node.always-process" => "true",
-            // Not a place for anything else's sound to end up.
-            "priority.session" => "0",
-            "channelmix.upmix" => "false",
-        },
-    )?;
-    let listener = sink
-        .add_local_listener_with_user_data(into)
-        .process(|stream, into| {
-            let Some(mut buffer) = stream.dequeue_buffer() else { return };
-            let datas = buffer.datas_mut();
-            let Some(first) = datas.first_mut() else { return };
-            let size = first.chunk().size() as usize;
-            let Some(bytes) = first.data() else { return };
-            let bytes = &bytes[..size.min(bytes.len())];
-            let mut block = [0.0f32; 1024];
-            for chunk in bytes.chunks(block.len() * 4) {
-                let n = chunk.len() / 4;
-                for (i, slot) in block[..n].iter_mut().enumerate() {
-                    let at = i * 4;
-                    *slot = f32::from_le_bytes([chunk[at], chunk[at + 1], chunk[at + 2], chunk[at + 3]]);
-                }
-                into.write(&block[..n]);
-            }
-        })
-        .register()?;
-    let format = format_pod(crate::stage::BED, rate);
-    let mut params = [Pod::from_bytes(&format).expect("a serialised format is a pod")];
-    sink.connect(
-        spa::utils::Direction::Input,
-        None,
-        pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
-        &mut params,
-    )?;
-    Ok(Surround { _sink: sink, _listener: listener })
+fn open_surround(client: &Client, rate: u32, into: Arc<Ring>) -> Stream {
+    let properties = [
+        ("media.class", "Audio/Sink"),
+        ("node.name", SURROUND_SINK),
+        ("node.description", "Spatiand recording (7.1.4)"),
+        ("node.virtual", "true"),
+        ("node.always-process", "true"),
+        // Not a place for anything else's sound to end up.
+        ("priority.session", "0"),
+        ("channelmix.upmix", "false"),
+    ];
+    let take = move |sound: &[f32]| {
+        into.write(sound);
+    };
+    client.records(&Wish { name: SURROUND_SINK, properties: &properties, rate, positions: &positions(crate::stage::BED) }, take, failed(SURROUND_SINK.into()))
+}
+
+/// Says in the log why a stream is not there, if it is not.
+fn failed(name: String) -> impl FnMut(State) + Send {
+    move |now| {
+        if let State::Failed(why) = now {
+            log::warn!("spatial audio: no {name}: {why}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spatiand_pipewire::made_up::{PipeWire, LONG};
+
+    /// What is heard of a window: one ear and the other, as the glasses are given them.
+    struct Heard(Arc<Mutex<Vec<f32>>>, #[allow(dead_code)] Stream);
+
+    impl Heard {
+        fn of(client: &Client) -> Heard {
+            let heard: Arc<Mutex<Vec<f32>>> = Arc::default();
+            let hears = heard.clone();
+            let properties = [("node.name", "ears"), ("node.autoconnect", "false")];
+            let wish = Wish { name: "ears", properties: &properties, rate: 48_000, positions: &positions(Layout::Stereo) };
+            Heard(heard, client.records(&wish, move |sound: &[f32]| lock(&hears).extend(sound), |_| {}))
+        }
+
+        /// How loud each ear is, over the first quarter of a second in which there is a sound in either, from now.
+        fn loud(&self) -> (f32, f32) {
+            lock(&self.0).clear();
+            let end = std::time::Instant::now() + LONG;
+            loop {
+                assert!(std::time::Instant::now() < end, "nothing is heard");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let heard = lock(&self.0);
+                let from = heard.iter().position(|sample| *sample != 0.0).unwrap_or(heard.len());
+                if heard.len() - from > 24_000 {
+                    let loud = |ear: usize| heard[from..].iter().skip((ear + from) % 2).step_by(2).fold(0.0, |loud: f32, sample| loud.max(sample.abs()));
+                    return (loud(0), loud(1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_is_heard_from_where_it_is_and_again_when_pipewire_is_back() {
+        let Some(mut made) = PipeWire::made_up() else { return };
+        let engine = Engine::over(made.options(), 48_000, Head::Reasoned, Directness::SPATIAL);
+        engine.open(7, Width::Stereo);
+        let place = |yaw: f64| {
+            let stage = crate::stage::Stage { yaw: yaw.to_radians(), pitch: 0.0, half_width: 14f64.to_radians() };
+            engine.aim(7, crate::stage::place(Layout::Stereo, &stage, glam::DQuat::IDENTITY), yaw.to_radians().abs());
+        };
+        place(90.0);
+        let client = Client::start(made.options()).expect("a thread");
+        // An application that plays the same on both sides.
+        let mut at = 0u32;
+        let plays = move |out: &mut [f32]| {
+            for frame in out.chunks_mut(2) {
+                at += 1;
+                frame.fill((at as f32 * 0.05).sin() * 0.5);
+            }
+        };
+        let properties = [("node.name", "app")];
+        let _app = client.plays(&Wish { name: "app", properties: &properties, rate: 48_000, positions: &positions(Layout::Stereo) }, plays, |_| {});
+        let ears = Heard::of(&client);
+        let join = |made: &PipeWire| {
+            for ear in ["FL", "FR"] {
+                made.join(&format!("app:output_{ear}"), &format!("spatiand.window.7:playback_{ear}"));
+                made.join(&format!("spatiand.window.7.out:output_{ear}"), &format!("ears:input_{ear}"));
+            }
+        };
+        join(&made);
+        let (left, right) = ears.loud();
+        assert!(left > right * 1.3, "on the left: {left} and {right}");
+        assert_eq!(engine.status(7).expect("it has a sink").sounding, Some(Layout::Stereo));
+
+        made.stop();
+        made.start();
+        join(&made);
+        let (left, right) = ears.loud();
+        assert!(left > right * 1.3, "on the left still, with nothing said again: {left} and {right}");
+        place(-90.0);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (left, right) = ears.loud();
+        assert!(right > left * 1.3, "on the right now: {left} and {right}");
+        engine.set_muted(7, true);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        lock(&ears.0).clear();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(lock(&ears.0).iter().all(|sample| sample.abs() < 1e-3), "muted");
+    }
 
     #[test]
     fn a_window_is_told_where_to_send_its_sound_in_both_languages() {

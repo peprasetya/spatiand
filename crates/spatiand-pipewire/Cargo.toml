@@ -1,0 +1,18 @@
+[package]
+name = "spatiand-pipewire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# Spatiand's one PipeWire client, for the room, the host and the applications (`src/lib.rs`). PipeWire's
+# library is loaded by its name when a program first asks for it, so neither its headers nor the library
+# is needed to build, and a program starts where it is not installed.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+libloading = "0.9"
+log.workspace = true
+
+[features]
+# A PipeWire of a test's own (`src/made_up.rs`), for the tests of the crates that use this one. Never in a program.
+made-up = []

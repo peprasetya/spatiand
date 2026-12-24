@@ -375,17 +375,8 @@ impl Binaural {
     /// many of those channels have anything in them. `None` means silence.
     pub fn sounding_layout(&self) -> Option<Layout> {
         let taps = self.taps();
-        let live: Vec<Channel> = self
-            .layout
-            .channels()
-            .iter()
-            .zip(self.quiet_for.iter())
-            .filter(|(_, quiet)| **quiet < taps)
-            .map(|(c, _)| *c)
-            .collect();
-        if live.is_empty() {
-            return None;
-        }
+        let live = || self.layout.channels().iter().zip(&self.quiet_for).filter(|(_, quiet)| **quiet < taps).map(|(c, _)| c);
+        live().next()?;
         // Smallest first, so a stereo mix down a twelve-channel pipe reads as stereo.
         [
             Layout::Mono,
@@ -396,7 +387,7 @@ impl Binaural {
             Layout::Surround714,
         ]
         .into_iter()
-        .find(|candidate| live.iter().all(|c| candidate.channels().contains(c)))
+        .find(|candidate| live().all(|c| candidate.channels().contains(c)))
         .or(Some(Layout::Surround714))
     }
 
