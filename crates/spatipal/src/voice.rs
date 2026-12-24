@@ -603,9 +603,16 @@ fn speak(lines: Receiver<Line>, sounds: Sender<Sound>, shared: Arc<Shared>) {
                         let stalled = *shared.stalled.lock().unwrap();
                         if made == 0 && asked.elapsed() >= stalled {
                             let mut let_go = 0;
-                            while let Ok(Line::Say(..)) = lines.try_recv() {
-                                shared.said_one();
-                                let_go += 1;
+                            // (Each line taken is matched whole: a kind of line added later is
+                            // not taken and dropped here unseen -- it does not build until this
+                            // says what becomes of it.)
+                            while let Ok(line) = lines.try_recv() {
+                                match line {
+                                    Line::Say(..) => {
+                                        shared.said_one();
+                                        let_go += 1;
+                                    }
+                                }
                             }
                             if let_go > 0 {
                                 log::info!("voice: hemera said nothing of a sentence in {:.0} s: the {let_go} waiting behind it are let go", asked.elapsed().as_secs_f32());
