@@ -263,7 +263,7 @@ final class MacHost {
     /// keeps them, what changed in the settings.
     private func configChanged() {
         followRoster()
-        if attached, settingsPeer, !Model.shared.connected { sayAll(settingsReplies(sp_settings_changed())) }
+        tellConfig()
     }
 
     /// The buddy's microphone, asked for or let go of as an application here starts or stops
@@ -394,6 +394,7 @@ final class MacHost {
     }
 
     private func left(_ refused: Bool) {
+        if settingsPeer { sp_settings_unlinked(UInt32(SP_SETTINGS_FROM_A_SESSION)) }
         settingsPeer = false
         detach()
         status = running ? "Waiting for a device" : "Off"
@@ -569,9 +570,10 @@ final class MacHost {
 
     /// The owner's list, kept with the hosts this Mac can use: a host paired from any of their
     /// devices can be used from here, and one removed from any cannot (`followRoster`).
-    /// What changed in the settings, told by the Mac's own link to a host.
-    func tellConfig(_ reply: Any) {
-        if attached, settingsPeer { link?.say(["ConfigSync": reply]) }
+    /// What changed in the settings, to a session that keeps them, as its link has still to be told
+    /// it: looked at as the folder changes, and as the Mac's own link to a host looks.
+    func tellConfig() {
+        if attached, settingsPeer { sayAll(settingsReplies(sp_settings_changed_on(UInt32(SP_SETTINGS_FROM_A_SESSION)))) }
     }
 
     private func followRoster() {
@@ -1032,9 +1034,10 @@ final class MacHost {
         case "ConfigSync":
             // Spatiand's applications' settings: handed to the shared logic, and its answers
             // said back. From now on, what changes here is said too (see `tick`).
+            if !settingsPeer { sp_settings_linked(UInt32(SP_SETTINGS_FROM_A_SESSION)) }
             settingsPeer = true
             if let data = try? JSONSerialization.data(withJSONObject: body, options: [.fragmentsAllowed]), let text = String(data: data, encoding: .utf8) {
-                sayAll(settingsReplies(sp_settings_said(text)))
+                sayAll(settingsReplies(sp_settings_said_on(UInt32(SP_SETTINGS_FROM_A_SESSION), text)))
             }
         case "Launch":
             if let app = fields["app"] as? String { launch(app) }

@@ -155,7 +155,7 @@ final class Model {
         switch what {
         case "connected":
             connected = true
-            sayConfig(sp_settings_hello())
+            sayConfig(sp_settings_hello_on(UInt32(SP_SETTINGS_TO_A_HOST)))
             clipboard.connected = true
             sendGlasses()
             sendBandwidth()
@@ -163,6 +163,7 @@ final class Model {
             if let app = pendingLaunch { pendingLaunch = nil; link.launch(app.id) }
         case "disconnected":
             connected = false
+            sp_settings_unlinked(UInt32(SP_SETTINGS_TO_A_HOST))
             clipboard.connected = false
             closeAll()
             if (detail as? String) == "taken over" {
@@ -206,8 +207,9 @@ final class Model {
     }
 
     private var configLooked = Date.distantPast
-    /// What changed in the settings here, to the host; the Mac's host gets the same (it does its
-    /// own telling only while this is not connected: what changed is said once).
+    /// What changed in the settings here, to the host, as that link has still to be told it; and the
+    /// Mac's host is asked to tell its session what that link has still to be told (each link its
+    /// own: `sp_settings_changed_on`).
     ///
     /// **Looked at on what the link hears** -- a message or a picture from the host -- at most
     /// every three seconds, and when the link comes up. It rode on a timer that ran every second
@@ -215,14 +217,14 @@ final class Model {
     /// own). What is given up: a setting changed here while the host sends nothing at all is told
     /// with the next thing it sends (a pointer's shape, a picture, a window).
     private func tellConfig() {
-        guard connected, Date().timeIntervalSince(configLooked) >= 3, let text = sp_settings_changed() else { return }
+        guard connected, Date().timeIntervalSince(configLooked) >= 3, let text = sp_settings_changed_on(UInt32(SP_SETTINGS_TO_A_HOST)) else { return }
         configLooked = Date()
         defer { sp_settings_free(text) }
         let replies = ((try? JSONSerialization.jsonObject(with: Data(String(cString: text).utf8))) as? [Any]) ?? []
         for reply in replies {
             link.say(["ConfigSync": reply])
-            MacHost.shared.tellConfig(reply)
         }
+        MacHost.shared.tellConfig()
     }
 
     private func handle(_ message: [String: Any]) {
@@ -236,7 +238,7 @@ final class Model {
             // The Mac is one of the owner's devices as much as a Deck is: its settings and their
             // list go to and from each host it connects to, and on to whoever connects to it.
             if let data = try? JSONSerialization.data(withJSONObject: body, options: [.fragmentsAllowed]), let text = String(data: data, encoding: .utf8) {
-                sayConfig(sp_settings_said(text))
+                sayConfig(sp_settings_said_on(UInt32(SP_SETTINGS_TO_A_HOST), text))
             }
         case "Catalog":
             apps = ((fields["apps"] as? [[String: Any]]) ?? []).compactMap {

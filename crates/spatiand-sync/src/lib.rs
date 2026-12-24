@@ -151,9 +151,6 @@ pub struct Sync {
     /// The files that did not arrive in the message being handled, either way: kept with the
     /// link it came on ([`Peer::unsettled`]).
     unsettled: Vec<String>,
-    /// The session's calls serve two links at once, and what they say goes to both
-    /// ([`Sync::session_calls_serve_two_links`]).
-    session_two: bool,
     /// This one's number among this process's ([`Sync::scratch`]).
     slot: u32,
 }
@@ -226,7 +223,7 @@ impl Sync {
             slots.insert(free);
             free
         };
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), session_two: false, slot }
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -434,7 +431,7 @@ impl Sync {
         if differ.is_empty() && !left {
             return None;
         }
-        let whole = left || !peer.reads_changes || (key == LinkKey::Session && self.session_two);
+        let whole = left || !peer.reads_changes;
         // What did not arrive goes with it (in a manifest, being all of it).
         let unsettled = std::mem::take(&mut peer.unsettled);
         let again: Vec<ConfigFile> = files.iter().filter(|f| unsettled.contains(&f.path) && !differ.iter().any(|d| d.path == f.path)).cloned().collect();
@@ -466,14 +463,13 @@ impl Sync {
         ConfigSync::Manifest { files, reads_changes: true }
     }
 
-    /// **The session's calls ([`Sync::hello`], [`Sync::changed`], [`Sync::handle`]) serve two links
-    /// at once, and what `changed` says is said on both**: the Mac's, as a device to a host and as
-    /// a host to a session, through the same three C calls (`spatiand-mac-core`'s `settings`).
-    /// One account cannot say what either link has been told or reads: what changed is said as
-    /// the whole manifest, as before, and a file taken on one link is said whole on the other.
-    /// What comes in, `Changes` among it, is read as on any link. (Side links are their own.)
-    pub fn session_calls_serve_two_links(&mut self) {
-        self.session_two = true;
+    /// **Side link `link` has opened, and the other end speaks first** -- a session's link to a host,
+    /// where the session says its manifest and the host answers: its account begins now, with nothing
+    /// said on it, as the session's does ([`Sync::handle`]). What changed is said on it whole the first
+    /// time ([`Sync::changed_on`]), and as only what changed once the other end has said it reads that.
+    /// (The Mac's two links, each its own: `spatiand-mac-core`'s `settings`.)
+    pub fn linked(&mut self, link: u64) {
+        self.peers.insert(LinkKey::Side(link), Peer::default());
     }
 
     /// Side link `link` has ended: what it was told is let go.
@@ -716,9 +712,8 @@ impl Sync {
         // again: a file taken from it, a deletion, what both had already.
         let agreed = std::mem::take(&mut self.agreed);
         let failed = std::mem::take(&mut self.unsettled);
-        let two = key == LinkKey::Session && self.session_two;
         let mut again = BTreeSet::new();
-        if let Some(peer) = self.peers.get_mut(&key).filter(|_| !two) {
+        if let Some(peer) = self.peers.get_mut(&key) {
             if let Some(said) = peer.said.as_mut() {
                 said.extend(agreed.into_iter().map(|f| (f.path.clone(), f)));
             }
@@ -1818,31 +1813,52 @@ mod tests {
         }
     }
 
-    /// **The Mac's calls serve two links with one account** (as a device to a host, as a host to a
-    /// session) and say what changed on both: said whole, whatever either reads, and a file taken
-    /// on one link is said on the other. What comes in as only what changed is read.
+    /// **The Mac's two links are each its own** (as a device to a host, and as a host to a session
+    /// that speaks first: [`Sync::linked`]), where one account served both and said every change
+    /// whole: each is told the whole manifest first, then only what changed once its other end
+    /// has said it reads that, and a file taken on one link is said on the other as a change.
     #[test]
-    fn calls_that_serve_two_links_say_every_change_whole() {
+    fn the_macs_two_links_each_say_only_what_changed_after_their_first_whole_manifest() {
         let (mut mac, dir_mac) = end("two-mac");
         let (mut host, dir_host) = end("two-host");
-        mac.session_calls_serve_two_links();
-        let mut m = At { sync: &mut mac, link: None, old: false };
+        let (mut session, dir_session) = end("two-session");
+        // The Mac as a device: it says hello on its link to the host (1).
+        let mut m = At { sync: &mut mac, link: Some(1), old: false };
         let mut h = At { sync: &mut host, link: None, old: false };
         let hello = m.hello();
         talk(&mut m, &mut h, vec![hello], vec![]);
         tick(&mut m, &mut h);
-        // The host's change, said to the Mac as only it, and taken...
+        // The host's change, said to the Mac as only it, and taken.
         write_at(&dir_host, "spatireel.json", "servers", now_ms() - 30_000);
         let (_, by_h) = tick(&mut m, &mut h);
         assert_eq!((by_h.manifests, by_h.changes), (0, 1), "{by_h:?}");
         assert_eq!(std::fs::read_to_string(dir_mac.join("apps/spatireel.json")).unwrap(), "servers");
-        // ...is said on by the Mac, whole: its session has still to hear of it.
-        assert!(matches!(m.changed(), Some(ConfigSync::Manifest { files, .. }) if files.iter().any(|f| f.path == "spatireel.json")));
+        // A session links to the Mac's host (2) and speaks first, its manifest.
+        m.sync.linked(2);
+        let mut s = At { sync: &mut session, link: None, old: false };
+        let opens = s.hello();
+        talk(&mut s, &mut At { sync: &mut *m.sync, link: Some(2), old: false }, vec![opens], vec![]);
+        // Told whole once, then only what changes; the host's link as only what changed.
+        assert!(matches!(m.sync.changed_on(2), Some(ConfigSync::Manifest { .. })), "the session's link, whole the first time");
+        assert_eq!(m.sync.changed_on(2), None);
         write_at(&dir_mac, "ai.json", "{}", now_ms() - 10_000);
-        assert!(matches!(m.changed(), Some(ConfigSync::Manifest { .. })), "the Mac's own change, whole");
-        assert_eq!(m.changed(), None);
-        let _ = std::fs::remove_dir_all(dir_mac);
-        let _ = std::fs::remove_dir_all(dir_host);
+        assert!(matches!(m.sync.changed_on(1), Some(ConfigSync::Changes { files }) if files.len() == 1 && files[0].path == "ai.json"), "to the host");
+        assert!(matches!(m.sync.changed_on(2), Some(ConfigSync::Changes { files }) if files.len() == 1 && files[0].path == "ai.json"), "to the session");
+        assert_eq!((m.sync.changed_on(1), m.sync.changed_on(2)), (None, None));
+        // A file taken on the session's link is said to the host as a change, and not back to the session.
+        write_at(&dir_session, "spatiloupe.json", "pages", now_ms() - 5_000);
+        let said = s.changed().expect("the session's change");
+        let (_, by_mac) = talk(&mut s, &mut At { sync: &mut *m.sync, link: Some(2), old: false }, vec![said], vec![]);
+        assert_eq!(by_mac.manifests, 0, "{by_mac:?}");
+        assert_eq!(std::fs::read_to_string(dir_mac.join("apps/spatiloupe.json")).unwrap(), "pages");
+        assert!(matches!(m.sync.changed_on(1), Some(ConfigSync::Changes { files }) if files.iter().any(|f| f.path == "spatiloupe.json")));
+        assert_eq!(m.sync.changed_on(2), None, "the session has it");
+        // A link that ends is told nothing; opened again, whole again.
+        m.sync.unlinked(2);
+        assert_eq!(m.sync.changed_on(2), None);
+        for dir in [dir_mac, dir_host, dir_session] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// **A file that has left the list neither deleted nor here is said by the whole manifest**: one

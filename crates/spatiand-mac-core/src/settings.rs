@@ -9,23 +9,26 @@ use spatiand_sync::Sync;
 
 static SETTINGS: Mutex<Option<Arc<Mutex<Sync>>>> = Mutex::new(None);
 
-/// The settings, opened the first time they are wanted: one for the session's link (the calls
+/// The settings, opened the first time they are wanted: one for the Mac app's two links (the calls
 /// below) and for the side links of the host (`spatipal_host`).
 ///
-/// The calls below serve two links -- this Mac's own to a host (`Model.swift`) and a session's to
-/// this Mac's host (`MacHost.swift`) -- and what changed is said on both (`Model.tellConfig`):
-/// said as the whole manifest, never as only what changed, which one of the two may not read
-/// ([`Sync::session_calls_serve_two_links`]). The side links say only what changed, each by its own.
+/// **Each of the app's links is its own**, by the number the app gives it -- this Mac's own to a host
+/// ([`TO_A_HOST`], `Model.swift`) and a session's to this Mac's host ([`FROM_A_SESSION`],
+/// `MacHost.swift`) -- as each side link is: told the whole manifest first, and only what changed once
+/// its other end has said it reads that. (Until 2026-12-24 the calls took no link, and one account
+/// served both: every change was said as the whole manifest.)
 pub(crate) fn shared() -> Arc<Mutex<Sync>> {
-    SETTINGS
-        .lock()
-        .unwrap()
-        .get_or_insert_with(|| {
-            let mut sync = Sync::open_default();
-            sync.session_calls_serve_two_links();
-            Arc::new(Mutex::new(sync))
-        })
-        .clone()
+    SETTINGS.lock().unwrap().get_or_insert_with(|| Arc::new(Mutex::new(Sync::open_default()))).clone()
+}
+
+/// The app's link to a host it connects to, and a session's link to this Mac's host: the numbers the app
+/// gives the calls below (`spatiand_core.h`).
+pub const TO_A_HOST: u32 = 1;
+pub const FROM_A_SESSION: u32 = 2;
+
+/// The account of the app's link `link`: numbered apart from the side links', which count from 1.
+fn app_link(link: u32) -> u64 {
+    (1 << 63) | u64::from(link)
 }
 
 fn reply(messages: Vec<ConfigSync>) -> *mut c_char {
@@ -110,39 +113,52 @@ fn said(text: &str) -> Option<ConfigSync> {
     serde_json::from_value(value).ok()
 }
 
-/// A session said a `ConfigSync` (its JSON, as serde writes it). Returns the JSON array of
-/// `ConfigSync`s to say back, to be freed with `sp_settings_free`.
+/// What the other end of the app's link `link` said, a `ConfigSync` (its JSON, as serde writes it).
+/// Returns the JSON array of `ConfigSync`s to say back, to be freed with `sp_settings_free`.
 ///
 /// # Safety
 /// `json` must be a valid C string.
 #[no_mangle]
-pub unsafe extern "C" fn sp_settings_said(json: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn sp_settings_said_on(link: u32, json: *const c_char) -> *mut c_char {
     if json.is_null() {
         return reply(Vec::new());
     }
     let text = CStr::from_ptr(json).to_string_lossy();
     let Some(message) = said(&text) else {
-        log::warn!("settings: a message from the session could not be read");
+        log::warn!("settings: a message from the other end could not be read");
         return reply(Vec::new());
     };
-    let replies = shared().lock().unwrap().handle(message);
+    let replies = shared().lock().unwrap().handle_on(app_link(link), message);
     reply(replies)
 }
 
-/// The manifest, said now whatever was said before: what a link to a host opens with. An array
-/// of one `ConfigSync`, to be freed with `sp_settings_free`.
+/// The app's link `link` has opened and this end speaks first -- this Mac connected to a host: the
+/// manifest, whatever was said before. An array of one `ConfigSync`, to be freed with `sp_settings_free`.
 #[no_mangle]
-pub extern "C" fn sp_settings_hello() -> *mut c_char {
-    let hello = shared().lock().unwrap().hello();
+pub extern "C" fn sp_settings_hello_on(link: u32) -> *mut c_char {
+    let hello = shared().lock().unwrap().hello_on(app_link(link));
     reply(vec![hello])
 }
 
-/// What changed here since last said, once a session has started keeping the settings: an
-/// array of none or one `ConfigSync`, to be freed with `sp_settings_free`.
+/// The app's link `link` has opened and the other end speaks first -- a session that keeps the
+/// settings, attached to this Mac's host ([`Sync::linked`]).
 #[no_mangle]
-pub extern "C" fn sp_settings_changed() -> *mut c_char {
-    let opened = SETTINGS.lock().unwrap().clone();
-    let changed = opened.and_then(|s| s.lock().unwrap().changed());
+pub extern "C" fn sp_settings_linked(link: u32) {
+    shared().lock().unwrap().linked(app_link(link));
+}
+
+/// The app's link `link` has ended: what it was told is let go.
+#[no_mangle]
+pub extern "C" fn sp_settings_unlinked(link: u32) {
+    shared().lock().unwrap().unlinked(app_link(link));
+}
+
+/// What changed here since last said on the app's link `link`, if it is open: an array of none or one
+/// `ConfigSync` -- the whole manifest the first time, then only what changed to an end that reads
+/// that -- to be freed with `sp_settings_free`.
+#[no_mangle]
+pub extern "C" fn sp_settings_changed_on(link: u32) -> *mut c_char {
+    let changed = shared().lock().unwrap().changed_on(app_link(link));
     reply(changed.into_iter().collect())
 }
 

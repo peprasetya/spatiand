@@ -75,13 +75,21 @@ char *sp_host_fingerprint(sp_host *host);
 // Say something to the session: a HostMessage as JSON (bytes as base64).
 void sp_host_say(sp_host *host, const char *json);
 
-// Spatiand's applications' settings, kept the same as a session's (crates/spatiand-sync):
-// a ConfigSync the session said, as JSON, in; the JSON array of ConfigSyncs to say back, out.
-// `sp_settings_changed` is what changed here since, once a session keeps them. Both returns
-// are freed with `sp_settings_free`.
-char *sp_settings_said(const char *json);
-char *sp_settings_changed(void);
-char *sp_settings_hello(void);
+// Spatiand's applications' settings, kept the same as a session's (crates/spatiand-sync), on
+// each of the app's two links by its number, each its own: this Mac's link to a host it connects
+// to, and a session's link to this Mac's host. A link opens with the manifest said by the end that
+// speaks first (`sp_settings_hello_on`; `sp_settings_linked` where the other end does), and ends
+// with `sp_settings_unlinked`. A ConfigSync the other end said, as JSON, in; the JSON array of
+// ConfigSyncs to say back, out. `sp_settings_changed_on` is what changed here since last said on
+// that link: whole the first time, then only what changed. Returns are freed with
+// `sp_settings_free`.
+#define SP_SETTINGS_TO_A_HOST 1
+#define SP_SETTINGS_FROM_A_SESSION 2
+char *sp_settings_said_on(uint32_t link, const char *json);
+char *sp_settings_changed_on(uint32_t link);
+char *sp_settings_hello_on(uint32_t link);
+void sp_settings_linked(uint32_t link);
+void sp_settings_unlinked(uint32_t link);
 void sp_settings_free(char *text);
 // The owner's devices (crates/spatiand-sync, roster): the list as JSON, freed with
 // `sp_settings_free`; what this Mac knows of one; taking one off every machine's list; and the
