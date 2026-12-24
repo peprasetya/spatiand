@@ -38,6 +38,9 @@ picture along the way (dump:):
     pinch     two fingers spreading over the viewer's page: the pinch is the page's, SpatiMesh's to
               zoom (the standard pinch), not SpatiLoupe's, which takes the room's pinch for a
               picture and has nothing to zoom in a PDF; and over a picture it is SpatiLoupe's
+    pinchheld the fingers kept on the page while it zooms, in and then out: the page drawn at its
+              new size while they are on, not only once they lift (the owner on the Mac,
+              2026-12-24: zooming in, the page stayed at a size until the fingers lifted)
     closed    SpatiMesh ended under it: SpatiLoupe says so with Open again, and Open again shows it
               again
     remote    with a storage service (argument 3): a remote's PDF copied into SpatiLoupe's cache
@@ -373,6 +376,14 @@ def main():
                              "pinch:1.8", "wait:4"])
         run("pinch-picture", picture, ["wait:5", "window:SpatiLoupe", "move:0.5,0.6", "wait:1",
                                        f"view:{os.path.join(out, 'pinch-picture-before.png')}", "pinch:1.8", "wait:3"])
+    # The fingers kept on while the page zooms in, then while it zooms out: the room photographed
+    # before, while they are on and after they lift, each way.
+    if want("pinchheld"):
+        def view(what):
+            return f"view:{os.path.join(out, f'pinchheld-{what}.png')}"
+        run("pinchheld", first, [wait_mesh, "window:SpatiLoupe", "move:0.5,0.6", "wait:1", view("before"),
+                                 "pinch:1.5,0", "wait:3", view("in-held"), "pinchend", "wait:3", view("in-lifted"),
+                                 "pinch:0.7,0", "wait:3", view("out-held"), "pinchend", "wait:3", view("out-lifted")])
 
     # SpatiMesh ended under it, 18 seconds in (killed): said, with Open again; pressed, shown again.
     def end_mesh(env, mesh):
@@ -482,6 +493,19 @@ def main():
         check("pinch: over a picture the pinch is SpatiLoupe's own", "the window zooms its content" in room_said("pinch-picture"))
         check(f"pinch: the picture zoomed ({before:.3f} of the room's picture before, {after:.3f} after)",
               before > 0.01 and after > before * 1.2)
+
+    if "pinchheld" in logs:
+        seen = {what: share(f"pinchheld-{what}", ORANGE) for what in ("before", "in-held", "in-lifted", "out-held", "out-lifted")}
+        print("pinchheld: the PDF's band, of the room's picture: " + ", ".join(f"{k} {v:.4f}" for k, v in seen.items()))
+        # Held, the fingers still move a little (a twentieth a second): the page drawn at the size
+        # the viewer gives it then is near the one drawn once they lift. Stale, it is the size
+        # the viewer last painted at, well short of it (the owner's "stuck on certain zoom").
+        check(f"pinchheld: zooming in, the page drawn at its new size while the fingers are on ({seen['before']:.4f} before, "
+              f"{seen['in-held']:.4f} held, {seen['in-lifted']:.4f} lifted)",
+              seen["before"] > 0.01 and seen["in-lifted"] > seen["before"] * 1.3 and seen["in-held"] > seen["in-lifted"] * 0.9)
+        check(f"pinchheld: zooming out, the page drawn at its new size while the fingers are on ({seen['out-held']:.4f} held, "
+              f"{seen['out-lifted']:.4f} lifted)",
+              0.01 < seen["out-lifted"] < seen["in-lifted"] / 1.3 and seen["out-held"] < seen["out-lifted"] * 1.1)
 
     if "info" in logs:
         orange, info = counted("info", ORANGE), os.path.join(out, "info.png")

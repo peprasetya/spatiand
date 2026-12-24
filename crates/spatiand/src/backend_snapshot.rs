@@ -1134,6 +1134,7 @@ pub fn run(
                                 if let Some(thumbs) = thumbs.as_mut() {
                                     thumbs.frame(&mut runtime.state, &windows);
                                 }
+                                held_pinch_frame(&mut runtime.state);
                                 if let Scripted::Resize(a, b, c, d, t) = &step {
                                     let k = (resize_began.elapsed().as_secs_f64() / t.max(0.01)).min(1.0);
                                     let size = ((a + (c - a) * k).round() as i32, (b + (d - b) * k).round() as i32);
@@ -2212,7 +2213,12 @@ enum Scripted {
     /// in Spatiand's own terms to a window that zooms itself, and as the standard pinch to any
     /// other (`zwp_pointer_gestures_v1`, which Chromium zooms its page by) and to a page shown
     /// in a place of the window, when the pointer is on that (`crate::xr::tell_window_pinch`).
-    Pinch(f64),
+    /// `pinch:scale,0` keeps the fingers on and moving, as on a trackpad: the standard pinch is
+    /// begun and spread to `scale` over two seconds, then on by a twentieth a second, as fingers
+    /// that keep moving a little: a step every frame through the steps after it, until
+    /// `pinchend` lifts them -- the room photographed meanwhile (`HELD_PINCH`).
+    Pinch(f64, bool),
+    PinchEnd,
     Key(Vec<u32>, u32),
     /// A key held down, or let go: `keydown:42` holds Shift for the clicks after it.
     Hold(u32, bool),
@@ -2344,7 +2350,9 @@ fn scripted_steps() -> Vec<Scripted> {
                 ("thumbs", [dy, seconds, hover]) => Scripted::Thumbs(*dy, *seconds, *hover != 0.0, true),
                 ("thumbs", [dy, seconds, hover, stop]) => Scripted::Thumbs(*dy, *seconds, *hover != 0.0, *stop != 0.0),
                 ("axisstop", []) => Scripted::AxisStop,
-                ("pinch", [scale]) => Scripted::Pinch(*scale),
+                ("pinch", [scale]) => Scripted::Pinch(*scale, true),
+                ("pinch", [scale, ends]) => Scripted::Pinch(*scale, *ends != 0.0),
+                ("pinchend", []) => Scripted::PinchEnd,
                 ("wait", [seconds]) => Scripted::Wait(*seconds as f32),
                 ("pace", [seconds]) => Scripted::Pace(*seconds as f32),
                 ("size", [w, h]) => Scripted::Size(*w as i32, *h as i32),
@@ -2511,6 +2519,30 @@ fn standard_pinch(state: &mut Spatiand, scale: f64) {
         pointer.gesture_pinch_update(state, &update);
     }
     pointer.gesture_pinch_end(state, &GesturePinchEndEvent { serial: SERIAL_COUNTER.next_serial(), time: 260, cancelled: false });
+}
+
+thread_local! {
+    /// A pinch whose fingers are kept on (`pinch:scale,0`): how far it spreads in its first two
+    /// seconds, and when it began. Its steps are sent every frame until `pinchend`.
+    static HELD_PINCH: std::cell::Cell<Option<(f64, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The held pinch's spread now, from its beginning: `by` in two seconds, then on by a twentieth
+/// a second the way it went.
+fn held_pinch_scale(by: f64, began: std::time::Instant) -> f64 {
+    let seconds = began.elapsed().as_secs_f64();
+    let on = if by >= 1.0 { 1.05f64 } else { 1.0 / 1.05 };
+    by.powf((seconds / 2.0).min(1.0)) * on.powf((seconds - 2.0).max(0.0))
+}
+
+/// A step of the held pinch, as the room sends one every frame while the fingers move.
+fn held_pinch_frame(state: &mut Spatiand) {
+    use smithay::input::pointer::GesturePinchUpdateEvent;
+    let Some((by, began)) = HELD_PINCH.with(|h| h.get()) else { return };
+    let Some(pointer) = state.seat.get_pointer() else { return };
+    let time = 100 + began.elapsed().as_millis() as u32;
+    let update = GesturePinchUpdateEvent { time, delta: smithay::utils::Point::from((0.0, 0.0)), scale: held_pinch_scale(by, began), rotation: 0.0 };
+    pointer.gesture_pinch_update(state, &update);
 }
 
 thread_local! {
@@ -4132,11 +4164,18 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
                 log::info!("asked the window to be {w}x{h}");
             }
         }
-        Scripted::Pinch(scale) => {
+        Scripted::Pinch(scale, ends) => {
             pointer_event(state, windows, *at, None);
             let window = chosen_window(state, windows).map(|w| w.window.clone());
             let taken = window.is_some_and(|w| crate::xr::tell_window_pinch(state, &w, *scale as f32));
-            if !taken {
+            if !taken && !*ends {
+                use smithay::input::pointer::GesturePinchBeginEvent;
+                if let Some(pointer) = state.seat.get_pointer() {
+                    let event = GesturePinchBeginEvent { serial: smithay::utils::SERIAL_COUNTER.next_serial(), time: 100, fingers: 2 };
+                    pointer.gesture_pinch_begin(state, &event);
+                    HELD_PINCH.with(|h| h.set(Some((*scale, std::time::Instant::now()))));
+                }
+            } else if !taken {
                 standard_pinch(state, *scale);
             }
             let whose = match (taken, crate::embed::pointer_inside(state)) {
@@ -4144,7 +4183,16 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
                 (false, true) => "sent as the standard pinch to the page in the window's place",
                 (false, false) => "sent as the standard pinch",
             };
-            log::info!("pinch {scale}: {whose}");
+            log::info!("pinch {scale}: {whose}{}", if *ends { "" } else { ", the fingers kept on" });
+        }
+        Scripted::PinchEnd => {
+            use smithay::input::pointer::GesturePinchEndEvent;
+            if let (Some((by, began)), Some(pointer)) = (HELD_PINCH.with(|h| h.take()), state.seat.get_pointer()) {
+                let time = 100 + began.elapsed().as_millis() as u32;
+                let event = GesturePinchEndEvent { serial: smithay::utils::SERIAL_COUNTER.next_serial(), time, cancelled: false };
+                pointer.gesture_pinch_end(state, &event);
+                log::info!("pinch: the fingers lifted, spread {:.3}", held_pinch_scale(by, began));
+            }
         }
         Scripted::Key(held, code) => {
             if let Some(window) = chosen_window(state, windows).map(|w| w.window.clone()) {
