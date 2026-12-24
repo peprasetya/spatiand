@@ -517,7 +517,7 @@ pub fn run(
             // the Mac's desktop's next frame or list while it holds one back
             // (`super::desk_due`), the assistant's start given its time (`assist::due_with_no_room`).
             // While an answer is owed to the assistant, it comes round as it did, to its deadline.
-            let due = [super::desk_due(), crate::assist::due_with_no_room(), side_links_unheard(&prefs)].into_iter().flatten().min();
+            let due = [super::desk_due(), crate::assist::due_with_no_room()].into_iter().flatten().min();
             event_loop.dispatch(due, runtime)?;
             // No window has a place here for its sound.
             crate::heard::been_round();
@@ -2754,16 +2754,6 @@ fn serve_with_no_room(runtime: &mut Runtime, renderer: &mut GlesRenderer, room: 
     if collected {
         remote_video::end_frame(renderer);
     }
-}
-
-/// **A workaround: the links beside the session heard every 50 ms while there are hosts on the
-/// list**, where nothing else wakes the loop with no glasses. What a host says on them -- the
-/// assistant's answers from its mind there, a link made or ended -- is taken up on a pass
-/// (`assist::serve_with_no_room`, `Remotes::tend_with_no_room`), and the links' threads only raise
-/// a flag (`crate::remote::side`'s `stir`). The proper way is one line there, in another session's
-/// file: `crate::wake::room();` in `stir()`; then this goes.
-fn side_links_unheard(prefs: &crate::prefs::Prefs) -> Option<Duration> {
-    (!prefs.remotes.is_empty()).then_some(Duration::from_millis(50))
 }
 
 /// **The assistant's setting, watched** (`assist::SETTING`, in the folder every machine shares),

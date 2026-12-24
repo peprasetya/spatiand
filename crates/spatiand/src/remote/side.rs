@@ -48,6 +48,8 @@ static STIRRED: AtomicBool = AtomicBool::new(false);
 
 fn stir() {
     STIRRED.store(true, Ordering::Release);
+    // Tended on the loop's next pass: now, where it sleeps with no glasses (the phone's, the Mac's).
+    crate::wake::room();
 }
 
 /// The assistant has this for the host `to`.
