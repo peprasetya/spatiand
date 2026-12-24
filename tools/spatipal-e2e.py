@@ -172,8 +172,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     micdictate  the room's own dictation records: the assistant is told that dictation has the
               microphone, as when another application records -- not listening, and what is heard
               meanwhile (SPATIPAL_TEST_HEARD) not taken; after, listening and taking it again
-    michost   an application on a host records (a real spatiand-host of the test's own, with a made-up
-              PipeWire of its own, no sound card in it; the device has none, and sends nothing):
+    michost   an application on a host records (a real spatiand-host of the test's own; it and the device each have
+              a made-up PipeWire of their own, no sound card in either), and hears the tone in the device's microphone:
               the host asks for the buddy's microphone and the assistant is told the host has
               it, by its name; the same as for dictation, until the host withdraws, and again until
               its link goes. The host's own is made once
@@ -4715,9 +4715,9 @@ def main():
     # records; when the host withdraws, and when its link goes, it is the assistant's again. A real
     # spatiand-host of the test's own starts a made-up window, in a PipeWire of the test's own
     # (crates/spatiand-pipewire/made-up.conf: no sound card, no session manager), where a recording
-    # begins that says it is that window's process's. The room finds no PipeWire in its own runtime
-    # folder, so it has no microphone to send the sound of, and this machine's is never opened:
-    # what is heard of one is for tools/remote-sound-e2e.py.
+    # begins that says it is that window's process's. The room has another such PipeWire in its own runtime
+    # folder, where a tone is what its microphone hears; this machine's is never opened. How the sound is after its
+    # way is for tools/remote-sound-e2e.py: here, that it comes while it is asked for.
     if want("michost"):
         name, host = "michost", "michost-h"
         port = next(ports)
@@ -4726,13 +4726,36 @@ def main():
         os.makedirs(catalogue, exist_ok=True)
         open(os.path.join(catalogue, "apps.toml"), "w").write(
             f'[[app]]\nid = "sightplain"\nname = "Sight plain"\nexec = "{target}/examples/sight-probe"\nargs = ["plain"]\n')
-        sound = {}
+        sound, heard_there = {}, []
+        # With no session manager a stream has no ports to join but for this.
+        has_ports = "{ adapter.auto-port-config = { mode = dsp } }"
+        hosts[host]["env"]["PIPEWIRE_PROPS"] = has_ports
+        its_runtime = tempfile.mkdtemp(prefix="spp-", dir="/tmp")
+        of_the_device = dict(hosts[host]["env"], XDG_RUNTIME_DIR=its_runtime)
 
-        def in_its_sound(what, *command):
-            """Start a program that finds the host's own PipeWire, or is it."""
-            os.makedirs(hosts[host]["env"]["XDG_RUNTIME_DIR"], mode=0o700, exist_ok=True)
-            sound[what] = subprocess.Popen(command, env=hosts[host]["env"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def in_its_sound(what, *command, env=None):
+            """Start a program that finds the host's own PipeWire, or is it; or the device's."""
+            env = env or hosts[host]["env"]
+            os.makedirs(env["XDG_RUNTIME_DIR"], mode=0o700, exist_ok=True)
+            sound[what] = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             atexit.register(end, sound[what])
+
+        def joined(env, out_of, into, seconds=20):
+            """What there is no session manager for: these two, as soon as both are there."""
+            until = time.time() + seconds
+            while subprocess.run(["pw-link", out_of, into], env=env, capture_output=True).returncode:
+                if time.time() > until:
+                    return False
+                time.sleep(0.1)
+            return True
+
+        def loudest(path):
+            """Of a recording's tenths of a second, in dB of the most there may be."""
+            import array, math
+            said = open(path, "rb").read()[44:]
+            samples = array.array("h", said[:len(said) // 2 * 2])
+            tenths = [samples[at:at + 4800] for at in range(0, len(samples) - 4799, 4800)]
+            return max((round(10 * math.log10(max(sum(s * s for s in tenth) / 4800, 1) / 32768 ** 2), 1) for tenth in tenths), default=None)
         quietly = quiet(os.path.join(work, "michost-quiet.wav"), 2)
         pipe = heard_pipe(name)
         hostname = open("/proc/sys/kernel/hostname").read().strip()
@@ -4752,7 +4775,11 @@ def main():
                         pid = int(each)
                 time.sleep(0.5)
             if pid:
-                in_its_sound("recording", "pw-record", "-P", f"{{ node.name = made-up-recorder application.process.id = {pid} }}", "-")
+                heard_there.append(os.path.join(work, f"michost-{len(heard_there)}.wav"))
+                in_its_sound("recording", "pw-record", "--rate", "48000", "--channels", "1", "--format", "s16",
+                             "-P", f"{{ node.name = made-up-recorder application.process.id = {pid} }}", heard_there[-1])
+                joined(of_the_device, "made-up-voice:output_MONO", "spatiand.microphone:input_MONO")
+                joined(hosts[host]["env"], "spatiand-host.microphone:capture_MONO", "made-up-recorder:input_MONO")
             elif not on:
                 end(sound.pop("recording"))
             return pid
@@ -4780,6 +4807,10 @@ def main():
                 time.sleep(0.5)
             recording(True)
             if log_has(c["pal_log"], "in another application's use: not listening", times=2, seconds=40):
+                # Some of it recorded first.
+                until = time.time() + 10
+                while os.path.getsize(heard_there[-1]) < 100_000 and time.time() < until:
+                    time.sleep(0.1)
                 c["host_stopped"] = time.time()
                 stop_host(host)
         for picture in ("busy", "free"):
@@ -4787,18 +4818,27 @@ def main():
                 os.remove(p(name, picture))
         try:
             device(name, [host])
-            in_its_sound("pipewire", "pipewire", "-c", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "crates/spatiand-pipewire/made-up.conf"))
+            made_up = ["pipewire", "-c", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "crates/spatiand-pipewire/made-up.conf")]
+            in_its_sound("pipewire", *made_up)
+            in_its_sound("the device's pipewire", *made_up, env=of_the_device)
+            tone = os.path.join(work, "michost-tone.wav")
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=300:sample_rate=48000", "-y", tone], check=True)
+            until = time.time() + 10
+            while not os.path.exists(os.path.join(its_runtime, "pipewire-0")) and time.time() < until:
+                time.sleep(0.05)
+            in_its_sound("the device's voice", "pw-cat", "-p", "-P", "{ node.name = made-up-voice node.autoconnect = false }", tone, env=of_the_device)
             start_host(host)
             time.sleep(2)
             steps = start + ["wait:24", "window:Spati", f"dump:{p(name, 'busy')}", "wait:12", "window:Spati", f"dump:{p(name, 'free')}", "wait:30"]
             run(name, steps, script=[lambda m: [("text", "Four.")]], clients=(), settings={"listening": True, "continue_hours": 4},
-                pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=host_records,
+                pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=host_records, runtime=its_runtime,
                 environment={"SPATIAND_SIDE": "1", "SPATIAND_REMOTE": "1", "SPATIAND_REMOTE_USE": f"127.0.0.1:{port},sightplain", "SPATIAND_REMOTE_WAIT": "8",
-                             "SPATIAND_LISTEN_WAV": quietly})
+                             "SPATIAND_LISTEN_WAV": quietly, "PIPEWIRE_PROPS": has_ports})
         finally:
             stop_host(host)
             for program in sound.values():
                 end(program)
+            shutil.rmtree(its_runtime, ignore_errors=True)
         r = results[name]
         room, window = mic_said(name)
         # (The router's words; its microphone's own come too, and are looked at below.)
@@ -4810,6 +4850,9 @@ def main():
               len([l for l in own if "one recording device" in l]) == 1 and not any(w in l for l in own for w in ("nothing here can be spoken into", "stopped listening")))
         check(f"michost: the room sent it ({[l.split('remote: ', 1)[1] for l in r['room'].splitlines() if 'remote: ' in l and 'microphone' in l][:4]})",
               len([l for l in r["room"].splitlines() if "remote: sending the microphone" in l]) == 2)
+        loud = [loudest(each) if os.path.exists(each) else None for each in heard_there]
+        check(f"michost: and what its microphone heard is what the host's application recorded, both times ({loud} dB)",
+              len(loud) == 2 and all(each is not None and each > -40 for each in loud))
         check(f"michost: the assistant was told the host has it, by its name, and that it is its own again, twice ({room})",
               room == [f"{hostname} is using the microphone: the assistant is not given it", "the microphone is the assistant's again"] * 2)
         check(f"michost: the window was told each ({window})", [w.split(":")[0] for w in window] == ["in another application's use", "free again"] * 2)
