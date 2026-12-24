@@ -1592,6 +1592,12 @@ those it has no session with as well. So two hosts keep their settings in step w
 to both. A host built before this listens on no such port, and nothing is taken from the device it
 serves. See `docs/ai-integrations.md`, "The mind on a host".
 
+A program has one list of the settings for all its links, and a file that arrives in pieces is **one
+link's** (2026-12-25): the same on two links is written to two places until it is whole, the newer of
+two versions stays, and what was arriving goes with its link and begins again on the next. Before, a
+figure cut off by a dropped link never arrived for as long as that program ran, and two versions on two
+links let go of each other.
+
 `spatiand-host` now ends its loop on SIGTERM and SIGINT rather than being killed by them, so that
 its side links are ended and the other hosts know at once.
 

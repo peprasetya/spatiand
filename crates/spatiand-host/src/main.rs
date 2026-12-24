@@ -2416,6 +2416,10 @@ fn link_here(host: &mut state::Host, id: u32) {
 /// it is opened here, as [`link_here`] would have.
 fn links_left(host: &mut state::Host) {
     host.session_opens_links = false;
+    // Nor does it send the rest of a file that was arriving.
+    if let Some(settings) = &host.settings {
+        settings.lock().unwrap().session_left();
+    }
     for crossed in host.links.as_mut().map(|links| links.session_changed()).unwrap_or_default() {
         let what = format!("{}'s link to {}", crossed.app, link_for_log(&crossed.url));
         match open_crossed(host, crossed) {

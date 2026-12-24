@@ -142,8 +142,11 @@ pub struct Sync {
     looked: Option<(u64, BTreeMap<String, (u64, u64)>, Vec<String>)>,
     /// How many times the folder was listed: for the tests.
     looks: u64,
-    /// Files arriving in pieces: the version, its size, and how much of it is here.
-    arriving: BTreeMap<String, Arriving>,
+    /// **Files arriving in pieces, each on the link that it is asked for on**: the same file on two links is two
+    /// of them, each with a place of its own to be written to until it is whole. Then the newer version stays,
+    /// whichever came first. And they go with their link ([`Sync::let_go_of_what_arrives`]): nobody sends the rest, and on the
+    /// next link it begins again.
+    arriving: BTreeMap<(LinkKey, String), Arriving>,
     /// **A hold, for a rig** (`SPATIAND_SYNC_HOLD=<file>`): while that file is there, this end says
     /// nothing and takes nothing ([`Sync::held`]). And whether it was there at the last look.
     hold: Option<PathBuf>,
@@ -224,12 +227,14 @@ impl Drop for Sync {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Arriving {
     modified_ms: u64,
     hash: u64,
     total: u64,
     received: u64,
+    /// Where it is kept until it is whole.
+    at: PathBuf,
 }
 
 fn now_ms() -> u64 {
@@ -299,6 +304,10 @@ impl Sync {
         let held = self.hold.as_ref().is_some_and(|hold| hold.exists());
         if held != self.was_held {
             self.was_held = held;
+            // (What was arriving is let go too: the pieces after it are.)
+            for (_, coming) in std::mem::take(&mut self.arriving) {
+                let _ = std::fs::remove_file(coming.at);
+            }
             log::info!("settings: {}", if held { "held: nothing is said or taken until the hold has gone" } else { "the hold has gone: what is here is said anew" });
             if !held {
                 for peer in self.peers.values_mut() {
@@ -512,8 +521,9 @@ impl Sync {
     }
 
     fn hello_to(&mut self, key: LinkKey) -> ConfigSync {
-        // A link anew: what the other end reads is heard from it again.
+        // A link anew: what the other end reads is heard from it again, and what it was sending it begins again.
         self.peers.insert(key, Peer::default());
+        self.let_go_of_what_arrives(key);
         // Held: a word that asks for nothing ([`Sync::held`]); the manifest comes once it is not.
         if self.held() {
             return ConfigSync::Want { paths: Vec::new() };
@@ -530,11 +540,29 @@ impl Sync {
     /// (The Mac's two links, each its own: `spatiand-mac-core`'s `settings`.)
     pub fn linked(&mut self, link: u64) {
         self.peers.insert(LinkKey::Side(link), Peer::default());
+        self.let_go_of_what_arrives(LinkKey::Side(link));
     }
 
-    /// Side link `link` has ended: what it was told is let go.
+    /// Side link `link` has ended: what it was told is let go, and what was arriving on it.
     pub fn unlinked(&mut self, link: u64) {
         self.peers.remove(&LinkKey::Side(link));
+        self.let_go_of_what_arrives(LinkKey::Side(link));
+    }
+
+    /// The session's link has ended, for a host, whose next session is not told of by a hello of its own.
+    pub fn session_left(&mut self) {
+        self.let_go_of_what_arrives(LinkKey::Session);
+    }
+
+    /// The files that were arriving on this link are not going to be whole.
+    fn let_go_of_what_arrives(&mut self, link: LinkKey) {
+        self.arriving.retain(|(on, path), coming| {
+            if *on == link {
+                log::info!("settings: {path} was cut off after {} of {} bytes, and begins again on the next link", coming.received, coming.total);
+                let _ = std::fs::remove_file(&coming.at);
+            }
+            *on != link
+        });
     }
 
     /// The files under the folder `under` ("assistant") changed at or after `since_ms`, each by
@@ -603,15 +631,16 @@ impl Sync {
     }
 
     /// **Where a file arriving is written before it is put in its place**: beside it, under a name
-    /// the folder's look passes over, of this `Sync`'s own. A room keeps two on one folder (its
-    /// session's with a host, its side links', the same host on both), and both take what the host
-    /// has new: under one name, the pieces arriving on both went into one file, and neither file
-    /// arrived; one rename found the other's gone. (And `figure.glb` and `figure.json` were one
-    /// name.) The first in a process has the name there always was.
+    /// the folder's look passes over, of this `Sync`'s own (a program has one, a test may have more), and
+    /// of no other file's that is arriving: a room has a session's link and side links, the same host on both, and
+    /// takes what the host has new on both. Under one name the pieces arriving on both went into one file, and
+    /// neither file arrived. (And `figure.glb` and `figure.json` were one name.) The first has the name there
+    /// always was, so that one that a program left as it was killed is written over by the next.
     fn scratch(&self, full: &Path, kind: &str) -> PathBuf {
         let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let slot = if self.slot == 0 { String::new() } else { self.slot.to_string() };
-        full.with_file_name(format!("{name}.sync{slot}.{kind}"))
+        let named = |n: u32| full.with_file_name(if n == 0 { format!("{name}.sync{slot}.{kind}") } else { format!("{name}.sync{slot}-{n}.{kind}") });
+        (0..).map(named).find(|at| self.arriving.values().all(|coming| coming.at != *at)).expect("a number that none has")
     }
 
     /// What a file holds, from what was found when it last looked as it does now.
@@ -637,58 +666,70 @@ impl Sync {
         Some(ConfigSync::Part { path: path.to_string(), modified_ms, hash, total, offset, bytes })
     }
 
-    /// A piece of a file arriving: kept beside it until it is whole, then put in its place.
-    /// Returns what to ask for next.
-    fn take_part(&mut self, path: String, modified_ms: u64, hash: u64, total: u64, offset: u64, bytes: Vec<u8>) -> Vec<ConfigSync> {
+    /// A piece of a file arriving on this link: kept beside it until it is whole, then put in its place, if
+    /// no newer one is there by then. Returns what to ask for next.
+    fn take_part(&mut self, on: LinkKey, path: String, modified_ms: u64, hash: u64, total: u64, offset: u64, bytes: Vec<u8>) -> Vec<ConfigSync> {
         use std::io::Write;
         let Some(rel) = safe(&path) else { return Vec::new() };
         if total > LARGEST {
             return Vec::new();
         }
         let full = self.shared.join(&rel);
-        let scratch = self.scratch(&full, "part");
+        let its = (on, path.clone());
         let same = |c: &Arriving| (c.modified_ms, c.hash, c.total) == (modified_ms, hash, total);
         // A piece of this version already here (sent twice: asked for, and offered as well).
-        if self.arriving.get(&path).is_some_and(|c| same(c) && offset < c.received) {
+        if self.arriving.get(&its).is_some_and(|c| same(c) && offset < c.received) {
             return Vec::new();
         }
-        if offset == 0 && !self.arriving.get(&path).is_some_and(|c| same(c)) {
+        if offset > 0 && self.arriving.get(&its).is_some_and(same) && self.is_here_already(&path, &full, modified_ms, hash) {
+            // Another link has brought it meanwhile, or a newer one: no more of it is asked for.
+            self.not_arriving(&its);
+            return Vec::new();
+        }
+        if offset == 0 && !self.arriving.get(&its).is_some_and(same) {
             // Taken only if newer than what is here, as a whole file would be.
             let mine = self.manifest().into_iter().find(|f| f.path == path);
             let incoming = ConfigFile { path: path.clone(), modified_ms, hash, deleted: false };
             if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) || (mine.is_none() && self.kept_off_the_list(&rel, modified_ms)) {
                 return Vec::new();
             }
+            // (Another version that was arriving on this link: its other end has this one now.)
+            self.not_arriving(&its);
             if let Some(parent) = full.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if std::fs::write(&scratch, b"").is_err() {
+            let at = self.scratch(&full, "part");
+            if std::fs::write(&at, b"").is_err() {
                 self.unsettled.push(path);
                 return Vec::new();
             }
-            self.arriving.insert(path.clone(), Arriving { modified_ms, hash, total, received: 0 });
+            self.arriving.insert(its.clone(), Arriving { modified_ms, hash, total, received: 0, at });
         }
-        let Some(coming) = self.arriving.get(&path).copied() else { return Vec::new() };
-        if !same(&coming) || coming.received != offset || bytes.is_empty() {
-            // A piece missed, or of another version: what there is of it is let go.
-            self.arriving.remove(&path);
-            let _ = std::fs::remove_file(&scratch);
+        let Some(coming) = self.arriving.get(&its).cloned() else { return Vec::new() };
+        if !same(&coming) {
+            // Of a version that this end has let go of for the one that is arriving.
             return Vec::new();
         }
+        if coming.received != offset || bytes.is_empty() {
+            // A piece missed: what there is of it is let go, and it is asked for again.
+            self.not_arriving(&its);
+            self.unsettled.push(path);
+            return Vec::new();
+        }
+        let scratch = coming.at.clone();
         let wrote = std::fs::OpenOptions::new().append(true).open(&scratch).and_then(|mut f| f.write_all(&bytes));
         if let Err(e) = wrote {
             log::warn!("settings: could not keep a piece of {path}: {e}");
-            self.arriving.remove(&path);
-            let _ = std::fs::remove_file(&scratch);
+            self.not_arriving(&its);
             self.unsettled.push(path);
             return Vec::new();
         }
         let received = offset + bytes.len() as u64;
         if received < total {
-            self.arriving.insert(path.clone(), Arriving { received, ..coming });
+            self.arriving.insert(its, Arriving { received, ..coming });
             return vec![ConfigSync::More { path, modified_ms, hash, offset: received }];
         }
-        self.arriving.remove(&path);
+        self.arriving.remove(&its);
         let whole = std::fs::read(&scratch).ok().filter(|b| b.len() as u64 == total && hash_matches(b, hash));
         if whole.is_none() {
             log::warn!("settings: {path} did not arrive as it was sent; let go");
@@ -722,6 +763,24 @@ impl Sync {
             }
         }
         Vec::new()
+    }
+
+    /// Whether this version of a file is here, or a newer one or its deletion: by a look at that file alone, as
+    /// each piece of one that is arriving asks it.
+    fn is_here_already(&mut self, path: &str, full: &Path, modified_ms: u64, hash: u64) -> bool {
+        if self.state.deleted.get(path).is_some_and(|at| *at >= modified_ms) {
+            return true;
+        }
+        let Some(meta) = std::fs::metadata(full).ok().filter(|meta| meta.is_file()) else { return false };
+        let at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+        at > modified_ms || at == modified_ms && self.hash_of(path, full, meta.len(), at).is_none_or(|here| here >= hash)
+    }
+
+    /// This one is not arriving any more, if it was.
+    fn not_arriving(&mut self, its: &(LinkKey, String)) {
+        if let Some(coming) = self.arriving.remove(its) {
+            let _ = std::fs::remove_file(coming.at);
+        }
     }
 
     /// What the other end said, and what to say back. Decided on the folder as it is now, not on
@@ -766,7 +825,7 @@ impl Sync {
         let whole = matches!(message, ConfigSync::Manifest { .. });
         let changes = matches!(&message, ConfigSync::Changes { files } if !files.is_empty());
         self.looked = None;
-        let mut replies = self.take(message);
+        let mut replies = self.take(key, message);
         self.looked = None;
         // What the other end has just shown it has, as this end has it too, is not said to it
         // again: a file taken from it, a deletion, what both had already.
@@ -796,7 +855,7 @@ impl Sync {
         replies
     }
 
-    fn take(&mut self, message: ConfigSync) -> Vec<ConfigSync> {
+    fn take(&mut self, on: LinkKey, message: ConfigSync) -> Vec<ConfigSync> {
         match message {
             ConfigSync::Manifest { files, .. } => self.take_files(files, true),
             ConfigSync::Changes { files } => self.take_files(files, false),
@@ -811,7 +870,7 @@ impl Sync {
                 }
                 sent
             }
-            ConfigSync::Part { path, modified_ms, hash, total, offset, bytes } => self.take_part(path, modified_ms, hash, total, offset, bytes),
+            ConfigSync::Part { path, modified_ms, hash, total, offset, bytes } => self.take_part(on, path, modified_ms, hash, total, offset, bytes),
             ConfigSync::More { path, modified_ms, hash, offset } => {
                 // The next piece, of the version asked for, if it is still the one here.
                 let Some(rel) = safe(&path) else { return Vec::new() };
@@ -1134,9 +1193,9 @@ pub(crate) mod tests {
         assert_eq!(b.manifest().iter().find(|f| f.path == "big.bin").map(|f| f.hash), Some(hash(&big)));
     }
 
-    /// **Two of this process's `Sync`s taking the same file at once each take it whole**: a room
-    /// keeps one for its session with a host and one for its side links (the same host among them),
-    /// on the same folder, and both are sent what the host has new. They wrote it beside it under
+    /// **Two of this process's `Sync`s taking the same file at once each take it whole**, as a room had them
+    /// until it had one for all its links ([`shared`]; those are the test below's): one for its session with a
+    /// host and one for its side links, on the same folder, both sent what the host has new. They wrote it beside it under
     /// one name: the pieces of a figure arriving on both were put one after the other in one
     /// file, and neither arrived ("did not arrive as it was sent"); a small file, one of the two
     /// renames found the other's gone ("could not write ...: No such file or directory", seen in a
@@ -1165,6 +1224,111 @@ pub(crate) mod tests {
         assert_eq!(left, vec!["figure.glb".to_string()], "nothing left beside it");
         let _ = std::fs::remove_dir_all(dir_a);
         let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    /// What a machine says on two links, or on one after the other, for the tests of pieces: a figure larger than one message.
+    fn figure(dir: &Path, seed: u32, ms: u64) -> Vec<u8> {
+        let big: Vec<u8> = (0..(3 * PART + 77) as u32).map(|i| (i % 249) as u8 ^ seed as u8).collect();
+        let full = dir.join("apps/figure.glb");
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(&full, &big).unwrap();
+        std::fs::OpenOptions::new().write(true).open(&full).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_millis(ms)).unwrap();
+        big
+    }
+
+    fn beside(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir.join("apps")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    fn asked_for() -> ConfigSync {
+        ConfigSync::Want { paths: vec!["figure.glb".into()] }
+    }
+
+    /// **A large file cut off by a link that ends arrives on the next one**, whichever way it was going: at a room or
+    /// a Mac, whose links have a number each, and at a host, whose session has none.
+    #[test]
+    fn a_large_file_cut_off_by_a_link_that_ends_arrives_on_the_next() {
+        let (mut from, dir_from) = end("cut-off-from");
+        let big = figure(&dir_from, 0, now_ms() - 60_000);
+        let (to, dir_to) = end("cut-off-to");
+        let to = Arc::new(Mutex::new(to));
+        // A link of a program that has several.
+        let link = Link::new(to.clone());
+        link.hello();
+        let first = from.handle(asked_for()).pop().unwrap();
+        assert!(matches!(link.handle(first).as_slice(), [ConfigSync::More { .. }]));
+        assert_eq!(beside(&dir_to).len(), 1, "one piece of it is here");
+        drop(link);
+        assert_eq!(beside(&dir_to), Vec::<String>::new(), "and is let go of with the link");
+        let link = Link::new(to.clone());
+        let mut at_from: Vec<ConfigSync> = vec![link.hello()];
+        for _ in 0..12 {
+            let at_to: Vec<ConfigSync> = at_from.drain(..).flat_map(|m| from.handle(m)).collect();
+            at_from = at_to.into_iter().flat_map(|m| link.handle(m)).collect();
+        }
+        assert!(std::fs::read(dir_to.join("apps/figure.glb")).ok().as_ref() == Some(&big), "it did not arrive on the next link");
+        assert_eq!(beside(&dir_to), ["figure.glb"]);
+        // A host's session.
+        let (mut host, dir_host) = end("cut-off-host");
+        let first = from.handle(asked_for()).pop().unwrap();
+        assert_eq!(host.handle(first).len(), 1);
+        host.session_left();
+        let mut at_host: Vec<ConfigSync> = vec![from.hello()];
+        for _ in 0..12 {
+            at_host = at_host.drain(..).flat_map(|m| host.handle(m)).collect::<Vec<_>>().into_iter().flat_map(|m| from.handle(m)).collect();
+        }
+        assert!(std::fs::read(dir_host.join("apps/figure.glb")).ok().as_ref() == Some(&big), "it did not arrive from the next session");
+    }
+
+    /// **One large file on two links at once**: the same on both is there once the first has brought it, and no more of
+    /// it is asked for on the other; the first gone, the other brings it. Of two versions the newer stays, whichever
+    /// is there first, and neither is in the other's way.
+    #[test]
+    fn a_large_file_on_two_links_arrives_and_the_newer_of_two_stays() {
+        let (mut older, dir_older) = end("two-links-older");
+        let (mut newer, dir_newer) = end("two-links-newer");
+        let old = figure(&dir_older, 0, now_ms() - 60_000);
+        let new = figure(&dir_newer, 7, now_ms() - 30_000);
+        // (Whether both send the older one; how many pieces ahead the first is; whether that is the newer one's; and
+        // whether the first link goes after its first piece.)
+        for (n, (same, ahead, newer_first, goes)) in
+            [(true, 0, false, false), (true, 2, false, false), (true, 1, false, true), (false, 0, false, false), (false, 0, true, false), (false, 2, true, false), (false, 2, false, false)].into_iter().enumerate()
+        {
+            let (to, dir_to) = end(&format!("two-links-to-{n}"));
+            let to = Arc::new(Mutex::new(to));
+            let mut links = [Some(Link::new(to.clone())), Some(Link::new(to.clone()))];
+            links.iter().flatten().for_each(|link| {
+                link.hello();
+            });
+            let sends_newer = |i: usize| !same && (i == 0) == newer_first;
+            let mut asked = [vec![asked_for()], vec![asked_for()]];
+            let mut pieces = [0, 0];
+            for round in 0..14 {
+                for i in 0..2 {
+                    if i == 1 && round < ahead {
+                        continue;
+                    }
+                    let Some(link) = &links[i] else { continue };
+                    let from = if sends_newer(i) { &mut newer } else { &mut older };
+                    for m in std::mem::take(&mut asked[i]).into_iter().flat_map(|m| from.handle(m)).collect::<Vec<_>>() {
+                        pieces[i] += 1;
+                        asked[i].extend(link.handle(m));
+                    }
+                }
+                if goes {
+                    links[0] = None;
+                }
+            }
+            let is = std::fs::read(dir_to.join("apps/figure.glb")).ok();
+            assert!(is.as_ref() == Some(if same { &old } else { &new }), "case {n}: {:?} bytes, the older one {}", is.as_ref().map(Vec::len), is.as_ref() == Some(&old));
+            assert_eq!(beside(&dir_to), ["figure.glb"], "case {n}: nothing is left beside it");
+            assert!(to.lock().unwrap().arriving.is_empty());
+            if same && ahead == 2 {
+                assert!(pieces[1] < 4, "case {n}: {pieces:?}, once it is here it is not asked for");
+            }
+        }
     }
 
     #[test]
