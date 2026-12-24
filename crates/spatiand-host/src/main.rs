@@ -41,6 +41,7 @@ mod menus;
 mod microphone;
 mod voice;
 mod xr;
+mod kept;
 mod net;
 mod nodes;
 mod pace;
@@ -52,6 +53,7 @@ mod proof;
 mod route;
 mod sizing;
 mod state;
+mod wake;
 mod whose;
 // **This machine's notifications, for the buddy looking at it from somewhere else.** The room's
 // own server for them, the same file: it answers `org.freedesktop.Notifications` where nobody
@@ -60,7 +62,6 @@ mod whose;
 #[allow(dead_code)]
 #[path = "../../spatiand/src/typed_text.rs"]
 mod typed_text;
-#[path = "../../spatiand/src/notices.rs"]
 mod notices;
 #[allow(dead_code)]
 #[path = "../../spatiand/src/notifications.rs"]
@@ -417,8 +418,8 @@ struct Stream {
     frame: u32,
     /// Set until the session has been sent a frame it can start decoding from.
     wants_keyframe: bool,
-    /// When this window was last encoded, on the host's clock.
-    sent_at: Option<Duration>,
+    /// When this window's next picture may be made, on the host's clock ([`Pacer::end_of_slot`]).
+    not_before: Option<Duration>,
 }
 
 /// Set when the process is asked to stop.
@@ -429,6 +430,7 @@ static AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 extern "C" fn on_stop(_: libc::c_int) {
     STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+    wake::from_a_handler();
 }
 
 fn run_host(
@@ -439,7 +441,11 @@ fn run_host(
     paired_path: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<state::Host> = EventLoop::try_new()?;
+    // It sleeps until something happens: what every other thread rings is there before any of them is.
+    wake::listen(&event_loop.handle())?;
     let mut display: Display<state::Host> = Display::new()?;
+    // What the applications say, which is read in the turn.
+    wake::when_readable(&event_loop.handle(), display.backend().poll_fd().try_clone_to_owned()?)?;
     let mut host = state::Host::new(&mut display, &event_loop.handle());
 
     // A render node is all this needs. Scanout is what requires a DRM master, and there is
@@ -663,6 +669,9 @@ fn run_host(
     // Created before any application is, because a program reads the list of joysticks once.
     // Neither on a machine that shows no applications: a gamepad and a microphone nothing uses.
     let mut pads = if renderer.is_some() { pad::Pads::start() } else { pad::Pads::none() };
+    if let Some(asks) = pads.asks() {
+        wake::when_readable(&event_loop.handle(), asks)?;
+    }
     // And the recording device, for the same reason: a program reads the list of microphones
     // once too, and one that appears when the buddy first speaks appears too late to be
     // chosen. It is quiet until there is something to put in it.
@@ -671,12 +680,26 @@ fn run_host(
     }
     let mut wiring = route::Wiring::default();
     let mut recording = false;
-    // When the paired list was last read. `--trust` and `--forget` edit the file from another
-    // process; a running host notices within a second rather than needing a restart, which
-    // for a service holding applications open is not something to ask for.
+    // What the router says is looked at when it may have said something.
+    if let Some(client) = router.as_ref().and_then(route::Router::client) {
+        client.and_then_tell(wake::up);
+    }
+    // `--trust` and `--forget` edit the paired list from another process; a running host notices at once rather than
+    // needing a restart, which for a service holding applications open is not something to ask for.
     let modified = |path: &std::path::Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let mut paired_seen = modified(&paired_path);
-    let mut paired_checked = Instant::now();
+    // Of that list, and of the catalogue and the settings, it is told when they change (`kept`).
+    let mut may_have_changed = MayHaveChanged::new(&event_loop.handle(), &paired_path, &library);
+    // And of the settings that all the owner's machines have (`spatiand_sync`), whatever changes them here.
+    let all_settings = spatiand_sync::default_folders().0;
+    let _settings_change = spatiand_sync::on_change(&all_settings, {
+        let settings = may_have_changed.settings.clone();
+        move |_| {
+            settings.store(true, std::sync::atomic::Ordering::Release);
+            wake::up();
+        }
+    });
+    let mut settings_looked: Option<Instant> = None;
     // Who is here now, and the list of the owner's devices: one paired with any of their machines
     // is paired with this one, and one removed on any is removed here, and hung up on.
     let mut here: Option<Fingerprint> = None;
@@ -688,11 +711,20 @@ fn run_host(
         let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
         let address = spatiand_sync::roster::host_address(&name, options.port);
         let list = paired_path.clone();
-        spatiand_sync::roster::Roster::watch(move || {
-            // Each time: two machines writing its entry at once can lose what this one said of itself.
-            spatiand_sync::roster::Roster::open_default().note(&me, &name, &address, true);
-            pair::Paired::load(&list).fingerprints().iter().map(|f| (f.to_string(), String::new())).collect()
-        })
+        let (says, roster) = std::sync::mpsc::channel();
+        spatiand_sync::roster::Roster::watch_and_say(
+            move || {
+                // Each time: two machines writing its entry at once can lose what this one said of itself.
+                spatiand_sync::roster::Roster::open_default().note(&me, &name, &address, true);
+                pair::Paired::load(&list).fingerprints().iter().map(|f| (f.to_string(), String::new())).collect()
+            },
+            move |entries| {
+                let heard = says.send(entries).is_ok();
+                wake::up();
+                heard
+            },
+        );
+        roster
     };
     // Whether the session that is here has been let in.
     let mut admitted = false;
@@ -707,7 +739,6 @@ fn run_host(
     let mut refresh_all = false;
     let mut pacer = Pacer::new(library.rates(Rates::default()));
     let mut titles: HashMap<u32, String> = HashMap::new();
-    let mut library_checked = Instant::now();
     let mut streams: HashMap<u32, Stream> = HashMap::new();
     // Windows whose encoder would not open, or failed: when, and at what size. See
     // `waiting_out_a_failure`.
@@ -726,6 +757,9 @@ fn run_host(
 
     // How long the longest turn took since the last heartbeat, but for its wait for something to happen.
     let (mut turn, mut longest_turn) = (Instant::now(), Duration::ZERO);
+    // When there is something to do although nothing happens: each turn finds it anew. There is much before the first.
+    let mut due = wake::Due::default();
+    due.now();
     while host.running {
         if STOP.load(std::sync::atomic::Ordering::Relaxed) {
             log::info!("asked to stop");
@@ -737,8 +771,10 @@ fn run_host(
             break;
         }
         longest_turn = longest_turn.max(turn.elapsed());
-        event_loop.dispatch(Some(Duration::from_millis(4)), &mut host)?;
+        // **Asleep until something happens**, or is due: see `wake`.
+        event_loop.dispatch(due.sleeps(), &mut host)?;
         turn = Instant::now();
+        due = wake::Due::default();
         display.dispatch_clients(&mut host)?;
         host.go_on_with_the_known();
         let now = started.elapsed();
@@ -780,6 +816,7 @@ fn run_host(
                             }
                             greet(net, &host, &library.served, &mut streams, recording);
                             refresh_all = true;
+                            may_have_changed.all();
                             // Links go to somebody from here on.
                             if let Some(portal) = &portal {
                                 portal.look();
@@ -936,65 +973,76 @@ fn run_host(
             }
         }
 
-        if paired_checked.elapsed() >= Duration::from_secs(1) {
-            paired_checked = Instant::now();
-            // What changed in the settings here -- by another session, before this one came --
-            // said to a session that keeps them.
-            if host.settings_peer {
+        // What changed in the settings here -- by another session, before this one came -- said to a session that
+        // keeps them: at once, and then once a second for as long as they go on changing.
+        if host.settings_peer {
+            let can_be = settings_looked.map_or_else(Instant::now, |looked| looked + SETTINGS_EVERY);
+            if may_have_changed.settings.load(std::sync::atomic::Ordering::Acquire) && can_be <= Instant::now() {
+                may_have_changed.settings.store(false, std::sync::atomic::Ordering::Release);
+                settings_looked = Some(Instant::now());
                 let changed = host.settings.as_ref().and_then(|settings| settings.lock().unwrap().changed());
                 if let (Some(changed), Some(out)) = (changed, host.out.as_ref()) {
                     let _ = out.send(crate::net::ToSession::Control(HostMessage::ConfigSync(changed)));
                 }
+                // Where the system has no watch for them, which the log says, they are looked at as they were.
+                if !spatiand_sync::is_watched(&all_settings) {
+                    may_have_changed.settings.store(true, std::sync::atomic::Ordering::Release);
+                }
             }
-            if let Some(entries) = roster.try_iter().last() {
-                let me = this_host.to_string();
-                let i_am_gone = entries.iter().any(|e| e.fp == me && e.removed());
-                let mut changed = false;
-                for e in &entries {
-                    let Ok(fp) = e.fp.parse::<Fingerprint>() else { continue };
-                    if e.removed() || i_am_gone {
-                        if paired.contains(&fp) {
-                            let _ = paired.forget(&e.fp);
-                            changed = true;
-                            log::info!("{} was removed from the owner's devices", e.label());
-                        }
-                        if here == Some(fp) {
-                            if let Some(net) = &net {
-                                net.send(ToSession::Close);
-                            }
-                        }
-                    } else if e.fp != me {
-                        changed |= paired.trust(&fp);
+            if may_have_changed.settings.load(std::sync::atomic::Ordering::Acquire) {
+                due.at(settings_looked.map_or_else(Instant::now, |looked| looked + SETTINGS_EVERY));
+            }
+        }
+        if let Some(entries) = roster.try_iter().last() {
+            let me = this_host.to_string();
+            let i_am_gone = entries.iter().any(|e| e.fp == me && e.removed());
+            let mut changed = false;
+            for e in &entries {
+                let Ok(fp) = e.fp.parse::<Fingerprint>() else { continue };
+                if e.removed() || i_am_gone {
+                    if paired.contains(&fp) {
+                        let _ = paired.forget(&e.fp);
+                        changed = true;
+                        log::info!("{} was removed from the owner's devices", e.label());
                     }
-                }
-                if changed {
-                    if let Err(e) = paired.save(&paired_path) {
-                        log::error!("could not write {}: {e}", paired_path.display());
+                    if here == Some(fp) {
+                        if let Some(net) = &net {
+                            net.send(ToSession::Close);
+                        }
                     }
-                }
-                // The side links are for the same machines; the hosts among them have an address.
-                if let Some(minder) = &minder {
-                    let members: Vec<spatipal_host::Member> = entries
-                        .iter()
-                        .filter(|e| !e.removed() && !i_am_gone && e.fp != me)
-                        .filter_map(|e| Some(spatipal_host::Member { fingerprint: e.fp.parse().ok()?, address: e.address.clone() }))
-                        .collect();
-                    minder.set_members(&members);
+                } else if e.fp != me {
+                    changed |= paired.trust(&fp);
                 }
             }
-            let now = modified(&paired_path);
-            if now != paired_seen {
-                paired_seen = now;
-                paired = pair::Paired::load(&paired_path);
-                gate.set_paired(paired.fingerprints());
-                if let Some(minder) = &minder {
-                    minder.trust(&paired.fingerprints());
+            if changed {
+                if let Err(e) = paired.save(&paired_path) {
+                    log::error!("could not write {}: {e}", paired_path.display());
                 }
-                if let Some(net) = &net {
-                    net.set_paired(paired.fingerprints());
-                }
-                log::info!("the paired list changed on disk; {} trusted now", paired.fingerprints().len());
+                // It is read back, and with that everybody is told of it.
+                may_have_changed.paired.set(true);
             }
+            // The side links are for the same machines; the hosts among them have an address.
+            if let Some(minder) = &minder {
+                let members: Vec<spatipal_host::Member> = entries
+                    .iter()
+                    .filter(|e| !e.removed() && !i_am_gone && e.fp != me)
+                    .filter_map(|e| Some(spatipal_host::Member { fingerprint: e.fp.parse().ok()?, address: e.address.clone() }))
+                    .collect();
+                minder.set_members(&members);
+            }
+        }
+        let written = if may_have_changed.paired.take() { modified(&paired_path) } else { paired_seen };
+        if written != paired_seen {
+            paired_seen = written;
+            paired = pair::Paired::load(&paired_path);
+            gate.set_paired(paired.fingerprints());
+            if let Some(minder) = &minder {
+                minder.trust(&paired.fingerprints());
+            }
+            if let Some(net) = &net {
+                net.set_paired(paired.fingerprints());
+            }
+            log::info!("the paired list changed on disk; {} trusted now", paired.fingerprints().len());
         }
 
         // **A link asked of the desktop portal**, one in a turn and not in every turn. Before the
@@ -1086,8 +1134,7 @@ fn run_host(
         }
 
         // The catalogue and the settings, edited by the settings app while this runs.
-        if library_checked.elapsed() >= Duration::from_secs(1) {
-            library_checked = Instant::now();
+        if may_have_changed.library.take() {
             let (apps_changed, settings_changed) = library.reload_if_changed();
             if apps_changed && admitted {
                 if let Some(net) = &net {
@@ -1105,19 +1152,23 @@ fn run_host(
         }
 
         // --- what was asked for a moment ago ---
-        let due: Vec<_> = host.put_off.extract_if(.., |one| one.until <= Instant::now()).collect();
-        for state::PutOff { app, client, ended, .. } in due {
+        let not_put_off: Vec<_> = host.put_off.extract_if(.., |one| one.until <= Instant::now()).collect();
+        for state::PutOff { app, client, ended, .. } in not_put_off {
             let started = match library.served.get(&app) {
                 _ if ended => Err(format!("{app} was ended before it had started")),
                 None => Err(format!("{app} is not in the catalogue")),
                 Some(entry) => launch_app(&mut host, entry),
             };
             say_what_came_of(&app, started, client, control.as_ref());
+            // (What is running is told to the router above.)
+            due.now();
         }
 
         // --- what a terminal asked for ---
         if let Some(control) = &control {
             for asked in control.poll() {
+                // Others may wait still, and what comes of this one is seen to above.
+                due.now();
                 match asked {
                     control::Asked::Pair { client } => {
                         if pairing.is_some() {
@@ -1335,7 +1386,7 @@ fn run_host(
         // --- let the windows draw ---
         let watching = attached || options.run.is_some();
         let output = host.output.clone();
-        for tracked in &host.windows {
+        for tracked in &mut host.windows {
             pacer.set_attention(
                 tracked.id,
                 if watching {
@@ -1344,7 +1395,12 @@ fn run_host(
                     Attention::Detached
                 },
             );
-            if pacer.due(tracked.id, now) {
+            if std::mem::take(&mut tracked.asks) {
+                pacer.asks(tracked.id, now);
+            }
+        }
+        for tracked in &host.windows {
+            if pacer.waits(tracked.id) && pacer.due(tracked.id, now) {
                 tracked
                     .window
                     .send_frame(&output, now, Some(Duration::ZERO), |_, _| {
@@ -1442,6 +1498,7 @@ fn run_host(
                     continue;
                 }
                 if waiting_out_a_failure(encoder_failed.get(&id), size, now) {
+                    due.at(encoder_failed.get(&id).map(|(at, _)| started + *at + ENCODER_RETRY));
                     continue;
                 }
                 // Unchanged, and nobody has asked for a keyframe. A request has to be answered
@@ -1460,14 +1517,16 @@ fn run_host(
                 // the rate control budgets per frame at the display's rate. On a real link that
                 // is loss, and every loss is a wait for a keyframe. A commit that arrives early
                 // is not lost: it is still newer than what was sent, so the next slot sends it.
+                //
+                // **The slots are those the window is woken by**, and a picture has its own whenever in it that
+                // is. Counted from the last picture instead, one that came late once made each after it wait for
+                // so long too: a film's 7 ms, half of all that an application's picture took to be on the wire.
                 let interval = Duration::from_micros(
                     1_000_000_000 / u64::from(pacer.rates().refresh_mhz.max(1)),
                 );
-                let too_soon = streams
-                    .get(&id)
-                    .and_then(|stream| stream.sent_at)
-                    .is_some_and(|at| now.saturating_sub(at) < interval);
-                if too_soon && !refresh_all {
+                let not_before = streams.get(&id).and_then(|stream| stream.not_before).filter(|at| now < *at);
+                if not_before.is_some() && !refresh_all {
+                    due.at(not_before.map(|at| started + at));
                     continue;
                 }
                 // **Larger than the encoder takes**: it is asked to be as large as that, once for each size it
@@ -1516,10 +1575,11 @@ fn run_host(
                                 // that has just been resized, say -- showing the old picture
                                 // for ever, since nothing would ever make it be encoded again.
                                 stream.wants_keyframe = true;
+                                due.at(started + pacer.end_of_slot(WindowId(id), now, interval));
                             } else {
                                 stream.encoded_at = commits;
                             }
-                            stream.sent_at = Some(now);
+                            stream.not_before = Some(pacer.end_of_slot(WindowId(id), now, interval));
                         }
                         if is_new {
                             if let (Some(net), true) = (&net, attached) {
@@ -1576,6 +1636,7 @@ fn run_host(
                         }
                         streams.remove(&id);
                         encoder_failed.insert(id, (now, size));
+                        due.at(started + now + ENCODER_RETRY);
                     }
                 }
             }
@@ -1591,10 +1652,14 @@ fn run_host(
         }
 
         display.flush_clients()?;
+        if host.send_the_rest(&mut display) {
+            due.at(Instant::now() + UNTIL_THERE_IS_ROOM);
+        }
 
         // A heartbeat, so that "the host has stopped saying anything" can be told apart from
-        // "the host has stopped". They look identical in a log and mean opposite things.
-        if reported.elapsed() >= Duration::from_secs(2) {
+        // "the host has stopped". They look identical in a log and mean opposite things. Of what has been done
+        // since the last, that is: a host that does nothing is not woken to say so.
+        if reported.elapsed() >= REPORT_EVERY {
             log::debug!("the loop's longest turn: {:.1} ms", std::mem::take(&mut longest_turn).as_secs_f32() * 1000.0);
             report(
                 &host,
@@ -1606,13 +1671,23 @@ fn run_host(
                 reported.elapsed(),
             );
             reported = Instant::now();
+        } else {
+            due.at(reported + REPORT_EVERY);
         }
-        if options.run.is_some()
-            && !options.serve
-            && started.elapsed() >= Duration::from_secs(options.seconds)
-        {
-            host.running = false;
+        if options.run.is_some() && !options.serve {
+            let ends = started + Duration::from_secs(options.seconds);
+            host.running &= Instant::now() < ends;
+            due.at(ends);
         }
+
+        // --- what else there is a time for ---
+        due.at(host.put_off.iter().map(|one| one.until).min());
+        due.at(pairing.as_ref().map(|p| Instant::now() + p.window.remaining()));
+        due.at(host.clipboard.due());
+        due.at(portal.as_ref().and_then(portal::Portal::due));
+        due.at(pads.due());
+        due.at(if attached { notices::due() } else { None });
+        due.at(pacer.next().map(|at| started + at));
     }
     // Nobody is answered at the host's own socket from here on. An application's opener that asks there now, or
     // has asked, opens its link here itself, at once.
@@ -1635,6 +1710,68 @@ fn run_host(
     drop(portal);
     drop(x_server);
     Ok(())
+}
+
+/// How soon it is tried again to write to a connection that is full and of which nobody says when it is not.
+const UNTIL_THERE_IS_ROOM: Duration = Duration::from_millis(4);
+
+/// How often the host says in its log what it has done, for as long as it does something.
+const REPORT_EVERY: Duration = Duration::from_secs(2);
+
+/// How often at most a session is told what has changed in the settings: a sync of another device's writes many files.
+const SETTINGS_EVERY: Duration = Duration::from_secs(1);
+
+/// Which of the files that others change may be other ones now than were read last.
+struct MayHaveChanged {
+    paired: std::rc::Rc<std::cell::Cell<bool>>,
+    library: std::rc::Rc<std::cell::Cell<bool>>,
+    settings: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    files: Vec<std::path::PathBuf>,
+    handle: smithay::reexports::calloop::LoopHandle<'static, state::Host>,
+    watched: bool,
+}
+
+impl MayHaveChanged {
+    fn new(handle: &smithay::reexports::calloop::LoopHandle<'static, state::Host>, paired: &std::path::Path, library: &Library) -> MayHaveChanged {
+        let files = vec![paired.to_path_buf(), library.catalog_path.clone(), library.settings_path.clone()];
+        let mut this = MayHaveChanged { paired: Default::default(), library: Default::default(), settings: Default::default(), files, handle: handle.clone(), watched: false };
+        this.watch();
+        this
+    }
+
+    /// Be told, if that is not so yet. What has changed until then is looked at.
+    fn watch(&mut self) {
+        use smithay::reexports::calloop::{generic::Generic, Interest, Mode, PostAction};
+        if self.watched {
+            return;
+        }
+        let watch = || -> Result<(), Box<dyn std::error::Error>> {
+            let files = kept::Files::new(&self.files.iter().map(std::path::PathBuf::as_path).collect::<Vec<_>>())?;
+            let (paired, library) = (self.paired.clone(), self.library.clone());
+            self.handle
+                .insert_source(Generic::new(files, Interest::READ, Mode::Level), move |_, files, _| {
+                    // SAFETY: it is not dropped here, and keeps its descriptor.
+                    let told = unsafe { files.get_mut() }.told();
+                    paired.set(paired.get() | told[0]);
+                    library.set(library.get() | told[1] | told[2]);
+                    Ok(PostAction::Continue)
+                })
+                .map_err(|e| e.error)?;
+            Ok(())
+        };
+        match watch() {
+            Ok(()) => self.watched = true,
+            Err(e) => log::warn!("the system does not tell this host when its own files change ({e}): it looks at them when a session begins"),
+        }
+        (self.paired.set(true), self.library.set(true));
+    }
+
+    /// Any of them may, for all that is known: a session has begun.
+    fn all(&mut self) {
+        self.watch();
+        (self.paired.set(true), self.library.set(true));
+        self.settings.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// Kill an application and everything it started. Says how many process groups it reached.
@@ -2324,7 +2461,7 @@ fn said(
                 if let Some(stream) = streams.get_mut(&id.0) {
                     stream.encoded_at = 0;
                     stream.wants_keyframe = true;
-                    stream.sent_at = None;
+                    stream.not_before = None;
                 }
             }
         }
@@ -2590,7 +2727,7 @@ fn encode_window(
                 encoded_at: 0,
                 frame: carried,
                 wants_keyframe: true,
-                sent_at: None,
+                not_before: None,
             },
         );
     }

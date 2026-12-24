@@ -1503,6 +1503,7 @@ impl Service {
             }
             if replied {
                 held(&self.waiting).push_back(Asked { id, url, line });
+                crate::wake::up();
             } else {
                 self.requests.remove(&handle);
             }
@@ -1891,6 +1892,12 @@ impl Portal {
         let asked = held(&self.waiting).pop_front()?;
         self.taken = Some(Instant::now());
         Some(asked)
+    }
+
+    /// When [`Portal::next`] has one, if one waits.
+    pub fn due(&self) -> Option<Instant> {
+        let waits = !held(&self.waiting).is_empty();
+        waits.then(|| self.taken.map_or_else(Instant::now, |taken| taken + PACE))
     }
 
     /// Whether the link asked for as `id` was opened, on the device or here.

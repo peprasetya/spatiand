@@ -286,13 +286,25 @@ fn heard_from(
     serial: u64,
     standing: &Standing,
     message: ClientMessage,
-    inbox: &Sender<FromSession>,
+    inbox: &Inbox,
 ) -> bool {
     if !standing.is_session() && !pairing_message(&message) {
         log::debug!("a connection waiting to pair said something else; not listened to");
         return true;
     }
     inbox.send(FromSession::Said { session: serial, message }).is_ok()
+}
+
+/// The way from the network to the compositor's loop, which wakes for whatever is put in it (`wake`).
+#[derive(Clone)]
+struct Inbox(Sender<FromSession>);
+
+impl Inbox {
+    fn send(&self, what: FromSession) -> Result<(), std::sync::mpsc::SendError<FromSession>> {
+        self.0.send(what)?;
+        crate::wake::up();
+        Ok(())
+    }
 }
 
 /// The network, as the compositor sees it: post, and poll.
@@ -321,6 +333,7 @@ impl Net {
     ) -> Result<Net, String> {
         let (out, outbox) = unbounded_channel();
         let (inbox_tx, inbox) = std::sync::mpsc::channel();
+        let inbox_tx = Inbox(inbox_tx);
         let admitted = Admission::default();
         let admitted_there = admitted.clone();
         let known = Known::default();
@@ -437,7 +450,7 @@ enum Event {
 async fn serve(
     endpoint: quinn::Endpoint,
     mut outbox: UnboundedReceiver<ToSession>,
-    inbox: Sender<FromSession>,
+    inbox: Inbox,
     poses: Option<crate::pose::Poses>,
     admitted: Admission,
     known: Known,
@@ -588,7 +601,7 @@ async fn serve(
 }
 
 /// The session gives its seat to `by`: closed with [`CLOSE_TAKEN_OVER`], and said to have left.
-fn taken_over(old: u64, by: &Fingerprint, there: &mut HashMap<u64, There>, inbox: &Sender<FromSession>) {
+fn taken_over(old: u64, by: &Fingerprint, there: &mut HashMap<u64, There>, inbox: &Inbox) {
     let Some(old_one) = there.remove(&old) else { return };
     log::info!(
         "session {} takes over from {}; its windows go with it",
@@ -634,7 +647,7 @@ async fn attend(
     serial: u64,
     standing: Standing,
     mut fed: UnboundedReceiver<Fed>,
-    inbox: Sender<FromSession>,
+    inbox: Inbox,
     poses: Option<Arc<Mutex<crate::pose::Poses>>>,
     admitted: Admission,
     ended: UnboundedSender<u64>,
@@ -971,7 +984,7 @@ async fn session(
 async fn heard(
     mut stream: quinn::RecvStream,
     serial: u64,
-    inbox: Sender<FromSession>,
+    inbox: Inbox,
     admitted: Admission,
     standing: Standing,
 ) {
@@ -1026,7 +1039,7 @@ async fn listen_control(
     mut stream: quinn::RecvStream,
     rest: Vec<u8>,
     serial: u64,
-    inbox: Sender<FromSession>,
+    inbox: Inbox,
     admitted: Admission,
     standing: Standing,
 ) {
@@ -1354,6 +1367,7 @@ mod tests {
     #[test]
     fn what_one_waiting_says_reaches_the_compositor_only_if_it_is_pairing() {
         let (inbox, heard) = std::sync::mpsc::channel();
+        let inbox = Inbox(inbox);
         let standing = Standing::new(false);
         assert!(heard_from(5, &standing, ClientMessage::Launch { app: "anything".into() }, &inbox));
         assert!(heard_from(5, &standing, ClientMessage::Detach, &inbox));
@@ -1425,6 +1439,7 @@ mod tests {
             let address = endpoint.local_addr().unwrap();
             let (out, outbox) = unbounded_channel();
             let (inbox, heard) = std::sync::mpsc::channel();
+        let inbox = Inbox(inbox);
             let admitted = Admission::default();
             let known = Known::default();
             known.set(vec![paired.fingerprint()]);

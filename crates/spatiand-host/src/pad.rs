@@ -33,6 +33,8 @@
 //! without permission — this says so once and everything else carries on. The applications
 //! run; they simply see no controller.
 
+use std::os::fd::AsFd;
+
 use spatiand_pad::{Identity, Report, Shape, VirtualPad};
 use spatiand_stream::Pad;
 
@@ -125,6 +127,16 @@ impl Pads {
     /// also what a lost link means: a stick left pushed over would keep walking.
     pub fn rest(&mut self) {
         self.apply(&Pad::default());
+    }
+
+    /// What wakes the loop when a game has asked something of the pad: a descriptor that then has something to read.
+    pub fn asks(&self) -> Option<std::os::fd::OwnedFd> {
+        self.pad.as_ref().and_then(|pad| pad.as_fd().try_clone_to_owned().ok())
+    }
+
+    /// When the motors change without the game asking anything: one of its effects has had its time.
+    pub fn due(&self) -> Option<std::time::Instant> {
+        self.pad.as_ref().and_then(VirtualPad::next_end)
     }
 
     /// What a game has asked the motors to do, when it has asked for something new.

@@ -87,7 +87,7 @@ use std::net::Shutdown;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -182,8 +182,8 @@ pub fn path() -> PathBuf {
 /// The listening end, held by the host's main loop.
 pub struct Control {
     /// What is quickly done, and what takes long.
-    quick: Receiver<Asked>,
-    long: Receiver<Asked>,
+    quick: Waiting,
+    long: Waiting,
     clients: Arc<Clients>,
 }
 
@@ -211,8 +211,8 @@ impl Control {
     }
 
     fn at(listener: UnixListener) -> io::Result<Control> {
-        let ((to_quick, quick), (to_long, long)) = (sync_channel(0), sync_channel(0));
-        let asks = Asks { quick: to_quick, long: to_long };
+        let ((to_quick, quick), (to_long, long)) = (channel(), channel());
+        let (asks, quick, long) = (Asks { quick: to_quick, long: to_long }, Waiting(quick), Waiting(long));
         let clients = Arc::<Clients>::default();
         let theirs = clients.clone();
         std::thread::Builder::new().name("spatiand-host-control".into()).spawn(move || theirs.listen(&listener, &asks))?;
@@ -244,7 +244,7 @@ impl Drop for Control {
     /// The host is at its end: nobody is answered any more, and whoever asks is hung up on at once, not left to
     /// wait for the rest of what the host does then. `restarting`, say, was said just now, and is written first.
     fn drop(&mut self) {
-        (self.quick, self.long) = (sync_channel(0).1, sync_channel(0).1);
+        (self.quick, self.long) = (Waiting(channel().1), Waiting(channel().1));
         let until = Instant::now() + LAST_WORDS;
         let served: Vec<_> = held(&self.clients.here).served.values().cloned().collect();
         for client in served {
@@ -257,19 +257,39 @@ fn held<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The way to the main loop, for the threads that read what is asked. There is no room in it: a question stays with
-/// its thread until it is taken.
+/// The questions that wait for the main loop, each with what tells its thread that it has been taken: of a client
+/// there is one at most, as its thread waits for that.
+struct Waiting(Receiver<(Asked, SyncSender<()>)>);
+
+impl Waiting {
+    /// Those that wait now, each taken as it is looked at.
+    fn try_iter(&self) -> impl Iterator<Item = Asked> + '_ {
+        self.0.try_iter().map(|(asked, taken)| {
+            let _ = taken.send(());
+            asked
+        })
+    }
+}
+
+/// The way to the main loop, for the threads that read what is asked: it is woken by each question (`wake`), which
+/// stays with its thread until it is taken.
 #[derive(Clone)]
 struct Asks {
-    quick: SyncSender<Asked>,
-    long: SyncSender<Asked>,
+    quick: Sender<(Asked, SyncSender<()>)>,
+    long: Sender<(Asked, SyncSender<()>)>,
 }
 
 impl Asks {
     /// Whether the main loop has taken it: it does, unless the host has ended.
     fn ask(&self, asked: Asked) -> bool {
         let to = if asked.takes_long() { &self.long } else { &self.quick };
-        to.send(asked).is_ok()
+        let (taken, is_taken) = sync_channel(1);
+        if to.send((asked, taken)).is_err() {
+            return false;
+        }
+        crate::wake::up();
+        // (Let go of with the question, where the host ends first.)
+        is_taken.recv().is_ok()
     }
 }
 
@@ -1001,7 +1021,7 @@ mod tests {
             eprintln!("no python3 here to connect with");
             return;
         };
-        let asked = control.quick.recv_timeout(Duration::from_secs(20));
+        let asked = control.quick.0.recv_timeout(Duration::from_secs(20)).map(|(asked, _)| asked);
         let _ = other.kill();
         let _ = other.wait();
         let _ = std::fs::remove_file(&socket);

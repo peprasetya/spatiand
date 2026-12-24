@@ -9,7 +9,12 @@
 //! ```text
 //! probe-session <host:port> <fingerprint> [--launch chrome] [--out /tmp/seen.hevc] [--seconds 20] [--menu [--menu-window n]]
 //!               [--links | --opens-links had|here|nothing] [--refresh 72000] [--pad] [--force-quit <app>] [--hold-key <evdev code>]
+//!               [--stamps <file>] [--moves <file>]
 //! ```
+//!
+//! `--stamps` writes down when each frame came, and `--moves` moves the pointer in the newest window every
+//! 150 to 450 ms and writes down when: with what the application writes down itself, how long a picture takes to
+//! be on the wire, and an input to be the application's (`tools/host-delays-e2e.py`).
 //!
 //! `--links` says that this session opens links, as one built before `LinkHad` does: what it is sent
 //! is written down like everything else, and it never says that it has one.
@@ -64,9 +69,12 @@ async fn main() {
     };
     let seconds: u64 = value("--seconds").and_then(|v| v.parse().ok()).unwrap_or(20);
     let out = value("--out");
-    // When each frame came, a line each, in nanoseconds of the clock every program shares: for the
-    // time from something done to the frame that shows it.
+    // When each frame came, a line each, in nanoseconds of the clock every program shares, with its window and the
+    // host's own time of it in microseconds: for the time from something done to the frame that shows it.
     let mut stamps = value("--stamps").map(|p| std::fs::File::create(p).expect("a file for the stamps"));
+
+    let mut moves = value("--moves").map(|p| std::fs::File::create(p).expect("a file for the moves"));
+    let (mut moved, mut next_move) = (0u64, Instant::now() + Duration::from_secs(1));
 
     // Kept between runs, in the same place a session would keep it, so a host only has to pair
     // with this probe once.
@@ -142,6 +150,7 @@ async fn main() {
     let mut force_quit = value("--force-quit");
     let mut hold_key: Option<u32> = value("--hold-key").and_then(|v| v.parse().ok());
     let mut first_window: Option<spatiand_stream::WindowId> = None;
+    let mut newest_window: Option<spatiand_stream::WindowId> = None;
     let mut menu_step = 0;
     let mut said = Instant::now();
     // Sound, counted per application as it arrives on its own streams.
@@ -165,6 +174,7 @@ async fn main() {
                         }
                         if let HostMessage::Opened(info) = &message {
                             first_window.get_or_insert(info.window);
+                            newest_window = Some(info.window);
                         }
                         // `--show-screens` asks for every screen the host offers, to prove one
                         // can be had: its pictures are then counted with the rest.
@@ -240,7 +250,7 @@ async fn main() {
                         bytes += frame.bytes.len() as u64;
                         if let Some(stamps) = stamps.as_mut() {
                             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970");
-                            writeln!(stamps, "{}", now.as_nanos()).expect("writes");
+                            writeln!(stamps, "{} {window} {}", now.as_nanos(), frame.captured_us).expect("writes");
                         }
                         if let Some(file) = file.as_mut() {
                             file.write_all(&frame.bytes).expect("writes");
@@ -255,6 +265,17 @@ async fn main() {
                         eprintln!("window {window}: frame {frame} lost, asked for a keyframe");
                     }
                     Arrival::Partial | Arrival::Stale => {}
+                }
+            }
+            _ = tokio::time::sleep_until(next_move.into()), if moves.is_some() => {
+                // At no regular time: what is measured may itself look at something so often.
+                moved += 1;
+                next_move = Instant::now() + Duration::from_micros(150_000 + moved.wrapping_mul(2_654_435_761) % 300_000);
+                if let (Some(moves), Some(window)) = (moves.as_mut(), newest_window) {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970");
+                    let x = (moved % 1000) as f64;
+                    say(&connection, ClientMessage::Input { window, input: spatiand_stream::Input::Motion { x, y: 20.0 } }).await;
+                    writeln!(moves, "{} {} {x}", now.as_nanos(), window.0).expect("writes");
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(250)) => {}

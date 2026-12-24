@@ -168,6 +168,7 @@ impl Host {
         if let Some(tracked) = self.windows.iter_mut().find(|t| t.id == window) {
             tracked.commits += 1;
             tracked.last_commit = Some(std::time::Instant::now());
+            tracked.asks = true;
         }
     }
 }

@@ -30,7 +30,7 @@
 
 pub mod roster;
 mod watched;
-pub use watched::{on_change, Heard};
+pub use watched::{is_watched, on_change, Heard};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};

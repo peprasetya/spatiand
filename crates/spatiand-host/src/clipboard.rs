@@ -173,6 +173,7 @@ impl Clipboard {
                     held.text.as_ref().map_or("fetched on paste".into(), |t| format!("{} characters carried", t.chars().count()))
                 );
                 let _ = told.send(held.clone());
+                crate::wake::up();
                 // `offer` is the one place an announcement is made: it leaves a password's text out.
                 let _ = out.send(ToSession::Control(HostMessage::Clipboard(held.offer())));
             })
@@ -386,6 +387,11 @@ impl Clipboard {
             }
         }
         self.expire();
+    }
+
+    /// When the next paste is given up on, if none is answered before.
+    pub fn due(&self) -> Option<Instant> {
+        self.waiting.iter().map(|w| w.since + PATIENCE).min()
     }
 
     /// Give up on pastes the other end never answered.

@@ -67,6 +67,9 @@ pub struct ClientState {
     pub compositor_state: CompositorClientState,
     /// Which catalogue entry the process that connected belongs to, or `unknown`.
     app: String,
+    /// Its connection, for when it is full; and whether the loop is to be woken once there is room in it.
+    connection: Option<std::os::fd::OwnedFd>,
+    awaited: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ClientData for ClientState {
@@ -83,6 +86,9 @@ pub struct Tracked {
     /// How many times the window has committed a new buffer, and when it last did.
     pub commits: u64,
     pub last_commit: Option<std::time::Instant>,
+    /// It may have asked to be told when to draw again, and has not been: what the loop wakes for when that is due
+    /// (`pace`). An application asks with a commit, so each commit is taken for that.
+    pub asks: bool,
 }
 
 /// An application that was asked for, and is started when its sink has had the time to be there: the main loop
@@ -389,7 +395,8 @@ impl Host {
                 // is its application's from the first.
                 let pid = whose::peer(&stream).map_or(0, |(pid, _)| pid);
                 host.when_known(pid, |host, app| {
-                    let client = ClientState { app, ..ClientState::default() };
+                    let connection = stream.try_clone().ok().map(Into::into);
+                    let client = ClientState { app, connection, ..ClientState::default() };
                     if let Err(e) = host.display_handle.insert_client(stream, Arc::new(client)) {
                         log::warn!("could not accept a client: {e}");
                     }
@@ -478,6 +485,8 @@ impl Host {
             window,
             commits: 0,
             last_commit: None,
+            // (What it has committed before it was known whose it is.)
+            asks: true,
         });
         self.arrived.push(id);
     }
@@ -500,6 +509,40 @@ impl Host {
             self.departed.push(*id);
         }
         gone
+    }
+
+    /// **What an application has not read is sent once it does**: what of the events for a window's client did not
+    /// go into its connection, full as that is, waits in the display. Whether there is one of which nobody will say
+    /// that there is room (Xwayland's connection is its own).
+    pub fn send_the_rest(&mut self, display: &mut smithay::reexports::wayland_server::Display<Host>) -> bool {
+        use smithay::wayland::seat::WaylandFocus;
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut unknown = false;
+        let mut looked: Vec<ClientId> = Vec::new();
+        for client in self.windows.iter().filter_map(|tracked| tracked.window.wl_surface()?.client()) {
+            if looked.contains(&client.id()) {
+                continue;
+            }
+            looked.push(client.id());
+            if !display.backend().flush(Some(client.id())).is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) {
+                continue;
+            }
+            let Some(ours) = client.get_data::<ClientState>() else {
+                unknown = true;
+                continue;
+            };
+            if ours.awaited.swap(true, Relaxed) {
+                continue;
+            }
+            let awaited = ours.awaited.clone();
+            let connection = ours.connection.as_ref().and_then(|connection| connection.try_clone().ok());
+            let told = connection.is_some_and(|connection| crate::wake::once_writable(&self.loop_handle, connection, move || awaited.store(false, Relaxed)).is_ok());
+            if !told {
+                ours.awaited.store(false, Relaxed);
+                unknown = true;
+            }
+        }
+        unknown
     }
 
     /// Which application a client belongs to, as it was when it connected.
@@ -528,6 +571,7 @@ impl Host {
             let (tell, line) = channel();
             whose::line_later(pid, move |read| {
                 let _ = tell.send(read);
+                crate::wake::up();
             });
             self.asked_about.push(AskedAbout { process, line, then: vec![Box::new(then)] });
         }
@@ -735,6 +779,7 @@ impl CompositorHandler for Host {
         if let Some(tracked) = self.tracked_mut(&root) {
             tracked.commits += 1;
             tracked.last_commit = Some(std::time::Instant::now());
+            tracked.asks = true;
         }
     }
 }

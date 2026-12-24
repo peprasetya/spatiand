@@ -18,7 +18,7 @@
 //! This is the only place that decides how often an application may draw, which is why the
 //! bandwidth ceiling and the visibility reports both end up here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use spatiand_stream::WindowId;
@@ -113,6 +113,8 @@ pub struct Pacer {
     rates: Rates,
     attention: HashMap<WindowId, Attention>,
     last: HashMap<WindowId, Duration>,
+    /// Those that wait to be woken: the host wakes for no other.
+    waiting: HashSet<WindowId>,
 }
 
 impl Pacer {
@@ -149,6 +151,40 @@ impl Pacer {
     pub fn forget(&mut self, window: WindowId) {
         self.attention.remove(&window);
         self.last.remove(&window);
+        self.waiting.remove(&window);
+    }
+
+    /// **This window waits to be woken from now on**, after a time in which it did not. The slots went by meanwhile
+    /// with nobody counting them, as nothing wakes the host for a window that does not wait: it has the next one
+    /// that there would have been, in phase with those before it, and not one at once.
+    pub fn asks(&mut self, window: WindowId, now: Duration) {
+        if !self.waiting.insert(window) {
+            return;
+        }
+        let interval = self.rates.interval(self.attention(window));
+        if let Some(last) = self.last.get_mut(&window) {
+            let gone_by = now.saturating_sub(*last).as_nanos() / interval.as_nanos().max(1);
+            *last += interval * u32::try_from(gone_by).unwrap_or(0);
+        }
+    }
+
+    pub fn waits(&self, window: WindowId) -> bool {
+        self.waiting.contains(&window)
+    }
+
+    /// When the next of those that wait is due, on the clock of [`Pacer::due`].
+    pub fn next(&self) -> Option<Duration> {
+        let due = |window: &WindowId| self.last.get(window).map_or(Duration::ZERO, |last| *last + self.rates.interval(self.attention(*window)));
+        self.waiting.iter().map(due).min()
+    }
+
+    /// When the slot ends that `now` is in, of slots as long as this that follow the window's last wake. **What an
+    /// application draws when it is woken is drawn in a slot of its own**, however long it takes over it; and one
+    /// that waits for nobody has one picture in each.
+    pub fn end_of_slot(&self, window: WindowId, now: Duration, length: Duration) -> Duration {
+        let Some(last) = self.last.get(&window) else { return now + length };
+        let gone_by = now.saturating_sub(*last).as_nanos() / length.as_nanos().max(1);
+        *last + length * u32::try_from(gone_by + 1).unwrap_or(u32::MAX)
     }
 
     /// Whether this window should be woken now, and remember that it was.
@@ -170,6 +206,7 @@ impl Pacer {
         let interval = self.rates.interval(self.attention(window));
         let Some(&last) = self.last.get(&window) else {
             self.last.insert(window, now);
+            self.waiting.remove(&window);
             return true;
         };
         let next = last + interval;
@@ -178,6 +215,7 @@ impl Pacer {
         }
         self.last
             .insert(window, if now > next + interval { now } else { next });
+        self.waiting.remove(&window);
         true
     }
 }
@@ -265,6 +303,61 @@ mod tests {
             }
         }
         assert!((9..=11).contains(&woken), "woken {woken} times in ten seconds");
+    }
+
+    #[test]
+    fn the_host_wakes_for_a_window_that_waits_and_keeps_its_phase_while_it_does_not() {
+        let (mut pacer, one) = (Pacer::new(glasses()), WindowId(1));
+        let ms = |ms: f64| Duration::from_secs_f64(ms / 1000.0);
+        pacer.set_attention(one, Attention::Focused);
+        assert_eq!(pacer.next(), None);
+        pacer.asks(one, ms(100.0));
+        assert_eq!(pacer.next(), Some(Duration::ZERO), "one that was never woken is due at once");
+        assert!(pacer.waits(one) && pacer.due(one, ms(100.0)));
+        // It draws nothing for a while: nobody wakes for it.
+        assert!(!pacer.waits(one));
+        assert_eq!(pacer.next(), None);
+        // Then it asks in the middle of a slot, the 72nd: it has that slot's end, and asking twice changes nothing.
+        let interval = 1000.0 / 72.0;
+        for later in [71.3, 71.6] {
+            pacer.asks(one, ms(100.0 + later * interval));
+            let next = pacer.next().unwrap().as_secs_f64() * 1000.0;
+            assert!((next - (100.0 + 72.0 * interval)).abs() < 0.01, "{next}");
+        }
+        assert!(!pacer.due(one, ms(100.0 + 71.9 * interval)));
+        assert!(pacer.due(one, ms(100.0 + 72.1 * interval)));
+        // One that is gone is waited for no more.
+        pacer.asks(one, ms(2000.0));
+        pacer.forget(one);
+        assert_eq!(pacer.next(), None);
+    }
+
+    #[test]
+    fn a_picture_that_was_late_once_makes_no_other_late_and_there_is_one_to_a_slot() {
+        let (mut pacer, one) = (Pacer::new(glasses()), WindowId(1));
+        let (slot, ms) = (Duration::from_nanos(1_000_000_000 / 72), Duration::from_millis);
+        pacer.set_attention(one, Attention::Focused);
+        // Woken at each slot's beginning; drawn 2 ms later, and once 12.
+        let mut not_before = Duration::ZERO;
+        for n in 0..200 {
+            let woken = ms(1000) + (slot + Duration::from_nanos(10)) * n;
+            assert!(pacer.due(one, woken), "slot {n}");
+            let drawn = woken + if n == 5 { ms(12) } else { ms(2) };
+            assert!(drawn >= not_before, "picture {n} has to wait {:?}", not_before - drawn);
+            not_before = pacer.end_of_slot(one, drawn, slot);
+            pacer.asks(one, drawn);
+        }
+        // One that draws 500 times a second and never waits to be woken has 72 pictures in that second.
+        let (mut pictures, mut not_before) = (0, Duration::ZERO);
+        for now in (0..500).map(|n| ms(10_000 + 2 * n)) {
+            if now >= not_before {
+                pictures += 1;
+                not_before = pacer.end_of_slot(one, now, slot);
+            }
+        }
+        assert!((72..=73).contains(&pictures), "{pictures}");
+        // Nor does it matter that there is no wake to count from.
+        assert_eq!(pacer.end_of_slot(WindowId(2), ms(5), slot), ms(5) + slot);
     }
 
     #[test]

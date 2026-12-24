@@ -2804,8 +2804,10 @@ def inside(work, folder, run, only):
             return [line for line in open(log, errors="replace").read()[mark:].splitlines() if re.match(r"\[\S+ +(INFO|WARN|ERROR) ", line)]
 
         def heartbeat():
+            # (A host that does nothing says nothing: it is asked for something.)
             mark, until = rig.log_size(log), time.time() + 20
             while not turns(mark) and time.time() < until:
+                rig.ask("list", control=control)
                 time.sleep(0.02)
 
         def meanwhile(processes, callers, what, seconds=5, turn=50, wait=0.5, many=60):

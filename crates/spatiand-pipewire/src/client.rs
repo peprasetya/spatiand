@@ -62,7 +62,7 @@ impl Client {
             }
             OwnedFd::from_raw_fd(fd)
         };
-        let to = Arc::new(Shared { said: Mutex::default(), bell });
+        let to = Arc::new(Shared { said: Mutex::default(), told: Mutex::default(), bell });
         let shared = to.clone();
         std::thread::Builder::new().name("pipewire-client".into()).spawn(move || Thread::new(shared, options, watcher).run())?;
         Ok(Client { to, next: AtomicU64::new(1) })
@@ -71,6 +71,12 @@ impl Client {
     /// Have `changed` called again although nothing in the graph has: what it looks for has.
     pub fn look_again(&self) {
         self.to.tell(Command::Look);
+    }
+
+    /// Call this too, each time after `changed` has been called ([`Client::watching`]) and on the same thread: for
+    /// whoever waits for what `changed` hands on. One at a time.
+    pub fn and_then_tell(&self, told: impl Fn() + Send + 'static) {
+        *self.to.told.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(told));
     }
 
     /// A sound that is asked for as it is to be played; see [`Fills`]. `told` is called on the connection's
@@ -109,6 +115,8 @@ pub(crate) enum Command {
 /// What a client and its streams have of the thread.
 pub(crate) struct Shared {
     said: Mutex<Vec<Command>>,
+    /// Whoever is told after the watcher.
+    told: Mutex<Option<Box<dyn Fn() + Send>>>,
     bell: OwnedFd,
 }
 
@@ -122,6 +130,12 @@ impl Shared {
     pub(crate) fn ring(&self) {
         // SAFETY: eight bytes that are there. It fails only where it has been rung 2^64 times unheard.
         unsafe { libc::write(self.bell.as_raw_fd(), (&1u64 as *const u64).cast(), 8) };
+    }
+
+    fn watcher_was_told(&self) {
+        if let Some(told) = &*self.told.lock().unwrap_or_else(|e| e.into_inner()) {
+            told();
+        }
     }
 
     fn heard(&self) -> Vec<Command> {
@@ -340,6 +354,7 @@ impl Thread {
             }
             if let Some(watcher) = &mut self.watcher {
                 watcher(None, &mut Hands { connection: None, again: &mut self.again });
+                self.shared.watcher_was_told();
             }
         }
         self.again = None;
@@ -399,6 +414,7 @@ impl Thread {
         let graph = std::mem::take(&mut connection.graph);
         watcher(Some(&graph), &mut Hands { connection: Some(connection), again: &mut self.again });
         connection.graph = graph;
+        self.shared.watcher_was_told();
     }
 }
 

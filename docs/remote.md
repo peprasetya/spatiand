@@ -487,10 +487,9 @@ any other application, so it arrives in the headset as an ordinary window:
 * **Pair a headset** — the same as `spatiand-host --pair`, without a terminal: it shows the code
   to type on the headset (see *Pairing is a code shown at the host* above).
 
-It writes `apps.toml` and `host.toml` atomically; the host checks both once a second, re-serves
-the catalogue to a connected headset, and restarts streams when the bandwidth changes. Measured:
-an entry added to the file reached the headset's launcher in about two seconds, and its removal
-likewise.
+It writes `apps.toml` and `host.toml` atomically; the host is told by the system when either has
+changed (`kept.rs`; it looked once a second until 2026-12-25), re-serves the catalogue to a
+connected headset, and restarts streams when the bandwidth changes.
 
 **Icons** are found by `spatiand-host-catalog::icons`, in order: the one chosen in the settings
 app (a path or a theme name — this is what makes them replaceable), the application's desktop
@@ -1186,8 +1185,8 @@ Three more things that had to be right:
   appears afterwards is invisible to it.
 - **The report goes only to the host whose window is in front**, and a host that loses focus is
   told the pad is at rest. A stick left pushed over walks an avatar into a wall.
-- **Rumble is collected every turn of the loop**, whether or not a session is attached: the
-  kernel blocks a game's force-feedback upload until it is answered, so a host that ignored
+- **Rumble is collected every turn of the loop**, which the pad's own descriptor wakes, whether or
+  not a session is attached: the kernel blocks a game's force-feedback upload until it is answered, so a host that ignored
   them would hang the first game that rumbled. What comes back goes to the session, which owns
   the only motors here.
 
@@ -2365,3 +2364,42 @@ whoever asked was told so after two seconds, and links and other calls were answ
 the host still started `pw-dump` once a second, one of those asked at the moment in which a made-up desktop
 logged in, and had the bus start that desktop's portal. It starts none any more.) Not tried: the real
 RTKit, which gives a user logged in over ssh alone no such thread anyway.
+
+## A host that does nothing sleeps -- 2026-12-25
+
+The host's main loop looked at everything every 4 ms, for as long as the host ran: 250 wakes a second with nobody
+attached and no window open, and up to 4 ms late at whatever did happen. It sleeps now until something does
+(`crates/spatiand-host/src/wake.rs`): the applications' connections, the X server and the gamepad are sources of the
+loop's own; whatever another thread has for it is put where the loop looks and then one bell is rung (a word of the
+session, a question at the control socket, a link asked of the portal, the graph of the sound, a changed file, the end
+of a program); and what is due at a known time -- a window's next picture, a retry, the end of a pairing -- is the time
+until which it sleeps. What it says in its log every two seconds it says for as long as it does something, and once
+after.
+
+**A picture has a slot of its own, and the slots are those the window is woken by.** There was at most one picture in
+each time of the display's, counted from the last picture: so one that came late once made each after it wait for as
+long, for good. With a film that was 7 ms of the 12 that a picture took to be on the wire, and about ten of its 72 pictures
+a second were not sent.
+
+Measured with `tools/host-delays-e2e.py`, on deepmagpie, both builds by turns, twice 30 s each:
+
+| | before | now |
+|---|---|---|
+| nobody attached: wakes of the main loop in 30 s | 7388, 7412 | 0, 0 |
+| its time on a processor in 30 s, no window | 344, 273 ms | 0, 0 |
+| the same with a still window | 1272, 1503 ms | 0, 0 |
+| somebody attached, a still window | 394, 2172 ms | 47, 48 ms |
+| a window's commit to its picture at the session, at rest: median (worst) | 9.8, 10.6 (18.4, 15.5) ms | 7.9, 8.0 (18.0, 14.8) ms |
+| of that until the host's turn: median (worst) | 2.4, 2.4 (4.9, 5.2) ms | 0.4, 0.4 (1.1, 1.4) ms |
+| the same with a film | 12.1, 12.7 (27.2, 19.9) ms | 4.9, 5.1 (42.2, 9.9) ms |
+| until the host's turn | 7.7, 7.9 (13.1, 13.4) ms | 0.0, 0.0 (0.7, 0.6) ms |
+| the session's input to the application, at rest | 3.1, 3.6 (31.5, 11.6) ms | 1.8, 1.6 (5.5, 8.4) ms |
+| with a film | 4.2, 4.8 (12.7, 9.4) ms | 0.7, 0.8 (4.9, 6.1) ms |
+| a film's pictures a second, of 72 | 63.6, 61.5 | 72.0, 72.0 |
+
+(The one of 42 ms, of 8598, was taken by the host 0.7 ms after it was drawn at the most: what kept it came after that.)
+
+What still wakes a host with somebody attached and nothing to show is the connection itself, once a second from either
+end (`KEEPALIVE_MS`): nine or ten wakes of the network's threads a second, and
+1.6 ms of a processor in each second. With nobody attached there is none.
+

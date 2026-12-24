@@ -70,6 +70,13 @@ impl Folders {
         Folders::by(&INSTANCE, an_instance)
     }
 
+    /// Of an instance that is nobody else's, for a test that looks whether there is anything to read: with the one
+    /// for all there is, whenever something happens in a folder of another test's.
+    #[cfg(test)]
+    pub fn alone() -> Folders {
+        Folders::by(&Mutex::new(None), an_instance).unwrap()
+    }
+
     fn by(kept: &Mutex<Option<Arc<Instance>>>, make: impl FnOnce() -> io::Result<File>) -> io::Result<Folders> {
         let instance = {
             let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());

@@ -161,6 +161,11 @@ pub fn on_change(folder: &Path, heard: impl Fn(Option<&Path>) + Send + Sync + 's
     Heard(number)
 }
 
+/// Whether changes in this folder are told now ([`on_change`]): it is watched, or could be from this moment on.
+pub fn is_watched(folder: &Path) -> bool {
+    shared(folder).is_some()
+}
+
 fn tell(folder: &Path, what: Option<&Path>) {
     // (Not called under the lock: who is told may ask for something here.)
     let theirs: Vec<Arc<Hears>> = HEARERS.lock().unwrap().iter().filter(|(_, f, _)| f == folder).map(|(.., heard)| heard.clone()).collect();

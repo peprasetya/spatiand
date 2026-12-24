@@ -397,9 +397,26 @@ impl Roster {
         Roster::watch_in(shared, local, known)
     }
 
+    /// [`Roster::watch`], for whoever sleeps: `say` is called on the list's own thread with each list there is, until
+    /// it says that nobody is there to hear any more.
+    pub fn watch_and_say(known: impl FnMut() -> Vec<(String, String)> + Send + 'static, say: impl FnMut(Vec<Entry>) -> bool + Send + 'static) {
+        let (shared, local) = crate::default_folders();
+        Roster::watch_and_say_in(shared, local, known, say);
+    }
+
     /// [`Roster::watch`], of the roster in these folders.
-    fn watch_in(shared: PathBuf, local: PathBuf, mut known: impl FnMut() -> Vec<(String, String)> + Send + 'static) -> std::sync::mpsc::Receiver<Vec<Entry>> {
+    fn watch_in(shared: PathBuf, local: PathBuf, known: impl FnMut() -> Vec<(String, String)> + Send + 'static) -> std::sync::mpsc::Receiver<Vec<Entry>> {
         let (tx, rx) = std::sync::mpsc::channel();
+        Roster::watch_and_say_in(shared, local, known, move |entries| tx.send(entries).is_ok());
+        rx
+    }
+
+    fn watch_and_say_in(
+        shared: PathBuf,
+        local: PathBuf,
+        mut known: impl FnMut() -> Vec<(String, String)> + Send + 'static,
+        mut say: impl FnMut(Vec<Entry>) -> bool + Send + 'static,
+    ) {
         let run = move || {
             let roster = Roster::open(&shared, &local);
             // Watched before it is read: what changes while it is read is read again. (Made first,
@@ -414,7 +431,7 @@ impl Roster {
                 }
                 let entries = roster.all();
                 if said.as_ref() != Some(&entries) {
-                    if tx.send(entries.clone()).is_err() {
+                    if !say(entries.clone()) {
                         return;
                     }
                     said = Some(entries);
@@ -439,7 +456,6 @@ impl Roster {
         if let Err(e) = std::thread::Builder::new().name("roster".into()).spawn(run) {
             log::error!("roster: no thread: {e}");
         }
-        rx
     }
 }
 

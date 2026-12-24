@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 /// What the device calls itself, and the identity it wears.
@@ -292,6 +292,13 @@ fn ioctl_int(fd: i32, request: u64, value: libc::c_ulong) -> io::Result<()> {
     }
 }
 
+/// It has something to read when a game asks something of it ([`VirtualPad::poll_rumble`]).
+impl AsFd for VirtualPad {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
 impl VirtualPad {
     pub fn create() -> io::Result<Self> {
         Self::create_as(&Identity::default())
@@ -438,6 +445,16 @@ impl VirtualPad {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// When [`VirtualPad::poll_rumble`] has something else to say although no game has asked for anything: the first
+    /// of the effects that play now to have had its time.
+    pub fn next_end(&self) -> Option<Instant> {
+        let ends = self.playing.iter().filter_map(|(id, started)| {
+            let length = self.effects.get(id)?.length;
+            (!length.is_zero()).then(|| *started + length)
+        });
+        ends.min()
     }
 
     /// Answer the game's force-feedback requests, and say how hard the motors should run now.

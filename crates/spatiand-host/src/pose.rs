@@ -73,8 +73,11 @@ impl Poses {
         self.last_seq = Some(viewport.seq);
         self.ring.write(slot(viewport, now_ns));
         let (w, h) = viewport.render_size;
-        self.render_size
-            .store(((w as u64) << 32) | h as u64, Ordering::Relaxed);
+        let size = ((w as u64) << 32) | h as u64;
+        // The loop has it to pass on, and is not woken by a head that only moves.
+        if self.render_size.swap(size, Ordering::Relaxed) != size {
+            crate::wake::up();
+        }
         true
     }
 
