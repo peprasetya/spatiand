@@ -62,7 +62,11 @@ impl Ways {
             let mut listening = Listening::default();
             while let Some(ask) = asked.recv().await {
                 let listened = match ask {
-                    Ask::Listen(_, ports) if ports.is_empty() => Ok(()),
+                    Ask::Listen(id, ports) if ports.is_empty() => {
+                        // (Whatever another link of that number had.)
+                        listening.close(id);
+                        Ok(())
+                    }
                     Ask::Listen(id, ports) => listening.listen(id, &ports, &connection).await,
                     Ask::Close(id) => {
                         listening.close(id);
@@ -144,7 +148,10 @@ impl Listening {
         // listened for: it takes that one's listeners over -- both are carried to the same port
         // there -- now that no other port of the newer one's is in use here, which would keep it on
         // the host. Closed and listened at anew, the port could be found in use for a moment.
-        let older: Vec<u32> = self.links.iter().filter(|(_, ways)| ways.iter().any(|way| ports.contains(&way.port))).map(|(id, _)| *id).collect();
+        // So does **one that its host numbers as it numbered another**: that number is this link's from
+        // here, and what the other one has at more ports than these is let go of. Nothing could be told
+        // of it any more.
+        let older: Vec<u32> = self.links.iter().filter(|(link, ways)| **link == id || ways.iter().any(|way| ports.contains(&way.port))).map(|(link, _)| *link).collect();
         let older: Vec<Way> = older.iter().filter_map(|id| self.links.remove(id)).flatten().collect();
         let taken: Vec<(u16, Option<Vec<_>>)> =
             ours.into_iter().map(|port| (port, older.iter().filter(|way| way.port == port).map(|way| way.listener.upgrade()).collect())).collect();
@@ -374,6 +381,39 @@ mod tests {
         crossed(host, "rowtest", app, 6);
         host_gone(host);
         assert!(!row_offered(app), "the session went");
+    }
+
+    /// A host's own fault, or its wish: two links of one number.
+    #[test]
+    fn a_link_numbered_as_another_is_has_what_that_had_and_the_rest_is_let_go_of() {
+        let _alone = alone();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let [first, both, last] = [(); 3].map(|()| OwnPort::new());
+            let (connection, _endpoints) = loopback_connection().await;
+            let mut listening = Listening::default();
+            assert_eq!(listening.listen(7, &[first.port, both.port], &connection).await, Ok(()));
+            let kept = |listening: &Listening| -> Vec<Weak<Listener>> { listening.links[&7].iter().filter(|way| way.port == both.port).map(|way| way.listener.clone()).collect() };
+            let before = kept(&listening);
+            assert_eq!(listening.listen(7, &[both.port, last.port], &connection).await, Ok(()));
+            assert!(Listener::at(V4, first.port).await.is_ok(), "the first one's own port is let go of");
+            let after = kept(&listening);
+            assert!(!before.is_empty() && before.iter().zip(&after).all(|(before, after)| before.ptr_eq(after)), "the one of both is taken over");
+            // With no port in common either: more of them than there may be of links, and one is left.
+            for port in [first.port, last.port].into_iter().cycle().take(LINKS_AT_ONCE + 1) {
+                assert_eq!(listening.listen(7, &[port], &connection).await, Ok(()));
+                for other in [first.port, both.port, last.port].into_iter().filter(|other| *other != port) {
+                    assert!(Listener::at(V4, other).await.is_ok(), "what the one before had is let go of");
+                }
+            }
+            assert_eq!(listening.links.len(), 1);
+            // And closed, nothing of any of them is listened at.
+            listening.close(7);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            for port in [first.port, both.port, last.port] {
+                assert!(Listener::at(V4, port).await.is_ok(), "nobody listens at {port}");
+            }
+        });
     }
 
     #[test]
