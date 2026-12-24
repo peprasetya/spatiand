@@ -696,12 +696,12 @@ began with the next would be late by some of that for good.
 | | before, by `pw-cat` | | | since | | |
 |---|---|---|---|---|---|---|
 | | gaps in the first 5 s | in 20 s after a pause | later | in the first 5 s | in the 20 s | later |
-| cable | none | none | 59 to 83, then 64 to 71 ms | none | none | 71 to 75, then 70 to 76 ms |
-| wireless | 1 of 5 ms | none | 71 to 85 ms | 1 of 4 or 5 ms | none | 81 to 90 ms |
-| 250 ms stalls | 2, 212 to 236 ms | 7, 1435 to 1442 ms | 70 to 138 ms | 2, 204 to 237 ms | 7, 1417 ms | 73 to 143 ms |
+| cable | none | none | 59 to 83, then 64 to 71 ms | none | none | 73 to 79, then 73 or 74 ms |
+| wireless | 1 of 5 ms | none | 71 to 85 ms | 1 of 4 or 5 ms | none, once 1 of 16 ms | 75 to 93 ms |
+| 250 ms stalls | 2, 212 to 236 ms | 7, 1435 to 1442 ms | 70 to 138 ms | 2, 210 to 228 ms | 7, 1277 to 1434 ms | 73 to 145 ms |
 
-So nothing is gained in what is heard: it is some 5 ms later on the cable and 8 over the wireless link, as the 60 ms
-are all there now when PipeWire asks, where `pw-cat` counted some that it was about to play. With 45 it was 59 to 80
+So nothing is gained in what is heard: it is some 5 ms later on the cable and as much over the wireless link, as the
+60 ms are all there now when PipeWire asks, where `pw-cat` counted some that it was about to play. With 45 it was 59 to 80
 ms on the cable and 71 to 73 on the wireless link, with no more gaps in these few runs; the 60 are left as the
 measurements above found them.
 
@@ -709,8 +709,8 @@ A first sound is as late as what has come until it is known whether it has a win
 121 ms, and 130 in one of twelve runs on a cable with other work on the machine. All of it is heard, as it may be a
 click. After a second it is brought back to its 60 ms, once and in one piece, where it is later than that by more
 than 20: until then it stayed as late until its first pause. With a PipeWire that stands still for 100 ms as the
-sound begins (`--late 100`) it was 139 ms late, and 143 for all of its five seconds before; now it is 72 from
-the second second on.
+sound begins (`--late 100`) it was 143 ms late for all of its first five seconds; now it is 139 for one, and 72 from
+then on.
 
 **The same on the phone and the Mac**, by the same rule (`spatiand_audio::cushion`). There an output asks
 for the sound, and what is in hand waits in the engine: 150 ms before a sound begins, since 80 were not
@@ -1058,14 +1058,14 @@ late for good after one stall; with so few the pipe is left as it was, and the v
 **The host is the source itself** (2026-12-24), a stream of its own connection to PipeWire, so there is neither
 a pipe nor a program that reads ahead. What is before the source is all in the host and is counted exactly; it
 is left out by the rule that every sound over the link has (`spatiand_audio::cushion`), 40 ms ahead and 100 at
-the most, and what is left of a recording goes with it. Three applications for each link, in one run before and three
+the most, and what is left of a recording goes with it. Three applications for each link, in one run before and six
 since:
 
 | | there after, before | missing of the first second | after that, in 20 s | later than on the device | there after, since | first second | after that | later |
 |---|---|---|---|---|---|---|---|---|
-| cable | 1.0 to 1.1 s | 0, 0 and 10 ms | 0, 10 and 10 ms | 75 to 89 ms | 0.1 to 0.2 s | none, but once 22 ms | none | 59 to 88 ms |
-| wireless | 0.2 to 1.1 s | 18, 0 and 20 ms | 9, 9 and 20 ms | 92 to 107 ms | 0.1 s | 2 to 16 ms | 1 to 35 ms | 67 to 108 ms |
-| and stalls | 0.2 to 1.0 s | 18, 225 and 18 ms | 1.2 to 1.4 s | 91 to 121 ms | 0.1 to 0.2 s | 0 to 28 ms, or a stall | 1.2 to 1.5 s | 65 to 133 ms |
+| cable | 1.0 to 1.1 s | 0, 0 and 10 ms | 0, 10 and 10 ms | 75 to 89 ms | 0.1 to 0.2 s | none, but twice, 16 and 22 ms | none, but once 16 ms | 59 to 88 ms |
+| wireless | 0.2 to 1.1 s | 18, 0 and 20 ms | 9, 9 and 20 ms | 92 to 107 ms | 0.1 s | 0 to 21 ms | 1 to 35 ms | 67 to 108 ms |
+| and stalls | 0.2 to 1.0 s | 18, 225 and 18 ms | 1.2 to 1.4 s | 91 to 121 ms | 0.1 to 0.3 s | 0 to 28 ms, or a stall | 1.2 to 1.5 s | 65 to 135 ms |
 
 Of the recording before, 1 to 10 ms used to be heard first, and now nothing. The voice is there after 0.1 s because
 the host hears at once that somebody records.
