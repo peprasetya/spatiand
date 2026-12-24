@@ -183,15 +183,19 @@ mod handed {
             }
             let waited = !handed.pieces.is_empty();
             handed.pieces.extend_from_slice(pcm);
-            if handed.waits() && !waited {
-                let mut room = room();
+            if !handed.waits() {
+                return;
+            }
+            let mut room = room();
+            if !waited {
                 room.kept.sounds.push(self.clone());
-                // It waits for the room to go round twice since its name came: a loop asleep with
-                // no glasses -- a round each time it wakes -- is woken for them, where nothing else
-                // would wake it and the sound would wait for good.
-                if let Some(since) = handed.name.since {
-                    room.kept.rounds_wanted = room.kept.rounds_wanted.max(since + 2);
-                }
+            }
+            // It waits for the room to go round twice since its name came: a loop asleep with
+            // no glasses -- a round each time it wakes -- is woken for them, where nothing else
+            // would wake it and the sound would wait for good.
+            let wanted = handed.name.since.map_or(0, |since| since + 2);
+            if room.kept.rounds_wanted < wanted {
+                room.kept.rounds_wanted = wanted;
                 drop(room);
                 crate::wake::room();
             }
@@ -199,6 +203,13 @@ mod handed {
 
         fn waits(&self) -> bool {
             self.0.lock().unwrap_or_else(PoisonError::into_inner).waits()
+        }
+
+        /// Nobody feeds it or looks at it while this is done.
+        #[cfg(test)]
+        pub fn stands_still(&self, meanwhile: impl FnOnce()) {
+            let _held = self.0.lock().unwrap();
+            meanwhile();
         }
 
         #[cfg(test)]
@@ -287,6 +298,8 @@ mod handed {
     #[derive(Default)]
     pub(super) struct Kept {
         sounds: Vec<Sound>,
+        /// Those that are being looked at just now: they wait still, as far as anybody else knows.
+        looked_at: Vec<Sound>,
         /// Whether the room has said something since they were looked at.
         news: bool,
         /// The room's rounds a sound kept waits for (`super::been_round`).
@@ -299,7 +312,7 @@ mod handed {
         /// The room does this with every picture: the rest is not for its thread, and while none waits there is
         /// nothing to do.
         pub(super) fn look_again(&mut self) {
-            if self.sounds.is_empty() {
+            if self.sounds.is_empty() && self.looked_at.is_empty() {
                 return;
             }
             static STARTED: Once = Once::new();
@@ -315,7 +328,7 @@ mod handed {
         /// They wait no longer, and are not heard.
         #[cfg(any(target_os = "macos", target_os = "android", test))]
         pub(super) fn let_go(self) {
-            for Sound(handed) in &self.sounds {
+            for Sound(handed) in self.sounds.iter().chain(&self.looked_at) {
                 handed.lock().unwrap_or_else(PoisonError::into_inner).pieces.clear();
             }
         }
@@ -327,9 +340,12 @@ mod handed {
             let mut room = NEWS.wait_while(super::room(), |room| !room.kept.news).unwrap_or_else(PoisonError::into_inner);
             room.kept.news = false;
             let mut sounds = std::mem::take(&mut room.kept.sounds);
+            room.kept.looked_at.clone_from(&sounds);
             drop(room);
             sounds.retain(Sound::waits);
-            super::room().kept.sounds.append(&mut sounds);
+            let mut room = super::room();
+            room.kept.looked_at.clear();
+            room.kept.sounds.append(&mut sounds);
         }
     }
 }
@@ -515,6 +531,65 @@ pub mod tests {
         }
         until("nothing of it waits", || long.is_handed_on());
         assert_eq!(heard(), (LOUD, 12 * 480));
+    }
+
+    /// A loop that sleeps, as the phone's and the Mac's with no glasses: it goes round while a sound asks for it.
+    fn goes_round_as_asked(windows: &mut Windows) {
+        let asks = || {
+            let room = room();
+            room.rounds < room.kept.rounds_wanted
+        };
+        while asks() {
+            windows.goes_round();
+        }
+    }
+
+    #[test]
+    fn a_click_whose_name_changes_while_it_waits_is_heard_by_a_room_that_sleeps() {
+        let mut windows = Windows::none();
+        let click = Sound::new(Player::local());
+        click.feed("spatiand.window.7", &PIECE, 2);
+        windows.goes_round();
+        click.feed("spatimesh-chromium", &PIECE, 2);
+        goes_round_as_asked(&mut windows);
+        until("nothing of it waits", || click.is_handed_on());
+    }
+
+    #[test]
+    fn a_round_that_ends_while_what_waits_is_looked_at_is_not_missed() {
+        let mut windows = Windows::none();
+        let (click, other) = (Sound::new(Player::local()), Sound::new(Player::local()));
+        click.feed("spatipal-voice", &PIECE, 2);
+        other.feed("remote.host.game", &PIECE, 2);
+        other.stands_still(|| {
+            windows.goes_round();
+            // The click has been looked at, and waits for one more; the other is still to be.
+            moment();
+            goes_round_as_asked(&mut windows);
+        });
+        until("nothing of the click waits", || click.is_handed_on());
+        until("nor of the other", || other.is_handed_on());
+    }
+
+    #[test]
+    fn what_is_looked_at_as_a_session_ends_is_not_heard_in_the_next() {
+        let mut windows = Windows::none();
+        let (click, other) = (Sound::new(Player::local()), Sound::new(Player::local()));
+        click.feed("spatipal-voice", &PIECE, 2);
+        other.feed("remote.host.game", &PIECE, 2);
+        let mut ends = None;
+        other.stands_still(|| {
+            windows.goes_round();
+            moment();
+            // It waits for the other too, to let go of it.
+            ends = Some(std::thread::spawn(begins));
+            moment();
+        });
+        ends.expect("it was begun").join().expect("it ends");
+        windows.goes_round();
+        windows.goes_round();
+        moment();
+        assert_eq!(heard(), (0.0, 0), "it is of the last one");
     }
 
     #[test]

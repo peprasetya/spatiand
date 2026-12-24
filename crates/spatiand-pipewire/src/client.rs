@@ -425,10 +425,11 @@ struct Door {
 }
 
 impl Door {
-    /// The library looks for `pipewire-0`, or what `remote.name` or `PIPEWIRE_REMOTE` says, in
+    /// The library looks for `pipewire-0`, or what `PIPEWIRE_REMOTE` says, or else `remote.name`, in
     /// `PIPEWIRE_RUNTIME_DIR` or `XDG_RUNTIME_DIR`; or for a socket by its path.
     fn watched(properties: &[(String, String)]) -> Option<Door> {
-        let remote = properties.iter().find(|(key, _)| key == "remote.name").map(|(_, name)| name.clone()).or_else(|| std::env::var("PIPEWIRE_REMOTE").ok()).unwrap_or_default();
+        let said = std::env::var("PIPEWIRE_REMOTE").ok().filter(|name| !name.is_empty());
+        let remote = said.or_else(|| properties.iter().find(|(key, _)| key == "remote.name").map(|(_, name)| name.clone())).unwrap_or_default();
         let folder = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
         let path = PathBuf::from(&remote);
         let (folder, name) = match (path.is_absolute(), path.parent(), path.file_name()) {
@@ -850,12 +851,14 @@ unsafe extern "C" fn on_done(heard: *mut c_void, id: u32, question: c_int) {
     }
 }
 
-/// An error of the core's own is the connection's: it is broken. Any other is of something that has been asked of
-/// what has gone meanwhile, which is told of anyway.
+/// The connection is broken, or something is only said. Once the library cannot read or write any more, whatever the
+/// reason, it stops to listen, and says so in these words, as an error of the core's own, and not again. What PipeWire
+/// itself says of the core is no such thing: a message that was on its way to what has gone meanwhile (0.3.48 has
+/// "unknown resource"), and any other is of something in the graph, whose end is told of anyway.
 unsafe extern "C" fn on_error(heard: *mut c_void, id: u32, _: c_int, error: c_int, message: *const c_char) {
     let message = abi::text(message).unwrap_or_default();
-    if id == 0 && error == -libc::EPIPE {
-        say(heard, Said::Broken(message));
+    if id == 0 && (message == "connection error" || matches!(-error, libc::EPIPE | libc::ECONNRESET | libc::EPROTO)) {
+        say(heard, Said::Broken(format!("{message}: {}", std::io::Error::from_raw_os_error(-error))));
     } else {
         log::debug!("PipeWire, of {id}: {message} ({error})");
     }

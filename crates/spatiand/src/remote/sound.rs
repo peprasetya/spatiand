@@ -9,7 +9,7 @@
 //! So a video playing in a remote browser sounds from the browser. How much of it is in hand, against what the
 //! link brings late, and what is left out once there is too much of it, is `spatiand_audio::cushion`'s to say.
 
-use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use spatiand_stream::audio::{frame_bytes, is_supported, AudioHeader, RATE};
 
@@ -57,8 +57,7 @@ pub async fn receive(mut stream: quinn::RecvStream, host: String) {
                 carry.extend_from_slice(&buffer[..n]);
                 let whole = carry.len() / frame * frame;
                 if whole > 0 {
-                    // It listens for as long as this is held.
-                    let _ = player.send(carry.drain(..whole).as_slice().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect());
+                    player.0.comes(carry.drain(..whole).as_slice().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
                 }
             }
             Ok(None) | Err(_) => break,
@@ -67,16 +66,94 @@ pub async fn receive(mut stream: quinn::RecvStream, host: String) {
     log::info!("remote {host}: sound from {} ended", header.app);
 }
 
+/// What has come and is not handed on yet: no more than is worth keeping of a sound, and that is the newest of it, as
+/// everywhere ([`spatiand_audio::cushion`]). Whatever holds its player up, it is not late by that afterwards.
+struct Coming {
+    channels: usize,
+    /// Interleaved, and whether no more of it comes.
+    sound: Mutex<(Vec<i16>, bool)>,
+    news: Condvar,
+}
+
+impl Coming {
+    fn of(channels: usize) -> Coming {
+        Coming { channels, sound: Mutex::default(), news: Condvar::new() }
+    }
+
+    /// The next of it, in whole frames.
+    fn comes(&self, more: impl Iterator<Item = i16>) {
+        let mut now = self.sound.lock().unwrap_or_else(PoisonError::into_inner);
+        now.0.extend(more);
+        let too_old = now.0.len().saturating_sub(Player::WAITS * self.channels);
+        now.0.drain(..too_old);
+        self.news.notify_one();
+    }
+
+    fn ends(&self) {
+        self.sound.lock().unwrap_or_else(PoisonError::into_inner).1 = true;
+        self.news.notify_one();
+    }
+
+    /// Waits for it, and puts it into `next`, which is empty; false once it has ended and all of it was handed on.
+    fn next(&self, next: &mut Vec<i16>) -> bool {
+        let now = self.sound.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut now = self.news.wait_while(now, |(sound, ended)| sound.is_empty() && !*ended).unwrap_or_else(PoisonError::into_inner);
+        std::mem::swap(&mut now.0, next);
+        !next.is_empty()
+    }
+}
+
+/// It listens for as long as this is held.
+struct Listens(Arc<Coming>);
+
+impl Drop for Listens {
+    fn drop(&mut self) {
+        self.0.ends();
+    }
+}
+
 /// What plays it, from a thread of its own: where the engine places a sound itself that is work, and the link does
 /// not wait for it.
-fn player(app_id: String, channels: u16) -> Option<Sender<Vec<i16>>> {
-    let (sound, comes) = channel::<Vec<i16>>();
+fn player(app_id: String, channels: u16) -> Option<Listens> {
+    let listens = Listens(Arc::new(Coming::of(channels.into())));
+    let sound = listens.0.clone();
     let play = move || {
         let player = Sound::new(Player::from_afar());
-        for piece in comes {
-            player.feed(&app_id, &piece, channels.into());
+        let mut next = Vec::new();
+        while sound.next(&mut next) {
+            player.feed(&app_id, &next, channels.into());
+            next.clear();
         }
     };
     let spawned = std::thread::Builder::new().name("remote-sound".into()).spawn(play);
-    spawned.map_err(|e| log::warn!("remote sound: could not start a player: {e}")).ok().map(|_| sound)
+    spawned.map_err(|e| log::warn!("remote sound: could not start a player: {e}")).ok().map(|_| listens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_gathers_while_its_player_is_held_up_is_the_newest_of_it_in_whole_frames() {
+        for channels in [2, 6, 12] {
+            let coming = Coming::of(channels);
+            // Two seconds, five milliseconds at a time; each sample says which channel's it is, and of which piece.
+            for piece in 0..400i16 {
+                coming.comes((0..240 * channels).map(|at| piece * 16 + (at % channels) as i16));
+            }
+            let mut next = Vec::new();
+            assert!(coming.next(&mut next));
+            assert_eq!(next.len(), Player::WAITS * channels, "{channels} channels");
+            assert!(next.chunks(channels).all(|frame| frame.iter().enumerate().all(|(channel, sample)| *sample == frame[0] + channel as i16 && frame[0] % 16 == 0)));
+            assert_eq!(next.last().map(|last| last / 16), Some(399));
+            // What comes after it, and then its end.
+            next.clear();
+            coming.comes(std::iter::repeat_n(7, channels));
+            coming.ends();
+            assert!(coming.next(&mut next));
+            assert_eq!(next, vec![7; channels]);
+            next.clear();
+            assert!(!coming.next(&mut next));
+        }
+    }
 }

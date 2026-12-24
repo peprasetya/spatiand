@@ -283,7 +283,7 @@ fn a_stream_that_somebody_ends_is_made_again() {
     // happens after a while: here that there is something to play.
     told.is_ended();
     let ended = Instant::now();
-    assert!(told.of_it.recv_timeout(Duration::from_millis(500)).is_err(), "it is made again and again");
+    assert_eq!(told.of_it.recv_timeout(Duration::from_millis(500)).ok(), None, "it is made again and again");
     while told.of_it.try_recv() != Ok(State::There) {
         assert!(ended.elapsed() < LONG, "it is not there again");
         told.sound.plays_on();
@@ -296,4 +296,25 @@ fn a_stream_that_somebody_ends_is_made_again() {
     std::thread::sleep(Duration::from_millis(1100));
     let _another = told.client.records::<f32>(&wish("another", &[("node.name", "another")], &[position::MONO]), |_| {}, |_| {});
     told.is_there();
+}
+
+#[test]
+fn a_connection_that_breaks_with_any_error_is_made_anew() {
+    let Some(mut made) = PipeWire::made_up() else { return };
+    made.stop();
+    let socket = made.options().properties.iter().find(|(key, _)| key == "remote.name").expect("where it is").1.clone();
+    // Somebody listens there who says what cannot be: a message with more descriptors than there may be.
+    let other = std::os::unix::net::UnixListener::bind(&socket).expect("its socket");
+    let client = Client::start(made.options()).expect("a thread");
+    let (say, told) = channel();
+    let _sound = client.records::<f32>(&wish("a sound", &[("node.name", "sound")], &[position::MONO]), |_| {}, move |state| drop(say.send(state)));
+    let (mut to, _) = other.accept().expect("the client");
+    let message: Vec<u8> = [0u32, 0, 0, 100_000].iter().flat_map(|word| word.to_le_bytes()).collect();
+    std::io::Write::write_all(&mut to, &message).expect("it is taken");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::remove_file(&socket).expect("its socket");
+    drop(other);
+    made.start();
+    until(&told, "that it is there", |state| *state == State::There);
+    drop(to);
 }

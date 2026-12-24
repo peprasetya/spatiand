@@ -9,6 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use crate::Options;
@@ -30,6 +31,13 @@ impl PipeWire {
         if let Err(why) = crate::usable() {
             eprintln!("left out: {why}");
             return None;
+        }
+        // To the library this goes before what a connection says itself: the tests would be in somebody's PipeWire.
+        static ELSEWHERE: Once = Once::new();
+        if std::env::var_os("PIPEWIRE_REMOTE").is_some() {
+            // SAFETY: before the first client of any test's. Nothing else here looks into the environment without
+            // Rust's own lock.
+            ELSEWHERE.call_once(|| unsafe { std::env::remove_var("PIPEWIRE_REMOTE") });
         }
         static NUMBER: AtomicU32 = AtomicU32::new(0);
         let under = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
