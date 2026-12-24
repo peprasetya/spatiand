@@ -413,6 +413,13 @@ fn paths(arguments: &mut Value, files: &Files) -> Vec<String> {
     out
 }
 
+/// **Whether the call gives a file by its path**: such a call sends something of the buddy's out
+/// of the house, whatever its service says its tool does -- one that "only reads" (`readOnlyHint`)
+/// and takes a file is asked a yes for as any that changes something (`crate::mcp`).
+pub(crate) fn gives_a_file(arguments: &Value, files: &Files) -> bool {
+    !files.none() && !paths(&mut arguments.clone(), files).is_empty()
+}
+
 /// Why a call sends more than its service takes, or [`LARGEST`].
 fn too_large(said: &str, total: u64, files: &Files, service: &str) -> String {
     let whose = if files.theirs { format!("{service} takes {} at the most in one call, as it says", size(files.most)) } else { format!("a service is sent {} at the most in one call", size(files.most)) };

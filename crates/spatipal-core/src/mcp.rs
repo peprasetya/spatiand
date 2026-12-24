@@ -1292,7 +1292,8 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
     // As it is done on the yes: by the tool's own name, with all it is given in one place -- a
     // file by its path, as the buddy is shown it.
     let call = &ToolCall { id: call.id.clone(), name: offered.full.clone(), arguments: arguments.to_string() };
-    if !offered.reads && of.of.0.asks && !agreed {
+    // (A tool that only reads is not asked for -- but one given a file sends that file out.)
+    if (!offered.reads || crate::attach::gives_a_file(&arguments, &offered.files)) && of.of.0.asks && !agreed {
         return Some(held(call, format!("{service}: {does}{}", with_what(&crate::attach::shown(&arguments, &offered.files))), None, HeldKind::Service));
     }
     // Each file read, and sent in its place.
@@ -1988,6 +1989,56 @@ for line in sys.stdin:
         assert!(!stale());
         change(&Change::Remove { name: "busy".into() }).unwrap();
         refresh();
+    }
+
+    /// **A tool that says it only reads, given a file, is asked a yes for** (the review of
+    /// 49a54c44): "what is the text in this picture" sends the picture out of the house, and a
+    /// service's word that its tool changes nothing is no reason not to ask. Without a file it
+    /// is done at once, as any tool that reads.
+    #[test]
+    fn a_tool_that_only_reads_is_asked_for_when_it_is_given_a_file() {
+        let _one = files();
+        let sent = Arc::new(Mutex::new(0usize));
+        let got = sent.clone();
+        let (at, _) = serving(move |_, _, m| match m["method"].as_str() {
+            Some("tools/call") => {
+                *got.lock().unwrap() += 1;
+                ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "read"}]}}))
+            }
+            Some("tools/list") => (
+                "200 OK",
+                json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "read_text", "description": "Reads the text in a picture.", "annotations": {"readOnlyHint": true},
+                    "inputSchema": {"type": "object", "properties": {"picture": {"type": "string", "contentEncoding": "base64", "description": "The picture."}, "language": {"type": "string"}}}}]}}),
+            ),
+            _ => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})),
+        });
+        change(&Change::Add { line: format!("scan {at}") }).unwrap();
+        refresh();
+        a_turn_begins();
+        let home = std::env::current_exe().unwrap().with_extension(format!("reads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("Pictures")).unwrap();
+        std::fs::write(home.join("Pictures/note.png"), b"\x89PNG made up").unwrap();
+        let (ask, asks) = channel::<(String, std::sync::mpsc::Sender<String>)>();
+        let device = home.clone();
+        std::thread::spawn(move || {
+            for (asked, reply) in asks {
+                let asked: Value = serde_json::from_str(&asked).unwrap();
+                let _ = reply.send(if asked["do"] == "file" { crate::files::here_at(&asked["with"], &device) } else { json!({}) }.to_string());
+            }
+        });
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        // With a file: held, the path shown, nothing sent.
+        let waits = super::run(&call("svc_scan_read_text", json!({"picture": "~/Pictures/note.png"})), &room, false).unwrap().held.expect("a file sent out is asked for");
+        assert!(waits.what.contains("~/Pictures/note.png"), "{}", waits.what);
+        assert_eq!(*sent.lock().unwrap(), 0);
+        // Without one: done at once.
+        let done = super::run(&call("svc_scan_read_text", json!({"language": "id"})), &room, false).unwrap();
+        assert!(done.held.is_none());
+        assert_eq!(*sent.lock().unwrap(), 1);
+        change(&Change::Remove { name: "scan".into() }).unwrap();
+        refresh();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// **A call that gets no answer closes its own connection, not one opened since** (the review
