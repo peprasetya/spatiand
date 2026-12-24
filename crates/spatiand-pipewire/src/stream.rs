@@ -13,14 +13,17 @@ use crate::pod;
 pub trait Sample: Copy + Send + 'static {
     #[doc(hidden)]
     const FORMAT: u32;
+    const SILENCE: Self;
 }
 
 // Little-endian, as every machine this runs on is.
 impl Sample for i16 {
     const FORMAT: u32 = 259;
+    const SILENCE: i16 = 0;
 }
 impl Sample for f32 {
     const FORMAT: u32 = 283;
+    const SILENCE: f32 = 0.0;
 }
 
 /// What a stream is to be.

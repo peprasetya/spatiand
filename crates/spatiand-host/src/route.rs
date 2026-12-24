@@ -65,21 +65,12 @@ pub struct Wiring {
     pub apps: Started,
 }
 
-/// What the router has to say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Word {
-    /// Whether any application here has a capture stream open. Changes only.
-    Recording(bool),
-    /// PipeWire is there, and before it was not, or it was another: a device that could not be made
-    /// without it may be made now. Once for each, however long it stays.
-    Met,
-}
-
 pub struct Router {
     /// None where the graph cannot be watched, which has been said.
     client: Option<Arc<Client>>,
     wiring: Arc<Mutex<Wiring>>,
-    from: Receiver<Word>,
+    /// Whether any application here has a capture stream open, as it changes.
+    from: Receiver<bool>,
 }
 
 impl Router {
@@ -103,7 +94,7 @@ impl Router {
         Router { client, wiring, from }
     }
 
-    /// The host's connection, for its microphone too.
+    /// The host's connection, for its applications' sinks and its microphone too.
     pub fn client(&self) -> Option<Arc<Client>> {
         self.client.clone()
     }
@@ -116,7 +107,8 @@ impl Router {
         }
     }
 
-    pub fn poll(&self) -> Vec<Word> {
+    /// Whether anything here has come to record since this was asked last, or has ceased to, in that order.
+    pub fn poll(&self) -> Vec<bool> {
         self.from.try_iter().collect()
     }
 }
@@ -124,7 +116,7 @@ impl Router {
 /// What is known of the graph from one time it is told to the next.
 struct Watch {
     wiring: Arc<Mutex<Wiring>>,
-    say: Sender<Word>,
+    say: Sender<bool>,
     recording: bool,
     /// The streams that are not where they belong, by their ids.
     astray: HashMap<u32, Astray>,
@@ -143,13 +135,8 @@ struct Astray {
 }
 
 impl Watch {
-    fn new(wiring: Arc<Mutex<Wiring>>, say: Sender<Word>) -> Watch {
+    fn new(wiring: Arc<Mutex<Wiring>>, say: Sender<bool>) -> Watch {
         Watch { wiring, say, recording: false, astray: HashMap::new(), of: None }
-    }
-
-    fn say(&self, word: Word) {
-        // Nobody listens any more as the host ends.
-        let _ = self.say.send(word);
     }
 
     /// The graph has changed, or what is known of the applications here has; or PipeWire has gone. In
@@ -160,18 +147,13 @@ impl Watch {
             // What was tried in the one before is nothing to this one, whose numbers are its own.
             self.astray.clear();
             self.of = graph.map(|graph| graph.cookie);
-            if graph.is_some() {
-                self.say(Word::Met);
-            }
         }
         let none = Graph::default();
         let graph = graph.unwrap_or(&none);
-        for sink in wiring.sinks.values().filter(|sink| graph.device(sink).is_some()) {
-            crate::audio::in_the_graph(sink);
-        }
         let recording = self.act(graph, &wiring, now, move_to);
         if std::mem::replace(&mut self.recording, recording) != recording {
-            self.say(Word::Recording(recording));
+            // Nobody listens any more as the host ends.
+            let _ = self.say.send(recording);
         }
         let waited = |astray: &Astray| (astray.moved <= ATTEMPTS).then(|| (astray.at + SETTLES).saturating_duration_since(now));
         self.astray.values().filter_map(waited).min()
@@ -274,7 +256,7 @@ mod tests {
     /// A watch, what it says, and the time there is to it.
     struct Looks {
         watch: Watch,
-        said: Receiver<Word>,
+        said: Receiver<bool>,
         now: Instant,
     }
 
@@ -295,7 +277,7 @@ mod tests {
             (moved, again.map(|again| again.as_millis() as u64))
         }
 
-        fn said(&self) -> Vec<Word> {
+        fn said(&self) -> Vec<bool> {
             self.said.try_iter().collect()
         }
     }
@@ -306,14 +288,14 @@ mod tests {
         // capture one means the buddy's microphone is wanted.
         let mut looks = Looks::with(wiring());
         assert_eq!(looks.told(Some(&graph()), 0), (vec![(80, 450), (81, 470)], Some(1000)));
-        assert_eq!(looks.said(), [Word::Met, Word::Recording(true)]);
+        assert_eq!(looks.said(), [true]);
         // Said once, and again when it is over.
         let mut without = graph();
         without.nodes.remove(&81);
         looks.told(Some(&graph()), 100);
-        assert_eq!(looks.said(), []);
+        assert!(looks.said().is_empty());
         looks.told(Some(&without), 100);
-        assert_eq!(looks.said(), [Word::Recording(false)]);
+        assert_eq!(looks.said(), [false]);
     }
 
     #[test]
@@ -344,7 +326,7 @@ mod tests {
         let mut looks = Looks::with(wiring());
         assert_eq!(looks.told(Some(&begins), 0), (vec![], Some(1000)));
         // That it records is no less so.
-        assert_eq!(looks.said(), [Word::Met, Word::Recording(true)]);
+        assert_eq!(looks.said(), [true]);
         begins.links.insert(900, (80, 111));
         assert_eq!(looks.told(Some(&begins), 5), (vec![], Some(995)));
         // One that comes nowhere is moved, and one that comes elsewhere at once.
@@ -379,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn each_pipewire_that_is_met_is_told_of_once() {
+    fn what_was_tried_in_one_pipewire_is_nothing_to_the_next() {
         let of = |cookie| Graph { cookie, ..graph() };
         let mut looks = Looks::with(wiring());
         let mut moved = 0;
@@ -387,11 +369,9 @@ mod tests {
         for told in [None, Some(of(1)), Some(of(1)), None, Some(of(2)), None, Some(of(3)), Some(of(3))] {
             moved += looks.told(told.as_ref(), 100).0.len();
         }
-        let said = looks.said();
-        assert_eq!(said.iter().filter(|word| **word == Word::Met).count(), 3);
         // Nothing records where there is no PipeWire.
-        assert_eq!(said.iter().filter(|word| **word == Word::Recording(false)).count(), 2);
-        // What was tried in one PipeWire is nothing to the next, where the same number is another stream's.
+        assert_eq!(looks.said(), [true, false, true, false, true]);
+        // The same number is another stream's there.
         assert_eq!(moved, 6);
     }
 
@@ -401,22 +381,21 @@ mod tests {
         // computer, and moving their music into a headset in another room would be rude.
         let mut looks = Looks::with(Wiring { apps: Started::default(), ..wiring() });
         assert_eq!(looks.told(Some(&graph()), 0), (vec![], None));
-        assert_eq!(looks.said(), [Word::Met]);
+        assert!(looks.said().is_empty());
     }
 
     #[test]
     fn that_an_application_records_is_heard_as_it_begins() {
         let Some(mut made) = PipeWire::made_up() else { return };
         let router = Router::over(made.options());
-        let until = |word: Word| {
+        let until = |word: bool| {
             let end = Instant::now() + LONG;
             while !router.poll().contains(&word) {
-                assert!(Instant::now() < end, "never said: {word:?}");
+                assert!(Instant::now() < end, "never said: {word}");
                 std::thread::sleep(Duration::from_millis(1));
             }
             Instant::now()
         };
-        until(Word::Met);
         router.wire(Wiring { apps: started("dictation"), ..wiring() });
         let app = Client::start(made.options()).expect("a thread");
         let process = application().to_string();
@@ -426,16 +405,16 @@ mod tests {
         for _ in 0..5 {
             let began = Instant::now();
             let recording = app.records::<i16>(&wish, |_| {}, |_| {});
-            let took = until(Word::Recording(true)) - began;
+            let took = until(true) - began;
             assert!(took < Duration::from_millis(500), "{took:?}");
             drop(recording);
-            until(Word::Recording(false));
+            until(false);
         }
         let _recording = app.records::<i16>(&wish, |_| {}, |_| {});
-        until(Word::Recording(true));
+        until(true);
         made.stop();
-        until(Word::Recording(false));
+        until(false);
         made.start();
-        until(Word::Recording(true));
+        until(true);
     }
 }

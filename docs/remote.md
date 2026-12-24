@@ -538,14 +538,23 @@ The host subtracted 8 instead, so every key landed sixteen codes low: evdev 25 (
 
 Each application the host launches gets a sink of its own, `spatiand-host.<app>`, and is told to
 play into it through `PULSE_SINK` and `PIPEWIRE_PROPS` — inherited by children, so a browser's
-audio process follows. The sink is a `pw-record` that declares itself `media.class = Audio/Sink`:
-applications can pick it, and what they play comes out on its standard output. Nothing linked
-into the host, nothing to install where PipeWire runs.
+audio process follows. The sink is a stream of the host's own connection to PipeWire (`crates/spatiand-pipewire`)
+that records and declares itself `media.class = Audio/Sink`: applications can pick it, and what they play is
+handed to the host. Nothing to install where PipeWire runs.
 
-A sink ends with PipeWire, and is made again if it was in the graph (2026-12-23), so an application
-that goes on running is heard in the headset again once PipeWire is back. It used to be made again only
-when its application was launched again: until then what runs played on the computer itself, aloud. One
-that found no PipeWire is made when there is one: see "And an application's sink is made once PipeWire is met" below.
+It is there again whenever PipeWire is, by itself, so an application that goes on running while that is started
+again is heard in the headset again, and one that was started before there was any is as soon as there is.
+
+**It was a `pw-record` for each application until 2026-12-24**, whose standard output the host read. That had to be
+started again with every PipeWire, was handed over 21 ms at a time, through C's own buffer, and could not be on
+Ubuntu 22.04: PipeWire 0.3.48's `pw-record` takes no properties, so every application there played on the computer
+itself. (The host's tests of it pass with the library, daemon and tools of 0.3.48.) An application's sound, by
+`tools/remote-sound-e2e.py`, a run each:
+
+| | later than the application plays it, before | since |
+|---|---|---|
+| cable | 73 ms, none missing | 68 ms, none missing |
+| wireless | 87 or 88 ms, one gap of 4 ms | 68 to 79 ms, one gap of 5 ms |
 
 Silence is dropped on the host. Everything else goes as raw s16 48 kHz stereo (1.5 Mbit/s) on one
 QUIC stream per application, opened when it first makes a sound (`spatiand_stream::audio`). On the
@@ -894,7 +903,7 @@ the host starts, so a host starts where there is none, and `spatiand-host --chec
 A viewer with voice in it needs a microphone, and the only useful one is on the headset. It
 goes up on a stream of its own with the same header sound coming down carries, mono at 48 kHz,
 and becomes a **source in the host's graph**: a stream of the host's own that declares itself
-`Audio/Source`, the mirror of the `pw-record` sink trick. (Until 2026-12-24 it was a `pw-cat --playback`, of
+`Audio/Source`, the mirror of an application's sink. (Until 2026-12-24 it was a `pw-cat --playback`, of
 which much of what follows tells: see "The host is the source itself".) Applications find it as
 `PULSE_SOURCE`, and one that picks its own input device is moved to it the same way its sound
 is.
@@ -926,13 +935,6 @@ streams out of the graph, as with `pw-cli destroy`, sees it back a millisecond l
 there where that is done again within a second. And what is only said of a stream does not end it: a sound that
 begins while there is no output at all, of which the session manager says "no target node available", is heard 28 ms
 after there is one. (On the day this came in it was not heard until PipeWire was started again.)
-
-**And an application's sink is made once PipeWire is met** (2026-12-23): where PipeWire is started after the host,
-or restarted with nobody holding its socket, it found none, and the application was heard on the computer itself.
-The watcher of the graph says when there is one that was not there before, by the number each makes up as it
-starts (the core's `info.cookie`). What had ended is then tried once more, and so is what is only on its way out
-for want of one. That bounds the tries as well where the graph can be read and the sink still cannot be made: one
-as the application starts, and one for each PipeWire that is met.
 
 **A device in the graph is not an open microphone in somebody's room.** The two questions stay
 separate. The source here is always present; the headset is only asked to *capture* while an
@@ -2028,7 +2030,9 @@ process that the bus says is asking. Its own thread does not wait for the answer
 after two seconds that there is none, and at once where there is no RTKit or no system bus. The host is
 such a program itself, by its own connection to PipeWire ("The sound of an application that picks its own
 device", above): that asks once, as it is made, first whether somebody has the name and then what it wants
-of them.
+of them. So where the host has the name it asks itself, and passes its own question on to RTKit. It cannot leave
+that out: `rtportal.enabled` is a setting of PipeWire's module, which reads it from PipeWire's configuration files
+and not from what a client says of itself (`module-rt.c` of 1.0.5 and 1.6.2; 0.3.48 has no such setting).
 
 Its limits:
 

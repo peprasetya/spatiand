@@ -599,7 +599,12 @@ fn run_host(
         None
     };
 
-    host.sounds = net.as_ref().map(|n| audio::Sounds::new(n.sender()));
+    // Watches the audio graph: it puts an application's sound in the right sink even when the
+    // application picked its own device, and notices when one of them wants a microphone. Not on
+    // a machine that shows no applications, as below.
+    let router = renderer.is_some().then(route::Router::start);
+    // The sinks are its connection's.
+    host.sounds = net.as_ref().map(|n| audio::Sounds::new(n.sender(), router.as_ref().and_then(route::Router::client)));
     // The clipboard has to post from inside a protocol handler, where the network is not
     // otherwise reachable. See `clipboard`.
     host.out = net.as_ref().map(|n| n.sender());
@@ -655,10 +660,6 @@ fn run_host(
             }
         })
     });
-    // Watches the audio graph: it puts an application's sound in the right sink even when the
-    // application picked its own device, and notices when one of them wants a microphone. Not on
-    // a machine that shows no applications, as below.
-    let router = renderer.is_some().then(route::Router::start);
     // Created before any application is, because a program reads the list of joysticks once.
     // Neither on a machine that shows no applications: a gamepad and a microphone nothing uses.
     let mut pads = if renderer.is_some() { pad::Pads::start() } else { pad::Pads::none() };
@@ -1011,9 +1012,6 @@ fn run_host(
         let mut ended = Vec::new();
         if something_has_ended() {
             ended = collect(host.started.iter().map(|(pid, _)| pid).chain(host.links.iter().flat_map(|links| &links.openers).copied()));
-            if let Some(sounds) = &mut host.sounds {
-                sounds.collect();
-            }
         }
         for (pid, status) in ended {
             // What a link was opened here with: the opener first, and then whatever that ran, this
@@ -1072,28 +1070,18 @@ fn run_host(
                 router.wire(now_wiring);
             }
         }
-        for word in router.iter().flat_map(route::Router::poll) {
-            match word {
-                // What could not be made without it is tried once more.
-                route::Word::Met => {
-                    if let Some(sounds) = &mut host.sounds {
-                        sounds.met();
-                    }
+        for wanted in router.iter().flat_map(route::Router::poll) {
+            recording = wanted;
+            log::info!(
+                "microphone: {}",
+                if wanted {
+                    "an application here is listening; asking the session for the buddy's microphone"
+                } else {
+                    "nothing here is listening any more"
                 }
-                route::Word::Recording(wanted) => {
-                    recording = wanted;
-                    log::info!(
-                        "microphone: {}",
-                        if wanted {
-                            "an application here is listening; asking the session for the buddy's microphone"
-                        } else {
-                            "nothing here is listening any more"
-                        }
-                    );
-                    if let (Some(net), true) = (&net, attached) {
-                        net.send(ToSession::Control(HostMessage::Microphone { wanted }));
-                    }
-                }
+            );
+            if let (Some(net), true) = (&net, attached) {
+                net.send(ToSession::Control(HostMessage::Microphone { wanted }));
             }
         }
 
@@ -1877,10 +1865,6 @@ fn check() {
             "  their sound, and the microphone:    {}",
             if let Err(why) = spatiand_pipewire::usable() {
                 format!("no -- PipeWire's library is not here: {why}")
-            } else if !found("pw-record") {
-                "no -- PipeWire's pw-record is not installed".into()
-            } else if !spatiand_platform::pipewire::knows("pw-record", &["-P", "{}"]).unwrap_or(false) {
-                "no -- this PipeWire is too old, 0.3.52 is the first that can".into()
             } else {
                 "yes".to_string()
             }

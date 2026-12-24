@@ -10,6 +10,7 @@
 //! Client::plays     a stream that is asked for its next samples as they are to be played: a sound that is
 //!                   played, or a microphone, which a stream is that says so
 //! Client::records   a stream that is handed samples as they are recorded: a recording, or an output
+//!   ..._in_pieces    the same on a thread of its own, which may do with them what takes its time
 //! ```
 //!
 //! **The library is loaded by its name** when a program first asks for it, and is never needed to start one
@@ -38,11 +39,13 @@ mod client;
 mod graph;
 #[cfg(any(test, feature = "made-up"))]
 pub mod made_up;
+mod pieces;
 mod pod;
 mod stream;
 
 pub use client::{Client, Hands, Options};
 pub use graph::{Graph, Node, Properties};
+pub use pieces::Pieces;
 pub use stream::{Fills, Sample, State, Stream, Wish};
 
 /// Which PipeWire's library is here, by its version, or why there is none that can be used. Nothing is
@@ -66,6 +69,26 @@ pub mod position {
     pub const TOP_FRONT_RIGHT: u32 = 17;
     pub const TOP_REAR_LEFT: u32 = 18;
     pub const TOP_REAR_RIGHT: u32 = 20;
+
+    /// The place PipeWire's programs and settings call by this name.
+    pub fn named(name: &str) -> Option<u32> {
+        Some(match name {
+            "MONO" => MONO,
+            "FL" => FRONT_LEFT,
+            "FR" => FRONT_RIGHT,
+            "FC" => FRONT_CENTRE,
+            "LFE" => LFE,
+            "SL" => SIDE_LEFT,
+            "SR" => SIDE_RIGHT,
+            "RL" => REAR_LEFT,
+            "RR" => REAR_RIGHT,
+            "TFL" => TOP_FRONT_LEFT,
+            "TFR" => TOP_FRONT_RIGHT,
+            "TRL" => TOP_REAR_LEFT,
+            "TRR" => TOP_REAR_RIGHT,
+            _ => return None,
+        })
+    }
 }
 
 #[cfg(test)]

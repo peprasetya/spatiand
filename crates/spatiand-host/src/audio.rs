@@ -6,74 +6,48 @@
 //! `PIPEWIRE_PROPS` for native PipeWire ones. Children inherit both, which is what catches a
 //! browser's separate audio process.
 //!
-//! **The sink is `pw-record`.** A PipeWire capture stream that declares itself an
-//! `Audio/Sink` *is* a sink: applications can pick it, and whatever they play into it comes
-//! out of `pw-record` on standard output. So one small process per application is the whole
-//! of the capture side, with nothing linked into the host and nothing to install on any
-//! desktop that runs PipeWire. It lives as long as the host does, and goes when the host goes —
-//! a sink left behind by a crash would be a device in the desktop's sound menu that plays into
-//! nothing. See [`goes_with_the_host`].
+//! **The sink is a stream of the host's own** ([`spatiand_pipewire`]) that records, and says of itself that
+//! it is an `Audio/Sink`: applications can pick it, and whatever they play into it is handed to the host. So
+//! there is nothing to install on any desktop that runs PipeWire. It lasts as long as the host does, is there again
+//! whenever PipeWire is, and goes when the host goes, however that is — a sink left behind by a crash would
+//! be a device in the desktop's sound menu that plays into nothing. While nobody plays into it, it is not
+//! handed anything and costs nothing. Until 2026-12-24 it was a `pw-record` for each application, read
+//! through a pipe.
 //!
 //! Silence is dropped here, so an app that is not playing costs nothing on the link.
 
-use std::collections::{BTreeSet, HashMap};
-use std::io::Read;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use spatiand_platform::pipewire::raw;
-use spatiand_stream::audio::{channels_for, frame_bytes, is_silent, positions, RATE};
+use spatiand_pipewire::{position, Client, Pieces, State, Wish};
+use spatiand_stream::audio::{channels_for, positions, RATE};
 use spatiand_stream::App;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::net::ToSession;
 use crate::portal::log_sparingly;
 
-/// How long after it was made a sink is in the audio graph for the application that is to play into it. One that
+/// How long after it was asked for a sink is in the audio graph for the application that is to play into it. One that
 /// looks for it sooner plays on this computer.
 const UNTIL_THERE: Duration = Duration::from_millis(200);
 
-/// Ten milliseconds of sound: what is read and sent at a time.
-fn chunk_bytes(channels: u16) -> usize {
-    (RATE as usize / 100) * frame_bytes(channels)
-}
+/// Ten milliseconds of sound: what is sent at a time.
+const PIECE: usize = RATE as usize / 100;
 
 pub struct Sounds {
     out: UnboundedSender<ToSession>,
     attached: Arc<AtomicBool>,
-    /// By catalogue id: whose it is, and its program.
-    sinks: HashMap<String, (App, Child)>,
-    /// Set once `pw-record` is found missing, so it is said once.
-    unavailable: bool,
-    /// `pw-record`.
-    program: &'static str,
-}
-
-/// The sinks, by name, that are made again when they end: each has been read in the audio graph
-/// since it was made, or PipeWire has been met since.
-fn there() -> MutexGuard<'static, BTreeSet<String>> {
-    static THERE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-    THERE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// A sink of ours has been read in the audio graph: by [`crate::route`], which reads the graph
-/// for its own reasons.
-pub fn in_the_graph(sink: &str) {
-    there().insert(sink.to_string());
+    /// None where there is no graph, which has been said ([`crate::route`]).
+    client: Option<Arc<Client>>,
+    /// By catalogue id.
+    sinks: HashMap<String, Pieces>,
 }
 
 impl Sounds {
-    pub fn new(out: UnboundedSender<ToSession>) -> Sounds {
-        Sounds {
-            out,
-            attached: Arc::new(AtomicBool::new(false)),
-            sinks: HashMap::new(),
-            unavailable: false,
-            program: "pw-record",
-        }
+    pub fn new(out: UnboundedSender<ToSession>, client: Option<Arc<Client>>) -> Sounds {
+        Sounds { out, attached: Arc::default(), client, sinks: HashMap::new() }
     }
 
     /// A session came or went. Sound is only sent while one is here.
@@ -84,24 +58,18 @@ impl Sounds {
     /// Make sure `app` has a sink. Where that has only just been made: when the application is to be
     /// started, so that the sink is there for it. Nobody waits for that here: this is the main loop.
     pub fn prepare(&mut self, app: &App) -> Option<Instant> {
-        let alive = self
-            .sinks
-            .get_mut(&app.id)
-            .is_some_and(|(_, child)| matches!(child.try_wait(), Ok(None)));
-        if alive || self.unavailable {
+        // Where PipeWire is not installed the application is started at once, and plays wherever it would have.
+        if self.sinks.contains_key(&app.id) || spatiand_pipewire::usable().is_err() {
             return None;
         }
-        match self.start(app, &sink_name(&app.id)) {
-            Ok(child) => {
-                self.sinks.insert(app.id.clone(), (app.clone(), child));
+        let sink = self.open(self.client.as_ref()?, app);
+        match sink {
+            Ok(sink) => {
+                self.sinks.insert(app.id.clone(), sink);
                 Some(Instant::now() + UNTIL_THERE)
             }
             Err(e) => {
-                log::warn!(
-                    "sound: could not start pw-record ({e}); applications here will play \
-                     on this computer instead of in the headset"
-                );
-                self.unavailable = true;
+                log::warn!("sound: no thread for {}'s ({e}); it will play on this computer instead of in the headset", app.id);
                 None
             }
         }
@@ -110,7 +78,7 @@ impl Sounds {
     /// What to put in the environment of the application with this id so it plays into its sink. Empty
     /// when there is no way to catch its sound; it then plays wherever it would have.
     pub fn environment(&self, app: &str) -> Vec<(String, String)> {
-        if self.unavailable || !self.sinks.contains_key(app) {
+        if !self.sinks.contains_key(app) {
             return Vec::new();
         }
         let node = sink_name(app);
@@ -123,126 +91,40 @@ impl Sounds {
         ]
     }
 
-    /// Collect the sinks' programs that have ended, which would stay behind as zombies until their
-    /// application was launched again, and make each sink again that was in the audio graph:
-    /// PipeWire was restarted, and an application that runs on would play on this computer from
-    /// then on, aloud. One that never was there is left, as the next would end as it did, until
-    /// PipeWire is met.
-    pub fn collect(&mut self) {
-        let again = |(app, child): &mut (App, Child)| match child.try_wait() {
-            Ok(None) => None,
-            _ => there().remove(&sink_name(&app.id)).then(|| app.clone()),
-        };
-        for app in self.sinks.values_mut().filter_map(again).collect::<Vec<_>>() {
-            match self.start(&app, &sink_name(&app.id)) {
-                Ok(child) => {
-                    self.sinks.insert(app.id.clone(), (app, child));
-                }
-                Err(e) => log::warn!("sound: could not make {}'s sink again ({e}); it will play on this computer", app.id),
-            }
-        }
-    }
-
-    /// PipeWire is there, and was not when [`crate::route`] last looked, or is another than was:
-    /// each sink that has ended is made again, once, and so is one that is only on its way out for
-    /// want of it. And its programs may be there where they were not.
-    pub fn met(&mut self) {
-        self.unavailable = false;
-        there().extend(self.sinks.values().map(|(app, _)| sink_name(&app.id)));
-        self.collect();
-    }
-
     /// Which sink each application has, by catalogue id. What [`crate::route`] aims at.
-    pub fn sinks(&self) -> std::collections::HashMap<String, String> {
-        self.sinks
-            .keys()
-            .map(|app| (app.clone(), sink_name(app)))
-            .collect()
+    pub fn sinks(&self) -> HashMap<String, String> {
+        self.sinks.keys().map(|app| (app.clone(), sink_name(app))).collect()
     }
 
-    fn start(&self, app: &App, node: &str) -> std::io::Result<Child> {
-        let description = format!("{} (Spatiand)", app.name.replace('"', "'"));
+    fn open(&self, client: &Client, app: &App) -> std::io::Result<Pieces> {
+        let node = sink_name(&app.id);
         // As wide as the catalogue entry says, and stereo when it says nothing: an application
         // that mixes for however many speakers it is told about is given the speakers it was
         // asked to be, and the session places them. See `spatiand_stream::audio::channels_for`.
         let channels = channels_for(app.audio);
-        let properties = format!(
-            "{{ media.class = Audio/Sink node.name = \"{node}\" node.description = \
-             \"{description}\" audio.position = [ {} ] }}",
-            positions(channels)
-        );
-        let mut child = goes_with_the_host(&mut Command::new(self.program))
-            .args(raw(self.program))
-            .args([
-                "--format",
-                "s16",
-                "--rate",
-                &RATE.to_string(),
-                "--channels",
-                &channels.to_string(),
-                "--latency",
-                "10ms",
-                "-P",
-                &properties,
-                "-",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut stdout = child.stdout.take().expect("piped");
-        let out = self.out.clone();
-        let attached = self.attached.clone();
-        let id = app.id.clone();
-        std::thread::Builder::new()
-            .name(format!("sound-{id}"))
-            .spawn(move || {
-                let mut chunk = vec![0u8; chunk_bytes(channels)];
-                loop {
-                    if stdout.read_exact(&mut chunk).is_err() {
-                        log_sparingly!(info, "sound: {id}'s sink has closed");
-                        return;
-                    }
-                    if !attached.load(Ordering::Relaxed) || is_silent(&chunk) {
-                        continue;
-                    }
-                    let sent = out.send(ToSession::Audio {
-                        app: id.clone(),
-                        channels,
-                        pcm: chunk.clone(),
-                    });
-                    if sent.is_err() {
-                        return;
-                    }
-                }
-            })?;
-        log_sparingly!(info, "sound: {} plays into {node}, {channels} channel(s)", app.id);
-        Ok(child)
-    }
-}
-
-impl Drop for Sounds {
-    fn drop(&mut self) {
-        for (_, child) in self.sinks.values_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-/// Have a device's program go when the host goes, however that is: the kernel tells it to end once
-/// the thread that started it has gone, which must be one that stays for as long as it is wanted.
-///
-/// That its pipe closes does not see to it. `pw-record` writes nothing while nothing plays into it,
-/// and `pw-cat` never looks at what it reads while nobody records: each stayed in the desktop's
-/// sound menu after a host that was killed, and the microphone after one that was only stopped.
-pub fn goes_with_the_host(command: &mut Command) -> &mut Command {
-    // SAFETY: one system call between fork and exec, on nothing but the new process.
-    unsafe {
-        command.pre_exec(|| match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
-        })
+        let positions: Vec<u32> = positions(channels).split(' ').filter_map(position::named).collect();
+        let properties = [
+            ("media.class", "Audio/Sink"),
+            ("node.name", &node),
+            ("node.description", &format!("{} (Spatiand)", app.name)),
+            ("node.latency", "480/48000"),
+        ];
+        let (out, attached, id) = (self.out.clone(), self.attached.clone(), app.id.clone());
+        let takes = move |sound: &[i16]| {
+            if attached.load(Ordering::Relaxed) && sound.iter().any(|sample| *sample != 0) {
+                let pcm = sound.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                // Nobody takes it any more as the host ends.
+                let _ = out.send(ToSession::Audio { app: id.clone(), channels, pcm });
+            }
+        };
+        let (id, name) = (app.id.clone(), node.clone());
+        let told = move |now| match now {
+            State::There => log_sparingly!(info, "sound: {id} plays into {name}, {channels} channel(s)"),
+            State::Gone => log_sparingly!(info, "sound: {id}'s sink has gone with PipeWire"),
+            State::Failed(why) => log::warn!("sound: {id} has no sink, and will play on this computer instead of in the headset: {why}"),
+            State::Channels(_) => {}
+        };
+        client.records_in_pieces(&format!("sound-{}", app.id), &Wish { name: &node, properties: &properties, rate: RATE, positions: &positions }, PIECE, takes, told)
     }
 }
 
@@ -258,106 +140,90 @@ pub fn sink_name(app: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spatiand_pipewire::made_up::{PipeWire, LONG};
+    use tokio::sync::mpsc::UnboundedReceiver;
 
-    #[test]
-    fn what_is_in_the_sound_menu_goes_with_the_host() {
-        use std::os::unix::process::ExitStatusExt;
-        // To the kernel it has gone when the thread that started the program has.
-        let host = std::thread::spawn(|| goes_with_the_host(Command::new("sleep").arg("10")).spawn().unwrap());
-        let how = host.join().unwrap().wait().unwrap();
-        assert_eq!(how.signal(), Some(libc::SIGTERM), "{how}");
-    }
-
-    /// The sound of an application, its sink's program one that ends at once, whatever it is told,
-    /// as `pw-record` does with no PipeWire; and what says which that is, once it has ended.
-    fn with_a_sink_that_ends(app: &'static str) -> (Sounds, impl Fn(&Sounds) -> u32) {
-        let (out, _session) = tokio::sync::mpsc::unbounded_channel();
-        let mut sounds = Sounds::new(out);
-        sounds.program = "true";
-        assert!(sounds.environment(app).is_empty(), "it has no sink yet");
-        let there = sounds.prepare(&App::new(app, app, "/bin/true")).expect("its sink has only just been made");
-        assert!(there > Instant::now(), "the main loop has waited for the sink");
-        assert_eq!(sounds.environment(app)[0], ("PULSE_SINK".into(), format!("spatiand-host.{app}")));
-        let ended = move |sounds: &Sounds| {
-            let pid = sounds.sinks[app].1.id();
-            // SAFETY: waits for this test's own child to end, and leaves it to be collected.
-            unsafe { libc::waitid(libc::P_PID, pid, &mut std::mem::zeroed(), libc::WEXITED | libc::WNOWAIT) };
-            pid
-        };
-        (sounds, ended)
-    }
-
-    #[test]
-    fn a_sink_that_ended_is_collected_and_made_again_if_it_was_there() {
-        let (mut sounds, ended) = with_a_sink_that_ends("ends");
-        let first = ended(&sounds);
-        assert!(std::path::Path::new(&format!("/proc/{first}")).exists());
-        sounds.collect();
-        assert!(!std::path::Path::new(&format!("/proc/{first}")).exists(), "it stayed behind");
-        assert_eq!(ended(&sounds), first, "one that never was in the graph is made again");
-        // PipeWire was there, and is restarted: the application still runs, and is to be heard in the headset.
-        in_the_graph("spatiand-host.ends");
-        sounds.collect();
-        let second = ended(&sounds);
-        assert_ne!(second, first, "one that was in the graph is not made again");
-        sounds.collect();
-        assert_eq!(ended(&sounds), second, "the next, which never was, is made again");
-        // Asked for again, it is.
-        let ends = App::new("ends", "Ends", "/bin/true");
-        assert!(sounds.prepare(&ends).is_some());
-        // Where there is no such program the application is started at once, and plays here.
-        sounds.program = "/there/is/none";
-        ended(&sounds);
-        assert_eq!((sounds.prepare(&ends), sounds.environment("ends")), (None, Vec::new()));
-    }
-
-    #[test]
-    fn a_sink_that_never_was_there_is_tried_once_more_for_each_pipewire_that_is_met() {
-        let (mut sounds, ended) = with_a_sink_that_ends("early");
-        let mut last = ended(&sounds);
-        for _ in 0..3 {
-            sounds.met();
-            let next = ended(&sounds);
-            assert_ne!(next, last, "not tried");
-            assert_eq!(sounds.environment("early").len(), 2, "its application, whose start is put off, is not to play into it");
-            sounds.collect();
-            assert_eq!(ended(&sounds), next, "tried more than once");
-            last = next;
+    /// What is sent of an application's sound, until there is so much of it; and that all of it is that one's.
+    fn sent(session: &mut UnboundedReceiver<ToSession>, app: &str, wide: u16, samples: usize) -> Vec<i16> {
+        let end = Instant::now() + LONG;
+        let mut heard = Vec::new();
+        while heard.len() < samples {
+            assert!(Instant::now() < end, "{} samples of {app}'s are sent", heard.len());
+            match session.try_recv() {
+                Ok(ToSession::Audio { app: whose, channels, pcm }) => {
+                    assert_eq!((whose.as_str(), channels, pcm.len()), (app, wide, PIECE * usize::from(wide) * 2));
+                    heard.extend(pcm.chunks_exact(2).map(|two| i16::from_le_bytes([two[0], two[1]])));
+                }
+                Ok(_) => panic!("something else is sent"),
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
         }
-        // One that is still on its way out when PipeWire is met, for want of one.
-        let mut on_its_way = Command::new("cat").stdin(Stdio::piped()).spawn().expect("cat");
-        let (too_early, end) = (on_its_way.id(), on_its_way.stdin.take());
-        sounds.sinks.get_mut("early").expect("it is there").1 = on_its_way;
-        sounds.met();
-        drop(end);
-        assert_eq!(ended(&sounds), too_early);
-        sounds.collect();
-        assert_ne!(ended(&sounds), too_early, "not tried");
+        heard
+    }
+
+    /// Plays this in the only channel it has.
+    fn plays(client: &Client, name: &str, level: f32) -> spatiand_pipewire::Stream {
+        let properties = [("node.name", name), ("node.autoconnect", "false")];
+        client.plays(&Wish { name, properties: &properties, rate: RATE, positions: &[position::MONO] }, move |out: &mut [f32]| out.fill(level), |_| {})
     }
 
     #[test]
-    fn a_sink_is_made_by_a_pw_record_of_before_pipewire_1_4() {
-        // As Ubuntu 24.04 and Debian 12 have it: it ends at an option it does not know, `--raw` too.
-        let older = std::env::temp_dir().join(format!("spatiand-host-older-pw-record-{}", std::process::id()));
-        crate::apps::stand_in(&older, "#!/bin/sh\nfor word; do case $word in --raw) exit 1;; --version) exit 0;; esac; done\nexec sleep 30\n");
-        let (mut sounds, _) = with_a_sink_that_ends("before-it");
-        sounds.program = Box::leak(older.display().to_string().into_boxed_str());
-        assert!(sounds.prepare(&App::new("older", "Older", "/bin/true")).is_some());
-        let sink = &mut sounds.sinks.get_mut("older").expect("it is there").1;
-        assert!(matches!(sink.try_wait(), Ok(None)), "it has ended");
-        let _ = std::fs::remove_file(older);
+    fn what_an_application_plays_is_sent_and_again_once_pipewire_is_back() {
+        let Some(mut made) = PipeWire::made_up() else { return };
+        let client = Arc::new(Client::start(made.options()).expect("a thread"));
+        let (out, mut session) = tokio::sync::mpsc::unbounded_channel();
+        let mut sounds = Sounds::new(out, Some(client.clone()));
+        let film = App { audio: spatiand_stream::AudioMode::Surround51, ..App::new("film", "A \"film\"", "/bin/true") };
+        assert!(sounds.environment("film").is_empty(), "it has no sink yet");
+        let until = sounds.prepare(&film).expect("its sink has only just been made");
+        assert!(until > Instant::now(), "the main loop has waited for the sink");
+        assert_eq!(sounds.environment("film")[0], ("PULSE_SINK".into(), "spatiand-host.film".into()));
+        assert_eq!(sounds.prepare(&film), None, "it has one");
+
+        let _sound = plays(&client, "plays", 0.5);
+        made.join("plays:output_MONO", "spatiand-host.film:playback_RL");
+        // Nobody is there to hear it.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(session.try_recv().is_err());
+        sounds.set_attached(true);
+        let heard = sent(&mut session, "film", 6, 6 * RATE as usize / 5);
+        // The fifth channel is the one behind on the left.
+        let loud = |channel| heard.iter().skip(channel).step_by(6).filter(|sample| **sample == 16_384).count();
+        assert_eq!([0, 1, 2, 3, 5].map(loud), [0; 5]);
+        assert!(loud(4) * 6 >= heard.len() - 6 * PIECE, "{} of {}", loud(4) * 6, heard.len());
+
+        // PipeWire is started again while the application runs on: it is heard in the headset again, not here.
+        made.stop();
+        std::thread::sleep(Duration::from_millis(100));
+        while session.try_recv().is_ok() {}
+        made.start();
+        made.join("plays:output_MONO", "spatiand-host.film:playback_FL");
+        sent(&mut session, "film", 6, 6 * RATE as usize / 5);
     }
 
     #[test]
-    fn applications_are_given_sinks_once_pw_record_is_there() {
-        let (mut sounds, _) = with_a_sink_that_ends("before");
-        let next = App::new("next", "Next", "/bin/true");
-        sounds.program = "/nowhere/pw-record";
-        assert_eq!((sounds.prepare(&next), sounds.environment("next")), (None, vec![]));
-        // PipeWire is installed, and is there.
-        sounds.program = "true";
-        sounds.met();
-        assert!(sounds.prepare(&next).is_some());
-        assert_eq!(sounds.environment("next").len(), 2);
+    fn what_is_silent_is_not_sent() {
+        let Some(made) = PipeWire::made_up() else { return };
+        let client = Arc::new(Client::start(made.options()).expect("a thread"));
+        let (out, mut session) = tokio::sync::mpsc::unbounded_channel();
+        let mut sounds = Sounds::new(out, Some(client.clone()));
+        sounds.set_attached(true);
+        sounds.prepare(&App::new("quiet", "Quiet", "/bin/true"));
+        let _sound = plays(&client, "says-nothing", 0.0);
+        made.join("says-nothing:output_MONO", "spatiand-host.quiet:playback_FL");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(session.try_recv().is_err());
+        // One sample of it is some.
+        let _click = plays(&client, "says-something", 1.0 / 32768.0);
+        made.join("says-something:output_MONO", "spatiand-host.quiet:playback_FR");
+        sent(&mut session, "quiet", 2, 2 * PIECE);
+    }
+
+    #[test]
+    fn where_there_is_no_graph_an_application_plays_where_it_would() {
+        let (out, _session) = tokio::sync::mpsc::unbounded_channel();
+        let mut sounds = Sounds::new(out, None);
+        assert_eq!(sounds.prepare(&App::new("plays", "Plays", "/bin/true")), None);
+        assert!(sounds.environment("plays").is_empty() && sounds.sinks().is_empty());
     }
 }
