@@ -41,6 +41,11 @@
 //! another; but for one, **the portal that a desktop has left behind** ([`Watch::is_left_behind`]), which
 //! would go on having the name for as long as the user manager runs, and show nobody what it is asked for.
 //!
+//! **The notifications' name goes the same way**, `org.freedesktop.Notifications`, which the host has for
+//! what applications here say to reach the device (`notifications`): some desktops' own servers ask for it
+//! once, too, and give up. One look and one answer ([`a_desktops`]) for both, so this watches on every host
+//! that a device can reach, also on one that answers no links.
+//!
 //! **By events, with no clock.** The buses tell when a login, the target or the name changes
 //! ([`SESSION_EVENTS`], [`SYSTEM_EVENTS`]); the system tells of a display's socket that is new or gone
 //! (`Displays::told`), and of the end of the process that what was found last stands and falls with
@@ -61,7 +66,7 @@
 //!
 //! **Not here**: files (`OpenFile` and `OpenDirectory`, by descriptor) and every other interface of the
 //! portal's; Snap's own launcher (`io.snapcraft.Launcher`). `SPATIAND_PORTAL=off`, or
-//! `SPATIAND_LINKS=here`, said to the host, and it never asks for the name. See `docs/remote.md`, "A
+//! `SPATIAND_LINKS=here`, said to the host, and it never asks for the portal's name. See `docs/remote.md`, "A
 //! link opened on a host".
 //!
 //! The bus is spoken to on a thread of its own (`bus`). The main loop never waits for it, nor it for the
@@ -269,22 +274,28 @@ impl std::fmt::Display for Why {
     }
 }
 
-/// **Whose the name should be.** One rule for taking it, leaving it, letting go of it and taking it
+/// **Whether what a desktop answers is a desktop's here, and not this host's**: the portal's name, and the
+/// notifications'. Why, if so.
+fn a_desktops(look: &Look) -> Option<Why> {
+    match &look.login {
+        Login::Seen(sign) => Some(Why::Login(sign.clone())),
+        // Nobody to say whether there is one: then only where there is no portal of the computer's own, as
+        // each with a desktop has, that this could be in the way of.
+        Login::Unknown if look.startable => Some(Why::CannotTell),
+        Login::Unknown | Login::None => None,
+    }
+}
+
+/// **Whose the portal's name should be.** One rule for taking it, leaving it, letting go of it and taking it
 /// again; see the top of this file.
 fn decide(look: &Look) -> Stance {
-    let why = match (&look.owner, &look.login) {
-        (Owner::LeftBehind(who), Login::None) => return Stance::TakeFrom(who.clone()),
-        (Owner::Other(who) | Owner::LeftBehind(who), _) => return Stance::Leave(Why::Someone(who.clone())),
-        (_, Login::Seen(sign)) => Why::Login(sign.clone()),
-        // Nobody to say whether there is a desktop: then only where there is no portal of the
-        // computer's own that this could be in the way of.
-        (_, Login::Unknown) if look.startable => Why::CannotTell,
-        (Owner::Us, _) => return Stance::Keep,
-        (Owner::Nobody, _) => return Stance::Take,
-    };
-    match look.owner {
-        Owner::Us => Stance::Release(why),
-        _ => Stance::Leave(why),
+    match (&look.owner, a_desktops(look)) {
+        (Owner::LeftBehind(who), _) if look.login == Login::None => Stance::TakeFrom(who.clone()),
+        (Owner::Other(who) | Owner::LeftBehind(who), _) => Stance::Leave(Why::Someone(who.clone())),
+        (Owner::Us, Some(why)) => Stance::Release(why),
+        (Owner::Nobody, Some(why)) => Stance::Leave(why),
+        (Owner::Us, None) => Stance::Keep,
+        (Owner::Nobody, None) => Stance::Take,
     }
 }
 
@@ -962,8 +973,15 @@ impl Says {
     }
 }
 
+/// `notifications::left_to_a_desktop`, or a test in its place.
+type Notices = Box<dyn FnMut(bool) -> bool + Send>;
+
 struct Service {
     watch: Watch,
+    /// Whether links are answered here. Where they are not, the portal's name is nothing to this host.
+    links: bool,
+    /// Who is told, at each look, whether the notifications' name is to be left to a desktop too.
+    notices: Notices,
     /// To be looked at again, for a reason that is no event.
     to_look: bool,
     /// What the log was last told: `None`, that this host answers.
@@ -995,7 +1013,7 @@ struct Service {
 
 impl Service {
     /// With what the main loop says it things by.
-    fn new(mut watch: Watch, waiting: Waiting) -> io::Result<(Service, Says)> {
+    fn new(mut watch: Watch, links: bool, notices: Notices, waiting: Waiting) -> io::Result<(Service, Says)> {
         let (words, said) = channel();
         let (wake, woken) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
@@ -1006,6 +1024,8 @@ impl Service {
         }
         let service = Service {
             watch,
+            links,
+            notices,
             to_look: false,
             said: None,
             sparing: Sparing::default(),
@@ -1175,10 +1195,22 @@ impl Service {
         let looked = catch_unwind(AssertUnwindSafe(|| self.watch.look()));
         let look = looked.unwrap_or_else(|_| {
             log_for_a_caller("this host's own code failed as it looked whether a desktop is logged in here, as said above");
-            // It cannot tell then, and no desktop's portal is kept from the name for that.
+            // It cannot tell then, and no desktop is kept from a name for that.
             Look { owner: if self.ours() { Owner::Us } else { Owner::Nobody }, login: Login::Unknown, startable: true }
         });
-        let why = match decide(&look) {
+        if self.links {
+            self.follow(&look);
+        }
+        let desktop = a_desktops(&look).is_some();
+        if (self.notices)(desktop) {
+            let whose = if desktop { "left to the desktop here, and what its own server is told is heard" } else { "answered by this host, as no desktop is logged in here" };
+            log_sparingly!(info, "portal: notifications are {whose}");
+        }
+    }
+
+    /// What follows of it for the portal's name.
+    fn follow(&mut self, look: &Look) {
+        let why = match decide(look) {
             Stance::Keep => None,
             // So that a desktop's portal may take it from this host; and not from anybody who has it.
             Stance::Take => match self.watch.bus.request(NAME, ALLOW_REPLACEMENT | DO_NOT_QUEUE) {
@@ -1210,6 +1242,9 @@ impl Service {
     /// Whether this host answers the portal, and why not, where that has changed. One that is left out is
     /// said the next time, if it is still so.
     fn say(&mut self, why: Option<Why>) {
+        if !self.links {
+            return;
+        }
         // Which sign of a desktop is the first there is, is nothing new.
         let as_much = |said: &Option<Why>| *said == why || matches!((said, &why), (Some(Why::Login(_)), Some(Why::Login(_))));
         if !self.said.as_ref().is_some_and(as_much) {
@@ -1818,22 +1853,22 @@ pub struct Portal {
 }
 
 impl Portal {
-    /// Answer the portal here whenever no desktop does, from a thread of its own. `None`, said once,
-    /// where this host is told not to.
-    pub fn start() -> Option<Portal> {
-        if let Some(variable) = off(&from_environment) {
+    /// Watch whether a desktop is open here, from a thread of its own, and answer the portal whenever none is:
+    /// if this host has `links` answered at all, and is not told to leave the portal alone, which is said once.
+    pub fn start(links: bool) -> Option<Portal> {
+        let off = off(&from_environment).filter(|_| links);
+        if let Some(variable) = off {
             log::info!("portal: links asked of the desktop portal here are not answered by this host: {}", Why::Off(variable));
-            return None;
         }
-        Portal::on(Watch::here())
+        Portal::on(Watch::here(), links && off.is_none(), Box::new(notifications::left_to_a_desktop))
     }
 
     /// The same, on these buses.
-    fn on(watch: Watch) -> Option<Portal> {
+    fn on(watch: Watch, links: bool, notices: Notices) -> Option<Portal> {
         let start = || -> io::Result<Portal> {
             let waiting = Waiting::default();
             let (end, done) = channel();
-            let (mut service, says) = Service::new(watch, waiting.clone())?;
+            let (mut service, says) = Service::new(watch, links, notices, waiting.clone())?;
             let thread = move || {
                 // Gone when this is, after everything else here.
                 let _end: Sender<()> = end;
@@ -2289,7 +2324,7 @@ mod tests {
             let (mut bus, theirs) = played::bus();
             played::following(&mut bus, NAME, true, Some(":1.1"));
             let watch = Watch { bus, ..Watch::new(nowhere(), nowhere(), Displays::none()) };
-            let (service, _says) = Service::new(watch, Waiting::default()).unwrap();
+            let (service, _says) = Service::new(watch, true, Box::new(|_| false), Waiting::default()).unwrap();
             Stage { service, bus: theirs, system: None, pid: std::process::id(), _says, serial: 100 }
         }
 
@@ -3384,9 +3419,13 @@ mod tests {
     /// The portal, on session buses that the test plays: each connection it makes is the next that the
     /// test gives out, and with none to come there is no bus.
     fn on_played_buses(to_system: Door, displays: Displays) -> (Portal, impl FnMut(&'static str, &'static str) -> Daemon) {
+        on_played_buses_for(true, Box::new(|_| false), to_system, displays)
+    }
+
+    fn on_played_buses_for(links: bool, notices: Notices, to_system: Door, displays: Displays) -> (Portal, impl FnMut(&'static str, &'static str) -> Daemon) {
         let (to, connections) = channel();
         let to_bus = Door::new(Box::new(move |_, _| connections.recv().map_err(|_| io::ErrorKind::ConnectionRefused.into())), Vec::new(), true, on_the_session_bus);
-        let portal = Portal::on(Watch::new(to_bus, to_system, displays)).unwrap();
+        let portal = Portal::on(Watch::new(to_bus, to_system, displays), links, notices).unwrap();
         let connect = move |id, host| {
             let (ours, theirs) = played::pair();
             to.send(ours).expect("it connects no more");
@@ -3501,7 +3540,7 @@ mod tests {
 
     /// The portal, on whatever bus has its socket there.
     fn on_the_bus_at(at: &Path) -> Portal {
-        Portal::on(Watch::new(Door::to(vec![Target::Path(at.to_path_buf())], true, on_the_session_bus), nowhere(), Displays::none())).unwrap()
+        Portal::on(Watch::new(Door::to(vec![Target::Path(at.to_path_buf())], true, on_the_session_bus), nowhere(), Displays::none()), true, Box::new(|_| false)).unwrap()
     }
 
     /// A bus as libdbus starts one: it listens on its socket, and then gives it its mode.
@@ -3669,6 +3708,36 @@ mod tests {
             std::fs::write(at.with_extension("other"), "").unwrap();
             assert!(comes(&listener, A_WHILE).is_none());
             touch(&at);
+        }
+    }
+
+    #[test]
+    fn the_notifications_name_goes_the_portals_way_also_where_no_link_is_answered() {
+        for links in [true, false] {
+            let place = Place::new(if links { "both-names" } else { "one-name" });
+            std::fs::create_dir_all(&place.0).unwrap();
+            let displays = Displays::of([Some(place.0.clone()), None], -1, Vec::new(), None);
+            let (say, told) = channel();
+            let (_portal, mut connect) = on_played_buses_for(links, Box::new(move |here| say.send(here).is_ok()), nowhere(), displays);
+            let mut bus = connect("this bus", ":1.1");
+            bus.environment = Some(vec!["HOME=/home/x".into()]);
+            // Nothing before the first look, and then whatever that found. The bus is played meanwhile.
+            let next = |bus: &mut Daemon, wanted: bool| {
+                while told.try_recv() != Ok(wanted) {
+                    bus.is_asked("");
+                }
+            };
+            next(&mut bus, false);
+            for _ in 0..2 {
+                let at = place.0.join("wayland-3");
+                let _listens = UnixListener::bind(&at).unwrap();
+                next(&mut bus, true);
+                assert!(!bus.has_it);
+                std::fs::remove_file(&at).unwrap();
+                next(&mut bus, false);
+            }
+            let of_the_portals = bus.asked.iter().filter(|asked| ["RequestName", "ReleaseName"].contains(&asked.as_str())).count();
+            assert_eq!((of_the_portals, bus.has_it), if links { (5, true) } else { (0, false) });
         }
     }
 

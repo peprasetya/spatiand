@@ -1432,7 +1432,8 @@ was turned to reach the Mac's sensor, so nothing appeared in front when the fing
 
 **Notifications cross from every kind of host.** `HostMessage::Notice` was said only by a Mac.
 The Linux host now runs the room's own notification server (the same file, by path): it answers
-`org.freedesktop.Notifications` where nobody does, and where a desktop has the name it becomes a
+`org.freedesktop.Notifications` where no desktop is open and nobody else does (until 2026-12-24 it kept
+the name from a desktop that came later: "The notifications' name goes with it", below), and else it is a
 monitor of the bus (`BecomeMonitor`, matching `Notify` calls only) and hears what the desktop's
 server is told without taking anything from it. A press on the card in the room goes back
 (`ClientMessage::NoticePress`): the notification's default action where the host is the server,
@@ -1898,6 +1899,19 @@ The host's log says whether it answers the portal, and if not why, and again whe
 `spatiand-host --check` has a row for it. `SPATIAND_PORTAL=off` in the host's own environment, or
 `SPATIAND_LINKS=here` there, and it never asks for the name; nor does a host that shows no applications,
 as it has no links to send.
+
+**The notifications' name goes with it** (`portal::a_desktops`, `notifications::left_to_a_desktop`).
+`org.freedesktop.Notifications`, by which what applications here say reaches the device, is the host's under
+the same rule: at the first sign of a desktop it is let go of too, and with the last one gone it is asked for
+again, also where `SPATIAND_PORTAL=off` or where no links are answered. Meanwhile the host is a monitor of the
+bus and hears what the desktop's own server is told. For it lets anybody take the name, and most ask for it
+without taking it. Until 2026-12-24 the host kept it from those: LXQt's daemon was refused five times at a
+login, which LXQt says in a box ("crashed too many times"), and in MATE, and in sway with mako, no
+notification was seen on that computer while the host ran. GNOME, Plasma, Cinnamon and XFCE have theirs all
+the same. What differs with a desktop that has no such server at all (a bare sway): an application that asks
+whether there is one hears that there is none, as it does there without a host, and may say nothing then.
+The room is not told of desktops, being one: on the Deck, and wherever a room runs, it asks for the name as it
+starts and has it if nobody else does, as before.
 
 **Whoever asks may mean harm.** The session bus is open to all that this account runs, and to much of it
 that is in a sandbox. So:

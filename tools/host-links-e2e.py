@@ -573,6 +573,7 @@ print("xdg-open: no method available for opening '%%s'" %% " ".join(sys.argv[1:]
 
 PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
+NOTICES = "org.freedesktop.Notifications"
 
 # Who says whether a desktop is logged in, made up: logind on the system bus and the user manager on
 # the session bus, answering in the real ones' shapes and telling only what those tell. And RTKit, on the
@@ -770,6 +771,28 @@ class Portal(dbus.service.Object):
     def Read(self, namespace, key):
         return dbus.UInt32(1)
 Portal(bus, "/org/freedesktop/portal/desktop")
+GLib.MainLoop().run()
+'''
+
+# A desktop's own notification server, made up: it asks for the name once, as LXQt's does, and ends if somebody has it.
+# What it is told is a line here.
+NOTIFIED = r'''
+import sys
+import dbus, dbus.service, dbus.mainloop.glib
+from gi.repository import GLib
+dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+NAME = "org.freedesktop.Notifications"
+bus = dbus.bus.BusConnection(sys.argv[1])
+if bus.request_name(NAME, dbus.bus.NAME_FLAG_DO_NOT_QUEUE) != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
+    print("refused", flush=True)
+    sys.exit(1)
+class Server(dbus.service.Object):
+    @dbus.service.method(NAME, in_signature="susssasa{sv}i", out_signature="u")
+    def Notify(self, app, replaces, icon, summary, body, actions, hints, timeout):
+        print(summary, flush=True)
+        return 1
+Server(bus, "/org/freedesktop/Notifications")
+print("has it", flush=True)
 GLib.MainLoop().run()
 '''
 
@@ -1290,19 +1313,19 @@ class Buses:
         self.says.stdin.flush()
         return json.loads(self.says.stdout.readline())
 
-    def owner(self):
-        """The process that has the portal's name, or None. The bus says; whoever has it is not asked."""
+    def owner(self, of=PORTAL):
+        """The process that has the portal's name, or another, or None. The bus says; whoever has it is not asked."""
         ask = lambda what, name: self.bus.call_blocking("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", what, "s", (name,))
         try:
-            return int(ask("GetConnectionUnixProcessID", ask("GetNameOwner", PORTAL)))
+            return int(ask("GetConnectionUnixProcessID", ask("GetNameOwner", of)))
         except dbus.DBusException:
             return None
 
-    def until_owned_by(self, pid, seconds=5):
+    def until_owned_by(self, pid, seconds=5, of=PORTAL):
         """How long until `pid` has the name (None: nobody), or None if it never does."""
         began = time.time()
         while time.time() - began < seconds:
-            if self.owner() == pid:
+            if self.owner(of) == pid:
                 return round(time.time() - began, 3)
             time.sleep(0.005)
         return None
@@ -1387,7 +1410,7 @@ class Rig:
             "BROWSER": self.made_up_browser,
         })
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
-                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("unread.py", UNREAD), ("flood.py", FLOOD), ("pings.py", PINGS), ("server.py", SERVER), ("ready.py", READY)):
+                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("unread.py", UNREAD), ("flood.py", FLOOD), ("pings.py", PINGS), ("server.py", SERVER), ("notified.py", NOTIFIED), ("ready.py", READY)):
             write(os.path.join(work, name), text)
         # What a desktop's portal is started as. The host goes by that.
         self.xdg_desktop_portal = os.path.join(work, "libexec", "xdg-desktop-portal")
@@ -1964,11 +1987,12 @@ def inside(work, folder, run, only):
             mark = rig.log_size(rig.host_log)
             come = says()
             gone = buses.until_owned_by(None)
+            notices = buses.until_owned_by(None, of=NOTICES)
             time.sleep(0.1)
-            ok = gone is not None and gone < 1 and said("a desktop is logged in here (%s)" % (words if isinstance(words, str) else words(come)), mark)
+            ok = gone is not None and gone < 1 and notices is not None and notices < 0.1 and said("a desktop is logged in here (%s)" % (words if isinstance(words, str) else words(come)), mark)
             away() if isinstance(words, str) else away(come)
-            back = ours_again()
-            ways[what] = (gone, back, ok and back is not None and back < 1)
+            back, notices_back = ours_again(), buses.until_owned_by(me, of=NOTICES)
+            ways[what] = (gone, notices, back, notices_back, ok and back is not None and back < 1 and notices_back is not None and notices_back < 0.1)
             times[what] = gone
         sign("a session on a terminal becomes a desktop's", lambda: buses.say(session="52", now={"Type": "x11"}), "logind's session 52, x11",
              lambda: buses.say(session="52", now={"Type": "tty"}))
@@ -1989,7 +2013,7 @@ def inside(work, folder, run, only):
                      lambda server: (server.send_signal(how), server.wait()))
                 if how == signal.SIGKILL:
                     os.unlink(at)
-        check("any other sign of a desktop has the host let go of the name, and its end take it again", len(ways) == 8 and all(w[2] for w in ways.values()), ways)
+        check("any other sign of a desktop has the host let go of the name, and of the notifications' with it, and its end take both again", len(ways) == 8 and all(w[-1] for w in ways.values()), ways)
         # With a user manager that takes a second and a half to answer.
         buses.say(slow=1.5)
         slow = {}
@@ -2140,6 +2164,53 @@ def inside(work, folder, run, only):
         check("a program that asks the host itself two thousand times and reads no answer -> hung up on, and the host goes on answering the others",
               all(isinstance(wait, float) and wait < 1 for wait in waits), waits)
 
+    def notified():
+        """Whose the notifications' name is, which some desktops' own servers ask for once."""
+        buses, me = rig.buses, rig.host.pid
+        env = strangers_env("notified")
+
+        def tell(summary):
+            """An application has something to say: whoever answered."""
+            return subprocess.run(["gdbus", "call", "--session", "--dest", NOTICES, "--object-path", "/org/freedesktop/Notifications", "--method", NOTICES + ".Notify",
+                                   "Rig", "0", "", summary, "made up", "[]", "{}", "3000"], env=env, capture_output=True, text=True, timeout=30).returncode == 0
+
+        def heard(words, mark):
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                if words in open(rig.host_log, errors="replace").read()[mark:]:
+                    return True
+                time.sleep(0.02)
+            return False
+        mark = rig.log_size(rig.host_log)
+        check("no desktop is logged in -> the host has the notifications' name, and what an application says is on its card",
+              buses.until_owned_by(me, of=NOTICES) is not None and tell("nobody's") and heard('from "Rig"', mark), open(rig.host_log).read()[mark:])
+        ways, runtime = {}, "/run/user/%d" % rig.uid
+        for what, comes, goes in (("a compositor", lambda: rig.serve(runtime + "/wayland-6", env), rig.stop), ("an X server", lambda: rig.serve("/tmp/.X11-unix/X6", env), rig.stop),
+                                  ("logind's session", lambda: buses.say(session="80", now={"Type": "x11"}), lambda _: buses.say(session="80", ended=True))):
+            mark = rig.log_size(rig.host_log)
+            come = comes()
+            # Its server at once, and again, as if it had crashed.
+            said_ = []
+            for turn in range(2):
+                server = subprocess.Popen([sys.executable, "-I", os.path.join(work, "notified.py"), buses.session], env=env, stdout=subprocess.PIPE, text=True)
+                rig.procs.append(server)
+                said_.append(server.stdout.readline().strip())
+                if turn == 0:
+                    rig.stop(server)
+            told_ = False
+            if said_[-1] == "has it":
+                # For which the host waits two seconds.
+                heard("watching what they are told", mark)
+                tell("of " + what)
+                said_.append(server.stdout.readline().strip())
+                told_ = heard('from "Rig", heard on its way to this desktop\'s own server', mark)
+            goes(come)
+            rig.stop(server)
+            again = buses.until_owned_by(me, of=NOTICES)
+            ways[what] = (said_, told_, again, said_ == ["has it", "has it", "of " + what] and told_ and again is not None and again < 1)
+        check("a desktop comes, whose own server asks for the notifications' name once -> it has it, and once more if it starts again; the host hears what it is told, and has the name when the desktop has gone",
+              all(w[-1] for w in ways.values()), ways)
+
     def x_servers():
         """Real X servers, that nobody uses yet. Whoever connects to one and hangs up has it begin anew, and end every
         connection that it has by then, its display manager's; and one that is to end when nobody is left does."""
@@ -2243,6 +2314,12 @@ def inside(work, folder, run, only):
             time.sleep(1)
             check("a host with %s=%s never asks for the name" % (variable, name),
                   buses.owner() is None and why(log) == "not answered by this host: %s=%s is set for this host" % (variable, name), (buses.owner(), why(log)))
+            has = [buses.until_owned_by(host.pid, of=NOTICES)]
+            server = rig.serve(buses.runtime + "/wayland-0", strangers_env("desk-" + name, buses, buses.runtime))
+            has.append(buses.until_owned_by(None, of=NOTICES))
+            rig.stop(server)
+            has.append(buses.until_owned_by(host.pid, of=NOTICES))
+            check("... but for the notifications' name as any other does: while no desktop is there", None not in has and has[1] < 1 and buses.owner() is None, (has, buses.owner()))
             rig.stop(host)
             buses.stop()
         # A desktop that was there before the host, on a terminal's login.
@@ -2252,10 +2329,10 @@ def inside(work, folder, run, only):
         host, log = rig.other_host("desk", buses)
         words = "a desktop is logged in here (the display of python3 (process %d), %s/wayland-0)" % (server.pid, buses.runtime)
         time.sleep(1)
-        left = buses.owner() is None and why(log) == "not answered by this host: " + words
+        left = buses.owner() is None and buses.owner(NOTICES) is None and why(log) == "not answered by this host: " + words
         rig.stop(server)
-        check("a host started where a display server of this user's is running -> it leaves the name alone, and has it at once when that has ended",
-              left and buses.until_owned_by(host.pid) is not None, (words, why(log), buses.owner()))
+        check("a host started where a display server of this user's is running -> it leaves both names alone, and has them at once when that has ended",
+              left and None not in [buses.until_owned_by(host.pid, of=of) for of in (PORTAL, NOTICES)], (words, why(log), buses.owner(), buses.owner(NOTICES)))
         rig.stop(host)
         buses.stop()
         # Neither logind nor a user manager, as in a container.
@@ -2963,6 +3040,8 @@ def inside(work, folder, run, only):
             with_no_session()
         if wanted("portal, x servers"):
             x_servers()
+        if wanted("portal, notified"):
+            notified()
         if wanted("portal"):
             pressed()
             gone_for_a_moment()

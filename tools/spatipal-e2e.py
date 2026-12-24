@@ -58,7 +58,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     notify    desktop applications' notifications on a bus of the test's own, its name held by a
               stand-in desktop server: the host and the room wait for it, woken by nothing; the
               host hears one on its way; the stand-in gone, the name taken at once; a notification
-              closed as expired at its time; idle again, nothing woken
+              closed as expired at its time; idle again, nothing woken; and a desktop comes later, on
+              the host's side: the host lets go of the name, and the room has it at once
     pal       a made-up pal's pal.json and persona changed: read again on the folder's event
     page      a made-up page (spatiand-app's example `page`, a stand-in for SpatiMesh that answers
               Chromium's DevTools protocol over the room's `page`): its structure, console, cookies
@@ -359,6 +360,18 @@ conn.register_object("/org/freedesktop/Notifications", Gio.DBusNodeInfo.new_for_
 owned = conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", ("org.freedesktop.Notifications", 4)), None, 0, -1, None)
 print("owned", owned.unpack()[0], flush=True)
 GLib.MainLoop().run()
+"""
+
+
+# A desktop's compositor, standing in: it listens at the path it is given, with the lock that such a one holds.
+DISPLAY_STAND_IN = r"""
+import fcntl, signal, socket, sys
+held = open(sys.argv[1] + ".lock", "w")
+fcntl.flock(held, fcntl.LOCK_EX)
+listens = socket.socket(socket.AF_UNIX)
+listens.bind(sys.argv[1])
+listens.listen(8)
+signal.pause()
 """
 
 
@@ -5144,7 +5157,10 @@ def main():
     # (they read the bus a second at a time, and asked for the name every ten seconds); a
     # notification is heard by the host on its way; the stand-in gone, the name is taken at once
     # (NameOwnerChanged); a notification for two seconds is closed as expired at its time
-    # (NotificationClosed, reason 1, seen by dbus-monitor); and idle again, nothing woken.
+    # (NotificationClosed, reason 1, seen by dbus-monitor); and idle again, nothing woken. If it was the
+    # host that took the name, a desktop comes then, which has a display so far (a stand-in for its
+    # compositor, in the host's runtime folder): the host lets go of the name for its server to have
+    # it, and the room, which waits for that, has it.
     if want("notify"):
         folder = os.path.join(work, "notify-bus")
         os.makedirs(folder, exist_ok=True)
@@ -5206,6 +5222,13 @@ def main():
             told["closed"] = open(closed_log, errors="replace").read()
             time.sleep(1)
             told["idle again"] = ours(Wakes(homes).count(10)[0])
+            if told.get("owner") == "host":
+                runtime = hosts[name]["env"]["XDG_RUNTIME_DIR"]
+                display = subprocess.Popen([sys.executable, "-I", "-c", DISPLAY_STAND_IN, os.path.join(runtime, "wayland-5")], env={**quiet, "DBUS_SESSION_BUS_ADDRESS": address, "XDG_RUNTIME_DIR": runtime})
+                atexit.register(end, display)
+                came = time.time()
+                told["left"] = log_has(hosts[name]["log"], "notifications are left to the desktop here", seconds=10) and log_has(c["log"], "notifications: serving org.freedesktop.Notifications", seconds=10)
+                told["left after"] = time.time() - came
             open(mark("notify", "done"), "w").close()
 
         os.makedirs(os.path.dirname(mark("notify", "done")), exist_ok=True)
@@ -5224,6 +5247,8 @@ def main():
         check(f"notify: a notification for two seconds is shown by its new server and closed as expired ({closed.count('member=NotificationClosed')} closed)",
               'from "Rig"' in owner_log and "member=NotificationClosed" in closed and "uint32 1" in closed)
         check(f"notify: idle again, nothing woken ({told.get('idle again')})", asleep(told.get("idle again")))
+        if told.get("owner") == "host":
+            check(f"notify: a desktop comes later -> the host lets go of the name, and who waited for it has it ({told.get('left after', 99):.2f} s)", bool(told.get("left")) and told["left after"] < 2)
         end(monitor)
         end(daemon)
 

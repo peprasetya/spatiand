@@ -26,12 +26,20 @@
 //!
 //! **A host of the room's (`spatiand-host`) uses the same file** (by path), so that what an
 //! application says on the machine it runs on reaches the buddy looking at it from another
-//! (`HostMessage::Notice`): it answers the name where nobody does -- a machine with no desktop
-//! running -- and where a desktop has it, it *watches* instead ([`start_watching`]): a second
-//! connection made a monitor of the bus (`org.freedesktop.DBus.Monitoring.BecomeMonitor`, what
-//! `dbus-monitor` is), matching only `Notify` calls, so the desktop goes on showing its own
-//! notifications and the host hears of them too. The room itself never watches: where a desktop
-//! shows them, they are being shown.
+//! (`HostMessage::Notice`): it answers the name on a machine with no desktop running, and where
+//! somebody else has it, it *watches* instead ([`start_watching`]): a second connection made a
+//! monitor of the bus (`org.freedesktop.DBus.Monitoring.BecomeMonitor`, what `dbus-monitor` is),
+//! matching only `Notify` calls, so the desktop goes on showing its own notifications and the host
+//! hears of them too. The room itself never watches: where a desktop shows them, they are being
+//! shown.
+//!
+//! **A host keeps the name from no desktop.** To give it up when somebody takes it is not enough:
+//! most ask for it without taking it, some once, and then a desktop shows nothing (LXQt says that its
+//! notification daemon crashed too many times; MATE's, and mako, are started by the first who has
+//! something to say). So a host has it only while no desktop is open there, which is for whoever
+//! answers the desktop portal there to find out, by the one rule that both names have
+//! (`crates/spatiand-host/src/portal.rs`): told of one it lets go of the name at once
+//! ([`left_to_a_desktop`]). **The room is told nothing of the kind**: it is the desktop where it runs.
 //!
 //! The bus is read on a thread of its own. Replies and signals are written from whichever thread
 //! has something to say -- the frame loop's press, or the reader's own -- through one shared
@@ -55,7 +63,7 @@ const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 pub(crate) const BUS: &str = "org.freedesktop.DBus";
 pub(crate) const BUS_PATH: &str = "/org/freedesktop/DBus";
-/// How long the name is left to whoever has it before it is asked for again.
+/// How long after the bus has gone it is looked for again.
 const ASK_AGAIN: Duration = Duration::from_secs(10);
 /// A notification that leaves it to the server (`expire_timeout` -1).
 const DEFAULT_FOR: Duration = Duration::from_secs(10);
@@ -101,6 +109,34 @@ fn id_of(key: &str) -> u32 {
 /// The socket's writing side, shared by every thread that answers or signals.
 static OUT: Mutex<Option<UnixStream>> = Mutex::new(None);
 static SERIAL: AtomicU32 = AtomicU32::new(1);
+/// Whose the name is to be, and what the bus was asked of it. Held as it is asked, so that nothing is
+/// asked on a word that no longer holds.
+struct Wish {
+    /// To be this process's, where nobody has it. The room's always is. A host's not before it is known
+    /// that no desktop is there ([`left_to_a_desktop`]).
+    wanted: bool,
+    /// There is a connection to ask on, which the bus has greeted.
+    greeted: bool,
+    /// The name has been asked for as this, and not answered yet.
+    asking: Option<u32>,
+}
+
+static WISH: Mutex<Wish> = Mutex::new(Wish { wanted: false, greeted: false, asking: None });
+
+impl Wish {
+    /// Ask for the name, if it is wanted: so that anybody may take it, and not so as to take it, nor to
+    /// wait in a line for it.
+    fn ask(&mut self) -> io::Result<()> {
+        if self.wanted && self.greeted && self.asking.is_none() {
+            let mut w = W::default();
+            w.s(NAME);
+            w.u(ALLOW_REPLACEMENT | DO_NOT_QUEUE);
+            self.asking = Some(call(BUS, BUS_PATH, BUS, "RequestName", "su", &w.b)?);
+        }
+        Ok(())
+    }
+}
+
 /// Whether the name is this process's now. While it is not, a host watches the bus instead.
 static OWNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Told when `OWNED` changes, to the watching thread waiting for the name not to be ours.
@@ -135,25 +171,55 @@ static WATCHED: AtomicU32 = AtomicU32::new(0);
 // --- what the room asks ---
 
 /// Start serving on the session bus, on a thread of its own. Returns at once. Takes the name with
-/// `ALLOW_REPLACEMENT | DO_NOT_QUEUE`: if Plasma (or anyone) has it, it is left to them and asked
-/// again every ten seconds; on `NameLost` the card stops showing and the asking starts again. No
-/// session bus: said once in the log, and nothing more is tried.
+/// `ALLOW_REPLACEMENT | DO_NOT_QUEUE`: if Plasma (or anyone) has it, it is left to them and asked for
+/// again when they let it go; on `NameLost` the card stops showing until then. No session bus: said
+/// once in the log, and nothing more is tried.
 pub fn start() {
+    WISH.lock().unwrap().wanted = true;
+    start_serving();
+}
+
+fn start_serving() {
     if let Err(e) = std::thread::Builder::new().name("notifications".into()).spawn(serve) {
         log::warn!("notifications: could not start its thread: {e}");
     }
 }
 
-/// [`start`], and where somebody else answers the name, hear what they are told as well: for a
-/// host, whose notifications are for a buddy somewhere else whether or not a desktop here
-/// shows them. Nothing is taken from whoever has the name, and a notification heard this way
-/// cannot be answered (a press on its card takes no action of it): only the name's owner can.
+/// [`start`], for a host: the name is not asked for before it has been told that no desktop is there
+/// ([`left_to_a_desktop`]). And where the name is not its own, hear what its owner is told: a host's
+/// notifications are for a buddy somewhere else whether or not a desktop here shows them. Nothing is
+/// taken from whoever has the name, and a notification heard this way cannot be answered (a press on its
+/// card takes no action of it): only the name's owner can.
 #[allow(dead_code)]
 pub fn start_watching() {
-    start();
+    start_serving();
     if let Err(e) = std::thread::Builder::new().name("notifications-watch".into()).spawn(watch) {
         log::warn!("notifications: could not start the watching thread: {e}");
     }
+}
+
+/// **Whether a desktop is open on this computer**, as has just been found: a host's alone to be told. At the
+/// first sign of one the name is let go of, for the desktop's own server to have it when that asks; with
+/// none it is asked for (again). Whether this changed anything.
+#[allow(dead_code)]
+pub fn left_to_a_desktop(here: bool) -> bool {
+    let mut wish = WISH.lock().unwrap();
+    if wish.wanted != here {
+        return false;
+    }
+    wish.wanted = !here;
+    // What cannot be written ends the connection, and with it the name goes. (If it was asked for a moment
+    // ago, that comes first.)
+    let _ = match here {
+        true if wish.greeted => {
+            let mut w = W::default();
+            w.s(NAME);
+            call(BUS, BUS_PATH, BUS, "ReleaseName", "s", &w.b).map(drop)
+        }
+        true => Ok(()),
+        false => wish.ask(),
+    };
+    true
 }
 
 /// The card's text: who it is from on the first line, what it says on the second; empty when
@@ -267,6 +333,10 @@ fn serve() {
                 if let Err(e) = session(conn) {
                     log::warn!("notifications: the session bus went away ({e})");
                 }
+                {
+                    let mut wish = WISH.lock().unwrap();
+                    (wish.greeted, wish.asking) = (false, None);
+                }
                 set_owned(false);
                 *OUT.lock().unwrap() = None;
                 STATE.lock().unwrap().card.clear();
@@ -306,27 +376,24 @@ fn session(mut conn: Conn) -> io::Result<()> {
     let mut w = W::default();
     w.s(OWNER_RULE);
     call(BUS, BUS_PATH, BUS, "AddMatch", "s", &w.b)?;
+    // Asked for at the start, and again whenever its owner has let it go.
+    {
+        let mut wish = WISH.lock().unwrap();
+        wish.greeted = true;
+        wish.ask()?;
+    }
     let mut owned = false;
     // What was last said in the log about the name, so that asking again does not say it again.
     let mut said: Option<bool> = None;
-    let mut asking: Option<u32> = None;
-    // Asked for at the start, and again whenever its owner has let it go.
-    let mut ask = true;
     loop {
-        if !owned && asking.is_none() && std::mem::take(&mut ask) {
-            let mut w = W::default();
-            w.s(NAME);
-            w.u(ALLOW_REPLACEMENT | DO_NOT_QUEUE);
-            asking = Some(call(BUS, BUS_PATH, BUS, "RequestName", "su", &w.b)?);
-        }
         expire();
         // Read until the bus says something, or until the notification on the card is due to go.
         let due = STATE.lock().unwrap().card.until().map(|at| at.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
         conn.stream.set_read_timeout(due)?;
         let Some(m) = conn.next()? else { continue };
+        let answers = |asked: &mut Option<u32>| m.reply_serial.is_some() && m.from_the_bus() && asked.take_if(|asked| Some(*asked) == m.reply_serial).is_some();
         match m.kind {
-            RETURN | ERROR if m.reply_serial.is_some() && m.reply_serial == asking && m.from_the_bus() => {
-                asking = None;
+            RETURN | ERROR if answers(&mut WISH.lock().unwrap().asking) => {
                 // 1: it is ours now; 4: it already was. 3: someone has it.
                 let answer = if m.kind == RETURN { R::new(&m.body, m.big).u32().ok() } else { None };
                 if let Some(error) = &m.error {
@@ -348,7 +415,7 @@ fn session(mut conn: Conn) -> io::Result<()> {
                         Some("NameOwnerChanged") => {
                             let _old = body.s();
                             if body.s().is_ok_and(|new| new.is_empty()) && !owned {
-                                ask = true;
+                                WISH.lock().unwrap().ask()?;
                             }
                         }
                         _ => {}
@@ -359,7 +426,12 @@ fn session(mut conn: Conn) -> io::Result<()> {
             _ => {}
         }
         set_owned(owned);
-        if said != Some(owned) && (asking.is_none() || owned) {
+        // Not while it is not known yet, nor of a name that is not wanted.
+        let known = || {
+            let wish = WISH.lock().unwrap();
+            wish.wanted && wish.asking.is_none()
+        };
+        if said != Some(owned) && (owned || known()) {
             if owned {
                 log::info!("notifications: serving {NAME}; desktop applications' notifications are shown on the card");
             } else {
@@ -1546,9 +1618,99 @@ mod tests {
         }
     }
 
+    /// Held by each test that has a connection to serve on: there is one in a process.
+    static SERVES: Mutex<()> = Mutex::new(());
+
+    /// What serving leaves behind, as `serve` has it.
+    fn is_over() {
+        *WISH.lock().unwrap() = Wish { wanted: false, greeted: false, asking: None };
+        *OUT.lock().unwrap() = None;
+        OWNED.store(false, Ordering::Relaxed);
+    }
+
+    /// The bus, as the test plays it.
+    struct Bus(Conn);
+
+    impl Bus {
+        fn says(&self, kind: u8, header: Header, signature: &str, body: &[u8]) {
+            (&self.0.stream).write_all(&encode(kind, 0, 1, &Header { sender: Some(BUS), ..header }, signature, body)).unwrap();
+        }
+
+        /// The next that is asked of it, which gets this for an answer: its name.
+        fn asked(&mut self, answer: u32) -> String {
+            let m = self.0.next().unwrap().expect("nothing is asked");
+            self.says(RETURN, Header { reply_serial: Some(m.serial), ..Header::default() }, "u", &answer.to_le_bytes());
+            m.member.unwrap()
+        }
+
+        /// Whether nothing is asked of it for a while.
+        fn is_left_alone(&mut self) -> bool {
+            self.0.stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let left = self.0.next().unwrap().is_none();
+            self.0.stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            left
+        }
+
+        /// The name goes from one to another.
+        fn changes_hands(&self, was: &str, is: &str) {
+            let told = |member, signature, words: &[&str]| {
+                let mut w = W::default();
+                words.iter().for_each(|word| w.s(word));
+                self.says(SIGNAL, Header { path: Some(BUS_PATH), interface: Some(BUS), member: Some(member), ..Header::default() }, signature, &w.b);
+            };
+            told("NameOwnerChanged", "sss", &[NAME, was, is]);
+            if was == ":1.1" {
+                told("NameLost", "s", &[NAME]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_host_has_the_name_while_it_knows_of_no_desktop_and_the_room_always() {
+        let _alone = SERVES.lock().unwrap_or_else(|e| e.into_inner());
+        is_over();
+        let serving = || {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            theirs.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            std::thread::spawn(move || session(Conn::over(ours)));
+            let mut bus = Bus(Conn::over(theirs));
+            assert_eq!([bus.asked(0), bus.asked(0)], ["Hello", "AddMatch"]);
+            bus
+        };
+        // A host, which has not been told yet; and is, that there is none.
+        let mut bus = serving();
+        assert!(bus.is_left_alone());
+        assert!(!left_to_a_desktop(true) && bus.is_left_alone());
+        assert!(left_to_a_desktop(false) && !left_to_a_desktop(false));
+        assert_eq!(bus.asked(1), "RequestName");
+        assert!(bus.is_left_alone() && OWNED.load(Ordering::SeqCst));
+        // One comes: let go of. Its server, which asks once, has it; and may start again with nobody in its way.
+        assert!(left_to_a_desktop(true));
+        assert_eq!(bus.asked(1), "ReleaseName");
+        for (was, is) in [(":1.1", ""), ("", ":1.7"), (":1.7", ""), ("", ":1.8")] {
+            bus.changes_hands(was, is);
+        }
+        assert!(bus.is_left_alone() && !OWNED.load(Ordering::SeqCst));
+        // It goes, and its server a moment after it.
+        assert!(left_to_a_desktop(false));
+        assert_eq!(bus.asked(3), "RequestName");
+        assert!(bus.is_left_alone());
+        bus.changes_hands(":1.8", "");
+        assert_eq!(bus.asked(1), "RequestName");
+        assert!(bus.is_left_alone() && OWNED.load(Ordering::SeqCst));
+        // The room, which is told nothing.
+        drop(bus);
+        is_over();
+        WISH.lock().unwrap().wanted = true;
+        assert_eq!(serving().asked(1), "RequestName");
+        is_over();
+    }
+
     /// Somebody asks and reads no answer, until the bus takes no more of them.
     #[test]
     fn a_bus_that_takes_nothing_more_is_not_waited_for_without_end() {
+        let _alone = SERVES.lock().unwrap_or_else(|e| e.into_inner());
+        is_over();
         let (ours, theirs) = UnixStream::pair().unwrap();
         let (gone, until) = std::sync::mpsc::channel();
         let bus = std::thread::spawn(move || {
@@ -1570,8 +1732,7 @@ mod tests {
         // What it was told ends in the middle of a word, maybe, and there is an end.
         theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         std::io::copy(&mut &theirs, &mut std::io::sink()).unwrap();
-        *OUT.lock().unwrap() = None;
-        OWNED.store(false, Ordering::Relaxed);
+        is_over();
     }
 
     #[test]

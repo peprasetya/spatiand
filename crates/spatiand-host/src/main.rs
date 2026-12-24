@@ -580,9 +580,10 @@ fn run_host(
     if net.is_some() {
         notifications::start_watching();
     }
-    // **And its desktop portal's open-link call**, where no desktop is logged in to answer it: how
-    // an application in a sandbox asks for a link. From before the first application starts.
-    let mut portal = if net.is_some() && host.links.is_some() { portal::Portal::start() } else { None };
+    // **And its desktop portal's open-link call**: how an application in a sandbox asks for a link.
+    // Both where no desktop is logged in to answer them, for which this watches. From before the first
+    // application starts.
+    let mut portal = net.as_ref().and_then(|_| portal::Portal::start(host.links.is_some()));
     // Watches the audio graph: it puts an application's sound in the right sink even when the
     // application picked its own device, and notices when one of them wants a microphone. Not on
     // a machine that shows no applications, as below.
