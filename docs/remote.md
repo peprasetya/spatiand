@@ -1852,8 +1852,8 @@ it lets go of the name, before it asks anything more:
    terminal, or a compositor that has its seat from `seatd`. None are a Spatiand host's own displays and
    those that its applications make; another user's, and the system's, as the login screen's is; a server
    started for another session bus or with another runtime folder (`dbus-run-session`, a test that is sealed
-   off); and a socket that nobody listens on any more. What cannot be told counts as a desktop's. **None of
-   them is connected to**: that is read, as below;
+   off); and a socket that nobody listens on any more. What cannot be told counts as a desktop's, but for the
+   system's X servers. **None of them is connected to**: that is read, as below;
 2. a session of theirs that logind calls x11, wayland or mir, and not closing;
 3. the user manager's `graphical-session.target`, running or being started;
 4. a display that `DISPLAY` or `WAYLAND_DISPLAY` names in the user manager's environment, wherever that is,
@@ -1865,8 +1865,15 @@ then; one started with `-terminate` ends itself. (LightDM gives its own neither.
 server says that it is ready, and once: beside a host that connected to each new socket it had, now and then,
 no login screen.) So: whether anybody listens is in `/proc/net/unix`; who, in the server's own lock, for an X
 server the number in `/tmp/.X<n>-lock`, for a compositor whoever `/proc/locks` says holds
-`wayland-<n>.lock`. Both make the lock before the socket. Without one, somebody listens of whom nothing can be
-told, which counts as a desktop. An X server whose socket's file is gone listens at the abstract one of the same
+`wayland-<n>.lock`. Both make the lock before the socket. But an X server that is to find a number by itself
+(`-displayfd`, as SDDM and GDM start theirs) leaves none: it is looked for among the processes that are called
+as one is (`X...`), have the rights of whom the socket is, were given no other number, and have that socket
+open, as far as that may be read, which it may not of root's. *Where none is found that this user started, it
+goes by whose the socket is.* This user's counts as a desktop's: to keep a desktop's portal from its name costs
+that one its file choosers, and to be out of the way for nothing costs a link. The system's does not: that is a
+login screen's, or came by a login of which logind says that it is x11, which is the second sign. Taken for a
+desktop's, a login screen has the host without its names whenever nobody is logged in, and its links open
+nowhere. An X server whose socket's file is gone listens at the abstract one of the same
 name, which that table has with an `@` before it. A container's table may be another network's: a socket that
 is mounted there, or an X server's folder that is, counts as a desktop's too, whoever the table names. And
 whether `ssh -X` listens at a port of this computer's is in `/proc/net/tcp` and `tcp6`: whoever connects there
@@ -2018,6 +2025,9 @@ Its limits:
 - a display server that the system started for this user is known by logind's session alone, and one with
   another runtime folder or session bus by the user manager's environment alone. A desktop that shows none
   of the four signs is not seen, and its portal would find the name taken: `SPATIAND_PORTAL=off` there;
+- an X server with the system's rights that this user started, that has no lock, and whose process is hidden from
+  this user (`/proc` mounted with `hidepid`) is not seen for a desktop's: that would be `startx` with
+  `-displayfd`, on a computer where X needs those rights. The user manager's target is a sign of it still;
 - under a login screen whose X server outlives the logout (xdm; most start another) a portal that the desktop
   left behind still has a display that answers, and is not known for one: it keeps the name, the host stays
   out, and what the host's sandboxed applications open stays on that computer (seen with Debian 13's xdm,
@@ -2203,6 +2213,13 @@ socket as it did then: of twenty of its starts four to six X servers began anew 
 or two nobody could log in; of twenty without the host none. In this rig an Xwayland that nobody uses yet was
 ready twice at each start or, with `-terminate`, ended. Beside the host that reads who is there it is ready
 once, and runs on.
+
+That reading took SDDM's X11 login screen for a desktop at first, seen beside a real one (LXQt on Ubuntu 26.04,
+2026-12-24): its X server has no lock, and the host had neither name whenever nobody was logged in. In this rig
+(`--only "login screens"`) an Xwayland with `-displayfd`, which the host is told is root's, had the same come
+of it, after each of two logouts too. Now the host has both names beside it, a link asked of it opens, and no
+desktop's portal is started for that; it lets go at each login; and one more of these, that this user started,
+is a desktop's.
 
 And read a second time to break it. One message as long as the bus takes any, twice, had ended the portal
 for good; another held it for as long as its sender liked, by a socket that lingers as it is closed; and

@@ -840,6 +840,54 @@ threading.Thread(target=lambda: (sys.stdin.read(), server.terminate()), daemon=T
 print("ended", server.wait(), flush=True)
 '''
 
+# (LD_PRELOAD, on a host) An X server called `X` is root's: what the kernel would say to this user of it and of its
+# socket, here where there is no other user. Its `status` is the file of its number in the folder $ROOTS.
+ROOTS = r'''
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static char status[256];
+static int is_its(const char *path, const char *what) {
+    int pid; char is[32] = "", name[64], called[3] = "";
+    if (!path || sscanf(path, "/proc/%d/%31s", &pid, is) != 2 || strcmp(is, what)) return 0;
+    snprintf(name, sizeof name, "/proc/%d/comm", pid);
+    int comm = syscall(SYS_openat, AT_FDCWD, name, O_RDONLY);
+    if (comm < 0) return 0;
+    int got = read(comm, called, 2);
+    close(comm);
+    snprintf(status, sizeof status, "%s/%d", getenv("ROOTS"), pid);
+    return got == 2 && !strcmp(called, "X\n");
+}
+static int opens(const char *path, int flags, int mode) {
+    if (is_its(path, "environ")) { errno = EACCES; return -1; }
+    return syscall(SYS_openat, AT_FDCWD, is_its(path, "status") ? status : path, flags, mode);
+}
+int open(const char *path, int flags, ...) { va_list more; va_start(more, flags); int mode = va_arg(more, int); va_end(more); return opens(path, flags, mode); }
+int open64(const char *path, int flags, ...) { va_list more; va_start(more, flags); int mode = va_arg(more, int); va_end(more); return opens(path, flags | O_LARGEFILE, mode); }
+DIR *opendir(const char *path) {
+    if (is_its(path, "fd")) { errno = EACCES; return NULL; }
+    return ((DIR *(*)(const char *))dlsym(RTLD_NEXT, "opendir"))(path);
+}
+int statx(int from, const char *path, int flags, unsigned mask, struct statx *is) {
+    char lock[64];
+    int done = syscall(SYS_statx, from, path, flags, mask, is);
+    if (!done && path && !strncmp(path, "/tmp/.X11-unix/X", 16)) {
+        snprintf(lock, sizeof lock, "/tmp/.%s-lock", path + 15);
+        if (access(lock, F_OK)) is->stx_uid = 0;
+    }
+    return done;
+}
+'''
+
 # A process has its own memory locked from here on, by a page of `NeverWrittenBack`'s. Its number is in the
 # runtime folder first, under the page's name.
 LOCK = r'''
@@ -2240,6 +2288,67 @@ def inside(work, folder, run, only):
         check("a real X server (%s) that has no client yet is a desktop's from the first, and is not touched -> it is ready once and not again, and one started with -terminate runs on" % ", ".join(tried),
               all(each == (["ready"], True) for each in said_.values()) and back is not None, (said_, back))
 
+    def login_screens():
+        """An X server of the system's that finds its number itself, as SDDM starts it for its login screen: that leaves no
+        lock. (Xwayland, called `X` here; that it is root's is what `ROOTS` tells the host.)"""
+        if not shutil.which("Xwayland"):
+            return print("(no Xwayland here: a login screen's X server is not tried)")
+        write(os.path.join(work, "roots.c"), ROOTS)
+        roots, status, x = (os.path.join(work, name) for name in ("roots.so", "roots", "X"))
+        subprocess.run(["cc", "-shared", "-fPIC", "-o", roots, roots[:-2] + "c", "-ldl"], check=True)
+        os.makedirs(status)
+        os.symlink(shutil.which("Xwayland"), x)
+        buses, link, before = Buses(rig, "/run/user/%d/other-greeter" % rig.uid), url("portal-at-the-login-screen"), rig.log_size(rig.host_log)
+        buses.say(session="52")
+        buses.say(session="c1", now={"Type": "x11", "Class": "greeter", "uid": 964})
+        env = strangers_env("greeter", buses, buses.runtime)
+
+        def x_server(started_by):
+            reads, writes = os.pipe()
+            server = subprocess.Popen([x, "-displayfd", str(writes), "-nolisten", "tcp", "-noreset"], pass_fds=[writes], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      preexec_fn=lambda: write("%s/%d" % (status, os.getpid()), "Name:\tX\nUid:\t%d\t0\t0\t0\n" % started_by),
+                                      env=dict(env, WAYLAND_DISPLAY="/run/user/%d/%s" % (rig.uid, rig.app_env("linker")["WAYLAND_DISPLAY"])))
+            rig.procs.append(server)
+            os.close(writes)
+            number = os.read(reads, 16).decode().strip()
+            os.close(reads)
+            return server, os.path.exists("/tmp/.X11-unix/X" + number) and not os.path.exists("/tmp/.X%s-lock" % number)
+
+        def both(pid):
+            return [buses.until_owned_by(pid), buses.until_owned_by(pid, of=NOTICES)]
+        # (The host first: its own X server would take the socket of one that is this user's and has no lock.)
+        host, log = rig.other_host("greeter", buses, {"LD_PRELOAD": roots, "ROOTS": status})
+        had = both(host.pid)
+        greeter, no_lock = x_server(0)
+        time.sleep(1)
+        has = had + both(host.pid)
+        done_ = subprocess.run(asker + [link], env=env, capture_output=True, text=True, timeout=30)
+        settle()
+        check("nobody is logged in, and the login screen's X server has no lock, as SDDM's -> the host has both names, and a link asked of it is opened: no desktop's portal is started for it",
+              no_lock and None not in has and ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link)) == 1 and not rig.with_url("theirs", link), (no_lock, has, done_, places(link), open(log).read()[-900:]))
+        turns = []
+        for turn in range(2):
+            buses.say(session="62", now={"Type": "x11"})
+            turns.append(both(None))
+            buses.say(session="62", ended=True)
+            # A login screen has a new one after each logout.
+            rig.stop(greeter)
+            greeter, _ = x_server(0)
+            turns.append(both(host.pid))
+        check("... somebody logs in there, twice -> the host lets go of both at once, and has them again after each logout", all(None not in took and max(took) < 1 for took in turns), turns)
+        mark = rig.log_size(log)
+        server, no_lock = x_server(rig.uid)
+        took = both(None)
+        rig.stop(server)
+        back = both(host.pid)
+        check("... one more such server, with the system's rights and started by this user -> it is a desktop's, by its own name, until it ends",
+              no_lock and None not in took + back and "the display of X (process %d)" % server.pid in open(log).read()[mark:], (no_lock, took, back, open(log).read()[mark:]))
+        check("... and to another host here, which may read what they have open, they are of another session bus: it has its name all the while",
+              rig.buses.owner() == rig.host.pid and "not answered by this host" not in open(rig.host_log).read()[before:], (rig.buses.owner(), rig.host.pid, open(rig.host_log).read()[before:]))
+        rig.stop(greeter)
+        rig.stop(host)
+        buses.stop()
+
     def gone_for_a_moment():
         """logind, or the user manager, away as while its package is upgraded: nobody says that there is no
         desktop. The host has the portal's name when this begins, and when it ends."""
@@ -3076,6 +3185,8 @@ def inside(work, folder, run, only):
             with_no_session()
         if wanted("portal, x servers"):
             x_servers()
+        if wanted("portal, login screens"):
+            login_screens()
         if wanted("portal, notified"):
             notified()
         if wanted("portal"):

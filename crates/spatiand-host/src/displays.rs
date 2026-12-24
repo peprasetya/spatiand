@@ -29,6 +29,11 @@
 //! **What cannot be told counts as a desktop's**: to be out of the way of one that is not there costs a link
 //! that opens nowhere; to be in the way of one that is costs it its file choosers. And so does a display that
 //! nobody may be looking at (Xvfb, a VNC server's): that cannot be told either.
+//!
+//! **But not where the socket is the system's**, and no X server is found that this user started. Such a server
+//! is a login screen's, or came by a login that logind has as x11, and tells of: the desktop is seen all the
+//! same. The login screen taken for one is there at every hour at which nobody is logged in, and the host would
+//! never have its names. (So it was on 2026-12-24 with SDDM's, whose X server leaves no lock.)
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -108,8 +113,9 @@ type File = (Inode, i64, i64);
 pub struct Displays {
     /// The runtime folder, where Wayland's are, and X11's.
     folders: [Option<PathBuf>; 2],
-    /// The process of this host.
+    /// The process of this host, and whose it is.
     host: i32,
+    me: u32,
     /// Its session bus, and its runtime folder.
     bus: Vec<Target>,
     runtime: Option<PathBuf>,
@@ -144,7 +150,9 @@ impl Displays {
 
     /// In these folders, for a host that is this process and has this session bus and this runtime folder.
     pub fn of(folders: [Option<PathBuf>; 2], host: i32, bus: Vec<Target>, runtime: Option<PathBuf>) -> Displays {
-        Displays { folders, host, bus, runtime, watched: None, known: HashMap::new(), said: false }
+        // SAFETY: getuid cannot fail and touches no memory.
+        let me = unsafe { libc::getuid() };
+        Displays { folders, host, me, bus, runtime, watched: None, known: HashMap::new(), said: false }
     }
 
     /// What tells of them, for whoever sleeps to be woken by.
@@ -280,17 +288,17 @@ impl Displays {
     /// there.
     fn read(&self, at: &Path, name: &Path, age: Duration) -> Server {
         let until = Instant::now() + BEING_MADE;
-        let lock = loop {
-            let (is, lock) = (bound(name), self.lock_of(at));
+        let (socket, lock) = loop {
+            let ((is, socket), lock) = (bound(name), self.lock_of(at));
             if is == Bound::Listens && lock != Lock::BeingWritten {
-                break lock;
+                break (socket, lock);
             } else if age < JUST_MADE && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(1));
             } else if is == Bound::Not && !self.is_of_elsewhere(at) {
                 return Server { stays: age >= SETTLED, ..Server::new(Whose::Nobodys, name) };
             } else {
                 // Somebody has it, and may listen yet. Or has it in a container, of which that table has nothing.
-                break lock;
+                break (socket, lock);
             }
         };
         // SAFETY: as it says of itself; the path ends with a nought.
@@ -298,20 +306,21 @@ impl Displays {
             // Nor could an application of this user's connect to it.
             return Server::new(Whose::Others, name);
         }
-        let Lock::Of { pid, user } = lock else { return Server::new(Whose::Desktops, name) };
-        // Before anything is asked of it by its number.
-        let ends = match whose::descriptor_of(pid) {
-            Ok(ends) => Some(Arc::new(ends)),
-            // Somebody listens, and it is not who has left that lock.
-            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => return Server::new(Whose::Desktops, name),
-            Err(_) => None,
+        // Before anything is asked of it by its number. (Who left that lock may have ended, and somebody else listens.)
+        let is_there = |(pid, user)| match whose::descriptor_of(pid) {
+            Ok(ends) => Some((pid, user, Some(Arc::new(ends)))),
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => None,
+            Err(_) => Some((pid, user, None)),
+        };
+        let locked = if let Lock::Of { pid, user } = lock { is_there((pid, user)) } else { None };
+        let owner = std::fs::symlink_metadata(at).map(|socket| socket.uid()).ok();
+        let Some((pid, user, ends)) = locked.or_else(|| is_there(self.without_a_lock(at, socket, owner)?)) else {
+            return Server::new(if owner.is_none_or(|owner| owner == self.me) { Whose::Desktops } else { Whose::Others }, name);
         };
         let of = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}")).unwrap_or_default();
         let called = of("comm").trim_end().to_string();
-        // SAFETY: getuid cannot fail and touches no memory.
-        let me = unsafe { libc::getuid() };
         // Who started it: an X server may have the system's rights and be a person's all the same.
-        let whose = if user != me && started_by(&of("status")) != Some(me) {
+        let whose = if user != self.me && started_by(&of("status")) != Some(self.me) {
             Whose::Others
         } else if called == HOST || whose::is_of_a_host(pid, self.host) {
             Whose::Others
@@ -340,8 +349,7 @@ impl Displays {
         let opened = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(lock);
         let Ok((file, is)) = opened.and_then(|file| file.metadata().map(|is| (file, is))) else { return Lock::None };
         // It is whose the socket is, where that has a file; else this user's, or the system's.
-        // SAFETY: getuid cannot fail and touches no memory.
-        let owners = std::fs::symlink_metadata(at).map_or([0, unsafe { libc::getuid() }], |socket| [socket.uid(); 2]);
+        let owners = std::fs::symlink_metadata(at).map_or([0, self.me], |socket| [socket.uid(); 2]);
         if !is.is_file() || !owners.contains(&is.uid()) {
             return Lock::None;
         }
@@ -351,6 +359,25 @@ impl Displays {
             _ if says.is_empty() => Lock::BeingWritten,
             _ => Lock::None,
         }
+    }
+
+    /// **Which process serves an X11 `socket` that has no lock**, and whose rights that has: a server that is to
+    /// find a number by itself (`-displayfd`, as SDDM and GDM start theirs) leaves none. It is called as an X
+    /// server is, has the rights of the socket's `owner`, was given no other number, and has that socket open.
+    /// What one with the system's rights has open is not for everybody to read: so of those it may be any, and one
+    /// that this user has started comes first.
+    fn without_a_lock(&self, at: &Path, socket: Option<u64>, owner: Option<u32>) -> Option<(i32, u32)> {
+        let folder = self.folders[1].as_deref()?;
+        let number = at.strip_prefix(folder).ok()?.to_str()?.strip_prefix('X')?;
+        let of = |pid: i32, file: &str| std::fs::read(format!("/proc/{pid}/{file}")).unwrap_or_default();
+        let running = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+        let servers = running.filter(|pid| of(*pid, "comm").starts_with(b"X")).filter_map(|pid| {
+            let status = String::from_utf8_lossy(&of(pid, "status")).into_owned();
+            let rights = rights_of(&status)?;
+            let may_be = owner.is_none_or(|owner| owner == rights) && !is_given_another(&of(pid, "cmdline"), number) && socket.is_none_or(|socket| may_have_open(pid, socket));
+            may_be.then(|| (started_by(&status) != Some(self.me), pid, rights))
+        });
+        servers.min().map(|(_, pid, rights)| (pid, rights))
     }
 
     /// Whether a socket has been put here from elsewhere, by itself or, an X server's, with the folder it is in:
@@ -430,22 +457,24 @@ enum Bound {
     Listens,
 }
 
-/// Of the socket at this place, or of this name where it has no file: that begins with `@`.
-fn bound(at: &Path) -> Bound {
+/// Of the socket at this place, or of this name where it has no file: that begins with `@`. And its number.
+fn bound(at: &Path) -> (Bound, Option<u64>) {
     let table = std::fs::read("/proc/net/unix").unwrap_or_default();
-    let mut found = Bound::Not;
+    let mut found = (Bound::Not, None);
     for line in table.split(|b| *b == b'\n') {
         // Its flags are the fourth, its state the sixth; then come its number, with blanks before it, and its
         // name, which may hold some and which not all have.
         let mut fields = line.splitn(7, |b| *b == b' ');
         let (Some(flags), Some(state), Some(rest)) = (fields.nth(3), fields.nth(1), fields.next()) else { continue };
-        let Some(name) = rest.trim_ascii_start().splitn(2, |b| *b == b' ').nth(1) else { continue };
+        let mut rest = rest.trim_ascii_start().splitn(2, |b| *b == b' ');
+        let (Some(number), Some(name)) = (rest.next(), rest.next()) else { continue };
         if !is_called(at, Path::new(OsStr::from_bytes(name))) {
             continue;
         }
+        let number = std::str::from_utf8(number).ok().and_then(|number| number.parse().ok());
         match (flags, state) {
-            (b"00010000", _) => return Bound::Listens,
-            (_, b"01") => found = Bound::Somebodys,
+            (b"00010000", _) => return (Bound::Listens, number),
+            (_, b"01") => found = (Bound::Somebodys, number),
             // A connection that was let in there, which has its name too.
             _ => {}
         }
@@ -485,7 +514,29 @@ fn holder_of(is: &std::fs::Metadata) -> Option<i32> {
 /// The user who started a process, whatever rights it has: the first number after `Uid:` in its
 /// `/proc/<pid>/status`.
 fn started_by(status: &str) -> Option<u32> {
-    status.lines().find_map(|line| line.strip_prefix("Uid:"))?.split_whitespace().next()?.parse().ok()
+    users_of(status)?.next()?.parse().ok()
+}
+
+/// Whose the files are that it makes: the fourth.
+fn rights_of(status: &str) -> Option<u32> {
+    users_of(status)?.nth(3)?.parse().ok()
+}
+
+fn users_of(status: &str) -> Option<std::str::SplitWhitespace<'_>> {
+    Some(status.lines().find_map(|line| line.strip_prefix("Uid:"))?.split_whitespace())
+}
+
+/// Whether an X server was started for another display than the one of this number: `:1`, among its arguments.
+fn is_given_another(arguments: &[u8], number: &str) -> bool {
+    let given = |argument: &[u8]| argument.strip_prefix(b":").is_some_and(|given| given != number.as_bytes() && given.first().is_some_and(u8::is_ascii_digit));
+    arguments.split(|b| *b == 0).skip(1).any(given)
+}
+
+/// Whether a process has this socket open; or does not let it be read what it has.
+fn may_have_open(pid: i32, socket: u64) -> bool {
+    let Ok(open) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { return true };
+    let socket = format!("socket:[{socket}]");
+    open.flatten().any(|open| std::fs::read_link(open.path()).is_ok_and(|is| is.as_os_str() == OsStr::new(&socket)))
 }
 
 /// What `DISPLAY` names.
@@ -553,7 +604,7 @@ pub mod played {
                 command.env_remove(unsaid);
             }
             let serving = Serving(command.env("SERVES_AT", at).envs(with.iter().copied()).spawn().unwrap());
-            until(|| bound(at) == Bound::Listens);
+            until(|| bound(at).0 == Bound::Listens);
             serving
         }
 
@@ -599,7 +650,18 @@ mod tests {
     #[ignore = "started by the tests below, as a display server"]
     fn serves() {
         let Some(at) = std::env::var_os("SERVES_AT") else { return };
-        let _listens = played::listens(Path::new(&at));
+        let at = Path::new(&at);
+        let _listens = match std::env::var("CALLED") {
+            // An X server that finds its number by itself.
+            Ok(called) => {
+                std::fs::write("/proc/self/comm", called).unwrap();
+                (UnixListener::bind(at).unwrap(), None)
+            }
+            Err(_) => {
+                let (listens, lock) = played::listens(at);
+                (listens, Some(lock))
+            }
+        };
         // For as long as whoever started it is there.
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
     }
@@ -608,7 +670,7 @@ mod tests {
     /// becomes that program.
     fn closed(listens: UnixListener, at: &Path) {
         drop(listens);
-        until(|| bound(at) == Bound::Not);
+        until(|| bound(at).0 == Bound::Not);
     }
 
     /// Who listens where `ssh -X` does, and at which port.
@@ -769,6 +831,46 @@ mod tests {
         drop(listens);
     }
 
+    /// SDDM and GDM have theirs find its number itself, and it leaves no lock.
+    #[test]
+    fn an_x_server_without_a_lock_is_told_by_its_process_or_by_whose_the_socket_is() {
+        let mut here = Computer::new("without-a-lock");
+        let another = here.x().with_file_name("X1");
+        let [first, second] = [here.x(), another.clone()].map(|at| Serving::at(&at, &[("CALLED", "Xorg")]));
+        // Whoever was there before them left this.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        std::fs::write(here.0 .0.join(".X1-lock"), format!("{:>10}\n", ended.id())).unwrap();
+        for (at, serving) in [(here.x(), &first), (another.clone(), &second)] {
+            let server = here.1.at(&at).unwrap();
+            assert_eq!((server.whose, server.process), (Whose::Desktops, Some((serving.pid(), "Xorg".into()))));
+            assert!(server.ends.is_some() && here.1.known[&at].1.is_so());
+        }
+        drop(second);
+        std::fs::remove_file(&another).unwrap();
+        // One of a host's; and one that nobody finds.
+        for (more, is) in [((whose::KEY, "0123456789abcdef0123456789abcdef"), Whose::Others), (("CALLED", "another"), Whose::Desktops)] {
+            let _serving = Serving::at(&another, &[("CALLED", "Xvfb"), more]);
+            let server = here.1.at(&another).unwrap();
+            assert_eq!((server.whose, server.process.is_some()), (is, is == Whose::Others));
+            std::fs::remove_file(&another).unwrap();
+        }
+        // Were this user another, these would be the system's: a login screen's, whether it is found or not.
+        here.1.me += 1;
+        let _unknown = Serving::at(&another, &[("CALLED", "another")]);
+        for (at, process) in [(here.x(), Some(first.pid())), (another, None)] {
+            let server = here.1.read(&at, &at, SETTLED);
+            assert_eq!((server.whose, server.process.map(|(pid, _)| pid)), (Whose::Others, process));
+        }
+    }
+
+    #[test]
+    fn an_x_server_is_given_its_number_or_finds_it() {
+        for (arguments, is) in [("/usr/bin/X\0-nolisten\0tcp\0-displayfd\016\0vt2\0", false), ("Xorg\0:0\0-displayfd\03\0", false), ("Xorg\0-noreset\0:1\0", true), ("Xorg\0-auth\0:x\0", false), (":1\0", false), ("", false)] {
+            assert_eq!(is_given_another(arguments.as_bytes(), "0"), is, "{arguments:?}");
+        }
+    }
+
     #[test]
     fn the_kernels_table_is_read_by_where_a_socket_is() {
         let here = Computer::new("table");
@@ -780,12 +882,12 @@ mod tests {
                                (&x, Path::new("@/tmp/.X11-unix/X0"), false), (Path::new("@/x/X0"), Path::new("@/x/X0"), true), (Path::new("@/x/X0"), Path::new("/x/X0"), false)] {
             assert_eq!(is_called(at, name), is, "{at:?} {name:?}");
         }
-        assert_eq!(bound(&another_way), Bound::Listens);
+        assert_eq!(bound(&another_way).0, Bound::Listens);
         // What is let in has the same name there, and goes on having it when nobody listens any more.
         let at = here.0 .0.join("run/a name of blanks");
         let listens = UnixListener::bind(&at).unwrap();
         let (_one, _other) = (std::os::unix::net::UnixStream::connect(&at).unwrap(), listens.accept().unwrap());
-        assert_eq!(bound(&at), Bound::Listens);
+        assert_eq!(bound(&at).0, Bound::Listens);
         closed(listens, &at);
         assert!(is_a_mount(Path::new("/proc")) && !is_a_mount(Path::new("/proc/self")) && !is_a_mount(&x) && !is_a_mount(Path::new("/not/here")));
     }
@@ -912,6 +1014,7 @@ mod tests {
     fn who_started_a_process_is_told_from_whose_rights_it_has() {
         // As Debian's `Xorg.wrap` has it: a person's, with the system's rights.
         assert_eq!(started_by("Name:\tXorg\nUmask:\t0022\nTgid:\t712\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n"), Some(1000));
+        assert_eq!(rights_of("Name:\tXorg\nUid:\t1000\t0\t0\t0\nGid:\t1000\t1000\t1000\t1000\n"), Some(0));
         assert_eq!(started_by("Name:\tXorg\nUid:\t0\t0\t0\t0\n"), Some(0));
         for none in ["", "Name:\tXorg\n", "Uid:\n", "Uid:\tx\n"] {
             assert_eq!(started_by(none), None);
