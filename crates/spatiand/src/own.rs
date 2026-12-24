@@ -892,6 +892,9 @@ pub mod mic {
         capture: Option<(crate::listen::Microphone, crate::assist::MicTaken)>,
     }
 
+    /// The thread that closes the microphone once nobody listens.
+    static CLOSES: OnceLock<std::thread::Thread> = OnceLock::new();
+
     fn recording() -> &'static Mutex<Recording> {
         static RECORDING: OnceLock<Mutex<Recording>> = OnceLock::new();
         RECORDING.get_or_init(Default::default)
@@ -920,9 +923,11 @@ pub mod mic {
                 }
             });
             // Recording stops once nobody listens. Not from the recording's own callback, which
-            // the platform's stream waits on as it closes.
-            let _ = std::thread::Builder::new().name("own-mic-close".into()).spawn(|| loop {
-                std::thread::sleep(Duration::from_millis(250));
+            // the platform's stream waits on as it closes: a thread of its own, woken by the
+            // callback that found the last listener gone (`hand_on`), and asleep otherwise. (It
+            // looked four times a second, all day, before 2026-12-24.)
+            let closes = std::thread::Builder::new().name("own-mic-close".into()).spawn(|| loop {
+                std::thread::park();
                 let done = {
                     let mut recording = recording().lock().unwrap();
                     if recording.listeners.is_empty() { recording.capture.take() } else { None }
@@ -932,6 +937,9 @@ pub mod mic {
                     log::info!("the microphone is closed: nothing of Spatiand's listens");
                 }
             });
+            if let Ok(closes) = closes {
+                let _ = CLOSES.set(closes.thread().clone());
+            }
             log::info!("Spatiand's applications' microphone is at {}", path.display());
         });
     }
@@ -989,6 +997,11 @@ pub mod mic {
             }
             true
         });
+        if recording.listeners.is_empty() && recording.capture.is_some() {
+            if let Some(closes) = CLOSES.get() {
+                closes.unpark();
+            }
+        }
     }
 }
 
