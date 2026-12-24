@@ -98,6 +98,17 @@ const SKIP_AFTER: Duration = Duration::from_millis(500);
 const SKIP_EVERY: Duration = Duration::from_millis(250);
 const SKIP_AT_MOST: Duration = Duration::from_secs(30);
 
+/// **When a forward or back key held next does something** (`Playing::skip`), from `skipping`
+/// (the seconds each step goes, when the next is due, and when the key went down): its next step
+/// at its time, or -- a release that never came -- the end of following it, just past
+/// [`SKIP_AT_MOST`]. None with no key held. A media key does not repeat: its press and its
+/// release are all the room tells (`Event::MediaKey`).
+fn skip_in(skipping: Option<(f64, Instant, Instant)>, now: Instant) -> Option<Duration> {
+    let (_, due, since) = skipping?;
+    let given_up = since + SKIP_AT_MOST + Duration::from_millis(1);
+    Some(due.min(given_up).saturating_duration_since(now))
+}
+
 /// How far the pointer may go between a press and its release on the picture for the two to be
 /// a tap, rather than the view being turned.
 const TAP_SLACK: f32 = 12.0;
@@ -594,7 +605,7 @@ impl Playing {
         self.dirty = true;
     }
 
-    /// A forward or back key still held: its next step, when that is due.
+    /// A forward or back key still held: its next step, when that is due ([`skip_in`]).
     fn skip(&mut self) {
         let now = Instant::now();
         let Some((step, due, since)) = self.skipping else { return };
@@ -623,15 +634,16 @@ impl Playing {
     /// the end waits for (`Player::on_news`, which wakes the application), and what the film's
     /// clock changes meanwhile is waited for to its time ([`Playing::by_clock_in`]), as is its
     /// end (`Player::over_in`). It woke every 8 ms for these as well.
+    ///
+    /// A forward or back key held, its next step at its time, or its end ([`skip_in`]): it looked
+    /// every 8 ms for that too, whatever else.
     pub fn next_wake(&self, seen: bool) -> Option<Duration> {
-        if self.skipping.is_some() {
-            return Some(Duration::from_millis(8));
-        }
+        let skip = skip_in(self.skipping, Instant::now());
         if !self.player.paused() {
             let picture = self.player.picture_in(!seen);
             let by_clock = if picture.is_none() { self.by_clock_in(seen) } else { None };
             let controls = self.clock.left(Instant::now()).map(|left| left + Duration::from_millis(5));
-            return [picture, by_clock, controls, self.player.over_in()].into_iter().flatten().min();
+            return [picture, by_clock, controls, self.player.over_in(), skip].into_iter().flatten().min();
         }
         // Moved while paused: the picture where it was moved to is on its way, and shown when it
         // comes -- the player says so (`Player::picture_due` asks it to).
@@ -639,7 +651,7 @@ impl Playing {
         let controls = self.clock.left(Instant::now()).map(|left| left + Duration::from_millis(5));
         // The paused frame's text: read once it has stayed, a press held, a translation.
         let text = self.text_wake().map(|text| text.max(Duration::from_millis(4)));
-        [controls, text].into_iter().flatten().min()
+        [controls, text, skip].into_iter().flatten().min()
     }
 
     /// **With no picture in hand that would draw it again, what the film's clock changes next**,
@@ -1359,6 +1371,23 @@ mod tests {
 
     fn layout(projection: Projection, stereo: StereoLayout) -> VideoLayout {
         VideoLayout { projection, stereo, packing: Packing::Auto }
+    }
+
+    /// **A forward or back key held wakes the film at its next step, and at the end of following
+    /// it** (the review of the one voice, 2026-12-24), where it looked every 8 ms whatever the
+    /// step's time: 125 times a second for as long as the key was held.
+    #[test]
+    fn a_held_skip_key_wakes_at_its_next_step_and_its_end() {
+        let now = Instant::now();
+        assert_eq!(skip_in(None, now), None);
+        // Just pressed: the next step after SKIP_AFTER.
+        assert_eq!(skip_in(Some((10.0, now + SKIP_AFTER, now)), now), Some(SKIP_AFTER));
+        // Going on: each SKIP_EVERY; one due already, at once.
+        assert_eq!(skip_in(Some((10.0, now + SKIP_EVERY, now - Duration::from_secs(3))), now), Some(SKIP_EVERY));
+        assert_eq!(skip_in(Some((-10.0, now - Duration::from_millis(3), now - Duration::from_secs(3))), now), Some(Duration::ZERO));
+        // Held longer than it is followed: its end, just past SKIP_AT_MOST, before its next step.
+        let since = now - SKIP_AT_MOST + Duration::from_millis(100);
+        assert_eq!(skip_in(Some((10.0, now + SKIP_EVERY, since)), now), Some(Duration::from_millis(101)));
     }
 
     #[test]
