@@ -3686,6 +3686,12 @@ def main():
                 check(f"attach: a film larger than Gmail takes is refused, and why ({[g[:140] for g in given if 'holiday' in g]})",
                       any(g.startswith("That did not work: ~/Videos/holiday.mp4 is 30 MB, and gmail takes 25 MB at the most in one call, as it says.") for g in given))
                 check(f"attach: the service was called twice: the search, and the mail sent on the yes ({[c[0] for c in gmail.calls]})", [c[0] for c in gmail.calls] == ["search_threads", "send_message"])
+            # The room's X server's lock and socket went with it (`spatiand::xwayland::stop`): a lock
+            # that still names the room's process is the room's, left.
+            shown = re.search(r"spatiand::xwayland\] X server ready on :(\d+)", r["room"])
+            lock = f"/tmp/.X{shown.group(1)}-lock" if shown else ""
+            left = bool(shown) and os.path.exists(lock) and open(lock).read().strip() == str(r["context"]["room"].pid)
+            check(f"attach: the room's X server (:{shown.group(1) if shown else '?'}) left neither its lock nor its socket", bool(shown) and not left)
         finally:
             stop_host("ash")
             if gmail:

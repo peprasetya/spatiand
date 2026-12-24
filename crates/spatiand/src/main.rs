@@ -256,6 +256,8 @@ fn main() {
         }
     }
 
+    // (Its X server's lock and socket with it: `crate::xwayland::stop`.)
+    crate::xwayland::stop(&event_loop.handle());
     log::info!("spatiand exited (socket was {socket})");
 }
 

@@ -62,6 +62,21 @@ const DEFAULT_SIZE: (i32, i32) = (1280, 800);
 /// without a rebuild is what turns that into a diagnosis.
 pub const DISABLE_ENV: &str = "SPATIAND_XWAYLAND";
 
+/// The X servers' sources in the event loop, taken out as the room ends ([`stop`]).
+static RUNNING: std::sync::Mutex<Vec<smithay::reexports::calloop::RegistrationToken>> = std::sync::Mutex::new(Vec::new());
+
+/// **The X server's lock and socket go with the room** (`/tmp/.X<n>-lock`, `/tmp/.X11-unix/X<n>`):
+/// its source taken out of the event loop, which drops the display's lock, whose `Drop` removes
+/// both. Not by itself: the source's own callback holds a handle of the loop, the loop holds the
+/// source, and neither was ever dropped -- every test room a rig ran left its display's two files
+/// behind (2026-12-24: nine in /tmp after a day, the oldest two days old). A room killed outright
+/// still leaves them; the next X server to want that display finds its process gone and takes it.
+pub fn stop(loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Runtime>) {
+    for token in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        loop_handle.remove(token);
+    }
+}
+
 pub fn start(
     display_handle: &smithay::reexports::wayland_server::DisplayHandle,
     loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Runtime>,
@@ -110,9 +125,12 @@ pub fn start(
             log::warn!("the X server failed to start; X11 applications will not run");
         }
     });
-    if let Err(e) = inserted {
-        log::warn!("could not watch the X server: {e}");
-        return None;
+    match inserted {
+        Ok(token) => RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(token),
+        Err(e) => {
+            log::warn!("could not watch the X server: {e}");
+            return None;
+        }
     }
     Some(number)
 }
