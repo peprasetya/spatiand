@@ -233,6 +233,8 @@ struct Cue {
     wanted: AtomicBool,
     /// There is no output that would play it: a sound that comes seconds after its key is worse than none.
     away: AtomicBool,
+    /// Until there has been one, the last that was asked for, and when: the first of all comes before its output.
+    first: Mutex<Option<First>>,
     /// For how many frames there has been nothing. The data thread's.
     silent: AtomicUsize,
     /// How often it was asked for sound.
@@ -240,17 +242,29 @@ struct Cue {
     asked: AtomicU32,
 }
 
+type First = Option<(std::time::Instant, Vec<f32>)>;
+
+/// So late the very first sound may be heard.
+const FRESH: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// So long there must have been nothing before the output may sleep, in frames.
 const CUES_REST: usize = 24_000;
 
 impl Cues {
     fn over(client: Arc<Client>) -> Cues {
         // A third of a second, where a shutter is the half of that. What comes meanwhile is played after it.
-        let sound = Arc::new(Cue { waits: Ring::new(16_384), wanted: AtomicBool::new(false), away: AtomicBool::new(false), #[cfg(test)] asked: AtomicU32::new(0), silent: AtomicUsize::new(0) });
+        let sound = Arc::new(Cue { waits: Ring::new(16_384), wanted: AtomicBool::new(false), away: AtomicBool::new(true), first: Mutex::new(Some(None)), #[cfg(test)] asked: AtomicU32::new(0), silent: AtomicUsize::new(0) });
         let properties = [("node.name", CUES), ("node.latency", "720/48000")];
         let cue = sound.clone();
         let told = move |now| match now {
-            State::There => cue.away.store(false, Ordering::Release),
+            State::There => {
+                let mut first = lock(&cue.first);
+                if let Some((asked, sound)) = first.take().flatten().filter(|(asked, _)| asked.elapsed() < FRESH) {
+                    log::debug!("the first of the session's own sounds waited {:?} for its output", asked.elapsed());
+                    cue.waits.write(&sound);
+                }
+                cue.away.store(false, Ordering::Release);
+            }
             State::Gone | State::Failed(_) => {
                 cue.away.store(true, Ordering::Release);
                 // Nothing reads it any more.
@@ -264,10 +278,16 @@ impl Cues {
     }
 
     fn play(&self, pcm: &[i16]) {
+        let sound: Vec<f32> = pcm.iter().map(|sample| f32::from(*sample) / 32768.0).collect();
+        // Held for as long as it takes to put a sound where it is played from.
+        let mut first = lock(&self.sound.first);
         if self.sound.away.load(Ordering::Acquire) {
+            if let Some(first) = first.as_mut() {
+                *first = Some((std::time::Instant::now(), sound));
+            }
             return;
         }
-        let sound: Vec<f32> = pcm.iter().map(|sample| f32::from(*sample) / 32768.0).collect();
+        drop(first);
         self.sound.waits.write(&sound);
         self.stream.plays_on();
     }
@@ -1300,6 +1320,37 @@ mod tests {
         lock(&ears.0).clear();
         cues.play(&click);
         heard_of(&ears, 1).iter().for_each(is_whole);
+    }
+
+    /// The very first sound comes before its output, which is made for it: the shutter of a picture taken as the room
+    /// starts. It is heard; and what was asked for long before there is any PipeWire is not.
+    #[test]
+    fn a_short_sound_from_before_pipewire_was_met_is_heard_only_where_it_is_fresh() {
+        let Some(mut made) = PipeWire::made_up() else { return };
+        let hears = Arc::new(Client::start(made.options()).expect("a thread"));
+        let ears = Heard::of(&hears);
+        let heard_first = |made: &PipeWire, wait: u64, ears: &Heard| {
+            let cues = Cues::over(Arc::new(Client::start(made.options()).expect("a thread")));
+            cues.play(&[8000; 432]);
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            made.join("spatiand.cues:output_MONO", "ears:input_FL");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            lock(&ears.0).drain(..).filter(|sample| *sample != 0.0).count()
+        };
+        assert_eq!(heard_first(&made, 0, &ears), 432, "the first of all");
+        made.stop();
+        let cues = Cues::over(Arc::new(Client::start(made.options()).expect("a thread")));
+        for _ in 0..3 {
+            cues.play(&[8000; 432]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        made.start();
+        made.join("spatiand.cues:output_MONO", "ears:input_FL");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(lock(&ears.0).iter().filter(|sample| **sample != 0.0).count(), 0, "clicks of before are heard");
+        cues.play(&[8000; 432]);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(lock(&ears.0).iter().filter(|sample| **sample != 0.0).count(), 432, "nor is a new one");
     }
 
     #[test]
