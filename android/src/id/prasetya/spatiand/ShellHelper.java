@@ -948,22 +948,65 @@ public final class ShellHelper extends Binder {
             throw e;
         }
         ParcelFileDescriptor write = pipe[1];
-        Thread pump = new Thread(() -> {
-            byte[] chunk = new byte[48000 / 100 * 4 * 2]; // 20 ms
-            try (java.io.OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(write)) {
-                while (true) {
-                    int n = record.read(chunk, 0, chunk.length);
-                    if (n < 0) break;
-                    if (n > 0) out.write(chunk, 0, n);
-                }
-            } catch (Exception gone) {
-                // The app closed its end, or the recorder was stopped.
-            }
-        }, "sound " + id);
+        Thread pump = new Thread(() -> pump(id, record, write), "sound " + id);
         pump.setDaemon(true);
         pump.start();
         log("display " + id + ": the sound of uid " + uid + " goes to the room");
         return pipe[0];
+    }
+
+    /** So much is waited for at the least, in bytes: 5 ms of 16-bit stereo at 48 kHz. */
+    static final int SOUND_LEAST = 48000 / 200 * 4;
+    /** So much is taken at a time at the most: 40 ms. */
+    static final int SOUND_MOST = 48000 / 25 * 4;
+    /** Silence longer than this is not handed on, in bytes: a tenth of a second. */
+    static final int SOUND_QUIET = 48000 / 10 * 4;
+
+    /**
+     * Hand the recorder's sound down the pipe as it comes: what is there as soon as there is a little
+     * of it -- it waited for 20 ms at a time before (2026-12-24), every sound of a phone app with it.
+     * The recorder is read until there are {@link #SOUND_LEAST} bytes, then for whatever else it has
+     * then without waiting: as often as Android's mixer hands it a period, and never in a loop that
+     * finds nothing. Silence -- what the loop-back gives while the app plays nothing -- goes on for
+     * a tenth of a second and then no more, until there is sound again: the room is not woken by it,
+     * and its output can rest. (This thread is: the recorder's silence comes in real time. Not
+     * recording while the app has no player would spare that too, at the cost of a sound's
+     * beginning while the recorder starts: not done.) Once, after the first second of sound, how it
+     * came is said: how often it was read and how much at a time.
+     */
+    void pump(int id, AudioRecord record, ParcelFileDescriptor write) {
+        byte[] chunk = new byte[SOUND_MOST];
+        int quiet = 0;
+        long reads = 0, bytes = 0, firstSound = 0;
+        boolean said = false;
+        try (java.io.OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(write)) {
+            while (true) {
+                int n = record.read(chunk, 0, SOUND_LEAST, AudioRecord.READ_BLOCKING);
+                if (n < 0) break;
+                int more = record.read(chunk, n, chunk.length - n, AudioRecord.READ_NON_BLOCKING);
+                if (more > 0) n += more;
+                if (n == 0) continue;
+                boolean silent = true;
+                for (int at = 0; at < n && silent; at++) silent = chunk[at] == 0;
+                quiet = silent ? quiet + n : 0;
+                if (quiet > SOUND_QUIET) continue;
+                out.write(chunk, 0, n);
+                if (!said && !silent) {
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (firstSound == 0) firstSound = now;
+                    reads++;
+                    bytes += n;
+                    if (now - firstSound >= 1000) {
+                        said = true;
+                        log("display " + id + ": its sound is read " + reads + " times in its first second, "
+                                + (bytes / reads / 4) + " frames at a time (the recorder holds "
+                                + record.getBufferSizeInFrames() + ")");
+                    }
+                }
+            }
+        } catch (Exception gone) {
+            // The app closed its end, or the recorder was stopped.
+        }
     }
 
     void stopSound(Display d) {
