@@ -2107,8 +2107,8 @@ impl Pal {
         if let (Some(host), true) = (holder.filter(|_| here), forgets) {
             self.to_host(&host, &Up::Forget { id: id.clone() });
         }
-        let first = self.chats.iter().find(|c| c.id == id).and_then(|c| c.said.first().cloned());
-        self.forgotten.insert(id.clone(), first);
+        let gone = self.chats.iter().find(|c| c.id == id).cloned().unwrap_or(Chat { id: id.clone(), ..Default::default() });
+        deleted(&mut self.forgotten, &gone);
         if let Some(i) = self.chats.iter().position(|c| c.id == id) {
             self.chats.remove(i).forget();
             if self.current.as_deref() == Some(id.as_str()) {
@@ -3027,14 +3027,29 @@ fn can_here() -> Vec<String> {
     }
 }
 
+/// **The chat `chat` is deleted here**: kept in `forgotten`, by its id and its first thing said, and
+/// -- for the window started again -- in SpatiPal's folder, as a host keeps it
+/// (`store::forget_conversation`: the id and a hash of the first thing said, never the words;
+/// bounded). One with nothing said is kept in memory only: nothing of it can come back.
+fn deleted(forgotten: &mut std::collections::HashMap<String, Option<Said>>, chat: &Chat) {
+    if let Some(first) = chat.said.first() {
+        if let Err(why) = store::forget_conversation(&chat.id, first) {
+            log::warn!("what the deleted chat was begun with could not be kept, to know it again by: {why}");
+        }
+    }
+    forgotten.insert(chat.id.clone(), chat.said.first().cloned());
+}
+
 /// **Whether `chat`, as a host has it, is one deleted here** (`forgotten`: by id, with the first
 /// thing said in each): what the host still had of it -- an answer stopped, kept, sent on -- is not
 /// taken. A chat begun anew under the same id is another conversation, and is taken: the everyday
 /// chat's id is always the same (`topics::main_id`), and deleted once, it was refused for the rest of
 /// the session -- each answer given in it went from the window as it ended (the review of round 3B,
-/// 2026-12-23).
+/// 2026-12-23). **And after the window is started again** (2026-12-24): by its record in SpatiPal's
+/// folder ([`deleted`], `store::is_forgotten`) -- which knows too a chat a host was told elsewhere
+/// to forget.
 fn deleted_here(forgotten: &std::collections::HashMap<String, Option<Said>>, chat: &Chat) -> bool {
-    forgotten.get(&chat.id).is_some_and(|first| chat.said.is_empty() || chat.said.first() == first.as_ref())
+    forgotten.get(&chat.id).is_some_and(|first| chat.said.is_empty() || chat.said.first() == first.as_ref()) || store::is_forgotten(chat)
 }
 
 /// The buddy's words `text`, the last of theirs with them, out of `chat`: whether they were there.
@@ -3518,6 +3533,29 @@ mod tests {
         // A chat not in the list, or words not in it: nothing changes.
         assert_eq!(moved_out(&mut chats, "gone", "plan my garden", None, false), None);
         assert!(!taken_out(&mut chats[0], "never said"));
+    }
+
+    /// **A chat deleted here is refused after the window starts again** (the review of 2026-12-24):
+    /// the list of what was deleted was in the window's memory only, and a host that still had the
+    /// chat -- an answer kept, sent on -- gave it back to the window started again. It is kept as a
+    /// host keeps it (`store::forget_conversation`, in SpatiPal's folder: the id and a hash of the
+    /// first thing said, never the words): known again with nothing in memory, and one begun anew
+    /// under the id is not refused.
+    #[test]
+    fn a_chat_deleted_here_is_refused_after_the_window_starts_again() {
+        let dir = std::env::temp_dir().join(format!("spatipal-deleted-here-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        store::keep_in(dir.clone());
+        let said = |role: &str, text: &str, at: u64| Said { role: role.into(), text: text.into(), at, ..Default::default() };
+        let trip = Chat { id: "1766500000-0a1b-0deleted0".into(), said: vec![said("user", "plan my trip", 300), said("assistant", "Gladly.", 301)], ..Default::default() };
+        let mut forgotten = std::collections::HashMap::new();
+        deleted(&mut forgotten, &trip);
+        assert!(deleted_here(&forgotten, &trip));
+        // Started again: nothing in memory.
+        let started_again = std::collections::HashMap::new();
+        assert!(deleted_here(&started_again, &trip), "a chat deleted here came back after the window started again");
+        assert!(!deleted_here(&started_again, &Chat { said: vec![said("user", "what time is it", 400)], ..trip.clone() }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// **A chat deleted here is not taken again as a host has it, but one begun anew under its id
