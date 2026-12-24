@@ -2059,8 +2059,11 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   device's link (its window closed), the asking device's Stop (its answer then unsaid), the
   buddy asking anew at any device (it takes the control; the waiting answer is shown, not said),
   its chat deleted, and -- for a device that never tells it -- once what it was sent could have
-  been said (8 letters a second and 12 s a sentence: `SPOKEN_LETTERS`), looked at with whatever
-  a device says next. A turn being written when another device asks is cut, as above. A question
+  been said (8 letters a second and 12 s a sentence: `SPOKEN_LETTERS`) -- a deadline the
+  session's thread that waits for the reminders sleeps until, once, as something begins to wait
+  (`State::voice_due`; 12-24: looked at only with whatever a device said next, a stuck device held
+  the other's answer for good when nothing came). A turn being written when another device asks is
+  cut, as above. A question
   the turn asks the buddy (`ask_buddy`, said aloud there) waits with the rest; the turn waits on
   it meanwhile. And what a device says of its own accord -- the "Yes?" to its name -- waits while
   another device says something: the host tells each device that reads it (`elsewhere`) when that

@@ -45,6 +45,16 @@ const SPOKEN_LETTERS: f64 = 8.0;
 /// and a little more.
 const A_SENTENCE_STALLS: Duration = Duration::from_secs(12);
 
+/// [`A_SENTENCE_STALLS`] -- in a test, what the test set (`tests::STALLS_MS`), so that the bound
+/// passes in a test's time.
+fn a_sentence_stalls() -> Duration {
+    #[cfg(test)]
+    if let ms @ 1.. = tests::STALLS_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        return Duration::from_millis(ms);
+    }
+    A_SENTENCE_STALLS
+}
+
 /// A device attached.
 struct Link {
     send: Box<dyn Fn(Down) + Send>,
@@ -189,6 +199,9 @@ struct State {
     /// **Reminders and reports for a device that wait for another's voice** ([`State::tell_voice`]):
     /// the device and the line, in order.
     notices: Vec<(u64, String)>,
+    /// What wakes the session's thread that waits for the reminders ([`Service::remind`]): it sleeps
+    /// until the bound of a voice waited for, too ([`State::voice_due`]).
+    look: Option<Sender<()>>,
 }
 
 /// The chat `id` as its file has it, if that is not a conversation forgotten (`Up::Forget`) -- here
@@ -412,8 +425,30 @@ impl State {
                 (now != std::mem::replace(&mut l.told_elsewhere, now)).then_some((*id, now))
             })
             .collect();
+        let waits = changed.iter().any(|(_, saying)| *saying);
         for (link, saying) in changed {
             self.tell(link, Down::Elsewhere { saying });
+        }
+        if waits {
+            self.voices_waited_for();
+        }
+    }
+
+    /// **When a voice waited for is waited for no longer** ([`Link::saying`]): the soonest bound of
+    /// a device still saying -- what it was sent could have been said by then -- while something
+    /// waits on it (an answer, a reminder, a device told another says something). Slept until by
+    /// [`Service::remind`], once: a device that never tells its voice's end held the other's answer
+    /// for good when nothing else came to look again (the review of the one voice, 2026-12-24).
+    fn voice_due(&self) -> Option<Instant> {
+        let waits = self.held.is_some() || !self.notices.is_empty() || self.links.values().any(|l| l.told_elsewhere);
+        waits.then(|| self.links.values().filter(|l| l.saying()).filter_map(|l| l.voice_until).min()).flatten()
+    }
+
+    /// Something has begun to wait for a voice: [`Service::remind`] looks at when it is due
+    /// ([`State::voice_due`]).
+    fn voices_waited_for(&self) {
+        if let Some(look) = &self.look {
+            let _ = look.send(());
         }
     }
 
@@ -439,6 +474,7 @@ impl State {
             Down::Notice { line } if !self.still_saying(link).is_empty() => {
                 log::info!("pal: a reminder for {} waits for another device's voice", self.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
                 self.notices.push((link, line));
+                self.voices_waited_for();
                 return;
             }
             what => what,
@@ -446,7 +482,7 @@ impl State {
         if let (Down::Say { text }, Some(l)) = (&what, self.links.get_mut(&link)) {
             l.says += 1;
             let from = l.voice_until.filter(|until| *until > Instant::now()).unwrap_or_else(Instant::now);
-            l.voice_until = Some(from + Duration::from_secs_f64(text.chars().count() as f64 / SPOKEN_LETTERS) + A_SENTENCE_STALLS);
+            l.voice_until = Some(from + Duration::from_secs_f64(text.chars().count() as f64 / SPOKEN_LETTERS) + a_sentence_stalls());
         }
         let said = matches!(what, Down::Say { .. });
         self.tell(link, what);
@@ -737,13 +773,13 @@ impl Service {
     /// The session, begun: `name` is this host's, as devices are told it. It holds the session
     /// until told otherwise.
     pub fn start(name: &str) -> Service {
-        let state = Arc::new(Mutex::new(State { name: name.to_string(), holder: true, ..Default::default() }));
+        let (look, looks) = channel();
+        let state = Arc::new(Mutex::new(State { name: name.to_string(), holder: true, look: Some(look.clone()), ..Default::default() }));
         let (ask, asks) = channel::<(String, Sender<String>)>();
         let clock = state.lock().unwrap().clock.clone();
         let room = Room { ask, wake: Arc::new(|| {}), clock };
         let (tell, told) = channel();
         let brain = Arc::new(Brain::start(room, Voice::new(Far(state.clone())), tell));
-        let (look, looks) = channel();
         let service = Service { state, brain, look };
         let s = service.clone();
         std::thread::Builder::new().name("pal-room".into()).spawn(move || s.ask_the_room(asks)).expect("a thread");
@@ -1048,6 +1084,7 @@ impl Service {
                     let names: Vec<String> = behind.iter().filter_map(|l| state.links.get(l)).map(|l| l.name.clone()).collect();
                     log::info!("pal: {} still saying an answer: what of {from}'s is heard waits for it", names.join(", "));
                     state.held = Some(Held { link, chat: chat.id.clone(), downs: Vec::new(), behind: behind.clone(), waited: behind, hush_after: !own });
+                    state.voices_waited_for();
                 }
                 let turn = Turn { number: 0, chat: chat.id.clone(), text: text.clone(), history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false, own, route: routing.clone() };
                 match self.brain.ask(turn) {
@@ -1528,6 +1565,9 @@ impl Service {
     /// session and a device is attached -- with none, they wait for one, as they wait on a
     /// device for the room. Woken when something may have changed (a device came, a turn ended,
     /// the folder changed) and when the next is due; nothing is looked at in between.
+    ///
+    /// **And what waits for a device's voice is looked at again when that voice is waited for no
+    /// longer** ([`State::voice_due`]): woken as something begins to wait, it sleeps until then, once.
     fn remind(&self, looks: Receiver<()>) {
         let look = self.look.clone();
         let mut folders = crate::watch::Folders::new(move || {
@@ -1539,18 +1579,26 @@ impl Service {
         folders.watch_only(vec![store::folder()]);
         let mut next: Option<u64> = None;
         loop {
-            let woken = match next.map(|due| Duration::from_secs(due.saturating_sub(store::now()))) {
-                Some(wait) => match looks.recv_timeout(wait) {
+            let due_at = next.map(|due| Instant::now() + Duration::from_secs(due.saturating_sub(store::now())));
+            let voice_due = self.state.lock().unwrap().voice_due();
+            let looked = match [due_at, voice_due].into_iter().flatten().min() {
+                Some(at) => match looks.recv_timeout(at.saturating_duration_since(Instant::now())) {
                     Ok(()) => true,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 },
-                None => looks.recv().is_ok(),
+                None => match looks.recv() {
+                    Ok(()) => true,
+                    Err(_) => return,
+                },
             };
-            if !woken {
-                return;
-            }
             while looks.try_recv().is_ok() {}
+            // A voice waited for longer than its saying could last is waited for no more.
+            self.state.lock().unwrap().look_at_held();
+            // (Woken by that bound alone: nothing of the reminders is due.)
+            if !looked && due_at.is_none_or(|at| Instant::now() < at) {
+                continue;
+            }
             let now = store::now();
             // (Due by the buddy's clock: a reminder by the day at its hour where they are,
             // `store::due_where`.)
@@ -1624,6 +1672,26 @@ mod tests {
     use crate::brain::testing::{stand_in, stand_in_replies, Reply};
     use crate::store::Settings;
     use spatiand_ai::AiSettings;
+
+    /// What a sentence may stall in the bound of a device's voice, in a test that shortens it
+    /// ([`a_sentence_stalls`]); 0, as it is.
+    pub(super) static STALLS_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// The bound shortened while it is held (a test holds the [`Rig`] meanwhile: one at a time).
+    struct ShortStalls;
+
+    impl ShortStalls {
+        fn to(long: Duration) -> ShortStalls {
+            STALLS_MS.store(long.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+            ShortStalls
+        }
+    }
+
+    impl Drop for ShortStalls {
+        fn drop(&mut self) {
+            STALLS_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 
     /// The tests' own shared folder, beside the test's program (on the share, not the buddy's).
     fn own_folder() {
@@ -2843,6 +2911,41 @@ mod tests {
         store::change_reminders(|all| all.push(store::Reminder { id: 52, text: "drink".into(), due: store::now(), ..Default::default() })).unwrap();
         assert_eq!(phone.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: drink"));
         phone.spoke(&story);
+    }
+
+    /// **A device that never tells its voice's end holds another's answer only to the bound** (the
+    /// review of the one voice, 2026-12-24): what it was sent could take so long to say
+    /// ([`SPOKEN_LETTERS`], [`A_SENTENCE_STALLS`]), and past that it is waited for no more -- but
+    /// that was looked at only when something next came from a device or the mind; with nothing
+    /// coming, the desk's answer waited for good. Now the wait has a deadline of its own, slept until
+    /// once by the session's thread that waits for the reminders.
+    #[test]
+    fn an_answer_waiting_for_a_voice_that_never_tells_its_end_is_said_when_the_bound_passes() {
+        let rig = Rig::start("host");
+        let _short = ShortStalls::to(Duration::from_millis(300));
+        let service = rig.service.clone();
+        let server = storyteller();
+        let phone = Device::attach_telling(&service, "phone");
+        let desk = Device::attach_telling(&service, "desk");
+        service.heard(phone.link, ask(1, &Chat::new(), "tell me a short story please", &server));
+        let story = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(_) }));
+        let letters: usize = story.iter().filter_map(|h| h.strip_prefix("say ")).map(|t| t.chars().count()).sum();
+        let sentences = story.iter().filter(|h| h.starts_with("say ")).count() as u32;
+        let bound = Duration::from_secs_f64(letters as f64 / SPOKEN_LETTERS) + Duration::from_millis(300) * sentences;
+        let asked = Instant::now();
+        service.heard(desk.link, ask(2, &Chat::new(), "what is seven times eight", &server));
+        // The phone never tells; nothing more comes from it, or from the desk. (And the desk is told
+        // the phone says nothing now.)
+        let quiet = std::cell::Cell::new(false);
+        let heard = desk.voice_until(|d| {
+            quiet.set(quiet.get() || matches!(d, Down::Elsewhere { saying: false }));
+            matches!(d, Down::Told { tag: 2, told: Told::Done(said) } if said.text == "Fifty-six.")
+        });
+        let waited = asked.elapsed();
+        assert!(heard.iter().any(|h| h == "say Fifty-six."), "{heard:?}");
+        assert!(waited + Duration::from_millis(200) >= bound, "said after {waited:?}, before the bound of {bound:?}");
+        assert!(waited < bound + Duration::from_secs(2), "said after {waited:?}, the bound {bound:?}");
+        assert!(quiet.get(), "the desk was not told the phone says nothing now");
     }
 
     /// **Nothing a device says names a file outside its folder** (the review of round 3B,
