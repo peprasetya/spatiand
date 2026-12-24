@@ -2,7 +2,7 @@
 """A host application's sound on the device, and the device's microphone in an application on the host,
 as they are really heard: the gaps in them, how much is missing, and how late they are.
 
-    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [away] [sizes] [--links cable,wireless,stalls]
+    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [away] [sizes] [display] [--links cable,wireless,stalls]
                               [--seconds 20] [--late MS] [--film] [--show] [--keep] [--old <folder>]
 
 The folder holds `spatiand` (the room) and `spatiand-host`, of a debug or a release build: here
@@ -61,6 +61,11 @@ What it prints, a row for each link:
                asks) and to 1366x768. The size each is in the room, which is the window's own; and what its
                application is told as the keys come and go and it is put away and back: no other. Half a
                minute a link
+
+    display    the host's own X server: whether its lock and its socket (/tmp/.X<n>-lock, /tmp/.X11-unix/X<n>) go
+               as the host ends, and whether it leaves alone a number on which somebody listens and which has
+               no lock, as a desktop's X server started with -displayfd leaves none. It has no link, and
+               takes some seconds
 
     graph      how long after the device has an output, which it had not as an application began to play,
                that is heard; how long after somebody took the host's microphone out of the graph it is
@@ -133,7 +138,7 @@ def asked(args):
     a = p.parse_intermixed_args(args)
     a.links, a.what = a.links.split(","), a.what or ["sound", "voice"]
     a.old = os.path.realpath(a.old) if a.old else ""
-    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph", "away", "sizes"}:
+    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph", "away", "sizes", "display"}:
         p.error("there is no `%s`" % unknown)
     return a
 
@@ -1198,6 +1203,61 @@ class Rig:
         self.end("--inside-film")
         return good
 
+    def display(self):
+        """The host's X server: what of it is there while the host runs and after, and another's beside it."""
+        good, sockets = True, "/tmp/.X11-unix"
+
+        def files():
+            """What there is of displays: the locks and the sockets, each with its number as a file."""
+            return {f: os.lstat(f).st_ino for f in sorted(glob.glob("/tmp/.X*-lock") + glob.glob(sockets + "/X*"))}
+
+        def row(what, there, ok):
+            nonlocal good
+            good &= bool(ok)
+            say("%-34s| %s%s" % (what, " ".join(there) or "nothing", "" if ok else "   NOT SO"))
+
+        def host_ends():
+            self.hosting.terminate()
+            self.hosting.wait()
+            return files()
+
+        def host_begins():
+            after = os.path.getsize(self.host.log)
+            self.hosting = self.host.start(self.server, "--port", str(PORT), log=self.host.log)
+            told(self.host.log, "X server ready on :", after)
+            return files()
+
+        there = files()
+        row("a host runs", there, len(there) == 2)
+        there = host_ends()
+        row("it has ended", there, not there)
+        for one in there:
+            os.unlink(one)
+        # Somebody's who has the first number and no lock: two sockets, as an X server has them.
+        with socket.socket(socket.AF_UNIX) as at, socket.socket(socket.AF_UNIX) as nameless:
+            until = time.monotonic() + 10
+            while True:
+                try:
+                    # (The Xwayland of the host that has ended has it for a moment more.)
+                    nameless.bind("\0" + sockets + "/X0")
+                    break
+                except OSError:
+                    if time.monotonic() > until:
+                        raise
+                    time.sleep(0.02)
+            at.bind(sockets + "/X0")
+            at.listen(8)
+            nameless.listen(8)
+            its = files()
+            there = host_begins()
+            row("a host beside a server of no lock", there, len(there) == 3 and its.items() <= there.items() and "/tmp/.X0-lock" not in there)
+            there = host_ends()
+            row("that host has ended", there, there == its)
+        # And one that has gone and left its file is no reason to keep off.
+        there = host_begins()
+        row("a host after that server is gone", there, sorted(there) == ["/tmp/.X0-lock", sockets + "/X0"])
+        return good
+
     def graph(self):
         """What the two do with their PipeWire's graph. After the first of it no device is joined to the host."""
         good = self.none_yet()
@@ -1287,6 +1347,9 @@ def inside(work, a):
                 say(title)
                 for link in a["links"]:
                     good &= getattr(rig, what)(link)
+        if "display" in a["what"]:
+            say("The host's own X server")
+            good &= rig.display()
         if "graph" in a["what"]:
             say("The two and their PipeWire's graph")
             good &= rig.graph()

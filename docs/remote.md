@@ -2171,6 +2171,14 @@ the next codec is taken: HEVC, then H.264, both by VA-API, which every session t
 passed over and why, and so does `--check`. It adds under a tenth of a second to a start here. With neither
 the host shows no applications: Spatiand's FFmpeg is LGPL and has no encoder of either on the processor.
 
+**The host's X server beside others** (2026-12-25). Its lock and its socket (`/tmp/.X<n>-lock`,
+`/tmp/.X11-unix/X<n>`) go as the host ends, also when it is told to in its first moments; one that is killed
+leaves them, and the next X server to want that number takes it. A lock left behind made the portal think of
+no desktop: a display counts only where somebody listens on it. And a number on which somebody listens and that has
+no lock, as SDDM's and GDM's X servers leave none, is left alone (our Smithay, patch 0007, so the room's
+too); before, the host removed that server's socket file and went on to the next number. Shown by
+`tools/remote-sound-e2e.py <programs> display`.
+
 In the headless room a focus change from its control socket does reach a host's window (activated, and
 not), with SPATIAND_INPUT=off: a rig that saw none had no keyboard to move.
 

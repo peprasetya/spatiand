@@ -23,14 +23,35 @@ use crate::state::Host;
 /// The size an X11 window is told it has when it asks for nothing better.
 const DEFAULT_SIZE: (i32, i32) = (1280, 800);
 
-/// Start an X server for the host's applications. The display number, for `DISPLAY`.
+/// The host's X server, for as long as this is there: with it go its display's lock and socket,
+/// `/tmp/.X<n>-lock` and `/tmp/.X11-unix/X<n>`.
+///
+/// Its source is taken out of the event loop, which drops the lock, whose `Drop` removes both. That did
+/// not come by itself: the source's callback holds a handle of the loop, which holds the source, so
+/// neither was ever dropped, and every host that ended left its two files (as every room did:
+/// `spatiand`'s `xwayland::stop`). One that is killed still leaves them. The next X server to want that
+/// number finds that the process is gone and takes it, and a display on whose socket nobody listens is
+/// no desktop's to the portal ([`crate::displays`]).
+pub struct Running {
+    pub number: u32,
+    source: smithay::reexports::calloop::RegistrationToken,
+    of: smithay::reexports::calloop::LoopHandle<'static, Host>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.of.remove(self.source);
+    }
+}
+
+/// Start an X server for the host's applications: it is there until what is returned is dropped.
 ///
 /// Failure is said and survived: without it, X11-only applications do not start, which is where
 /// the host was before, and everything else carries on.
 pub fn start(
     display_handle: &smithay::reexports::wayland_server::DisplayHandle,
     loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Host>,
-) -> Option<u32> {
+) -> Option<Running> {
     let (xwayland, client) = match XWayland::spawn(
         display_handle,
         None,
@@ -65,11 +86,13 @@ pub fn start(
             log::warn!("the X server failed to start; X11 applications will not run");
         }
     });
-    if let Err(e) = inserted {
-        log::warn!("could not watch the X server: {e}");
-        return None;
+    match inserted {
+        Ok(source) => Some(Running { number, source, of: loop_handle.clone() }),
+        Err(e) => {
+            log::warn!("could not watch the X server: {e}");
+            None
+        }
     }
-    Some(number)
 }
 
 impl XWaylandShellHandler for Host {

@@ -441,9 +441,20 @@ fn run_host(
             None
         }
     };
+    // Asked to stop (systemd's, or Ctrl-C): the loop ends as it does by itself, so that what
+    // follows it is done -- the other hosts told, of which one then holds SpatiPal's session at
+    // once rather than when this one has been silent for a while. From before there is
+    // anything to be taken down: the X server, whose lock and socket stay behind otherwise.
+    // SAFETY: a handler that only sets a flag.
+    unsafe {
+        libc::signal(libc::SIGTERM, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
+    }
     // An X server for applications that only speak X11 — Firestorm, and most games.
+    let mut x_server = None;
     if renderer.is_some() {
-        host.x11_display = xwayland::start(&display.handle(), &event_loop.handle());
+        x_server = xwayland::start(&display.handle(), &event_loop.handle());
+        host.x11_display = x_server.as_ref().map(|x| x.number);
     }
     let mut composer = Composer::new();
 
@@ -645,14 +656,6 @@ fn run_host(
     let mut sent_bytes: u64 = 0;
     let mut sent_frames: u64 = 0;
 
-    // Asked to stop (systemd's, or Ctrl-C): the loop ends as it does by itself, so that what
-    // follows it is done -- the other hosts told, of which one then holds SpatiPal's session at
-    // once rather than when this one has been silent for a while.
-    // SAFETY: a handler that only sets a flag.
-    unsafe {
-        libc::signal(libc::SIGTERM, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
-    }
     // How long the longest turn took since the last heartbeat, but for its wait for something to happen.
     let (mut turn, mut longest_turn) = (Instant::now(), Duration::ZERO);
     while host.running {
@@ -1554,6 +1557,7 @@ fn run_host(
     }
     // The rest of what the portal still has to say, within a bound.
     drop(portal);
+    drop(x_server);
     Ok(())
 }
 
