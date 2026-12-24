@@ -98,6 +98,9 @@ pub struct Audio {
     /// they may be those of a session before this one.
     #[cfg(any(target_os = "macos", target_os = "android"))]
     unsaid: bool,
+    /// Whether a window of SpatiMesh's waits to say its key: see [`unrouted_mesh_sound`].
+    #[cfg(any(target_os = "macos", target_os = "android"))]
+    mesh_waits: bool,
     next: Slot,
 }
 
@@ -123,6 +126,8 @@ impl Audio {
             sounded: HashMap::new(),
             #[cfg(any(target_os = "macos", target_os = "android"))]
             unsaid: true,
+            #[cfg(any(target_os = "macos", target_os = "android"))]
+            mesh_waits: false,
             next: 1,
         }
     }
@@ -610,6 +615,10 @@ pub fn place_window_sounds(
         awaiting_app_id.retain(|(w, _, _)| *w != id);
         spatial_audio.forget(id);
     }
+    let mesh_waits = awaiting_app_id.iter().any(|(id, _, _)| state.instance_of_id(*id).as_deref() == Some(CHROMIUM_APP_ID));
+    if std::mem::replace(&mut spatial_audio.mesh_waits, mesh_waits) != mesh_waits {
+        spatial_audio.unsaid = true;
+    }
 }
 
 /// How long a window is waited for to say whose it is -- its application, or SpatiMesh's window
@@ -637,16 +646,29 @@ pub fn say_where_sounds_go(spatial_audio: &mut Audio) {
     crate::heard::say(sinks.clone());
     // Where SpatiMesh's windows' sinks are, for its tabs (as on the Deck).
     crate::audio::write_sink_map(&sinks);
-    // A SpatiMesh tab not yet routed to its window is heard as SpatiMesh's newest
-    // window's -- slots are never numbered again, so the highest is the newest --
-    // and with it, again, when that one closes.
-    let newest = sinks
+    let newest = unrouted_mesh_sound(&sinks, spatial_audio.mesh_waits);
+    crate::own::sound::route(crate::audio::CHROMIUM_APP_ID, newest.as_deref());
+}
+
+/// Where the sound of a SpatiMesh tab not yet routed to its window is heard: as SpatiMesh's newest window's --
+/// slots are never numbered again, so the highest is the newest -- and with it, again, when that one closes.
+///
+/// **But not while a window of SpatiMesh's has still to say its key** (on the Mac it says it with a commit of its
+/// own, up to [`AWAITED_FOR`] after it came): the tab that sounds then is that window's, and the newest that is
+/// known is another, where it was heard until 2026-12-24. Meanwhile it is heard as it comes, flat, as on the
+/// Deck, where it plays to the machine's own output until its window's sink is known, and on the phone, where its
+/// key is known at once; and it is at its window from the moment that is known, the same sound going on there.
+#[cfg(any(target_os = "macos", target_os = "android", test))]
+fn unrouted_mesh_sound(sinks: &HashMap<String, String>, mesh_waits: bool) -> Option<String> {
+    if mesh_waits {
+        return None;
+    }
+    sinks
         .iter()
         .filter(|(key, _)| key.starts_with("wl:"))
         .filter_map(|(_, sink)| spatiand_audio::server::slot_of_sink(sink).map(|slot| (slot, sink.clone())))
         .max_by_key(|(slot, _)| *slot)
-        .map(|(_, sink)| sink);
-    crate::own::sound::route(crate::audio::CHROMIUM_APP_ID, newest.as_deref());
+        .map(|(_, sink)| sink)
 }
 
 /// One window, and what its sound would be if it were the one making it.
@@ -951,6 +973,17 @@ fn slot_in_environment(environ: &[u8]) -> Option<Slot> {
 mod tests {
     use super::*;
     use spatiand_audio::stage::Layout;
+
+    #[test]
+    fn an_unrouted_tab_is_heard_at_spatimeshs_newest_window_unless_one_has_still_to_say_its_key() {
+        let sinks: HashMap<String, String> = [("wl:7:3", 2), ("wl:7:9", 5), ("remote.host.film", 6), ("own:id.prasetya.spatiand.reel@4", 7)]
+            .into_iter()
+            .map(|(key, slot)| (key.to_string(), spatiand_audio::server::sink_name(slot)))
+            .collect();
+        assert_eq!(unrouted_mesh_sound(&sinks, false).as_deref(), Some("spatiand.window.5"));
+        assert_eq!(unrouted_mesh_sound(&sinks, true), None, "it is the new window's, and heard flat until that is known");
+        assert_eq!(unrouted_mesh_sound(&HashMap::new(), false), None);
+    }
 
     #[test]
     fn a_process_name_full_of_punctuation_does_not_derail_the_walk() {

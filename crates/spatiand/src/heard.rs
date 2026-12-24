@@ -568,6 +568,28 @@ pub mod tests {
     }
 
     #[test]
+    fn a_tab_heard_flat_while_its_window_has_not_said_its_key_goes_on_at_that_window_once_it_has() {
+        // SpatiMesh's on the Mac, whose key comes with a commit of its own: meanwhile its tab is heard under its own
+        // name, routed nowhere (`audio::unrouted_mesh_sound`), and then under its window's sink.
+        let mut windows = Windows::none();
+        let tab = Sound::new(Player::local());
+        for _ in 0..4 {
+            tab.feed("spatimesh-chromium", &PIECE, 2);
+            windows.goes_round();
+        }
+        until("nothing of it waits", || tab.is_handed_on());
+        windows.opens("wl:7:3", 1, 1.0);
+        windows.goes_round();
+        for _ in 0..4 {
+            tab.feed("spatiand.window.1", &PIECE, 2);
+        }
+        assert!(tab.is_handed_on(), "at its window at once");
+        assert_eq!(windows.came(1), LOUD);
+        // Flat and then at its window, one behind the other: nothing missing, nothing twice.
+        assert_eq!(heard().1, 8 * 480);
+    }
+
+    #[test]
     fn a_click_whose_name_changes_while_it_waits_is_heard_by_a_room_that_sleeps() {
         let mut windows = Windows::none();
         let click = Sound::new(Player::local());
