@@ -60,6 +60,9 @@ use super::x11_sockets::{prepare_x11_sockets, X11Lock};
 pub struct XWayland {
     inner: Arc<Mutex<Instance>>,
     source: calloop::generic::Generic<calloop::generic::FdWrapper<RawFd>>,
+    // Whether the source is in the polling system: it takes itself out once the server is ready
+    // (`PostAction::Disable`), and is not taken out again when it is removed from the loop.
+    registered: bool,
 
     // So we can disconnect the client on drop.
     dh: DisplayHandle,
@@ -219,6 +222,7 @@ impl XWayland {
             Self {
                 inner,
                 source,
+                registered: false,
                 dh,
                 client: client.clone(),
             },
@@ -311,7 +315,9 @@ impl calloop::EventSource for XWayland {
         poll: &mut calloop::Poll,
         factory: &mut calloop::TokenFactory,
     ) -> calloop::Result<()> {
-        self.source.register(poll, factory)
+        self.source.register(poll, factory)?;
+        self.registered = true;
+        Ok(())
     }
 
     fn reregister(
@@ -323,6 +329,9 @@ impl calloop::EventSource for XWayland {
     }
 
     fn unregister(&mut self, poll: &mut calloop::Poll) -> calloop::Result<()> {
+        if !std::mem::replace(&mut self.registered, false) {
+            return Ok(());
+        }
         self.source.unregister(poll)
     }
 }

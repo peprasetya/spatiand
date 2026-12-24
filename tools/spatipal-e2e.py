@@ -3694,6 +3694,8 @@ def main():
             lock = f"/tmp/.X{shown.group(1)}-lock" if shown else ""
             left = bool(shown) and os.path.exists(lock) and open(lock).read().strip() == str(r["context"]["room"].pid)
             check(f"attach: the room's X server (:{shown.group(1) if shown else '?'}) left neither its lock nor its socket", bool(shown) and not left)
+            # Nor said, as it ended, that its source was not in the polling system (smithay's patch 0006).
+            check("attach: and nothing was said of its source as the room ended", "Failed to unregister source" not in r["room"])
         finally:
             stop_host("ash")
             if gmail:
