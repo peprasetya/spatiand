@@ -10,10 +10,16 @@ pub type Properties = BTreeMap<String, String>;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Node {
     pub properties: Properties,
-    /// Whether sound goes through it now. Told of streams alone, as is the next.
+    /// Whether sound goes through it now. Told of streams, and of devices where [`crate::Options::devices`] asks.
     pub running: bool,
-    /// Whether it is muted in the system's mixer: only where [`crate::Options::mutes`] asks for it.
+    /// Whether it is muted in the system's mixer: only where [`crate::Options::mutes`] or, for a device,
+    /// [`crate::Options::devices`] asks for it.
     pub muted: bool,
+    /// How loud a device is, as a mixer shows it: 1 is as loud as what is played. Only where
+    /// [`crate::Options::devices`] asks for it, and none where the device does not say.
+    pub volume: Option<f32>,
+    /// How many channels a device has, as told with that.
+    pub channels: usize,
 }
 
 impl Node {
@@ -38,14 +44,24 @@ impl Node {
         self.properties.get(key).map_or("", String::as_str)
     }
 
-    fn number<N: std::str::FromStr>(&self, key: &str) -> Option<N> {
+    pub(crate) fn number<N: std::str::FromStr>(&self, key: &str) -> Option<N> {
         self.properties.get(key)?.parse().ok()
+    }
+
+    /// An output or an input.
+    pub fn is_device(&self) -> bool {
+        is_device(self.class())
     }
 
     /// A stream of an application's, playing or recording.
     pub fn is_stream(&self) -> bool {
         is_stream(self.class())
     }
+}
+
+/// Whether applications can play into this, or record from it.
+pub(crate) fn is_device(class: &str) -> bool {
+    matches!(class, "Audio/Sink" | "Audio/Source" | "Audio/Source/Virtual")
 }
 
 pub(crate) fn is_stream(class: &str) -> bool {
@@ -62,6 +78,10 @@ pub struct Graph {
     pub links: BTreeMap<u32, (u32, u32)>,
     /// The programs whose streams do not say themselves which process they are of.
     pub clients: BTreeMap<u32, Properties>,
+    /// The output and the input that the session manager gives whoever asks for none, by their names; empty where there
+    /// is none.
+    pub default_output: String,
+    pub default_input: String,
 }
 
 impl Graph {
@@ -88,7 +108,7 @@ impl Graph {
 
     /// The device of this name, and its id.
     pub fn device(&self, name: &str) -> Option<(u32, &Node)> {
-        let is = |node: &Node| node.name() == name && matches!(node.class(), "Audio/Sink" | "Audio/Source");
+        let is = |node: &Node| node.name() == name && is_device(node.class());
         self.nodes.iter().find(|(_, node)| is(node)).map(|(id, node)| (*id, node))
     }
 }

@@ -149,7 +149,25 @@ pub struct pw_node_methods {
     pub version: u32,
     pub add_listener: unsafe extern "C" fn(*mut c_void, *mut spa_hook, *const pw_node_events, *mut c_void) -> c_int,
     pub subscribe_params: unsafe extern "C" fn(*mut c_void, *mut u32, u32) -> c_int,
+    pub enum_params: unsafe extern "C" fn(*mut c_void, c_int, u32, u32, u32, *const spa_pod) -> c_int,
+    pub set_param: unsafe extern "C" fn(*mut c_void, u32, u32, *const spa_pod) -> c_int,
 }
+
+#[repr(C)]
+pub struct pw_device_info {
+    pub id: u32,
+    pub change_mask: u64,
+}
+pub const DEVICE_CHANGED_PARAMS: u64 = 1 << 1;
+
+/// A sound card's. Its methods are, as far as here, a node's.
+#[repr(C)]
+pub struct pw_device_events {
+    pub version: u32,
+    pub info: Option<unsafe extern "C" fn(*mut c_void, *const pw_device_info)>,
+    pub param: Option<unsafe extern "C" fn(*mut c_void, c_int, u32, u32, u32, *const spa_pod)>,
+}
+pub type pw_device_methods = pw_node_methods;
 
 #[repr(C)]
 pub struct pw_client_info {
@@ -255,7 +273,7 @@ pub struct pw_stream_events {
 macro_rules! shared {
     ($($name:ident),*) => { $(unsafe impl Sync for $name {})* };
 }
-shared!(pw_core_events, pw_registry_events, pw_node_events, pw_client_events, pw_metadata_events, pw_stream_events);
+shared!(pw_device_events, pw_core_events, pw_registry_events, pw_node_events, pw_client_events, pw_metadata_events, pw_stream_events);
 
 pub const DIRECTION_INPUT: c_int = 0;
 pub const DIRECTION_OUTPUT: c_int = 1;

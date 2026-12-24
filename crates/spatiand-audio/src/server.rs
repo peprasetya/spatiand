@@ -341,6 +341,50 @@ impl Capture {
     }
 }
 
+/// What is recorded for a film of the room.
+pub enum Recorded<'a> {
+    /// What the default output is given, by everything that plays into it; and with another one as that is chosen.
+    Heard,
+    /// What is played into this sink, and nothing where it is not there.
+    Sink(&'a str),
+    /// The default input.
+    Microphone,
+}
+
+/// A sound being written into a ring, for as long as this is held.
+pub struct Track {
+    _recording: Stream,
+    /// Its connection, which is to outlast it.
+    _client: Arc<Client>,
+}
+
+impl Track {
+    /// In one channel or two, at the engine's rate. It goes on with the next PipeWire, where that is started again.
+    pub fn of(recorded: Recorded, channels: usize, ring: Arc<Ring>) -> Result<Track, String> {
+        spatiand_pipewire::usable()?;
+        Track::over(connection().ok_or("there is no thread for it")?, recorded, channels, ring)
+    }
+
+    fn over(client: Arc<Client>, recorded: Recorded, channels: usize, ring: Arc<Ring>) -> Result<Track, String> {
+        let layout = Layout::from_count(channels).ok_or_else(|| format!("nothing is recorded in {channels} channels"))?;
+        // By its name nobody takes it for another application that uses the microphone: [`crate::mic_use`].
+        let mut properties = vec![("node.name", "spatiand.recording"), ("media.name", "Spatiand recording"), ("node.latency", "960/48000")];
+        match recorded {
+            Recorded::Heard => properties.push(("stream.capture.sink", "true")),
+            Recorded::Sink(sink) => properties.extend([("stream.capture.sink", "true"), ("target.object", sink), ("node.dont-fallback", "true")]),
+            Recorded::Microphone => {}
+        }
+        let wish = Wish { name: "Spatiand recording", properties: &properties, rate: 48_000, positions: &positions(layout) };
+        let told = |now| {
+            if let State::Failed(why) = now {
+                log::warn!("recording: one of its sounds is not recorded: {why}");
+            }
+        };
+        let recording = client.records(&wish, move |sound: &[f32]| _ = ring.write(sound), told);
+        Ok(Track { _recording: recording, _client: client })
+    }
+}
+
 /// What the room's own recording of the microphone is called in the audio graph.
 const MICROPHONE: &str = "spatiand.microphone";
 
@@ -1058,6 +1102,58 @@ mod tests {
         for slot in [8, 9] {
             let (after, loud) = sounds(slot);
             assert!(after < 100 && loud >= 95, "window {slot}: heard after {after} ms, and {loud} ms of the first 100");
+        }
+    }
+
+    #[test]
+    fn a_films_sound_is_written_as_it_is_heard_and_again_when_pipewire_is_back() {
+        let Some(mut made) = PipeWire::made_up() else { return };
+        let client = Arc::new(Client::start(made.options()).expect("a thread"));
+        let mut at = 0u32;
+        let plays = move |out: &mut [f32]| {
+            for frame in out.chunks_exact_mut(2) {
+                at = at % 100_000 + 1;
+                (frame[0], frame[1]) = (at as f32 / 131_072.0, -(at as f32) / 131_072.0);
+            }
+        };
+        let properties = [("node.name", "film"), ("node.autoconnect", "false")];
+        let _film = client.plays(&Wish { name: "film", properties: &properties, rate: 48_000, positions: &positions(Layout::Stereo) }, plays, |_| {});
+        let ring = Arc::new(Ring::of(96_000, 2));
+        let track = Track::over(client.clone(), Recorded::Sink("speaker"), 2, ring.clone()).expect("a track");
+        for _ in 0..2 {
+            // As the session manager joins them: into the output, and from what that is given.
+            for side in ["FL", "FR"] {
+                made.join(&format!("film:output_{side}"), &format!("speaker:playback_{side}"));
+                made.join(&format!("speaker:monitor_{side}"), &format!("spatiand.recording:input_{side}"));
+            }
+            let end = std::time::Instant::now() + LONG;
+            let (mut whole, mut last) = (0, 0i64);
+            let mut frames = vec![0.0; 960];
+            while whole < 24_000 {
+                assert!(std::time::Instant::now() < end, "{whole} frames of it are recorded");
+                if ring.available() < frames.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                ring.read(&mut frames);
+                for frame in frames.chunks_exact(2) {
+                    let is = (frame[0] * 131_072.0).round() as i64;
+                    // Joined one side after the other: whole from where both are.
+                    whole = if is > 0 && is == last % 100_000 + 1 && frame[1] == -frame[0] { whole + 1 } else { 0 };
+                    last = is;
+                }
+            }
+            made.stop();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            ring.clear();
+            made.start();
+        }
+        drop(track);
+        // Its ring is let go of with it, once the connection has ended it.
+        let end = std::time::Instant::now() + LONG;
+        while Arc::strong_count(&ring) > 1 {
+            assert!(std::time::Instant::now() < end, "it is still held");
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 

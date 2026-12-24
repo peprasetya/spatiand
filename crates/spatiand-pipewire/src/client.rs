@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::abi::{self, call, pw_context, pw_loop, spa_hook, spa_interface, spa_pod, Library};
-use crate::graph::{is_stream, Graph, Node, Properties};
+use crate::graph::{is_device, is_stream, Graph, Node, Properties};
 use crate::pod;
 use crate::stream::{Fills, Kept, Made, News, Sample, State, Stream, Wish};
 
@@ -23,8 +23,11 @@ pub struct Options {
     pub properties: Vec<(String, String)>,
     /// What each of its streams says of itself, where its own wish says nothing else.
     pub streams: Vec<(String, String)>,
-    /// Whether [`Node::muted`] is told.
+    /// Whether [`Node::muted`] is told of streams.
     pub mutes: bool,
+    /// Whether outputs and inputs say all there is of them, how loud they are among that, and can be set
+    /// ([`Hands::set_volume`]).
+    pub devices: bool,
 }
 
 /// A connection to PipeWire, for as long as this or anything made with it is held, whether there is a PipeWire
@@ -147,13 +150,36 @@ impl Hands<'_> {
         unsafe { connection.move_to(stream, serial) }
     }
 
+    /// Have this output or input so loud, as a mixer shows it: every channel of it.
+    pub fn set_volume(&mut self, node: u32, volume: f32) -> bool {
+        self.set_level(node, Some(volume), None)
+    }
+
+    pub fn set_muted(&mut self, node: u32, muted: bool) -> bool {
+        self.set_level(node, None, Some(muted))
+    }
+
+    fn set_level(&mut self, node: u32, volume: Option<f32>, muted: Option<bool>) -> bool {
+        let Some(connection) = self.connection.as_deref_mut() else { return false };
+        // SAFETY: as above.
+        unsafe { connection.set_level(node, volume, muted) }
+    }
+
+    /// Have the session manager give this output or input to whoever asks for none, now and when it is started again;
+    /// what plays or records there already is moved by it. False where there is none to tell.
+    pub fn choose(&mut self, node: &Node) -> bool {
+        let Some(connection) = self.connection.as_deref_mut() else { return false };
+        // SAFETY: as above.
+        unsafe { connection.choose(node) }
+    }
+
     /// Tell the client this stream is of that something is the matter with it, as a session manager does.
     #[cfg(test)]
     pub fn complain(&mut self, stream: u32, client: u32, why: &CStr) {
         let Some(connection) = self.connection.as_deref_mut() else { return };
         // SAFETY: as above.
         unsafe {
-            connection.bind(client, CLIENT, false);
+            connection.bind(client, CLIENT, None);
             call!(connection.bound[&client].proxy => abi::pw_client_methods, error, stream, -libc::ENOENT, why.as_ptr());
         }
     }
@@ -283,7 +309,7 @@ impl Thread {
     fn hear(&mut self) -> Result<(), String> {
         let Some(connection) = self.connection.as_mut() else { return Ok(()) };
         // SAFETY: on its thread.
-        if unsafe { connection.hear(self.options.mutes) }? {
+        if unsafe { connection.hear(&self.options) }? {
             (self.tried, self.complained, self.door) = (0, false, None);
         }
         for wanted in self.streams.values_mut() {
@@ -507,7 +533,13 @@ enum Said {
     Gone(u32),
     /// Whether a stream runs, and what it says of itself, as far as this says.
     Node { id: u32, running: Option<bool>, properties: Option<Properties> },
-    Muted(u32, bool),
+    Level(u32, pod::Level),
+    /// A sound card has other ways than before, by its id, or says other things of them.
+    Ways(u32),
+    /// The way in use to or from one of a sound card's devices, by the card's id: its number, the device's, how loud.
+    Way(u32, (u32, u32, pod::Level)),
+    /// What the session manager says under this key, if anything.
+    Says(String, Option<String>),
     Client(u32, Properties),
 }
 
@@ -544,9 +576,14 @@ struct Connection {
     heard: *mut Heard,
     bound: BTreeMap<u32, Bound>,
     /// The session manager's, by its id: where it is told what goes where.
-    metadata: Option<(u32, *mut spa_interface)>,
+    metadata: Option<(u32, *mut spa_interface, Hook)>,
     /// What it was asked for, by stream.
     asked: BTreeMap<u32, u64>,
+    /// How loud each node says that it is; and, of a sound card's, each device's way by the numbers of the card and of the
+    /// device. That is what is set, and heard, where a node has one.
+    levels: BTreeMap<u32, pod::Level>,
+    ways: BTreeMap<(u32, u32), (u32, pod::Level)>,
+    cards: BTreeMap<u32, (u32, u32)>,
     /// Whether PipeWire has answered. A socket can be there without one.
     met: bool,
     graph: Graph,
@@ -583,6 +620,8 @@ static CORE_EVENTS: abi::pw_core_events = abi::pw_core_events {
 };
 static REGISTRY_EVENTS: abi::pw_registry_events = abi::pw_registry_events { version: 0, global: Some(on_global), global_remove: Some(on_gone) };
 static NODE_EVENTS: abi::pw_node_events = abi::pw_node_events { version: 0, info: Some(on_node), param: Some(on_param) };
+static DEVICE_EVENTS: abi::pw_device_events = abi::pw_device_events { version: 0, info: Some(on_card), param: Some(on_way) };
+static METADATA_EVENTS: abi::pw_metadata_events = abi::pw_metadata_events { version: 0, property: Some(on_property) };
 static CLIENT_EVENTS: abi::pw_client_events = abi::pw_client_events { version: 0, info: Some(on_client), permissions: std::ptr::null() };
 
 impl Connection {
@@ -651,6 +690,9 @@ impl Connection {
             bound: BTreeMap::new(),
             metadata: None,
             asked: BTreeMap::new(),
+            levels: BTreeMap::new(),
+            ways: BTreeMap::new(),
+            cards: BTreeMap::new(),
             met: false,
             graph: Graph::default(),
             settled: false,
@@ -670,7 +712,7 @@ impl Connection {
     }
 
     /// What PipeWire has said since the last time, taken in. Whether it is met with this, or why it has gone.
-    unsafe fn hear(&mut self, mutes: bool) -> Result<bool, String> {
+    unsafe fn hear(&mut self, options: &Options) -> Result<bool, String> {
         let done = call!((*self.looped).control => abi::spa_loop_control_methods, iterate, 0);
         if done < 0 && done != -libc::EINTR {
             return Err(std::io::Error::from_raw_os_error(-done).to_string());
@@ -693,14 +735,40 @@ impl Connection {
                     false => (self.settled, self.changed) = (true, true),
                 },
                 Said::Done(_) => {}
-                Said::New { id, kind, properties } => self.new_there(id, &kind, properties, mutes),
+                Said::New { id, kind, properties } => self.new_there(id, &kind, properties, options),
                 Said::Gone(id) => self.gone(id),
                 Said::Node { id, running, properties } => self.node(id, running, properties),
-                Said::Muted(id, muted) => {
-                    if let Some(node) = self.graph.nodes.get_mut(&id).filter(|node| node.muted != muted) {
-                        node.muted = muted;
-                        self.changed = true;
+                Said::Level(id, level) => {
+                    if self.bound.contains_key(&id) {
+                        let level = self.levels.entry(id).or_default().and(level);
+                        self.levels.insert(id, level);
+                        self.level(id);
                     }
+                }
+                Said::Ways(card) => {
+                    if let Some(bound) = self.bound.get(&card) {
+                        call!(bound.proxy => abi::pw_device_methods, enum_params, 0, pod::ROUTE, 0, abi::ANY, std::ptr::null());
+                        self.more = true;
+                    }
+                }
+                Said::Way(card, (index, device, level)) => {
+                    if self.bound.contains_key(&card) {
+                        let level = self.ways.get(&(card, device)).map_or(level.clone(), |(_, before)| before.and(level));
+                        self.ways.insert((card, device), (index, level));
+                        let behind = |node: &Node| way_of(node) == Some((card, device));
+                        let nodes: Vec<u32> = self.graph.nodes.iter().filter(|(_, node)| behind(node)).map(|(id, _)| *id).collect();
+                        nodes.into_iter().for_each(|id| self.level(id));
+                    }
+                }
+                Said::Says(key, value) => {
+                    let place = match &*key {
+                        "default.audio.sink" => &mut self.graph.default_output,
+                        "default.audio.source" => &mut self.graph.default_input,
+                        _ => continue,
+                    };
+                    let name = value.as_deref().and_then(name_in).unwrap_or_default();
+                    self.changed |= *place != name;
+                    *place = name;
                 }
                 Said::Client(id, properties) => {
                     self.graph.clients.insert(id, properties);
@@ -711,11 +779,13 @@ impl Connection {
         Ok(met)
     }
 
-    unsafe fn new_there(&mut self, id: u32, kind: &str, properties: Properties, mutes: bool) {
+    unsafe fn new_there(&mut self, id: u32, kind: &str, properties: Properties, options: &Options) {
         let says = |key: &str| properties.get(key).map_or("", String::as_str);
         match kind {
             // It says of itself all there is to say once it is asked: only then is it in the graph.
-            NODE if is_stream(says("media.class")) => self.bind(id, NODE, mutes),
+            NODE if is_stream(says("media.class")) => self.bind(id, NODE, options.mutes.then_some(pod::PROPS)),
+            NODE if options.devices && is_device(says("media.class")) => self.bind(id, NODE, Some(pod::PROPS)),
+            DEVICE if options.devices && says("media.class") == "Audio/Device" => self.bind(id, DEVICE, None),
             NODE => {
                 self.graph.nodes.insert(id, Node { properties, ..Node::default() });
                 self.changed = true;
@@ -729,7 +799,10 @@ impl Connection {
             METADATA if says("metadata.name") == "default" && self.metadata.is_none() => {
                 let proxy = call!(self.registry => abi::pw_registry_methods, bind, id, METADATA_NAME.as_ptr(), abi::VERSION, 0);
                 if !proxy.is_null() {
-                    self.metadata = Some((id, proxy));
+                    let hook = Hook::new();
+                    call!(proxy => abi::pw_metadata_methods, add_listener, hook.0, &METADATA_EVENTS, self.heard.cast());
+                    self.metadata = Some((id, proxy, hook));
+                    self.more = true;
                     // Whoever wanted something moved could not have it.
                     self.changed = true;
                 }
@@ -738,20 +811,26 @@ impl Connection {
         }
     }
 
-    unsafe fn bind(&mut self, id: u32, kind: &str, mutes: bool) {
-        let name = if kind == NODE { NODE_NAME } else { CLIENT_NAME };
+    /// Have it tell of itself, and of this parameter.
+    unsafe fn bind(&mut self, id: u32, kind: &str, parameter: Option<u32>) {
+        let name = match kind {
+            NODE => NODE_NAME,
+            DEVICE => DEVICE_NAME,
+            _ => CLIENT_NAME,
+        };
         let proxy = call!(self.registry => abi::pw_registry_methods, bind, id, name.as_ptr(), abi::VERSION, 0);
         if proxy.is_null() {
             return;
         }
         let (hook, about) = (Hook::new(), Box::into_raw(Box::new(About { id, heard: self.heard })));
-        if kind == NODE {
-            call!(proxy => abi::pw_node_methods, add_listener, hook.0, &NODE_EVENTS, about.cast());
-            if mutes {
-                call!(proxy => abi::pw_node_methods, subscribe_params, &mut { pod::PROPS }, 1);
-            }
-        } else {
-            call!(proxy => abi::pw_client_methods, add_listener, hook.0, &CLIENT_EVENTS, about.cast());
+        match kind {
+            NODE => _ = call!(proxy => abi::pw_node_methods, add_listener, hook.0, &NODE_EVENTS, about.cast()),
+            // They differ in what they are called with, which is a pointer to either.
+            DEVICE => _ = call!(proxy => abi::pw_device_methods, add_listener, hook.0, (&DEVICE_EVENTS as *const abi::pw_device_events).cast(), about.cast()),
+            _ => _ = call!(proxy => abi::pw_client_methods, add_listener, hook.0, &CLIENT_EVENTS, about.cast()),
+        }
+        if let Some(mut parameter) = parameter {
+            call!(proxy => abi::pw_node_methods, subscribe_params, &mut parameter, 1);
         }
         self.more = true;
         if let Some(before) = self.bound.insert(id, Bound { proxy, _hook: hook, about }) {
@@ -770,11 +849,52 @@ impl Connection {
         node.running = running.unwrap_or(node.running);
         node.properties = properties.unwrap_or_else(|| std::mem::take(&mut node.properties));
         self.changed |= *node != before;
+        let node = node.clone();
+        if let Some(card) = way_of(&node) {
+            self.cards.insert(id, card);
+        }
+        self.level(id);
         // One that does not say which process it is of names its connection, which does.
         let client = node.client().filter(|client| !node.properties.contains_key("application.process.id") && !self.bound.contains_key(client));
         if let Some(client) = client {
-            self.bind(client, CLIENT, false);
+            self.bind(client, CLIENT, None);
         }
+    }
+
+    /// How loud a node is by all that has been heard.
+    fn level(&mut self, id: u32) {
+        let Some(node) = self.graph.nodes.get_mut(&id) else { return };
+        let own = self.levels.get(&id);
+        let level = way_of(node).and_then(|way| self.ways.get(&way)).map(|(_, level)| level).filter(|level| !level.volumes.is_empty()).or(own);
+        let Some(level) = level else { return };
+        let (muted, volume) = (level.muted.unwrap_or(false), level.volumes.first().filter(|_| node.is_device()).map(|volume| volume.max(0.0).cbrt()));
+        let now = (muted, volume, volume.map_or(0, |_| level.volumes.len()));
+        self.changed |= (node.muted, node.volume, node.channels) != now;
+        (node.muted, node.volume, node.channels) = now;
+    }
+
+    unsafe fn set_level(&mut self, id: u32, volume: Option<f32>, muted: Option<bool>) -> bool {
+        let Some(own) = self.bound.get(&id) else { return false };
+        let way = self.cards.get(&id).and_then(|way| Some((self.bound.get(&way.0)?, way.1, self.ways.get(way)?)));
+        let Some(before) = way.map(|(_, _, (_, level))| level).or(self.levels.get(&id)) else { return false };
+        let channels = before.volumes.len();
+        let level = pod::Level { muted, volumes: volume.map_or(vec![], |volume| vec![volume.max(0.0).powi(3); channels]) };
+        if volume.is_some() && channels == 0 {
+            return false;
+        }
+        let set = |proxy, parameter, said: Vec<u64>| call!(proxy => abi::pw_node_methods, set_param, parameter, 0, said.as_ptr().cast()) >= 0;
+        match way {
+            Some((card, device, (index, _))) => set(card.proxy, pod::ROUTE, level.for_a_way(*index, device)),
+            None => set(own.proxy, pod::PROPS, level.for_a_node()),
+        }
+    }
+
+    unsafe fn choose(&mut self, node: &Node) -> bool {
+        let Some((_, metadata, _)) = &self.metadata else { return false };
+        let key = if node.class() == "Audio/Sink" { c"default.configured.audio.sink" } else { c"default.configured.audio.source" };
+        let name = node.name().replace('\\', "\\\\").replace('"', "\\\"");
+        let value = crate::stream::text(&format!("{{ \"name\": \"{name}\" }}"));
+        call!(*metadata => abi::pw_metadata_methods, set_property, 0, key.as_ptr(), c"Spa:String:JSON".as_ptr(), value.as_ptr()) >= 0
     }
 
     unsafe fn gone(&mut self, id: u32) {
@@ -782,8 +902,12 @@ impl Connection {
             bound.end(self.library);
         }
         self.asked.remove(&id);
-        if let Some((_, metadata)) = self.metadata.take_if(|(is, _)| *is == id) {
+        self.levels.remove(&id);
+        self.cards.remove(&id);
+        self.ways.retain(|(card, _), _| *card != id);
+        if let Some((_, metadata, _hook)) = self.metadata.take_if(|(is, ..)| *is == id) {
             (self.library.pw_proxy_destroy)(metadata);
+            (self.graph.default_output, self.graph.default_input) = Default::default();
             // What one session manager was asked for the next has not heard of.
             self.asked.clear();
         }
@@ -792,7 +916,8 @@ impl Connection {
     }
 
     unsafe fn move_to(&mut self, stream: u32, serial: u64) -> bool {
-        let Some((_, metadata)) = self.metadata else { return false };
+        let Some((_, metadata, _)) = &self.metadata else { return false };
+        let metadata = *metadata;
         let set = |kind: *const c_char, value: *const c_char| call!(metadata => abi::pw_metadata_methods, set_property, stream, c"target.object".as_ptr(), kind, value);
         // What is said already is no news to anybody: it is taken back, and said again.
         if self.asked.insert(stream, serial) == Some(serial) {
@@ -807,7 +932,9 @@ impl Connection {
         for (_, bound) in std::mem::take(&mut self.bound) {
             bound.end(self.library);
         }
-        for proxy in [self.metadata.map_or(std::ptr::null_mut(), |(_, proxy)| proxy), self.registry] {
+        // Its hook goes after it.
+        let metadata = self.metadata.take();
+        for proxy in [metadata.as_ref().map_or(std::ptr::null_mut(), |(_, proxy, _)| *proxy), self.registry] {
             if !proxy.is_null() {
                 (self.library.pw_proxy_destroy)(proxy);
             }
@@ -822,6 +949,25 @@ impl Connection {
     }
 }
 
+/// The sound card and its device that a node is one end of, if it is.
+fn way_of(node: &Node) -> Option<(u32, u32)> {
+    Some((node.number("device.id")?, node.number("card.profile.device")?))
+}
+
+/// The name in what a default is said by: `{ "name": "alsa_output.speaker" }`, with whatever else.
+fn name_in(says: &str) -> Option<String> {
+    let after = &says[says.find("\"name\"")? + 6..];
+    let mut rest = after[after.find('"')? + 1..].chars();
+    let mut name = String::new();
+    loop {
+        match rest.next()? {
+            '"' => return Some(name),
+            '\\' => name.push(rest.next()?),
+            c => name.push(c),
+        }
+    }
+}
+
 impl Bound {
     unsafe fn end(self, library: &Library) {
         (library.pw_proxy_destroy)(self.proxy);
@@ -831,9 +977,11 @@ impl Bound {
 
 const NODE: &str = "PipeWire:Interface:Node";
 const CLIENT: &str = "PipeWire:Interface:Client";
+const DEVICE: &str = "PipeWire:Interface:Device";
 const LINK: &str = "PipeWire:Interface:Link";
 const METADATA: &str = "PipeWire:Interface:Metadata";
 const NODE_NAME: &CStr = c"PipeWire:Interface:Node";
+const DEVICE_NAME: &CStr = c"PipeWire:Interface:Device";
 const CLIENT_NAME: &CStr = c"PipeWire:Interface:Client";
 const METADATA_NAME: &CStr = c"PipeWire:Interface:Metadata";
 
@@ -881,9 +1029,33 @@ unsafe extern "C" fn on_node(about: *mut c_void, info: *const abi::pw_node_info)
 
 unsafe extern "C" fn on_param(about: *mut c_void, _: c_int, id: u32, _: u32, _: u32, param: *const spa_pod) {
     let about = &*(about as *const About);
-    if let (pod::PROPS, Some(muted)) = (id, pod::muted(param)) {
-        say(about.heard.cast(), Said::Muted(about.id, muted));
+    if id == pod::PROPS {
+        say(about.heard.cast(), Said::Level(about.id, pod::level(param)));
     }
+}
+
+/// It is asked for its ways each time it says that they have changed. Subscribed to them, one that is a session manager's
+/// (as every sound card is) tells of the first and not of what changes: found with one that is made up, in 1.6.2 and in
+/// 0.3.48.
+unsafe extern "C" fn on_card(about: *mut c_void, info: *const abi::pw_device_info) {
+    let about = &*(about as *const About);
+    if (*info).change_mask & abi::DEVICE_CHANGED_PARAMS != 0 {
+        say(about.heard.cast(), Said::Ways(about.id));
+    }
+}
+
+unsafe extern "C" fn on_way(about: *mut c_void, _: c_int, id: u32, _: u32, _: u32, param: *const spa_pod) {
+    let about = &*(about as *const About);
+    if let (pod::ROUTE, Some(way)) = (id, pod::way(param)) {
+        say(about.heard.cast(), Said::Way(about.id, way));
+    }
+}
+
+unsafe extern "C" fn on_property(heard: *mut c_void, subject: u32, key: *const c_char, _: *const c_char, value: *const c_char) -> c_int {
+    if let (0, Some(key)) = (subject, abi::text(key)) {
+        say(heard, Said::Says(key, abi::text(value)));
+    }
+    0
 }
 
 unsafe extern "C" fn on_client(about: *mut c_void, info: *const abi::pw_client_info) {

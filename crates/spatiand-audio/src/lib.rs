@@ -23,6 +23,8 @@ pub mod ears;
 pub mod head;
 pub mod hrtf;
 #[cfg(all(feature = "server", target_os = "linux"))]
+pub mod devices;
+#[cfg(all(feature = "server", target_os = "linux"))]
 pub mod mic_use;
 /// The same on the Mac, by CoreAudio; see the file. (Android's is Java's: `MicUse.java`.)
 #[cfg(all(feature = "server", target_os = "macos"))]

@@ -355,6 +355,8 @@ fn a_sound_made_in_pieces_is_heard_whole_and_when_it_was_said_to_be() {
     let voice = [("node.name", "voice"), ("node.latency", "480/48000")];
     let _voice = client.plays_in_pieces("voice", &wish("voice", &voice, &[position::MONO]), 480, Duration::from_millis(40), writes, |_| {}).expect("a thread");
     let mut next = 1;
+    // 0.3.48 has an output play for a cycle or a few before it runs what the output plays into, and that much is lost.
+    let loses = usable().unwrap().starts_with("0.3.");
     for round in 0..3 {
         // Joined still, in the second.
         if round != 1 {
@@ -363,10 +365,16 @@ fn a_sound_made_in_pieces_is_heard_whole_and_when_it_was_said_to_be() {
         gives.send(150).unwrap();
         let all = next + 150 * 480;
         let mut late = Vec::new();
+        let mut begins = true;
         while next < all {
             let (now, sound) = heard.recv_timeout(LONG).expect("it is heard");
             for (place, sample) in sound.iter().enumerate().filter(|(_, sample)| **sample != 0.0) {
-                assert_eq!((sample * (1 << 24) as f32) as usize, next, "in round {round}");
+                let is = (sample * (1 << 24) as f32) as usize;
+                if std::mem::take(&mut begins) && loses && is > next && is < next + 4096 {
+                    println!("round {round}: {} frames of its beginning are lost", is - next);
+                    next = is;
+                }
+                assert_eq!(is, next, "in round {round}");
                 if let Some((_, said)) = said.lock().unwrap().iter().find(|(first, _)| *first == next) {
                     // The sound card would have it this much later than it was said to be taken.
                     let heard = now + Duration::from_secs_f64(place as f64 / 48_000.0);
@@ -376,7 +384,7 @@ fn a_sound_made_in_pieces_is_heard_whole_and_when_it_was_said_to_be() {
             }
         }
         // Not the first tenth of a second, when the output wakes.
-        late.drain(..10);
+        late.drain(..late.len() - 140);
         late.sort_by(f64::total_cmp);
         println!("round {round}: {:.1} ms after it was said to be taken, {:.1} at the least and {:.1} at the most", late[70], late[0], late[late.len() - 1]);
         assert!(late[late.len() - 14] - late[14] < 12.0, "{late:?}");
@@ -390,4 +398,55 @@ fn a_sound_made_in_pieces_is_heard_whole_and_when_it_was_said_to_be() {
     }
     // Whoever gives the sound is told by its own that there is no more.
     drop(gives);
+}
+
+/// The outputs and inputs there are, how loud, and which is the default one: told as it changes, and set.
+#[test]
+fn a_device_is_told_of_with_its_volume_and_is_set_and_chosen() {
+    let Some(made) = PipeWire::made_up() else { return };
+    type Asked = Box<dyn FnOnce(&Graph, &mut Hands) + Send>;
+    let asked = Arc::new(Mutex::new(Vec::<Asked>::new()));
+    let (says, told) = channel();
+    let does = asked.clone();
+    let watching = Client::watching(Options { devices: true, mutes: false, ..made.options() }, move |graph, hands| {
+        let Some(graph) = graph else { return };
+        does.lock().unwrap().drain(..).for_each(|ask| ask(graph, hands));
+        let _ = says.send(graph.clone());
+    })
+    .expect("a thread");
+    let ask = |asks: Asked| {
+        asked.lock().unwrap().push(asks);
+        watching.look_again();
+    };
+    let speaker = |graph: &Graph| graph.device("speaker").map(|(id, node)| (id, node.clone()));
+    let now = until(&told, "the output", |graph| speaker(graph).is_some_and(|(_, node)| node.volume.is_some()));
+    let (id, node) = speaker(&now).unwrap();
+    assert_eq!((node.volume, node.muted, node.channels), (Some(1.0), false, 2));
+    // Set here, as a mixer shows it, and by another program, which says it as it is.
+    ask(Box::new(move |_, hands| assert!(hands.set_volume(id, 0.5) && hands.set_muted(id, true))));
+    until(&told, "that it is at half, and muted", |graph| speaker(graph).is_some_and(|(_, node)| node.volume.is_some_and(|volume| (volume - 0.5).abs() < 1e-4) && node.muted));
+    let other = made.run("pw-cli").args(["set-param", &id.to_string(), "Props", "{ mute: false, channelVolumes: [ 0.027, 0.027 ] }"]).status().unwrap();
+    assert!(other.success());
+    until(&told, "that it is at 30 %", |graph| speaker(graph).is_some_and(|(_, node)| node.volume.is_some_and(|volume| (volume - 0.3).abs() < 1e-4) && !node.muted));
+    // The session manager says which is the default one. Here there is none, and it is said for it.
+    let says = |key: &str, value: &str| assert!(made.run("pw-metadata").args(["0", key, value, "Spa:String:JSON"]).status().unwrap().success());
+    says("default.audio.sink", "{ \"name\": \"speaker\" }");
+    says("default.audio.source", "{\"name\":\"a \\\"mic\\\"\"}");
+    until(&told, "the default ones", |graph| graph.default_output == "speaker" && graph.default_input == "a \"mic\"");
+    ask(Box::new(|graph, hands| assert!(hands.choose(graph.device("speaker").unwrap().1))));
+    let until_said = Instant::now() + LONG;
+    loop {
+        let said = made.run("pw-metadata").arg("0").stdout(Stdio::piped()).output().unwrap();
+        if String::from_utf8_lossy(&said.stdout).contains("key:'default.configured.audio.sink' value:'{ \"name\": \"speaker\" }' type:'Spa:String:JSON'") {
+            break;
+        }
+        assert!(Instant::now() < until_said, "{}", String::from_utf8_lossy(&said.stdout));
+    }
+    // What comes is told of as it does, with nobody asking.
+    let mic = [("media.class", "Audio/Source"), ("node.name", "mic")];
+    let client = Client::start(made.options()).expect("a thread");
+    let mic = client.plays(&wish("mic", &mic, &[position::MONO]), |out: &mut [f32]| out.fill(0.0), |_| {});
+    until(&told, "an input that has come", |graph| graph.device("mic").is_some());
+    drop(mic);
+    until(&told, "that it has gone", |graph| graph.device("mic").is_none());
 }

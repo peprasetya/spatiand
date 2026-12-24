@@ -29,9 +29,7 @@
 //! recording the sound card's clock and the frame clock drift apart by a few tens of
 //! milliseconds an hour, which nobody editing a video will find.
 
-use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,6 +41,7 @@ use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Bind, Frame, Renderer};
 use smithay::utils::{Physical, Size, Transform};
 use spatiand_audio::ring::Ring;
+use spatiand_audio::server::{Recorded, Track};
 use spatiand_video::record::{AudioTrack, VideoEncoder, VideoSettings, Writer};
 
 /// Pictures a second. A video's rate, not the glasses': every other frame at 72 Hz, so the
@@ -127,7 +126,8 @@ pub struct Recorder {
     next_due: Instant,
     frames: u64,
     skipped: u64,
-    captures: Vec<Child>,
+    /// Its sounds, for as long as they are recorded.
+    _tracks: Vec<Track>,
     /// Why the recorder's thread ended before it was stopped (the storage full), when it has.
     failed: Arc<Mutex<Option<String>>>,
 }
@@ -190,7 +190,7 @@ impl Recorder {
 
         let rate = crate::audio::RATE;
         let ring = |channels: usize| Arc::new(Ring::of(rate as usize * RING_SECONDS, channels));
-        let mut captures = Vec::new();
+        let mut tracks = Vec::new();
         let mut sources = Vec::new();
 
         if let Some(sink) = &window {
@@ -198,9 +198,9 @@ impl Recorder {
             match sink
                 .as_deref()
                 .ok_or_else(|| "it has no sink of its own".to_string())
-                .and_then(|sink| capture(sink, true, 2, Arc::clone(&own)))
+                .and_then(|sink| Track::of(Recorded::Sink(sink), 2, Arc::clone(&own)))
             {
-                Ok(child) => captures.push(child),
+                Ok(track) => tracks.push(track),
                 Err(e) => log::warn!("recording: the window's sound track will be silent ({e})"),
             }
             sources.push(Source {
@@ -213,8 +213,8 @@ impl Recorder {
         // What you heard: the output device's own input, which is every placed window and
         // everything that went to the output straight. Captured from the default sink's monitor.
         let heard = ring(2);
-        match default_sink().and_then(|sink| capture(&sink, true, 2, Arc::clone(&heard))) {
-            Ok(child) => captures.push(child),
+        match Track::of(Recorded::Heard, 2, Arc::clone(&heard)) {
+            Ok(track) => tracks.push(track),
             Err(e) => log::warn!("recording: the stereo track will be silent ({e})"),
         }
         sources.push(Source {
@@ -235,10 +235,10 @@ impl Recorder {
             ring: surround,
         });
 
-        let mic_channels = default_source_channels().unwrap_or(1).clamp(1, 2);
+        let mic_channels = spatiand_audio::devices::devices().and_then(|devices| devices.now().input_channels).unwrap_or(1).clamp(1, 2);
         let mic = ring(mic_channels);
-        match default_source().and_then(|source| capture(&source, false, mic_channels, Arc::clone(&mic))) {
-            Ok(child) => captures.push(child),
+        match Track::of(Recorded::Microphone, mic_channels, Arc::clone(&mic)) {
+            Ok(track) => tracks.push(track),
             Err(e) => log::warn!("recording: the microphone track will be silent ({e})"),
         }
         sources.push(Source {
@@ -249,7 +249,7 @@ impl Recorder {
         });
         }
 
-        let tracks: Vec<AudioTrack> = sources
+        let sounds: Vec<AudioTrack> = sources
             .iter()
             .map(|s| AudioTrack {
                 title: s.title.into(),
@@ -258,14 +258,12 @@ impl Recorder {
                 rate,
             })
             .collect();
-        // From here a failure has something to undo: the captures are running and the sound
-        // has been told a recording is on, and what stops them is `Drop for Recorder`, of a
-        // recorder that does not exist yet. A `Child` let go of is not killed, so a folder
-        // that cannot be written to left two `pw-record`s behind at every attempt.
-        let writer = match Writer::create(&path, "Spatiand", &encoder, &tracks) {
+        // From here a failure has something to undo: the sound has been told a recording is on.
+        // (Its tracks end as they are let go of.)
+        let writer = match Writer::create(&path, "Spatiand", &encoder, &sounds) {
             Ok(writer) => writer,
             Err(e) => {
-                abandon(&mut captures, audio);
+                audio.record(None);
                 return Err(e.to_string());
             }
         };
@@ -297,7 +295,7 @@ impl Recorder {
                 }
             });
         if let Err(e) = thread {
-            abandon(&mut captures, audio);
+            audio.record(None);
             return Err(format!("could not start the recorder: {e}"));
         }
 
@@ -312,7 +310,7 @@ impl Recorder {
             next_due: started,
             frames: 0,
             skipped: 0,
-            captures,
+            _tracks: tracks,
             failed,
         })
     }
@@ -377,22 +375,8 @@ impl Recorder {
     }
 }
 
-/// Undo what [`Recorder::start`] had set going when it could not finish: the same as `stop`
-/// and `Drop` do for a recording that did start.
-fn abandon(captures: &mut Vec<Child>, audio: &crate::audio::Audio) {
-    audio.record(None);
-    for child in captures {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
 impl Drop for Recorder {
     fn drop(&mut self) {
-        for child in &mut self.captures {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
         let _ = self.to_thread.send(Message::Stop);
     }
 }
@@ -528,85 +512,6 @@ fn record(
     Ok(ended)
 }
 
-/// Capture `target` into `ring` as float samples, with `pw-record`. `monitor` records what a
-/// sink is playing rather than a source.
-fn capture(target: &str, monitor: bool, channels: usize, ring: Arc<Ring>) -> Result<Child, String> {
-    let mut command = Command::new("pw-record");
-    command.args(spatiand_platform::pipewire::raw("pw-record")).args([
-        "--format",
-        "f32",
-        "--rate",
-        &crate::audio::RATE.to_string(),
-        "--channels",
-        &channels.to_string(),
-        "--latency",
-        "20ms",
-        "--target",
-        target,
-    ]);
-    if monitor {
-        command.args(["-P", "{ stream.capture.sink = true media.name = \"Spatiand recording\" }"]);
-    } else {
-        command.args(["-P", "{ media.name = \"Spatiand recording\" }"]);
-    }
-    let mut child = command
-        .arg("-")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("could not start pw-record: {e}"))?;
-    let mut out = child.stdout.take().ok_or("pw-record has no output")?;
-    std::thread::Builder::new()
-        .name("recording-sound".into())
-        .spawn(move || {
-            let mut bytes = vec![0u8; 4 * channels * 480];
-            let mut samples = vec![0f32; channels * 480];
-            while out.read_exact(&mut bytes).is_ok() {
-                for (s, b) in samples.iter_mut().zip(bytes.chunks_exact(4)) {
-                    *s = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                }
-                ring.write(&samples);
-            }
-        })
-        .map_err(|e| format!("could not read pw-record: {e}"))?;
-    Ok(child)
-}
-
-fn pactl(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("pactl")
-        .args(args)
-        .output()
-        .map_err(|e| format!("could not ask pactl: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("pactl {} failed", args.join(" ")));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-fn default_sink() -> Result<String, String> {
-    pactl(&["get-default-sink"])
-}
-
-fn default_source() -> Result<String, String> {
-    pactl(&["get-default-source"])
-}
-
-/// How many channels the default input has, from `pactl list sources short`, whose lines end
-/// `... float32le 2ch 48000Hz STATE`.
-fn default_source_channels() -> Option<usize> {
-    let name = default_source().ok()?;
-    let list = pactl(&["list", "sources", "short"]).ok()?;
-    channels_of(&list, &name)
-}
-
-fn channels_of(list: &str, name: &str) -> Option<usize> {
-    list.lines()
-        .find(|line| line.split_whitespace().nth(1) == Some(name))?
-        .split_whitespace()
-        .find_map(|word| word.strip_suffix("ch")?.parse().ok())
-}
-
 fn stamp() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -636,15 +541,6 @@ fn directory() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_microphones_channels_are_read_from_its_line() {
-        let list = "58\talsa_input.usb-mic\tPipeWire\ts16le 1ch 48000Hz\tSUSPENDED\n\
-                    61\talsa_loopback_device.internal\tPipeWire\tfloat32le 2ch 48000Hz\tRUNNING";
-        assert_eq!(channels_of(list, "alsa_loopback_device.internal"), Some(2));
-        assert_eq!(channels_of(list, "alsa_input.usb-mic"), Some(1));
-        assert_eq!(channels_of(list, "missing"), None);
-    }
 
     /// Others of the room's crates name the system's folders to the linker, and the room was once
     /// linked to the system's FFmpeg past the one its build was pointed at (`spatiand-ffmpeg`).

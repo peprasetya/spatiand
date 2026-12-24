@@ -91,6 +91,7 @@ impl PipeWire {
             // The session manager says how a stream's ports are to be. Here there is none.
             streams: vec![("adapter.auto-port-config".into(), "{ mode = dsp }".into())],
             mutes: true,
+            ..Options::default()
         }
     }
 
