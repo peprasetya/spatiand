@@ -353,8 +353,14 @@ model has the file's path, not its bytes. It sent the mail without the plan (abo
   key, a folder, nothing there and too large refused), and the rig's `attach` case: Gmail's own
   `send_message` (`google_made_up.py`, which now keeps a mail's attachments and refuses content that
   is not base64) sent "Lombok plan.pdf" of 601,303 bytes from the device's home on the yes, its
-  bytes in no request and no log; a key and a 30 MB film refused, nothing sent. **Not tried**: the
-  real Gmail -- whether it takes the attachment so (its schema says so; no account was used).
+  bytes in no request and no log; a key and a 30 MB film refused, nothing sent. Against hemera, one
+  run with qwen4:magnitude asked in words: it found Andi's address in his mail and put the plan in a
+  draft to him by its path (`attachments: Documents/Lombok plan.pdf`, shown so and agreed to), then
+  asked to send the draft, which waited for a second yes the run did not give; asked for the key and
+  the film it was refused, said why, and asked whether to send the film another way. (The made-up
+  Gmail kept no draft's attachments then, so that draft's bytes were not looked at; it keeps them
+  since, and sends a draft with them.) **Not tried**: the real Gmail -- whether it takes the
+  attachment so (its schema says so; no account was used).
 
 ### A service's own application, made by hand (2026-12-22)
 

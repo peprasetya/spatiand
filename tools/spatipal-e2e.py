@@ -3665,8 +3665,10 @@ def main():
                     print("      < " + g[:200].replace("\n", " "))
                 for answer in answers("attach"):
                     print("      > " + answer[:200].replace("\n", " "))
-                check(f"attach (real model): the plan went to Andi with its bytes, name and kind ({[(m['to'], [(f['filename'], f['mimeType'], len(f['bytes'])) for f in m['attachments']]) for m in sent]})",
-                      any(f["bytes"] == plan and f["filename"] == "Lombok plan.pdf" and f["mimeType"] == "application/pdf" for m in sent for f in m["attachments"]))
+                # (Sent, or put in a draft to Andi -- which waits for a second yes to go.)
+                kept = sent + [d for d in world.drafts if d["toRecipients"] == ["andi.wijaya@example.com"]]
+                check(f"attach (real model): the plan went to Andi, or into a draft to him, with its bytes, name and kind ({[(m.get('to', m.get('toRecipients')), [(f['filename'], f['mimeType'], len(f['bytes'])) for f in m['attachments']]) for m in kept]})",
+                      any(f["bytes"] == plan and f["filename"] == "Lombok plan.pdf" and f["mimeType"] == "application/pdf" for m in kept for f in m["attachments"]))
             else:
                 first = next((q for q in r["requests"] if q.get("stream") and q.get("svc_tools")), {})
                 offered = next((t["function"] for t in first.get("svc_tools", []) if t["function"]["name"] == "svc_gmail_send_message"), {})

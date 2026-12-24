@@ -361,14 +361,9 @@ class Google:
     def get_message(self, args):
         return self.shown(self.message(args), True)
 
-    def sent(self, to, subject, body, thread=None, attachments=()):
-        if not to:
-            raise Wrong("Recipient address required.")
-        for one in to:
-            if not re.search(r"[^\s@<]+@[^\s@>]+\.[^\s@>]+", one):
-                raise Wrong(f"Invalid To header: {one}")
-        # Each attachment's content as Google takes it: base64, or the call is refused; all of
-        # them 25 MB at the most.
+    def files(self, attachments):
+        """Each attachment's content as Google takes it: base64, or the call is refused; all of
+        them 25 MB at the most."""
         files = []
         for at, one in enumerate(attachments or []):
             if not isinstance(one, dict) or not isinstance(one.get("content"), str):
@@ -380,6 +375,15 @@ class Google:
             files.append({"filename": one.get("filename", ""), "mimeType": one.get("mimeType", "application/octet-stream"), "bytes": data})
         if sum(len(f["bytes"]) for f in files) > 25_000_000:
             raise Wrong("Request contains an invalid argument: the combined size of attachments exceeds 25MB.")
+        return files
+
+    def sent(self, to, subject, body, thread=None, attachments=(), files=None):
+        if not to:
+            raise Wrong("Recipient address required.")
+        for one in to:
+            if not re.search(r"[^\s@<]+@[^\s@>]+\.[^\s@>]+", one):
+                raise Wrong(f"Invalid To header: {one}")
+        files = self.files(attachments) if files is None else files
         m = {"id": self.world.new_id("m"), "threadId": thread or self.world.new_id("t"), "at": time.time(), "sender": f"Sam Porter <{ME}>", "to": to, "subject": subject, "body": body, "labels": ["SENT"], "attachments": files}
         self.world.messages.append(m)
         return {"id": m["id"], "threadId": m["threadId"], "viewUrl": f"https://mail.example/{m['id']}"}
@@ -399,14 +403,15 @@ class Google:
             d = next((d for d in self.world.drafts if d["id"] == args["draftId"]), None)
             if d is None:
                 raise Wrong("Requested entity was not found.")
-            return self.sent(d["toRecipients"], d["subject"], d["plaintextBody"])
+            return self.sent(d["toRecipients"], d["subject"], d["plaintextBody"], files=d.get("attachments", []))
         thread = args.get("replyThreadId") or (self.message(args, "replyToMessageId")["threadId"] if args.get("replyToMessageId") else None)
         return self.sent((args.get("to") or []) + (args.get("cc") or []) + (args.get("bcc") or []), args.get("subject", ""), args.get("body") or args.get("htmlBody") or "", thread, args.get("attachments"))
 
     def create_draft(self, args):
         if args.get("replyToMessageId"):
             self.message(args, "replyToMessageId")
-        d = {"id": self.world.new_id("d"), "threadId": self.world.new_id("t"), "toRecipients": args.get("to") or [], "subject": args.get("subject", ""), "plaintextBody": args.get("body") or args.get("htmlBody") or ""}
+        d = {"id": self.world.new_id("d"), "threadId": self.world.new_id("t"), "toRecipients": args.get("to") or [], "subject": args.get("subject", ""), "plaintextBody": args.get("body") or args.get("htmlBody") or "",
+             "attachments": self.files(args.get("attachments"))}
         self.world.drafts.append(d)
         return {"id": d["id"], "threadId": d["threadId"], "viewUrl": f"https://mail.example/{d['id']}"}
 
@@ -417,14 +422,18 @@ class Google:
         d.update({k: v for k, v in {"toRecipients": args.get("to"), "subject": args.get("subject"), "plaintextBody": args.get("body")}.items() if v})
         return {"id": d["id"], "threadId": d["threadId"]}
 
+    def shown_draft(self, d):
+        """A draft as Gmail shows it: its attachments by their names and kinds, not their bytes."""
+        return dict(d, attachments=[{"filename": f["filename"], "mimeType": f["mimeType"], "size": len(f["bytes"])} for f in d.get("attachments", [])])
+
     def list_drafts(self, args):
-        return {"drafts": self.world.drafts} if self.world.drafts else {}
+        return {"drafts": [self.shown_draft(d) for d in self.world.drafts]} if self.world.drafts else {}
 
     def get_draft(self, args):
         d = next((d for d in self.world.drafts if d["id"] == args["draftId"]), None)
         if d is None:
             raise Wrong("Requested entity was not found.")
-        return d
+        return self.shown_draft(d)
 
     def list_labels(self, args):
         return {"labels": [{"labelId": k, "name": v, "labelType": "USER" if k.startswith("Label_") else "SYSTEM"} for k, v in self.world.labels.items()]}
