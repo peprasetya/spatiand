@@ -881,9 +881,8 @@ impl Connection {
     /// How loud a node is by all that has been heard.
     fn level(&mut self, id: u32) {
         let Some(node) = self.graph.nodes.get_mut(&id) else { return };
-        let own = self.levels.get(&id);
-        let level = way_of(node).and_then(|way| self.ways.get(&way)).map(|(_, level)| level).filter(|level| !level.volumes.is_empty()).or(own);
-        let Some(level) = level else { return };
+        let way = way_of(node).and_then(|way| self.ways.get(&way));
+        let Some((_, level)) = decides(way, self.levels.get(&id)) else { return };
         let (muted, volume) = (level.muted.unwrap_or(false), level.volumes.first().filter(|_| node.is_device()).map(|volume| volume.max(0.0).cbrt()));
         let now = (muted, volume, volume.map_or(0, |_| level.volumes.len()));
         self.changed |= (node.muted, node.volume, node.channels) != now;
@@ -893,15 +892,15 @@ impl Connection {
     unsafe fn set_level(&mut self, id: u32, volume: Option<f32>, muted: Option<bool>) -> bool {
         let Some(own) = self.bound.get(&id) else { return false };
         let way = self.cards.get(&id).and_then(|way| Some((self.bound.get(&way.0)?, way.1, self.ways.get(way)?)));
-        let Some(before) = way.map(|(_, _, (_, level))| level).or(self.levels.get(&id)) else { return false };
+        let Some((index, before)) = decides(way.map(|(_, _, way)| way), self.levels.get(&id)) else { return false };
         let channels = before.volumes.len();
         let level = pod::Level { muted, volumes: volume.map_or(vec![], |volume| vec![volume.max(0.0).powi(3); channels]) };
         if volume.is_some() && channels == 0 {
             return false;
         }
         let set = |proxy, parameter, said: Vec<u64>| call!(proxy => abi::pw_node_methods, set_param, parameter, 0, said.as_ptr().cast()) >= 0;
-        match way {
-            Some((card, device, (index, _))) => set(card.proxy, pod::ROUTE, level.for_a_way(*index, device)),
+        match way.zip(index) {
+            Some(((card, device, _), index)) => set(card.proxy, pod::ROUTE, level.for_a_way(index, device)),
             None => set(own.proxy, pod::PROPS, level.for_a_node()),
         }
     }
@@ -964,6 +963,13 @@ impl Connection {
         // Only now are they nobody's.
         drop((self.core_hook, self.registry_hook));
     }
+}
+
+/// Which level is a node's, to be read and to be set alike: that of the way through its card, by the way's index, or its
+/// own where it goes through none, or the card says of the way no volumes of the channels.
+fn decides<'a>(way: Option<&'a (u32, pod::Level)>, own: Option<&'a pod::Level>) -> Option<(Option<u32>, &'a pod::Level)> {
+    let way = way.filter(|(_, level)| !level.volumes.is_empty());
+    way.map(|(index, level)| (Some(*index), level)).or(own.map(|level| (None, level)))
 }
 
 /// The sound card and its device that a node is one end of, if it is.
@@ -1078,4 +1084,21 @@ unsafe extern "C" fn on_property(heard: *mut c_void, subject: u32, key: *const c
 unsafe extern "C" fn on_client(about: *mut c_void, info: *const abi::pw_client_info) {
     let about = &*(about as *const About);
     say(about.heard.cast(), Said::Client(about.id, abi::properties((*info).props)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_level_that_is_shown_is_the_one_that_is_set() {
+        let level = |volumes: &[f32]| pod::Level { muted: Some(false), volumes: volumes.to_vec() };
+        let (own, card) = (level(&[0.5, 0.5]), (3, level(&[0.2])));
+        assert_eq!(decides(Some(&card), Some(&own)), Some((Some(3), &card.1)));
+        assert_eq!(decides(None, Some(&own)), Some((None, &own)));
+        // A card that leaves the volume to its nodes: what is shown is the node's, and so is what is set.
+        let silent = (3, level(&[]));
+        assert_eq!(decides(Some(&silent), Some(&own)), Some((None, &own)));
+        assert_eq!(decides(Some(&silent), None), None);
+    }
 }
