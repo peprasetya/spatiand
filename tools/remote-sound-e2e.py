@@ -365,8 +365,10 @@ def film(title="a film", sounds=""):
             w, h, length = struct.unpack_from("<iiI", body)
             states = struct.unpack_from("<%dI" % (length // 4), body, 12)
             told.write("%f %dx%d suspended=%d activated=%d\n" % (time.monotonic(), w, h, 9 in states, 4 in states))
-            # A size of its own: the first configure's is only an offer, and passed over.
-            asked = (w, h) if w > 0 and h > 0 and started else None
+            # A size of its own: what the host offers before it has drawn -- its first configure's,
+            # and that said again before the first picture is shown (the keys given to it as it
+            # opens) -- is only an offer, and passed over; a size said after is asked.
+            asked = (w, h) if w > 0 and h > 0 and shown else None
         elif of == window and event == 0:
             send(window, 4, body)
             # Drawn at the size asked, from the next picture on; at its own, 1280 by 720, else.
@@ -375,6 +377,9 @@ def film(title="a film", sounds=""):
             # (A second configure before the first picture's frame has come asks for nothing more.)
             if not started:
                 started = True
+                # Its first picture takes a while, as an application's does: whatever the host says
+                # meanwhile -- the keys given to it -- comes before it has drawn at its own size.
+                time.sleep(0.5)
                 show(shown)
         elif of == frame:
             shown += 1
