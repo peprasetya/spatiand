@@ -517,6 +517,18 @@ impl Sync {
         Some(ConfigSync::File { path: path.to_string(), modified_ms, bytes: Some(bytes) })
     }
 
+    /// **A file here that is not on the list** -- too large to send, or not readable -- and changed
+    /// at or after `modified_ms`: kept, not overwritten by the other end's copy, which is older.
+    /// (It is said by the whole manifest, which the other end answers with its copy.)
+    fn kept_off_the_list(&self, rel: &Path, modified_ms: u64) -> bool {
+        std::fs::metadata(self.shared.join(rel))
+            .ok()
+            .filter(|meta| meta.is_file())
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .is_some_and(|here| here.as_millis() as u64 >= modified_ms)
+    }
+
     /// What a file holds, from what was found when it last looked as it does now.
     fn hash_of(&mut self, path: &str, full: &Path, len: u64, modified_ms: u64) -> Option<u64> {
         if let Some(&(l, at, h)) = self.hashes.get(path) {
@@ -559,7 +571,7 @@ impl Sync {
             // Taken only if newer than what is here, as a whole file would be.
             let mine = self.manifest().into_iter().find(|f| f.path == path);
             let incoming = ConfigFile { path: path.clone(), modified_ms, hash, deleted: false };
-            if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) {
+            if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) || (mine.is_none() && self.kept_off_the_list(&rel, modified_ms)) {
                 return Vec::new();
             }
             if let Some(parent) = full.parent() {
@@ -759,6 +771,8 @@ impl Sync {
                     Some(message) => replies.push(message),
                     None => self.unsettled.push(f.path.clone()),
                 },
+                // Here and newer, but not on the list (too large, not readable): kept.
+                None if safe(&f.path).is_some_and(|rel| self.kept_off_the_list(&rel, f.modified_ms)) => {}
                 None if f.deleted => {
                     // Never had it: the deletion is remembered, so that it is passed on.
                     self.state.deleted.insert(f.path.clone(), f.modified_ms);
@@ -785,7 +799,7 @@ impl Sync {
         let Some(rel) = safe(&path) else { return Vec::new() };
         let mine = self.manifest().into_iter().find(|f| f.path == path);
         let incoming = ConfigFile { path: path.clone(), modified_ms, hash: bytes.as_deref().map(hash).unwrap_or(0), deleted: bytes.is_none() };
-        if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) {
+        if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) || (mine.is_none() && self.kept_off_the_list(&rel, modified_ms)) {
             return Vec::new();
         }
         match bytes {
@@ -1032,6 +1046,38 @@ mod tests {
         std::fs::write(&file, vec![0u8; (LARGEST + 1) as usize]).unwrap();
         let files = a.manifest();
         assert!(files.iter().all(|f| !f.deleted), "it would have been deleted on every machine");
+    }
+
+    /// **A file here that is not on the list -- too large to send, or not readable -- is not
+    /// overwritten by an older copy from the other end**: it left the list neither deleted nor
+    /// here, so the whole manifest is said, and the other end answers with its copy, which is the
+    /// older. It was taken over the newer file here, and the owner's version lost.
+    #[test]
+    fn a_file_here_off_the_list_is_not_overwritten_by_an_older_copy() {
+        let (mut a, dir_a) = end("off-list-a");
+        let (mut b, dir_b) = end("off-list-b");
+        write_at(&dir_a, "assistant/pals/p/figure.glb", "small", now_ms() - 60_000);
+        let mut x = At { sync: &mut a, link: Some(1), old: false };
+        let mut y = At { sync: &mut b, link: Some(1), old: false };
+        open(&mut x, &mut y);
+        assert!(dir_b.join("apps/assistant/pals/p/figure.glb").exists());
+        let figure = dir_a.join("apps/assistant/pals/p/figure.glb");
+        std::fs::write(&figure, vec![7u8; (LARGEST + 1) as usize]).unwrap();
+        let (by_a, _) = tick(&mut x, &mut y);
+        assert_eq!(by_a.manifests, 1, "said whole: {by_a:?}");
+        assert_eq!(std::fs::metadata(&figure).unwrap().len(), LARGEST + 1, "the larger, newer one here was overwritten");
+        // Nor deleted by an older deletion, said either way.
+        let path = "assistant/pals/p/figure.glb".to_string();
+        x.handle(ConfigSync::File { path: path.clone(), modified_ms: now_ms() - 30_000, bytes: None });
+        x.handle(ConfigSync::Changes { files: vec![ConfigFile { path: path.clone(), modified_ms: now_ms() - 30_000, hash: 0, deleted: true }] });
+        assert_eq!(std::fs::metadata(&figure).map(|m| m.len()).ok(), Some(LARGEST + 1), "deleted by an older deletion");
+        assert!(!x.sync.state.deleted.contains_key(&path));
+        // An older copy only: a newer one from there is still taken over it.
+        write_at(&dir_b, "assistant/pals/p/figure.glb", "smaller, newer", now_ms() + 60_000);
+        tick(&mut x, &mut y);
+        assert_eq!(std::fs::read_to_string(&figure).unwrap(), "smaller, newer");
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
     }
 
     #[test]
