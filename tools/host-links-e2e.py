@@ -2975,7 +2975,25 @@ def inside(work, folder, run, only):
 
     room = None
     try:
+        if wanted("pair"):
+            pairs = [rig.programs["spatiand-host"], "--pair", "--port", str(PORT)]
+            began = time.time()
+            try:
+                done_ = subprocess.run(pairs, env=rig.host_env, capture_output=True, text=True, timeout=10)
+                said_ = (done_.returncode, done_.stderr.strip())
+            except subprocess.TimeoutExpired as e:
+                said_ = (None, (e.stdout or b"").decode())
+            check("`--pair` where no host runs -> it says so and ends, and is no host itself, which would have the port",
+                  said_[0] == 1 and said_[1].startswith("No host is running here") and time.time() - began < 5, said_)
         rig.start_host()
+        if wanted("pair"):
+            mark = rig.log_size(rig.host_log)
+            terminal = subprocess.Popen(pairs, env=rig.host_env, stdout=subprocess.PIPE, text=True)
+            rig.procs.append(terminal)
+            shown = [terminal.stdout.readline().strip() for _ in range(4)][-1]
+            terminal.terminate()
+            rig.wait_log(rig.host_log, "the terminal that asked to pair went away; pairing closed", 10, "the pairing to be closed", mark)
+            check("... and where one runs -> its code, until the terminal goes", re.fullmatch(r"On the device, type the code  \d{3} ?\d{3}", shown) is not None, shown)
         if wanted("install"):
             got = install_script(rig.host_env["XDG_RUNTIME_DIR"])
             check("the install script, of a host that has started nothing -> restarted", got["restarted"], got)

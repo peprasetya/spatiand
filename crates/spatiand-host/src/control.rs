@@ -649,8 +649,7 @@ fn parse_input(rest: &str) -> Result<(u32, spatiand_stream::Input), String> {
 
 /// `spatiand-host --pair` against a host that is already running.
 ///
-/// Returns `None` when there is no running host to talk to, so the caller can fall back to
-/// starting one itself. Otherwise runs the whole conversation at the terminal and returns
+/// Returns `None` when there is no running host to talk to. Otherwise runs the whole conversation at the terminal and returns
 /// whether a session was paired.
 pub fn pair_with_running_host() -> Option<bool> {
     let stream = UnixStream::connect(path()).ok()?;

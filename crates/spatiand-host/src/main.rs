@@ -12,7 +12,7 @@
 //! spatiand-host                      # serve
 //! spatiand-host --list               # what the catalogue holds
 //! spatiand-host --fingerprint        # what this host is
-//! spatiand-host --pair               # pair a device: shows a code to type on it
+//! spatiand-host --pair               # pair a device with the host running here: shows a code to type on it
 //! spatiand-host --paired             # who is trusted
 //! spatiand-host --trust <64 hex>     # trust one by name
 //! spatiand-host --forget <its name>   # and undo it, on every machine
@@ -192,6 +192,22 @@ fn main() {
         return;
     }
 
+    // The host that is running is asked, whose applications go on: as a service, mostly. Where there is
+    // none, this does not become one: it would have the port, and the service that was about to listen
+    // there would not.
+    if flag("--pair") {
+        let paired = control::pair_with_running_host().unwrap_or_else(|| {
+            eprintln!(
+                "No host is running here (nobody listens at {}), so there is none to pair with.\n\
+                 Start it: `systemctl --user start spatiand-host`, or `spatiand-host` in another terminal. One that has \
+                 just been started takes a moment. Then run this again.",
+                control::path().display()
+            );
+            false
+        });
+        std::process::exit(if paired { 0 } else { 1 });
+    }
+
     let library = Library::load();
     if flag("--list") {
         println!("{}", library.catalog_path.display());
@@ -207,19 +223,6 @@ fn main() {
         return;
     }
 
-    let pairing = flag("--pair");
-    // A host is normally already running, as a service, and must not be restarted to pair:
-    // that would close everything it has open. Ask the running one. Only when there is none
-    // does `--pair` start a host itself, the way it always has.
-    if pairing {
-        if let Some(paired) = control::pair_with_running_host() {
-            std::process::exit(if paired { 0 } else { 1 });
-        }
-    }
-    if pairing {
-        println!("this host is {}", identity.fingerprint());
-    }
-
     let options = Options {
         run: value("--run"),
         seconds: value("--seconds").and_then(|v| v.parse().ok()).unwrap_or(20),
@@ -227,7 +230,6 @@ fn main() {
         port: value("--port")
             .and_then(|v| v.parse().ok())
             .unwrap_or(library.settings.port),
-        pairing,
         // `--run` on its own is the offline check: start an application, watch it draw, and
         // involve no network at all.
         serve: !flag("--no-serve"),
@@ -354,7 +356,6 @@ struct Options {
     seconds: u64,
     encode_to: Option<String>,
     port: u16,
-    pairing: bool,
     serve: bool,
 }
 
@@ -441,9 +442,7 @@ fn run_host(
 
     let this_host = identity.fingerprint();
     let gate = std::sync::Arc::new(Gate::new(paired.fingerprints()));
-    if options.pairing {
-        gate.set_open(true);
-    } else if paired.is_empty() {
+    if paired.is_empty() {
         log::warn!("nothing is paired yet; run `spatiand-host --pair` with the headset ready");
     }
     // How a running host is asked to pair. Losing it costs pairing and nothing else, so a
@@ -560,20 +559,7 @@ fn run_host(
 
     let started = Instant::now();
     let mut reported = Instant::now();
-    // `--pair` that started this host itself: nobody on a socket to show the code to, so it is
-    // shown here, at the terminal that ran it. Never in the log.
-    let mut pairing: Option<Pairing> = match options.pairing {
-        true => {
-            let window = Window::open(pair::PAIRING_WINDOW)?;
-            println!(
-                "Pairing is open for {} seconds. On the device, type the code  {}",
-                pair::PAIRING_WINDOW.as_secs(),
-                spatiand_stream::pairing::show(window.code())
-            );
-            Some(Pairing { client: None, window })
-        }
-        false => None,
-    };
+    let mut pairing: Option<Pairing> = None;
     let mut attached = false;
     // What was last said to the session of this machine's notifications.
     let mut noticed = String::new();
@@ -818,8 +804,8 @@ fn run_host(
                                 Verdict::Paired(who) => {
                                     log::info!("session {} proved the code; pairing with it", who.short());
                                     admit_pairing(&mut paired, &paired_path, &gate, &who);
-                                    if let (Some(client), Some(control)) = (p.client, &control) {
-                                        control.tell(client, &format!("paired {}", who.short()));
+                                    if let Some(control) = &control {
+                                        control.tell(p.client, &format!("paired {}", who.short()));
                                     }
                                     pairing = None;
                                     stranger = None;
@@ -1079,7 +1065,7 @@ fn run_host(
                         // The code goes to the terminal that asked, and nowhere else: not the
                         // log, not the network.
                         control.tell(client, &format!("open {} {}", pair::PAIRING_WINDOW.as_secs(), window.code()));
-                        pairing = Some(Pairing { client: Some(client), window });
+                        pairing = Some(Pairing { client, window });
                         gate.set_open(true);
                         log_sparingly!(info, "pairing is open for {} seconds", pair::PAIRING_WINDOW.as_secs());
                     }
@@ -1201,7 +1187,7 @@ fn run_host(
                         host.running = false;
                     }
                     control::Asked::Gone { client } => {
-                        if pairing.as_ref().is_some_and(|p| p.client == Some(client)) {
+                        if pairing.as_ref().is_some_and(|p| p.client == client) {
                             log_sparingly!(info, "the terminal that asked to pair went away; pairing closed");
                             pairing = None;
                             gate.set_open(false);
@@ -1212,7 +1198,7 @@ fn run_host(
         }
         // A window nobody paired through closes on its own.
         if pairing.as_ref().is_some_and(|p| p.window.expired()) {
-            if let (Some(client), Some(control)) = (pairing.as_ref().and_then(|p| p.client), &control) {
+            if let (Some(client), Some(control)) = (pairing.as_ref().map(|p| p.client), &control) {
                 control.tell(client, "closed");
             }
             pairing = None;
@@ -1839,8 +1825,8 @@ fn still_starting(ago: Option<Duration>) -> bool {
 
 /// A pairing in progress.
 struct Pairing {
-    /// The terminal that asked for it, if one did: where the code and what became of it are said.
-    client: Option<u64>,
+    /// The terminal that asked for it: where the code and what became of it are said.
+    client: u64,
     /// Its code, its clock and its attempts. See `spatiand_stream::pairing`.
     window: Window,
 }
@@ -1855,25 +1841,19 @@ fn pairing_failed(
 ) -> bool {
     let Some(p) = pairing.as_ref() else { return false };
     let tell = |line: &str| {
-        if let (Some(client), Some(control)) = (p.client, control) {
-            control.tell(client, line);
+        if let Some(control) = control {
+            control.tell(p.client, line);
         }
     };
     match verdict {
         Verdict::Wrong { left } => {
             log::info!("session {} did not prove the pairing code; {left} attempts left", who.short());
             tell(&format!("wrong {} {left}", who.short()));
-            if p.client.is_none() {
-                println!("A device ({}) did not give the right code; {left} tries left.", who.short());
-            }
             false
         }
         Verdict::Locked => {
             log::warn!("three attempts at the pairing code failed; pairing closed");
             tell("locked");
-            if p.client.is_none() {
-                println!("Three wrong codes: pairing is closed. Run --pair again to start over.");
-            }
             *pairing = None;
             true
         }

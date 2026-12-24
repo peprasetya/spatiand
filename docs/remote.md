@@ -203,7 +203,9 @@ Now (`spatiand_stream::pairing`, the same code on the Linux and the Mac host):
 
 1. `spatiand-host --pair` (or the Mac's **Let a new device pair**, or the settings app's **Pair a
    headset**) opens the window and **shows a fresh random six-digit code at the host only**. It is
-   never sent, and nobody at the host is asked to say yes.
+   never sent, and nobody at the host is asked to say yes. `--pair` asks the host that is running;
+   where none is, it says so and ends (until 2026-12-24 it became a host itself, and had the port when
+   the service came to listen).
 2. On the device: Remote computers → Add a computer, the host's address, then **the code, typed**.
    The device never shows a code of its own.
 3. The two run SPAKE2 with the code as the password and both TLS certificate fingerprints as the
