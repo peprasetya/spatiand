@@ -66,6 +66,25 @@ struct Inner {
     /// dies, is made again or leaves the mix: the decoder waits on it for room. Every voice a
     /// sound is given in turn has the same one, so a decoder waiting on the old voice is told.
     bell: std::sync::Arc<crate::bell::Bell>,
+    /// Told when the output has taken the last of what waited, or the voice has died
+    /// ([`Sound::on_drained`]); every voice a sound is given in turn has the same, as the bell.
+    drained: std::sync::Arc<Drained>,
+}
+
+/// What a voice tells when the output has taken the last of what waited for it, or it has died:
+/// the film's player, whose end then comes (`Player::over_in`, `Player::ended`).
+#[derive(Default)]
+struct Drained(Mutex<Option<Box<dyn Fn() + Send + Sync>>>);
+
+impl Drained {
+    /// Told -- but never waited for from the output's own call (`try`): one being set meanwhile
+    /// is not told this once.
+    fn tell(&self, from_output: bool) {
+        let held = if from_output { self.0.try_lock().ok() } else { self.0.lock().ok() };
+        if let Some(told) = held.as_ref().and_then(|h| h.as_ref()) {
+            told();
+        }
+    }
 }
 
 pub(crate) struct Sound {
@@ -181,9 +200,11 @@ impl Bus {
     /// Where the output has gone: none of its voices is heard any more.
     fn died(&self) {
         self.dead.store(true, Ordering::Relaxed);
-        for voice in self.voices.lock().unwrap().iter() {
+        let voices = self.voices.lock().unwrap().clone();
+        for voice in voices {
             voice.dead.store(true, Ordering::Relaxed);
             voice.bell.ring();
+            voice.drained.tell(false);
         }
     }
 }
@@ -247,7 +268,7 @@ impl Drop for Going {
 }
 
 impl Sound {
-    fn inner(rate: u32, channels: u16, bell: std::sync::Arc<crate::bell::Bell>) -> std::sync::Arc<Inner> {
+    fn inner(rate: u32, channels: u16, bell: std::sync::Arc<crate::bell::Bell>, drained: std::sync::Arc<Drained>) -> std::sync::Arc<Inner> {
         std::sync::Arc::new(Inner {
             waiting: Mutex::new(Waiting::default()),
             heard: Mutex::new(None),
@@ -260,6 +281,7 @@ impl Sound {
             channels,
             dead: AtomicBool::new(false),
             bell,
+            drained,
         })
     }
 
@@ -298,7 +320,7 @@ impl Sound {
             }
         }
         let rate = out.as_ref().map_or(old.rate, |(_, rate, _)| *rate);
-        let new = Sound::inner(rate, own, old.bell.clone());
+        let new = Sound::inner(rate, own, old.bell.clone(), old.drained.clone());
         new.volume.store(old.volume.load(Ordering::Relaxed), Ordering::Relaxed);
         new.speed.store(old.speed.load(Ordering::Relaxed), Ordering::Relaxed);
         new.paused.store(old.paused.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -350,7 +372,7 @@ impl Sound {
             Some((going, _, channels)) if going.is_device() => *channels,
             _ => own,
         };
-        let inner = Sound::inner(rate, own, Default::default());
+        let inner = Sound::inner(rate, own, Default::default(), Default::default());
         bus.voices.lock().unwrap().push(inner.clone());
         drop(out);
         Ok(Sound { inner: Mutex::new(inner), bus })
@@ -527,7 +549,7 @@ impl Sound {
     #[cfg(test)]
     pub(crate) fn unpulled(wanted: u16) -> Sound {
         let bus = std::sync::Arc::new(Bus::default());
-        let inner = Sound::inner(48_000, crate::audio::nearest_placeable(wanted.max(1)), Default::default());
+        let inner = Sound::inner(48_000, crate::audio::nearest_placeable(wanted.max(1)), Default::default(), Default::default());
         bus.voices.lock().unwrap().push(inner.clone());
         Sound { inner: Mutex::new(inner), bus }
     }
@@ -607,6 +629,13 @@ impl Sound {
 
     pub(crate) fn empty(&self) -> bool {
         self.voice().waiting.lock().unwrap().samples == 0
+    }
+
+    /// **`told` once the output has taken the last of what waits** ([`Sound::empty`] from not),
+    /// from the output's own call, and when the voice dies: what a film's end waits for once its
+    /// time has passed (`Player::over_in`), which was looked at every 8 ms until it came.
+    pub(crate) fn on_drained(&self, told: impl Fn() + Send + Sync + 'static) {
+        *self.voice().drained.0.lock().unwrap() = Some(Box::new(told));
     }
 
     pub(crate) fn set_paused(&self, paused: bool) {
@@ -740,6 +769,7 @@ impl Inner {
         let mut written = 0;
         let mut first: Option<(f64, u64)> = None;
         let mut through = None;
+        let mut drained = false;
         if !self.paused.load(Ordering::Relaxed) {
             let mut guard = self.waiting.lock().unwrap();
             let waiting = &mut *guard;
@@ -769,6 +799,7 @@ impl Inner {
                     waiting.taken = 0;
                 }
             }
+            drained = written > 0 && waiting.samples == 0;
         }
         out[written..].fill(0.0);
         // Room made: a decoder waiting for it is told. Only then, and only if one waits -- this
@@ -782,6 +813,11 @@ impl Inner {
             // Nothing to give. Time goes on from where it was -- at the end of a film whose
             // sound is shorter than its pictures, that is what keeps the pictures coming.
             None => {}
+        }
+        drop(heard);
+        // The last of it taken: told, after the time it is heard through is set.
+        if drained {
+            self.drained.tell(true);
         }
     }
 }
@@ -864,7 +900,7 @@ mod tests {
     #[test]
     fn a_voice_is_mixed_only_into_the_channels_there_are() {
         let bus = Bus::default();
-        let voice = Sound::inner(48_000, 6, Default::default());
+        let voice = Sound::inner(48_000, 6, Default::default(), Default::default());
         {
             let mut waiting = voice.waiting.lock().unwrap();
             let samples = vec![0.5f32; 6 * 64];

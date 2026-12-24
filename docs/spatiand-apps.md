@@ -1114,7 +1114,11 @@ a press held for a menu -- and otherwise `None`:
 - **SpatiReel**: `Work` wakes the loop with each answer. Paused, it waits only for the controls'
   clock, the paused frame's text, and the picture of a move made while paused
   (`Player::picture_due`, spatiand-media, at most 3 s after the move); off a film, a moving screen's
-  frame and a tile's `DWELL` (`Screen::next_wake`). Playing is unchanged.
+  frame and a tile's `DWELL` (`Screen::next_wake`). Playing is unchanged. *12-24:* a forward or
+  back key held wakes it at its next step (500 ms, then every 250) and at the end of following it
+  (`skip_in`), where it looked every 8 ms; and a film past its time whose output still has the last
+  of its sound is told when the output takes it (`Sound::on_drained`, the voice's word from the
+  output's own call, to `Player::on_news`), where `Player::over_in` said 8 ms again and again.
 - **SpatiKey** (`SpatiKey::next_wait`): a frame while waiting, 250 ms while a one-time code counts
   down; else when unused it shuts, the service is told it is used, the looks again for the Mac (15 s,
   locked on another device), for being added or for devices asking (3 s, on those screens), a line
