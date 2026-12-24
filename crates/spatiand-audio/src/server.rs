@@ -235,6 +235,9 @@ struct Cue {
     away: AtomicBool,
     /// For how many frames there has been nothing. The data thread's.
     silent: AtomicUsize,
+    /// How often it was asked for sound.
+    #[cfg(test)]
+    asked: AtomicU32,
 }
 
 /// So long there must have been nothing before the output may sleep, in frames.
@@ -243,7 +246,7 @@ const CUES_REST: usize = 24_000;
 impl Cues {
     fn over(client: Arc<Client>) -> Cues {
         // A third of a second, where a shutter is the half of that. What comes meanwhile is played after it.
-        let sound = Arc::new(Cue { waits: Ring::new(16_384), wanted: AtomicBool::new(false), away: AtomicBool::new(false), silent: AtomicUsize::new(0) });
+        let sound = Arc::new(Cue { waits: Ring::new(16_384), wanted: AtomicBool::new(false), away: AtomicBool::new(false), #[cfg(test)] asked: AtomicU32::new(0), silent: AtomicUsize::new(0) });
         let properties = [("node.name", CUES), ("node.latency", "720/48000")];
         let cue = sound.clone();
         let told = move |now| match now {
@@ -281,6 +284,8 @@ struct NextCue(Arc<Cue>);
 impl Fills<f32> for NextCue {
     fn fill(&mut self, out: &mut [f32]) {
         let cue = &self.0;
+        #[cfg(test)]
+        cue.asked.fetch_add(1, Ordering::Relaxed);
         let nothing = cue.waits.read(out) == out.len();
         let silent = if nothing { cue.silent.load(Ordering::Relaxed) + out.len() } else { 0 };
         cue.silent.store(silent, Ordering::Relaxed);
@@ -1228,8 +1233,11 @@ mod tests {
         for _ in 0..3 {
             std::thread::sleep(std::time::Duration::from_millis(800));
             lock(&ears.0).clear();
+            let asked = cues.sound.asked.load(Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(100));
-            assert!(lock(&ears.0).is_empty(), "the output is awake");
+            // (0.3.48 has these ears hear silence meanwhile, by themselves.)
+            assert_eq!(cues.sound.asked.load(Ordering::Relaxed), asked, "it does not rest");
+            assert!(lock(&ears.0).iter().all(|sample| *sample == 0.0), "something is heard");
             cues.play(&click);
             heard_of(&ears, 1).iter().for_each(is_whole);
         }
@@ -1272,7 +1280,9 @@ mod tests {
                 assert_eq!(sound.len(), 480);
                 for sample in sound {
                     let before = last.replace((when, sample));
-                    let next = before.is_none_or(|(_, before)| before == 0 || (i32::from(sample) - i32::from(before % 30_000) - 1).abs() <= 1);
+                    // What was over of the last PipeWire's comes first; and this one's may begin with a silent cycle.
+                    let begins = began.elapsed() < std::time::Duration::from_millis(100) && sample == 0;
+                    let next = begins || before.is_none_or(|(_, before)| before == 0 || (i32::from(sample) - i32::from(before % 30_000) - 1).abs() <= 1);
                     assert!(next, "{before:?} and then {sample}");
                     longest = longest.max(before.map_or(longest, |(before, _)| when - before));
                 }

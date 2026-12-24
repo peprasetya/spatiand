@@ -1090,8 +1090,8 @@ mod tests {
         });
         // The next so many frames that are heard: the first of them, and how far the film's clock was from each piece.
         let next = |frames: usize| {
-            let (mut first, mut last, mut apart) = (None, None::<usize>, Vec::new());
-            while last.unwrap_or(0) < first.unwrap_or(0) + frames {
+            let (mut first, mut last, mut apart, mut so_far) = (None, None::<usize>, Vec::new(), 0);
+            while so_far < frames {
                 let (now, piece) = heard.recv_timeout(LONG).expect("it is heard");
                 for (place, frame) in piece.chunks_exact(6).enumerate() {
                     // Nothing yet; or its channels are being joined, one after the other.
@@ -1100,7 +1100,8 @@ mod tests {
                     }
                     let is = (frame[0] * (1 << 20) as f32) as usize / 8;
                     assert!((0..6).all(|channel| frame[channel] == sample(is, channel)), "{frame:?} is not frame {is}");
-                    assert!(last.is_none_or(|last| is == last + 1), "{is} after {last:?}");
+                    assert!(last.is_none_or(|last| is == (last + 1) % 100_000), "{is} after {last:?}");
+                    so_far += 1;
                     if place == 0 && first.is_some() {
                         // The room's way to the ears is what is left between the two.
                         let clock = sound.time(0).expect("it is heard") - now.elapsed().as_secs_f64();
@@ -1115,7 +1116,8 @@ mod tests {
         };
         let (first, _, apart) = next(48_000);
         println!("in the sink {:.1} ms before the clock says it is heard, {:.1} to {:.1}", apart[apart.len() / 2], apart[2], apart[apart.len() - 3]);
-        assert_eq!(first, 0);
+        // PipeWire itself may lose the first cycle: see the test of a window's first sound, in spatiand-audio.
+        assert!(first == 0 || first == 512, "from frame {first}");
         assert!(apart[2] > 26.0 && apart[apart.len() - 3] < 38.0, "{apart:?}");
         // Paused, and played on with what comes next: nothing is lost, and nothing heard between.
         sound.set_paused(true);

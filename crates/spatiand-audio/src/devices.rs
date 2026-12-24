@@ -41,9 +41,23 @@ enum Ask {
     Choose(u32),
 }
 
+/// For so long at the most what was set is what is read, until the graph says so too: it may still be telling of the
+/// change before, and a key that is held goes a step on from here. Shorter than what the room waits before it reads
+/// again (`volume_keys::OWN_ECHO`).
+const SET: Duration = Duration::from_millis(250);
+
+/// What was set last, and when.
+#[derive(Default)]
+struct Set {
+    volume: Option<(f32, Instant)>,
+    muted: Option<(bool, Instant)>,
+}
+
 #[derive(Default)]
 struct Shared {
+    /// As the graph has it.
     now: Mutex<Option<Now>>,
+    set: Mutex<Set>,
     /// Rung with the first of it.
     met: Condvar,
     asks: Mutex<Vec<Ask>>,
@@ -88,37 +102,46 @@ impl Devices {
 
     pub fn now(&self) -> Now {
         let wait = self.met_by.saturating_duration_since(Instant::now());
-        let (now, _) = self.shared.met.wait_timeout_while(lock(&self.shared.now), wait, |now| now.is_none()).unwrap_or_else(|e| e.into_inner());
-        now.clone().unwrap_or_default()
+        drop(self.shared.met.wait_timeout_while(lock(&self.shared.now), wait, |now| now.is_none()));
+        self.shared.read()
     }
 
     /// Have the default output so loud. What is read from now on says so.
     pub fn set_volume(&self, volume: f32) {
-        self.ask(Ask::Volume(volume), |(is, _)| *is = volume);
+        lock(&self.shared.set).volume = Some((volume, Instant::now()));
+        self.ask(Ask::Volume(volume));
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.ask(Ask::Muted(muted), |(_, is)| *is = muted);
+        lock(&self.shared.set).muted = Some((muted, Instant::now()));
+        self.ask(Ask::Muted(muted));
     }
 
     /// Have this output or input be the default one, to which what plays there already is moved.
     pub fn choose(&self, id: u32) {
-        self.ask(Ask::Choose(id), |_| {});
+        // Which has a volume of its own.
+        *lock(&self.shared.set) = Set::default();
+        self.ask(Ask::Choose(id));
     }
 
-    fn ask(&self, ask: Ask, change: impl Fn(&mut (f32, bool))) {
-        // Said before it is so, for whoever goes a step on from here.
-        if let Some(volume) = lock(&self.shared.now).as_mut().and_then(|now| now.volume.as_mut()) {
-            change(volume);
-        }
+    fn ask(&self, ask: Ask) {
         lock(&self.shared.asks).push(ask);
         self.client.look_again();
     }
 }
 
 impl Shared {
+    fn read(&self) -> Now {
+        let mut now = lock(&self.now).clone().unwrap_or_default();
+        if let Some((volume, muted)) = &mut now.volume {
+            let set = lock(&self.set);
+            *volume = set.volume.filter(|(_, at)| at.elapsed() < SET).map_or(*volume, |(set, _)| set);
+            *muted = set.muted.filter(|(_, at)| at.elapsed() < SET).map_or(*muted, |(set, _)| set);
+        }
+        now
+    }
+
     fn hear(&self, graph: Option<&Graph>, hands: &mut Hands) {
-        let mut now = graph.map_or(Now::default(), Now::of);
         for ask in std::mem::take(&mut *lock(&self.asks)) {
             let output = |graph: &Graph| graph.device(&graph.default_output).map(|(id, _)| id);
             let done = graph.is_some_and(|graph| match ask {
@@ -126,12 +149,6 @@ impl Shared {
                 Ask::Muted(muted) => output(graph).is_some_and(|id| hands.set_muted(id, muted)),
                 Ask::Choose(id) => graph.nodes.get(&id).is_some_and(|node| hands.choose(recordable(graph, node))),
             });
-            // The graph says so once it is done.
-            match (&ask, &mut now.volume) {
-                (Ask::Volume(volume), Some((is, _))) if done => *is = *volume,
-                (Ask::Muted(muted), Some((_, is))) if done => *is = *muted,
-                _ => {}
-            }
             if !done {
                 match ask {
                     Ask::Choose(id) => log::warn!("sound: {id} cannot be chosen: it has gone, or there is no session manager"),
@@ -139,10 +156,18 @@ impl Shared {
                 }
             }
         }
+        let now = graph.map_or(Now::default(), Now::of);
         let mut is = lock(&self.now);
         if is.as_ref() == Some(&now) {
             return;
         }
+        let mut set = lock(&self.set);
+        if let Some((volume, muted)) = now.volume {
+            // From here on it is the graph's word again, whoever changes it.
+            set.volume = set.volume.filter(|(set, _)| (set - volume).abs() > 1e-3);
+            set.muted = set.muted.filter(|(set, _)| *set != muted);
+        }
+        drop(set);
         *is = Some(now);
         drop(is);
         self.met.notify_all();
@@ -217,6 +242,24 @@ mod tests {
 
     fn node(says: &[(&str, &str)]) -> Node {
         Node { properties: says.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(), ..Node::default() }
+    }
+
+    /// A key is held, and the graph tells of its first step only after the second was set.
+    #[test]
+    fn a_late_word_of_the_change_before_does_not_take_back_what_was_set() {
+        let shared = Shared::default();
+        let says = |volume: f32, muted: bool| *lock(&shared.now) = Some(Now { volume: Some((volume, muted)), ..Now::default() });
+        says(0.5, false);
+        *lock(&shared.set) = Set { volume: Some((0.6, Instant::now())), muted: Some((true, Instant::now())) };
+        says(0.55, false);
+        assert_eq!(shared.read().volume, Some((0.6, true)));
+        // And what somebody else has set meanwhile is read once that has passed.
+        std::thread::sleep(SET);
+        assert_eq!(shared.read().volume, Some((0.55, false)));
+        // Nothing has a volume where there is no output.
+        *lock(&shared.set) = Set { volume: Some((0.6, Instant::now())), muted: None };
+        *lock(&shared.now) = Some(Now::default());
+        assert_eq!(shared.read().volume, None);
     }
 
     /// As on the Deck: each microphone has a copy of it, which is what is recorded from and not what is shown.
