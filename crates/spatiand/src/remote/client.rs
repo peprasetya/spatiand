@@ -134,6 +134,11 @@ pub struct Window {
     /// is where the application lives. Passed on, it resized a viewer that was drawing both
     /// eyes at 3840x1080 down to 1280x800 whenever the session came back after a dropout.
     first_configured: bool,
+    /// Whether the room has put it away and shows it nowhere: xdg-shell's `suspended`, as its last
+    /// configure said ([`Client::away_changed`]).
+    pub away: bool,
+    /// What the configure on its way says of that, taken as it is acked.
+    away_told: Option<bool>,
     pub closed: bool,
     /// This window's `spatiand_xr_v1` surface, made the first time its application says it is
     /// anything other than an ordinary mono window.
@@ -196,6 +201,12 @@ pub struct Client {
     /// Sizes the compositor has asked for since the last look.
     pub resized: Vec<(u32, i32, i32)>,
     pub closing: Vec<u32>,
+    /// **Some window has been put away by the room, or brought back**, since this was last taken
+    /// (each window's `away`), or one that was away has closed. The room tells it so in its
+    /// toplevel's configure, as it tells every window it puts away (`Spatiand::tell_away`): a host
+    /// is then told which of its windows nobody sees, and the phone and the Mac stop capturing
+    /// their own while they are away.
+    pub away_changed: bool,
     /// What the buddy has done, waiting to be sent to the host, in the order it happened.
     pub input: Vec<Told>,
     /// The session's time for the last event heard, for the ones this end makes up itself --
@@ -289,6 +300,7 @@ impl Client {
             released: Vec::new(),
             resized: Vec::new(),
             closing: Vec::new(),
+            away_changed: false,
             input: Vec::new(),
             last_time: 0,
             pointer_on: None,
@@ -300,6 +312,13 @@ impl Client {
             importable: std::collections::HashSet::new(),
         };
         Ok((client, queue))
+    }
+
+    /// The windows the room has put away and shows nowhere, by id, in order.
+    pub fn away(&self) -> Vec<u32> {
+        let mut away: Vec<u32> = self.windows.iter().filter(|(_, w)| w.away).map(|(id, _)| *id).collect();
+        away.sort_unstable();
+        away
     }
 
     /// The number of remote window `id`'s surface on this connection: the compositor's number
@@ -330,6 +349,8 @@ impl Client {
                 next_buffer: 0,
                 configured: None,
                 first_configured: false,
+                away: false,
+                away_told: None,
                 closed: false,
                 xr: None,
                 part: None,
@@ -559,6 +580,7 @@ impl Client {
         }
         self.held_buttons.retain(|(window, _)| *window != id);
         if let Some(window) = self.windows.remove(&id) {
+            self.away_changed |= window.away;
             self.ids.remove(&window.surface);
             if let Some(viewport) = window.viewport.as_ref() {
                 viewport.destroy();
@@ -1003,6 +1025,12 @@ impl Dispatch<xdg_surface::XdgSurface, u32> for Client {
         if let xdg_surface::Event::Configure { serial } = event {
             surface.ack_configure(serial);
             if let Some(window) = state.windows.get_mut(id) {
+                if let Some(away) = window.away_told.take() {
+                    if away != window.away {
+                        window.away = away;
+                        state.away_changed = true;
+                    }
+                }
                 let first = !std::mem::replace(&mut window.first_configured, true);
                 if let Some((width, height)) = window.configured.take() {
                     // Only now is it settled, so this is where the host is told -- unless it
@@ -1026,11 +1054,12 @@ impl Dispatch<xdg_toplevel::XdgToplevel, u32> for Client {
         _handle: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => {
-                if width > 0 && height > 0 {
-                    if let Some(window) = state.windows.get_mut(id) {
+            xdg_toplevel::Event::Configure { width, height, states } => {
+                if let Some(window) = state.windows.get_mut(id) {
+                    if width > 0 && height > 0 {
                         window.configured = Some((width, height));
                     }
+                    window.away_told = Some(suspended(&states));
                 }
             }
             xdg_toplevel::Event::Close => {
@@ -1042,6 +1071,11 @@ impl Dispatch<xdg_toplevel::XdgToplevel, u32> for Client {
             _ => {}
         }
     }
+}
+
+/// Whether a toplevel's configure says `suspended`: its states, each a 32-bit number.
+fn suspended(states: &[u8]) -> bool {
+    states.chunks_exact(4).any(|n| u32::from_ne_bytes([n[0], n[1], n[2], n[3]]) == xdg_toplevel::State::Suspended as u32)
 }
 
 impl Dispatch<wl_buffer::WlBuffer, (u32, u32)> for Client {

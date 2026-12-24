@@ -59,6 +59,9 @@ const PIXELS_PER_SCROLL: f64 = 64.0 * DPI / 160.0;
 const NOTCH: f64 = 15.0;
 /// No display is made smaller than this on a side: the room asks for odd sizes mid-drag.
 const SMALLEST: u32 = 240;
+/// What an app's display draws into while its window is put away in the room: a picture this
+/// small, which nobody takes ([`put_away`]).
+const AWAY_SIZE: (u32, u32) = (16, 16);
 
 // MotionEvent's actions and buttons, and KeyEvent's meta state: Android's numbers.
 const ACTION_DOWN: i32 = 0;
@@ -300,6 +303,12 @@ struct Entry {
     /// The display it is on, the helper's number for it.
     display: i32,
     output: Arc<Output>,
+    /// The window of `output`'s reader: what the display draws into while the window is shown.
+    window: *mut ndk_sys::ANativeWindow,
+    /// Whether the room has put the window away: the display draws into `away_reader` meanwhile.
+    away: bool,
+    /// The reader of [`AWAY_SIZE`] it is given while away, made the first time, with its window.
+    away_reader: Option<(Arc<Output>, *mut ndk_sys::ANativeWindow)>,
     size: (u32, u32),
     /// Its surface's number on the client's connection: how a window in the room is known.
     surface: Option<u32>,
@@ -460,12 +469,19 @@ fn run(stream: std::os::unix::net::UnixStream, inbox: Receiver<Command>, woken: 
             let resized = std::mem::take(&mut client.resized);
             let closing = std::mem::take(&mut client.closing);
             let input = std::mem::take(&mut client.input);
-            if resized.is_empty() && closing.is_empty() && input.is_empty() {
+            let away_changed = std::mem::take(&mut client.away_changed);
+            if resized.is_empty() && closing.is_empty() && input.is_empty() && !away_changed {
                 break;
             }
             for (id, width, height) in resized {
                 if let Some(entry) = entries.get_mut(&id) {
                     resize(&mut client, id, entry, width, height);
+                }
+            }
+            if away_changed {
+                let away = client.away();
+                for (id, entry) in entries.iter_mut() {
+                    put_away(entry, away.contains(id));
                 }
             }
             for id in closing {
@@ -549,6 +565,9 @@ fn open(client: &mut Client, id: u32, component: &str, label: &str, data: Option
         label: label.to_string(),
         display,
         output,
+        window,
+        away: false,
+        away_reader: None,
         size,
         surface,
         show: false,
@@ -575,9 +594,12 @@ fn resize(client: &mut Client, id: u32, entry: &mut Entry, width: i32, height: i
         Ok(made) => made,
         Err(e) => return log::warn!("window {id}: no reader for {}x{}: {e}", size.0, size.1),
     };
-    java_resize(entry.display, window, size);
+    // Away, it goes on drawing into the small one, at its new size; the new reader waits.
+    let into = entry.away_reader.as_ref().filter(|_| entry.away).map_or(window, |(_, small)| *small);
+    java_resize(entry.display, into, size);
     // The old reader lives on in any picture of it the compositor still draws.
     entry.output = output.clone();
+    entry.window = window;
     entry.size = size;
     if entry.button.is_some() {
         return protect(client, id, entry, true);
@@ -585,6 +607,33 @@ fn resize(client: &mut Client, id: u32, entry: &mut Entry, width: i32, height: i
     if let Err(e) = client.show(id, Converted::of(output, size)) {
         log::warn!("window {id}: {e}");
     }
+}
+
+/// **An app's window put away in the room, or brought back** (`Client::away_changed`): while it is
+/// away its display draws into a reader of [`AWAY_SIZE`] that nobody takes, and into its own again
+/// the moment it is back, so that the next picture is its own -- until then the last one before it
+/// went away is shown. Android composes a display's picture for every one its app draws, and the
+/// room took each and threw all but the newest away while nobody saw it; the app goes on as it was,
+/// its sound too.
+///
+/// A workaround, named: the proper way is a display that is on and composes nothing, which Android
+/// does not give the shell -- a display given no surface at all is off, and Android puts the app on
+/// it to sleep (a film stops; its sound with it). What is left while away is the app's own drawing
+/// and Android's composing of it into 16 by 16 pixels.
+fn put_away(entry: &mut Entry, away: bool) {
+    if away == entry.away {
+        return;
+    }
+    if away && entry.away_reader.is_none() {
+        match Output::for_window(AWAY_SIZE) {
+            Ok(made) => entry.away_reader = Some(made),
+            Err(e) => return log::warn!("{}: no reader to draw into while it is away: {e}", entry.label),
+        }
+    }
+    let into = if away { entry.away_reader.as_ref().map_or(entry.window, |(_, small)| *small) } else { entry.window };
+    java_resize(entry.display, into, entry.size);
+    entry.away = away;
+    log::info!("{}: {}", entry.label, if away { "put away: its display draws into a reader nobody takes" } else { "shown again: its display draws into its window" });
 }
 
 /// Show the note in place of an app's picture while it hides it, or its picture again.

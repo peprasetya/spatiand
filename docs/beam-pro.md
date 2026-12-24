@@ -198,7 +198,11 @@ its own, framed and moved like any other. What it takes:
   same in-process Wayland client as a host's windows (`crate::remote::client`), the way the
   Mac shows its own apps. The display draws into an `AImageReader`; its newest buffer reaches
   the compositor through the window's placeholder token, as a decoded host picture does. A
-  resize gives the display a new reader of the new size. App ids are
+  resize gives the display a new reader of the new size. A window put away in the room
+  (told `suspended`, as every window is: `Spatiand::tell_away`) has its display draw into a
+  reader of 16 by 16 pixels that nobody takes until it is back, and into its own again then
+  (`apps::put_away`, 2026-12-24); the app runs on, its sound too. Until then Android composed
+  every picture of a window put away at its full size, for nobody. App ids are
   `remote.android.<package>`, so title bar icons, controller layouts and sound slots key on
   them as for a host.
 - **Started by Spatiand itself** (`AdbStarter.java`, `crates/spatiand-adb`), as Shizuku starts

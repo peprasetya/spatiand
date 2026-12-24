@@ -1294,10 +1294,14 @@ impl Spatiand {
     /// a frame. Its frame callbacks go on as every window's (`send_frames`): an X11 game's mirror
     /// waits on them, and withholding them is not what this is.
     ///
-    /// Told nothing: an X11 window, which has no such state; a client that bound `xdg_wm_base`
-    /// below version 6, which may not be sent it; and the room's own connection, whose windows
-    /// are a host's, the phone's and the Mac's -- their pictures come from elsewhere, and its
-    /// client takes any configure for a size to pass on ([`away_to_tell`]).
+    /// Told nothing: an X11 window, which has no such state, and a client that bound
+    /// `xdg_wm_base` below version 6, which may not be sent it ([`away_to_tell`]).
+    ///
+    /// **The room's own connection is told as well**: its windows are a host's, the phone's own
+    /// apps' and the Mac's, whose pictures come from elsewhere and went on coming for nobody --
+    /// its client reads the state (`remote::client::Client::away_changed`) and has the host, the
+    /// phone or the Mac stop making them. It was told nothing until 2026-12-24, and every such
+    /// window was drawn, captured, encoded and sent while put away.
     ///
     /// **The windows inside its places go with it** (`crate::embed`): SpatiMesh's viewer of a PDF
     /// in SpatiLoupe's window, a page in another application's. Such a window has no place of its
@@ -1359,13 +1363,8 @@ impl Spatiand {
         use smithay::reexports::wayland_server::Resource;
         use smithay::utils::IsAlive;
         let toplevel = window.toplevel().filter(|t| t.alive()).cloned();
-        let own = toplevel
-            .as_ref()
-            .and_then(|t| t.wl_surface().client())
-            .is_some_and(|c| c.get_data::<ClientState>().is_some_and(|c| c.own));
         let told = away_to_tell(
             toplevel.as_ref().map(|t| t.version()),
-            own,
             self.put_away(window),
             self.shown_elsewhere(window),
         );
@@ -2770,11 +2769,12 @@ const PLACES_DEEP: usize = 4;
 
 /// What a window is told of being away ([`Spatiand::tell_away`]): `Some(true)` the state
 /// `suspended`, put away and shown nowhere else; `Some(false)` not; `None` nothing at all -- an
-/// X11 window (no xdg toplevel: `version` None), a client that bound `xdg_wm_base` below version
-/// 6, and the room's own connection (`own`).
-fn away_to_tell(version: Option<u32>, own: bool, hidden: bool, shown_elsewhere: bool) -> Option<bool> {
+/// X11 window (no xdg toplevel: `version` None) and a client that bound `xdg_wm_base` below
+/// version 6. The room's own connection's windows -- a host's, the phone's, the Mac's -- are told
+/// as every other.
+fn away_to_tell(version: Option<u32>, hidden: bool, shown_elsewhere: bool) -> Option<bool> {
     let version = version?;
-    if own || version < SUSPENDED_SINCE {
+    if version < SUSPENDED_SINCE {
         return None;
     }
     Some(hidden && !shown_elsewhere)
@@ -2929,25 +2929,23 @@ mod away_tests {
 
     #[test]
     fn a_window_put_away_is_suspended_and_one_on_show_is_not() {
-        assert_eq!(away_to_tell(Some(6), false, true, false), Some(true));
-        assert_eq!(away_to_tell(Some(7), false, true, false), Some(true));
-        assert_eq!(away_to_tell(Some(6), false, false, false), Some(false));
+        assert_eq!(away_to_tell(Some(6), true, false), Some(true));
+        assert_eq!(away_to_tell(Some(7), true, false), Some(true));
+        assert_eq!(away_to_tell(Some(6), false, false), Some(false));
     }
 
     #[test]
     fn a_window_put_away_but_shown_elsewhere_is_not_away() {
         // The Mac's 2D mode shows the session's windows on its desktop, put away in the room or not.
-        assert_eq!(away_to_tell(Some(6), false, true, true), Some(false));
+        assert_eq!(away_to_tell(Some(6), true, true), Some(false));
     }
 
     #[test]
-    fn an_old_client_an_x11_window_and_the_rooms_own_are_told_nothing() {
-        assert_eq!(away_to_tell(Some(5), false, true, false), None);
-        assert_eq!(away_to_tell(Some(1), false, false, false), None);
+    fn an_old_client_and_an_x11_window_are_told_nothing() {
+        assert_eq!(away_to_tell(Some(5), true, false), None);
+        assert_eq!(away_to_tell(Some(1), false, false), None);
         // An X11 window has no xdg toplevel to be told with.
-        assert_eq!(away_to_tell(None, false, true, false), None);
-        // A host's, the phone's or the Mac's window, through the room's own client.
-        assert_eq!(away_to_tell(Some(6), true, true, false), None);
+        assert_eq!(away_to_tell(None, true, false), None);
     }
 
     /// A room with nothing to draw into, as the room starts (`Spatiand::new`), and nothing run
@@ -3304,6 +3302,65 @@ mod away_tests {
         room.state.show_window(&window);
         turn(&mut room, &mut late);
         assert_eq!(late.seen.configures.last(), Some(&false));
+    }
+
+    /// The room's own client for a host's windows, the phone's and the Mac's
+    /// (`crate::remote::client`), on a connection of the room's own, as `remote::session` makes it.
+    fn own_client(room: &mut Room) -> (crate::remote::client::Client, wayland_client::EventQueue<crate::remote::client::Client>) {
+        let (server, stream) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+        room.display
+            .handle()
+            .insert_client(server, std::sync::Arc::new(ClientState { own: true, ..Default::default() }))
+            .expect("the room's own client");
+        // What it binds for pictures on Linux, which a room with no GPU does not offer.
+        #[cfg(not(any(target_os = "android", target_os = "macos")))]
+        let _dmabuf = room.state.dmabuf_state.create_global::<Spatiand>(&room.display.handle(), Vec::new());
+        // It waits for the room's answers as it starts: the room is turned meanwhile.
+        let making = std::thread::spawn(move || crate::remote::client::Client::new(stream));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !making.is_finished() && std::time::Instant::now() < until {
+            room.display.dispatch_clients(&mut room.state).expect("the room's dispatch");
+            room.display.flush_clients().expect("the room's events sent");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        making.join().expect("the client's thread").expect("the client")
+    }
+
+    /// What the room and its own client have to say to each other, a few times over.
+    fn own_turn(room: &mut Room, client: &mut crate::remote::client::Client, queue: &mut wayland_client::EventQueue<crate::remote::client::Client>) {
+        for _ in 0..4 {
+            crate::remote::client::pump(client, queue).expect("the client's pump");
+            room.display.dispatch_clients(&mut room.state).expect("the room's dispatch");
+            room.display.flush_clients().expect("the room's events sent");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_hosts_window_put_away_is_known_away_by_the_rooms_own_client() {
+        // A host's window, the phone's own app's, the Mac's: their pictures come from elsewhere,
+        // and the room told them nothing -- the host drew, encoded and sent for nobody.
+        let mut room = room();
+        let (mut client, mut queue) = own_client(&mut room);
+        client.open(7, "remote.test.app", "A host's window");
+        own_turn(&mut room, &mut client, &mut queue);
+        let window = newest(&room);
+        assert!(client.away().is_empty());
+        client.away_changed = false;
+        room.state.hide_window(&window);
+        own_turn(&mut room, &mut client, &mut queue);
+        assert!(std::mem::take(&mut client.away_changed), "put away: its client is told");
+        assert_eq!(client.away(), [7]);
+        room.state.show_window(&window);
+        own_turn(&mut room, &mut client, &mut queue);
+        assert!(std::mem::take(&mut client.away_changed));
+        assert!(client.away().is_empty(), "shown again: not away");
+        // Closed while away: the set changes too.
+        room.state.hide_window(&window);
+        own_turn(&mut room, &mut client, &mut queue);
+        client.away_changed = false;
+        client.close(7);
+        assert!(client.away_changed && client.away().is_empty());
     }
 
     #[test]

@@ -2638,3 +2638,10 @@ window it is in, and back with it (`tools/spatiloupe-pdf-e2e.py`, cases `away` a
 SpatiMesh does with it there: docs/spatimesh.md, patch 0035). Every configure of the room's says the
 size the window is (`Spatiand::keep_size_in_step`): an SDK window of a size of its own was asked for
 the room's first offer, 1280x800, as its focus came and went, and full screen.
+
+**Windows whose pictures come from elsewhere** (2026-12-24) -- a host's, the phone's own apps', the
+Mac's -- are windows of the room's own connection (`remote::client`), which was told nothing; it is
+told now as every client is, and keeps which are away (`Client::away_changed`, `Client::away`). The
+phone's apps' displays then draw into a reader nobody takes (docs/beam-pro.md). The Mac's own windows
+were captured only while on show already (`mac::local::on_show`, each frame with the glasses on). A
+window inside a place of no size, or of none yet, is away as one inside a holder put away is.
