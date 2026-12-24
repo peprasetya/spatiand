@@ -98,6 +98,8 @@ else
     mkdir -p "$units"
     cp "$dest/spatiand-host.service" "$units/spatiand-host.service" || die "could not write $units/spatiand-host.service"
     systemctl --user daemon-reload
+    # One that ended five times within two minutes is not started again before it is told that this is over.
+    systemctl --user reset-failed spatiand-host >/dev/null 2>&1 || true
     if ! $start; then
         echo "installed, not started. To start it now and at every login:"
         echo "    systemctl --user enable --now spatiand-host"

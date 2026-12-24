@@ -158,3 +158,10 @@ Its commands
 
     systemctl --user status spatiand-host     whether it is running
     journalctl --user -u spatiand-host        what it has said
+
+A host that ends by itself is started again after two seconds. One that does so
+five times within two minutes is not: then something is wrong that starting it
+does not cure, and the second command says what. To start it all the same:
+
+    systemctl --user reset-failed spatiand-host
+    systemctl --user start spatiand-host

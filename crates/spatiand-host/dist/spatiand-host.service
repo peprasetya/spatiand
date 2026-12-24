@@ -27,6 +27,11 @@ Documentation=https://github.com/peprasetya/spatiand/blob/master/docs/remote.md
 # audio is still worth having, and refusing to start would take the windows with it.
 Wants=pipewire.service
 After=pipewire.service graphical-session.target
+# A host that crashes in a loop should stop and say so, not hammer the GPU forever: at the sixth start within
+# two minutes systemd gives up (`start-limit-hit`), until it is told `systemctl --user reset-failed
+# spatiand-host` and to start it, or two minutes have gone by and somebody does. Read only here, in [Unit].
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -38,9 +43,6 @@ KillSignal=SIGTERM
 TimeoutStopSec=15
 Restart=always
 RestartSec=2
-# A host that crashes in a loop should stop and say so, not hammer the GPU forever.
-StartLimitIntervalSec=120
-StartLimitBurst=5
 Environment=RUST_LOG=info
 # Its own compositor socket, so it never collides with a desktop session on the same machine.
 Environment=XDG_SESSION_TYPE=wayland

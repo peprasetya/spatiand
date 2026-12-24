@@ -2528,6 +2528,19 @@ mod tests {
     }
 
     #[test]
+    fn the_service_has_its_limit_where_systemd_reads_it() {
+        let (mut section, mut limits) = ("", Vec::new());
+        for line in include_str!("../dist/spatiand-host.service").lines() {
+            match line.strip_prefix("StartLimit") {
+                Some(limit) => limits.push((section, limit)),
+                None if line.starts_with('[') => section = line,
+                None => {}
+            }
+        }
+        assert_eq!(limits, [("[Unit]", "IntervalSec=120"), ("[Unit]", "Burst=5")]);
+    }
+
+    #[test]
     fn check_says_yes_of_the_portal_only_where_the_host_would_ask_for_its_name() {
         let not_asked = || -> Result<(), String> { panic!("the bus was asked about a name that this host never asks for") };
         let why = would_answer_the_portal(false, true, not_asked).unwrap_err();
