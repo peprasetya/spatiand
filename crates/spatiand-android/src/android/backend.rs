@@ -515,8 +515,9 @@ pub fn run(
             // a long question read, its microphone taken or given back, its ears gone; a sound
             // waiting for its window to be known (`crate::heard`). And by deadlines that are real:
             // the Mac's desktop's next frame or list while it holds one back
-            // (`super::desk_due`), the assistant's start given its time (`assist::due_with_no_room`).
-            // While an answer is owed to the assistant, it comes round as it did, to its deadline.
+            // (`super::desk_due`), the assistant's start given its time, and what is owed to it --
+            // a close, a window opening, typing waiting for its field, a look at the view -- at each
+            // one's own deadline (`assist::due_with_no_room`), where it came round every 50 ms.
             let due = [super::desk_due(), crate::assist::due_with_no_room()].into_iter().flatten().min();
             event_loop.dispatch(due, runtime)?;
             // No window has a place here for its sound.

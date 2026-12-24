@@ -783,20 +783,43 @@ fn owed() -> bool {
 /// **When a loop with no room on show is to come round for its assistant with nothing else
 /// happening** (it sleeps until something does): a start held back, as its 20 seconds end
 /// ([`look_again`]); a way to a page, as its question or itself is due ([`crate::page::due`]);
-/// and while anything else of its is owed ([`waiting`]) -- a close, a window opening, typing
-/// waiting for its field, its ears -- every 50 ms as before, to that one's own deadline of a few
-/// seconds: a workaround, where each of those could say its deadline as a page's does. None
-/// with nothing of its to do.
+/// and what else is owed to it, as each one's own deadline comes ([`owed_due`]). None with nothing
+/// of its to do.
 #[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
 pub fn due_with_no_room() -> Option<std::time::Duration> {
-    if owed() {
-        return Some(std::time::Duration::from_millis(50));
-    }
+    let now = std::time::Instant::now();
+    let owed = owed_due(now).map(|at| at.saturating_duration_since(now));
     let start = LOOK_AGAIN
         .load(Ordering::Relaxed)
         .then(|| STARTED.lock().unwrap().map_or(std::time::Duration::ZERO, |at| START_GIVEN.saturating_sub(at.elapsed())));
-    let page = crate::page::due().map(|at| at.saturating_duration_since(std::time::Instant::now()));
-    start.into_iter().chain(page).min()
+    let page = crate::page::due().map(|at| at.saturating_duration_since(now));
+    owed.into_iter().chain(start).chain(page).min()
+}
+
+/// **When what is owed to the assistant is next to be looked at** ([`owed`]), by each one's own
+/// deadline (the review of the one voice, 2026-12-24: the loop with no room on show came round every
+/// 50 ms while any was): a close as its [`CLOSE_WAIT`] ends, a link's window as its [`OPEN_WAIT`]
+/// or [`OPEN_WAIT_STARTING`] does, a look at the view or at the figure as [`VIEW_WAIT`] or
+/// [`SELF_WAIT`] does, typing waiting for its field as [`TEXT_INPUT_WAIT`] does -- and before, as
+/// what each waits for comes: the window gone or shown, its field in use, are a client's requests,
+/// which wake the loop. What the pass acts on -- a question, the microphone to open or close, who
+/// has it to tell, its ears gone -- comes with what woke it, and is done on that pass: one left is
+/// due at once (`now`). None with nothing owed.
+fn owed_due(now: std::time::Instant) -> Option<std::time::Instant> {
+    let typing = OWED_TYPING.with(|owed| owed.borrow().as_ref().map(|o| o.until));
+    // (Questions behind typing wait for it.)
+    let at_once = (typing.is_none() && !ASKED.lock().unwrap().is_empty())
+        || WANTED_EARS.lock().unwrap().is_some()
+        || STOP_EARS.load(Ordering::Relaxed)
+        || MIC_CHANGED.load(Ordering::Relaxed)
+        || EARS.with(|ears| ears.borrow().as_ref().is_some_and(|ears| ears.gone.load(Ordering::Relaxed)));
+    // (A little past each: what has waited longer than its wait is answered.)
+    let past = std::time::Duration::from_millis(1);
+    let closing = CLOSING.lock().unwrap().iter().map(|(_, _, at)| *at + CLOSE_WAIT).min();
+    let opening = OPENING.lock().unwrap().iter().map(|(_, before, at)| *at + if before.is_empty() { OPEN_WAIT_STARTING } else { OPEN_WAIT }).min();
+    let view = VIEW_OWED.lock().unwrap().iter().map(|o| o.at + VIEW_WAIT + past).min();
+    let figure = SELF_OWED.lock().unwrap().iter().map(|(_, at)| *at + SELF_WAIT + past).min();
+    at_once.then_some(now).into_iter().chain(typing).chain(closing).chain(opening).chain(view).chain(figure).min()
 }
 
 /// Whether questions wait to be answered, or one is still being read (a long one, on a thread of
@@ -2545,10 +2568,15 @@ fn self_pictures(views: Vec<Vec<u8>>, px: u32) -> Result<(Vec<u8>, Vec<u8>), Str
     Ok((encode(sheet, 1536)?.0, encode(first, 1024)?.0))
 }
 
+/// How long a look at the figure waits for it to be drawn ([`tend_self_owed`]), and one at the
+/// view for a frame ([`tend_view_owed`]).
+const SELF_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+const VIEW_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// What waited too long for its figure to be drawn (no frame: the glasses off): answered so.
 fn tend_self_owed() {
     let mut owed = SELF_OWED.lock().unwrap();
-    let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *owed).into_iter().partition(|(_, at)| at.elapsed() > std::time::Duration::from_millis(1500));
+    let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *owed).into_iter().partition(|(_, at)| at.elapsed() > SELF_WAIT);
     *owed = waiting;
     drop(owed);
     for (asked, _) in late {
@@ -2560,7 +2588,7 @@ fn tend_self_owed() {
 /// surroundings, or at a window by what the eye was shown, without a picture of it, and why.
 fn tend_view_owed() {
     let mut owed = VIEW_OWED.lock().unwrap();
-    let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *owed).into_iter().partition(|o| o.at.elapsed() > std::time::Duration::from_millis(500));
+    let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *owed).into_iter().partition(|o| o.at.elapsed() > VIEW_WAIT);
     *owed = waiting;
     drop(owed);
     for Owed { asked, mut answer, view, look, .. } in late {
@@ -2857,6 +2885,7 @@ mod tests {
     fn a_loop_with_no_room_has_work_only_while_something_of_the_assistants_waits() {
         use super::{questions, waiting, Asked, ASKED, IN_LINE, MIC_CHANGED};
         use std::sync::atomic::Ordering;
+        let _one = OWED_ONE.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!waiting() && !questions(), "nothing asked, nothing owed");
         let mut ends = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
@@ -2879,12 +2908,53 @@ mod tests {
         assert!(!waiting());
     }
 
+    /// The tests of what is owed to the assistant, one at a time: it is the room's, for all of them.
+    static OWED_ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// **A loop with no room on show comes round for what is owed to its assistant at that one's own
+    /// deadline** (the review of the one voice, 2026-12-24), where it came round every 50 ms while
+    /// anything was: a close as its 2 s end, a link's window as its 4 s or 12 s do, a look at the
+    /// view or the figure as theirs do; and at once for what the pass acts on, should one be left.
+    #[test]
+    fn a_loop_with_no_room_comes_round_for_what_is_owed_at_its_deadline() {
+        use super::{due_with_no_room, Asked, CLOSE_WAIT, CLOSING, OPENING, OPEN_WAIT, OPEN_WAIT_STARTING, STOP_EARS};
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        let _one = OWED_ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let pipe = || {
+            let mut ends = [0i32; 2];
+            assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+            unsafe { (<std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(ends[0]), <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(ends[1])) }
+        };
+        let near = |due: Option<Duration>, want: Duration| due.is_some_and(|due| due <= want && due + Duration::from_millis(100) >= want);
+        assert_eq!(due_with_no_room(), None, "nothing owed");
+        // A close asked 1.5 s ago: looked at again as its 2 s end.
+        let (_read, write) = pipe();
+        CLOSING.lock().unwrap().push((Asked::for_test(json!({"do": "close"}), write), 7, Instant::now() - Duration::from_millis(1500)));
+        let due = due_with_no_room();
+        assert!(near(due, CLOSE_WAIT - Duration::from_millis(1500)), "{due:?}");
+        // A link opened just now, SpatiMesh starting: the close's end first, then the link's.
+        let (_read2, write2) = pipe();
+        OPENING.lock().unwrap().push((Asked::for_test(json!({"do": "open_link"}), write2), Vec::new(), Instant::now()));
+        assert!(near(due_with_no_room(), CLOSE_WAIT - Duration::from_millis(1500)));
+        drop(std::mem::take(&mut *CLOSING.lock().unwrap()));
+        let due = due_with_no_room();
+        assert!(near(due, OPEN_WAIT_STARTING) && OPEN_WAIT < OPEN_WAIT_STARTING, "{due:?}");
+        // What the pass acts on, left: at once.
+        STOP_EARS.store(true, Ordering::Relaxed);
+        assert_eq!(due_with_no_room(), Some(Duration::ZERO));
+        STOP_EARS.store(false, Ordering::Relaxed);
+        drop(std::mem::take(&mut *OPENING.lock().unwrap()));
+        assert_eq!(due_with_no_room(), None);
+    }
+
     /// With no frame to look every few seconds, a start of the assistant is looked at once more as
     /// its 20 seconds end -- not before, not twice, and not with none made.
     #[test]
     fn a_start_is_looked_at_again_once_its_time_is_over() {
         use super::{look_again, LOOK_AGAIN, STARTED, START_GIVEN};
         use std::sync::atomic::Ordering;
+        let _one = OWED_ONE.lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
         *STARTED.lock().unwrap() = Some(now);
         LOOK_AGAIN.store(true, Ordering::Relaxed);
