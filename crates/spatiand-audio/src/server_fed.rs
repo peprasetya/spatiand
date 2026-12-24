@@ -561,7 +561,7 @@ impl Mixer {
             }
         }
         let frames = out.len() / 2;
-        // Whether it has anything to play, or a recording to keep up: if not for long enough, the output may rest.
+        // Whether it has anything to play, or a recording or a keyboard to keep up: if not for long enough, the output may rest.
         let busy = shared.cues.available() > 0
             || shared.cues_unrecorded.available() > 0
             || self.playing.iter().any(|sound| sound.queue.waits())
@@ -683,7 +683,7 @@ pub fn record_surround(into: Option<Arc<Ring>>) {
 /// then starts it again, and waits in its cushion meanwhile: nothing of it is lost as long as the output plays again
 /// before more than the cushion's most is in hand (120 ms of one from here), and it is no later than before as long
 /// as it does so within the cushion's start (30 ms). How long that took is said as the output rests again.
-/// Never while a recording is made: it is of what is heard, all the while.
+/// Never while a recording is made: it is of what is heard, all the while. Nor while a keyboard is up ([`cues_wanted`]).
 pub const REST_AFTER: Duration = Duration::from_secs(2);
 
 /// The thread that keeps the output: asleep but for what it is told.
@@ -725,7 +725,7 @@ fn took_to_play_again(asked: u64) -> Option<Duration> {
     (at >= asked).then(|| Duration::from_micros(at - asked))
 }
 
-/// Whether anything waits to be played, or a recording wants the output to go on.
+/// Whether anything waits to be played, or a recording or a keyboard wants the output to go on.
 fn anything_to_play() -> bool {
     let shared = shared();
     shared.cues.available() > 0
