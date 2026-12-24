@@ -2065,7 +2065,12 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   it meanwhile. And what a device says of its own accord -- the "Yes?" to its name -- waits while
   another device says something: the host tells each device that reads it (`elsewhere`) when that
   changes (`Down::Elsewhere`), and the "Yes?" is said once none is, if nothing was asked since; its
-  conversation stays open meanwhile.
+  conversation stays open meanwhile. **A reminder or a task's report said at another device waits
+  too** (12-24, the review of the one voice: with the buddy at the desk while the phone still said
+  its story, it was said at the desk at once, over it): it waits for every other device still
+  saying something, as an answer does (`State::notices`), and is said once none is; one whose
+  device went meanwhile is said where the buddy is, or kept for them as a report. (A reminder's own
+  voice is not counted as saying: a device does not count it in `Up::Spoken`.)
 - **A hushed device's conversation is over**: it is one conversation, and it is at the device the
   buddy asked. What is said near the others needs its name, as after something typed there
   (`Conversation::typed`). A hush while a device says nothing -- most say nothing just then --

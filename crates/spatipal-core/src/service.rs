@@ -186,6 +186,9 @@ struct State {
     clock: crate::time::Clock,
     /// What of a turn waits for another device's voice to be done ([`Held`]).
     held: Option<Held>,
+    /// **Reminders and reports for a device that wait for another's voice** ([`State::tell_voice`]):
+    /// the device and the line, in order.
+    notices: Vec<(u64, String)>,
 }
 
 /// The chat `id` as its file has it, if that is not a conversation forgotten (`Up::Forget`) -- here
@@ -417,6 +420,13 @@ impl State {
     /// **What of a turn is heard, and its end, go to its device `link` -- or wait** ([`Held`]): its
     /// voice, its tone, its waiting for the model, a reminder said there, the turn's end. A hush of
     /// the turn's own takes back what of its words waited.
+    ///
+    /// **A reminder or a report said at a device that is not waiting so waits too** (the review of
+    /// the one voice, 2026-12-24): with the buddy at the desk while the phone still said its story,
+    /// a reminder due was said at the desk at once, over it. It waits for every other device still
+    /// saying something ([`State::notices`]), as an answer does, and is said once none is
+    /// ([`State::look_at_held`]); at the device still saying, it goes to that voice, after what it
+    /// says.
     fn tell_voice(&mut self, link: u64, what: Down) {
         if let Some(held) = self.held.as_mut().filter(|h| h.link == link) {
             match what {
@@ -425,6 +435,14 @@ impl State {
             }
             return;
         }
+        let what = match what {
+            Down::Notice { line } if !self.still_saying(link).is_empty() => {
+                log::info!("pal: a reminder for {} waits for another device's voice", self.links.get(&link).map(|l| l.name.as_str()).unwrap_or_default());
+                self.notices.push((link, line));
+                return;
+            }
+            what => what,
+        };
         if let (Down::Say { text }, Some(l)) = (&what, self.links.get_mut(&link)) {
             l.says += 1;
             let from = l.voice_until.filter(|until| *until > Instant::now()).unwrap_or_else(Instant::now);
@@ -446,11 +464,28 @@ impl State {
     /// that said so (`Up::Spoken`), went away, or has had longer than its saying could last.
     fn look_at_held(&mut self) {
         self.tell_elsewhere();
-        let Some(held) = self.held.as_mut() else { return };
-        let links = &self.links;
-        held.behind.retain(|d| links.get(d).is_some_and(Link::saying));
-        if held.behind.is_empty() {
-            self.let_held_go(true);
+        if let Some(held) = self.held.as_mut() {
+            let links = &self.links;
+            held.behind.retain(|d| links.get(d).is_some_and(Link::saying));
+            if held.behind.is_empty() {
+                self.let_held_go(true);
+            }
+        }
+        // (After the answer that waited, whose voice a reminder at another device then waits for.)
+        self.let_notices_go();
+    }
+
+    /// **The reminders and reports that waited for another device's voice are said** where none is
+    /// saying now ([`State::notices`]); the others wait on. One whose device has gone is said where
+    /// the buddy is, and with no device kept for them as a report is.
+    fn let_notices_go(&mut self) {
+        for (link, line) in std::mem::take(&mut self.notices) {
+            match Some(link).filter(|l| self.links.contains_key(l)).or_else(|| self.present()) {
+                Some(to) => self.tell_voice(to, Down::Notice { line }),
+                None => {
+                    let _ = store::wait_for_buddy(store::Waiting { kind: "report".into(), text: line, ..Default::default() });
+                }
+            }
         }
     }
 
@@ -473,7 +508,9 @@ impl State {
         }
         for down in held.downs {
             match down {
-                Down::Told { .. } | Down::Notice { .. } => self.tell(held.link, down),
+                Down::Told { .. } => self.tell(held.link, down),
+                // (A reminder waits on for a voice still saying: [`State::tell_voice`].)
+                down @ Down::Notice { .. } => self.tell_voice(held.link, down),
                 down if say => self.tell_voice(held.link, down),
                 _ => {}
             }
@@ -2761,6 +2798,51 @@ mod tests {
         let heard = desk_heard(9);
         assert!(heard.iter().any(|h| h == "say Fifty-six."), "{heard:?}");
         assert!(older.hushed_within(Duration::from_secs(2)), "the older device was not hushed");
+    }
+
+    impl Device {
+        /// The reminder or report it is told within `long` (`Down::Notice`); what else comes is passed
+        /// over (and the room answered).
+        fn notice_within(&self, long: Duration) -> Option<String> {
+            let until = Instant::now() + long;
+            loop {
+                match self.got.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(Down::Notice { line }) => return Some(line),
+                    Ok(Down::Room { id, .. }) => self.service.heard(self.link, Up::Room { id, answer: "{}".into() }),
+                    Ok(_) => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+
+    /// **A reminder said at a device that is not the one waiting waits too** (the review of the one
+    /// voice, 2026-12-24): the phone still says its story, the buddy is at the desk -- a reminder due
+    /// was said there at once, over the phone's voice. Now it waits for the phone's voice as an
+    /// answer does, and is said once that is done. One for the phone itself goes to its own voice,
+    /// after what it says.
+    #[test]
+    fn a_reminder_at_another_device_waits_for_a_device_still_saying() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = storyteller();
+        let phone = Device::attach_telling(&service, "phone");
+        let desk = Device::attach_telling(&service, "desk");
+        service.heard(phone.link, ask(1, &Chat::new(), "tell me a short story please", &server));
+        let story = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(_) }));
+        service.heard(desk.link, Up::Here { glasses: true, utc_offset: None });
+        store::change_reminders(|all| all.push(store::Reminder { id: 51, text: "stretch".into(), due: store::now(), ..Default::default() })).unwrap();
+        assert_eq!(desk.notice_within(Duration::from_millis(2500)), None, "the reminder was said over the phone's voice");
+        assert!(store::reminders().iter().any(|r| r.id == 51 && r.done), "the reminder was not taken");
+        phone.spoke(&story);
+        assert_eq!(desk.notice_within(Duration::from_secs(2)).as_deref(), Some("Reminder: stretch"));
+        // At the device still saying: to its own voice, at once.
+        service.heard(phone.link, ask(2, &Chat::new(), "tell me a short story please", &server));
+        let story = phone.voice_until(|d| matches!(d, Down::Told { tag: 2, told: Told::Done(_) }));
+        service.heard(phone.link, Up::Here { glasses: true, utc_offset: None });
+        store::change_reminders(|all| all.push(store::Reminder { id: 52, text: "drink".into(), due: store::now(), ..Default::default() })).unwrap();
+        assert_eq!(phone.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: drink"));
+        phone.spoke(&story);
     }
 
     /// **Nothing a device says names a file outside its folder** (the review of round 3B,
