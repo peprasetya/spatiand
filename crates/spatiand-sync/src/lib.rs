@@ -29,6 +29,8 @@ mod watched;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -153,6 +155,63 @@ pub struct Sync {
     unsettled: Vec<String>,
     /// This one's number among this process's ([`Sync::scratch`]).
     slot: u32,
+}
+
+/// **The one `Sync` of this program's settings**, on the usual folders, opened the first time it is
+/// wanted: for every link it has, each by an account of its own ([`Link`]).
+///
+/// Two of them in one program undo each other. Each has a list of its own of what is here and what
+/// was deleted, and saves the whole of it (`sync-state.json`): a file that came and went while one of
+/// them did not look is in the other's list alone, as a deletion, and is not in the file any more once
+/// the one that never saw it has saved last. After the next start the deletion was forgotten, and a third
+/// machine that still had the file gave it back. (The room had one for its sessions and one for its side links.)
+pub fn shared() -> Arc<Mutex<Sync>> {
+    static SHARED: OnceLock<Arc<Mutex<Sync>>> = OnceLock::new();
+    SHARED.get_or_init(|| Arc::new(Mutex::new(Sync::open_default()))).clone()
+}
+
+/// A link of a [`Sync`] that several have, for as long as this is there: with a number that is no other
+/// link's ([`Sync::hello_on`] and the rest), and let go of with it ([`Sync::unlinked`]).
+pub struct Link {
+    of: Arc<Mutex<Sync>>,
+    number: u64,
+}
+
+/// The numbers of [`Link`]s are from here on: apart from those that whoever has side links of its own gives them
+/// (`spatipal_host`: from 1), and from the Mac app's (`spatiand-mac-core`: from `1 << 63`).
+const LINKS: u64 = 1 << 62;
+
+impl Link {
+    pub fn new(of: Arc<Mutex<Sync>>) -> Link {
+        static NEXT: AtomicU64 = AtomicU64::new(LINKS);
+        Link { of, number: NEXT.fetch_add(1, Ordering::Relaxed) }
+    }
+
+    fn sync(&self) -> std::sync::MutexGuard<'_, Sync> {
+        // What another link's thread left as it panicked is a list of files like any other.
+        self.of.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The manifest, which it opens with ([`Sync::hello_on`]).
+    pub fn hello(&self) -> ConfigSync {
+        self.sync().hello_on(self.number)
+    }
+
+    /// What is to be said on it by now ([`Sync::changed_on`]).
+    pub fn changed(&self) -> Option<ConfigSync> {
+        self.sync().changed_on(self.number)
+    }
+
+    /// What its other end said, and what to say back ([`Sync::handle_on`]).
+    pub fn handle(&self, message: ConfigSync) -> Vec<ConfigSync> {
+        self.sync().handle_on(self.number, message)
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.sync().unlinked(self.number);
+    }
 }
 
 /// The numbers of this process's `Sync`s, each its own while it lives: see [`Sync::scratch`].
@@ -1841,6 +1900,55 @@ pub(crate) mod tests {
         for dir in [dir_host, _dir_a, _dir_b, dir_session] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// **A session's link and a side link of one program**, as the room has them: a file comes on the one and goes
+    /// again, and the other, which said nothing of it, is the last to save what is here. It is still a
+    /// deletion after the next start, and a machine that has it is told so and does not give it back.
+    #[test]
+    fn what_came_and_went_on_one_link_is_deleted_for_all_of_them_and_after_a_restart() {
+        let dir = Dir::fresh("spatiand-sync", "one-for-both");
+        let open = || Arc::new(Mutex::new(Sync::open_with(dir.join("apps"), dir.join("local"), false)));
+        let one = open();
+        let (side, session) = (Link::new(one.clone()), Link::new(one.clone()));
+        assert!(side.number != session.number);
+        let (mut third, dir_third) = end("one-for-both-third");
+        write_at(&dir, "ai.json", "{}", now_ms() - 90_000);
+        write_at(&dir_third, "ai.json", "{}", now_ms() - 90_000);
+        write_at(&dir_third, "reel.json", "[]", now_ms() - 60_000);
+        side.hello();
+        session.hello();
+        // It comes on the side link, and is deleted here, which the side link is the first to say.
+        let ConfigSync::File { path, modified_ms, bytes } = third.file_message("reel.json").unwrap() else { panic!("not a file") };
+        side.handle(ConfigSync::File { path, modified_ms, bytes });
+        std::fs::remove_file(dir.join("apps/reel.json")).unwrap();
+        let said = side.changed().expect("it has gone");
+        let gone = |said: &ConfigSync| matches!(said, ConfigSync::Manifest { files, .. } | ConfigSync::Changes { files } if files.iter().any(|f| f.path == "reel.json" && f.deleted));
+        assert!(gone(&said), "{said:?}");
+        // Another file changes, and the session's link is the first to look: it saves.
+        write_at(&dir, "loupe.json", "{}", now_ms() - 30_000);
+        let said = session.changed().expect("a file more, and one deleted");
+        assert!(gone(&said), "{said:?}");
+        // The next start, and the machine that has it still.
+        drop((side, session, one));
+        let link = Link::new(open());
+        assert!(gone(&link.hello()), "still deleted");
+        for reply in link.handle(third.hello()) {
+            assert!(!matches!(&reply, ConfigSync::Want { paths } if paths.contains(&"reel.json".to_string())), "asked for again");
+        }
+        assert!(!dir.join("apps/reel.json").exists());
+    }
+
+    /// A link that is let go of is told nothing more, and leaves nothing behind.
+    #[test]
+    fn a_link_that_goes_is_unlinked() {
+        let (sync, _dir) = end("link-goes");
+        let one = Arc::new(Mutex::new(sync));
+        let link = Link::new(one.clone());
+        link.hello();
+        assert_eq!(one.lock().unwrap().peers.len(), 1);
+        drop(link);
+        assert!(one.lock().unwrap().peers.is_empty());
     }
 
     /// **The Mac's two links are each its own** (as a device to a host, and as a host to a session

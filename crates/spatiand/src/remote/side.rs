@@ -22,7 +22,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -87,10 +87,12 @@ impl Drop for SideLinks {
 pub struct SideLinks {
     sides: Sides,
     events: Receiver<Event>,
-    settings: spatiand_sync::Sync,
+    /// The room's one list of the shared settings, which a session has too: each link by an
+    /// account of its own.
+    settings: Arc<Mutex<spatiand_sync::Sync>>,
     settings_said: Instant,
-    /// The links that are up, and whose.
-    links: HashMap<u64, (Fingerprint, String)>,
+    /// The links that are up, whose, and the settings on each.
+    links: HashMap<u64, (Fingerprint, String, spatiand_sync::Link)>,
     /// The hosts dialled: fingerprint and address.
     hosts: Vec<(Fingerprint, String)>,
     /// What of the assistant's folder each host has been sent ahead, and since when it is
@@ -113,7 +115,7 @@ impl SideLinks {
             Ok((sides, events)) => Some(SideLinks {
                 sides,
                 events,
-                settings: spatiand_sync::Sync::open_default(),
+                settings: spatiand_sync::shared(),
                 settings_said: Instant::now(),
                 links: HashMap::new(),
                 hosts: Vec::new(),
@@ -151,11 +153,11 @@ impl SideLinks {
     }
 
     fn links_to(&self, fingerprint: &str) -> Vec<u64> {
-        self.links.iter().filter(|(_, (fp, _))| fp.to_string().eq_ignore_ascii_case(fingerprint)).map(|(link, _)| *link).collect()
+        self.links.iter().filter(|(_, (fp, ..))| fp.to_string().eq_ignore_ascii_case(fingerprint)).map(|(link, _)| *link).collect()
     }
 
     fn list(&self) {
-        *LINKED.lock().unwrap() = self.links.values().map(|(fp, name)| (fp.to_string(), name.clone())).collect();
+        *LINKED.lock().unwrap() = self.links.values().map(|(fp, name, _)| (fp.to_string(), name.clone())).collect();
     }
 
     /// Whether there is anything for [`SideLinks::tend`] to do beside its look at the settings: for
@@ -174,29 +176,31 @@ impl SideLinks {
             match event {
                 Event::Linked { link, who, name, host: true, .. } => {
                     log::info!("side: linked with {name} ({})", who.short());
-                    self.links.insert(link, (who, name.clone()));
+                    let settings = spatiand_sync::Link::new(self.settings.clone());
+                    self.sides.say(link, Side::Sync(settings.hello()));
+                    self.links.insert(link, (who, name.clone(), settings));
                     self.list();
-                    self.sides.say(link, Side::Sync(self.settings.hello_on(link)));
                     crate::assist::tell(linked_with(&who, &name));
                 }
                 // Only hosts are dialled.
                 Event::Linked { .. } => {}
                 Event::Unlinked { link } => {
                     self.sent.remove(&link);
-                    self.settings.unlinked(link);
-                    if let Some((who, name)) = self.links.remove(&link) {
+                    if let Some((who, name, _)) = self.links.remove(&link) {
                         log::info!("side: the link with {name} has ended");
                         self.list();
                         crate::assist::tell(json!({"host": {"unlinked": who.to_string()}}));
                     }
                 }
                 Event::Said { link, said: Side::Sync(what) } => {
-                    for reply in self.settings.handle_on(link, what) {
-                        self.sides.say(link, Side::Sync(reply));
+                    if let Some((.., settings)) = self.links.get(&link) {
+                        for reply in settings.handle(what) {
+                            self.sides.say(link, Side::Sync(reply));
+                        }
                     }
                 }
                 Event::Said { link, said: Side::Pal(said) } => {
-                    if let (Some((who, _)), Ok(said)) = (self.links.get(&link), serde_json::from_str::<Value>(&said)) {
+                    if let (Some((who, ..)), Ok(said)) = (self.links.get(&link), serde_json::from_str::<Value>(&said)) {
                         crate::assist::tell(json!({"host": {"from": who.to_string(), "said": said}}));
                     }
                 }
@@ -210,7 +214,7 @@ impl SideLinks {
         let assistant = crate::assist::present();
         let glasses = glasses();
         if assistant && !self.assistant {
-            for (who, name) in self.links.values() {
+            for (who, name, _) in self.links.values() {
                 crate::assist::tell(linked_with(who, name));
             }
         } else if assistant && glasses != self.glasses {
@@ -227,8 +231,9 @@ impl SideLinks {
             for link in self.links_to(&to) {
                 // Its question's chat, and whatever else of its own it has changed, first.
                 if what.get("Ask").is_some() {
+                    let files = self.settings.lock().unwrap_or_else(|e| e.into_inner()).files_since(self.since_ms, PALS_FOLDER);
                     let sent = self.sent.entry(link).or_default();
-                    for (path, modified, message) in self.settings.files_since(self.since_ms, PALS_FOLDER) {
+                    for (path, modified, message) in files {
                         if sent.insert(path, modified) != Some(modified) {
                             self.sides.say(link, Side::Sync(message));
                         }
@@ -237,11 +242,13 @@ impl SideLinks {
                 self.sides.say(link, Side::Pal(what.to_string()));
             }
         }
-        if self.settings_said.elapsed() >= SETTINGS_EVERY {
+        // (Not while a session is at them, with a file to write or the folder to read: this is the frame's
+        // thread, and the next frame asks again.)
+        if self.settings_said.elapsed() >= SETTINGS_EVERY && !matches!(self.settings.try_lock(), Err(TryLockError::WouldBlock)) {
             self.settings_said = Instant::now();
             // Each link by its own account: what it reads, and what it has been told.
-            for link in self.links.keys() {
-                if let Some(changed) = self.settings.changed_on(*link) {
+            for (link, (.., settings)) in &self.links {
+                if let Some(changed) = settings.changed() {
                     self.sides.say(*link, Side::Sync(changed));
                 }
             }

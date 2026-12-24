@@ -7,10 +7,9 @@ use std::sync::{Arc, Mutex};
 use spatiand_stream::ConfigSync;
 use spatiand_sync::Sync;
 
-static SETTINGS: Mutex<Option<Arc<Mutex<Sync>>>> = Mutex::new(None);
-
 /// The settings, opened the first time they are wanted: one for the Mac app's two links (the calls
-/// below) and for the side links of the host (`spatipal_host`).
+/// below), for the side links of the host (`spatipal_host`), and for the room's links, which are in
+/// this program too ([`spatiand_sync::shared`]).
 ///
 /// **Each of the app's links is its own**, by the number the app gives it -- this Mac's own to a host
 /// ([`TO_A_HOST`], `Model.swift`) and a session's to this Mac's host ([`FROM_A_SESSION`],
@@ -18,7 +17,7 @@ static SETTINGS: Mutex<Option<Arc<Mutex<Sync>>>> = Mutex::new(None);
 /// its other end has said it reads that. (Until 2026-12-24 the calls took no link, and one account
 /// served both: every change was said as the whole manifest.)
 pub(crate) fn shared() -> Arc<Mutex<Sync>> {
-    SETTINGS.lock().unwrap().get_or_insert_with(|| Arc::new(Mutex::new(Sync::open_default()))).clone()
+    spatiand_sync::shared()
 }
 
 /// The app's link to a host it connects to, and a session's link to this Mac's host: the numbers the app

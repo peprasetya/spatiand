@@ -466,8 +466,9 @@ async fn serve(
         // way as the connection died, or still waited here, is then opened there, and not nowhere.
         say(&out, ClientMessage::Links { opens: crate::own::chromium_spatimesh().is_some(), says_had: true });
         // Spatiand's applications' settings, the same here and there: what this machine has,
-        // said first; a host that knows of it answers, one that does not ignores it.
-        let mut settings = spatiand_sync::Sync::open_default();
+        // said first; a host that knows of it answers, one that does not ignores it. The room's one
+        // list of them, which the side links have too ([`super::side`]).
+        let settings = spatiand_sync::Link::new(spatiand_sync::shared());
         let mut settings_looked = Instant::now();
         say(&out, ClientMessage::ConfigSync(settings.hello()));
         for app in config.launch.iter().chain(launch_first.iter()) {
