@@ -2154,10 +2154,15 @@ An application of its own size (1280x720) was asked for no other as its keys cam
 put away and back; resized by the handles to 1024x576, and to 1152x640 put away and back at once before
 its pictures came, it ended at the size asked.
 
-**Found, not changed**: a window resized to a size the encoder pads (1000x600) is shown in the room at
-the padded size (1024x608), and the room's next word of its size asks the application for the padded
-size of what it asked (1216x700 for 1200x700); the stream is said to be 1000x600. Which end pads it is
-not looked into.
+**A window is as large in the room as on its host** (2026-12-25). A codec pads a picture to whole blocks.
+What of it is picture an HEVC stream can say, in pairs of pixels, and the host's did not say it right: a
+Radeon codes in steps of 64 by 16, and FFmpeg asks a driver for its steps only when built against libva
+2.21 or later, which Spatiand's is not. So 1000x600 was shown as 1024x608 and 1366x768 as 1406x768, and
+the next time the room said the window's size it asked the application for that. The host has always said
+the true size (`HostMessage::Stream`); the room now shows that much of the picture, and no more
+(`remote/client.rs`, `unpadded`), on all three devices and with a host of any age. Shown by
+`tools/remote-sound-e2e.py <programs> sizes`: 1001x601, 1000x600, 1200x700 and 1366x768, before 1018x602,
+1024x608, 1216x700 and 1406x768.
 In the headless room a focus change from its control socket does reach a host's window (activated, and
 not), with SPATIAND_INPUT=off: a rig that saw none had no keyboard to move.
 

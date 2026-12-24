@@ -552,6 +552,7 @@ async fn serve(
                                         presented.insert(window.0, after);
                                         client.present(window.0, after.0, after.1);
                                     }
+                                    client.set_size(window.0, (width, height));
                                     match Decoder::new(&config.render_node, codec) {
                                         Ok(decoder) => {
                                             log::info!(

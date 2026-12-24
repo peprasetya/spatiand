@@ -2,7 +2,7 @@
 """A host application's sound on the device, and the device's microphone in an application on the host,
 as they are really heard: the gaps in them, how much is missing, and how late they are.
 
-    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [away] [--links cable,wireless,stalls]
+    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [away] [sizes] [--links cable,wireless,stalls]
                               [--seconds 20] [--late MS] [--film] [--show] [--keep] [--old <folder>]
 
 The folder holds `spatiand` (the room) and `spatiand-host`, of a debug or a release build: here
@@ -55,6 +55,12 @@ What it prints, a row for each link:
                taking over. With --old, a folder of a room and a host built before `ClientMessage::Away`:
                that host with this room (the before: nothing said, everything sent) and that room with this
                host (nothing said, its windows sent as before). Four minutes a link.
+
+    sizes      a host's window at sizes a video codec pads its pictures from: one of its own odd size
+               (1001x601), and one resized by the handles to 1000x600, to 1001x601 (asked even, as a host
+               asks) and to 1366x768. The size each is in the room, which is the window's own; and what its
+               application is told as the keys come and go and it is put away and back: no other. Half a
+               minute a link
 
     graph      how long after the device has an output, which it had not as an application began to play,
                that is heard; how long after somebody took the host's microphone out of the graph it is
@@ -127,7 +133,7 @@ def asked(args):
     a = p.parse_intermixed_args(args)
     a.links, a.what = a.links.split(","), a.what or ["sound", "voice"]
     a.old = os.path.realpath(a.old) if a.old else ""
-    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph", "away"}:
+    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph", "away", "sizes"}:
         p.error("there is no `%s`" % unknown)
     return a
 
@@ -263,8 +269,8 @@ def record(path, more):
             f.write(struct.pack("<dII", now, samples, whole) + loud.tobytes())
 
 
-def film(title="a film", sounds=""):
-    """A window that changes with every frame, as a film does: 1280 by 720, drawn beforehand, shown one after another.
+def film(title="a film", sounds="", own="1280x720"):
+    """A window that changes with every frame, as a film does: 1280 by 720, or `own`, drawn beforehand, shown one after another.
 
     It goes on drawing whatever it is told, and writes what each configure of its window said into
     /tmp/<title>.told: when, the size, whether `suspended` and whether activated. Told another size,
@@ -276,7 +282,7 @@ def film(title="a film", sounds=""):
         play(int(sounds), False, "node.name = the-film")
     s = socket.socket(socket.AF_UNIX)
     s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
-    width, height, count = 1280, 720, 24
+    (width, height), count = map(int, own.split("x")), 24
     size = width * height * 4
     words = lambda *values: b"".join(struct.pack("<I", v) for v in values)
     text = lambda t: words(len(t) + 1) + t.encode() + b"\0" * (4 - len(t) % 4)
@@ -663,6 +669,7 @@ class Rig:
             f.write(entry("plays", "--inside-play", str(seconds + PAUSE_AT + 30), "pause", "node.name = the-app") + entry("film", "--inside-film"))
             # (`away`: a film with its own sound, and a second window to give the keys to.)
             f.write(entry("film-sound", "--inside-film", "a film", "900") + entry("second", "--inside-film", "second picture"))
+            f.write(entry("odd", "--inside-film", "an odd one", "", "1001x601"))
             for i, more in enumerate(RECORDS.values()):
                 f.write(entry("records-%d" % i, "--inside-record", "/tmp/heard", "--target", "spatiand-host.microphone", *more))
         open(self.host.log, "w").close()
@@ -1140,6 +1147,57 @@ class Rig:
         self.end(ME + " --inside-film", "node.name = the-film")
         return good
 
+    def sizes(self, link):
+        """Rows: windows of sizes that a codec pads -- the size each is in the room, and what its application is asked."""
+        good = True
+
+        def check(what, ok):
+            nonlocal good
+            good &= bool(ok)
+            if not ok:
+                say("%-9s|   NOT SO: %s" % ("", what))
+
+        def settled(title, want, seconds=8):
+            """The size of that window in the room, waited for: the last it had if it is never the one wanted."""
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                _, size = self.window(title)
+                if size == want:
+                    break
+                time.sleep(0.2)
+            time.sleep(0.5)
+            return self.window(title)[1]
+
+        with self.joined(link, False):
+            self.ask("launch second")
+            other, _ = self.window("second picture")
+
+            def restated(title, wid, want):
+                """The keys to the other window and back, and away and back: what its application was told of its size."""
+                before = len(self.told_film(title))
+                for line in ("focus %d" % other, "focus %d" % wid, "hide %d" % wid, "show %d" % wid):
+                    self.room_ask(line)
+                    time.sleep(0.7)
+                told = sorted({t[1] for t in self.told_film(title)[before:]} - {"0x0"})
+                check("told its size again, it is told %s and no other (%s)" % (want, ", ".join(told)), set(told) <= {want})
+                return ", ".join(told) or "none"
+
+            self.ask("launch odd")
+            odd, _ = self.window("an odd one")
+            is_ = settled("an odd one", "1001x601")
+            check("a window of its own size of 1001x601 is that in the room (%s)" % is_, is_ == "1001x601")
+            say("%-9s| of its own size, 1001x601: %s in the room; told again: %s" % (link, is_, restated("an odd one", odd, "1001x601")))
+            self.ask("launch film")
+            wid, _ = self.window("a film")
+            settled("a film", "1280x720")
+            for asked_, want in (("1000 600", "1000x600"), ("1001 601", "1000x600"), ("1200 700", "1200x700"), ("1366 768", "1366x768")):
+                self.room_ask("size %d %s" % (wid, asked_))
+                is_ = settled("a film", want)
+                check("asked to be %s, it is %s in the room (%s)" % (asked_.replace(" ", "x"), want, is_), is_ == want)
+                say("%-9s| asked to be %s: %s in the room; told again: %s" % ("", asked_.replace(" ", "x"), is_, restated("a film", wid, want)))
+        self.end("--inside-film")
+        return good
+
     def graph(self):
         """What the two do with their PipeWire's graph. After the first of it no device is joined to the host."""
         good = self.none_yet()
@@ -1224,7 +1282,7 @@ def inside(work, a):
     try:
         rig = Rig(a["programs"], a["seconds"], a["late"], a["film"], a["show"], a.get("old", ""))
         for what, title in (("sound", "An application's sound on the device"), ("voice", "The device's microphone in applications on the host"),
-                            ("away", "A host's window put away in the room, and back")):
+                            ("away", "A host's window put away in the room, and back"), ("sizes", "The size of a host's window in the room")):
             if what in a["what"]:
                 say(title)
                 for link in a["links"]:
@@ -1257,7 +1315,7 @@ if __name__ == "__main__":
     elif role == "--inside-record":
         record(args[0], args[1:])
     elif role == "--inside-film":
-        film(*args[:2])
+        film(*args[:3])
     elif role == "--inside-relay":
         relay(args[0], float(args[1]) / 1000, float(args[2]) / 1000, float(args[3]), float(args[4]) / 1000)
     else:

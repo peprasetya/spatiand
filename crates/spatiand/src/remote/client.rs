@@ -63,6 +63,13 @@ impl Fitted {
         Fitted { viewport: None, across, inside: (0, 0, across.0 as i32, across.1 as i32), beside: Vec::new() }
     }
 
+    /// The window of `size` in the corner of a picture that is larger by the codec's padding
+    /// ([`unpadded`]): that much of the picture is shown, and is the window.
+    fn unpadded(size: (u32, u32), picture: (u32, u32)) -> Fitted {
+        let viewport = (size != picture).then_some(((0, 0, size.0, size.1), size));
+        Fitted { viewport, ..Fitted::whole(size) }
+    }
+
     /// Whether this says nothing a surface with only a picture does not say already.
     fn is_plain(&self) -> bool {
         self.viewport.is_none() && self.beside.is_empty() && self.inside == (0, 0, self.across.0 as i32, self.across.1 as i32)
@@ -80,6 +87,28 @@ impl Fitted {
 
 /// The most a surface is ever told it is across: past any picture a window has.
 const ACROSS_MOST: u32 = 16384;
+
+/// The largest block a codec codes a picture in: a picture is padded to a whole number of them,
+/// so by less than one of them each way.
+const BLOCK: u32 = 64;
+
+/// The size of the window in a decoded picture of `picture` pixels, whose host `said` its stream is
+/// of that size (`HostMessage::Stream`): the size said, where the picture is that and the codec's
+/// padding to its right and below; else the picture's, which is then of another size than the one
+/// said (the last before a new size, or the first after it).
+///
+/// A codec works in blocks, and a stream has a place to say what of the last ones is picture. It is
+/// not always right: an encoder may pad and not say so (`hevc_vaapi` on a Radeon, by an FFmpeg that
+/// was built against a libva older than 2.21, does), and an odd size cannot be said there, only pairs
+/// of pixels. A window of 1000x600 was shown as 1024x608, its edge drawn out, and then, its size said
+/// again, asked to be larger (2026-12-24).
+fn unpadded(said: Option<(u32, u32)>, picture: (u32, u32)) -> (u32, u32) {
+    let pads = |said: u32, is: u32| said > 0 && is >= said && is - said < BLOCK;
+    match said {
+        Some((w, h)) if pads(w, picture.0) && pads(h, picture.1) => (w, h),
+        _ => picture,
+    }
+}
 
 impl Part {
     /// This part for a picture of `picture` pixels -- or the whole picture as the window, when
@@ -146,10 +175,13 @@ pub struct Window {
     /// Which part of its pictures is the window, as last said ([`Client::set_part`]); nothing
     /// said is all of them.
     part: Option<Part>,
+    /// The size its host said its stream is of ([`Client::set_size`]): a decoded picture may be
+    /// larger, by the codec's padding.
+    said_size: Option<(u32, u32)>,
     /// What its surface was last told of that ([`Fitted`]), with the picture it was told for:
     /// said again only when it changes. Nothing for a window that never had anything to say,
-    /// which is every window of a host that says no parts -- its surface is told nothing at
-    /// all, as before there were any.
+    /// which is every window whose pictures are of its own size and of whose parts its host says
+    /// nothing -- its surface is told nothing at all, as before there were any.
     told_part: Option<Fitted>,
     /// Its `wp_viewport`, once a picture was shown at another size than its own.
     viewport: Option<wp_viewport::WpViewport>,
@@ -354,6 +386,7 @@ impl Client {
                 closed: false,
                 xr: None,
                 part: None,
+                said_size: None,
                 told_part: None,
                 viewport: None,
                 #[cfg(any(target_os = "android", target_os = "macos"))]
@@ -434,12 +467,24 @@ impl Client {
         }
     }
 
+    /// The size a window's stream is of, as its host says it (`HostMessage::Stream`): what is
+    /// larger in a picture of it is the codec's padding, and is not shown ([`unpadded`]).
+    pub fn set_size(&mut self, id: u32, size: (u32, u32)) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.said_size = Some(size);
+        }
+    }
+
     /// Tell a window's surface which part of the picture about to be committed is the window
     /// ([`Part`]), if that is not what it was last told. Before the commit, never after.
     fn tell_part(&mut self, id: u32, picture: (u32, u32)) {
         let handle = self.handle.clone();
         let Some(window) = self.windows.get_mut(&id) else { return };
-        let mut want = window.part.as_ref().map_or_else(|| Fitted::whole(picture), |part| part.fitted(picture));
+        let size = unpadded(window.said_size, picture);
+        let mut want = match window.part.as_ref().map(|part| part.fitted(picture)) {
+            Some(fitted) if fitted != Fitted::whole(picture) => fitted,
+            _ => Fitted::unpadded(size, picture),
+        };
         // What cannot be said is not half said: a window with something beside it that the
         // room will not show, or a picture's part it cannot be shown by, stays its whole
         // picture, as it was before parts were told.
@@ -1445,7 +1490,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
 
 #[cfg(test)]
 mod tests {
-    use super::{held_modifiers, Fitted, Part};
+    use super::{held_modifiers, unpadded, Fitted, Part};
 
     /// A window with a card hung below it, as a Mac host says it: the window keeps its size,
     /// the card is beside it, and the pointer is told where it always was.
@@ -1494,6 +1539,27 @@ mod tests {
         assert_eq!(fitted.beside, vec![(0, 0, 300, 400), (1690, 990, 10, 10)]);
         let lost = Part { inside: (5000, 5000, 10, 10), ..part };
         assert_eq!(lost.fitted((1700, 1000)).inside, (0, 0, 1700, 1000));
+    }
+
+    /// A stream's picture is as large as its host said it is, whatever its codec padded it to.
+    #[test]
+    fn a_picture_padded_by_its_codec_is_shown_at_the_size_its_host_said() {
+        // As a Radeon pads HEVC, to 64 across and 16 down; and an odd size, which no stream can say.
+        for (said, picture) in [((1000, 600), (1024, 608)), ((1366, 768), (1408, 768)), ((1200, 700), (1216, 704)), ((1001, 601), (1002, 602))] {
+            assert_eq!(unpadded(Some(said), picture), said);
+            let fitted = Fitted::unpadded(said, picture);
+            assert_eq!(fitted.viewport, Some(((0, 0, said.0, said.1), said)));
+            assert_eq!((fitted.across, fitted.inside), (said, (0, 0, said.0 as i32, said.1 as i32)));
+            assert!(!fitted.is_plain() && fitted.beside.is_empty());
+            assert_eq!(fitted.in_picture(700.0, 400.0), (700.0, 400.0));
+        }
+        // Not padded: nothing to say, as before.
+        assert_eq!(unpadded(Some((1280, 720)), (1280, 720)), (1280, 720));
+        assert!(Fitted::unpadded((1280, 720), (1280, 720)).is_plain());
+        // Nothing said, or said of another size than this picture's: the picture is what there is.
+        for said in [None, Some((0, 0)), Some((1280, 720)), Some((900, 600)), Some((960, 600))] {
+            assert_eq!(unpadded(said, (1024, 608)), (1024, 608), "{said:?}");
+        }
     }
 
     /// Of the keys down as the keyboard arrives, the host is told the modifiers and no others.
