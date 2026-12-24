@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spatiand_stream::side::{self, Event, Side, Sides};
-use spatiand_stream::{ConfigFile, ConfigSync, Fingerprint, Gate, Identity};
+use spatiand_stream::{ConfigSync, Fingerprint, Gate, Identity};
 use spatiand_sync::Sync;
 use spatipal_core::link::{Down, Up};
 use spatipal_core::service::Service;
@@ -61,8 +61,6 @@ struct State {
     /// Who is let in: paired at this host, and on the roster.
     paired: Vec<Fingerprint>,
     members: Vec<Fingerprint>,
-    /// The settings as last said on the links: said again when they are no longer these.
-    said: Option<Vec<ConfigFile>>,
 }
 
 /// A change in the shared folder is said this long after the last of a burst of them, and at
@@ -190,29 +188,19 @@ impl Minder {
         state.dialled = to_dial;
     }
 
-    /// The settings as they are now, said on every link if they are not as last said there.
-    /// (Its own account of what was said: [`Sync::changed`]'s is the session's link's.)
+    /// What changed in the settings, said on every link that has not been told it: as only what
+    /// changed to an end that reads that, else as the whole manifest ([`Sync::changed_on`], which
+    /// keeps each link's account apart from the others' and from the session's). Held, for a rig
+    /// (`spatiand_sync::Sync::held`), nothing is said, and the manifest is said anew once the hold
+    /// has gone.
     fn say_settings(&self) {
-        let files = {
+        let links: Vec<u64> = self.state.lock().unwrap().links.iter().copied().collect();
+        let said: Vec<(u64, ConfigSync)> = {
             let mut sync = self.sync.lock().unwrap();
-            // Held, for a rig (`spatiand_sync::Sync::held`): nothing said, and the manifest said
-            // anew whatever it is once the hold has gone.
-            if sync.held() {
-                self.state.lock().unwrap().said = None;
-                return;
-            }
-            sync.manifest()
+            links.into_iter().filter_map(|link| sync.changed_on(link).map(|what| (link, what))).collect()
         };
-        let links: Vec<u64> = {
-            let mut state = self.state.lock().unwrap();
-            if state.said.as_ref() == Some(&files) {
-                return;
-            }
-            state.said = Some(files.clone());
-            state.links.iter().copied().collect()
-        };
-        for link in links {
-            self.sides.say(link, Side::Sync(ConfigSync::Manifest { files: files.clone() }));
+        for (link, what) in said {
+            self.sides.say(link, Side::Sync(what));
         }
     }
 
@@ -239,7 +227,7 @@ impl Minder {
                             state.devices.insert(link, Device::default());
                         }
                     }
-                    let hello = self.sync.lock().unwrap().hello();
+                    let hello = self.sync.lock().unwrap().hello_on(link);
                     self.sides.say(link, Side::Sync(hello));
                     if host {
                         self.settle();
@@ -251,6 +239,7 @@ impl Minder {
                         state.links.remove(&link);
                         (state.devices.remove(&link), state.hosts.remove(&link).is_some())
                     };
+                    self.sync.lock().unwrap().unlinked(link);
                     if let Some(attached) = device.and_then(|d| d.attached) {
                         self.service.detach(attached);
                     }
@@ -259,7 +248,7 @@ impl Minder {
                     }
                 }
                 Event::Said { link, said: Side::Sync(what) } => {
-                    let replies = self.sync.lock().unwrap().handle(what);
+                    let replies = self.sync.lock().unwrap().handle_on(link, what);
                     for reply in replies {
                         self.sides.say(link, Side::Sync(reply));
                     }

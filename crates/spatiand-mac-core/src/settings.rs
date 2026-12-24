@@ -11,8 +11,21 @@ static SETTINGS: Mutex<Option<Arc<Mutex<Sync>>>> = Mutex::new(None);
 
 /// The settings, opened the first time they are wanted: one for the session's link (the calls
 /// below) and for the side links of the host (`spatipal_host`).
+///
+/// The calls below serve two links -- this Mac's own to a host (`Model.swift`) and a session's to
+/// this Mac's host (`MacHost.swift`) -- and what changed is said on both (`Model.tellConfig`):
+/// said as the whole manifest, never as only what changed, which one of the two may not read
+/// ([`Sync::session_calls_serve_two_links`]). The side links say only what changed, each by its own.
 pub(crate) fn shared() -> Arc<Mutex<Sync>> {
-    SETTINGS.lock().unwrap().get_or_insert_with(|| Arc::new(Mutex::new(Sync::open_default()))).clone()
+    SETTINGS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(|| {
+            let mut sync = Sync::open_default();
+            sync.session_calls_serve_two_links();
+            Arc::new(Mutex::new(sync))
+        })
+        .clone()
 }
 
 fn reply(messages: Vec<ConfigSync>) -> *mut c_char {

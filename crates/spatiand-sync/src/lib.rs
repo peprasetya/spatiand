@@ -13,6 +13,14 @@
 //! without sending it. A file taken from the other end is written with the other end's time,
 //! so that it is not then taken for a newer one here.
 //!
+//! **A deletion is remembered for good**, and said in every manifest: one that expired would let
+//! a machine away for longer bring the file back. So a link opens with the whole manifest, every
+//! deletion in it, and after that says only what changed ([`ConfigSync::Changes`]) to an end
+//! that reads it -- each link by its own account of what it has told the other end and what that
+//! end has shown it has. An end built before it says nothing of reading it, and is told every
+//! change by the whole manifest, as before. (A year of two deleted chats a day is some 1460
+//! entries, 83 KB a manifest; a change is about 60 bytes.)
+//!
 //! What is this machine's alone -- tokens a native application is let in with, a device's name
 //! to a media server -- is kept in `local/`, which is never sent.
 
@@ -77,13 +85,37 @@ struct State {
     known: BTreeSet<String>,
 }
 
+/// What one link has been told, and what it reads. See [`Sync::changed`].
+#[derive(Debug, Default, Clone)]
+struct Peer {
+    /// The files last said to the other end, by path: what changes after is said as what differs
+    /// from these, and nothing when nothing does.
+    said: Option<BTreeMap<String, ConfigFile>>,
+    /// The other end has said it reads [`ConfigSync::Changes`]: in a manifest of its own, or by a
+    /// `Changes` of its own. Until then -- and always to an end that predates them -- every
+    /// change is said as the whole manifest, as before.
+    reads_changes: bool,
+}
+
+/// A link, as the one [`Sync`] that serves several names it: the session's (the calls without a
+/// link: [`Sync::hello`], [`Sync::changed`], [`Sync::handle`]) or one of the side links, by its
+/// number ([`Sync::hello_on`] and the rest).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LinkKey {
+    Session,
+    Side(u64),
+}
+
 pub struct Sync {
     shared: PathBuf,
     bin: PathBuf,
     state_path: PathBuf,
     state: State,
-    /// The manifest last said to the other end, to say it again only when it changes.
-    said: Option<Vec<ConfigFile>>,
+    /// **What each link has been told**, kept apart: one `Sync` serves a host's session and every
+    /// side link it has (`spatipal_host`), and a room's side links. The session's link and the
+    /// side links' were said one account between them, and a side link opening took a change
+    /// that the session had not been told yet for one it had.
+    peers: BTreeMap<LinkKey, Peer>,
     /// What each file was found to hold, by its size and when it last changed: a file is read
     /// and hashed again only when either differs. The folder is looked at every few seconds, and
     /// with figures in it that was tens of megabytes read and hashed each time.
@@ -102,6 +134,12 @@ pub struct Sync {
     /// nothing and takes nothing ([`Sync::held`]). And whether it was there at the last look.
     hold: Option<PathBuf>,
     was_held: bool,
+    /// The versions the message being handled showed both ends to have, as this end has them:
+    /// the link it came on is not told them again ([`Sync::handle`]).
+    agreed: Vec<ConfigFile>,
+    /// The session's calls serve two links at once, and what they say goes to both
+    /// ([`Sync::session_calls_serve_two_links`]).
+    session_two: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,7 +195,7 @@ impl Sync {
         let bin = local.join("sync-bin");
         let watched = if watch { watched::shared(&shared) } else { None };
         let hold = std::env::var_os("SPATIAND_SYNC_HOLD").filter(|h| !h.is_empty()).map(PathBuf::from);
-        Sync { shared, bin, state_path, state, said: None, hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false }
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), session_two: false }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -175,7 +213,9 @@ impl Sync {
             self.was_held = held;
             log::info!("settings: {}", if held { "held: nothing is said or taken until the hold has gone" } else { "the hold has gone: what is here is said anew" });
             if !held {
-                self.said = None;
+                for peer in self.peers.values_mut() {
+                    peer.said = None;
+                }
             }
         }
         held
@@ -317,29 +357,82 @@ impl Sync {
         files
     }
 
-    /// The manifest, if it has changed since last said: what a link says every few seconds. With
-    /// nothing changed in the folder since the last look, nothing is read or listed (`scan`).
+    /// **What has changed since last said on the session's link**, if anything has: what a link
+    /// says every few seconds. With nothing changed in the folder since the last look, nothing is
+    /// read or listed (`scan`).
+    ///
+    /// Said as only what changed ([`ConfigSync::Changes`]) to an end that reads it; to one that
+    /// does not, or that has not said so yet, as the whole manifest, as before. The whole
+    /// manifest, too, the first time on a link, after a hold, and when a file has left the list
+    /// neither deleted nor here (unreadable, too large, most of the folder gone at once): the
+    /// other end sends back what is not in a manifest, and nothing is read into what is not in a
+    /// `Changes`.
     pub fn changed(&mut self) -> Option<ConfigSync> {
+        self.changed_to(LinkKey::Session)
+    }
+
+    /// The same, on side link `link`.
+    pub fn changed_on(&mut self, link: u64) -> Option<ConfigSync> {
+        self.changed_to(LinkKey::Side(link))
+    }
+
+    fn changed_to(&mut self, key: LinkKey) -> Option<ConfigSync> {
         if self.held() {
             return None;
         }
-        let files = self.manifest();
-        if self.said.as_ref() == Some(&files) {
+        // A side link is told nothing before its hello ([`Sync::hello_on`]), nor after it ended.
+        if matches!(key, LinkKey::Side(_)) && !self.peers.contains_key(&key) {
             return None;
         }
-        self.said = Some(files.clone());
-        Some(ConfigSync::Manifest { files })
+        let files = self.manifest();
+        let peer = self.peers.entry(key).or_default();
+        let said = peer.said.as_ref();
+        let differ: Vec<ConfigFile> = files.iter().filter(|f| said.and_then(|s| s.get(&f.path)) != Some(*f)).cloned().collect();
+        let left = said.is_none_or(|s| s.len() + differ.iter().filter(|f| !s.contains_key(&f.path)).count() != files.len());
+        if differ.is_empty() && !left {
+            return None;
+        }
+        let whole = left || !peer.reads_changes || (key == LinkKey::Session && self.session_two);
+        peer.said = Some(files.iter().map(|f| (f.path.clone(), f.clone())).collect());
+        Some(if whole { ConfigSync::Manifest { files, reads_changes: true } } else { ConfigSync::Changes { files: differ } })
     }
 
-    /// The manifest, said now whatever was said before: what a link opens with.
+    /// The manifest, said now whatever was said before: what the session's link opens with. A
+    /// link that opens again says it whole again.
     pub fn hello(&mut self) -> ConfigSync {
+        self.hello_to(LinkKey::Session)
+    }
+
+    /// The same, on side link `link`, which has just opened.
+    pub fn hello_on(&mut self, link: u64) -> ConfigSync {
+        self.hello_to(LinkKey::Side(link))
+    }
+
+    fn hello_to(&mut self, key: LinkKey) -> ConfigSync {
+        // A link anew: what the other end reads is heard from it again.
+        self.peers.insert(key, Peer::default());
         // Held: a word that asks for nothing ([`Sync::held`]); the manifest comes once it is not.
         if self.held() {
             return ConfigSync::Want { paths: Vec::new() };
         }
         let files = self.manifest();
-        self.said = Some(files.clone());
-        ConfigSync::Manifest { files }
+        self.peers.insert(key, Peer { said: Some(files.iter().map(|f| (f.path.clone(), f.clone())).collect()), reads_changes: false });
+        ConfigSync::Manifest { files, reads_changes: true }
+    }
+
+    /// **The session's calls ([`Sync::hello`], [`Sync::changed`], [`Sync::handle`]) serve two links
+    /// at once, and what `changed` says is said on both**: the Mac's, as a device to a host and as
+    /// a host to a session, through the same three C calls (`spatiand-mac-core`'s `settings`).
+    /// One account cannot say what either link has been told or reads: what changed is said as
+    /// the whole manifest, as before, and a file taken on one link is said whole on the other.
+    /// What comes in, `Changes` among it, is read as on any link. (Side links are their own.)
+    pub fn session_calls_serve_two_links(&mut self) {
+        self.session_two = true;
+    }
+
+    /// Side link `link` has ended: what it was told is let go.
+    pub fn unlinked(&mut self, link: u64) {
+        self.peers.remove(&LinkKey::Side(link));
     }
 
     /// The files under the folder `under` ("assistant") changed at or after `since_ms`, each by
@@ -488,6 +581,7 @@ impl Sync {
         match placed {
             Ok(()) => {
                 log::info!("settings: took {path} from the other end ({total} bytes, in pieces)");
+                self.agreed.push(ConfigFile { path: path.clone(), modified_ms, hash, deleted: false });
                 self.hashes.insert(path.clone(), (total, modified_ms, hash));
                 self.state.deleted.remove(&path);
                 self.state.known.insert(path);
@@ -503,60 +597,58 @@ impl Sync {
     /// moment ago, whose change the watch has yet to tell, is not overwritten with an older one,
     /// and what this takes or deletes is not then missed -- a file taken, missing from a look made
     /// before, would be taken for one deleted here.
+    ///
+    /// What the other end reads is heard here: a manifest says whether it reads `Changes`, and is
+    /// answered, when it does, with an empty one, which tells it that this end does too (a host
+    /// says no manifest of its own when a session's link opens). A `Changes` heard says so too.
+    /// The word a held end opens with, an empty `Want`, says nothing of it: what it reads is
+    /// forgotten until it says.
     pub fn handle(&mut self, message: ConfigSync) -> Vec<ConfigSync> {
+        self.handle_from(LinkKey::Session, message)
+    }
+
+    /// The same, from side link `link`.
+    pub fn handle_on(&mut self, link: u64, message: ConfigSync) -> Vec<ConfigSync> {
+        self.handle_from(LinkKey::Side(link), message)
+    }
+
+    fn handle_from(&mut self, key: LinkKey, message: ConfigSync) -> Vec<ConfigSync> {
         // Held: let go; it comes again after the manifest said once the hold has gone.
         if self.held() {
             return Vec::new();
         }
+        let reads = match &message {
+            ConfigSync::Manifest { reads_changes, .. } => Some(*reads_changes),
+            ConfigSync::Changes { .. } => Some(true),
+            ConfigSync::Want { paths } if paths.is_empty() => Some(false),
+            _ => None,
+        };
+        // (A side link's account begins at its hello, and is not made again after it ended.)
+        let peer = if key == LinkKey::Session { Some(self.peers.entry(key).or_default()) } else { self.peers.get_mut(&key) };
+        if let (Some(reads), Some(peer)) = (reads, peer) {
+            peer.reads_changes = reads;
+        }
+        let tell = matches!(message, ConfigSync::Manifest { reads_changes: true, .. });
         self.looked = None;
-        let replies = self.take(message);
+        let mut replies = self.take(message);
         self.looked = None;
+        // What the other end has just shown it has, as this end has it too, is not said to it
+        // again: a file taken from it, a deletion, what both had already.
+        let agreed = std::mem::take(&mut self.agreed);
+        let two = key == LinkKey::Session && self.session_two;
+        if let Some(said) = self.peers.get_mut(&key).filter(|_| !two).and_then(|p| p.said.as_mut()) {
+            said.extend(agreed.into_iter().map(|f| (f.path.clone(), f)));
+        }
+        if tell {
+            replies.push(ConfigSync::Changes { files: Vec::new() });
+        }
         replies
     }
 
     fn take(&mut self, message: ConfigSync) -> Vec<ConfigSync> {
         match message {
-            ConfigSync::Manifest { files } => {
-                let mine: BTreeMap<String, ConfigFile> = self.manifest().into_iter().map(|f| (f.path.clone(), f)).collect();
-                let theirs: BTreeMap<&str, &ConfigFile> = files.iter().map(|f| (f.path.as_str(), f)).collect();
-                let mut want = Vec::new();
-                let mut replies = Vec::new();
-                for f in &files {
-                    if safe(&f.path).is_none() {
-                        continue;
-                    }
-                    match mine.get(&f.path) {
-                        // The same: nothing to do.
-                        Some(m) if m.deleted == f.deleted && (f.deleted || m.hash == f.hash) => {}
-                        // Newer there: a deletion is taken at once, a file asked for.
-                        Some(m) if newer(f, m) => {
-                            if f.deleted {
-                                self.delete(&f.path, f.modified_ms);
-                            } else {
-                                want.push(f.path.clone());
-                            }
-                        }
-                        // Newer here: sent.
-                        Some(_) => replies.extend(self.file_message(&f.path)),
-                        None if f.deleted => {
-                            // Never had it: the deletion is remembered, so that it is passed on.
-                            self.state.deleted.insert(f.path.clone(), f.modified_ms);
-                            self.save_state();
-                        }
-                        None => want.push(f.path.clone()),
-                    }
-                }
-                // What is here and not there at all.
-                for (path, m) in &mine {
-                    if !theirs.contains_key(path.as_str()) {
-                        replies.extend(if m.deleted { Some(ConfigSync::File { path: path.clone(), modified_ms: m.modified_ms, bytes: None }) } else { self.file_message(path) });
-                    }
-                }
-                if !want.is_empty() {
-                    replies.insert(0, ConfigSync::Want { paths: want });
-                }
-                replies
-            }
+            ConfigSync::Manifest { files, .. } => self.take_files(files, true),
+            ConfigSync::Changes { files } => self.take_files(files, false),
             ConfigSync::Want { paths } => paths.iter().filter_map(|p| self.file_message(p)).collect(),
             ConfigSync::Part { path, modified_ms, hash, total, offset, bytes } => self.take_part(path, modified_ms, hash, total, offset, bytes),
             ConfigSync::More { path, modified_ms, hash, offset } => {
@@ -570,52 +662,105 @@ impl Sync {
                 }
                 self.part_message(&path, &full, modified_ms, hash, meta.len(), offset).into_iter().collect()
             }
-            ConfigSync::File { path, modified_ms, bytes } => {
-                let Some(rel) = safe(&path) else { return Vec::new() };
-                let mine = self.manifest().into_iter().find(|f| f.path == path);
-                let incoming = ConfigFile { path: path.clone(), modified_ms, hash: bytes.as_deref().map(hash).unwrap_or(0), deleted: bytes.is_none() };
-                if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) {
-                    return Vec::new();
-                }
-                match bytes {
-                    None => self.delete(&path, modified_ms),
-                    Some(bytes) => {
-                        if bytes.len() as u64 > LARGEST {
-                            return Vec::new();
-                        }
-                        let full = self.shared.join(&rel);
-                        if let Some(parent) = full.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        let scratch = full.with_extension("sync.new");
-                        let written = std::fs::write(&scratch, &bytes).and_then(|_| {
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::PermissionsExt;
-                                let _ = std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o600));
-                            }
-                            // The other end's time, so that it is the same version here.
-                            let file = std::fs::OpenOptions::new().write(true).open(&scratch)?;
-                            file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(modified_ms))?;
-                            drop(file);
-                            std::fs::rename(&scratch, &full)
-                        });
-                        match written {
-                            Ok(()) => {
-                                log::info!("settings: took {path} from the other end");
-                                // Known by what it holds already: not read again to be hashed.
-                                self.hashes.insert(path.clone(), (bytes.len() as u64, modified_ms, hash(&bytes)));
-                                self.state.deleted.remove(&path);
-                                self.state.known.insert(path);
-                                self.save_state();
-                            }
-                            Err(e) => log::warn!("settings: could not write {path}: {e}"),
-                        }
+            ConfigSync::File { path, modified_ms, bytes } => self.take_file(path, modified_ms, bytes),
+        }
+    }
+
+    /// The other end's files: all of them (`whole`, a manifest), and what is here and not there
+    /// is sent; or what changed there (`Changes`), and what is not in it is nothing to go by.
+    fn take_files(&mut self, files: Vec<ConfigFile>, whole: bool) -> Vec<ConfigSync> {
+        let mine: BTreeMap<String, ConfigFile> = self.manifest().into_iter().map(|f| (f.path.clone(), f)).collect();
+        let theirs: BTreeMap<&str, &ConfigFile> = files.iter().map(|f| (f.path.as_str(), f)).collect();
+        let mut want = Vec::new();
+        let mut replies = Vec::new();
+        for f in &files {
+            if safe(&f.path).is_none() {
+                continue;
+            }
+            match mine.get(&f.path) {
+                // The same: nothing to do.
+                Some(m) if m.deleted == f.deleted && (f.deleted || m.hash == f.hash) => self.agreed.push(m.clone()),
+                // Newer there: a deletion is taken at once, a file asked for.
+                Some(m) if newer(f, m) => {
+                    if f.deleted {
+                        self.delete(&f.path, f.modified_ms);
+                        self.agreed.push(f.clone());
+                    } else {
+                        want.push(f.path.clone());
                     }
                 }
-                Vec::new()
+                // Newer here: sent.
+                Some(_) => replies.extend(self.file_message(&f.path)),
+                None if f.deleted => {
+                    // Never had it: the deletion is remembered, so that it is passed on.
+                    self.state.deleted.insert(f.path.clone(), f.modified_ms);
+                    self.agreed.push(f.clone());
+                    self.save_state();
+                }
+                None => want.push(f.path.clone()),
             }
         }
+        // What is here and not there at all.
+        for (path, m) in mine.iter().filter(|_| whole) {
+            if !theirs.contains_key(path.as_str()) {
+                replies.extend(if m.deleted { Some(ConfigSync::File { path: path.clone(), modified_ms: m.modified_ms, bytes: None }) } else { self.file_message(path) });
+            }
+        }
+        if !want.is_empty() {
+            replies.insert(0, ConfigSync::Want { paths: want });
+        }
+        replies
+    }
+
+    /// One file of the other end's, or its deletion: taken if it is newer than what is here.
+    fn take_file(&mut self, path: String, modified_ms: u64, bytes: Option<Vec<u8>>) -> Vec<ConfigSync> {
+        let Some(rel) = safe(&path) else { return Vec::new() };
+        let mine = self.manifest().into_iter().find(|f| f.path == path);
+        let incoming = ConfigFile { path: path.clone(), modified_ms, hash: bytes.as_deref().map(hash).unwrap_or(0), deleted: bytes.is_none() };
+        if mine.as_ref().is_some_and(|m| !newer(&incoming, m)) {
+            return Vec::new();
+        }
+        match bytes {
+            None => {
+                self.delete(&path, modified_ms);
+                self.agreed.push(incoming);
+            }
+            Some(bytes) => {
+                if bytes.len() as u64 > LARGEST {
+                    return Vec::new();
+                }
+                let full = self.shared.join(&rel);
+                if let Some(parent) = full.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let scratch = full.with_extension("sync.new");
+                let written = std::fs::write(&scratch, &bytes).and_then(|_| {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o600));
+                    }
+                    // The other end's time, so that it is the same version here.
+                    let file = std::fs::OpenOptions::new().write(true).open(&scratch)?;
+                    file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(modified_ms))?;
+                    drop(file);
+                    std::fs::rename(&scratch, &full)
+                });
+                match written {
+                    Ok(()) => {
+                        log::info!("settings: took {path} from the other end");
+                        self.agreed.push(ConfigFile { path: path.clone(), modified_ms, hash: hash(&bytes), deleted: false });
+                        // Known by what it holds already: not read again to be hashed.
+                        self.hashes.insert(path.clone(), (bytes.len() as u64, modified_ms, hash(&bytes)));
+                        self.state.deleted.remove(&path);
+                        self.state.known.insert(path);
+                        self.save_state();
+                    }
+                    Err(e) => log::warn!("settings: could not write {path}: {e}"),
+                }
+            }
+        }
+        Vec::new()
     }
 
     /// Into the bin, and out of the oldest of it what no longer fits.
@@ -949,7 +1094,7 @@ mod tests {
     fn change_said(sync: &mut Sync, within: std::time::Duration) -> Option<Vec<ConfigFile>> {
         let until = std::time::Instant::now() + within;
         while std::time::Instant::now() < until {
-            if let Some(ConfigSync::Manifest { files }) = sync.changed() {
+            if let Some(ConfigSync::Manifest { files, .. } | ConfigSync::Changes { files }) = sync.changed() {
                 return Some(files);
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1035,8 +1180,8 @@ mod tests {
             assert_eq!(std::fs::read_to_string(dir.join("apps/spatireel.json")).unwrap(), "mac's servers");
             assert_eq!(std::fs::read_to_string(dir.join("apps/storage/remotes.conf")).unwrap(), "[drive]");
         }
-        // And nothing more to say after.
-        assert!(mac.handle(deck.hello()).is_empty());
+        // And nothing more to say after (but that this end, too, reads what changed).
+        assert_eq!(mac.handle(deck.hello()), vec![ConfigSync::Changes { files: Vec::new() }]);
         let _ = std::fs::remove_dir_all(mac_dir);
         let _ = std::fs::remove_dir_all(deck_dir);
     }
@@ -1054,6 +1199,461 @@ mod tests {
         assert!(!mac_dir.join("apps/old.json").exists());
         let _ = std::fs::remove_dir_all(mac_dir);
         let _ = std::fs::remove_dir_all(deck_dir);
+    }
+
+    /// What an end built before `ConfigSync::Changes` knew of the settings' messages: the same
+    /// shapes, with no word in its manifest of what it reads, and no `Changes`.
+    #[allow(dead_code)]
+    mod older {
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Serialize, Deserialize, Debug)]
+        pub struct ConfigFile {
+            pub path: String,
+            pub modified_ms: u64,
+            pub hash: u64,
+            pub deleted: bool,
+        }
+
+        #[derive(Serialize, Deserialize, Debug)]
+        pub enum ConfigSync {
+            Manifest { files: Vec<ConfigFile> },
+            Want { paths: Vec<String> },
+            File { path: String, modified_ms: u64, bytes: Option<Vec<u8>> },
+            Part { path: String, modified_ms: u64, hash: u64, total: u64, offset: u64, bytes: Vec<u8> },
+            More { path: String, modified_ms: u64, hash: u64, offset: u64 },
+        }
+    }
+
+    /// A message to or from an end built before `Changes`, as it crosses the wire: read in the
+    /// shapes such an end knows, and what it writes read here. `None`: one it cannot read, and
+    /// passes over.
+    fn through_older(message: ConfigSync) -> Option<ConfigSync> {
+        let bytes = spatiand_stream::to_bytes(&message).unwrap();
+        let old: older::ConfigSync = spatiand_stream::from_bytes(&bytes).ok()?;
+        Some(spatiand_stream::from_bytes(&spatiand_stream::to_bytes(&old).unwrap()).unwrap())
+    }
+
+    /// One end of a link in a test: which of its links it is (`None`, the session's), and whether
+    /// it stands for an end built before `Changes`.
+    struct At<'a> {
+        sync: &'a mut Sync,
+        link: Option<u64>,
+        old: bool,
+    }
+
+    impl At<'_> {
+        fn hello(&mut self) -> ConfigSync {
+            match self.link {
+                Some(link) => self.sync.hello_on(link),
+                None => self.sync.hello(),
+            }
+        }
+
+        fn changed(&mut self) -> Option<ConfigSync> {
+            match self.link {
+                Some(link) => self.sync.changed_on(link),
+                None => self.sync.changed(),
+            }
+        }
+
+        fn handle(&mut self, message: ConfigSync) -> Vec<ConfigSync> {
+            match self.link {
+                Some(link) => self.sync.handle_on(link, message),
+                None => self.sync.handle(message),
+            }
+        }
+    }
+
+    /// What one side said on a link, by kind, and its bytes on the wire.
+    #[derive(Default, Debug)]
+    struct Said {
+        manifests: usize,
+        /// With something in them; and empty, which only say that this end reads them.
+        changes: usize,
+        told: usize,
+        bytes: usize,
+        passed_over: usize,
+    }
+
+    /// Let `a` and `b` talk, from what each has to say first, until neither has anything more;
+    /// what crosses to or from an older end crosses as it would. What `a` said, and `b`.
+    fn talk(a: &mut At, b: &mut At, mut to_b: Vec<ConfigSync>, mut to_a: Vec<ConfigSync>) -> (Said, Said) {
+        let (mut by_a, mut by_b) = (Said::default(), Said::default());
+        let older = a.old || b.old;
+        for _ in 0..400 {
+            let mut next_a = Vec::new();
+            for m in to_b.drain(..) {
+                note(&mut by_a, &m);
+                match if older { through_older(m) } else { Some(m) } {
+                    Some(m) => next_a.extend(b.handle(m)),
+                    None => by_a.passed_over += 1,
+                }
+            }
+            let mut next_b = Vec::new();
+            for m in to_a.drain(..) {
+                note(&mut by_b, &m);
+                match if older { through_older(m) } else { Some(m) } {
+                    Some(m) => next_b.extend(a.handle(m)),
+                    None => by_b.passed_over += 1,
+                }
+            }
+            (to_a, to_b) = (next_a, next_b);
+            if to_a.is_empty() && to_b.is_empty() {
+                break;
+            }
+        }
+        (by_a, by_b)
+    }
+
+    fn note(said: &mut Said, m: &ConfigSync) {
+        said.bytes += spatiand_stream::to_bytes(m).unwrap().len();
+        match m {
+            ConfigSync::Manifest { .. } => said.manifests += 1,
+            ConfigSync::Changes { files } if files.is_empty() => said.told += 1,
+            ConfigSync::Changes { .. } => said.changes += 1,
+            _ => {}
+        }
+    }
+
+    /// The link opened: both ends' hellos.
+    fn open(a: &mut At, b: &mut At) -> (Said, Said) {
+        let (ha, hb) = (a.hello(), b.hello());
+        talk(a, b, vec![ha], vec![hb])
+    }
+
+    /// What changed at either end since, said as each says it every few seconds.
+    fn tick(a: &mut At, b: &mut At) -> (Said, Said) {
+        let (ca, cb) = (a.changed(), b.changed());
+        talk(a, b, ca.into_iter().collect(), cb.into_iter().collect())
+    }
+
+    /// **After a link has opened, only what changed is said, and taken as those entries of a
+    /// manifest are**: a file changed, a file deleted, each a `Changes` of one entry, and a file the
+    /// other end has that is not in it is not sent back for that. With a year of deleted chats on
+    /// the list a change was the whole list.
+    #[test]
+    fn after_the_opening_manifest_only_what_changed_is_said() {
+        let (mut deck, dir_deck) = end("changes-deck");
+        let (mut mac, dir_mac) = end("changes-mac");
+        write_at(&dir_deck, "assistant/chats/a.json", "one", now_ms() - 60_000);
+        write_at(&dir_deck, "assistant/chats/b.json", "two", now_ms() - 60_000);
+        write_at(&dir_mac, "spatireel.json", "servers", now_ms() - 60_000);
+        for i in 0..300 {
+            deck.state.deleted.insert(format!("assistant/chats/gone-{i:04}.json"), 1_000_000 + i);
+        }
+        let mut d = At { sync: &mut deck, link: None, old: false };
+        let mut m = At { sync: &mut mac, link: None, old: false };
+        let (opened, _) = open(&mut d, &mut m);
+        assert_eq!(opened.manifests, 1, "the link opens with the whole manifest");
+        assert_eq!(std::fs::read_to_string(dir_mac.join("apps/assistant/chats/a.json")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(dir_deck.join("apps/spatireel.json")).unwrap(), "servers");
+        assert_eq!(m.sync.state.deleted.len(), 300, "every deletion went with it");
+        // A change: only it.
+        write_at(&dir_deck, "assistant/chats/a.json", "one, answered", now_ms() - 30_000);
+        let said = d.changed().expect("the change said");
+        assert!(matches!(&said, ConfigSync::Changes { files } if files.len() == 1 && files[0].path == "assistant/chats/a.json"), "{said:?}");
+        // Taken: asked for and arrived. The Mac's own file, not in it, is not sent for that.
+        let asked = m.handle(said);
+        assert!(matches!(asked.as_slice(), [ConfigSync::Want { paths }] if paths == &["assistant/chats/a.json"]), "{asked:?}");
+        talk(&mut d, &mut m, vec![], asked);
+        assert_eq!(std::fs::read_to_string(dir_mac.join("apps/assistant/chats/a.json")).unwrap(), "one, answered");
+        // Nothing changed: nothing said, at either end.
+        let (by_d, by_m) = tick(&mut d, &mut m);
+        assert_eq!((by_d.bytes, by_m.manifests), (0, 0), "{by_d:?} {by_m:?}");
+        // A deletion: only it, and it travels.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        std::fs::remove_file(dir_deck.join("apps/assistant/chats/b.json")).unwrap();
+        let (by_d, _) = tick(&mut d, &mut m);
+        assert_eq!((by_d.manifests, by_d.changes), (0, 1), "{by_d:?}");
+        assert!(by_d.bytes < 100, "a deletion said in {} bytes", by_d.bytes);
+        assert!(!dir_mac.join("apps/assistant/chats/b.json").exists());
+        // And the Mac's change, the other way: it has heard that the Deck reads them too.
+        write_at(&dir_mac, "spatireel.json", "servers, more", now_ms() - 1_000);
+        let (_, by_m) = tick(&mut d, &mut m);
+        assert_eq!((by_m.manifests, by_m.changes), (0, 1), "{by_m:?}");
+        assert_eq!(std::fs::read_to_string(dir_deck.join("apps/spatireel.json")).unwrap(), "servers, more");
+        let _ = std::fs::remove_dir_all(dir_deck);
+        let _ = std::fs::remove_dir_all(dir_mac);
+    }
+
+    /// **A host never opens with a manifest of its own** (it answers the session's), so the session
+    /// hears that the host reads what changed from the host's answer to its hello; and the host's
+    /// first change on the link is said whole, after which only changes are.
+    #[test]
+    fn a_session_and_a_host_each_hear_that_the_other_reads_what_changed() {
+        let (mut device, dir_device) = end("hear-device");
+        let (mut host, dir_host) = end("hear-host");
+        write_at(&dir_device, "ai.json", "{}", now_ms() - 60_000);
+        let mut d = At { sync: &mut device, link: None, old: false };
+        let mut h = At { sync: &mut host, link: None, old: false };
+        let hello = d.hello();
+        talk(&mut d, &mut h, vec![hello], vec![]);
+        write_at(&dir_device, "ai.json", "{\"a\":1}", now_ms() - 30_000);
+        write_at(&dir_host, "spatireel.json", "servers", now_ms() - 30_000);
+        let (by_d, by_h) = tick(&mut d, &mut h);
+        assert_eq!((by_d.manifests, by_d.changes), (0, 1), "the session: {by_d:?}");
+        assert_eq!((by_h.manifests, by_h.changes), (1, 0), "the host's first: {by_h:?}");
+        write_at(&dir_host, "spatireel.json", "servers, more", now_ms() - 1_000);
+        let (_, by_h) = tick(&mut d, &mut h);
+        assert_eq!((by_h.manifests, by_h.changes), (0, 1), "the host's next: {by_h:?}");
+        assert_eq!(std::fs::read_to_string(dir_device.join("apps/spatireel.json")).unwrap(), "servers, more");
+        assert_eq!(std::fs::read_to_string(dir_host.join("apps/ai.json")).unwrap(), "{\"a\":1}");
+        let _ = std::fs::remove_dir_all(dir_device);
+        let _ = std::fs::remove_dir_all(dir_host);
+    }
+
+    /// **An end built before `Changes` is never sent one**, whichever end it is: it is told every
+    /// change by the whole manifest, as before, reads all that is said to it, and the two end
+    /// with the same files, deletions and all -- a new session with an old host, a new host with
+    /// an old session, and on a side link.
+    #[test]
+    fn an_end_built_before_changes_is_told_every_change_whole() {
+        for (case, old_is_host, side) in [("old-host", true, false), ("old-session", false, false), ("old-side", true, true)] {
+            let (mut new, dir_new) = end(&format!("{case}-new"));
+            let (mut old, dir_old) = end(&format!("{case}-old"));
+            write_at(&dir_new, "assistant/chats/a.json", "one", now_ms() - 60_000);
+            write_at(&dir_old, "spatireel.json", "servers", now_ms() - 60_000);
+            let link = side.then_some(7);
+            let mut n = At { sync: &mut new, link, old: false };
+            let mut o = At { sync: &mut old, link, old: true };
+            // The session opens; on a side link both do.
+            match (side, old_is_host) {
+                (true, _) => drop(open(&mut n, &mut o)),
+                (false, true) => {
+                    let hello = n.hello();
+                    talk(&mut n, &mut o, vec![hello], vec![]);
+                }
+                (false, false) => {
+                    let hello = o.hello();
+                    talk(&mut n, &mut o, vec![], vec![hello]);
+                }
+            }
+            for round in 0..3 {
+                write_at(&dir_new, "assistant/chats/a.json", &format!("one, {round}"), now_ms() - 30_000 + round);
+                write_at(&dir_old, "spatireel.json", &format!("servers, {round}"), now_ms() - 30_000 + round);
+                let (by_n, by_o) = tick(&mut n, &mut o);
+                assert_eq!((by_n.manifests, by_n.changes, by_n.passed_over), (1, 0, 0), "{case}: the new end said {by_n:?}");
+                assert_eq!(by_o.passed_over, 0, "{case}");
+                assert_eq!(by_o.changes, 0, "{case}: an old end says none");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            std::fs::remove_file(dir_new.join("apps/assistant/chats/a.json")).unwrap();
+            let (by_n, _) = tick(&mut n, &mut o);
+            assert_eq!((by_n.manifests, by_n.changes, by_n.passed_over), (1, 0, 0), "{case}: {by_n:?}");
+            assert!(!dir_old.join("apps/assistant/chats/a.json").exists(), "{case}: the deletion went");
+            assert_eq!(std::fs::read_to_string(dir_new.join("apps/spatireel.json")).unwrap(), "servers, 2", "{case}");
+            let _ = std::fs::remove_dir_all(dir_new);
+            let _ = std::fs::remove_dir_all(dir_old);
+        }
+    }
+
+    /// **A machine away for long brings nothing deleted back**, however much was said on other
+    /// links while it was away -- only what changed, each time: the link it opens again begins
+    /// with the whole manifest, every deletion in it. A host with two side links, the Deck's and
+    /// the Mac's, on one `Sync`; the Mac goes, the Deck deletes chats and talks a while, the Mac
+    /// comes back with a change of its own.
+    #[test]
+    fn a_machine_away_long_brings_nothing_deleted_back() {
+        let (mut host, dir_host) = end("away-host");
+        let (mut deck, dir_deck) = end("away-deck");
+        let (mut mac, dir_mac) = end("away-mac");
+        for i in 0..10 {
+            write_at(&dir_deck, &format!("assistant/chats/c{i}.json"), "chat", now_ms() - 600_000);
+        }
+        {
+            let mut h = At { sync: &mut host, link: Some(1), old: false };
+            let mut d = At { sync: &mut deck, link: Some(1), old: false };
+            open(&mut h, &mut d);
+        }
+        {
+            let mut h = At { sync: &mut host, link: Some(2), old: false };
+            let mut m = At { sync: &mut mac, link: Some(2), old: false };
+            open(&mut h, &mut m);
+        }
+        assert!(dir_mac.join("apps/assistant/chats/c3.json").exists());
+        // The Mac goes away.
+        host.unlinked(2);
+        {
+            let mut h = At { sync: &mut host, link: Some(1), old: false };
+            let mut d = At { sync: &mut deck, link: Some(1), old: false };
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            for i in [3, 4, 5] {
+                std::fs::remove_file(dir_deck.join(format!("apps/assistant/chats/c{i}.json"))).unwrap();
+            }
+            let (by_h, by_d) = tick(&mut h, &mut d);
+            assert_eq!((by_h.bytes, by_d.manifests, by_d.changes), (0, 0, 1), "{by_h:?} {by_d:?}");
+            // A long while of answers, each said as what changed.
+            for n in 0..50 {
+                write_at(&dir_deck, "assistant/chats/c0.json", &format!("chat, answer {n}"), now_ms() - 300_000 + n);
+                let (_, by_d) = tick(&mut h, &mut d);
+                assert_eq!((by_d.manifests, by_d.changes), (0, 1), "answer {n}: {by_d:?}");
+            }
+        }
+        assert!(!dir_host.join("apps/assistant/chats/c3.json").exists());
+        assert_eq!(host.manifest().iter().filter(|f| f.deleted).count(), 3);
+        // The Mac comes back, with a change of its own made while away.
+        write_at(&dir_mac, "spatireel.json", "the Mac's servers", now_ms() - 100_000);
+        {
+            let mut h = At { sync: &mut host, link: Some(2), old: false };
+            let mut m = At { sync: &mut mac, link: Some(2), old: false };
+            let (by_h, _) = open(&mut h, &mut m);
+            assert_eq!(by_h.manifests, 1);
+        }
+        for i in [3, 4, 5] {
+            assert!(!dir_mac.join(format!("apps/assistant/chats/c{i}.json")).exists(), "c{i} stayed on the Mac");
+            assert!(!dir_host.join(format!("apps/assistant/chats/c{i}.json")).exists(), "c{i} came back to the host");
+        }
+        assert_eq!(std::fs::read_to_string(dir_mac.join("apps/assistant/chats/c0.json")).unwrap(), "chat, answer 49");
+        assert_eq!(mac.in_bin().len(), 3, "the Mac's copies are in its bin");
+        // What the Mac brought goes on to the Deck, as a change on its link.
+        {
+            let mut h = At { sync: &mut host, link: Some(1), old: false };
+            let mut d = At { sync: &mut deck, link: Some(1), old: false };
+            let (by_h, _) = tick(&mut h, &mut d);
+            assert_eq!((by_h.manifests, by_h.changes), (0, 1), "{by_h:?}");
+            // And nothing deleted comes back to the Deck either.
+            let (by_h, by_d) = tick(&mut h, &mut d);
+            assert_eq!((by_h.bytes, by_d.bytes), (0, 0));
+        }
+        assert_eq!(std::fs::read_to_string(dir_deck.join("apps/spatireel.json")).unwrap(), "the Mac's servers");
+        assert!(!dir_deck.join("apps/assistant/chats/c3.json").exists());
+        for dir in [dir_host, dir_deck, dir_mac] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// **Each link is told each change, whatever another was told**: a host's session and its side
+    /// links share one `Sync`, and a side link opening took a change the session had not been told
+    /// for one it had. A link that ends and opens again is said the whole manifest again.
+    #[test]
+    fn each_link_keeps_its_own_account_of_what_it_was_told() {
+        let (mut host, dir_host) = end("account-host");
+        let (mut a, _dir_a) = end("account-a");
+        let (mut b, _dir_b) = end("account-b");
+        write_at(&dir_host, "ai.json", "{}", now_ms() - 60_000);
+        for (sync, link) in [(&mut a, 1), (&mut b, 2)] {
+            let mut h = At { sync: &mut host, link: Some(link), old: false };
+            let mut other = At { sync, link: Some(link), old: false };
+            open(&mut h, &mut other);
+        }
+        // The session's link: as a host's, opened by the session.
+        let (mut session, dir_session) = end("account-session");
+        {
+            let mut h = At { sync: &mut host, link: None, old: false };
+            let mut s = At { sync: &mut session, link: None, old: false };
+            let hello = s.hello();
+            talk(&mut h, &mut s, vec![], vec![hello]);
+            tick(&mut h, &mut s);
+        }
+        write_at(&dir_host, "ai.json", "{\"changed\":1}", now_ms() - 30_000);
+        assert!(host.changed_on(1).is_some());
+        // A third link opens: the others are still to be told.
+        let _ = host.hello_on(3);
+        assert!(matches!(host.changed_on(2), Some(ConfigSync::Changes { files }) if files.len() == 1));
+        assert!(matches!(host.changed(), Some(ConfigSync::Changes { files }) if files.len() == 1), "the session's link too");
+        assert_eq!((host.changed_on(1), host.changed_on(2), host.changed()), (None, None, None));
+        // A side link not opened, or ended, is told nothing.
+        assert_eq!(host.changed_on(9), None);
+        // Link 1 ends and opens again: the whole manifest, and the whole again at its first change
+        // until the other end has said it reads changes.
+        host.unlinked(1);
+        assert_eq!(host.changed_on(1), None);
+        assert!(matches!(host.hello_on(1), ConfigSync::Manifest { reads_changes: true, .. }));
+        write_at(&dir_host, "ai.json", "{\"changed\":2}", now_ms() - 10_000);
+        assert!(matches!(host.changed_on(1), Some(ConfigSync::Manifest { .. })));
+        assert!(matches!(host.changed_on(2), Some(ConfigSync::Changes { .. })));
+        for dir in [dir_host, _dir_a, _dir_b, dir_session] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// **The Mac's calls serve two links with one account** (as a device to a host, as a host to a
+    /// session) and say what changed on both: said whole, whatever either reads, and a file taken
+    /// on one link is said on the other. What comes in as only what changed is read.
+    #[test]
+    fn calls_that_serve_two_links_say_every_change_whole() {
+        let (mut mac, dir_mac) = end("two-mac");
+        let (mut host, dir_host) = end("two-host");
+        mac.session_calls_serve_two_links();
+        let mut m = At { sync: &mut mac, link: None, old: false };
+        let mut h = At { sync: &mut host, link: None, old: false };
+        let hello = m.hello();
+        talk(&mut m, &mut h, vec![hello], vec![]);
+        tick(&mut m, &mut h);
+        // The host's change, said to the Mac as only it, and taken...
+        write_at(&dir_host, "spatireel.json", "servers", now_ms() - 30_000);
+        let (_, by_h) = tick(&mut m, &mut h);
+        assert_eq!((by_h.manifests, by_h.changes), (0, 1), "{by_h:?}");
+        assert_eq!(std::fs::read_to_string(dir_mac.join("apps/spatireel.json")).unwrap(), "servers");
+        // ...is said on by the Mac, whole: its session has still to hear of it.
+        assert!(matches!(m.changed(), Some(ConfigSync::Manifest { files, .. }) if files.iter().any(|f| f.path == "spatireel.json")));
+        write_at(&dir_mac, "ai.json", "{}", now_ms() - 10_000);
+        assert!(matches!(m.changed(), Some(ConfigSync::Manifest { .. })), "the Mac's own change, whole");
+        assert_eq!(m.changed(), None);
+        let _ = std::fs::remove_dir_all(dir_mac);
+        let _ = std::fs::remove_dir_all(dir_host);
+    }
+
+    /// **A file that has left the list neither deleted nor here is said by the whole manifest**: one
+    /// that cannot be read, most of the folder gone at once (not mounted, a backup put back). The
+    /// other end sends back what a manifest lacks, as before -- which it never does for a `Changes`.
+    #[test]
+    fn what_left_the_list_unsaid_is_said_by_the_whole_manifest() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut a, dir_a) = end("left-a");
+        let (mut b, dir_b) = end("left-b");
+        write_at(&dir_a, "ai.json", "{}", now_ms() - 60_000);
+        write_at(&dir_a, "storage/remotes.conf", "[drive]", now_ms() - 60_000);
+        let mut x = At { sync: &mut a, link: None, old: false };
+        let mut y = At { sync: &mut b, link: None, old: false };
+        open(&mut x, &mut y);
+        let folder = dir_a.join("apps/storage");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&folder).is_ok() {
+            eprintln!("(run as a user who reads what cannot be read: not tried)");
+            return;
+        }
+        let said = x.changed().expect("said");
+        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700));
+        assert!(matches!(&said, ConfigSync::Manifest { files, .. } if files.len() == 1), "{said:?}");
+        assert!(y.handle(said).iter().any(|m| matches!(m, ConfigSync::File { path, .. } if path == "storage/remotes.conf")), "its copy is sent back");
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    /// **What a change costs with a year of deletions on the list** (2 chats deleted a day, each
+    /// with its forgotten record: about 1460): the whole manifest, as before, against what changed.
+    #[test]
+    fn a_change_costs_what_changed_not_every_deletion() {
+        let (mut a, dir_a) = end("cost-a");
+        let (mut b, dir_b) = end("cost-b");
+        write_at(&dir_a, "assistant/chats/0123456789abcdef.json", "chat", now_ms() - 60_000);
+        for i in 0..730u64 {
+            let id = format!("{:016x}", 0x5eed_0000_0000u64 + i * 7919);
+            a.state.deleted.insert(format!("assistant/chats/{id}.json"), 1_790_000_000_000 + i * 86_400_000);
+            a.state.deleted.insert(format!("assistant/forgotten/{id}/{:016x}.json", i * 104_729), 1_790_000_000_000 + i * 86_400_000);
+        }
+        let mut x = At { sync: &mut a, link: None, old: false };
+        let mut y = At { sync: &mut b, link: None, old: false };
+        open(&mut x, &mut y);
+        write_at(&dir_a, "assistant/chats/0123456789abcdef.json", "chat, answered", now_ms() - 30_000);
+        let files = x.sync.manifest();
+        let whole = spatiand_stream::to_bytes(&ConfigSync::Manifest { files, reads_changes: true }).unwrap().len();
+        let said = x.changed().expect("the change said");
+        assert!(matches!(&said, ConfigSync::Changes { files } if files.len() == 1), "{said:?}");
+        let change = spatiand_stream::to_bytes(&said).unwrap().len();
+        let (by_a, by_b) = talk(&mut x, &mut y, vec![said], vec![]);
+        eprintln!(
+            "1460 deletions: a change said whole {whole} bytes, as what changed {change} bytes; at 200 changes a day {} KB against {} KB a day a link (the exchange it starts: {} bytes back, {} bytes more)",
+            whole * 200 / 1000,
+            change * 200 / 1000,
+            by_b.bytes,
+            by_a.bytes - change
+        );
+        assert!(whole > 80_000 && change < 100, "{whole} {change}");
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
     }
 
     #[test]

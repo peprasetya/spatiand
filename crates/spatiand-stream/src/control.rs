@@ -733,7 +733,15 @@ pub enum Clipboard {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConfigSync {
     /// Every file this end has, and every file it has deleted.
-    Manifest { files: Vec<ConfigFile> },
+    ///
+    /// `reads_changes`: this end reads [`ConfigSync::Changes`], and is to be told what changes
+    /// after this as that. At the end, and absent from an older end's, which reads none: it is
+    /// told every change by a whole manifest, as before. An older end passes it over.
+    Manifest {
+        files: Vec<ConfigFile>,
+        #[serde(default, deserialize_with = "absent_at_end")]
+        reads_changes: bool,
+    },
     /// Send these.
     Want { paths: Vec<String> },
     /// One file, or its deletion when there are no bytes.
@@ -746,6 +754,15 @@ pub enum ConfigSync {
     /// The next piece of that version of a file, from `offset`: asked for by the end taking it,
     /// one piece at a time, so that a large file never stands long in front of what else is said.
     More { path: String, modified_ms: u64, hash: u64, offset: u64 },
+    /// **What changed** since this end last said its files on this link: those of its files,
+    /// and deletions, that differ from what it said then -- taken as those entries of a manifest
+    /// are, and nothing read into what is not in it. A manifest carries every deletion this end
+    /// remembers, for good, and was said whole on every change in the folder: hundreds of
+    /// kilobytes a time after a year of deleted chats. The whole manifest is still said when a
+    /// link opens. Said only to an end that has said it reads it (`Manifest::reads_changes`, or a
+    /// `Changes` of its own); an end that says one reads it. Last, and must stay so: an end that
+    /// predates it would pass it over, which is why it is never said to one.
+    Changes { files: Vec<ConfigFile> },
 }
 
 /// One file of the settings: its path under the folder, when it last changed (ms since 1970),
@@ -807,7 +824,8 @@ mod tests {
             ClientMessage::Bandwidth(Bandwidth::default()),
             ClientMessage::Glasses { on: false },
             ClientMessage::Glasses { on: true },
-            ClientMessage::ConfigSync(ConfigSync::Manifest { files: vec![ConfigFile { path: "spatireel.json".into(), modified_ms: 1_791_989_283_000, hash: 42, deleted: false }] }),
+            ClientMessage::ConfigSync(ConfigSync::Manifest { files: vec![ConfigFile { path: "spatireel.json".into(), modified_ms: 1_791_989_283_000, hash: 42, deleted: false }], reads_changes: true }),
+            ClientMessage::ConfigSync(ConfigSync::Changes { files: vec![ConfigFile { path: "assistant/chats/a.json".into(), modified_ms: 9, hash: 0, deleted: true }] }),
             ClientMessage::ConfigSync(ConfigSync::File { path: "storage/remotes.conf".into(), modified_ms: 7, bytes: Some(b"[drive]".to_vec()) }),
             ClientMessage::Viewport(Viewport {
                 seq: 9,
@@ -1056,6 +1074,66 @@ mod tests {
             serde_json::from_str::<HostMessage>(r#"{"OpenLink":{"id":1,"app":"claude","url":"https://example.com/","back":[]}}"#).unwrap(),
             HostMessage::OpenLink { id: 1, app: "claude".into(), url: "https://example.com/".into(), back: vec![] }
         );
+    }
+
+    /// What an end built before `Changes` knew of the settings' messages, as it read them.
+    #[allow(dead_code)]
+    mod older {
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        pub struct ConfigFile {
+            pub path: String,
+            pub modified_ms: u64,
+            pub hash: u64,
+            pub deleted: bool,
+        }
+
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        pub enum ConfigSync {
+            Manifest { files: Vec<ConfigFile> },
+            Want { paths: Vec<String> },
+            File { path: String, modified_ms: u64, bytes: Option<Vec<u8>> },
+            Part { path: String, modified_ms: u64, hash: u64, total: u64, offset: u64, bytes: Vec<u8> },
+            More { path: String, modified_ms: u64, hash: u64, offset: u64 },
+        }
+
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        pub enum Side {
+            Hello { name: String, host: bool },
+            Sync(ConfigSync),
+            Pal(String),
+        }
+    }
+
+    /// **Whether the other end reads `Changes` is said in its manifest**, at the end of it: an end
+    /// that predates it reads a new end's manifest whole and passes the flag over, and its own
+    /// manifest is read here as one that reads none. `Changes` comes after `More`: a tag such an
+    /// end has not got, an error there and not something else (and never said to it).
+    #[test]
+    fn whether_an_end_reads_changes_is_understood_whichever_end_is_older() {
+        let file = ConfigFile { path: "ai.json".into(), modified_ms: 5, hash: 7, deleted: false };
+        let old_file = older::ConfigFile { path: "ai.json".into(), modified_ms: 5, hash: 7, deleted: false };
+        // On the session's control stream, and on a side link: newer to older.
+        let new = crate::to_bytes(&ClientMessage::ConfigSync(ConfigSync::Manifest { files: vec![file.clone()], reads_changes: true })).unwrap();
+        let tag = crate::to_bytes(&ClientMessage::ConfigSync(ConfigSync::Want { paths: vec![] })).unwrap()[0];
+        assert_eq!(new[0], tag);
+        assert_eq!(crate::from_bytes::<older::ConfigSync>(&new[1..]).unwrap(), older::ConfigSync::Manifest { files: vec![old_file] });
+        let side = crate::to_bytes(&crate::side::Side::Sync(ConfigSync::Manifest { files: vec![file.clone()], reads_changes: true })).unwrap();
+        assert!(matches!(crate::from_bytes::<older::Side>(&side).unwrap(), older::Side::Sync(older::ConfigSync::Manifest { files }) if files.len() == 1));
+        // Older to newer: it reads none.
+        let old = crate::to_bytes(&older::Side::Sync(older::ConfigSync::Manifest { files: vec![older::ConfigFile { path: "ai.json".into(), modified_ms: 5, hash: 7, deleted: false }] })).unwrap();
+        assert_eq!(crate::from_bytes::<crate::side::Side>(&old).unwrap(), crate::side::Side::Sync(ConfigSync::Manifest { files: vec![file.clone()], reads_changes: false }));
+        // As the Mac's host hands it to its app and back: JSON, the flag absent from an older one's.
+        let json = serde_json::to_string(&ConfigSync::Manifest { files: vec![], reads_changes: true }).unwrap();
+        assert_eq!(json, r#"{"Manifest":{"files":[],"reads_changes":true}}"#);
+        assert_eq!(serde_json::from_str::<older::ConfigSync>(&json).unwrap(), older::ConfigSync::Manifest { files: vec![] });
+        assert_eq!(serde_json::from_str::<ConfigSync>(r#"{"Manifest":{"files":[]}}"#).unwrap(), ConfigSync::Manifest { files: vec![], reads_changes: false });
+        // `Changes`: the tag after `More`, which an older end cannot read.
+        let more = crate::to_bytes(&ConfigSync::More { path: "a".into(), modified_ms: 1, hash: 2, offset: 3 }).unwrap();
+        let changes = crate::to_bytes(&ConfigSync::Changes { files: vec![file] }).unwrap();
+        assert_eq!(changes[0], more[0] + 1);
+        assert!(crate::from_bytes::<older::ConfigSync>(&changes).is_err());
     }
 
     #[test]

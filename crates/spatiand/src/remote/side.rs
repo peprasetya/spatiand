@@ -176,13 +176,14 @@ impl SideLinks {
                     log::info!("side: linked with {name} ({})", who.short());
                     self.links.insert(link, (who, name.clone()));
                     self.list();
-                    self.sides.say(link, Side::Sync(self.settings.hello()));
+                    self.sides.say(link, Side::Sync(self.settings.hello_on(link)));
                     crate::assist::tell(linked_with(&who, &name));
                 }
                 // Only hosts are dialled.
                 Event::Linked { .. } => {}
                 Event::Unlinked { link } => {
                     self.sent.remove(&link);
+                    self.settings.unlinked(link);
                     if let Some((who, name)) = self.links.remove(&link) {
                         log::info!("side: the link with {name} has ended");
                         self.list();
@@ -190,7 +191,7 @@ impl SideLinks {
                     }
                 }
                 Event::Said { link, said: Side::Sync(what) } => {
-                    for reply in self.settings.handle(what) {
+                    for reply in self.settings.handle_on(link, what) {
                         self.sides.say(link, Side::Sync(reply));
                     }
                 }
@@ -238,9 +239,10 @@ impl SideLinks {
         }
         if self.settings_said.elapsed() >= SETTINGS_EVERY {
             self.settings_said = Instant::now();
-            if let Some(changed) = self.settings.changed() {
-                for link in self.links.keys() {
-                    self.sides.say(*link, Side::Sync(changed.clone()));
+            // Each link by its own account: what it reads, and what it has been told.
+            for link in self.links.keys() {
+                if let Some(changed) = self.settings.changed_on(*link) {
+                    self.sides.say(*link, Side::Sync(changed));
                 }
             }
         }
