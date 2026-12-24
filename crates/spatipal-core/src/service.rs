@@ -61,6 +61,8 @@ struct Link {
     spoken: u64,
     /// When what it was sent to say will have been said, at the latest ([`SPOKEN_LETTERS`]).
     voice_until: Option<Instant>,
+    /// What it was last told of the other devices' voices (`Down::Elsewhere`).
+    told_elsewhere: bool,
 }
 
 impl Link {
@@ -80,8 +82,10 @@ impl Link {
 /// once: "Keep the one that's still saying until finish. Then let the one device asking take the
 /// control."): a device asks while another is still saying an answer the host has finished. The
 /// request is taken and answered, its words shown as they come (`Down::Told`); what would be heard
-/// of it -- its voice, its thinking tone -- and the turn's end, which lets the device's voice go,
-/// are held here until the other's voice is done ([`State::look_at_held`]).
+/// of it -- its voice, its thinking tone, a question it asks the buddy (`ask_buddy`, said there) --
+/// and the turn's end, which lets the device's voice go, are held here until the other's voice is
+/// done ([`State::look_at_held`]). (A question held when the turn is let go unsaid goes with the
+/// turn: `State::cut` lets it go.)
 struct Held {
     /// The device asking, and the chat it asked in.
     link: u64,
@@ -387,6 +391,27 @@ impl State {
             l.spoken = l.says;
         }
         self.tell(link, Down::Hush);
+        self.tell_elsewhere();
+    }
+
+    /// **Each device that reads it is told whether another is saying something** (`Down::Elsewhere`),
+    /// when that changes: what it would say of its own accord waits meanwhile. Looked at as a voice
+    /// is given something to say, says it is done, is hushed or goes, and with whatever a device or
+    /// the mind says next (a voice waited for longer than it could last).
+    fn tell_elsewhere(&mut self) {
+        let saying: Vec<u64> = self.links.iter().filter(|(_, l)| l.saying()).map(|(id, _)| *id).collect();
+        let changed: Vec<(u64, bool)> = self
+            .links
+            .iter_mut()
+            .filter(|(_, l)| l.can("elsewhere"))
+            .filter_map(|(id, l)| {
+                let now = saying.iter().any(|s| s != id);
+                (now != std::mem::replace(&mut l.told_elsewhere, now)).then_some((*id, now))
+            })
+            .collect();
+        for (link, saying) in changed {
+            self.tell(link, Down::Elsewhere { saying });
+        }
     }
 
     /// **What of a turn is heard, and its end, go to its device `link` -- or wait** ([`Held`]): its
@@ -405,7 +430,11 @@ impl State {
             let from = l.voice_until.filter(|until| *until > Instant::now()).unwrap_or_else(Instant::now);
             l.voice_until = Some(from + Duration::from_secs_f64(text.chars().count() as f64 / SPOKEN_LETTERS) + A_SENTENCE_STALLS);
         }
+        let said = matches!(what, Down::Say { .. });
         self.tell(link, what);
+        if said {
+            self.tell_elsewhere();
+        }
     }
 
     /// The devices other than `but` still saying what they were sent ([`Link::saying`]).
@@ -416,6 +445,7 @@ impl State {
     /// **The asking device's voice goes on once those it waits for are done** ([`Held`]): each
     /// that said so (`Up::Spoken`), went away, or has had longer than its saying could last.
     fn look_at_held(&mut self) {
+        self.tell_elsewhere();
         let Some(held) = self.held.as_mut() else { return };
         let links = &self.links;
         held.behind.retain(|d| links.get(d).is_some_and(Link::saying));
@@ -710,7 +740,7 @@ impl Service {
         let mut state = self.state.lock().unwrap();
         state.last_link += 1;
         let id = state.last_link;
-        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None, says: 0, spoken: 0, voice_until: None });
+        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None, says: 0, spoken: 0, voice_until: None, told_elsewhere: false });
         id
     }
 
@@ -1285,8 +1315,15 @@ impl Service {
                 Some(link) => {
                     state.last_asked += 1;
                     let id = state.last_asked;
+                    // A question to the buddy is said aloud there: it waits with what else of the
+                    // turn is heard while another device still speaks ([`Held`]).
+                    let aloud = question.is_some();
                     state.asked.insert(id, Asked { link, answer, question, at: Instant::now() });
-                    state.tell(link, Down::Room { id, ask });
+                    if aloud {
+                        state.tell_voice(link, Down::Room { id, ask });
+                    } else {
+                        state.tell(link, Down::Room { id, ask });
+                    }
                 }
                 None if question.is_some() => {
                     let _ = answer.send(wait_with(question.unwrap_or_default()).to_string());
@@ -2604,6 +2641,68 @@ mod tests {
         let heard = desk.voice_until(|d| matches!(d, Down::Told { tag: 2, told: Told::Done(_) }));
         assert!(heard.iter().any(|h| h.starts_with("say ")), "{heard:?}");
         assert!(!phone.hushed_within(Duration::from_millis(500)), "a turn of the desk's own hushed the phone");
+    }
+
+    /// **A question the host asks aloud waits too** (`ask_buddy`, shown and said on the device): the
+    /// desk's turn asks the buddy while the phone still says its story; the question reaches the
+    /// desk once the phone is done -- the turn waits on it meanwhile, as it waits on the buddy.
+    #[test]
+    fn a_question_to_the_buddy_waits_for_a_device_still_saying() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let stories = storyteller();
+        let server = crate::brain::testing::stand_in_events(move |body| {
+            if body.contains("plan my evening") && !body.contains("tool_call_id") {
+                let call = json!({"index": 0, "id": "q1", "function": {"name": "ask_buddy", "arguments": "{\"choices\": [\"A film\", \"Music\"], \"question\": \"A film or music?\"}"}});
+                vec![(0, json!({"choices": [{"delta": {"tool_calls": [call]}}]}))]
+            } else {
+                vec![(0, json!({"choices": [{"delta": {"content": "Fine."}}]}))]
+            }
+        });
+        let phone = Device::attach_telling(&service, "phone");
+        let desk = Device::attach_telling(&service, "desk");
+        service.heard(phone.link, ask(1, &Chat::new(), "tell me a short story please", &stories));
+        let story = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(_) }));
+        service.heard(desk.link, ask(2, &Chat::new(), "plan my evening", &server));
+        let until = Instant::now() + Duration::from_millis(2500);
+        while let Ok(d) = desk.got.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            match d {
+                Down::Room { ask, .. } if ask.contains("ask_buddy") => panic!("the question was asked over the phone's voice"),
+                Down::Room { id, .. } => service.heard(desk.link, Up::Room { id, answer: "{}".into() }),
+                _ => {}
+            }
+        }
+        phone.spoke(&story);
+        let id = desk.until(|d| match d {
+            Down::Room { id, ask } if ask.contains("ask_buddy") => Some(*id),
+            _ => None,
+        });
+        service.heard(desk.link, Up::Room { id, answer: json!({"answer": "Music"}).to_string() });
+        assert_eq!(desk.done(), "Fine.");
+    }
+
+    /// **Each device that reads it is told whether another is saying something** (`Down::Elsewhere`):
+    /// its own voice -- the "Yes?" to its name -- waits while another speaks. Told as that changes:
+    /// the phone given its story to say, and done with it; an older device is told nothing.
+    #[test]
+    fn a_device_is_told_whether_another_is_saying_something() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = storyteller();
+        let phone = Device::attach_telling(&service, "phone");
+        let desk = Device::attach_telling(&service, "desk");
+        let older = Device::attach_older(&service, "older");
+        let elsewhere = |d: &Device| d.until(|d| match d {
+            Down::Elsewhere { saying } => Some(*saying),
+            _ => None,
+        });
+        service.heard(phone.link, ask(1, &Chat::new(), "tell me a short story please", &server));
+        let story = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(_) }));
+        assert!(elsewhere(&desk));
+        assert!(!phone.got.try_iter().any(|d| matches!(d, Down::Elsewhere { .. })), "the phone was told of its own voice");
+        phone.spoke(&story);
+        assert!(!elsewhere(&desk));
+        assert!(!older.got.try_iter().any(|d| matches!(d, Down::Elsewhere { .. })), "an older device was told");
     }
 
     /// **What ends the wait besides the end of the saying**: the phone going away; the desk's own

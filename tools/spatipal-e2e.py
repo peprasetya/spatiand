@@ -99,6 +99,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               told its turn is over; the second's request over the first's answer cuts it, the first told so
     onevoice  two rooms on one host, their voices on: the second asks while the first still says an
               answer that is whole; the first says it to its end, then the second says its own
+    onevoiceyes  the same, the second's name called (SPATIPAL_TEST_HEARD) while the first speaks: its
+              "Yes?" waits until the first is done
     forgotten a chat deleted while it is answered in: its answer stopped, its file gone for good
     everydaygone  the everyday chat deleted, then talked in again: begun anew, kept by the host, and shown
               on the device as the host keeps it
@@ -2358,6 +2360,67 @@ def main():
             check("onevoice: the host said the second's answer waits for the first's voice", "still saying an answer" in seen.get("host", ""))
             check(f"onevoice: the first said its answer to its end, not hushed ({a_spoken})", any("The end" in l for l in a_spoken) and any("It sang at night" in l for l in a_spoken))
             check(f"onevoice: then the second said its own ({b_spoken})", any("Something else" in l for l in b_spoken) and "said what it was sent" in log)
+        finally:
+            for name in list(hosts):
+                stop_host(name)
+
+    if want("onevoiceyes"):
+        # **Nor the "Yes?" to its name** (the owner's rule, `onevoice`): the second room hears its name
+        # while the first still says its answer; the "Yes?" waits (`Down::Elsewhere`) and is said once
+        # the first is done.
+        side = {"SPATIAND_SIDE": "1"}
+        make_host("larch", moved(47824))
+        try:
+            device("onevoiceyes-a", ["larch"])
+            device("onevoiceyes-b", ["larch"])
+            start_host("larch")
+            time.sleep(2)
+            story = "tell me a short story please"
+            b_ready, a_whole, b_yes = (mark("onevoiceyes", w) for w in ("b-ready", "a-whole", "b-yes"))
+            pipe = heard_pipe("onevoiceyes-b")
+
+            def said_in(name):
+                path = os.path.join(out, f"{name}-spatipal.log")
+                return [l.split(": ", 1)[-1][-48:] for l in open(path, errors="replace").read().splitlines() if "voice: sentence" in l] if os.path.exists(path) else []
+            both_say = [("short story", lambda m: [("text", "Once upon a time there was a pal. It walked far. It sang at night. The end.")])]
+            # ("Ya?" in Indonesian, which the rig's dictation has among its languages.)
+            said_yes = lambda lines: any("Yes?" in l or "Ya?" in l for l in lines)
+            b_context, seen = {}, {}
+            b_log = os.path.join(out, "onevoiceyes-b-spatipal.log")
+
+            def second(c):
+                threading.Thread(target=lambda: run("onevoiceyes-b", start + [f"waitfor:{b_yes}", "wait:2", "window:Spati", f"dump:{p('onevoiceyes-b', 'after')}"],
+                                                    by_words=both_say, environment=side, settings={"spoken": True, "voice": "alba"}, pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=b_context.update), daemon=True).start()
+                c["hemera"].speech_stalled = True
+                waited = time.time()
+                while "hemera" not in b_context and time.time() - waited < 120:
+                    time.sleep(0.2)
+                if "hemera" in b_context:
+                    b_context["hemera"].speech_stalled = True
+                mark_when(b_ready, lambda: os.path.exists(b_log) and "holds the session" in open(b_log, errors="replace").read())
+                mark_when(a_whole, lambda: answer_kept(hosts["larch"]["shared"], story) and any("Once upon a time" in l for l in said_in("onevoiceyes-a")))
+                tell_heard(pipe, "called")
+                # (Whichever comes first: its word that it waits, or the "Yes?" begun.)
+                waited = time.time()
+                while time.time() - waited < 30 and not (said_yes(said_in("onevoiceyes-b")) or "its name heard while another device speaks" in open(b_log, errors="replace").read()):
+                    time.sleep(0.2)
+                seen["waited"] = "its name heard while another device speaks" in open(b_log, errors="replace").read()
+                # (Deliberately waited: what must not happen -- the "Yes?" said -- has no event.)
+                time.sleep(3)
+                seen.update(a=said_in("onevoiceyes-a"), b=said_in("onevoiceyes-b"))
+                for stand_in in (c["hemera"], b_context.get("hemera")):
+                    if stand_in:
+                        stand_in.release.set()
+                mark_when(b_yes, lambda: said_yes(said_in("onevoiceyes-b")), seconds=120)
+            run("onevoiceyes-a", start + [f"waitfor:{b_ready}"] + talk(story, 0)[:-1] + [f"waitfor:{b_yes}", "wait:2", "window:Spati", f"dump:{p('onevoiceyes-a', 'after')}"],
+                by_words=both_say, environment=side, settings={"spoken": True, "voice": "alba"}, during=second)
+            began = time.time()
+            while "onevoiceyes-b" not in results and time.time() - began < 120:
+                time.sleep(0.5)
+            a_spoken, b_spoken = said_in("onevoiceyes-a"), said_in("onevoiceyes-b")
+            check(f"onevoiceyes: its name heard while the first spoke, the second's \"Yes?\" waited ({seen.get('b')})", seen.get("waited") is True and "b" in seen and not said_yes(seen["b"]))
+            check(f"onevoiceyes: the first said its answer to its end ({a_spoken})", any("The end" in l for l in a_spoken))
+            check(f"onevoiceyes: then the second said \"Yes?\" ({b_spoken})", said_yes(b_spoken))
         finally:
             for name in list(hosts):
                 stop_host(name)

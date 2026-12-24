@@ -165,6 +165,11 @@ struct Pal {
     /// (`link::Up::Spoken`): the host's answer for another device waits while this voice says its
     /// own ([`Pal::tell_spoken`]).
     says_from: std::collections::HashMap<String, (u64, u64)>,
+    /// **Another device is saying something now**, as the host that holds the session last said
+    /// (`link::Down::Elsewhere`); and the "Yes?" to its name that waits for it to be done
+    /// ([`Pal::yes_when_quiet`]).
+    elsewhere: bool,
+    yes_waits: bool,
     /// The hosts linked, of which one may keep the mind instead (`crate::host`).
     hosts: host::Hosts,
     room_asks: Receiver<(String, Sender<String>)>,
@@ -1410,6 +1415,10 @@ impl Pal {
                 let name = self.hosts.linked.iter().find(|h| h.fingerprint == fingerprint).map(|h| h.name.clone()).unwrap_or_default();
                 log::info!("the host {name} is no longer linked");
                 self.hosts.linked.retain(|h| h.fingerprint != fingerprint);
+                // (What it said of the other devices' voices is nobody's word now.)
+                if std::mem::take(&mut self.elsewhere) {
+                    self.yes_when_quiet();
+                }
                 self.tend_ears();
                 // It was answering: what there is of the answer is kept here. If the host goes
                 // on and finishes it, its chat is the newer one when it is linked again. (A
@@ -1519,6 +1528,15 @@ impl Pal {
                 Down::Hush => {
                     self.voice.hush();
                     self.conversation.typed();
+                    self.yes_waits = false;
+                }
+                // Whether another device is saying something: the "Yes?" that waited for it is said
+                // once none is.
+                Down::Elsewhere { saying } => {
+                    self.elsewhere = saying;
+                    if !saying {
+                        self.yes_when_quiet();
+                    }
                 }
                 Down::Services { shown } => {
                     self.services = shown;
@@ -1709,6 +1727,8 @@ impl Pal {
         // Whatever waited for a yes is settled by this turn: done, let go, or dropped for it.
         if !own {
             self.held = None;
+            // (And a "Yes?" that waited for another device's voice: asked, it is answered.)
+            self.yes_waits = false;
         }
         // **Which conversation it belongs in is decided by the host beside its answer**
         // (`link::Ask::route`, `spatipal_core::topics`): the everyday chat, a topic, or a new one.
@@ -1868,8 +1888,16 @@ impl Pal {
                 // attentive, not smiling as after an answer. Not while they are speaking again
                 // already: its "Yes?" over what they say next was spoken over (the review of
                 // 2026-12-22); they go on, and it listens.
+                // **Nor over another device's voice** (the owner, 2026-12-24: "Keep the one that's
+                // still saying until finish. Then let the one device asking take the control."): it
+                // waits for it to be done (`Down::Elsewhere`).
                 if self.ear != Ear::Hearing {
-                    self.voice.say(if self.ai.dictation.languages.iter().any(|l| l == "id") { "Ya?" } else { "Yes?" });
+                    if self.elsewhere {
+                        log::info!("its name heard while another device speaks: its answer waits for that");
+                        self.yes_waits = true;
+                    } else {
+                        self.say_yes();
+                    }
                 }
                 self.conversation.touch();
                 self.finished_at = None;
@@ -2537,6 +2565,22 @@ impl Pal {
         }
     }
 
+    /// "Yes?" to its name, in the buddy's language.
+    fn say_yes(&mut self) {
+        self.voice.say(if self.ai.dictation.languages.iter().any(|l| l == "id") { "Ya?" } else { "Yes?" });
+    }
+
+    /// **The "Yes?" that waited for another device's voice is said now** ([`Pal::elsewhere`]) --
+    /// if it is still the answer: nothing asked since (which lets it go, `ask`) and the buddy not
+    /// speaking. The conversation its name opened is kept open meanwhile (`lapse`), and its time
+    /// counts from now.
+    fn yes_when_quiet(&mut self) {
+        if std::mem::take(&mut self.yes_waits) && self.answering.is_none() && self.ear != Ear::Hearing {
+            self.say_yes();
+            self.conversation.touch();
+        }
+    }
+
     /// **Each host that sent this device something to say is told once its voice has said it**
     /// (`link::Up::Spoken`; the owner, 2026-12-24: "Keep the one that's still saying until finish.
     /// Then let the one device asking take the control."): another device's answer waits for it on
@@ -2884,7 +2928,7 @@ impl Pal {
             self.tell_spoken();
             // And the conversation of voices ends when its time is up with nothing going on
             // (woken then by `next_due`'s `open`).
-            let idle = self.answering.is_none() && !self.voice.busy() && self.ear == Ear::Quiet;
+            let idle = self.answering.is_none() && !self.voice.busy() && self.ear == Ear::Quiet && !self.yes_waits;
             self.conversation.lapse(&self.voice, idle, Instant::now());
             self.look_at_moves();
             self.tend_pose();
@@ -3694,6 +3738,8 @@ fn main() {
             room_asks,
             host_sent: channel(),
             says_from: Default::default(),
+            elsewhere: false,
+            yes_waits: false,
             asking: Asking::default(),
             turn_spoken: false,
             awaited: None,

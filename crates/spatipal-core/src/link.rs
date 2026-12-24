@@ -46,7 +46,9 @@ pub const CAN: &[&str] = &["route", "forget", "reply", "spoken"];
 ///   `crate::service`): another device asking while it still says an answer is answered, and its
 ///   voice says that once this one is done. One that does not say so is never waited for: hushed,
 ///   as before, when the buddy asks at another.
-pub const DEVICE_CAN: &[&str] = &["reply", "hush", "forget", "spoken"];
+/// - `elsewhere`: it reads [`Down::Elsewhere`], and its own voice -- the "Yes?" to its name -- waits
+///   while another device says something.
+pub const DEVICE_CAN: &[&str] = &["reply", "hush", "forget", "spoken", "elsewhere"];
 
 /// A turn asked of the host: what [`crate::brain::Turn`] is on a device, and the chat whole --
 /// the host may not have it yet.
@@ -233,6 +235,12 @@ pub enum Down {
     /// an older one fails on it, and is not told (the review of round 3B, 2026-12-23: a device that
     /// still showed the chat brought it back whole, asking in it).
     Forget { id: String },
+    /// **Whether another device is saying something now** (one voice at a time, the owner,
+    /// 2026-12-24): what the host sent it to say, as far as it has not said it has said it
+    /// (`Up::Spoken`). Told when that changes, only to a device that says it reads it
+    /// ([`DEVICE_CAN`]): what it would say of its own accord -- the "Yes?" to its name -- waits
+    /// until it is told no one is.
+    Elsewhere { saying: bool },
 }
 
 #[cfg(test)]
@@ -308,9 +316,11 @@ mod tests {
         assert!(serde_json::from_str::<older::Up>(&serde_json::to_string(&Up::Forget { id: "c".into() }).unwrap()).is_err());
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Reply { line: "Undone".into() }).unwrap()).is_err());
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Forget { id: "c".into() }).unwrap()).is_err());
-        assert!(DEVICE_CAN.contains(&"forget") && hello.contains(r#""can":["reply","hush","forget","spoken"]"#), "{hello}");
+        assert!(DEVICE_CAN.contains(&"forget") && hello.contains(r#""can":["reply","hush","forget","spoken","elsewhere"]"#), "{hello}");
         // Nor its voice's end: an older host fails on it, and is not told.
         assert!(serde_json::from_str::<older::Up>(&serde_json::to_string(&Up::Spoken { says: 3 }).unwrap()).is_err());
+        // Nor another's voice, to an older device.
+        assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Elsewhere { saying: true }).unwrap()).is_err());
         // The device's offset from UTC, in its hello, its asking and its word that the buddy is
         // there: an older host passes over it, and an older device says none -- the host's zone.
         let hello = serde_json::to_string(&Up::Hello { name: "phone".into(), glasses: true, can: Vec::new(), utc_offset: Some(540) }).unwrap();

@@ -2027,7 +2027,7 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
 **The session between a device and the host** (2026-12-23, round 3 of the review of 12-22).
 - **Each end says what it does that the first builds did not**: a host in its welcome
   (`link::CAN`: `route`, `forget`, `reply`, `spoken`), a device in its hello (`link::DEVICE_CAN`:
-  `reply`, `hush`, `forget`, `spoken`).
+  `reply`, `hush`, `forget`, `spoken`, `elsewhere`).
   What an end has not said it does is not asked of it; an older one says nothing, and passes over
   the other's list. `SPATIPAL_TEST_CAN` on a host gives it a list of its own, for the rig (empty: a
   welcome as an older host's).
@@ -2060,7 +2060,12 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   buddy asking anew at any device (it takes the control; the waiting answer is shown, not said),
   its chat deleted, and -- for a device that never tells it -- once what it was sent could have
   been said (8 letters a second and 12 s a sentence: `SPOKEN_LETTERS`), looked at with whatever
-  a device says next. A turn being written when another device asks is cut, as above.
+  a device says next. A turn being written when another device asks is cut, as above. A question
+  the turn asks the buddy (`ask_buddy`, said aloud there) waits with the rest; the turn waits on
+  it meanwhile. And what a device says of its own accord -- the "Yes?" to its name -- waits while
+  another device says something: the host tells each device that reads it (`elsewhere`) when that
+  changes (`Down::Elsewhere`), and the "Yes?" is said once none is, if nothing was asked since; its
+  conversation stays open meanwhile.
 - **A hushed device's conversation is over**: it is one conversation, and it is at the device the
   buddy asked. What is said near the others needs its name, as after something typed there
   (`Conversation::typed`). A hush while a device says nothing -- most say nothing just then --
