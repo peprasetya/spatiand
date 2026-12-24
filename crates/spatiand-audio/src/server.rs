@@ -444,6 +444,9 @@ struct SlotState {
     /// Bumped every time the app hands over audio, so the output side can tell a window whose
     /// app has gone quiet from one whose sound is not arriving fast enough.
     fed: AtomicU32,
+    /// Whether PipeWire has handed over any sound of its app yet, with anything here to render it or nothing.
+    #[cfg(test)]
+    given: AtomicBool,
     /// Where the same sound goes for the recording's surround track, while there is one. See
     /// [`Engine::record`].
     bed: Mutex<Option<Arc<Ring>>>,
@@ -466,6 +469,8 @@ impl SlotState {
             starved: AtomicU32::new(0),
             starved_said: AtomicU32::new(0),
             fed: AtomicU32::new(0),
+            #[cfg(test)]
+            given: AtomicBool::new(false),
             bed: Mutex::new(None),
         }
     }
@@ -786,6 +791,8 @@ impl Renders {
     /// What the app has just played.
     fn takes(&mut self, sound: &[f32]) {
         let state = &self.state;
+        #[cfg(test)]
+        state.given.fetch_or(sound.iter().any(|sample| *sample != 0.0), Ordering::Relaxed);
         // Whatever is new, if whoever writes it is not in the middle of that: see the top.
         if let Ok(mut left) = state.render.try_lock() {
             if std::mem::take(&mut left.new) {
@@ -1023,8 +1030,9 @@ mod tests {
     }
 
     /// What a window's first sound, of which the first tenth of a second is loud, comes to: how long after it was first
-    /// asked for the first of it is heard, and how much of that tenth, in milliseconds.
-    fn begins(made: &PipeWire, client: &Client, slot: Slot) -> (u128, usize) {
+    /// asked for the first of it is heard, how much of that tenth, and how much of the sound was asked for before
+    /// PipeWire handed any of it over, in milliseconds.
+    fn begins(made: &PipeWire, client: &Client, engine: &Engine, slot: Slot) -> (u128, usize, usize) {
         let (sink, app, ears) = (sink_name(slot), format!("app{slot}"), format!("ears{slot}"));
         let stereo = positions(Layout::Stereo);
         let properties = [("node.name", &*ears), ("node.autoconnect", "false")];
@@ -1042,8 +1050,13 @@ mod tests {
         }
         let asked: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
         let (first, mut at) = (asked.clone(), 0usize);
+        let (lost, window) = (Arc::new(AtomicU32::new(0)), engine.state(slot).expect("it is open"));
+        let before = lost.clone();
         let plays = move |out: &mut [f32]| {
             lock(&first).get_or_insert_with(std::time::Instant::now);
+            if !window.given.load(Ordering::Relaxed) {
+                before.store(at as u32, Ordering::Relaxed);
+            }
             for frame in out.chunks_mut(2) {
                 frame.fill((at as f32 * 0.13).sin() * if at < 4800 { 0.5 } else { 0.01 });
                 at += 1;
@@ -1062,7 +1075,7 @@ mod tests {
         let heard = lock(&heard);
         let loud = heard.1.chunks(96).filter(|ms| ms.iter().any(|sample| sample.abs() > 0.05)).count();
         let after = heard.0.expect("it is heard") - lock(&asked).expect("it was asked for");
-        (after.as_millis(), loud)
+        (after.as_millis(), loud, lost.load(Ordering::Relaxed) as usize / 48)
     }
 
     #[test]
@@ -1093,15 +1106,19 @@ mod tests {
         let sounds = |slot: Slot| {
             engine.open(slot, Width::Stereo);
             engine.aim(slot, crate::stage::place(Layout::Stereo, &stage, glam::DQuat::IDENTITY), 0.0);
-            let begins = begins(&made, &client, slot);
-            println!("window {slot}: heard after {} ms, and {} ms of the first 100", begins.0, begins.1);
+            let begins = begins(&made, &client, &engine, slot);
+            println!("window {slot}: heard after {} ms, and {} ms of the first 100; {} lost by PipeWire", begins.0, begins.1, begins.2);
             begins
         };
         // One that plays while it is still being opened is heard as soon as it is.
         sounds(7);
+        // PipeWire may ask the app for a cycle before what the app plays into is run, or is handed that: one of 11 ms in
+        // about two hundred times with 1.6.2; nearly each time with 0.3.48, also where the sink was running already.
+        // What was not handed over nobody can play; all that was is heard.
+        let most = if spatiand_pipewire::usable().unwrap().starts_with("0.3.") { 43 } else { 11 };
         for slot in [8, 9] {
-            let (after, loud) = sounds(slot);
-            assert!(after < 100 && loud >= 95, "window {slot}: heard after {after} ms, and {loud} ms of the first 100");
+            let (after, loud, lost) = sounds(slot);
+            assert!(after < 100 && loud + lost >= 95 && lost <= most, "window {slot}: heard after {after} ms, and {loud} ms of the first 100; {lost} lost by PipeWire");
         }
     }
 
