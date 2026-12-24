@@ -6,7 +6,9 @@
 //! attached to a Deck as its host: "0 shown in 2.0s"): every frame of it is refused by every decoder,
 //! its own GPU's too, and the host said "HEVC encoder ready" and sent them. Which drivers are so changes
 //! with every Mesa, so no list of them is kept: the first pictures of an encoder are decoded here, by
-//! FFmpeg's own decoder on the processor, and where that gives no pictures the next codec is taken.
+//! FFmpeg's own decoder on the processor, and where that gives no pictures the next codec is taken. **Where
+//! there is no such decoder nothing has been found out**, and nothing is held against the encoder: it is taken
+//! as it was before there was this proof, and the log and `--check` say that it was not proved.
 //!
 //! The order is [`CODECS`], what every session takes (its `Hello`), and all of them by VA-API. **There is
 //! nothing after the last of them**: the FFmpeg that Spatiand ships is LGPL, and has no encoder of
@@ -38,18 +40,27 @@ pub fn largest(mut opens: impl FnMut(u32, u32) -> bool, proved: (u32, u32)) -> (
 /// The largest that a window is asked to be, whatever encodes it.
 pub const LARGEST: (u32, u32) = (7680, 4320);
 
-/// The first of `codecs` whose pictures decode, and those before it with what is wrong with each; or all
-/// of them so. `encoded` gives the frames that the encoder for a codec makes of some pictures, and the
+/// The codec that is taken, and what there is to say of it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub codec: Codec,
+    /// Those before it, with what is wrong with each.
+    pub passed_over: Vec<(Codec, String)>,
+    /// Why its pictures could not be tried, if they could not.
+    pub not_proved: Option<String>,
+}
+
+/// The first of `codecs` whose pictures decode, or cannot be tried; or what is wrong with each. `encoded` gives the frames that the encoder for a codec makes of some pictures, and the
 /// size of those.
 #[allow(clippy::type_complexity)]
 pub fn first_that_decodes(
     codecs: &[Codec],
     mut encoded: impl FnMut(Codec) -> Result<(Vec<Vec<u8>>, (u32, u32)), String>,
-) -> Result<(Codec, Vec<(Codec, String)>), Vec<(Codec, String)>> {
+) -> Result<Taken, Vec<(Codec, String)>> {
     let mut wrong = Vec::new();
     for &codec in codecs {
         match encoded(codec).and_then(|(frames, size)| decodes(codec, &frames, size)) {
-            Ok(()) => return Ok((codec, wrong)),
+            Ok(not_proved) => return Ok(Taken { codec, passed_over: wrong, not_proved }),
             Err(why) => wrong.push((codec, why)),
         }
     }
@@ -57,20 +68,28 @@ pub fn first_that_decodes(
 }
 
 /// Whether `frames`, a stream from its beginning, decode to a picture each, of `size` or that and the
-/// codec's padding; or what is wrong.
-fn decodes(codec: Codec, frames: &[Vec<u8>], size: (u32, u32)) -> Result<(), String> {
+/// codec's padding; or what is wrong. Or, of what cannot be tried here, why not.
+fn decodes(codec: Codec, frames: &[Vec<u8>], size: (u32, u32)) -> Result<Option<String>, String> {
     if frames.is_empty() {
         return Err("its encoder gives back nothing".into());
     }
-    let pictures = decoded(codec, frames)?;
+    judged(decoded(codec, frames), frames.len(), size)
+}
+
+/// The same of what they decode to, of as many as the encoder `made`.
+fn judged(tried: Result<Vec<Decoded>, String>, made: usize, size: (u32, u32)) -> Result<Option<String>, String> {
+    let pictures = match tried {
+        Ok(pictures) => pictures,
+        Err(why) => return Ok(Some(why)),
+    };
     let sound = pictures.iter().filter(|p| p.whole).count();
-    if sound < frames.len() {
-        return Err(format!("of {} pictures its encoder made, {sound} decode", frames.len()));
+    if sound < made {
+        return Err(format!("of {made} pictures its encoder made, {sound} decode"));
     }
     let fits = |said: u32, is: u32| is >= said && is - said < 64;
     match pictures.iter().find(|p| !fits(size.0, p.width) || !fits(size.1, p.height)) {
         Some(p) => Err(format!("a picture of {}x{} decodes as one of {}x{}", size.0, size.1, p.width, p.height)),
-        None => Ok(()),
+        None => Ok(None),
     }
 }
 
@@ -85,7 +104,7 @@ struct Decoded {
     after: usize,
 }
 
-/// What `frames` decode to. A frame the decoder refuses gives no picture, and is no error: a stream's
+/// What `frames` decode to, or why that cannot be found out. A frame the decoder refuses gives no picture, and is no error: a stream's
 /// fault is judged by what comes out.
 fn decoded(codec: Codec, frames: &[Vec<u8>]) -> Result<Vec<Decoded>, String> {
     spatiand_ffmpeg::usable()?;
@@ -198,9 +217,9 @@ mod tests {
             let pictures = decoded(codec, &frames).unwrap();
             let one = |after| Decoded { width: 128, height: 96, whole: true, after };
             assert_eq!(pictures, [one(1), one(2), one(3)], "{}", codec.label());
-            assert_eq!(decodes(codec, &frames, SIZE), Ok(()));
+            assert_eq!(decodes(codec, &frames, SIZE), Ok(None));
             // Padded is as it should be; another size is not.
-            assert_eq!(decodes(codec, &frames, (126, 90)), Ok(()));
+            assert_eq!(decodes(codec, &frames, (126, 90)), Ok(None));
             assert!(decodes(codec, &frames, (64, 32)).is_err_and(|e| e == "a picture of 64x32 decodes as one of 128x96"));
         }
     }
@@ -216,15 +235,15 @@ mod tests {
                 _ => (frames(codec, H264), SIZE),
             })
         });
-        let (codec, wrong) = taken.expect("H.264 is sound");
-        assert_eq!((codec, asked), (Codec::H264, vec![Codec::H265, Codec::H264]));
-        assert_eq!(wrong, [(Codec::H265, "of 3 pictures its encoder made, 0 decode".to_string())]);
+        let passed_over = vec![(Codec::H265, "of 3 pictures its encoder made, 0 decode".to_string())];
+        assert_eq!(taken, Ok(Taken { codec: Codec::H264, passed_over, not_proved: None }));
+        assert_eq!(asked, [Codec::H265, Codec::H264]);
         // Sound: taken, and the next is not even opened.
         let taken = first_that_decodes(&CODECS, |codec| match codec {
             Codec::H265 => Ok((frames(codec, HEVC), SIZE)),
             _ => panic!("asked for though the first is sound"),
         });
-        assert_eq!(taken, Ok((Codec::H265, vec![])));
+        assert_eq!(taken, Ok(Taken { codec: Codec::H265, passed_over: vec![], not_proved: None }));
         // A key frame that decodes and nothing after it is no stream either; nor is one that will not
         // open, nor one that gives back nothing.
         let taken = first_that_decodes(&[Codec::H265, Codec::Av1, Codec::H264], |codec| match codec {
@@ -236,6 +255,15 @@ mod tests {
         assert_eq!(wrong.iter().map(|(codec, _)| *codec).collect::<Vec<_>>(), [Codec::H265, Codec::Av1, Codec::H264]);
         assert!(wrong[0].1.starts_with("of 3 pictures its encoder made, ") && !wrong[0].1.contains(", 3 decode"), "{wrong:?}");
         assert_eq!((&wrong[1].1[..], &wrong[2].1[..]), ("it will not open", "its encoder gives back nothing"));
+    }
+
+    /// **"Could not be tried" is not "does not work"**: an FFmpeg with an encoder and no decoder for it, as one may be
+    /// built, says nothing against the encoder.
+    #[test]
+    fn an_encoder_that_cannot_be_tried_is_taken_and_that_is_said() {
+        let why = "this FFmpeg has no decoder for HEVC to try it with";
+        assert_eq!(judged(Err(why.into()), PICTURES, SIZE), Ok(Some(why.into())));
+        assert!(judged(Ok(vec![]), PICTURES, SIZE).is_err_and(|e| e == "of 4 pictures its encoder made, 0 decode"));
     }
 
     /// Each encoder of this computer's GPU, where it has any: what comes out decodes, at that size or
@@ -260,7 +288,7 @@ mod tests {
                 let frames = encoder.some(PICTURES).expect("pictures");
                 assert_eq!(frames.len(), PICTURES, "{}", codec.label());
                 match decodes(codec, &frames, (width, height)) {
-                    Ok(()) => {
+                    Ok(_) => {
                         let after: Vec<usize> = decoded(codec, &frames).unwrap().iter().map(|p| p.after).collect();
                         assert_eq!(after, (1..=PICTURES).collect::<Vec<_>>(), "{} at {width}x{height}", codec.label());
                     }

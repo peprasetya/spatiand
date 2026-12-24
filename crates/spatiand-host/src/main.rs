@@ -471,6 +471,9 @@ fn run_host(
                 log::warn!("this GPU's {} is passed over: {why}", codec.label());
             }
             log::info!("host renderer ready on {node}; windows are sent as {}", codec.label());
+            if let Some(why) = &pictures.not_proved {
+                log::warn!("whether its {} pictures decode was not proved: {why}", codec.label());
+            }
             for line in nodes::to_have(&node) {
                 log::info!("{line}");
             }
@@ -1718,6 +1721,8 @@ struct Pictures {
     codec: Codec,
     /// Those that would have been taken before it, and what is wrong with each.
     passed_over: Vec<(Codec, String)>,
+    /// Why its pictures could not be tried, if they could not.
+    not_proved: Option<String>,
     /// The largest picture it takes.
     most: (u32, u32),
 }
@@ -1727,7 +1732,8 @@ impl Pictures {
     /// found it out as it started ([`control::Asked::Pictures`]).
     fn said(&self, node: &str) -> String {
         let most = (self.most != proof::LARGEST).then(|| format!("; windows of {}x{} at the most", self.most.0, self.most.1));
-        said_of(node, self.codec, &self.passed_over) + &most.unwrap_or_default()
+        let not_proved = self.not_proved.as_ref().map(|why| format!("; not proved: {why}"));
+        said_of(node, self.codec, &self.passed_over) + &not_proved.unwrap_or_default() + &most.unwrap_or_default()
     }
 }
 
@@ -1800,10 +1806,10 @@ fn open_renderer(node: &str) -> Result<Pictures, String> {
         Ok((encoder.some(proof::PICTURES).map_err(|e| e.to_string())?, size))
     });
     match tried {
-        Ok((codec, passed_over)) => {
+        Ok(proof::Taken { codec, passed_over, not_proved }) => {
             // (What it says of a size it does not take is no news here.)
             let most = encode::quietly(|| proof::largest(|w, h| Encoder::new(node, codec, w, h, 4000, 60).is_ok(), size));
-            Ok(Pictures { renderer, codec, passed_over, most })
+            Ok(Pictures { renderer, codec, passed_over, not_proved, most })
         }
         Err(wrong) => {
             let each: Vec<String> = wrong.iter().map(|(codec, why)| format!("{}: {why}", codec.label())).collect();

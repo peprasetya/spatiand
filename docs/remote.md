@@ -2201,7 +2201,8 @@ processor (`crates/spatiand-host/src/proof.rs`); where one does not come out who
 the next codec is taken: HEVC, then H.264, both by VA-API, which every session takes. The log says which is
 passed over and why, and so does `--check`: of the host that is running, if one is, which found it out as it
 started, and beside it what a new one would take, where that is another. It adds under a tenth of a second to a
-start here. With neither
+start here. Where FFmpeg has no decoder to try it by (another's build of it; Spatiand's has both), the encoder is
+taken without that, and the log and `--check` say that it was not proved. With neither
 the host shows no applications: Spatiand's FFmpeg is LGPL and has no encoder of either on the processor.
 
 **No window is larger than the encoder takes** (2026-12-25). The encoders of one GPU differ in it (H.264's by VA-API
