@@ -154,6 +154,17 @@ pub struct Sync {
     /// The session's calls serve two links at once, and what they say goes to both
     /// ([`Sync::session_calls_serve_two_links`]).
     session_two: bool,
+    /// This one's number among this process's ([`Sync::scratch`]).
+    slot: u32,
+}
+
+/// The numbers of this process's `Sync`s, each its own while it lives: see [`Sync::scratch`].
+static SLOTS: std::sync::Mutex<BTreeSet<u32>> = std::sync::Mutex::new(BTreeSet::new());
+
+impl Drop for Sync {
+    fn drop(&mut self) {
+        SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.slot);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,7 +220,13 @@ impl Sync {
         let bin = local.join("sync-bin");
         let watched = if watch { watched::shared(&shared) } else { None };
         let hold = std::env::var_os("SPATIAND_SYNC_HOLD").filter(|h| !h.is_empty()).map(PathBuf::from);
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), session_two: false }
+        let slot = {
+            let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+            let free = (0..).find(|n| !slots.contains(n)).unwrap_or(0);
+            slots.insert(free);
+            free
+        };
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), session_two: false, slot }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -529,6 +546,18 @@ impl Sync {
             .is_some_and(|here| here.as_millis() as u64 >= modified_ms)
     }
 
+    /// **Where a file arriving is written before it is put in its place**: beside it, under a name
+    /// the folder's look passes over, of this `Sync`'s own. A room keeps two on one folder (its
+    /// session's with a host, its side links', the same host on both), and both take what the host
+    /// has new: under one name, the pieces arriving on both went into one file, and neither file
+    /// arrived; one rename found the other's gone. (And `figure.glb` and `figure.json` were one
+    /// name.) The first in a process has the name there always was.
+    fn scratch(&self, full: &Path, kind: &str) -> PathBuf {
+        let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let slot = if self.slot == 0 { String::new() } else { self.slot.to_string() };
+        full.with_file_name(format!("{name}.sync{slot}.{kind}"))
+    }
+
     /// What a file holds, from what was found when it last looked as it does now.
     fn hash_of(&mut self, path: &str, full: &Path, len: u64, modified_ms: u64) -> Option<u64> {
         if let Some(&(l, at, h)) = self.hashes.get(path) {
@@ -561,7 +590,7 @@ impl Sync {
             return Vec::new();
         }
         let full = self.shared.join(&rel);
-        let scratch = full.with_extension("sync.part");
+        let scratch = self.scratch(&full, "part");
         let same = |c: &Arriving| (c.modified_ms, c.hash, c.total) == (modified_ms, hash, total);
         // A piece of this version already here (sent twice: asked for, and offered as well).
         if self.arriving.get(&path).is_some_and(|c| same(c) && offset < c.received) {
@@ -815,7 +844,7 @@ impl Sync {
                 if let Some(parent) = full.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                let scratch = full.with_extension("sync.new");
+                let scratch = self.scratch(&full, "new");
                 let written = std::fs::write(&scratch, &bytes).and_then(|_| {
                     #[cfg(unix)]
                     {
@@ -1014,8 +1043,42 @@ mod tests {
         }
         assert_eq!(pieces, 4);
         assert_eq!(std::fs::read(dir_b.join("apps/big.bin")).unwrap(), big);
-        assert!(!dir_b.join("apps/big.sync.part").exists(), "nothing left beside it");
+        let left: Vec<String> = std::fs::read_dir(dir_b.join("apps")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["big.bin".to_string()], "nothing left beside it");
         assert_eq!(b.manifest().iter().find(|f| f.path == "big.bin").map(|f| f.hash), Some(hash(&big)));
+    }
+
+    /// **Two of this process's `Sync`s taking the same file at once each take it whole**: a room
+    /// keeps one for its session with a host and one for its side links (the same host among them),
+    /// on the same folder, and both are sent what the host has new. They wrote it beside it under
+    /// one name: the pieces of a figure arriving on both were put one after the other in one
+    /// file, and neither arrived ("did not arrive as it was sent"); a small file, one of the two
+    /// renames found the other's gone ("could not write ...: No such file or directory", seen in a
+    /// session's real run, 2026-12-24).
+    #[test]
+    fn two_syncs_on_one_folder_each_take_a_file_whole() {
+        let (mut a, dir_a) = end("both-a");
+        let (mut b1, dir_b) = end("both-b");
+        let mut b2 = Sync::open_with(dir_b.join("apps"), dir_b.join("local"), false);
+        let big: Vec<u8> = (0..(2 * PART + 77) as u32).map(|i| (i % 249) as u8).collect();
+        std::fs::create_dir_all(dir_a.join("apps/assistant/pals/her")).unwrap();
+        std::fs::write(dir_a.join("apps/assistant/pals/her/figure.glb"), &big).unwrap();
+        let want = || ConfigSync::Want { paths: vec!["assistant/pals/her/figure.glb".into()] };
+        // Asked for on both links; each piece to one, then to the other.
+        let mut to_b1 = a.handle(want());
+        let mut to_b2 = a.handle(want());
+        while !to_b1.is_empty() || !to_b2.is_empty() {
+            let asked1: Vec<ConfigSync> = to_b1.drain(..).flat_map(|m| b1.handle(m)).collect();
+            let asked2: Vec<ConfigSync> = to_b2.drain(..).flat_map(|m| b2.handle(m)).collect();
+            to_b1 = asked1.into_iter().flat_map(|m| a.handle(m)).collect();
+            to_b2 = asked2.into_iter().flat_map(|m| a.handle(m)).collect();
+        }
+        let took = std::fs::read(dir_b.join("apps/assistant/pals/her/figure.glb")).ok();
+        assert!(took.as_ref() == Some(&big), "took {:?} bytes of {}", took.map(|t| t.len()), big.len());
+        let left: Vec<String> = std::fs::read_dir(dir_b.join("apps/assistant/pals/her")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["figure.glb".to_string()], "nothing left beside it");
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
     }
 
     #[test]
