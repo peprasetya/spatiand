@@ -402,6 +402,14 @@ Nothing is read on a clock (2026-12-09), and since 2026-12-25 no program is star
 of the volume, the outputs and inputs and the default ones, and sets them (`spatiand_audio::devices`).
 Offered where there is PipeWire's library. `SPATIAND_VIEW=audio` photographs it.
 
+**Not measured of the sound on Linux** since each program has its own streams in PipeWire
+(2026-12-24), and nothing is built for it until it is: 1. A film's clock takes 32 ms for the way
+from its window's sink to the ears (`BEHIND` in `spatiand-media/src/sound.rs`). That is what is left
+of the 70 reckoned with a `pw-cat`, less the 38 measured before the sink; nobody has measured it in
+the room. 2. After a pause long enough for the sound card to sleep, a film steps back by the time the
+card takes to wake: its clock is what PipeWire takes, and that begins again only then. 3. Where a
+recording's sound begins against its picture: its streams start sooner than a `pw-record` did.
+
 **Notifications.** The room answers `org.freedesktop.Notifications` on the session bus
 (`crates/spatiand/src/notifications.rs`, D-Bus written out by hand, no stack): a desktop
 application's notification is shown on the card under the status bar, as the Mac's banners and
