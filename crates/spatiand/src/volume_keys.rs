@@ -397,6 +397,9 @@ fn work(from: &mpsc::Receiver<Job>, shared: &Shared) {
                 Job::Default(id) => {
                     crate::system::set_default_device(id);
                     poll(from, shared, &mut backlog, true);
+                    // It is read as chosen from the first moment. Whether the session manager took it is read once
+                    // it has had the time to: where it did not, nothing changes and nothing would be said.
+                    next_poll = Some(Instant::now() + OWN_ECHO);
                 }
                 Job::Look => poll(from, shared, &mut backlog, true),
                 Job::Volume(_) | Job::Changed => {}

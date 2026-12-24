@@ -8,6 +8,7 @@
 //! One connection for the room, which tells of the graph; until 2026-12-24 a `wpctl` was run for each question, and a
 //! `pw-mon` watched.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -51,12 +52,27 @@ const SET: Duration = Duration::from_millis(250);
 struct Set {
     volume: Option<(f32, Instant)>,
     muted: Option<(bool, Instant)>,
+    /// Which output and which input was chosen: the session manager has to say so, and until then the graph has the old.
+    chosen: Vec<(u32, Instant)>,
+}
+
+impl Set {
+    fn chosen(&self) -> impl Iterator<Item = u32> + '_ {
+        self.chosen.iter().filter(|(_, at)| at.elapsed() < SET).map(|(id, _)| *id)
+    }
+}
+
+/// As the graph has it.
+#[derive(Clone, Default)]
+struct Told {
+    now: Now,
+    /// How loud each output is, for one that is about to be the default.
+    levels: HashMap<u32, (f32, bool)>,
 }
 
 #[derive(Default)]
 struct Shared {
-    /// As the graph has it.
-    now: Mutex<Option<Now>>,
+    now: Mutex<Option<Told>>,
     set: Mutex<Set>,
     /// Rung with the first of it.
     met: Condvar,
@@ -119,8 +135,12 @@ impl Devices {
 
     /// Have this output or input be the default one, to which what plays there already is moved.
     pub fn choose(&self, id: u32) {
+        let mut set = lock(&self.shared.set);
         // Which has a volume of its own.
-        *lock(&self.shared.set) = Set::default();
+        (set.volume, set.muted) = Default::default();
+        set.chosen.retain(|(_, at)| at.elapsed() < SET);
+        set.chosen.push((id, Instant::now()));
+        drop(set);
         self.ask(Ask::Choose(id));
     }
 
@@ -132,9 +152,19 @@ impl Devices {
 
 impl Shared {
     fn read(&self) -> Now {
-        let mut now = lock(&self.now).clone().unwrap_or_default();
+        let Told { mut now, levels } = lock(&self.now).clone().unwrap_or_default();
+        let set = lock(&self.set);
+        for id in set.chosen() {
+            for list in [&mut now.outputs, &mut now.inputs] {
+                if list.iter().any(|device| device.id == id) {
+                    list.iter_mut().for_each(|device| device.is_default = device.id == id);
+                }
+            }
+            if now.outputs.iter().any(|device| device.id == id) {
+                now.volume = levels.get(&id).copied();
+            }
+        }
         if let Some((volume, muted)) = &mut now.volume {
-            let set = lock(&self.set);
             *volume = set.volume.filter(|(_, at)| at.elapsed() < SET).map_or(*volume, |(set, _)| set);
             *muted = set.muted.filter(|(_, at)| at.elapsed() < SET).map_or(*muted, |(set, _)| set);
         }
@@ -143,7 +173,12 @@ impl Shared {
 
     fn hear(&self, graph: Option<&Graph>, hands: &mut Hands) {
         for ask in std::mem::take(&mut *lock(&self.asks)) {
-            let output = |graph: &Graph| graph.device(&graph.default_output).map(|(id, _)| id);
+            // The one that was chosen a moment ago, if that is not the default yet.
+            let output = |graph: &Graph| {
+                let is_output = |id: &u32| graph.nodes.get(id).is_some_and(|node| node.class() == "Audio/Sink");
+                let chosen = lock(&self.set).chosen().filter(is_output).last();
+                chosen.or_else(|| graph.device(&graph.default_output).map(|(id, _)| id))
+            };
             let done = graph.is_some_and(|graph| match ask {
                 Ask::Volume(volume) => output(graph).is_some_and(|id| hands.set_volume(id, volume)),
                 Ask::Muted(muted) => output(graph).is_some_and(|id| hands.set_muted(id, muted)),
@@ -157,18 +192,22 @@ impl Shared {
             }
         }
         let now = graph.map_or(Now::default(), Now::of);
+        let nodes = graph.into_iter().flat_map(|graph| &graph.nodes);
+        let levels = nodes.filter(|(_, node)| node.class() == "Audio/Sink").filter_map(|(id, node)| Some((*id, (node.volume?, node.muted)))).collect();
         let mut is = lock(&self.now);
-        if is.as_ref() == Some(&now) {
+        if let Some(told) = is.as_mut().filter(|told| told.now == now) {
+            told.levels = levels;
             return;
         }
         let mut set = lock(&self.set);
-        if let Some((volume, muted)) = now.volume {
+        set.chosen.retain(|(id, _)| !now.outputs.iter().chain(&now.inputs).any(|device| device.id == *id && device.is_default));
+        if let (Some((volume, muted)), true) = (now.volume, set.chosen.is_empty()) {
             // From here on it is the graph's word again, whoever changes it.
             set.volume = set.volume.filter(|(set, _)| (set - volume).abs() > 1e-3);
             set.muted = set.muted.filter(|(set, _)| *set != muted);
         }
         drop(set);
-        *is = Some(now);
+        *is = Some(Told { now, levels });
         drop(is);
         self.met.notify_all();
         lock(&self.told).iter().for_each(|told| told());
@@ -248,18 +287,57 @@ mod tests {
     #[test]
     fn a_late_word_of_the_change_before_does_not_take_back_what_was_set() {
         let shared = Shared::default();
-        let says = |volume: f32, muted: bool| *lock(&shared.now) = Some(Now { volume: Some((volume, muted)), ..Now::default() });
+        let says = |volume: f32, muted: bool| *lock(&shared.now) = Some(Told { now: Now { volume: Some((volume, muted)), ..Now::default() }, ..Told::default() });
         says(0.5, false);
-        *lock(&shared.set) = Set { volume: Some((0.6, Instant::now())), muted: Some((true, Instant::now())) };
+        *lock(&shared.set) = Set { volume: Some((0.6, Instant::now())), muted: Some((true, Instant::now())), ..Set::default() };
         says(0.55, false);
         assert_eq!(shared.read().volume, Some((0.6, true)));
         // And what somebody else has set meanwhile is read once that has passed.
         std::thread::sleep(SET);
         assert_eq!(shared.read().volume, Some((0.55, false)));
         // Nothing has a volume where there is no output.
-        *lock(&shared.set) = Set { volume: Some((0.6, Instant::now())), muted: None };
-        *lock(&shared.now) = Some(Now::default());
+        *lock(&shared.set) = Set { volume: Some((0.6, Instant::now())), ..Set::default() };
+        *lock(&shared.now) = Some(Told::default());
         assert_eq!(shared.read().volume, None);
+    }
+
+    /// With a session manager, which has to be asked, and answers: the old one is never read again meanwhile, and what is
+    /// set at once after is the chosen one's.
+    #[test]
+    fn an_output_that_was_chosen_is_the_default_from_then_on_with_its_own_volume() {
+        let Some(made) = PipeWire::managed() else { return };
+        let client = spatiand_pipewire::Client::start(made.options()).expect("a thread");
+        let glasses = [("media.class", "Audio/Sink"), ("node.name", "glasses")];
+        let _glasses = client.records(&Wish { name: "glasses", properties: &glasses, rate: 48_000, positions: &[3, 4] }, |_: &[f32]| {}, |_| {});
+        let devices = Devices::over(made.options()).expect("a thread");
+        let until = |what: &str, is: &dyn Fn(&Now) -> bool| {
+            let end = Instant::now() + LONG;
+            while !is(&devices.now()) {
+                assert!(Instant::now() < end, "never: {what}: {:?}", devices.now());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let id = |now: &Now, name: &str| now.outputs.iter().find(|device| device.name == name).map(|device| device.id);
+        let default = |now: &Now| now.outputs.iter().find(|device| device.is_default).map(|device| device.name.clone());
+        until("both are there, and one of them is the default", &|now| {
+            let levels = lock(&devices.shared.now).as_ref().map_or(0, |told| told.levels.len());
+            now.outputs.len() == 2 && default(now).is_some() && levels == 2
+        });
+        for (round, name) in ["glasses", "speaker", "glasses"].into_iter().enumerate() {
+            devices.choose(id(&devices.now(), name).unwrap());
+            let volume = 0.3 + round as f32 / 10.0;
+            devices.set_volume(volume);
+            let chosen = Instant::now();
+            while chosen.elapsed() < Duration::from_millis(600) {
+                let now = devices.now();
+                assert_eq!(default(&now).as_deref(), Some(name), "after {:?}", chosen.elapsed());
+                assert!(now.volume.is_some_and(|(is, _)| (is - volume).abs() < 1e-3), "{name} after {:?}: {:?}, not {volume}", chosen.elapsed(), now.volume);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        // The other one was left as it was.
+        devices.choose(id(&devices.now(), "speaker").unwrap());
+        assert!(devices.now().volume.is_some_and(|(is, _)| (is - 0.4).abs() < 1e-3), "{:?}", devices.now());
     }
 
     /// As on the Deck: each microphone has a copy of it, which is what is recorded from and not what is shown.
