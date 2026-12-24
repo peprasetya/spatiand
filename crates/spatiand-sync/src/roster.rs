@@ -500,9 +500,9 @@ mod tests {
         assert_eq!(host_address("localhost", 47600), "");
     }
 
-    fn roster(name: &str) -> (Roster, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("spatiand-roster-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    /// (Taken away when the test ends, passed or failed: `crate::tests::Dir`.)
+    fn roster(name: &str) -> (Roster, crate::tests::Dir) {
+        let dir = crate::tests::Dir::fresh("spatiand-roster", name);
         (Roster::open(&dir.join("apps"), &dir.join("local")), dir)
     }
 
@@ -520,7 +520,7 @@ mod tests {
 
     #[test]
     fn what_a_device_says_of_itself_fills_in_what_a_host_knew() {
-        let (r, _) = roster("fill");
+        let (r, _dir) = roster("fill");
         r.note(A, "", "", false);
         assert_eq!(r.all()[0].label(), "unnamed aa000000");
         r.note(A, "Steam Deck", "", true);
@@ -670,7 +670,7 @@ mod tests {
 
     #[test]
     fn a_device_is_removed_by_what_people_call_it() {
-        let (r, _) = roster("name");
+        let (r, _dir) = roster("name");
         r.note(A, "Steam Deck", "", true);
         r.note(B, "Beam Pro", "", true);
         assert_eq!(r.remove("steam deck").unwrap().fp, A, "its name, in any case");
@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn a_name_that_could_be_two_devices_removes_neither() {
-        let (r, _) = roster("two");
+        let (r, _dir) = roster("two");
         r.note(A, "Paulus's Deck", "", true);
         r.note(B, "Office Deck", "", true);
         let why = r.remove("deck").unwrap_err();
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn one_with_no_name_goes_by_its_fingerprint_and_what_is_not_there_says_what_is() {
-        let (r, _) = roster("unnamed");
+        let (r, _dir) = roster("unnamed");
         r.note(A, "", "", false);
         r.note(B, "Beam Pro", "", true);
         assert!(r.remove("aa").is_err(), "too little of a fingerprint");

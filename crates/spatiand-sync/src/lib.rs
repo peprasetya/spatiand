@@ -984,12 +984,43 @@ fn newer(a: &ConfigFile, b: &ConfigFile) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn end(name: &str) -> (Sync, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("spatiand-sync-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    /// **A test's folder, taken away when the test ends, passed or failed** (as 920cd0f1 did for the other
+    /// crates): a run of these tests left 28 of them in TMPDIR, 70 MB.
+    pub(crate) struct Dir(pub(crate) PathBuf);
+
+    impl Dir {
+        /// A folder of this name for this run, empty.
+        pub(crate) fn fresh(prefix: &str, name: &str) -> Dir {
+            let dir = std::env::temp_dir().join(format!("{prefix}-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Dir(dir)
+        }
+    }
+
+    impl std::ops::Deref for Dir {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for Dir {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn end(name: &str) -> (Sync, Dir) {
+        let dir = Dir::fresh("spatiand-sync", name);
         (Sync::open_with(dir.join("apps"), dir.join("local"), false), dir)
     }
 
@@ -1355,8 +1386,7 @@ mod tests {
     #[test]
     fn the_folder_is_listed_only_after_something_in_it_changed() {
         use std::time::{Duration, Instant};
-        let dir = std::env::temp_dir().join(format!("spatiand-sync-{}-watched", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = Dir::fresh("spatiand-sync", "watched");
         std::fs::create_dir_all(dir.join("apps/assistant")).unwrap();
         std::fs::write(dir.join("apps/ai.json"), b"{}").unwrap();
         let mut a = Sync::open(dir.join("apps"), dir.join("local"));
