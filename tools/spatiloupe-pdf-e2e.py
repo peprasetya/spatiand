@@ -41,6 +41,8 @@ picture along the way (dump:):
     pinchheld the fingers kept on the page while it zooms, in and then out: the page drawn at its
               new size while they are on, not only once they lift (the owner on the Mac,
               2026-12-24: zooming in, the page stayed at a size until the fingers lifted)
+    scroll    a wheel turned over the viewer's page: the page drawn moved up (the PDF's band
+              higher in the room's picture)
     closed    SpatiMesh ended under it: SpatiLoupe says so with Open again, and Open again shows it
               again
     remote    with a storage service (argument 3): a remote's PDF copied into SpatiLoupe's cache
@@ -384,6 +386,10 @@ def main():
         run("pinchheld", first, [wait_mesh, "window:SpatiLoupe", "move:0.5,0.6", "wait:1", view("before"),
                                  "pinch:1.5,0", "wait:3", view("in-held"), "pinchend", "wait:3", view("in-lifted"),
                                  "pinch:0.7,0", "wait:3", view("out-held"), "pinchend", "wait:3", view("out-lifted")])
+    # A wheel turned over the viewer's page: the page is drawn scrolled.
+    if want("scroll"):
+        run("scroll", first, [wait_mesh, "window:SpatiLoupe", "move:0.5,0.6", "wait:1", f"view:{os.path.join(out, 'scroll-before.png')}",
+                              "scroll:0,150", "wait:3"])
 
     # SpatiMesh ended under it, 18 seconds in (killed): said, with Open again; pressed, shown again.
     def end_mesh(env, mesh):
@@ -506,6 +512,20 @@ def main():
         check(f"pinchheld: zooming out, the page drawn at its new size while the fingers are on ({seen['out-held']:.4f} held, "
               f"{seen['out-lifted']:.4f} lifted)",
               0.01 < seen["out-lifted"] < seen["in-lifted"] / 1.3 and seen["out-held"] < seen["out-lifted"] * 1.1)
+
+    def band_top(name, colour, x=0.6):
+        """The first row from the top of the room's picture `name` where column `x` (a fraction of
+        its width) is `colour`, or -1."""
+        path = os.path.join(out, f"{name}.png")
+        if not os.path.exists(path):
+            return -1
+        w, h, rows = e2e.read_png(path)
+        return next((y for y in range(h) if e2e.near(rows[y][int(w * x)], colour, 34)), -1)
+
+    if "scroll" in logs:
+        before, after = band_top("scroll-before", ORANGE), band_top("scroll", ORANGE)
+        check(f"scroll: the page drawn scrolled up by the wheel (the PDF's band from row {before} to {after})",
+              before > 0 and 0 <= after < before - 20)
 
     if "info" in logs:
         orange, info = counted("info", ORANGE), os.path.join(out, "info.png")
