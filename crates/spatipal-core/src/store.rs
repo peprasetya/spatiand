@@ -495,6 +495,13 @@ pub fn chats() -> Vec<Chat> {
 ///
 /// What is kept of a conversation is what tells it from another under the same id -- its first
 /// thing said, as a hash ([`first_of`]) --, never the words: the buddy deleted them.
+///
+/// **A record of each conversation forgotten, besides** ([`Conversation`], the review of the one
+/// voice, 2026-12-24): the host and, since 12-24, the device write what they forgot, and the
+/// settings' link takes the newer file whole -- for an id forgotten at both ends between two links
+/// (the everyday chat) the older end's conversation was lost at both, and the chat came back from
+/// a host that still had it. This file, `forgotten/<id>.json`, is still written as before, for the
+/// builds of before, which read it alone; it is read as before.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 struct Forgotten {
@@ -510,7 +517,21 @@ struct Forgotten {
     at: Option<u64>,
 }
 
-/// Of one id, the conversations known again ([`Forgotten::firsts`]).
+/// **One conversation forgotten, in a file of its own** (the review of the one voice, 2026-12-24):
+/// `forgotten/<id>/<first_of>.json`, its name the hash of what it was begun with ([`first_of`]),
+/// holding when it was last forgotten. Every end that forgets it writes the same file, and nothing
+/// else is in it -- so no end's conversation is lost whichever wrote last, as two in one file were
+/// ([`Forgotten`]); the newer of two times is taken, and the later is the one the records are
+/// trimmed by. Chosen over a merge as the settings' link takes a file, which would make one kind
+/// of file another's to every end of the link (`spatiand-sync` knows nothing of what files hold),
+/// and over a file for each end, which would need a name for each end that no other has.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct Conversation {
+    at: u64,
+}
+
+/// Of one id, the conversations known again ([`Forgotten::firsts`], [`Conversation`]).
 const FORGOTTEN_EACH: usize = 8;
 
 /// **What bounds the records**: each is kept this long after its chat was last forgotten (by the
@@ -556,11 +577,39 @@ pub fn is_forgotten(chat: &Chat) -> bool {
 }
 
 fn forgotten_at(folder: &Path, chat: &Chat) -> bool {
-    let Some(record) = read_forgotten(folder, &chat.id) else { return false };
-    match chat.said.first() {
-        None => true,
-        Some(first) => record.firsts.contains(&first_of(&chat.id, first)),
+    if !is_name(&chat.id) {
+        return false;
     }
+    let record = read_forgotten(folder, &chat.id);
+    match chat.said.first() {
+        None => record.is_some() || !conversations(&folder.join(&chat.id)).is_empty(),
+        Some(first) => {
+            let known = first_of(&chat.id, first);
+            record.is_some_and(|r| r.firsts.contains(&known)) || folder.join(&chat.id).join(format!("{known}.json")).is_file()
+        }
+    }
+}
+
+/// The conversations forgotten in an id's folder ([`Conversation`]), each with when it was last
+/// forgotten (its file's time where that cannot be read), newest first -- of the same time, by name.
+fn conversations(dir: &Path) -> Vec<(u64, PathBuf)> {
+    let mut all: Vec<(u64, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".json")).is_some_and(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())))
+        .map(|e| {
+            let said = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Conversation>(&b).ok()).map(|c| c.at).filter(|at| *at > 0);
+            (said.unwrap_or_else(|| file_time(&e.path())), e.path())
+        })
+        .collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    all
+}
+
+/// A file's time, in seconds since 1970; 0 where it cannot be read.
+fn file_time(path: &Path) -> u64 {
+    std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn read_forgotten(folder: &Path, id: &str) -> Option<Forgotten> {
@@ -579,33 +628,54 @@ fn forget_at(folder: &Path, id: &str, first: &Said, now: u64, days: u64, most: u
     let mut record = read_forgotten(folder, id).unwrap_or_default();
     let known = first_of(id, first);
     record.firsts.retain(|f| *f != known);
-    record.firsts.push(known);
+    record.firsts.push(known.clone());
     let over = record.firsts.len().saturating_sub(FORGOTTEN_EACH);
     record.firsts.drain(..over);
     record.at = Some(now);
     write(&folder.join(format!("{id}.json")), &serde_json::to_string(&record).map_err(|e| e.to_string())?)?;
+    // And the conversation in a file of its own ([`Conversation`]), of which the id keeps the last.
+    let dir = folder.join(id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    write(&dir.join(format!("{known}.json")), &serde_json::to_string(&Conversation { at: now }).map_err(|e| e.to_string())?)?;
+    for (_, older) in conversations(&dir).into_iter().skip(FORGOTTEN_EACH) {
+        let _ = std::fs::remove_file(older);
+    }
     trim_forgotten(folder, id, now, days, most);
     Ok(())
 }
 
 /// The records but `kept`'s older than `days` go, and beyond the newest `most` (`kept` among them).
+/// An id's record is its file ([`Forgotten`]) and its folder of conversations ([`Conversation`]),
+/// either or both, as old as the last time in either; both go together.
 fn trim_forgotten(folder: &Path, kept: &str, now: u64, days: u64, most: usize) {
     let oldest = now.saturating_sub(days * 86_400);
-    let mut others: Vec<(u64, PathBuf)> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json") && e.path().file_stem().and_then(|s| s.to_str()) != Some(kept))
-        .map(|e| {
-            let file_time = || e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-            let said = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Forgotten>(&b).ok()).and_then(|r| r.at);
-            (said.unwrap_or_else(file_time), e.path())
-        })
-        .collect();
-    others.sort_by(|a, b| b.0.cmp(&a.0));
-    for (i, (at, path)) in others.iter().enumerate() {
+    let mut records: std::collections::BTreeMap<String, u64> = Default::default();
+    for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = e.path();
+        let at = if path.is_dir() {
+            let Some(newest) = conversations(&path).first().map(|(at, _)| *at) else {
+                // (Its conversations gone, by the settings' link from an end that trimmed them.)
+                let _ = std::fs::remove_dir(&path);
+                continue;
+            };
+            newest
+        } else if path.extension().is_some_and(|x| x == "json") {
+            let said = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Forgotten>(&b).ok()).and_then(|r| r.at);
+            said.unwrap_or_else(|| file_time(&path))
+        } else {
+            continue;
+        };
+        let id = if path.is_dir() { path.file_name() } else { path.file_stem() };
+        let Some(id) = id.and_then(|s| s.to_str()).filter(|id| *id != kept && is_name(id)) else { continue };
+        let was = records.entry(id.to_string()).or_insert(at);
+        *was = (*was).max(at);
+    }
+    let mut others: Vec<(u64, String)> = records.into_iter().map(|(id, at)| (at, id)).collect();
+    others.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for (i, (at, id)) in others.iter().enumerate() {
         if *at < oldest || i + 1 >= most {
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(folder.join(format!("{id}.json")));
+            let _ = std::fs::remove_dir_all(folder.join(id));
         }
     }
 }
@@ -1296,7 +1366,53 @@ mod tests {
         forget_at(&dir, "today", &first(4), now, 90, 500).unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        assert_eq!(left, ["before-new.json", "today.json"], "trimmed by the file's time, not the record's");
+        // (Each record is its file and a folder of its conversations, `Conversation`: the restored
+        // one's went with it, by the time in them.)
+        assert_eq!(left, ["before-new.json", "today", "today.json"], "trimmed by the file's time, not the record's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **No conversation forgotten is lost whichever end wrote last** (the review of the one voice,
+    /// 2026-12-24): the host and, since 12-24, the device each write what they forgot, and the
+    /// settings' link takes the newer file whole -- so for an id forgotten at both ends between two
+    /// links (the everyday chat), the older end's conversation was lost on both, and that chat came
+    /// back from a host that still had it. Two ends linked as the room and a host link them.
+    #[test]
+    fn a_conversation_forgotten_at_either_end_is_known_at_both_whichever_wrote_last() {
+        let dir = std::env::temp_dir().join(format!("spatipal-forgotten-ends-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (host, device) = (dir.join("host"), dir.join("device"));
+        let forgotten = |end: &Path| end.join("apps").join("assistant").join("forgotten");
+        let link = || {
+            let mut a = spatiand_sync::Sync::open(host.join("apps"), host.join("local"));
+            let mut b = spatiand_sync::Sync::open(device.join("apps"), device.join("local"));
+            let (mut to_b, mut to_a) = (vec![a.hello()], vec![b.hello()]);
+            for _ in 0..50 {
+                let next_a: Vec<_> = to_b.drain(..).flat_map(|m| b.handle(m)).collect();
+                let next_b: Vec<_> = to_a.drain(..).flat_map(|m| a.handle(m)).collect();
+                (to_a, to_b) = (next_a, next_b);
+                if to_a.is_empty() && to_b.is_empty() {
+                    break;
+                }
+            }
+        };
+        let id = "1766400000-0a1b-00ff00ff0";
+        let chat = |text: &str, at: u64| Chat { id: id.into(), said: vec![said("user", text, at)], ..Default::default() };
+        let (one, two, three) = (chat("good morning", 1_766_400_000), chat("what is on today", 1_766_410_000), chat("play some music", 1_766_420_000));
+        forget_at(&forgotten(&host), id, &one.said[0], now(), FORGOTTEN_DAYS, FORGOTTEN_MOST).unwrap();
+        link();
+        assert!(forgotten_at(&forgotten(&device), &one));
+        // Each end forgets one more before they are linked again: the host first, the device after.
+        forget_at(&forgotten(&host), id, &two.said[0], now(), FORGOTTEN_DAYS, FORGOTTEN_MOST).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        forget_at(&forgotten(&device), id, &three.said[0], now(), FORGOTTEN_DAYS, FORGOTTEN_MOST).unwrap();
+        link();
+        for (end, name) in [(&host, "host"), (&device, "device")] {
+            for (c, which) in [(&one, "first"), (&two, "second"), (&three, "third")] {
+                assert!(forgotten_at(&forgotten(end), c), "the {which} conversation is not known at the {name}");
+            }
+            assert!(!forgotten_at(&forgotten(end), &chat("a new day", 1_766_430_000)));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1318,15 +1434,25 @@ mod tests {
         forget_at(&dir, "chat-6", &first(6), now, 90, 4).unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
-        assert_eq!(left, ["chat-3.json", "chat-4.json", "chat-5.json", "chat-6.json"]);
-        // An id forgotten again and again (the everyday chat): its last eight conversations.
+        assert_eq!(left, ["chat-3", "chat-3.json", "chat-4", "chat-4.json", "chat-5", "chat-5.json", "chat-6", "chat-6.json"]);
+        // An id forgotten again and again (the everyday chat): its last eight conversations, in its
+        // file and in its folder (`Conversation`).
         for n in 0..12 {
-            forget_at(&dir, "chat-6", &first(100 + n), now, 90, 4).unwrap();
+            forget_at(&dir, "chat-6", &first(100 + n), now + 1 + n, 90, 4).unwrap();
         }
         let firsts = read_forgotten(&dir, "chat-6").unwrap().firsts;
         assert_eq!(firsts.len(), FORGOTTEN_EACH);
         assert_eq!(firsts.last(), Some(&first_of("chat-6", &first(111))));
         assert!(!firsts.contains(&first_of("chat-6", &first(103))) && firsts.contains(&first_of("chat-6", &first(104))));
+        let each: Vec<PathBuf> = conversations(&dir.join("chat-6")).into_iter().map(|(_, path)| path).collect();
+        assert_eq!(each.len(), FORGOTTEN_EACH);
+        let named = |n: u64| dir.join("chat-6").join(format!("{}.json", first_of("chat-6", &first(n))));
+        assert!(each.contains(&named(111)) && each.contains(&named(104)) && !each.contains(&named(103)) && !named(103).exists());
+        // Known by its folder alone, as an end of this build knows one written at another: the
+        // file of before gone.
+        std::fs::remove_file(dir.join("chat-6.json")).unwrap();
+        assert!(forgotten_at(&dir, &Chat { id: "chat-6".into(), said: vec![first(111)], ..Default::default() }));
+        assert!(!forgotten_at(&dir, &Chat { id: "chat-6".into(), said: vec![first(103)], ..Default::default() }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

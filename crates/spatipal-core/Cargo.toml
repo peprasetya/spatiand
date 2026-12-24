@@ -25,3 +25,8 @@ base64 = "0.23"
 # The shared folder (reminders) and the pal's files watched for a change: inotify on Linux and
 # Android, FSEvents on the Mac, behind one interface.
 notify = "9"
+
+[dev-dependencies]
+# Two ends of the settings' link in a test, as the room and a host make them: the records of chats
+# forgotten that both write (`store::forget_conversation`).
+spatiand-sync = { path = "../spatiand-sync" }

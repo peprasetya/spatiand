@@ -2616,8 +2616,9 @@ def main():
                 folder = os.path.join(results.get(name, {}).get("shared", ""), "assistant", "chats")
                 kept_there = [json.load(open(os.path.join(folder, f))).get("said", []) for f in sorted(os.listdir(folder))] if os.path.isdir(folder) else []
                 check(f"forgotrestart: nor in the chats of {name}", not any(any(s.get("text") == picnic for s in said) for said in kept_there))
-            records = [open(os.path.join(record, f), errors="replace").read() for f in sorted(os.listdir(record))] if os.path.isdir(record) else []
-            check(f"forgotrestart: the host's record of it holds nothing of its words ({[r[:90] for r in records]})", len(records) == 1 and not any(w in records[0] for w in ("picnic", "lake", "Sunday", "blanket")))
+            # (The chat's record, and its conversation's in a folder of the id's: `store::Conversation`.)
+            records = [open(os.path.join(d, f), errors="replace").read() for d, _, fs in sorted(os.walk(record)) for f in sorted(fs)] if os.path.isdir(record) else []
+            check(f"forgotrestart: the host's record of it holds nothing of its words ({[r[:90] for r in records]})", len(records) == 2 and not any(w in r for r in records for w in ("picnic", "lake", "Sunday", "blanket")))
         finally:
             for name in list(hosts):
                 stop_host(name)

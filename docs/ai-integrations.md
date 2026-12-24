@@ -2115,7 +2115,17 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   hosts by the settings' link as any of SpatiPal's files. It holds **a hash of the first thing said**
   in each conversation forgotten under the id (SHA-256 of the id, who said it, when, and the words:
   `store::first_of`), never the words -- the buddy deleted them; a conversation begun anew under the
-  id begins with something else, and is not taken for the forgotten one. Bounded: of one id the
+  id begins with something else, and is not taken for the forgotten one. **And a file of each
+  conversation forgotten** (12-24, the review of the one voice: the host and the device both write the record,
+  and the settings' link takes the newer file whole -- for an id forgotten at both ends between two
+  links, the everyday chat, the older end's conversation was lost at both, and the chat came back
+  from a host that still had it): `forgotten/<id>/<hash>.json`, named by that hash and holding only
+  when it was last forgotten (`store::Conversation`), the same file at every end that forgets it --
+  no two ends write different things in one file, so none is lost whichever wrote last. Chosen over
+  a merge as the link takes a file (the sync knows nothing of what files hold, and every end of a
+  link would have to merge alike) and over a file for each end (each end would need a name of its
+  own). `<id>.json` is still written and read as before, for the builds of before, which read it
+  alone; an id's record is both, trimmed together, by the later time in either. Bounded: of one id the
   last 8 conversations; each record kept 90 days after its chat was last forgotten -- by the time
   written in it (12-24: by the file's time, which a restore or a copy makes new; a record of before
   goes by its file's time) --, and of all of them the newest 500, trimmed whenever a chat is
