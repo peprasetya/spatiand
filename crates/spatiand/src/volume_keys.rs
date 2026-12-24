@@ -48,19 +48,15 @@
 //!
 //! ## When it is read
 //!
-//! When the sound server says something changed ([`watch`]): `pw-mon`, PipeWire's own tool and
-//! of the daemon's package, prints each node and device as it is added, changed or removed, and
-//! a volume or a mute set by anything is a node changed. So another program's change shows
-//! within [`SETTLE`], a headset plugged in is in the lists as soon, and nothing is read while
-//! nothing changes -- on the Deck `pw-mon` says nothing for as long as nothing does. Besides
-//! that, it is read once at the start, after a change made here (a key, the slider, a device
-//! chosen) and when a list is opened ([`Mixer::look_now`]); never on a clock. The owner,
-//! 2026-12-08: checks on events, nothing run in the background on a timer. Until 2026-12-01 the
-//! volume was read every two seconds; until 2026-12-09 that clock stayed where there is no
-//! `pw-mon`, and a thirty-second one behind the watch. So where there is no `pw-mon` (it is
-//! looked for once), a change made by another program shows at the room's next change of its
-//! own; and an output made the default by another program with no node coming or going, which
-//! `pw-mon` does not print, shows at the next change of anything.
+//! When the sound server says something changed (`crate::system::on_sound_changed`): the engine's own
+//! connection to PipeWire is told of each output and input as it comes, changes or goes, of a
+//! volume or a mute that anything sets, and of which one is the default. So another program's
+//! change shows within [`SETTLE`], a headset plugged in is in the lists as soon, and nothing is
+//! read while nothing changes. Besides that, it is read once at the start, after a change made
+//! here (a key, the slider, a device chosen) and when a list is opened ([`Mixer::look_now`]);
+//! never on a clock. The owner, 2026-12-08: checks on events, nothing run in the background on a
+//! timer. (Until 2026-12-01 the volume was read every two seconds; from 2026-12-09 to 12-24 a
+//! `pw-mon` told of the changes, but not of another default.)
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;

@@ -12,7 +12,7 @@ use crate::{Client, Fills, Sample, State, Stream, Wish};
 /// A recording that is handed on in pieces, or a sound that is made in them, for as long as this is held. The last piece
 /// may still be on its way as this goes, and whoever makes a sound may still be waited for.
 pub struct Pieces {
-    // The first to go: nothing is written any more when the thread is told.
+    // It goes after the thread has been told to end: what the thread gives or is given in between is let go with it.
     _stream: Stream,
     ends: Arc<AtomicBool>,
     thread: std::thread::Thread,

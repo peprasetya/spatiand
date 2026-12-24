@@ -77,16 +77,6 @@ pub fn positions(channels: u16) -> &'static str {
     }
 }
 
-/// The same, comma-separated, for `pw-cat --channel-map`.
-pub fn channel_map(channels: u16) -> &'static str {
-    match channels {
-        6 => "FL,FR,FC,LFE,RL,RR",
-        8 => "FL,FR,FC,LFE,RL,RR,SL,SR",
-        12 => "FL,FR,FC,LFE,RL,RR,SL,SR,TFL,TFR,TRL,TRR",
-        _ => "FL,FR",
-    }
-}
-
 /// What every sound stream starts with, before its header, so a stream of anything else is
 /// recognised and left alone.
 pub const MAGIC: [u8; 4] = *b"SPau";
@@ -250,8 +240,6 @@ mod tests {
     fn the_channel_names_are_as_many_as_the_channels_and_in_wire_order() {
         for channels in WIDTHS {
             assert_eq!(positions(channels).split(' ').count(), channels as usize);
-            assert_eq!(channel_map(channels).split(',').count(), channels as usize);
-            assert_eq!(positions(channels).replace(' ', ","), channel_map(channels));
             assert_eq!(frame_bytes(channels), channels as usize * 2);
         }
         // Front pair first, then centre and LFE, then the rest, as `Layout` has them: getting

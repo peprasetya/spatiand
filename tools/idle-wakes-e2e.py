@@ -98,9 +98,9 @@ def main():
     for name, colour in (("a.png", (200, 60, 60)), ("b.png", (60, 200, 60)), ("c.png", (60, 60, 200))):
         e2e_write_png(os.path.join(pictures, name), colour, 320, 240)
     film = os.path.join(work, "film.mp4")
-    # With sound, so that its output's writer is counted too: it is heard only where pw-cat reaches
-    # a PipeWire (PIPEWIRE_REMOTE set to one's socket, the room's sound muted all the same), and
-    # where it does not the film keeps time by the wall, as before.
+    # With sound, so that its output's writer is counted too: it is heard only where there is a
+    # PipeWire (PIPEWIRE_REMOTE set to one's socket, the room's sound muted all the same), and
+    # where there is none the film keeps time by the wall, as before.
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=60:size=640x360:rate=30",
                     "-f", "lavfi", "-i", "sine=frequency=440:duration=60",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", film], check=True)

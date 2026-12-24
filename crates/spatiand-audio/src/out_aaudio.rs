@@ -91,7 +91,7 @@ pub fn open_output(rate: u32, device: i32) -> Option<Output> {
 // --- the microphone ---
 
 /// The microphone, being recorded: 16-bit samples handed to a sink as they arrive, on AAudio's
-/// own thread. Stops when dropped. What `pw-record` is on the Deck.
+/// own thread. Stops when dropped. What `server.rs` has PipeWire do on the Deck.
 pub struct Capture {
     stream: *mut ndk::AAudioStream,
     _sink: Box<Sink>,
