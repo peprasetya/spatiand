@@ -22,39 +22,7 @@ pub struct PipeWire {
     program: Option<Child>,
 }
 
-const SETTINGS: &str = r#"
-context.properties = {
-    core.daemon = true
-    core.name = pipewire-0
-    support.dbus = false
-    module.rt = false
-    default.clock.rate = 48000
-    default.clock.quantum = 512
-    default.clock.min-quantum = 64
-}
-context.spa-libs = {
-    audio.convert.* = audioconvert/libspa-audioconvert
-    support.* = support/libspa-support
-}
-context.modules = [
-    { name = libpipewire-module-protocol-native }
-    { name = libpipewire-module-access }
-    { name = libpipewire-module-metadata }
-    { name = libpipewire-module-spa-node-factory }
-    { name = libpipewire-module-client-node }
-    { name = libpipewire-module-adapter }
-    { name = libpipewire-module-link-factory }
-]
-context.objects = [
-    { factory = metadata args = { metadata.name = default } }
-    { factory = spa-node-factory args = {
-        factory.name = support.node.driver  node.name = Dummy-Driver  node.group = pipewire.dummy
-        node.sync-group = sync.dummy  priority.driver = 200000 } }
-    { factory = adapter args = {
-        factory.name = support.null-audio-sink  node.name = speaker  media.class = Audio/Sink
-        audio.position = [ FL FR ]  adapter.auto-port-config = { mode = dsp monitor = true } } }
-]
-"#;
+const SETTINGS: &str = include_str!("../made-up.conf");
 
 impl PipeWire {
     /// None where there is none to start, which is said.

@@ -14,5 +14,5 @@ libloading = "0.9"
 log.workspace = true
 
 [features]
-# A PipeWire of a test's own (`src/made_up.rs`), for the tests of the crates that use this one. Never in a program.
+# A PipeWire of a test's own (`src/made_up.rs`, `made-up.conf`), for the tests of the crates that use this one. Never in a program.
 made-up = []

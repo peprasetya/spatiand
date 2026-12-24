@@ -830,9 +830,8 @@ to a host for its application or to hemera for SpatiPal, never to both.
   to be written down, what is said after is, and the window's line says why. On the Mac the
   probe builds and says "free" with nothing recording. The rig's `micdictate` (the room's
   `dictate:` step, a WAV of its own as dictation's microphone) and `michost` (a real
-  spatiand-host of the rig's own, whose sound graph -- `pw-dump`, a recording stream of the
-  application it started -- and the device's capture -- `pw-record`, a room's quiet -- stand
-  in): the window says why it does not listen ("not listening -- deepMagpie is using the
+  spatiand-host and a PipeWire of the rig's own, in which a recording begins that is its
+  application's; the device's capture -- `pw-record`, a room's quiet -- stands in): the window says why it does not listen ("not listening -- deepMagpie is using the
   microphone" in its picture), what it hears meanwhile (`SPATIPAL_TEST_HEARD`) is not taken and
   what it hears after is; the host withdrawing and its link going each give it back.
   The rig's `micmid`: the microphone taken in the middle of a phrase and given back before its

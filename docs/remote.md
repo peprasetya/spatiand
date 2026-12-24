@@ -817,8 +817,8 @@ Both its own sink and Chrome's were in the list FMOD printed, and it took neithe
 
 Nothing in an environment can reach that. The graph can: PipeWire will move a stream that is
 already playing, which is what a volume-control panel does, and the session manager honours
-it. So the host now watches the graph — `pw-dump` once a second — finds the streams belonging
-to processes it started, and moves any that ended up somewhere else with `pw-metadata`. Only
+it. So the host now watches the graph, finds the streams belonging
+to processes it started, and moves any that ended up somewhere else. Only
 its own applications' streams, so nothing the person at that machine is listening to is
 touched, and three attempts per stream, so a disagreement with the session manager is one
 warning rather than a fight.
@@ -827,7 +827,31 @@ warning rather than a fight.
 printed back as though it had been set, and quietly ignored by WirePlumber 0.5 — the stream
 stays exactly where it was.
 
-The same pass answers "is anything here recording?", which is what asks for the microphone.
+The same graph answers "is anything here recording?", which is what asks for the microphone.
+
+**It is told of the graph, and does not go and look** (2026-12-24). It read all of it once a second at
+first, by starting `pw-dump`, and moved a stream by starting `pw-metadata`. Now the host is a client of
+PipeWire's itself, `crates/spatiand-pipewire`, the same as the room's sound engine is: a stream is seen as
+it is made, and whatever changes is told then. Measured with `tools/remote-sound-e2e.py <programs> graph`,
+a host alone with a PipeWire and a WirePlumber of its own (1.6.2 and 0.5.13):
+
+| | before | since |
+|---|---|---|
+| an application begins to record: the session is asked after (of twenty) | 27, 505 and 1006 ms: the least, the middle and the most | 10, 14 and 16 ms |
+| programs and threads started in 30 s while nothing changes | 30 | none |
+| the same with no PipeWire there | 29 | none |
+| PipeWire started again: the microphone and an application's sink are back after | 330 ms | 22 and 36 ms |
+| and a recording that begins then is asked for after | 1001 ms | 13 ms |
+
+(From when the recording program was started, whose own start is most of those ten milliseconds.)
+
+Two things follow from hearing of a stream so early. It is there before it is joined to anything, and most
+ask for the right device themselves, so one that is joined to nothing is given a second to come there; one
+that is joined to another device is moved at once. And one that has been moved is given a second before it
+is asked for again: that is the only clock here, and it runs only while a stream is not where it belongs.
+
+While there is no PipeWire the folder its socket is made in is watched. Its library is loaded by name when
+the host starts, so a host starts where there is none, and `spatiand-host --check` says that it is missing.
 
 ## The buddy's microphone — 2026-09-20
 
@@ -982,8 +1006,9 @@ With fifty the cable's last gap goes as well, but the voice comes 5 ms later on 
 the application that takes ten milliseconds at a time.
 
 What is still missing of a first word is the time until the voice is there at all, 0.1 to 1.1 s after the
-application began to record: the host reads the graph once a second to see whether anybody records, and
-asks for the microphone only then.
+application began to record: the host read the graph once a second to see whether anybody records, and
+asked for the microphone only then. (Since 2026-12-24 it is asked for after some 15 ms: see "The sound of an
+application that picks its own device".)
 
 **And not with the end of the last recording** (2026-12-23). As one was over, 70 to 80 ms of the voice were
 left in the pipe, which nobody took until the next application recorded: 61 to 87 ms of what had been said

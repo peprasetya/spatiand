@@ -2,13 +2,13 @@
 """A host application's sound on the device, and the device's microphone in an application on the host,
 as they are really heard: the gaps in them, how much is missing, and how late they are.
 
-    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [--links cable,wireless,stalls]
+    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [--links cable,wireless,stalls]
                               [--seconds 20] [--film] [--show] [--keep]
 
 The folder holds `spatiand` (the room) and `spatiand-host`, of a debug or a release build: here
-`target/debug`, on the Deck `target/release` of the tree its session runs from. Without `sound` or
-`voice` it measures both, over those three links, in five and a half minutes; `sound --links cable`
-takes 40 seconds.
+`target/debug`, on the Deck `target/release` of the tree its session runs from. Without `sound`,
+`voice` or `graph` it measures the first two, over those three links, in five and a half minutes;
+`sound --links cable` takes 40 seconds, and `graph`, which has no link, two and a half minutes.
 
 **Nobody's sound, home, host or room is touched**, and nothing here can be heard. It runs in a sandbox
 (bwrap) with process numbers, a network, a /tmp, a /dev and a /run of its own -- so no sound card, no
@@ -41,6 +41,13 @@ What it prints, a row for each link:
     voice      --seconds of the microphone in each of the three that record it: how long after it began
                to record it is there, the gaps in its first second, in which it begins, and after it, how
                much later it is heard than it was spoken; and what is heard before it of the last recording
+
+    graph      what the host does with its PipeWire's graph: how long after an application there began
+               to record the session is asked for the microphone, twenty times; how often each thread of
+               the host was woken in 30 s while nothing changes, and how many programs and threads were
+               started in all; the same with no PipeWire there; and how long after PipeWire is back, its
+               socket held meanwhile or not, the microphone is in the graph, the application that plays
+               into its sink again, and the session asked for a recording's sake
 
 How late it is, is told where no stall was, and after each by itself. Then it says what is NOT as it
 should be (LIMITS below; docs/remote.md has what was measured on deepmagpie, under "It crackled after a
@@ -94,14 +101,14 @@ def asked(args):
     """What is to be measured, by the command line."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("programs", help="the folder of the programs")
-    p.add_argument("what", nargs="*", help="sound, voice: both if neither is named")
+    p.add_argument("what", nargs="*", help="sound, voice, graph: the first two if none is named")
     p.add_argument("--links", default="cable,wireless,stalls")
     p.add_argument("--seconds", type=int, default=20)
     for name in ("film", "show", "keep"):
         p.add_argument("--" + name, action="store_true")
     a = p.parse_intermixed_args(args)
     a.links, a.what = a.links.split(","), a.what or ["sound", "voice"]
-    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice"}:
+    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph"}:
         p.error("there is no `%s`" % unknown)
     return a
 
@@ -217,6 +224,8 @@ def play(seconds, pause, properties):
 
 def record(path, more):
     """Record, and write down for each block when it came and how loud each millisecond of it is."""
+    with open(path + ".began", "w") as f:
+        f.write(repr(time.monotonic()))
     p = subprocess.Popen(["pw-record", *raw("pw-record"), "--format", "s16", "--rate", str(RATE), "--channels", "1", *more, "-"], stdout=subprocess.PIPE)
     samples, rest = 0, b""
     with open(path, "wb", buffering=0) as f:
@@ -498,26 +507,34 @@ class Computer:
     def tell(self, *argv, **env):
         return subprocess.run(argv, env=dict(self.env, **env), stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
 
-    def sound(self):
-        self.start("pipewire")
+    def sound(self, settle=1.5):
+        self.pipewire = self.start("pipewire")
         for _ in range(500):
             if os.path.exists(self.run + "/pipewire-0"):
                 break
             time.sleep(0.02)
-        self.start("wireplumber")
-        time.sleep(1.5)
+        self.wireplumber = self.start("wireplumber")
+        time.sleep(settle)
+
+    def silence(self):
+        """Its PipeWire is stopped, as `systemctl --user stop` would."""
+        for program in (self.wireplumber, self.pipewire):
+            program.terminate()
+            program.wait()
 
     def itself(self, *args):
         return self.start(sys.executable, "-I", ME, *args)
 
 
-def told(log, words, after=0, seconds=40):
-    """Wait until these words are in a log."""
+def told(log, words, after=0, seconds=40, every=0.02):
+    """Wait until these words are in a log, and say when they were."""
     until = time.time() + seconds
     while time.time() < until:
-        if words in open(log, errors="replace").read()[after:]:
-            return
-        time.sleep(0.02)
+        with open(log, "rb") as f:
+            f.seek(after)
+            if words.encode() in f.read():
+                return time.monotonic()
+        time.sleep(every)
     raise SystemExit("not in %s within %d s: %s\n%s" % (log, seconds, words, open(log, errors="replace").read()[-2500:]))
 
 
@@ -673,6 +690,99 @@ class Rig:
                 good &= self.held(("voice", link), gaps(out, first + 1000, last), (first + 1000, last), late)
         return good
 
+    def asked(self, app="records-0"):
+        """How long after an application's recording program was started the session is asked, in ms; and it is ended again."""
+        mark = os.path.getsize(self.host.log)
+        if os.path.exists("/tmp/heard.began"):
+            os.remove("/tmp/heard.began")
+        if not self.ask("launch " + app).startswith("launched"):
+            raise SystemExit("the host did not start the application")
+        at = told(self.host.log, "asking the session for", mark, 20, 0.001)
+        began = float(open("/tmp/heard.began").read())
+        time.sleep(0.5)
+        self.end("/tmp/heard", "--target spatiand-host.microphone")
+        told(self.host.log, "nothing here is listening any more", mark, 20)
+        time.sleep(1)
+        return round((at - began) * 1000)
+
+    def idle(self, title, seconds=30):
+        """How often each of the host's threads is woken with nothing changing, and what is started meanwhile."""
+        pid = next(p for p in filter(str.isdigit, os.listdir("/proc")) if open("/proc/%s/cmdline" % p).read().startswith(self.server + "\0--port"))
+
+        def woken():
+            out = {}
+            for task in os.listdir("/proc/%s/task" % pid):
+                name = "main" if task == pid else open("/proc/%s/task/%s/comm" % (pid, task)).read().strip()
+                out[name] = out.get(name, 0) + int(open("/proc/%s/task/%s/status" % (pid, task)).read().split("voluntary_ctxt_switches:", 1)[1].split()[0])
+            return out
+
+        numbered = lambda: int(open("/proc/sys/kernel/ns_last_pid").read())
+        before, first = woken(), numbered()
+        time.sleep(seconds)
+        after, last = woken(), numbered()
+        said = ", ".join("%s %d" % (name, n) for n, name in sorted(((after[t] - before.get(t, 0), t) for t in after), reverse=True) if n and name != "main")
+        say("%s: in %d s %d programs and threads were started; woken, beside the host's own loop: %s" % (title, seconds, last - first, said or "nothing"))
+
+    def back(self, title, held):
+        """PipeWire is stopped under the host and an application that plays, and started again after three seconds: how long after its socket is there each is back."""
+        keeper = None
+        self.host.silence()
+        if held:
+            # As systemd does, which holds the socket and starts PipeWire as somebody asks: what connects waits.
+            keeper = socket.socket(socket.AF_UNIX)
+            if os.path.exists(self.host.run + "/pipewire-0"):
+                os.remove(self.host.run + "/pipewire-0")
+            keeper.bind(self.host.run + "/pipewire-0")
+            keeper.listen(32)
+        time.sleep(3)
+        if held:
+            fd = keeper.fileno()
+            starts = "import os; os.dup2(%d, 3); os.environ['LISTEN_PID'] = str(os.getpid()); os.environ['LISTEN_FDS'] = '1'; os.execvp('pipewire', ['pipewire'])" % fd
+            began = time.monotonic()
+            self.host.pipewire = subprocess.Popen([sys.executable, "-I", "-c", starts], env=self.host.env, stdin=subprocess.DEVNULL, stdout=open(self.host.home + ".pipewire.log", "a"), stderr=subprocess.STDOUT, pass_fds=(fd,))
+        else:
+            self.host.pipewire = self.host.start("pipewire")
+            while not os.path.exists(self.host.run + "/pipewire-0"):
+                time.sleep(0.001)
+            began = time.monotonic()
+        self.host.wireplumber = self.host.start("wireplumber")
+        there = {"the microphone": None, "the application's sink": None}
+        names = {"the microphone": "spatiand-host.microphone", "the application's sink": "spatiand-host.plays"}
+        while None in there.values() and time.monotonic() < began + 20:
+            has = self.host.tell("pw-link", "-io")
+            for what, name in names.items():
+                if there[what] is None and name + ":" in has:
+                    there[what] = time.monotonic() - began
+        say("%s: %s" % (title, ", ".join("%s is back after %s" % (what, "%d ms" % (at * 1000) if at else "NOT AT ALL in 20 s") for what, at in there.items())))
+        time.sleep(3)
+        after = self.asked()
+        say("%s: and a recording that begins then is asked for after %d ms" % (" " * len(title), after))
+        if keeper:
+            keeper.close()
+        return None not in there.values()
+
+    def graph(self):
+        """What the host does with its PipeWire's graph. No device is joined to it."""
+        draw = random.Random(5)
+        if not self.ask("launch plays").startswith("launched"):
+            raise SystemExit("the host did not start the application")
+        time.sleep(3)
+        times = []
+        for _ in range(20):
+            time.sleep(draw.random())
+            times.append(self.asked())
+        times.sort()
+        say("an application begins to record: the session is asked after %d ms at the least, %d in the middle, %d at the most (%d times)" % (times[0], times[len(times) // 2], times[-1], len(times)))
+        self.end("node.name = the-app")
+        time.sleep(3)
+        self.idle("nothing changes, with a sink and the microphone there")
+        good = self.back("PipeWire is stopped and started", False)
+        good &= self.back("the same, its socket held", True)
+        self.host.silence()
+        time.sleep(5)
+        self.idle("nothing changes, with no PipeWire there")
+        return good
+
     def when(self, plan, heard, begins, ends, least=None, most=None):
         """When the plan began, by what was recorded beside it."""
         least, most = begins if least is None else least, ends if most is None else most
@@ -737,6 +847,9 @@ def inside(work, a):
                 say(title)
                 for link in a["links"]:
                     good &= getattr(rig, what)(link)
+        if "graph" in a["what"]:
+            say("The host and its PipeWire's graph")
+            good &= rig.graph()
         for log in ("host", "device"):
             for line in open("/tmp/%s.log" % log, errors="replace"):
                 good &= "panicked" not in line

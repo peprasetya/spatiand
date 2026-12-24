@@ -18,30 +18,33 @@
 //! streams belonging to applications the host started, and moves any that ended up somewhere
 //! else.
 //!
-//! **It reads `pw-dump` and writes `pw-metadata`**, both from PipeWire's own tools, which are
-//! already required for [`audio`](crate::audio) and need nothing installed beyond PipeWire
-//! itself. The value that works is the sink's `object.serial` — a node *name* is accepted by
-//! `pw-metadata` and quietly ignored by WirePlumber, which is an hour nobody else needs to
-//! spend.
+//! **It hears of the graph as it changes**, by the host's own connection to PipeWire
+//! ([`spatiand_pipewire`]), and is on no timer. Until 2026-12-24 it read all of it once a second, by
+//! starting `pw-dump`, and moved a stream with `pw-metadata`: an application that began to record was
+//! seen up to a second late, half of one as a rule, and the first word of a dictation is said in less.
 //!
-//! The same pass answers a second question: **is anything here recording?** An application
+//! The value that a stream is moved by is the sink's `object.serial` — a node *name* is accepted
+//! and quietly ignored by WirePlumber, which is an hour nobody else needs to spend.
+//!
+//! The same graph answers a second question: **is anything here recording?** An application
 //! that opens a capture stream is asking for a microphone, and the only microphone worth
 //! giving it is the one on the headset. That is reported back, and the session is asked for
 //! the buddy's microphone only while it is true — see [`crate::microphone`].
 //!
-//! It runs on a thread of its own and talks in messages, because `pw-dump` forks a process and
-//! the compositor may never wait for one.
+//! It is told on the connection's thread and talks in messages: whose a stream is takes a look at
+//! the processes here, and the compositor waits for nobody.
 
-use std::collections::{HashMap, HashSet};
-use std::process::Command;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// How often the graph is looked at.
-///
-/// Sound arriving in the wrong place is heard at once, so this is as slow as it can be without
-/// the wrong place lasting long enough to be annoying.
-const EVERY: Duration = Duration::from_secs(1);
+use spatiand_pipewire::{Client, Graph, Options};
+
+/// How long the session manager is given to join a stream to the device it was sent to, and one that
+/// has just begun to the device it asks for: a stream is in the graph a moment before it is joined to
+/// anything, and most ask for the right one ([`crate::audio`]). It takes a few milliseconds.
+const SETTLES: Duration = Duration::from_secs(1);
 
 /// How many times one stream is moved before giving up on it.
 ///
@@ -65,32 +68,44 @@ pub struct Wiring {
 pub enum Word {
     /// Whether any application here has a capture stream open. Changes only.
     Recording(bool),
-    /// PipeWire is there, and at the look before it was not, or it was another: a device that could
-    /// not be made without it may be made now. Once for each, however long it stays.
+    /// PipeWire is there, and before it was not, or it was another: a device that could not be made
+    /// without it may be made now. Once for each, however long it stays.
     Met,
 }
 
 pub struct Router {
-    to: Sender<Wiring>,
+    /// None where the graph cannot be watched, which has been said.
+    client: Option<Client>,
+    wiring: Arc<Mutex<Wiring>>,
     from: Receiver<Word>,
 }
 
 impl Router {
     pub fn start() -> Router {
-        let (to, wiring) = std::sync::mpsc::channel();
-        let (say, from) = std::sync::mpsc::channel();
-        if let Err(e) = std::thread::Builder::new()
-            .name("sound-router".into())
-            .spawn(move || watch(&wiring, &say, EVERY, dump, move_to))
-        {
-            log::warn!("sound: could not watch the audio graph ({e}); an application that picks its own output device will play on this computer");
-        }
-        Router { to, from }
+        Router::over(Options::default())
     }
 
-    /// Say what is running now. Cheap, and safe to call every time round the loop.
+    fn over(options: Options) -> Router {
+        let wiring = Arc::<Mutex<Wiring>>::default();
+        let (say, from) = std::sync::mpsc::channel();
+        let mut watch = Watch::new(wiring.clone(), say);
+        let client = Client::watching(options, move |graph, hands| {
+            if let Some(again) = watch.look(graph, Instant::now(), |stream, to| hands.move_to(stream, to)) {
+                hands.look_again_in(again);
+            }
+        });
+        let client = client
+            .map_err(|e| log::warn!("sound: could not watch the audio graph ({e}); an application that picks its own output device will play on this computer"))
+            .ok();
+        Router { client, wiring, from }
+    }
+
+    /// Say what is running now.
     pub fn wire(&self, wiring: Wiring) {
-        let _ = self.to.send(wiring);
+        *self.wiring.lock().unwrap_or_else(|e| e.into_inner()) = wiring;
+        if let Some(client) = &self.client {
+            client.look_again();
+        }
     }
 
     pub fn poll(&self) -> Vec<Word> {
@@ -98,141 +113,107 @@ impl Router {
     }
 }
 
-/// Look `every` so often: `look` reads the graph, and `move_to` moves a stream in it.
-fn watch(
-    wiring: &Receiver<Wiring>,
-    say: &Sender<Word>,
-    every: Duration,
-    mut look: impl FnMut() -> Result<Graph, String>,
-    mut move_to: impl FnMut(u32, u64),
-) {
-    let mut current = Wiring::default();
-    let mut tried: HashMap<u32, (u64, u8)> = HashMap::new();
-    let mut recording = false;
-    let mut complained = false;
-    // Whose graph the last look read, if it read one.
-    let mut last = None;
-    loop {
-        // Everything that has been said since the last look; the newest is the truth.
-        loop {
-            match wiring.try_recv() {
-                Ok(next) => current = next,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
-        }
-        if !current.sinks.is_empty() || current.source.is_some() {
-            match look() {
-                Ok(graph) => {
-                    complained = false;
-                    if last.replace(graph.core) != Some(graph.core) {
-                        // What was tried in the one before is nothing to this one, whose numbers
-                        // are its own.
-                        tried.clear();
-                        if say.send(Word::Met).is_err() {
-                            return;
-                        }
-                    }
-                    if current.source.as_ref().is_some_and(|source| graph.ids.contains_key(source)) {
-                        crate::microphone::in_the_graph();
-                    }
-                    for sink in current.sinks.values().filter(|sink| graph.ids.contains_key(*sink)) {
-                        crate::audio::in_the_graph(sink);
-                    }
-                    let now = act(&graph, &current, &mut tried, &mut move_to);
-                    if now != recording {
-                        recording = now;
-                        if say.send(Word::Recording(now)).is_err() {
-                            return;
-                        }
-                    }
-                    // Streams that have gone take their history with them.
-                    tried.retain(|id, _| graph.streams.iter().any(|s| s.node == *id));
-                }
-                Err(e) => {
-                    last = None;
-                    if !complained {
-                        complained = true;
-                        log::warn!("sound: could not read the audio graph ({e}); an application that picks its own output device will play on this computer");
-                    }
-                }
-            }
-        }
-        std::thread::sleep(every);
-    }
+/// What is known of the graph from one time it is told to the next.
+struct Watch {
+    wiring: Arc<Mutex<Wiring>>,
+    say: Sender<Word>,
+    recording: bool,
+    /// The streams that are not where they belong, by their ids.
+    astray: HashMap<u32, Astray>,
+    /// Whose graph was told last.
+    of: Option<u32>,
 }
 
-/// Move whatever is in the wrong place, and say whether anything is recording.
-///
-/// `move_to` is [`move_to`], and in a test one that moves nothing: the numbers a test makes up are
-/// something else's in the graph of whoever runs it.
-fn act(graph: &Graph, wiring: &Wiring, tried: &mut HashMap<u32, (u64, u8)>, mut move_to: impl FnMut(u32, u64)) -> bool {
-    let mut recording = false;
-    for stream in &graph.streams {
-        // The host's own sinks and sources are not applications.
-        if stream.name.starts_with("spatiand-host.") {
-            continue;
-        }
-        let Some(pid) = stream.pid else { continue };
-        let Some(app) = app_of(pid, &wiring.apps) else {
-            continue;
-        };
-        let wanted = if stream.capture {
-            recording = true;
-            wiring.source.clone()
-        } else {
-            wiring.sinks.get(&app).cloned()
-        };
-        let Some(wanted) = wanted else { continue };
-        let Some(&serial) = graph.serials.get(&wanted) else {
-            continue;
-        };
-        let Some(&device) = graph.ids.get(&wanted) else {
-            continue;
-        };
-        if graph.linked_to(stream.node, device) {
-            tried.remove(&stream.node);
-            continue;
-        }
-        let attempts = match tried.get(&stream.node) {
-            Some((was, n)) if *was == serial => *n,
-            _ => 0,
-        };
-        if attempts >= ATTEMPTS {
-            continue;
-        }
-        tried.insert(stream.node, (serial, attempts + 1));
-        if attempts + 1 == ATTEMPTS {
-            log::warn!(
-                "sound: {app}'s {} will not move to {wanted}; it stays where it is",
-                if stream.capture { "recording" } else { "sound" }
-            );
-        } else {
-            log::info!(
-                "sound: moving {app}'s {} to {wanted}",
-                if stream.capture { "recording" } else { "sound" }
-            );
-        }
-        move_to(stream.node, serial);
-    }
-    recording
+/// A stream that is not where it belongs.
+#[derive(Debug, Clone, Copy)]
+struct Astray {
+    /// Where it belongs, by the device's serial.
+    to: u64,
+    /// How many times it has been moved there, and when that was last, or when it was first seen.
+    moved: u8,
+    at: Instant,
 }
 
-/// Ask the session manager to move one stream, by the target's serial.
-fn move_to(node: u32, serial: u64) {
-    let done = Command::new("pw-metadata")
-        .args([
-            "-n",
-            "default",
-            &node.to_string(),
-            "target.object",
-            &serial.to_string(),
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    if let Err(e) = done {
-        log::warn!("sound: could not move a stream ({e})");
+impl Watch {
+    fn new(wiring: Arc<Mutex<Wiring>>, say: Sender<Word>) -> Watch {
+        Watch { wiring, say, recording: false, astray: HashMap::new(), of: None }
+    }
+
+    fn say(&self, word: Word) {
+        // Nobody listens any more as the host ends.
+        let _ = self.say.send(word);
+    }
+
+    /// The graph has changed, or what is known of the applications here has; or PipeWire has gone. In
+    /// what time to look again, whether anything has changed by then or not.
+    fn look(&mut self, graph: Option<&Graph>, now: Instant, move_to: impl FnMut(u32, u64) -> bool) -> Option<Duration> {
+        let wiring = self.wiring.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if self.of != graph.map(|graph| graph.cookie) {
+            // What was tried in the one before is nothing to this one, whose numbers are its own.
+            self.astray.clear();
+            self.of = graph.map(|graph| graph.cookie);
+            if graph.is_some() {
+                self.say(Word::Met);
+            }
+        }
+        let none = Graph::default();
+        let graph = graph.unwrap_or(&none);
+        if wiring.source.as_ref().is_some_and(|source| graph.device(source).is_some()) {
+            crate::microphone::in_the_graph();
+        }
+        for sink in wiring.sinks.values().filter(|sink| graph.device(sink).is_some()) {
+            crate::audio::in_the_graph(sink);
+        }
+        let recording = self.act(graph, &wiring, now, move_to);
+        if std::mem::replace(&mut self.recording, recording) != recording {
+            self.say(Word::Recording(recording));
+        }
+        let waited = |astray: &Astray| (astray.moved <= ATTEMPTS).then(|| (astray.at + SETTLES).saturating_duration_since(now));
+        self.astray.values().filter_map(waited).min()
+    }
+
+    /// Move whatever is in the wrong place, and say whether anything is recording.
+    fn act(&mut self, graph: &Graph, wiring: &Wiring, now: Instant, mut move_to: impl FnMut(u32, u64) -> bool) -> bool {
+        let mut recording = false;
+        // Only what is still astray is kept.
+        let mut before = std::mem::take(&mut self.astray);
+        for (&id, stream) in graph.nodes.iter().filter(|(_, node)| node.is_stream()) {
+            // The host's own sinks and sources are not applications.
+            if stream.name().starts_with("spatiand-host.") {
+                continue;
+            }
+            let Some(app) = graph.process_of(stream).and_then(|pid| app_of(pid, &wiring.apps)) else { continue };
+            let records = stream.class() == "Stream/Input/Audio";
+            recording |= records;
+            let wanted = if records { wiring.source.as_ref() } else { wiring.sinks.get(&app) };
+            let Some((wanted, (device, serial))) = wanted.and_then(|name| {
+                let (id, device) = graph.device(name)?;
+                Some((name, (id, device.serial()?)))
+            }) else {
+                continue;
+            };
+            if graph.joined(id, device) {
+                continue;
+            }
+            let mut astray = before.remove(&id).filter(|astray| astray.to == serial).unwrap_or(Astray { to: serial, moved: 0, at: now });
+            // One that is joined to something is in the wrong place now; one that is joined to nothing may
+            // only just have begun. And one that was moved is given time to come there.
+            let waits = (astray.moved > 0 || !graph.joined_to_any(id)) && now.saturating_duration_since(astray.at) < SETTLES;
+            if astray.moved <= ATTEMPTS && !waits {
+                let what = if records { "recording" } else { "sound" };
+                if astray.moved == ATTEMPTS {
+                    log::warn!("sound: {app}'s {what} will not move to {wanted}; it stays where it is");
+                } else if move_to(id, serial) {
+                    log::info!("sound: moving {app}'s {what} to {wanted}");
+                } else {
+                    // There is nobody to ask yet. The graph is told again when there is.
+                    continue;
+                }
+                (astray.moved, astray.at) = (astray.moved + 1, now);
+            }
+            self.astray.insert(id, astray);
+        }
+        recording
     }
 }
 
@@ -251,263 +232,205 @@ fn app_of(pid: i32, apps: &HashMap<i32, String>) -> Option<String> {
     None
 }
 
-/// One playing or recording stream in the graph.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stream {
-    pub node: u32,
-    pub name: String,
-    pub pid: Option<i32>,
-    /// True for a stream that is recording rather than playing.
-    pub capture: bool,
-}
-
-/// As much of the audio graph as this needs.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Graph {
-    /// Which PipeWire's it is: a number each makes up as it starts.
-    pub core: Option<u64>,
-    /// Sink and source node names → the serial the session manager wants to be given.
-    pub serials: HashMap<String, u64>,
-    /// The same, by node id, for reading the links.
-    pub ids: HashMap<String, u32>,
-    pub streams: Vec<Stream>,
-    /// Output node → input node, for every link.
-    pub links: HashSet<(u32, u32)>,
-}
-
-impl Graph {
-    fn linked_to(&self, stream: u32, device: u32) -> bool {
-        self.links.contains(&(stream, device)) || self.links.contains(&(device, stream))
-    }
-}
-
-/// Read the graph.
-fn dump() -> Result<Graph, String> {
-    let out = Command::new("pw-dump")
-        .output()
-        .map_err(|e| format!("pw-dump: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("pw-dump: {}", out.status));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    parse(&text)
-}
-
-/// Read what `pw-dump` printed.
-///
-/// Its shape is one array of objects, each with an `id`, a `type` and an `info.props`. Four
-/// kinds matter: a node, which is a device or a stream depending on its `media.class`; a link,
-/// which says what is joined to what; a client, for whose a stream is; and the core, which is
-/// PipeWire itself.
-///
-/// **A program that talks to PipeWire itself says which process it is on its connection only.**
-/// Its streams name the connection and nothing more, where one that speaks PulseAudio has the
-/// process on both. OpenAL Soft is such a one: SpatiWorld opened its sound again when another
-/// output became this computer's default, and played there from then on, since a stream without
-/// a process was nobody's (2026-12-22).
-pub fn parse(text: &str) -> Result<Graph, String> {
-    let objects: Vec<serde_json::Value> =
-        serde_json::from_str(text).map_err(|e| format!("pw-dump said something unreadable: {e}"))?;
-    let mut graph = Graph::default();
-    let mut clients: HashMap<u32, i32> = HashMap::new();
-    let mut of_client: Vec<(usize, u32)> = Vec::new();
-    for object in &objects {
-        let kind = object.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        let id = object.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        let props = object.pointer("/info/props");
-        let Some(props) = props else { continue };
-        let string = |key: &str| props.get(key).and_then(|v| v.as_str());
-        // A number in `pw-dump` may be a number or a string; both appear, in the same dump.
-        let number = |key: &str| {
-            props
-                .get(key)
-                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-        };
-        match kind {
-            "PipeWire:Interface:Node" => {
-                let class = string("media.class").unwrap_or("");
-                let name = string("node.name").unwrap_or("").to_string();
-                match class {
-                    "Audio/Sink" | "Audio/Source" => {
-                        if let Some(serial) = number("object.serial") {
-                            graph.serials.insert(name.clone(), serial);
-                            graph.ids.insert(name, id);
-                        }
-                    }
-                    "Stream/Output/Audio" | "Stream/Input/Audio" => {
-                        let pid = number("application.process.id").map(|p| p as i32);
-                        if let (None, Some(client)) = (pid, number("client.id")) {
-                            of_client.push((graph.streams.len(), client as u32));
-                        }
-                        graph.streams.push(Stream {
-                            node: id,
-                            name,
-                            pid,
-                            capture: class == "Stream/Input/Audio",
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            "PipeWire:Interface:Link" => {
-                if let (Some(from), Some(to)) = (number("link.output.node"), number("link.input.node"))
-                {
-                    graph.links.insert((from as u32, to as u32));
-                }
-            }
-            "PipeWire:Interface:Core" => graph.core = object.pointer("/info/cookie").and_then(|v| v.as_u64()),
-            "PipeWire:Interface:Client" => {
-                if let Some(pid) = number("application.process.id") {
-                    clients.insert(id, pid as i32);
-                }
-            }
-            _ => {}
-        }
-    }
-    // Last, as a client may come after its streams.
-    for (stream, client) in of_client {
-        graph.streams[stream].pid = clients.get(&client).copied();
-    }
-    Ok(graph)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spatiand_pipewire::made_up::{PipeWire, LONG};
+    use spatiand_pipewire::{position, Node, Wish};
 
-    const DUMP: &str = r#"[
-      { "id": 111, "type": "PipeWire:Interface:Node",
-        "info": { "props": { "media.class": "Audio/Sink", "node.name": "spatiand-host.firestorm",
-                             "object.serial": 450 } } },
-      { "id": 56, "type": "PipeWire:Interface:Node",
-        "info": { "props": { "media.class": "Audio/Sink", "node.name": "alsa_output.line",
-                             "object.serial": 20 } } },
-      { "id": 96, "type": "PipeWire:Interface:Node",
-        "info": { "props": { "media.class": "Audio/Source", "node.name": "spatiand-host.microphone",
-                             "object.serial": 470 } } },
-      { "id": 80, "type": "PipeWire:Interface:Node",
-        "info": { "props": { "media.class": "Stream/Output/Audio", "node.name": "Firestorm",
-                             "application.process.id": "4242" } } },
-      { "id": 81, "type": "PipeWire:Interface:Node",
-        "info": { "props": { "media.class": "Stream/Input/Audio", "node.name": "Firestorm voice",
-                             "application.process.id": 4242 } } },
-      { "id": 900, "type": "PipeWire:Interface:Link",
-        "info": { "props": { "link.output.node": 80, "link.input.node": 56 } } }
-    ]"#;
+    fn node(says: &[(&str, &str)]) -> Node {
+        Node { properties: says.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(), ..Node::default() }
+    }
+
+    /// Two streams of one process, one playing and one recording, both somewhere else than they belong.
+    fn graph() -> Graph {
+        let mut graph = Graph { cookie: 1, ..Graph::default() };
+        graph.nodes = [
+            (111, node(&[("media.class", "Audio/Sink"), ("node.name", "spatiand-host.firestorm"), ("object.serial", "450")])),
+            (56, node(&[("media.class", "Audio/Sink"), ("node.name", "alsa_output.line"), ("object.serial", "20")])),
+            (57, node(&[("media.class", "Audio/Source"), ("node.name", "alsa_input.line"), ("object.serial", "21")])),
+            (96, node(&[("media.class", "Audio/Source"), ("node.name", "spatiand-host.microphone"), ("object.serial", "470")])),
+            (80, node(&[("media.class", "Stream/Output/Audio"), ("node.name", "Firestorm"), ("application.process.id", "4242")])),
+            (81, node(&[("media.class", "Stream/Input/Audio"), ("node.name", "Firestorm voice"), ("application.process.id", "4242")])),
+        ]
+        .into();
+        graph.links = [(900, (80, 56)), (901, (57, 81))].into();
+        graph
+    }
 
     fn wiring() -> Wiring {
         Wiring {
-            sinks: [("firestorm".to_string(), "spatiand-host.firestorm".to_string())]
-                .into_iter()
-                .collect(),
+            sinks: [("firestorm".to_string(), "spatiand-host.firestorm".to_string())].into(),
             source: Some("spatiand-host.microphone".into()),
-            apps: [(4242, "firestorm".to_string())].into_iter().collect(),
+            apps: [(4242, "firestorm".to_string())].into(),
+        }
+    }
+
+    /// A watch, what it says, and the time there is to it.
+    struct Looks {
+        watch: Watch,
+        said: Receiver<Word>,
+        now: Instant,
+    }
+
+    impl Looks {
+        fn with(wiring: Wiring) -> Looks {
+            let (say, said) = std::sync::mpsc::channel();
+            Looks { watch: Watch::new(Arc::new(Mutex::new(wiring)), say), said, now: Instant::now() }
+        }
+
+        /// Told of this after so many milliseconds: what it moves where, and in how many it wants to be told again.
+        fn told(&mut self, graph: Option<&Graph>, after: u64) -> (Vec<(u32, u64)>, Option<u64>) {
+            self.now += Duration::from_millis(after);
+            let mut moved = Vec::new();
+            let again = self.watch.look(graph, self.now, |stream, to| {
+                moved.push((stream, to));
+                true
+            });
+            (moved, again.map(|again| again.as_millis() as u64))
+        }
+
+        fn said(&self) -> Vec<Word> {
+            self.said.try_iter().collect()
         }
     }
 
     #[test]
-    fn a_dump_yields_devices_streams_and_links() {
-        let graph = parse(DUMP).expect("readable");
-        assert_eq!(graph.serials.get("spatiand-host.firestorm"), Some(&450));
-        assert_eq!(graph.serials.get("spatiand-host.microphone"), Some(&470));
-        assert_eq!(graph.streams.len(), 2);
-        assert!(graph.streams.iter().any(|s| s.node == 81 && s.capture));
-        // A process id that came as a string is a process id.
-        assert_eq!(graph.streams[0].pid, Some(4242));
-        assert!(graph.linked_to(80, 56));
-        assert!(!graph.linked_to(80, 111));
-    }
-
-    /// What [`act`] says, and what it moves where.
-    fn acted(graph: &Graph, wiring: &Wiring, tried: &mut HashMap<u32, (u64, u8)>) -> (bool, Vec<(u32, u64)>) {
-        let mut moved = Vec::new();
-        let recording = act(graph, wiring, tried, |stream, to| moved.push((stream, to)));
-        (recording, moved)
-    }
-
-    #[test]
-    fn a_stream_in_the_wrong_place_is_moved_and_recording_is_noticed() {
-        let graph = parse(DUMP).expect("readable");
-        // Both streams are somewhere other than where they belong, so both are moved -- and
-        // the capture one means the buddy's microphone is wanted.
-        assert_eq!(acted(&graph, &wiring(), &mut HashMap::new()), (true, vec![(80, 450), (81, 470)]));
+    fn a_stream_in_the_wrong_place_is_moved_at_once_and_recording_is_noticed() {
+        // Both streams are somewhere other than where they belong, so both are moved -- and the
+        // capture one means the buddy's microphone is wanted.
+        let mut looks = Looks::with(wiring());
+        assert_eq!(looks.told(Some(&graph()), 0), (vec![(80, 450), (81, 470)], Some(1000)));
+        assert_eq!(looks.said(), [Word::Met, Word::Recording(true)]);
+        // Said once, and again when it is over.
+        let mut without = graph();
+        without.nodes.remove(&81);
+        looks.told(Some(&graph()), 100);
+        assert_eq!(looks.said(), []);
+        looks.told(Some(&without), 100);
+        assert_eq!(looks.said(), [Word::Recording(false)]);
     }
 
     #[test]
     fn a_stream_that_names_only_its_client_is_that_clients() {
         // As OpenAL Soft's are, the client after the stream.
-        let text = DUMP
-            .replace(r#""application.process.id": "4242" } } },"#, r#""client.id": 66 } } },"#)
-            .replace(
-                r#"{ "id": 900,"#,
-                r#"{ "id": 66, "type": "PipeWire:Interface:Client",
-                     "info": { "props": { "application.process.id": 4242, "pipewire.sec.pid": 4242 } } },
-                   { "id": 900,"#,
-            );
-        let graph = parse(&text).expect("readable");
-        let stream = graph.streams.iter().find(|s| s.node == 80).expect("the stream");
-        assert_eq!(stream.pid, Some(4242));
-        let (_, moved) = acted(&graph, &wiring(), &mut HashMap::new());
-        assert!(moved.contains(&(80, 450)), "moved to its application's sink: {moved:?}");
+        let mut graph = graph();
+        let stream = graph.nodes.get_mut(&80).expect("it is there");
+        stream.properties.remove("application.process.id");
+        stream.properties.insert("client.id".into(), "66".into());
+        let mut looks = Looks::with(wiring());
+        assert_eq!(looks.told(Some(&graph), 0).0, [(81, 470)]);
+        graph.clients.insert(66, [("application.process.id".to_string(), "4242".to_string())].into());
+        assert_eq!(looks.told(Some(&graph), 1).0, [(80, 450)]);
     }
 
     #[test]
     fn a_stream_already_in_the_right_place_is_left_alone() {
-        let text = DUMP.replace("\"link.input.node\": 56", "\"link.input.node\": 111");
-        let graph = parse(&text).expect("readable");
-        assert_eq!(acted(&graph, &wiring(), &mut HashMap::new()), (true, vec![(81, 470)]));
+        let mut graph = graph();
+        graph.links = [(900, (80, 111)), (901, (96, 81))].into();
+        assert_eq!(Looks::with(wiring()).told(Some(&graph), 0), (vec![], None));
+    }
+
+    #[test]
+    fn a_stream_that_has_just_begun_is_given_time_to_come_where_it_belongs() {
+        // It is in the graph before it is joined to anything, and asks for the right device itself as a rule.
+        let mut begins = graph();
+        begins.links.clear();
+        let mut looks = Looks::with(wiring());
+        assert_eq!(looks.told(Some(&begins), 0), (vec![], Some(1000)));
+        // That it records is no less so.
+        assert_eq!(looks.said(), [Word::Met, Word::Recording(true)]);
+        begins.links.insert(900, (80, 111));
+        assert_eq!(looks.told(Some(&begins), 5), (vec![], Some(995)));
+        // One that comes nowhere is moved, and one that comes elsewhere at once.
+        assert_eq!(looks.told(Some(&begins), 995).0, [(81, 470)]);
+        begins.links.insert(900, (80, 56));
+        assert_eq!(looks.told(Some(&begins), 1).0, [(80, 450)]);
     }
 
     #[test]
     fn a_stream_that_will_not_move_is_given_up_on() {
-        let graph = parse(DUMP).expect("readable");
-        let mut tried = HashMap::new();
-        let moved: Vec<_> = (0..ATTEMPTS + 2).flat_map(|_| acted(&graph, &wiring(), &mut tried).1).collect();
-        assert_eq!(moved.iter().filter(|(stream, _)| *stream == 80).count(), usize::from(ATTEMPTS));
+        let mut looks = Looks::with(wiring());
+        let graph = graph();
+        let mut moved = 0;
+        // The graph changes all the time for other reasons, and that is no reason to move it again sooner.
+        for _ in 0..100 {
+            moved += looks.told(Some(&graph), 100).0.iter().filter(|(stream, _)| *stream == 80).count();
+        }
+        assert_eq!(moved, usize::from(ATTEMPTS));
+        assert_eq!(looks.told(Some(&graph), 100), (vec![], None), "nothing is waited for any more");
+        // Its device was made again, and is another.
+        let mut again = graph.clone();
+        again.nodes.get_mut(&111).expect("it is there").properties.insert("object.serial".into(), "500".into());
+        assert_eq!(looks.told(Some(&again), 100).0, [(80, 500)]);
+    }
+
+    #[test]
+    fn a_stream_is_moved_once_there_is_somebody_to_ask() {
+        let mut looks = Looks::with(wiring());
+        assert_eq!(looks.watch.look(Some(&graph()), looks.now, |_, _| false), None);
+        // The session manager comes a moment after PipeWire.
+        assert_eq!(looks.told(Some(&graph()), 20).0, [(80, 450), (81, 470)]);
     }
 
     #[test]
     fn each_pipewire_that_is_met_is_told_of_once() {
-        let of = |core| Ok(Graph { core: Some(core), ..parse(DUMP).expect("readable") });
-        let none = || Err("pw-dump: exit status: 255".to_string());
-        // The host is started before it. It goes and comes back, as another. It is restarted between
-        // two looks. And it cannot be read once, though it is the same.
-        let mut looks = vec![none(), of(1), of(1), none(), none(), of(2), of(3), of(3), none(), of(3)].into_iter();
-        let (wire, wiring_is) = std::sync::mpsc::channel();
-        let (say, said) = std::sync::mpsc::channel();
-        wire.send(wiring()).expect("it is held here");
-        let mut wire = Some(wire);
+        let of = |cookie| Graph { cookie, ..graph() };
+        let mut looks = Looks::with(wiring());
         let mut moved = 0;
-        let look = || {
-            looks.next().unwrap_or_else(|| {
-                wire = None;
-                none()
-            })
-        };
-        watch(&wiring_is, &say, Duration::ZERO, look, |_, _| moved += 1);
-        let met = said.try_iter().filter(|word| *word == Word::Met).count();
-        assert_eq!(met, 4);
-        // Two streams in the wrong place at each of six looks: what was tried in one PipeWire is
-        // nothing to the next, where the same number is another stream's.
-        assert_eq!(moved, 12);
-    }
-
-    #[test]
-    fn which_pipewire_it_is_is_read() {
-        let core = r#"{ "id": 0, "type": "PipeWire:Interface:Core", "info": { "cookie": 2438538335, "name": "pipewire-0", "props": {} } }, "#;
-        assert_eq!(parse(&DUMP.replacen("[", &format!("[{core}"), 1)).expect("readable").core, Some(2438538335));
-        assert_eq!(parse(DUMP).expect("readable").core, None);
+        // The host is started before it. It goes and comes back, as another. Then it is restarted.
+        for told in [None, Some(of(1)), Some(of(1)), None, Some(of(2)), None, Some(of(3)), Some(of(3))] {
+            moved += looks.told(told.as_ref(), 100).0.len();
+        }
+        let said = looks.said();
+        assert_eq!(said.iter().filter(|word| **word == Word::Met).count(), 3);
+        // Nothing records where there is no PipeWire.
+        assert_eq!(said.iter().filter(|word| **word == Word::Recording(false)).count(), 2);
+        // What was tried in one PipeWire is nothing to the next, where the same number is another stream's.
+        assert_eq!(moved, 6);
     }
 
     #[test]
     fn nothing_of_anybody_elses_is_touched() {
         // A stream whose process the host never started belongs to whoever is using this
         // computer, and moving their music into a headset in another room would be rude.
-        let graph = parse(DUMP).expect("readable");
-        let theirs = Wiring {
-            apps: HashMap::new(),
-            ..wiring()
+        let mut looks = Looks::with(Wiring { apps: HashMap::new(), ..wiring() });
+        assert_eq!(looks.told(Some(&graph()), 0), (vec![], None));
+        assert_eq!(looks.said(), [Word::Met]);
+    }
+
+    #[test]
+    fn that_an_application_records_is_heard_as_it_begins() {
+        let Some(mut made) = PipeWire::made_up() else { return };
+        let router = Router::over(made.options());
+        let me = std::process::id() as i32;
+        let until = |word: Word| {
+            let end = Instant::now() + LONG;
+            while !router.poll().contains(&word) {
+                assert!(Instant::now() < end, "never said: {word:?}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Instant::now()
         };
-        assert_eq!(acted(&graph, &theirs, &mut HashMap::new()), (false, vec![]));
+        until(Word::Met);
+        router.wire(Wiring { apps: [(me, "dictation".to_string())].into(), ..wiring() });
+        let app = Client::start(made.options()).expect("a thread");
+        let wish = Wish { name: "dictates", properties: &[("media.class", "Stream/Input/Audio"), ("node.name", "dictates")], rate: 16_000, positions: &[position::MONO] };
+        // The first takes as long as its connection.
+        drop(app.records::<i16>(&wish, |_| {}, |_| {}));
+        for _ in 0..5 {
+            let began = Instant::now();
+            let recording = app.records::<i16>(&wish, |_| {}, |_| {});
+            let took = until(Word::Recording(true)) - began;
+            assert!(took < Duration::from_millis(500), "{took:?}");
+            drop(recording);
+            until(Word::Recording(false));
+        }
+        let _recording = app.records::<i16>(&wish, |_| {}, |_| {});
+        until(Word::Recording(true));
+        made.stop();
+        until(Word::Recording(false));
+        made.start();
+        until(Word::Recording(true));
     }
 }

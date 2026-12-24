@@ -165,11 +165,11 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     micdictate  the room's own dictation records: the assistant is told that dictation has the
               microphone, as when another application records -- not listening, and what is heard
               meanwhile (SPATIPAL_TEST_HEARD) not taken; after, listening and taking it again
-    michost   an application on a host records (a real spatiand-host of the test's own; its sound
-              graph, pw-dump, and the device's capture, pw-record, stood in for): the host asks for
-              the buddy's microphone and the assistant is told the host has it, by its name; the
-              same as for dictation, until the host withdraws, and again until its link goes. The
-              host's own, with no PipeWire to make it in, is tried once each time the device sends
+    michost   an application on a host records (a real spatiand-host of the test's own, with a made-up
+              PipeWire of its own, no sound card in it; the device's capture, pw-record, is stood in
+              for): the host asks for the buddy's microphone and the assistant is told the host has
+              it, by its name; the same as for dictation, until the host withdraws, and again until
+              its link goes. The host's own is made once
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
               answered and kept by the host; a second device shown the conversation and going
@@ -4598,10 +4598,10 @@ def main():
     # voice chat on the Linux host --: the host asks for the buddy's microphone, the room sends it,
     # and the assistant is told the host has it, by the host's name, as when another application
     # records; when the host withdraws, and when its link goes, it is the assistant's again. A real
-    # spatiand-host of the test's own starts a made-up window; what stands in is only the sound
-    # graph its router reads (`pw-dump`: a recording stream of the application it started, or
-    # nothing) and the device's capture (`pw-record`: a room's quiet). A scratch session has no
-    # PipeWire, and this machine's microphone is never opened.
+    # spatiand-host of the test's own starts a made-up window, in a PipeWire of the test's own
+    # (crates/spatiand-pipewire/made-up.conf: no sound card, no session manager), where a recording
+    # begins that says it is that window's process's. What stands in is only the device's capture
+    # (`pw-record`: a room's quiet), and this machine's microphone is never opened.
     if want("michost"):
         name, host = "michost", "michost-h"
         port = next(ports)
@@ -4611,15 +4611,7 @@ def main():
         open(os.path.join(catalogue, "apps.toml"), "w").write(
             f'[[app]]\nid = "sightplain"\nname = "Sight plain"\nexec = "{target}/examples/sight-probe"\nargs = ["plain"]\n')
         stand_ins = os.path.join(work, name, "stand-ins")
-        os.makedirs(os.path.join(stand_ins, "host"), exist_ok=True)
         os.makedirs(os.path.join(stand_ins, "device"), exist_ok=True)
-        graph = os.path.join(stand_ins, "graph.json")
-        open(graph, "w").write("[]")
-        open(os.path.join(stand_ins, "host", "pw-dump"), "w").write(f'#!/bin/sh\ncat "{graph}"\n')
-        # The host's own microphone is the real pw-cat, which finds no PipeWire: a line for each start
-        # (and none for when it is only asked what it knows).
-        made = os.path.join(stand_ins, "made")
-        open(os.path.join(stand_ins, "host", "pw-cat"), "w").write(f'#!/bin/sh\ncase "$*" in *--version) ;; *) echo >> "{made}";; esac\nexec /usr/bin/pw-cat "$@"\n')
         open(os.path.join(stand_ins, "device", "pw-record"), "w").write(
             "#!/usr/bin/env python3\n# A room's quiet, 16 kHz mono 16-bit, in real time: what the device's microphone would give.\n"
             "# Asked for its version, with the options the room means to use, it knows them.\n"
@@ -4627,15 +4619,20 @@ def main():
             "out, due = sys.stdout.buffer, time.time()\nwhile True:\n"
             "    out.write(struct.pack('<160h', *[random.randint(-40, 40) for _ in range(160)]))\n    out.flush()\n"
             "    due += 0.01\n    time.sleep(max(0.0, due - time.time()))\n")
-        for tool in ("host/pw-dump", "host/pw-cat", "device/pw-record"):
-            os.chmod(os.path.join(stand_ins, tool), 0o755)
-        hosts[host]["env"]["PATH"] = os.path.join(stand_ins, "host") + ":" + os.environ.get("PATH", "")
+        os.chmod(os.path.join(stand_ins, "device", "pw-record"), 0o755)
+        sound = {}
+
+        def in_its_sound(what, *command):
+            """Start a program that finds the host's own PipeWire, or is it."""
+            os.makedirs(hosts[host]["env"]["XDG_RUNTIME_DIR"], mode=0o700, exist_ok=True)
+            sound[what] = subprocess.Popen(command, env=hosts[host]["env"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            atexit.register(end, sound[what])
         quietly = quiet(os.path.join(work, "michost-quiet.wav"), 2)
         pipe = heard_pipe(name)
         hostname = open("/proc/sys/kernel/hostname").read().strip()
 
         def recording(on):
-            """The host's application records from its microphone, or not: as its sound graph says."""
+            """The host's application records from its microphone, or not: as the recording says whose it is."""
             pid = None
             until = time.time() + 30
             while on and pid is None and time.time() < until:
@@ -4648,9 +4645,10 @@ def main():
                     if b"examples/sight-probe" in command and f"HOME={hosts[host]['env']['HOME']}".encode() in environment:
                         pid = int(each)
                 time.sleep(0.5)
-            nodes = [{"id": 901, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Input/Audio", "node.name": "made-up-recorder", "application.process.id": pid}}}] if pid else []
-            open(graph + ".new", "w").write(json.dumps(nodes))
-            os.replace(graph + ".new", graph)
+            if pid:
+                in_its_sound("recording", "pw-record", "-P", f"{{ node.name = made-up-recorder application.process.id = {pid} }}", "-")
+            elif not on:
+                end(sound.pop("recording"))
             return pid
 
         def host_records(c):
@@ -4676,10 +4674,6 @@ def main():
                 time.sleep(0.5)
             recording(True)
             if log_has(c["pal_log"], "in another application's use: not listening", times=2, seconds=40):
-                # The host tries its own microphone when the first piece of this second sending
-                # reaches it, and is stopped next: on a busy machine that was before the piece was
-                # there, and three tries were counted where four are looked for. Waited for.
-                log_has(made, "\n", times=4, seconds=20)
                 c["host_stopped"] = time.time()
                 stop_host(host)
         for picture in ("busy", "free"):
@@ -4687,6 +4681,7 @@ def main():
                 os.remove(p(name, picture))
         try:
             device(name, [host])
+            in_its_sound("pipewire", "pipewire", "-c", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "crates/spatiand-pipewire/made-up.conf"))
             start_host(host)
             time.sleep(2)
             steps = start + ["wait:24", "window:Spati", f"dump:{p(name, 'busy')}", "wait:12", "window:Spati", f"dump:{p(name, 'free')}", "wait:30"]
@@ -4696,20 +4691,17 @@ def main():
                              "SPATIAND_LISTEN_WAV": quietly, "PATH": os.path.join(stand_ins, "device") + ":" + os.environ.get("PATH", "")})
         finally:
             stop_host(host)
+            for program in sound.values():
+                end(program)
         r = results[name]
         room, window = mic_said(name)
         # (The router's words; its microphone's own come too, and are looked at below.)
         asked = [l.split("microphone: ", 1)[1][:40] for l in host_log(host).splitlines() if "microphone: an application here is listening" in l or "microphone: nothing here is listening" in l]
         check(f"michost: the host's application recorded (pid {r['context'].get('recorder')}), and the host asked for the buddy's microphone, withdrew and asked again ({asked})",
               bool(r["context"].get("recorder")) and len(asked) == 3 and "an application" in asked[0] and "nothing" in asked[1] and "an application" in asked[2])
-        # With no PipeWire to make its microphone in, it is tried as the host starts, as the graph is
-        # read for the first time (the stand-in's always can be) and each time the session starts to
-        # send, which it does twice; why it cannot be is said once, and never that it is.
         own = [l.split("microphone: ", 1)[1] for l in host_log(host).splitlines() if "microphone: " in l]
-        why = [l for l in own if "nothing here can be spoken into" in l]
-        tries = len(open(made).read())
-        check(f"michost: the host tried to make its own microphone, with no PipeWire to make it in, {tries} times, and said why once ({len(own)} lines of it: {why[:2]})",
-              tries == 4 and len(why) == 1 and "pw-cat ended (exit status: 1): " in why[0] and not any(w in l for l in own for w in ("one recording device", "stopped listening")))
+        check(f"michost: the host made its own microphone, once, and it was there throughout ({own})",
+              len([l for l in own if "one recording device" in l]) == 1 and not any(w in l for l in own for w in ("nothing here can be spoken into", "stopped listening")))
         check(f"michost: the room sent it ({[l.split('remote: ', 1)[1] for l in r['room'].splitlines() if 'remote: ' in l and 'microphone' in l][:4]})",
               len([l for l in r["room"].splitlines() if "remote: sending the microphone" in l]) == 2)
         check(f"michost: the assistant was told the host has it, by its name, and that it is its own again, twice ({room})",

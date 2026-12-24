@@ -567,8 +567,9 @@ fn run_host(
         notifications::start_watching();
     }
     // Watches the audio graph: it puts an application's sound in the right sink even when the
-    // application picked its own device, and notices when one of them wants a microphone.
-    let router = route::Router::start();
+    // application picked its own device, and notices when one of them wants a microphone. Not on
+    // a machine that shows no applications, as below.
+    let router = renderer.is_some().then(route::Router::start);
     // Created before any application is, because a program reads the list of joysticks once.
     // Neither on a machine that shows no applications: a gamepad and a microphone nothing uses.
     let mut pads = if renderer.is_some() { pad::Pads::start() } else { pad::Pads::none() };
@@ -957,9 +958,11 @@ fn run_host(
         };
         if now_wiring != wiring {
             wiring = now_wiring.clone();
-            router.wire(now_wiring);
+            if let Some(router) = &router {
+                router.wire(now_wiring);
+            }
         }
-        for word in router.poll() {
+        for word in router.iter().flat_map(route::Router::poll) {
             match word {
                 // What could not be made without it is tried once more.
                 route::Word::Met => {
@@ -1612,8 +1615,8 @@ fn something_has_ended() -> bool {
 /// Collect those of `children` that have ended: which, and how, as `waitpid` says it.
 ///
 /// **Those and no other.** What a thread of this program starts and waits for -- the microphone's
-/// source, the router's look at the audio graph -- is that thread's to collect: when the loop took
-/// whatever had ended, the thread was told "No child processes", and never how it had.
+/// source, for one -- is that thread's to collect: when the loop took whatever had ended, the thread
+/// was told "No child processes", and never how it had.
 fn collect(children: impl IntoIterator<Item = i32>) -> Vec<(i32, i32)> {
     let ended = |child| {
         let mut status = 0;
@@ -1652,12 +1655,14 @@ fn check() {
         );
         println!(
             "  their sound, and the microphone:    {}",
-            if !(found("pw-record") && found("pw-cat") && found("pw-dump")) {
-                "no -- PipeWire's pw-record, pw-cat and pw-dump are not all installed"
+            if let Err(why) = spatiand_pipewire::usable() {
+                format!("no -- PipeWire's library is not here: {why}")
+            } else if !(found("pw-record") && found("pw-cat")) {
+                "no -- PipeWire's pw-record and pw-cat are not both installed".into()
             } else if !spatiand_platform::pipewire::knows("pw-cat", &["-P", "{}"]).unwrap_or(false) {
-                "no -- this PipeWire is too old, 0.3.52 is the first that can"
+                "no -- this PipeWire is too old, 0.3.52 is the first that can".into()
             } else {
-                "yes"
+                "yes".to_string()
             }
         );
         let uinput = std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok();

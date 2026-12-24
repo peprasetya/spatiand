@@ -23,9 +23,8 @@ spatiand-platform = { path = "../spatiand-platform" }
 # The gamepad applications here are played with: the same device the session makes locally.
 spatiand-pad = { path = "../spatiand-pad" }
 serde.workspace = true
-# Only to read what `pw-dump` prints; see `route`. Pure Rust, so it costs the machine
-# this runs on nothing and the tarball a few kilobytes.
-serde_json = "1"
+# The audio graph; see `route`. PipeWire's library is loaded when it runs, where there is one.
+spatiand-pipewire = { path = "../spatiand-pipewire" }
 toml.workspace = true
 log.workspace = true
 env_logger.workspace = true
@@ -53,3 +52,6 @@ features = [
     # being so: built in one go with the host, the room was given the host's feature.
     "xwayland",
 ]
+
+[dev-dependencies]
+spatiand-pipewire = { path = "../spatiand-pipewire", features = ["made-up"] }
