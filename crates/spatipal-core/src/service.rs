@@ -3046,7 +3046,9 @@ mod tests {
         assert_eq!(done, "Ten past nine.");
         // Nothing of what was said in it before is anywhere again, nor given to the model; the
         // phone's question goes on as a conversation of its own, titled by its words.
-        let back: Vec<Chat> = store::chats().into_iter().filter(|c| c.said.iter().any(|s| s.text.contains("plan my trip"))).collect();
+        // (By its id or its answer: the topics of the tests of routing, in the same folder, begin
+        // with the same words.)
+        let back: Vec<Chat> = store::chats().into_iter().filter(|c| c.said.iter().any(|s| s.text == "Kyoto in April." || (c.id == chat.id && s.text.contains("plan my trip")))).collect();
         assert!(back.is_empty(), "the deleted chat came back: {back:?}");
         let asked = heard.lock().unwrap().iter().filter(|h| h.body.contains("what time is it now please")).map(|h| h.body.contains("plan my trip")).collect::<Vec<_>>();
         assert!(!asked.is_empty() && !asked.iter().any(|with| *with), "the model was given the deleted chat");
