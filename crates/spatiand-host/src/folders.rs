@@ -1,5 +1,5 @@
 //! **What happens in folders, as the system tells it** (inotify), for whoever sleeps to be woken by: that a
-//! bus's socket is made (`bus`), and a desktop's display (`displays`).
+//! bus's socket is made (`bus`), and a desktop's display (`displays`), and that the GPU is lent (`nodes`).
 //!
 //! **One instance for all of them, and kept from the first on.** The system lets an account have 128
 //! (`fs.inotify.max_user_instances`), for all its programs, and tells nobody when one is free again. When each
@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// This host's.
@@ -102,6 +102,20 @@ impl Folders {
         self.either.as_raw_fd()
     }
 
+    /// Watch every folder on the way to `path`, from the root on, for these `events`: one that is not there yet is told
+    /// of by the one before it. Each name that is on that way, with the number of the folder that it is in.
+    pub fn watch_the_way_to(&self, path: &Path, events: u32) -> Vec<(i32, OsString)> {
+        let (mut folder, mut names) = (PathBuf::new(), Vec::new());
+        for name in path.components() {
+            // (The first is in none.) Each before the next is looked at, so that nothing falls between.
+            if let Some(number) = self.watch(&folder, events) {
+                names.push((number, name.as_os_str().to_os_string()));
+            }
+            folder.push(name);
+        }
+        names
+    }
+
     /// Be told of these `events` in a folder, and of its own end. The number it is told of by, if there is
     /// such a folder.
     pub fn watch(&self, folder: &Path, events: u32) -> Option<i32> {
@@ -135,6 +149,12 @@ impl Folders {
         for (folder, what, name) in its {
             told(folder, what, &name);
         }
+    }
+}
+
+impl AsFd for Folders {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.either.as_fd()
     }
 }
 

@@ -2,7 +2,7 @@
 """A host application's sound on the device, and the device's microphone in an application on the host,
 as they are really heard: the gaps in them, how much is missing, and how late they are.
 
-    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [away] [sizes] [display] [--links cable,wireless,stalls]
+    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [away] [sizes] [display] [lent] [--links cable,wireless,stalls]
                               [--seconds 20] [--late MS] [--film] [--show] [--keep] [--old <folder>]
 
 The folder holds `spatiand` (the room) and `spatiand-host`, of a debug or a release build: here
@@ -66,6 +66,11 @@ What it prints, a row for each link:
                as the host ends, and whether it leaves alone a number on which somebody listens and which has
                no lock, as a desktop's X server started with -displayfd leaves none. It has no link, and
                takes some seconds
+
+    lent       a host that starts before its account may use the GPU, as one that the login itself starts does,
+               and then may: what it says it can do, what `--check` says of it, and whether it shows its
+               applications then, as the same process. The GPU's node is a file here that may not be
+               opened, and then a link to the real one. No link to a device; some seconds
 
     graph      how long after the device has an output, which it had not as an application began to play,
                that is heard; how long after somebody took the host's microphone out of the graph it is
@@ -138,7 +143,7 @@ def asked(args):
     a = p.parse_intermixed_args(args)
     a.links, a.what = a.links.split(","), a.what or ["sound", "voice"]
     a.old = os.path.realpath(a.old) if a.old else ""
-    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph", "away", "sizes", "display"}:
+    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph", "away", "sizes", "display", "lent"}:
         p.error("there is no `%s`" % unknown)
     return a
 
@@ -1258,6 +1263,49 @@ class Rig:
         row("a host after that server is gone", there, sorted(there) == ["/tmp/.X0-lock", sockets + "/X0"])
         return good
 
+    def lent(self):
+        """A host that starts without the GPU, which its account is lent then."""
+        good = True
+
+        def row(what, is_, ok):
+            nonlocal good
+            good &= bool(ok)
+            say("%-34s| %s%s" % (what, is_, "" if ok else "   NOT SO"))
+
+        def says():
+            check = self.host.tell(self.server, "--check")
+            return self.ask("pictures"), next((line.strip() for line in check.splitlines() if "applications shown" in line), check)
+
+        self.hosting.terminate()
+        self.hosting.wait()
+        os.makedirs("/tmp/lent/dri")
+        node = "/tmp/lent/dri/renderD128"
+        os.close(os.open(node, os.O_CREAT, 0))
+        after = os.path.getsize(self.host.log)
+        self.hosting = self.host.start(self.server, "--port", str(PORT), log=self.host.log, SPATIAND_RENDER_NODE=node)
+        told(self.host.log, "cannot show applications", after)
+        time.sleep(2)
+        shows, check = says()
+        row("a host starts, the GPU not lent", shows, shows.startswith("pictures no") and "may not use its GPU" in shows)
+        row("--check where that is lent now", check, "not by the host that is running here" in check)
+        after = os.path.getsize(self.host.log)
+        os.symlink("/dev/dri/renderD128", node + "-")
+        lent = time.monotonic()
+        os.rename(node + "-", node)
+        try:
+            shown = told(self.host.log, "X server ready on :", after, 10) - lent
+            time.sleep(1)
+        except SystemExit:
+            shown = None
+        shows, check = says()
+        row("it is lent", "%s%s" % (shows, "" if shown is None else ", %.1f s after" % shown), shown is not None and shows.startswith("pictures yes"))
+        row("--check", check, ": yes" in check.replace("  ", " "))
+        name = open("/proc/%d/comm" % self.hosting.pid).read().strip()
+        row("which host that is", "%s, %s" % ("the same process" if self.hosting.poll() is None else "another", name), self.hosting.poll() is None and name == "spatiand-host")
+        started = self.ask("launch plays")
+        row("an application is started there", started, started.startswith("launched"))
+        return good
+
     def graph(self):
         """What the two do with their PipeWire's graph. After the first of it no device is joined to the host."""
         good = self.none_yet()
@@ -1350,6 +1398,9 @@ def inside(work, a):
         if "display" in a["what"]:
             say("The host's own X server")
             good &= rig.display()
+        if "lent" in a["what"]:
+            say("A host that the GPU is lent to after it has started")
+            good &= rig.lent()
         if "graph" in a["what"]:
             say("The two and their PipeWire's graph")
             good &= rig.graph()

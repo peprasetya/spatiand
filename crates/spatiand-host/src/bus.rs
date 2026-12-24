@@ -25,7 +25,7 @@
 //! ([`Door`]).
 
 use std::collections::VecDeque;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -755,18 +755,7 @@ impl Appearing {
             return Ok(None);
         }
         let folders = Folders::new()?;
-        let mut looked_for = Vec::new();
-        for path in paths {
-            // From the root on, each before the next is looked at: one that is not there yet is told of by
-            // the one before it. (The first is in none.)
-            let mut folder = PathBuf::new();
-            for name in path.components() {
-                if let Some(number) = folders.watch(&folder, libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ATTRIB) {
-                    looked_for.push((number, name.as_os_str().to_os_string()));
-                }
-                folder.push(name);
-            }
-        }
+        let looked_for = paths.iter().flat_map(|path| folders.watch_the_way_to(path, libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ATTRIB)).collect();
         Ok(Some(Appearing { folders, looked_for }))
     }
 

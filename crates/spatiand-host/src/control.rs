@@ -23,6 +23,10 @@
 //! → launch chrome                   start a catalogue entry, as the headset would
 //! ← launched chrome | failed <why>
 //!
+//! → pictures                        whether it shows applications
+//! ← pictures yes <as what>          (what `--check` asks: one that began without the GPU does not)
+//! ← pictures no <why>
+//!
 //! → list                            what is open
 //! ← window 3 chrome <title>         one line each, then
 //! ← end
@@ -132,6 +136,8 @@ pub enum Asked {
     /// Start this catalogue entry, exactly as if the headset had asked. What the settings
     /// app's Open button sends.
     Launch { client: u64, app: String },
+    /// Whether this host shows applications, or why not.
+    Pictures { client: u64 },
     /// What is open, one line per window.
     List { client: u64 },
     /// What runs here for the applications, one line per process. `here`: every process there is.
@@ -568,6 +574,7 @@ fn question(client: u64, process: Option<i32>, word: &str, rest: &str) -> Option
     Some(Ok(match word {
         "pair" => Asked::Pair { client },
         "launch" if !rest.is_empty() => Asked::Launch { client, app: rest.to_string() },
+        "pictures" => Asked::Pictures { client },
         "list" => Asked::List { client },
         "close" => Asked::Close { client, window: rest.parse().ok()? },
         "kill" if !rest.is_empty() => Asked::Kill { client, app: rest.to_string() },
@@ -645,6 +652,30 @@ fn parse_input(rest: &str) -> Result<(u32, spatiand_stream::Input), String> {
         other => return Err(format!("unknown input {other:?}")),
     };
     Ok((window, input))
+}
+
+/// Whether the host that is running shows applications, and as what they are sent, or why it does not. `None`: no host is
+/// running, or one that does not know the question.
+pub fn shown_by_the_running_host() -> Option<Result<String, String>> {
+    asked_whether_it_shows(UnixStream::connect(path()).ok()?)
+}
+
+fn asked_whether_it_shows(stream: UnixStream) -> Option<Result<String, String>> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let mut writer = stream.try_clone().ok()?;
+    // Whoever does not know the first says nothing to it, and answers the second.
+    writeln!(writer, "pictures\nlist").ok()?;
+    for line in BufReader::new(stream).lines() {
+        let line = line.ok()?;
+        if let Some(as_what) = line.strip_prefix("pictures yes") {
+            return Some(Ok(as_what.trim().into()));
+        } else if let Some(why) = line.strip_prefix("pictures no") {
+            return Some(Err(why.trim().into()));
+        } else if line == "end" {
+            break;
+        }
+    }
+    None
 }
 
 /// `spatiand-host --pair` against a host that is already running.
@@ -746,6 +777,26 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(20), "{what}");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// **What `--check` asks a host that is running**: one that shows applications, one that does not, and one from before
+    /// the question, which says nothing to it.
+    #[test]
+    fn a_running_host_says_whether_it_shows_applications() {
+        for (said, is) in [
+            ("pictures yes HEVC\nend\n", Some(Ok("HEVC".to_string()))),
+            ("pictures no this account may not use its GPU\nend\n", Some(Err("this account may not use its GPU".to_string()))),
+            ("window 1 chrome pictures no\nend\n", None),
+            ("", None),
+        ] {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            (&theirs).write_all(said.as_bytes()).unwrap();
+            theirs.shutdown(std::net::Shutdown::Write).unwrap();
+            assert_eq!(asked_whether_it_shows(ours), is, "{said}");
+        }
+        let (control, socket) = control("pictures");
+        let _asks = asks(&socket, b"pictures\n");
+        assert!(matches!(next(&control), Asked::Pictures { .. }));
     }
 
     #[test]

@@ -13,8 +13,18 @@
 //! to choose. And then to restart the computer: a login keeps the groups it began with, and the one
 //! that the host runs in, which with `loginctl enable-linger` does not end when they log out, too.
 
-use std::ffi::CStr;
+//!
+//! **A host that starts before the node is lent waits for that** ([`Awaited`]): started by the login itself, it was often
+//! the sooner of the two, and showed no applications for as long as it ran (after 4 of 4 logins on GNOME's Wayland, 3 of 4 on
+//! its Xorg: Ubuntu 26.04, 2026-12-24).
+
+use std::ffi::{CStr, OsString};
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+use crate::folders::Folders;
 
 /// Whose a node is, and what it lets them do.
 struct Node {
@@ -40,6 +50,54 @@ struct Account {
 pub fn refused(node: &str) -> bool {
     let opened = std::fs::OpenOptions::new().read(true).write(true).open(node);
     opened.is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// Whether this account may draw with `node` at this moment.
+pub fn may_open(node: &std::path::Path) -> bool {
+    std::fs::OpenOptions::new().read(true).write(true).open(node).is_ok()
+}
+
+/// **A node that this account may not have yet**, or that is not there, and what tells when that is otherwise: the
+/// system, of what happens on the way to it. Who it is lent to is written on the node itself, of which its folder tells.
+pub struct Awaited {
+    node: PathBuf,
+    folders: Folders,
+    looked_for: Vec<(i32, OsString)>,
+}
+
+impl Awaited {
+    const EVENTS: u32 = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_ATTRIB;
+
+    /// From here on it is told of: whether it is there already is looked at after this.
+    pub fn new(node: &str) -> io::Result<Awaited> {
+        let (node, folders) = (PathBuf::from(node), Folders::new()?);
+        let looked_for = folders.watch_the_way_to(&node, Awaited::EVENTS);
+        Ok(Awaited { node, folders, looked_for })
+    }
+
+    /// Whether this account may have it now.
+    pub fn is_there(&self) -> bool {
+        may_open(&self.node)
+    }
+
+    /// Whether what has been told just now is that. What else happens in those folders is passed over.
+    pub fn told(&mut self) -> bool {
+        let mut told = false;
+        self.folders.each(|folder, what, name| {
+            told |= what & Folders::LOST_SIGHT != 0 || self.looked_for.iter().any(|(its, wanted)| *its == folder && wanted == name);
+        });
+        if told {
+            // A folder on the way may have been made, and is watched from now on.
+            self.looked_for = self.folders.watch_the_way_to(&self.node, Awaited::EVENTS);
+        }
+        told && self.is_there()
+    }
+}
+
+impl AsFd for Awaited {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.folders.as_fd()
+    }
 }
 
 /// What is to be done for this account to have `node` whoever is logged in to the computer, a line for
@@ -186,6 +244,35 @@ mod tests {
         assert_eq!(said_of(&node(0, 991, true), 0, &[0], &[0], false), None, "she is root");
         assert_eq!(said_of(&node(0, 0, true), 1000, &[1000], &[1000], true), None, "it is root's group's");
         assert_eq!(said_of(&node(0, 991, false), 1000, &[1000], &[1000], false), None, "she is let in by a rule of this computer's");
+    }
+
+    /// **One that is lent after a host has started is heard of**: a node that is refused, and then is not, as when the
+    /// system writes on it who has logged in; and one of a folder that is not there yet.
+    #[test]
+    fn one_that_is_lent_later_is_told_of() {
+        use std::os::unix::fs::PermissionsExt;
+        let readable = |awaited: &Awaited| {
+            use std::os::fd::AsRawFd;
+            let mut fd = libc::pollfd { fd: awaited.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one descriptor is asked about, for no time.
+            unsafe { libc::poll(&mut fd, 1, 0) == 1 }
+        };
+        let place = crate::bus::played::Place::new("nodes");
+        let (folder, node) = (place.0.join("dri"), place.0.join("dri/renderD128"));
+        std::fs::create_dir_all(&place.0).unwrap();
+        let mut awaited = Awaited::new(node.to_str().unwrap()).unwrap();
+        assert!(!awaited.is_there() && !readable(&awaited));
+        // The driver comes late: the folder is made, and then the node, which is nobody's yet.
+        std::fs::create_dir(&folder).unwrap();
+        assert!(readable(&awaited) && !awaited.told());
+        std::fs::write(&node, "").unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0)).unwrap();
+        assert!(readable(&awaited) && !awaited.told() && !awaited.is_there());
+        // Something else there; and then it is lent.
+        std::fs::write(folder.join("card0"), "").unwrap();
+        assert!(!awaited.told() && !readable(&awaited));
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(readable(&awaited) && awaited.told());
     }
 
     #[test]

@@ -89,6 +89,7 @@ use spatiand_stream::{Catalog, Codec, HostMessage, Identity, WindowId, WindowInf
 
 
 fn main() {
+    let begun = Begun::now();
     // An installed release's launcher (dist/spatiand-host.sh) may have put libraries this system
     // lacks on the search path. This program has them loaded by now; the applications it starts
     // are the system's own and get the path as it was.
@@ -241,6 +242,42 @@ fn main() {
         log::error!("{e}");
         std::process::exit(1);
     }
+    if AGAIN.load(std::sync::atomic::Ordering::Relaxed) && !STOP.load(std::sync::atomic::Ordering::Relaxed) {
+        log::error!("this host could not begin anew: {}", begun.again());
+        std::process::exit(1);
+    }
+}
+
+/// How this program was started, for it to be started the same way again, in its own place: as the same process, so that
+/// whoever looks after it goes on doing so.
+struct Begun {
+    program: std::io::Result<std::path::PathBuf>,
+    /// Which are changed for the applications as it starts ([`main`]).
+    libraries: [(&'static str, Option<std::ffi::OsString>); 2],
+}
+
+impl Begun {
+    fn now() -> Begun {
+        Begun { program: std::env::current_exe(), libraries: ["LD_LIBRARY_PATH", "SPATIAND_HOST_LIBRARY_PATH_WAS"].map(|name| (name, std::env::var_os(name))) }
+    }
+
+    /// This returns only if it could not be.
+    fn again(self) -> std::io::Error {
+        use std::os::unix::process::CommandExt;
+        let program = match self.program {
+            Ok(program) => program,
+            Err(e) => return e,
+        };
+        let mut command = std::process::Command::new(program);
+        command.args(std::env::args_os().skip(1));
+        for (name, was) in self.libraries {
+            match was {
+                Some(was) => command.env(name, was),
+                None => command.env_remove(name),
+            };
+        }
+        command.exec()
+    }
 }
 
 /// The catalogue as it is on disk, as it is served, and the host's settings — kept together
@@ -387,6 +424,9 @@ struct Stream {
 /// Set when the process is asked to stop.
 static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Set when a host that started without a GPU can have it: it ends, and begins anew.
+static AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 extern "C" fn on_stop(_: libc::c_int) {
     STOP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -413,7 +453,16 @@ fn run_host(
     // having on a machine that is always on.
     let node = render_node();
     let mut codec = proof::CODECS[0];
-    let mut renderer = match open_renderer(&node) {
+    let mut pictures = open_renderer(&node);
+    if pictures.is_err() && options.run.is_none() && !nodes::may_open(node.as_ref()) {
+        match nodes::Awaited::new(&node) {
+            Ok(awaited) if awaited.is_there() => pictures = open_renderer(&node),
+            Ok(awaited) => begin_anew_with(awaited, &event_loop.handle())?,
+            Err(e) => log::warn!("that {node} can be used is not told of here ({e}): this host is to be started again then"),
+        }
+    }
+    let shown = pictures.as_ref().map(|pictures| pictures.codec.label().to_string()).map_err(String::clone);
+    let mut renderer = match pictures {
         Ok(pictures) => {
             let renderer = pictures.renderer;
             codec = pictures.codec;
@@ -433,7 +482,8 @@ fn run_host(
             }
             log::warn!(
                 "this machine cannot show applications: {why}. It keeps settings and the list of \
-                 devices in step with the owner's other machines, and offers no applications"
+                 devices in step with the owner's other machines, and offers no applications{}",
+                if nodes::may_open(node.as_ref()) { "" } else { " until it can use one" }
             );
             for line in nodes::to_have(&node) {
                 log::warn!("{line}");
@@ -672,6 +722,11 @@ fn run_host(
     while host.running {
         if STOP.load(std::sync::atomic::Ordering::Relaxed) {
             log::info!("asked to stop");
+            break;
+        }
+        // (Not in the middle of a pairing, whose code is on somebody's screen.)
+        if AGAIN.load(std::sync::atomic::Ordering::Relaxed) && pairing.is_none() {
+            log::info!("{node} can be used now: this host begins anew, to show its applications");
             break;
         }
         longest_turn = longest_turn.max(turn.elapsed());
@@ -1094,6 +1149,12 @@ fn run_host(
                         if let Some(started) = start_app(&mut host, &library.served, &app, Some(client)) {
                             say_what_came_of(&app, started, Some(client), Some(control));
                         }
+                    }
+                    control::Asked::Pictures { client } => {
+                        control.tell(client, &match &shown {
+                            Ok(as_what) => format!("pictures yes {as_what}"),
+                            Err(why) => format!("pictures no {why}"),
+                        });
                     }
                     control::Asked::List { client } => {
                         for tracked in &host.windows {
@@ -1622,6 +1683,21 @@ fn render_node() -> String {
     std::env::var("SPATIAND_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into())
 }
 
+/// **A host that has started without the GPU begins anew when it can have it**, of which the system tells: as when it
+/// was started, everything follows from what it can do then -- the applications it offers, an X server for them, the links
+/// they open, a gamepad, the sound. It had none of that before, so nobody loses anything but the link, for a moment.
+fn begin_anew_with(awaited: nodes::Awaited, handle: &smithay::reexports::calloop::LoopHandle<'static, state::Host>) -> Result<(), Box<dyn std::error::Error>> {
+    use smithay::reexports::calloop::{generic::Generic, Interest, Mode, PostAction};
+    let source = Generic::new(awaited, Interest::READ, Mode::Level);
+    handle.insert_source(source, |_, awaited, _| {
+        // SAFETY: it is not dropped here, and keeps its descriptor.
+        let there = unsafe { awaited.get_mut() }.told();
+        AGAIN.store(there, std::sync::atomic::Ordering::Relaxed);
+        Ok(if there { PostAction::Remove } else { PostAction::Continue })
+    })?;
+    Ok(())
+}
+
 /// What a machine that shows applications does it with.
 struct Pictures {
     /// What draws the windows: GLES on the render node.
@@ -1708,14 +1784,20 @@ fn check() {
     println!("spatiand-host {}", env!("CARGO_PKG_VERSION"));
     println!("  settings and devices kept in step:  yes");
     let pictures = open_renderer(&render_node());
-    match &pictures {
-        Ok(pictures) => {
+    // What can be done now, and by this terminal's login, may not be so for the host that is running.
+    let running = control::shown_by_the_running_host();
+    match (&pictures, &running) {
+        (Ok(pictures), Some(Err(why))) => {
+            println!("  applications shown in the glasses:  not by the host that is running here -- {why}");
+            println!("      One that is started now would show them, as {} by VA-API on {}: `systemctl --user restart spatiand-host`", pictures.codec.label(), render_node());
+        }
+        (Ok(pictures), _) => {
             println!("  applications shown in the glasses:  yes ({} by VA-API on {})", pictures.codec.label(), render_node());
             for (codec, why) in &pictures.passed_over {
                 println!("      not as {}: {why}", codec.label());
             }
         }
-        Err(why) => println!("  applications shown in the glasses:  no -- {why}"),
+        (Err(why), _) => println!("  applications shown in the glasses:  no -- {why}"),
     }
     for line in nodes::to_have(&render_node()) {
         println!("      {line}");
@@ -1746,7 +1828,7 @@ fn check() {
             if uinput { "yes" } else { "no -- /dev/uinput cannot be written to by this account: README.txt, \"The controller\"" }
         );
     }
-    match would_answer_the_portal(pictures.is_ok(), links::opener().is_some(), portal::check) {
+    match would_answer_the_portal(pictures.is_ok() && !matches!(running, Some(Err(_))), links::opener().is_some(), portal::check) {
         Ok(()) => println!("  links asked of the desktop portal:  yes"),
         Err(why) => println!("  links asked of the desktop portal:  no -- {why}"),
     }

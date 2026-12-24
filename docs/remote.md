@@ -1571,6 +1571,15 @@ Not tried: from a headset; a real NVIDIA machine; ARM (there is no package for i
 a system without systemd beyond being told how to start it. Not in it: a software encoder (Spatiand's
 FFmpeg is LGPL and has none for H.264 or HEVC), and NVIDIA's own encoder.
 
+**A GPU that is lent after the host has started** -- 2026-12-25. Where the GPU's node is a group's and lent to whoever
+logs in at the computer's screen, a host that the login itself started was often the sooner of the two: its applications
+were there after none of 4 logins on GNOME's Wayland and 1 of 4 on its Xorg, for as long as it ran, while `--check`,
+asked later in a terminal, said "yes". A host without its GPU now hears of what happens on the way to the node
+(`nodes::Awaited`; whom it is lent to is written on the node itself, which the system tells as a change of it), and begins
+anew when it may open it: the same process, started again as it was, 0.2 s later in the rig. `--check` asks the host that is
+running (`pictures`, on its socket) and says when that one shows none. Tried in `tools/remote-sound-e2e.py ... lent`, with a
+file that may not be opened in the node's place, and with an access list written on a file; not at a real login.
+
 ## The side link — 2026-12-19
 
 A session is one device at one host, and the newest takes the windows. What is between every
