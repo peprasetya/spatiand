@@ -526,9 +526,12 @@ fn is_given_another(arguments: &[u8], number: &str) -> bool {
     arguments.split(|b| *b == 0).skip(1).any(given)
 }
 
-/// Whether a process has this socket open; or does not let it be read what it has.
+/// Whether a process has this socket open; or does not let it be read what it has. (Nor does one that is ending, of
+/// whoever's: that has no arguments any more, which are everybody's to read.)
 fn may_have_open(pid: i32, socket: u64) -> bool {
-    let Ok(open) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { return true };
+    let Ok(open) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|arguments| !arguments.is_empty());
+    };
     let socket = format!("socket:[{socket}]");
     open.flatten().any(|open| std::fs::read_link(open.path()).is_ok_and(|is| is.as_os_str() == OsStr::new(&socket)))
 }
