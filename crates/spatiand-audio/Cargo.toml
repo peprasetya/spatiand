@@ -37,6 +37,10 @@ required-features = ["server"]
 name = "mic-use"
 required-features = ["server"]
 
+[[example]]
+name = "volume-check"
+required-features = ["server"]
+
 [features]
 default = []
 server = ["dep:spatiand-pipewire"]
