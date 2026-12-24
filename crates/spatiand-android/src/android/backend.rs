@@ -136,6 +136,20 @@ pub fn run(
     // library in an Android process here, as it is in a Swift one on the Mac, where a killed
     // SpatiPal took the room with it (2026-11-23).
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    // **Woken by what happens**: with no glasses the loop sleeps until something is to be done
+    // (see where it does). A client's request wakes it through the display's own descriptor; the
+    // app, the Mac's desktop and the room's own threads through `crate::wake`.
+    crate::wake::install(&event_loop.handle())?;
+    {
+        use smithay::reexports::calloop::generic::Generic;
+        use smithay::reexports::calloop::{Interest, Mode, PostAction};
+        let requests = display.backend().poll_fd().try_clone_to_owned()?;
+        // Read by the pass after it (`dispatch_clients`), not here.
+        event_loop
+            .handle()
+            .insert_source(Generic::new(requests, Interest::READ, Mode::Level), |_, _, _| Ok(PostAction::Continue))
+            .map_err(|e| e.error)?;
+    }
     // --- renderer ---
     let egl_display = super::egl::open_display()?;
     let egl_context = EGLContext::new_with_config(
@@ -333,6 +347,8 @@ pub fn run(
     // the first such pass on (`SettingWatch`).
     let mut away = false;
     let mut setting_watch: Option<SettingWatch> = None;
+    // The phone's touch area as it was last filled with no glasses: its window's generation.
+    let mut phone_filled: Option<u64> = None;
 
     // --- the session ---
     //
@@ -429,14 +445,26 @@ pub fn run(
             // the app's window for it (black, over everything, the mouse going through) until the
             // glasses came back and "Stop showing" was pressed. The Deck's `on_screen` goes with
             // its output; here it outlives the glasses, so it is let go of by hand.
-            if on_screen.take().is_some() {
+            let shown_there = on_screen.take().is_some();
+            if shown_there {
                 super::screen_show(false);
             }
+            let came = !std::mem::replace(&mut away, true);
             // Nowhere to draw the world. Keep the clients answered and the panel drawn -- and on
-            // a Mac in 2D mode, the windows shown on its desktop (`super::desk_tick`).
+            // a Mac in 2D mode, the windows shown on its desktop (`super::desk_tick`). The panel
+            // only when there is something new to fill (its window new, or the room's last
+            // picture on it): it keeps what it was given, and was filled every pass, twenty times
+            // a second, each waiting for the display.
             if let Some(p) = phone.as_mut() {
-                draw_phone(&mut renderer, p, None);
+                if came || shown_there || phone_filled != Some(p.generation) {
+                    draw_phone(&mut renderer, p, None);
+                    phone_filled = Some(p.generation);
+                }
             }
+            // What the clients asked first: woken by one, the pass is for what it asked -- on a
+            // Mac in 2D mode a new picture to show, a frame to be asked for.
+            runtime.state.space.refresh();
+            display.dispatch_clients(&mut runtime.state)?;
             let desk = super::desk_tick(&mut runtime.state);
             if desk {
                 // The glasses gone from a Mac: its own 2D view has the hosts again (see where
@@ -448,15 +476,12 @@ pub fn run(
                 }
                 crate::clipboard::exchange(&mut remotes, &mut runtime.state);
             }
-            runtime.state.space.refresh();
-            display.dispatch_clients(&mut runtime.state)?;
             // **A switched-on assistant is started here too**, where no frame looks every few
             // seconds as the room's does (`assist::keep_running`): on this state's events, never
             // on a pass -- the loop just come to it, the setting changed (here, or brought from
             // another machine: `SettingWatch`), the assistant gone, and a start's 20 seconds over
             // (`assist::look_again`: one that did not come, or went in them). A pass costs three
             // flags read.
-            let came = !std::mem::replace(&mut away, true);
             if came && setting_watch.is_none() {
                 setting_watch = SettingWatch::start();
             }
@@ -481,12 +506,25 @@ pub fn run(
                 },
             );
             display.flush_clients()?;
-            event_loop.dispatch(Some(Duration::from_millis(if desk { 4 } else { 50 })), runtime)?;
+            // **Asleep until something happens** (the owner, 2026-12-08: checks on events, nothing
+            // on a timer), where this came round every 50 ms -- every 4 ms on the Mac's desktop --
+            // with nothing to do: a client's request (the display's descriptor), and from other
+            // threads through `crate::wake` -- the app handing over the glasses, their display or
+            // the phone's touch area, letting them go, the stand-in, the glasses lent flat; the
+            // Mac's desktop's input and its pasteboard; the assistant's setting (`SettingWatch`),
+            // a long question read, its microphone taken or given back, its ears gone; a sound
+            // waiting for its window to be known (`crate::heard`). And by deadlines that are real:
+            // the Mac's desktop's next frame or list while it holds one back
+            // (`super::desk_due`), the assistant's start given its time (`assist::due_with_no_room`).
+            // While an answer is owed to the assistant, it comes round as it did, to its deadline.
+            let due = [super::desk_due(), crate::assist::due_with_no_room(), side_links_unheard(&prefs)].into_iter().flatten().min();
+            event_loop.dispatch(due, runtime)?;
             // No window has a place here for its sound.
             crate::heard::been_round();
             continue;
         };
         away = false;
+        phone_filled = None;
         if !remotes_started && !null_stands_in {
             // Said before they are connected to: each is told as it is, not that nobody has
             // glasses on and a frame later that somebody has.
@@ -2718,6 +2756,16 @@ fn serve_with_no_room(runtime: &mut Runtime, renderer: &mut GlesRenderer, room: 
     }
 }
 
+/// **A workaround: the links beside the session heard every 50 ms while there are hosts on the
+/// list**, where nothing else wakes the loop with no glasses. What a host says on them -- the
+/// assistant's answers from its mind there, a link made or ended -- is taken up on a pass
+/// (`assist::serve_with_no_room`, `Remotes::tend_with_no_room`), and the links' threads only raise
+/// a flag (`crate::remote::side`'s `stir`). The proper way is one line there, in another session's
+/// file: `crate::wake::room();` in `stir()`; then this goes.
+fn side_links_unheard(prefs: &crate::prefs::Prefs) -> Option<Duration> {
+    (!prefs.remotes.is_empty()).then_some(Duration::from_millis(50))
+}
+
 /// **The assistant's setting, watched** (`assist::SETTING`, in the folder every machine shares),
 /// for the passes with no glasses, which have no frame to look at it from every few seconds as the
 /// room's does (`assist::keep_running`): by the system's own events on the folder -- the `notify`
@@ -2753,6 +2801,8 @@ impl SettingWatch {
                 }
                 if event.paths.iter().any(|p| p.file_name().is_some_and(|name| name == crate::assist::SETTING)) {
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // Looked at on the loop's next pass, which this is: it sleeps meanwhile.
+                    crate::wake::room();
                 }
             },
             config,

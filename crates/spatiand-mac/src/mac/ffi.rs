@@ -225,6 +225,7 @@ pub extern "C" fn sp_begin(callback: Option<Callback>, user: *mut c_void) {
 #[no_mangle]
 pub extern "C" fn sp_end() {
     shared().running.store(false, Ordering::SeqCst);
+    crate::wake::room();
 }
 
 /// Whether the session's thread is still there: from its start until it has left its loop and
@@ -300,6 +301,7 @@ pub extern "C" fn sp_hold_glasses(hold: bool) {
     if !hold {
         shared().usb_gone.store(true, Ordering::SeqCst);
     }
+    crate::wake::room();
 }
 
 /// The Mac's pointer: its travel in points (+y down), the buttons down (1 primary, 2 secondary,

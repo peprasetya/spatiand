@@ -406,6 +406,19 @@ pub fn waiting() -> bool {
     !WAYS.lock().unwrap().is_empty()
 }
 
+/// When [`tend`] next has something to do with nothing else happening: a question's
+/// [`ANSWER_WAIT`] over, or a way's [`IDLE`]. For a loop that sleeps with no room on show.
+#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
+pub fn due() -> Option<Instant> {
+    let ways = WAYS.lock().unwrap();
+    ways.iter()
+        .map(|way| {
+            let held = way.held.lock().unwrap();
+            held.waiting.values().map(|(_, at)| *at + ANSWER_WAIT).fold(way.used + IDLE, Instant::min)
+        })
+        .min()
+}
+
 /// Looked at as the room answers its assistant, each frame: a question a page has not answered
 /// in [`ANSWER_WAIT`] is answered so; a way whose window has gone (`there` says which windows
 /// are), or over which nothing was asked for [`IDLE`], is closed.

@@ -45,7 +45,11 @@ pub unsafe extern "C" fn sp_clipboard_said(json: *const c_char) {
     }
     let text = CStr::from_ptr(json).to_string_lossy();
     match spatiand_mac_core::client_json(&text) {
-        Ok(ClientMessage::Clipboard(what)) => SAID.lock().unwrap().push(what),
+        Ok(ClientMessage::Clipboard(what)) => {
+            SAID.lock().unwrap().push(what);
+            // Taken on the loop's next pass (`crate::clipboard::exchange`): now, as it sleeps between.
+            crate::wake::room();
+        }
         Ok(_) => log::warn!("pasteboard: not a clipboard message"),
         Err(e) => log::warn!("pasteboard: {e}"),
     }

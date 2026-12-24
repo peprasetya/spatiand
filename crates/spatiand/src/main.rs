@@ -86,6 +86,7 @@ mod media_keys;
 mod volume_keys;
 mod volume_shown;
 mod waiting;
+mod wake;
 mod window;
 mod xr;
 mod xwayland;

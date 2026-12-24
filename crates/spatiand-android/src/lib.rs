@@ -139,6 +139,8 @@ mod volume_keys;
 mod volume_shown;
 #[path = "../../spatiand/src/waiting.rs"]
 mod waiting;
+#[path = "../../spatiand/src/wake.rs"]
+mod wake;
 #[path = "../../spatiand/src/window.rs"]
 mod window;
 #[path = "../../spatiand/src/xr.rs"]

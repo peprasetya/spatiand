@@ -78,6 +78,8 @@ static INPUT: Mutex<Vec<Input>> = Mutex::new(Vec::new());
 
 fn queue(input: Input) {
     INPUT.lock().unwrap().push(input);
+    // Done on the loop's next pass: now, as it sleeps between.
+    crate::wake::room();
 }
 
 /// What the app has been told of a window, so that only what changed is told again.
@@ -111,6 +113,9 @@ struct Desk {
     /// The one of them the buddy was using.
     active: Option<u32>,
     last_listed: Option<Instant>,
+    /// When a pass is next wanted with nothing else happening: the frames or the list held back
+    /// for their pace ([`due`]).
+    due: Option<Instant>,
     /// A trackpad's swipe kept to the way it began, as in the room (`spatiand_input::Rails`).
     rails: spatiand_input::Rails,
 }
@@ -191,18 +196,39 @@ pub fn tick(state: &mut crate::Spatiand) -> bool {
                 log::info!("the glasses have gone: {} windows put aside", desk.parked.len());
             }
         }
+        desk.due = None;
         list_parked(state, &mut desk);
         tell(state, &mut desk);
         apply(state, &mut desk);
-        // A window's next picture, asked for at the display's pace.
+        // A window's next picture, asked for at the display's pace: on the pass a picture or
+        // anything else woke, or, too soon after the last, when that pace allows.
         let now = Instant::now();
-        if desk.last_frames.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(15)) {
+        let next = desk.last_frames.map(|t| t + FRAMES_EVERY);
+        if next.is_none_or(|next| now >= next) {
             desk.last_frames = Some(now);
             let screen = state.screen.clone();
             state.send_frames(&screen, now.duration_since(desk.started.unwrap_or(now)));
+        } else {
+            desk.due = desk.due.min(next).or(next);
         }
     });
     on
+}
+
+/// How often the windows are asked for their next picture, at most.
+const FRAMES_EVERY: Duration = Duration::from_millis(15);
+/// How often the windows put aside are listed for the app, at most.
+const LIST_EVERY: Duration = Duration::from_millis(250);
+
+/// **When the loop is next to come round for 2D mode with nothing else happening**: where a pass
+/// held back the windows' frames or the list for their pace. It sleeps otherwise, until the app
+/// says something (`queue`, `sp_desk`), a window asks something, or anything else wakes it -- where
+/// it came round every 4 ms.
+pub fn due() -> Option<Duration> {
+    if !on() {
+        return None;
+    }
+    DESK.with(|desk| desk.borrow().due).map(|at| at.saturating_duration_since(Instant::now()))
 }
 
 /// 2D mode is off: the Mac's windows of the session go, and what was asked of them is dropped.
@@ -267,7 +293,8 @@ fn launch(state: &mut crate::Spatiand, name: &str) {
 /// The windows put aside, for the app's menu: a few times a second, and only those still open.
 fn list_parked(state: &crate::Spatiand, desk: &mut Desk) {
     let now = Instant::now();
-    if desk.last_listed.is_some_and(|t| now.duration_since(t) < Duration::from_millis(250)) {
+    if let Some(next) = desk.last_listed.map(|t| t + LIST_EVERY).filter(|next| now < *next) {
+        desk.due = desk.due.min(Some(next)).or(Some(next));
         return;
     }
     desk.last_listed = Some(now);
@@ -546,6 +573,7 @@ fn desk_time(started: Option<Instant>) -> u32 {
 #[no_mangle]
 pub extern "C" fn sp_desk(on: bool) {
     ON.store(on, Ordering::SeqCst);
+    crate::wake::room();
 }
 
 /// The windows the session has as 2D mode next comes on are put aside, not shown on the Mac:
@@ -553,6 +581,7 @@ pub extern "C" fn sp_desk(on: bool) {
 #[no_mangle]
 pub extern "C" fn sp_desk_park() {
     PARK.store(true, Ordering::SeqCst);
+    crate::wake::room();
 }
 
 /// Bring a window put aside to the Mac.

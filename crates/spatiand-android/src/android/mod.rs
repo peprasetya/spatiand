@@ -64,7 +64,10 @@ pub struct Slot {
 impl Slot {
     pub fn set(&self, window: Option<NativeWindow>) -> u64 {
         *self.window.lock().unwrap() = window;
-        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        // Taken up, or let go of, on the loop's next pass: now, if it sleeps with no glasses.
+        crate::wake::room();
+        generation
     }
 
     /// Wait, up to a second, for the compositor to stop drawing into whatever came before
@@ -325,6 +328,11 @@ pub fn desk_tick(_state: &mut crate::Spatiand) -> bool {
 
 pub fn desk_on() -> bool {
     false
+}
+
+/// When the Mac's desktop is next to be gone round with nothing else happening. Never here.
+pub fn desk_due() -> Option<std::time::Duration> {
+    None
 }
 
 /// The phone's clipboard, a peer of the session's as a host is ([`clipboard`]).

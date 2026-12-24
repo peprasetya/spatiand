@@ -135,6 +135,8 @@ fn asked_long(question: OwnedFd, answer: OwnedFd) {
         if let Some(asked) = refused {
             asked.refuse("a long question is a JSON object, read to its end");
         }
+        // Read: for a loop asleep with no room on show to answer it and what waited behind it.
+        crate::wake::room();
     });
 }
 
@@ -525,6 +527,9 @@ fn mic_used(source: u64, by: Option<String>) {
     MIC_BUSY.store(now.is_some(), Ordering::Relaxed);
     MIC_CHANGED.store(true, Ordering::Relaxed);
     drop(join);
+    // Said from the system's watcher's thread, a host's or the app's: the assistant is told on
+    // the room's, which may be asleep with no room on show.
+    crate::wake::room();
     match now {
         Some(by) => log::info!("assist: {by} is using the microphone: the assistant is not given it"),
         None => log::info!("assist: the microphone is the assistant's again"),
@@ -632,6 +637,8 @@ fn tend_ears() {
             let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
             if whole.write(&mut file, &bytes).is_err() {
                 flag.store(true, Ordering::Relaxed);
+                // Closed on the room's thread, which may be asleep with no room on show.
+                crate::wake::room();
             }
         });
         // (It gives the microphone way to the buddy's applications: `open_beside`.)
@@ -756,6 +763,11 @@ fn refused(asked: &Value, shown: &Shown) -> Option<&'static str> {
 /// assistant only while this is so, on the turns it makes anyway, and otherwise does nothing for
 /// it: no window collected, nothing drawn or read ([`serve_with_no_room`]).
 fn waiting() -> bool {
+    owed() || crate::page::waiting()
+}
+
+/// [`waiting`], but for a way to a page, whose deadlines are its own ([`crate::page::due`]).
+fn owed() -> bool {
     !ASKED.lock().unwrap().is_empty()
         || !CLOSING.lock().unwrap().is_empty()
         || !OPENING.lock().unwrap().is_empty()
@@ -766,7 +778,25 @@ fn waiting() -> bool {
         || STOP_EARS.load(Ordering::Relaxed)
         || MIC_CHANGED.load(Ordering::Relaxed)
         || EARS.with(|ears| ears.borrow().as_ref().is_some_and(|ears| ears.gone.load(Ordering::Relaxed)))
-        || crate::page::waiting()
+}
+
+/// **When a loop with no room on show is to come round for its assistant with nothing else
+/// happening** (it sleeps until something does): a start held back, as its 20 seconds end
+/// ([`look_again`]); a way to a page, as its question or itself is due ([`crate::page::due`]);
+/// and while anything else of its is owed ([`waiting`]) -- a close, a window opening, typing
+/// waiting for its field, its ears -- every 50 ms as before, to that one's own deadline of a few
+/// seconds: a workaround, where each of those could say its deadline as a page's does. None
+/// with nothing of its to do.
+#[cfg_attr(not(any(target_os = "android", target_os = "macos")), allow(dead_code))] // the Mac's and the Beam Pro's loop
+pub fn due_with_no_room() -> Option<std::time::Duration> {
+    if owed() {
+        return Some(std::time::Duration::from_millis(50));
+    }
+    let start = LOOK_AGAIN
+        .load(Ordering::Relaxed)
+        .then(|| STARTED.lock().unwrap().map_or(std::time::Duration::ZERO, |at| START_GIVEN.saturating_sub(at.elapsed())));
+    let page = crate::page::due().map(|at| at.saturating_duration_since(std::time::Instant::now()));
+    start.into_iter().chain(page).min()
 }
 
 /// Whether questions wait to be answered, or one is still being read (a long one, on a thread of

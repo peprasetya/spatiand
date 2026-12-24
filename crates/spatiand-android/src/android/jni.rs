@@ -130,6 +130,8 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_start(_env: *mut JNIEnv,
         return JNI_FALSE;
     }
     *shared().usb.lock().unwrap() = Some(unsafe { OwnedFd::from_raw_fd(duplicate) });
+    // Opened on the loop's next pass: now, if it sleeps with no glasses.
+    crate::wake::room();
     JNI_TRUE
 }
 
@@ -137,6 +139,7 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_start(_env: *mut JNIEnv,
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_stop(_env: *mut JNIEnv, _class: jclass) {
     shared().usb_gone.store(true, Ordering::SeqCst);
+    crate::wake::room();
 }
 
 fn window_of(env: *mut JNIEnv, surface: jobject) -> Option<NativeWindow> {
@@ -149,6 +152,7 @@ fn window_of(env: *mut JNIEnv, surface: jobject) -> Option<NativeWindow> {
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_standIn(_env: *mut JNIEnv, _class: jclass, on: jni_sys::jboolean) {
     shared().stand_in.store(on, Ordering::SeqCst);
+    crate::wake::room();
 }
 
 /// `Native.surface(surface)`: draw the room into this, the glasses' window.
@@ -533,6 +537,7 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_appSecure(_env: *mut JNI
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_flat(_env: *mut JNIEnv, _class: jclass, on: jboolean) {
     shared().flat.store(on != JNI_FALSE, Ordering::SeqCst);
+    crate::wake::room();
 }
 
 /// `Native.appsTap(x, y)`: a click in the newest of the phone's apps' windows.

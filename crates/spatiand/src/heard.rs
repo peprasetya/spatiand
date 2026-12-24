@@ -68,7 +68,14 @@ pub fn been_round() {
     let mut room = room();
     room.rounds += 1;
     #[cfg(any(target_os = "macos", target_os = "android", test))]
-    room.kept.look_again();
+    {
+        room.kept.look_again();
+        // A loop asleep with no glasses goes round again for a sound that waits for its rounds.
+        if room.rounds < room.kept.rounds_wanted {
+            drop(room);
+            crate::wake::room();
+        }
+    }
 }
 
 /// The slot of the window of this name, while there is one.
@@ -193,7 +200,16 @@ mod handed {
             let waited = !handed.pieces.is_empty();
             handed.pieces.extend_from_slice(pcm);
             if handed.waits() && !waited {
-                room().kept.sounds.push(self.clone());
+                let mut room = room();
+                room.kept.sounds.push(self.clone());
+                // It waits for the room to go round twice since its name came: a loop asleep with
+                // no glasses -- a round each time it wakes -- is woken for them, where nothing else
+                // would wake it and the sound would wait for good.
+                if let Some(since) = handed.name.since {
+                    room.kept.rounds_wanted = room.kept.rounds_wanted.max(since + 2);
+                }
+                drop(room);
+                crate::wake::room();
             }
         }
 
@@ -288,6 +304,8 @@ mod handed {
         sounds: Vec<Sound>,
         /// Whether the room has said something since they were looked at.
         news: bool,
+        /// The room's rounds a sound kept waits for (`super::been_round`).
+        pub(super) rounds_wanted: u64,
     }
 
     static NEWS: Condvar = Condvar::new();
