@@ -705,9 +705,12 @@ are all there now when PipeWire asks, where `pw-cat` counted some that it was ab
 ms on the cable and 71 to 73 on the wireless link, with no more gaps in these few runs; the 60 are left as the
 measurements above found them.
 
-A first sound is as late as what has come until it is known whether it has a window and its stream is made, and that
-is left as it is until the first pause, as it always was: in one of twelve runs on a cable, with other work on
-the machine, that came to 130 ms.
+A first sound is as late as what has come until it is known whether it has a window and its stream is made: 44 to
+121 ms, and 130 in one of twelve runs on a cable with other work on the machine. All of it is heard, as it may be a
+click. After a second it is brought back to its 60 ms, once and in one piece, where it is later than that by more
+than 20: until then it stayed as late until its first pause. With a PipeWire that stands still for 100 ms as the
+sound begins (`--late 100`) it was 139 ms late, and 143 for all of its five seconds before; now it is 72 from
+the second second on.
 
 **The same on the phone and the Mac**, by the same rule (`spatiand_audio::cushion`). There an output asks
 for the sound, and what is in hand waits in the engine: 150 ms before a sound begins, since 80 were not

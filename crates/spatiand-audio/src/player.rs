@@ -28,6 +28,11 @@ const ROOM: usize = RATE / 4;
 /// For so long nothing is left out of what a new stream plays, in frames: what has gathered while it was made is the
 /// beginning of the sound, and a click is no more than that.
 const BEGINNING: usize = RATE;
+/// After that it is to be where it ought to have begun: where it is later by more than this, in frames, that is left
+/// out, once, within a second. It would stay so late until its first pause. (By less than this it may be any sound's,
+/// of which a piece was late.)
+const LATE: usize = RATE * 20 / 1000;
+const SETTLED: usize = 2 * BEGINNING;
 /// A stream with nothing to play for this long lets its output sleep, in frames. Long, as a host sends nothing while
 /// there is silence, and an output that sleeps takes a moment to wake.
 const RESTS: usize = 60 * RATE;
@@ -163,9 +168,13 @@ impl Fills<f32> for Plays {
     fn fill(&mut self, out: &mut [f32]) {
         const CUSHION: Cushion = Cushion::of(FROM_AFAR_LINUX_MS, RATE);
         let frames = out.len() / self.channels;
-        let most = if self.asked < BEGINNING { ROOM } else { CUSHION.most };
+        let most = match self.asked {
+            ..BEGINNING => ROOM,
+            BEGINNING..SETTLED => CUSHION.ahead + LATE,
+            _ => CUSHION.most,
+        };
         let read = self.sound.held.read(Cushion { most, ..CUSHION }, out, None);
-        self.asked = self.asked.saturating_add(frames);
+        self.asked = if read.too_old > 0 { self.asked.max(SETTLED) } else { self.asked.saturating_add(frames) };
         self.silent = if read.silent { self.silent.saturating_add(frames) } else { 0 };
         if self.silent >= RESTS {
             self.asked = 0;
@@ -322,6 +331,45 @@ mod tests {
         assert!(asked.later() <= ms(60) + 2 * CYCLE, "{}", asked.later());
         // It was left out once, in one piece.
         assert_eq!(asked.heard.windows(2).filter(|two| two[1] != two[0] + 1).count(), 1);
+    }
+
+    #[test]
+    fn a_sound_that_began_late_is_back_where_it_ought_to_have_begun_after_a_second() {
+        // How long it took until the first of it was asked for.
+        for took in (0..=240).step_by(10) {
+            let mut asked = Asked::new(2);
+            asked.arrives(ms(took));
+            asked.goes_on(ms(5000));
+            asked.heard.drain(..asked.heard.iter().position(|n| *n > 0).expect("it is heard"));
+            let gone_on = |heard: &[usize]| heard.windows(2).all(|two| two[1] == two[0] + 1);
+            assert!(gone_on(&asked.heard[..ms(900)]), "its beginning is heard whole, after {took} ms");
+            // What it takes to be back, once, and nothing where it is almost there.
+            let left_out = asked.heard.windows(2).filter(|two| two[1] != two[0] + 1).count();
+            assert!(left_out <= usize::from(took > 100), "{left_out} times, after {took} ms");
+            assert!(asked.later() <= ms(60) + LATE + CYCLE, "{} ms late, after {took} ms", asked.later() * 1000 / RATE);
+        }
+    }
+
+    #[test]
+    fn a_sound_whose_pieces_are_late_now_and_then_is_not_cut_for_it() {
+        // By up to 40 ms, and in their order.
+        for seed in 1..50 {
+            let (mut asked, mut draw, mut due) = (Asked::new(2), seed * 7919 % 104_729, Vec::new());
+            for piece in 0..500 {
+                draw = draw * 48_271 % 0x7fff_ffff;
+                let late = if draw % 5 == 0 { draw / 5 % ms(40) } else { draw / 5 % ms(5) };
+                due.push((piece * ms(10) + late).max(due.last().copied().unwrap_or(0)));
+            }
+            let mut due = due.into_iter().peekable();
+            while due.peek().is_some() {
+                while due.next_if(|due| *due <= asked.heard.len()).is_some() {
+                    asked.arrives(ms(10));
+                }
+                asked.cycle();
+            }
+            asked.heard.retain(|n| *n > 0);
+            assert!(asked.heard.windows(2).all(|two| two[1] == two[0] + 1), "it is cut, of seed {seed}");
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 as they are really heard: the gaps in them, how much is missing, and how late they are.
 
     tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [--links cable,wireless,stalls]
-                              [--seconds 20] [--film] [--show] [--keep]
+                              [--seconds 20] [--late MS] [--film] [--show] [--keep]
 
 The folder holds `spatiand` (the room) and `spatiand-host`, of a debug or a release build: here
 `target/debug`, on the Deck `target/release` of the tree its session runs from. Without `sound`,
@@ -37,7 +37,8 @@ What it prints, a row for each link:
 
     sound      five seconds of the tone, three of nothing at all, as between two films, and the tone again
                for --seconds: the gaps in either, and how much later it is heard than it is played. With
-               --film a window beside it changes with every frame, some 20 Mbit/s of pictures
+               --film a window beside it changes with every frame, some 20 Mbit/s of pictures; with --late the
+               device's PipeWire stands still for so long as the sound begins, whose stream is made that much later
     voice      --seconds of the microphone in each of the three that record it: how long after it began
                to record it is there, the gaps in its first second, in which it begins, and after it, how
                much later it is heard than it was spoken; and what is heard before it of the last recording
@@ -106,6 +107,7 @@ def asked(args):
     p.add_argument("what", nargs="*", help="sound, voice, graph: the first two if none is named")
     p.add_argument("--links", default="cable,wireless,stalls")
     p.add_argument("--seconds", type=int, default=20)
+    p.add_argument("--late", type=int, default=0)
     for name in ("film", "show", "keep"):
         p.add_argument("--" + name, action="store_true")
     a = p.parse_intermixed_args(args)
@@ -541,8 +543,8 @@ def told(log, words, after=0, seconds=40, every=0.02):
 
 
 class Rig:
-    def __init__(self, programs, seconds, film, show):
-        self.seconds, self.film, self.show, self.room, self.server = seconds, film, show, programs + "/spatiand", programs + "/spatiand-host"
+    def __init__(self, programs, seconds, late, film, show):
+        self.seconds, self.late, self.film, self.show, self.room, self.server = seconds, late, film, show, programs + "/spatiand", programs + "/spatiand-host"
         self.host, self.device = Computer("host"), Computer("device")
         self.host.sound()
         self.device.sound()
@@ -632,7 +634,11 @@ class Rig:
                     break
                 time.sleep(0.02)
             self.host.tell("pw-link", "the-app:output_FL", "ref:input_MONO")
-            told(self.device.log, "sound from", mark, 20)
+            told(self.device.log, "sound from", mark, 20, 0.001)
+            if self.late:
+                self.device.pipewire.send_signal(signal.SIGSTOP)
+                time.sleep(self.late / 1000)
+                self.device.pipewire.send_signal(signal.SIGCONT)
             time.sleep(max(0, launched + 1 + PAUSE_AT + PAUSE + self.seconds - time.monotonic()))
             self.end("node.name = the-app", "node.name = ref", ME + " --inside-film")
             time.sleep(1)
@@ -652,7 +658,8 @@ class Rig:
             link, PAUSE_AT, as_said(gaps(out, *first), first[1] - first[0]), round((then[1] - then[0]) / 1000), as_said(gaps(out, *then), then[1] - then[0]),
             self.later([l for l in late if first[0] <= l[0] < first[1]]) + ", then " + self.later([l for l in late if l[0] >= then[0]])))
         self.stalled(late, then)
-        return self.held(("sound", link), gaps(out, *then), then, late)
+        # What was made late on purpose is to be back in time after a second.
+        return self.held(("sound", link), gaps(out, *then), then, [l for l in late if not self.late or l[0] >= first[0] + 1000])
 
     def voice(self, link):
         """Three rows: the microphone in each application that records it."""
@@ -879,7 +886,7 @@ def inside(work, a):
     os.makedirs("/tmp/.X11-unix", mode=0o1777)
     rig, good = None, True
     try:
-        rig = Rig(a["programs"], a["seconds"], a["film"], a["show"])
+        rig = Rig(a["programs"], a["seconds"], a["late"], a["film"], a["show"])
         for what, title in (("sound", "An application's sound on the device"), ("voice", "The device's microphone in applications on the host")):
             if what in a["what"]:
                 say(title)
