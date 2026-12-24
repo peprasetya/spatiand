@@ -46,6 +46,7 @@ use spatiand_track::{AxisMap, HeadTracker, TrackerConfig};
 use super::controller::{Controller, Typed};
 use super::{remote_video, Shared};
 use crate::calib::Calibration;
+use crate::compass::Compass;
 use crate::environment::Environments;
 use crate::gl::upload_rgba;
 use crate::input_map::intent_for;
@@ -321,6 +322,8 @@ pub fn run(
     drop(sky_image);
     let stored = spatiand_track::config::load_axes();
     let mut calibration: Option<Calibration> = None;
+    // The magnetometer's measurement, one of the two at a time, as on the Deck.
+    let mut compass: Option<Compass> = None;
     let mut tracker = HeadTracker::new(stored.unwrap_or(AxisMap::XREAL_AIR), TrackerConfig::default());
     let mut sensor_memory = spatiand_track::SensorMemory::new();
     let mut awaiting_app_id: Vec<(usize, Instant, Option<u32>)> = Vec::new();
@@ -355,6 +358,8 @@ pub fn run(
     // One pass per glasses window. The Wayland state -- clients, windows, the layout -- lives
     // in `runtime` and outlives every pass, as it outlives a rebuild on the Deck.
     while shared.running.load(std::sync::atomic::Ordering::Relaxed) {
+        // Half made on glasses that have gone, as on the Deck.
+        crate::compass::put_away(&mut compass, &mut tracker);
         // The old glasses let go of first, then any new ones opened: replugged, the app says
         // both at once, and the other way round closed the glasses just opened -- the world
         // came back as "Plug in your XR glasses".
@@ -686,6 +691,11 @@ pub fn run(
                             }
                             continue;
                         }
+                        if *control == spatiand_input::Control::B
+                            && crate::compass::put_away(&mut compass, &mut tracker)
+                        {
+                            continue;
+                        }
                         if let Some(intent) = intent_for(*control) {
                             if intent == spatiand_shell::Intent::ToggleSwitcher {
                                 shell.set_windows(crate::remote::with_offered(runtime.state.open_windows()));
@@ -803,7 +813,8 @@ pub fn run(
                 menu_pad.forget();
                 menu_turn.forget();
             }
-            let layout_resting = shell.menu_is_open() || missing.is_some() || calibration.is_some();
+            let measuring = calibration.is_some() || compass.is_some();
+            let layout_resting = shell.menu_is_open() || missing.is_some() || measuring;
             let delivery = controls.step(&snapshot, layout_resting);
             let focused_app_id = runtime
                 .state
@@ -828,7 +839,7 @@ pub fn run(
                     }
                 }
             }
-            if shell.menu_is_open() && calibration.is_none() {
+            if shell.menu_is_open() && !measuring {
                 for control in &delivery.menu_presses {
                     if let Some(event) = intent_for(*control).and_then(|i| shell.handle(i)) {
                         shell_events.push(event);
@@ -1124,7 +1135,16 @@ pub fn run(
                         }
                         HudAction::Calibrate => {
                             log::info!("restarting axis calibration from the HUD");
+                            crate::compass::put_away(&mut compass, &mut tracker);
                             calibration = Some(Calibration::new());
+                        }
+                        HudAction::MeasureCompass => {
+                            calibration = None;
+                            compass = Some(Compass::new(&tracker));
+                            // Whoever chose the row need not be told where it is.
+                            if let Some(h) = hmd.as_ref() {
+                                prefs.tell_compass(&h.info().name);
+                            }
                         }
                         HudAction::OpenEnvironments => {
                             environments.refresh();
@@ -1244,6 +1264,9 @@ pub fn run(
                     }
                 }
             }
+            if compass.as_mut().is_some_and(|c| !c.tick(&mut tracker, hmd.is_some())) {
+                compass = None;
+            }
 
             // Where new windows open (held while a finger is wanted on the Mac), and one that
             // opened out of view said on a card, as on the Deck.
@@ -1301,17 +1324,18 @@ pub fn run(
             if hmd.is_some() {
                 remotes.viewport(&slot, (stereo.per_eye.0 * 2, stereo.per_eye.1));
             }
-            let prompt_text = match calibration.as_ref() {
+            let prompt = match (&calibration, &compass) {
+                (Some(c), _) => Some(c.prompt()),
+                (None, c) => c.as_ref().map(Compass::prompt),
+            };
+            let prompt_text = match prompt {
                 _ if missing.is_some() => crate::waiting::message(
                     missing.unwrap_or(crate::waiting::Missing::Headset),
                     had_headset,
                     super::PLUG_HINT.into(),
                     crate::low_battery::last(),
                 ),
-                Some(c) => {
-                    let p = c.prompt();
-                    format!("{}\n\n{}\n\n{}", p.heading, p.body, p.status)
-                }
+                Some(p) => format!("{}\n\n{}\n\n{}", p.heading, p.body, p.status),
                 None => String::new(),
             };
             let waiting = missing.is_some();
@@ -1343,6 +1367,8 @@ pub fn run(
             if last_status_update.elapsed() >= Duration::from_secs(1) || status_text.is_empty() {
                 status_text = crate::status::line_with(crate::low_battery::look());
                 last_status_update = Instant::now();
+                let worn = hmd.as_ref().filter(|_| missing.is_none()).map(|h| h.info().name.as_str());
+                crate::compass::offer(&tracker, worn, &mut prefs, &mut shell);
             }
             let low = crate::low_battery::is_low(crate::low_battery::last());
             scene.sync_status(&mut renderer, &mut text, &status_text, low, ppd)?;

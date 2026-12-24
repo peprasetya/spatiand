@@ -1644,7 +1644,8 @@ simplified"): the same four rows with the same pages and prefs, the look and ste
 where they are, as the pinned windows' rows do; B from the environment picker or the pinned windows'
 list comes back to it. The main menu: Recentre, Keyboard, Controller layout, Take a screenshot,
 Record a video, Windows, (Sound devices,) Look and feel, AI, Remote computers, Bluetooth, Wi-Fi,
-Calibrate head tracking, Leave Spatiand.
+Calibrate head tracking, (since 2026-12-25, with glasses that have a magnetometer, Stop the room
+turning,) Leave Spatiand.
 
 Checked on deepmagpie: unit tests for the carrying over (all of it, once, dated as the older files;
 a store with values not written over; nothing written for a new folder; half a file not carried

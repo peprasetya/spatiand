@@ -50,6 +50,9 @@ mod calib;
 mod click;
 #[path = "../../spatiand/src/clipboard.rs"]
 mod clipboard;
+/// Measuring the magnetometer, so that the room stops turning by itself: the Deck's file.
+#[path = "../../spatiand/src/compass.rs"]
+mod compass;
 #[path = "../../spatiand/src/control.rs"]
 mod control;
 #[path = "../../spatiand/src/controls.rs"]

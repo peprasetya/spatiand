@@ -27,6 +27,7 @@ use spatiand_shell::{DesktopPanels, HudAction, Shell, ShellEvent};
 use spatiand_track::{AxisMap, HeadTracker, TrackerConfig};
 
 use crate::calib::Calibration;
+use crate::compass::Compass;
 use crate::environment::Environments;
 use crate::gl::upload_rgba;
 use crate::input_map::intent_for;
@@ -167,6 +168,7 @@ pub fn run(
     // every restart.
     let stored = spatiand_track::config::load_axes();
     let mut calibration: Option<Calibration> = None;
+    let mut compass: Option<Compass> = None;
     let mut tracker = HeadTracker::new(
         stored.unwrap_or(AxisMap::XREAL_AIR),
         TrackerConfig::default(),
@@ -291,6 +293,11 @@ pub fn run(
             c.poll();
             let mut events: Vec<ShellEvent> = Vec::new();
             for control in c.pressed() {
+                if *control == spatiand_input::Control::B
+                    && crate::compass::put_away(&mut compass, &mut tracker)
+                {
+                    continue;
+                }
                 if let Some(intent) = intent_for(*control) {
                     // Rebuilt on the way in, because the list is stale the moment anything is
                     // launched or closed.
@@ -431,7 +438,14 @@ pub fn run(
                             tracker.recenter();
                             log::info!("recentred");
                         }
-                        HudAction::Calibrate => calibration = Some(Calibration::new()),
+                        HudAction::Calibrate => {
+                            crate::compass::put_away(&mut compass, &mut tracker);
+                            calibration = Some(Calibration::new())
+                        }
+                        HudAction::MeasureCompass => {
+                            calibration = None;
+                            compass = Some(Compass::new(&tracker));
+                        }
                         HudAction::OpenEnvironments => {
                             environments.refresh();
                             shell.set_environments(environments.entries(), environments.choice());
@@ -487,6 +501,13 @@ pub fn run(
                 }
             }
         }
+        // The row alone: this backend shows no cards, so nobody is told of it here.
+        if tracker.has_magnetometer() {
+            shell.offer_compass();
+        }
+        if compass.as_mut().is_some_and(|c| !c.tick(&mut tracker, hmd.is_some())) {
+            compass = None;
+        }
 
         let size = backend.window_size();
         // A Wayland surface has no size until the compositor has configured it, and winit
@@ -508,11 +529,12 @@ pub fn run(
             spatiand_track::DEFAULT_PREDICTION_MAX_DEGREES,
         );
 
-        let prompt_text = match calibration.as_ref() {
-            Some(c) => {
-                let p = c.prompt();
-                format!("{}\n\n{}\n\n{}", p.heading, p.body, p.status)
-            }
+        let prompt = match (&calibration, &compass) {
+            (Some(c), _) => Some(c.prompt()),
+            (None, c) => c.as_ref().map(Compass::prompt),
+        };
+        let prompt_text = match prompt {
+            Some(p) => format!("{}\n\n{}\n\n{}", p.heading, p.body, p.status),
             None if shell.menu_is_open() => String::new(),
             None => {
                 let e = tracker.euler_degrees();

@@ -53,6 +53,7 @@ use spatiand_shell::{DesktopPanels, HudAction, Mode, Shell, ShellEvent};
 use spatiand_track::{AxisMap, HeadTracker, TrackerConfig};
 
 use crate::calib::Calibration;
+use crate::compass::Compass;
 use crate::environment::Environments;
 use crate::gl::upload_rgba;
 use crate::input_map::intent_for;
@@ -500,6 +501,9 @@ pub fn run(
     // the rebuild loop below.
     let stored = spatiand_track::config::load_axes();
     let mut calibration: Option<Calibration> = None;
+    // The other measurement, the magnetometer's: one of the two at a time, as each has the view,
+    // the head and B for itself.
+    let mut compass: Option<Compass> = None;
     let mut tracker = HeadTracker::new(
         stored.unwrap_or(AxisMap::XREAL_AIR),
         TrackerConfig::default(),
@@ -554,6 +558,9 @@ pub fn run(
         // glasses that were on USB, the sidecar's rebuild, the two retries below -- came back
         // with glasses that sent nothing until the IMU watchdog rebuilt everything again.
         hmd = None;
+        // Head movements half made on glasses that have gone, or gone and come back, are nothing
+        // to go on with.
+        crate::compass::put_away(&mut compass, &mut tracker);
         // A headset the frame loop found it could open again (see `reopened`) is this one: it
         // is not opened twice.
         let opened = match reopened.take() {
@@ -1230,6 +1237,12 @@ pub fn run(
                             }
                             continue;
                         }
+                        // And so does the magnetometer's measurement, for the same reasons.
+                        if *control == spatiand_input::Control::B
+                            && crate::compass::put_away(&mut compass, &mut tracker)
+                        {
+                            continue;
+                        }
                         // In the world, the D-pad belongs to whatever window has focus.
                         //
                         // It used to move focus between windows instead, which meant an
@@ -1364,7 +1377,8 @@ pub fn run(
             }
             // Rested under a menu, on the waiting screen and through calibration: a game must
             // never be left holding a button that was pressed to work a menu.
-            let layout_resting = shell.menu_is_open() || missing.is_some() || calibration.is_some();
+            let measuring = calibration.is_some() || compass.is_some();
+            let layout_resting = shell.menu_is_open() || missing.is_some() || measuring;
             let delivery = controls.step(&snapshot, layout_resting);
             // The same report the local device was given goes to whichever host owns the
             // window in front. A remote game is played exactly as a local one is.
@@ -1395,7 +1409,7 @@ pub fn run(
             }
             // And its D-pad, A, B, X and Y work a menu as the Deck's do. In the world they are the
             // layout's, like every other button on it.
-            if shell.menu_is_open() && calibration.is_none() {
+            if shell.menu_is_open() && !measuring {
                 for control in &delivery.menu_presses {
                     if let Some(event) = intent_for(*control).and_then(|i| shell.handle(i)) {
                         shell_events.push(event);
@@ -1764,7 +1778,16 @@ pub fn run(
                         }
                         HudAction::Calibrate => {
                             log::info!("restarting axis calibration from the HUD");
+                            crate::compass::put_away(&mut compass, &mut tracker);
                             calibration = Some(Calibration::new());
+                        }
+                        HudAction::MeasureCompass => {
+                            calibration = None;
+                            compass = Some(Compass::new(&tracker));
+                            // Whoever chose the row need not be told where it is.
+                            if let Some(h) = hmd.as_ref() {
+                                prefs.tell_compass(&h.info().name);
+                            }
                         }
                         // Opening the picker re-reads the folders, so an image dropped in
                         // while Spatiand was running appears without a restart. The shell has
@@ -2070,6 +2093,9 @@ pub fn run(
                     }
                 }
             }
+            if compass.as_mut().is_some_and(|c| !c.tick(&mut tracker, hmd.is_some())) {
+                compass = None;
+            }
 
             // Where new windows will open. Refreshed every frame so an app launched after a
             // head turn appears in front of the buddy rather than at world zero -- held while a
@@ -2175,7 +2201,11 @@ pub fn run(
                 // one here.
                 remotes.viewport(&slot, (stereo.per_eye.0 * 2, stereo.per_eye.1));
             }
-            let prompt_text = match calibration.as_ref() {
+            let prompt = match (&calibration, &compass) {
+                (Some(c), _) => Some(c.prompt()),
+                (None, c) => c.as_ref().map(Compass::prompt),
+            };
+            let prompt_text = match prompt {
                 _ if missing.is_some() => {
                     // Follow HoloFrame here: with no glasses, say so plainly on whatever screen
                     // there is rather than presenting a spatial world nobody can see. Creating a
@@ -2190,10 +2220,7 @@ pub fn run(
                         crate::low_battery::last(),
                     )
                 }
-                Some(c) => {
-                    let p = c.prompt();
-                    format!("{}\n\n{}\n\n{}", p.heading, p.body, p.status)
-                }
+                Some(p) => format!("{}\n\n{}\n\n{}", p.heading, p.body, p.status),
                 // Nothing in the middle of the view during normal use. That space belongs to
                 // the windows; the readout that used to live there is in the corner bar now.
                 None => String::new(),
@@ -2251,6 +2278,9 @@ pub fn run(
             if last_status_update.elapsed() >= Duration::from_secs(1) || status_text.is_empty() {
                 status_text = crate::status::line_with(crate::low_battery::look());
                 last_status_update = std::time::Instant::now();
+                // Glasses that show no picture show no card either.
+                let worn = hmd.as_ref().filter(|_| missing.is_none()).map(|h| h.info().name.as_str());
+                crate::compass::offer(&tracker, worn, &mut prefs, &mut shell);
             }
             let low = crate::low_battery::is_low(crate::low_battery::last());
             scene.sync_status(&mut renderer, &mut text, &status_text, low, ppd)?;

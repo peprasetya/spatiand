@@ -31,6 +31,7 @@ mod bluetooth;
 mod calib;
 mod click;
 mod clipboard;
+mod compass;
 mod control;
 mod controls;
 mod desk;

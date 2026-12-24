@@ -94,6 +94,12 @@ pub struct Prefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer_hold_mouse_degrees: Option<f32>,
 
+    /// The glasses, by name, whose buddy knows where the room's cure for turning by itself is:
+    /// the card said it, or the row was chosen. It is said once for a pair of glasses, ever. See
+    /// [`crate::compass::offer`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compass_told: Vec<String>,
+
     /// Hosts running applications elsewhere, shown here as windows.
     ///
     /// Empty by default, and a session with none behaves exactly as it always has. Each entry
@@ -173,6 +179,17 @@ impl Prefs {
         log::info!("steadiness: {}", self.steadiness.name());
         self.steadiness
     }
+
+    /// Whether the buddy with these glasses is still to be told where the measurement that stops
+    /// the room turning is -- true once, and kept as told from then on.
+    pub fn tell_compass(&mut self, glasses: &str) -> bool {
+        if self.compass_told.iter().any(|name| name == glasses) {
+            return false;
+        }
+        self.compass_told.push(glasses.into());
+        self.save();
+        true
+    }
 }
 
 impl Default for Prefs {
@@ -192,6 +209,7 @@ impl Default for Prefs {
             steadiness: Default::default(),
             pointer_hold_degrees: None,
             pointer_hold_mouse_degrees: None,
+            compass_told: Vec::new(),
             remotes: Vec::new(),
             figure_places: Default::default(),
         }
@@ -325,6 +343,21 @@ mod tests {
         prefs.keyboard_click = false;
         prefs.save();
         assert_eq!(Prefs::load(), prefs);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pair_of_glasses_is_told_of_the_compass_once_and_it_is_kept() {
+        let _lock = crate::prefs::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = scratch("compass");
+        let mut prefs = Prefs::default();
+        assert!(prefs.tell_compass("XREAL Air"));
+        assert!(!prefs.tell_compass("XREAL Air"));
+        let mut next = Prefs::load();
+        assert!(!next.tell_compass("XREAL Air"), "the next session said it again");
+        assert!(next.tell_compass("XREAL Air 2"), "another pair turns by itself too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -478,6 +511,7 @@ mod toml_files {
             steadiness: spatiand_track::Steadiness::Strong,
             pointer_hold_degrees: Some(1.5),
             pointer_hold_mouse_degrees: Some(0.25),
+            compass_told: Vec::new(),
             remotes: vec![
                 RemoteHost {
                     host: "workshop:47600".into(),

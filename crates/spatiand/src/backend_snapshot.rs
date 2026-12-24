@@ -15,8 +15,8 @@
 //! ```
 //!
 //! `SPATIAND_VIEW` is `world`, `hud`, `lookfeel` (the look and feel card), `ai` (the AI card),
-//! `environment`, `files`, `launcher`, `keyboard`, `calibrate`, `controller` or `sidecar`;
-//! `SPATIAND_SNAPSHOT_SIZE` is
+//! `environment`, `files`, `launcher`, `keyboard`, `calibrate`, `compass`, `controller` or
+//! `sidecar`; `SPATIAND_SNAPSHOT_SIZE` is
 //! `WIDTHxHEIGHT` and defaults to one eye of the glasses (1920x1080). `SPATIAND_SNAPSHOT_YAW`
 //! turns the head and `SPATIAND_SNAPSHOT_PITCH` tips it down, both in degrees -- which is how
 //! the arc's edges and anything hanging below the eye line get checked.
@@ -208,6 +208,9 @@ enum View {
     Hud,
     Launcher,
     Calibrate,
+    /// The measurement that stops the room turning. `SPATIAND_VIEW_PAGE` picks what it says:
+    /// `ask`, `again`, `good` or `near` (a refusal); the default is its opening.
+    Compass,
     /// The screen shown when there is no world to put anywhere. `SPATIAND_VIEW_MISSING=picture`
     /// picks the half-connected case; the default is glasses that are simply not plugged in.
     Waiting,
@@ -248,6 +251,7 @@ impl View {
             Ok("files") => Self::Files,
             Ok("launcher") => Self::Launcher,
             Ok("calibrate") => Self::Calibrate,
+            Ok("compass") => Self::Compass,
             Ok("waiting") => Self::Waiting,
             Ok("keyboard") => Self::Keyboard,
             Ok("sidecar") => Self::Sidecar,
@@ -413,6 +417,8 @@ pub fn run(
     if cfg!(target_os = "macos") || crate::system::can_choose_audio() {
         shell.offer_audio();
     }
+    // As with glasses that have a magnetometer, which the XREAL Air's do.
+    shell.offer_compass();
     // `SPATIAND_NOTIFICATIONS=seconds`: the room answers `org.freedesktop.Notifications` on the
     // session bus, as the Deck's session does, and the frame waits up to that long for one to
     // arrive -- how the card is photographed with an application's notification on it.
@@ -1529,6 +1535,26 @@ pub fn run(
         View::Calibrate => {
             let c = Calibration::new();
             let p = c.prompt();
+            format!("{}\n\n{}\n\n{}", p.heading, p.body, p.status)
+        }
+        View::Compass => {
+            use spatiand_track::{Ask, CompassState, HardIron, Unclear};
+            let asking = |again| CompassState::Asking {
+                ask: Ask::TiltRight,
+                step: 6,
+                steps: 6,
+                reach: 0.4,
+                again,
+                too_fast: again,
+            };
+            let state = match std::env::var("SPATIAND_VIEW_PAGE").as_deref() {
+                Ok("ask") => Some(asking(false)),
+                Ok("again") => Some(asking(true)),
+                Ok("good") => Some(CompassState::Measured { fit: HardIron::NONE }),
+                Ok("near") => Some(CompassState::Unclear(Unclear::UnevenField)),
+                _ => None,
+            };
+            let p = crate::compass::words(state, std::time::Duration::from_secs(4));
             format!("{}\n\n{}\n\n{}", p.heading, p.body, p.status)
         }
         View::Waiting => {
