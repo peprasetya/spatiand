@@ -279,11 +279,16 @@ fn a_stream_that_somebody_ends_is_made_again() {
     std::thread::sleep(Duration::from_millis(1200));
     told.is_ended();
     told.is_there();
-    // Not at once where it was made only just now, as whoever ended it may do so again, but with the next that
-    // happens after a while: here that there is something to play.
+    // Not at once where it was made only just now, as whoever ended it may do so again, but a while after, with nobody
+    // doing anything.
     told.is_ended();
     let ended = Instant::now();
     assert_eq!(told.of_it.recv_timeout(Duration::from_millis(500)).ok(), None, "it is made again and again");
+    told.is_there();
+    assert!(ended.elapsed() < Duration::from_millis(1500), "{:?}", ended.elapsed());
+    // Longer after where that happens again, but for what happens meanwhile: here that there is something to play.
+    told.is_ended();
+    let ended = Instant::now();
     while told.of_it.try_recv() != Ok(State::There) {
         assert!(ended.elapsed() < LONG, "it is not there again");
         told.sound.plays_on();
@@ -296,6 +301,40 @@ fn a_stream_that_somebody_ends_is_made_again() {
     std::thread::sleep(Duration::from_millis(1100));
     let _another = told.client.records::<f32>(&wish("another", &[("node.name", "another")], &[position::MONO]), |_| {}, |_| {});
     told.is_there();
+}
+
+/// What waited for the one that has ended is not for the next: whoever makes the sound is asked for more of it, though it
+/// slept with all that there is room for.
+#[test]
+fn a_sound_made_in_pieces_goes_on_where_its_output_is_ended() {
+    let Some(made) = PipeWire::made_up() else { return };
+    let client = Client::start(made.options()).expect("a thread");
+    let (given, (say, of_it)) = (Arc::new(AtomicU32::new(0)), channel());
+    let gives = {
+        let given = given.clone();
+        move |_: &mut [f32], _: &crate::Clock| {
+            given.fetch_add(1, SeqCst);
+            true
+        }
+    };
+    let film = [("node.name", "film")];
+    let _film = client.plays_in_pieces("film", &wish("film", &film, &[position::MONO]), 480, Duration::from_millis(40), gives, move |state| drop(say.send(state))).expect("a thread");
+    until(&of_it, "that it is there", |state| *state == State::There);
+    std::thread::sleep(Duration::from_millis(200));
+    let had = given.load(SeqCst);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(given.load(SeqCst), had, "it is not full");
+    let (say, graphs) = channel();
+    let _outside = Client::watching(made.options(), move |graph, _| {
+        let film = graph.and_then(|graph| graph.nodes.iter().find(|(_, node)| node.name() == "film"));
+        let _ = say.send(film.map(|(id, _)| *id));
+    });
+    let id = until(&graphs, "which it is", Option::is_some).expect("as it was just said");
+    assert!(made.run("pw-cli").args(["destroy", &id.to_string()]).status().expect("pw-cli").success());
+    until(&of_it, "that it has ended", |state| matches!(state, State::Failed(_)));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(given.load(SeqCst) > had, "nobody asks for more");
+    until(&of_it, "that it is there again", |state| *state == State::There);
 }
 
 #[test]

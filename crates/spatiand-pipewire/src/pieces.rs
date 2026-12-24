@@ -90,11 +90,15 @@ impl Client {
         let between = Arc::new(Between::<S>::of((2 * 8192 + ahead + 2 * frames) * channels));
         let _ = clock.0.between.set(between.clone());
         let writer = Arc::new(OnceLock::<std::thread::Thread>::new());
-        let left = between.clone();
+        let (left, asked) = (between.clone(), writer.clone());
         let told = move |state| {
             if matches!(state, State::Gone | State::Failed(_)) {
                 // Nobody reads it now: that stream has ended, and the next is not made yet.
                 left.read.store(left.written.load(Acquire), Release);
+                // There is room again, and what is written into it says that there is a sound to play.
+                if let Some(writer) = asked.get() {
+                    writer.unpark();
+                }
             }
             told(state);
         };

@@ -220,12 +220,16 @@ struct Wanted {
     made: Option<Made>,
     /// When it was last made over this connection, or tried to be.
     since: Option<Instant>,
+    /// How often in a row it did not last for [`ANEW`].
+    short: u32,
     /// Whether it has been said that it is not there.
     failed: bool,
 }
 
 /// A stream that has ended is made again with whatever happens next, its own end or a sound to play among that; but
-/// not within this since it was made, or what ended it would be answered as often as it does so.
+/// not within this since it was made, or what ended it would be answered as often as it does so. Where nothing happens
+/// it is made this long after, twice as long after the second time in a row, and so on; and after [`TRIES`] such only
+/// with what happens next.
 const ANEW: Duration = Duration::from_secs(1);
 
 impl Thread {
@@ -241,7 +245,7 @@ impl Thread {
             for command in self.shared.heard() {
                 match command {
                     Command::Add(id, kept) => {
-                        self.streams.insert(id, Wanted { kept, made: None, since: None, failed: false });
+                        self.streams.insert(id, Wanted { kept, made: None, since: None, short: 0, failed: false });
                     }
                     Command::Remove(id) => {
                         if let Some(mut wanted) = self.streams.remove(&id) {
@@ -271,7 +275,13 @@ impl Thread {
             Some(connection) => at[1].fd = connection.fd,
             None => at[2].fd = self.door.as_ref().map_or(-1, |door| door.fd.as_raw_fd()),
         }
-        let due = if self.connection.is_none() { self.next } else { self.again };
+        let due = match &self.connection {
+            None => self.next,
+            Some(connection) => {
+                let anew = self.streams.values().filter(|_| connection.met).filter_map(Wanted::due);
+                self.again.into_iter().chain(anew).min()
+            }
+        };
         // Up to the next whole millisecond: not to be woken just before it is due.
         let timeout = due.map_or(-1, |due| due.saturating_duration_since(Instant::now()).as_micros().div_ceil(1000) as c_int);
         // SAFETY: three of them, as is said. A descriptor below zero is not looked at.
@@ -345,7 +355,7 @@ impl Thread {
     fn end(&mut self, connection: Connection) {
         for wanted in self.streams.values_mut() {
             wanted.end();
-            (wanted.since, wanted.failed) = (None, false);
+            (wanted.since, wanted.short, wanted.failed) = (None, 0, false);
         }
         // SAFETY: on its thread, and nothing is left that was made over it.
         unsafe { connection.end() };
@@ -435,8 +445,15 @@ impl Wanted {
         self.has_failed(why.unwrap_or_else(|| "no reason is given".into()));
     }
 
+    /// When it is made again, where nothing happens before.
+    fn due(&self) -> Option<Instant> {
+        let since = self.since.filter(|_| self.made.is_none() && (1..=TRIES).contains(&self.short))?;
+        Some(since + ANEW * 2u32.pow(self.short - 1))
+    }
+
     /// Said once until it is there again, however often that is tried.
     fn has_failed(&mut self, why: String) {
+        self.short = if self.since.is_some_and(|since| since.elapsed() < ANEW) { self.short + 1 } else { 0 };
         if !std::mem::replace(&mut self.failed, true) {
             (self.kept.told)(State::Failed(why));
         }
