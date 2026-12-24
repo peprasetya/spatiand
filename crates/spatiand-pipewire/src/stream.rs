@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 
 use crate::abi::{self, pw_stream, spa_hook, spa_io_rate_match, spa_pod, Library};
@@ -101,6 +101,8 @@ pub(crate) struct PlaysOn {
 
 impl PlaysOn {
     pub(crate) fn now(&self) {
+        // What was just given comes before the look, for the other side too: see `on_process`.
+        fence(SeqCst);
         if self.resting.load(SeqCst) && self.resting.swap(false, SeqCst) {
             self.to.ring();
         }
@@ -339,9 +341,12 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
                 chunk.stride = frame as i32;
                 chunk.size = bytes as u32;
                 // Either whoever has just given it something sees that it rests, or it is seen here that there is
-                // something: so nothing waits before an output that sleeps.
+                // something: so nothing waits before an output that sleeps. That holds by the two fences alone, one
+                // on each side between what it says and what it looks at. What is given is counted with `Release`,
+                // and without a fence the look at `resting` may come before that count is seen here, on x86 too.
                 let resting = &(*running).resting;
                 if rests() && !resting.swap(true, SeqCst) {
+                    fence(SeqCst);
                     if !rests() {
                         resting.store(false, SeqCst);
                     }
