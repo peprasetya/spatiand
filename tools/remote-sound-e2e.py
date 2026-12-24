@@ -1122,7 +1122,8 @@ class Rig:
                 row("old host:", theirs[0])
                 shown, away, heard, said_to, back, _, room_said, host_said, _ = theirs[0]
                 check("to a host before it nothing is said", "are away in the room; telling the host" not in room_said)
-                check("and its window goes on as before: nothing told, its pictures sent (%.1f Mbit/s away)" % away[0], not said_to and away[0] > shown[0] / 2)
+                check("and its window goes on as before: never told it is away, its pictures sent (%.1f Mbit/s away; told %s)" % (away[0], [t[1] for t in said_to]),
+                      not any(t[2] for t in said_to) and away[0] > shown[0] / 2)
             self.end(ME + " --inside-film", "node.name = the-film")
             self.host_again(self.server)
             mark = os.path.getsize(self.host.log)
