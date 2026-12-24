@@ -246,6 +246,7 @@ import http.client
 import http.server
 import importlib.util
 import hashlib
+import glob
 import json
 import os
 import re
@@ -3312,6 +3313,10 @@ def main():
     # that wants a sign-in. Their tools are the larger model's; what changes something waits
     # for a yes; the sign-in is the host's own and is not in the setup that syncs.
     if want("services"):
+        # SpatiMesh, started for a sign-in, leaves a folder or two of Chromium's in TMPDIR
+        # (`org.chromium.Chromium.*`, its profile's lock: a socket and a cookie, or nothing once it
+        # has gone): those this case made, and holding no more than that, are taken away at its end.
+        chromium_before = set(glob.glob(os.path.join(tempfile.gettempdir(), "org.chromium.Chromium.*")))
         make_host("elm", moved(47770))
         # Where the window listens for the browser coming back (SPATIPAL_SIGN_IN_PORT).
         back_port = moved(47839)
@@ -3616,6 +3621,12 @@ def main():
                 web.stop()
             if google:
                 google.stop()
+            for made in sorted(set(glob.glob(os.path.join(tempfile.gettempdir(), "org.chromium.Chromium.*"))) - chromium_before):
+                held = set(os.listdir(made)) if os.path.isdir(made) else {"?"}
+                if held <= {"SingletonSocket", "SingletonCookie", "SingletonLock"}:
+                    shutil.rmtree(made, ignore_errors=True)
+                else:
+                    print(f"      (left: {made}, which holds {sorted(held)})")
 
     # ---- attach: "send Andi my travel plan" -- a file of the buddy's sent with Gmail's own tool,
     # by its path: the host reads it on the device and gives the service its bytes.
