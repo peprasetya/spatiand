@@ -2018,6 +2018,10 @@ Its limits:
 - a display server that the system started for this user is known by logind's session alone, and one with
   another runtime folder or session bus by the user manager's environment alone. A desktop that shows none
   of the four signs is not seen, and its portal would find the name taken: `SPATIAND_PORTAL=off` there;
+- under a login screen whose X server outlives the logout (xdm; most start another) a portal that the desktop
+  left behind still has a display that answers, and is not known for one: it keeps the name, the host stays
+  out, and what the host's sandboxed applications open stays on that computer (seen with Debian 13's xdm,
+  2026-12-23). `systemctl --user stop xdg-desktop-portal` clears it, and the host has the name again;
 - the end of a process is told from Linux 5.3 on. Before that, a display server that is killed, and a login
   whose session goes on closing, are noticed at the next event;
 - a session bus that goes and whose address is no file's (`unix:abstract=`): nothing tells of the next, so
