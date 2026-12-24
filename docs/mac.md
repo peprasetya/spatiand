@@ -365,7 +365,7 @@ window nobody is attached to is paced at one picture a second whatever its entry
 is nothing of them to match.
 
 **The buddy's microphone.** macOS has no way to add a sound device from inside a program, as
-`pw-cat` does for a Linux host: the one way it gives is a driver in user space, an
+PipeWire has for a Linux host: the one way it gives is a driver in user space, an
 AudioServerPlugIn, which coreaudiod loads from `/Library/Audio/Plug-Ins/HAL` and from nowhere a
 user can write without the Mac's password. (AudioDriverKit is for hardware and needs Apple's
 leave; a process tap, which `MacTap` uses, only takes sound that is played. macOS 27.2's SDK

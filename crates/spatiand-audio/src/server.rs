@@ -46,10 +46,12 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use spatiand_pipewire::{position, Client, Options, State, Stream, Wish};
 
+pub use crate::player::Player;
+use crate::player::RECORDING;
 use crate::render::{Binaural, Directness};
 use crate::ring::Ring;
 use crate::stage::{Channel, Layout, Speaker};
@@ -168,6 +170,24 @@ pub const SINK_DESCRIPTION: &str = "Spatiand window";
 /// The name a window's sink is given in the audio graph.
 pub fn sink_name(slot: Slot) -> String {
     format!("spatiand.window.{slot}")
+}
+
+/// Whose sink this is.
+pub fn slot_of_sink(name: &str) -> Option<Slot> {
+    name.strip_prefix("spatiand.window.")?.parse().ok()
+}
+
+/// This program's connection to PipeWire, for as long as anything here has it: the engine, and each sound from another
+/// computer. None where there can be no thread for it.
+pub(crate) fn connection() -> Option<Arc<Client>> {
+    static ROOM: Mutex<Weak<Client>> = Mutex::new(Weak::new());
+    let mut room = lock(&ROOM);
+    if let Some(client) = room.upgrade() {
+        return Some(client);
+    }
+    let client = Client::start(Options::default()).map_err(|e| log::error!("spatial audio: no thread for it: {e}")).ok().map(Arc::new)?;
+    *room = Arc::downgrade(&client);
+    Some(client)
 }
 
 /// What to put in the environment of an app so its audio finds its window.
@@ -327,7 +347,7 @@ pub enum Head {
 
 /// The audio engine: a PipeWire connection, and one sink per window that makes a sound.
 pub struct Engine {
-    client: Option<Client>,
+    client: Option<Arc<Client>>,
     rate: u32,
     head: Head,
     kept: Mutex<Kept>,
@@ -357,11 +377,10 @@ impl Engine {
     /// desktop with no sound server should still be a working desktop; and it is reached as soon
     /// as there is one.
     pub fn start(rate: u32, head: Head, directness: Directness) -> Engine {
-        Engine::over(Options::default(), rate, head, directness)
+        Engine::over(connection(), rate, head, directness)
     }
 
-    fn over(options: Options, rate: u32, head: Head, directness: Directness) -> Engine {
-        let client = Client::start(options).map_err(|e| log::error!("spatial audio: no thread for it: {e}")).ok();
+    fn over(client: Option<Arc<Client>>, rate: u32, head: Head, directness: Directness) -> Engine {
         log::info!("spatial audio: running at {rate} Hz");
         Engine { client, rate, head, kept: Mutex::new(Kept { nodes: HashMap::new(), directness, surround: None }) }
     }
@@ -450,13 +469,17 @@ impl Engine {
             node.bed = None;
         }
         let had = kept.surround.take().is_some();
+        // What has no window plays into it itself: see `player.rs`. Each recording has a number of its own.
+        static RECORDINGS: AtomicU32 = AtomicU32::new(0);
         let (Some(client), Some(into)) = (&self.client, into) else {
+            RECORDING.store(0, Ordering::Relaxed);
             if had {
                 log::info!("spatial audio: the surround track stopped");
             }
             return;
         };
         kept.surround = Some(open_surround(client, self.rate, into));
+        RECORDING.store(1 + RECORDINGS.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
         for (slot, node) in &mut kept.nodes {
             self.start_bed(*slot, node);
         }
@@ -485,6 +508,15 @@ impl Engine {
     }
 }
 
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // A recording's sink goes with it, whether or not it was stopped first.
+        if self.kept().surround.is_some() {
+            RECORDING.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -506,7 +538,7 @@ fn make_head(head: &Head, rate: u32) -> Box<dyn crate::Spatialise> {
 }
 
 /// Where each channel of a layout is, in its order.
-fn positions(layout: Layout) -> Vec<u32> {
+pub(crate) fn positions(layout: Layout) -> Vec<u32> {
     layout.channels().iter().map(|channel| spa_position(*channel)).collect()
 }
 
@@ -726,7 +758,7 @@ mod tests {
     #[test]
     fn a_window_is_heard_from_where_it_is_and_again_when_pipewire_is_back() {
         let Some(mut made) = PipeWire::made_up() else { return };
-        let engine = Engine::over(made.options(), 48_000, Head::Reasoned, Directness::SPATIAL);
+        let engine = Engine::over(Client::start(made.options()).ok().map(Arc::new), 48_000, Head::Reasoned, Directness::SPATIAL);
         engine.open(7, Width::Stereo);
         let place = |yaw: f64| {
             let stage = crate::stage::Stage { yaw: yaw.to_radians(), pitch: 0.0, half_width: 14f64.to_radians() };

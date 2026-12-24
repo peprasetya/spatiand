@@ -41,7 +41,7 @@ applications** it also needs:
 
     Then restart the computer. A login keeps the groups it began with, and with
     `enable-linger`, below, the host's does not end when you log out.
-  * PipeWire **0.3.52 or later** and its tools (`pw-record`, `pw-cat`),
+  * PipeWire **0.3.52 or later** and its program `pw-record`,
     for sound. Ubuntu 22.04's is older: applications play on that computer itself.
   * Xwayland, for applications that speak only X11.
   * Write access to `/dev/uinput`, for the controller to be a gamepad there: see

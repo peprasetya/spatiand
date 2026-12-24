@@ -234,7 +234,6 @@ impl Recorder {
             channels: spatiand_audio::server::BED_CHANNELS,
             ring: surround,
         });
-        crate::remote::sound::set_recording(true);
 
         let mic_channels = default_source_channels().unwrap_or(1).clamp(1, 2);
         let mic = ring(mic_channels);
@@ -382,7 +381,6 @@ impl Recorder {
 /// and `Drop` do for a recording that did start.
 fn abandon(captures: &mut Vec<Child>, audio: &crate::audio::Audio) {
     audio.record(None);
-    crate::remote::sound::set_recording(false);
     for child in captures {
         let _ = child.kill();
         let _ = child.wait();
@@ -391,7 +389,6 @@ fn abandon(captures: &mut Vec<Child>, audio: &crate::audio::Audio) {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        crate::remote::sound::set_recording(false);
         for child in &mut self.captures {
             let _ = child.kill();
             let _ = child.wait();

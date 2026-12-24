@@ -24,7 +24,6 @@ struct Room {
     sinks: HashMap<String, String>,
     /// How often it has been round its windows.
     rounds: u64,
-    #[cfg(any(target_os = "macos", target_os = "android", test))]
     kept: handed::Kept,
 }
 
@@ -57,7 +56,6 @@ pub fn begins() {
 pub fn say(sinks: HashMap<String, String>) {
     let mut room = room();
     room.sinks = sinks;
-    #[cfg(any(target_os = "macos", target_os = "android", test))]
     room.kept.look_again();
 }
 
@@ -67,14 +65,11 @@ pub fn say(sinks: HashMap<String, String>) {
 pub fn been_round() {
     let mut room = room();
     room.rounds += 1;
-    #[cfg(any(target_os = "macos", target_os = "android", test))]
-    {
-        room.kept.look_again();
-        // A loop asleep with no glasses goes round again for a sound that waits for its rounds.
-        if room.rounds < room.kept.rounds_wanted {
-            drop(room);
-            crate::wake::room();
-        }
+    room.kept.look_again();
+    // A loop asleep with no glasses goes round again for a sound that waits for its rounds.
+    if room.rounds < room.kept.rounds_wanted {
+        drop(room);
+        crate::wake::room();
     }
 }
 
@@ -86,7 +81,7 @@ pub fn slot_of(name: &str) -> Option<spatiand_audio::server::Slot> {
 
 /// Where a sound is heard.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Place {
+enum Place {
     /// At the window that has this sink.
     At(String),
     /// As it comes: it has no window.
@@ -99,7 +94,7 @@ pub enum Place {
 
 /// The name a sound comes under, and what is known of its window.
 #[derive(Default)]
-pub struct Name {
+struct Name {
     name: String,
     /// How often the room had been round when the name came. None once it has seen its window.
     since: Option<u64>,
@@ -113,12 +108,6 @@ pub struct Name {
 const CLOSING: usize = 24_000;
 
 impl Name {
-    pub fn new(name: &str) -> Name {
-        let mut new = Name::default();
-        new.becomes(name);
-        new
-    }
-
     /// The sound comes under this name from now on.
     fn becomes(&mut self, name: &str) {
         if self.name != name {
@@ -130,7 +119,7 @@ impl Name {
     }
 
     /// Where the next so many frames of it are heard.
-    pub fn place(&mut self, frames: usize) -> Place {
+    fn place(&mut self, frames: usize) -> Place {
         let room = room();
         if let Some(sink) = room.sink_of(&self.name) {
             (self.since, self.had_one, self.without) = (None, true, 0);
@@ -149,9 +138,7 @@ impl Name {
     }
 }
 
-/// Sounds that go to an engine which is handed them, the phone's and the Mac's.
-#[cfg(any(target_os = "macos", target_os = "android", test))]
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+/// Sounds that are handed over: all of them on the phone and the Mac, and a host's on Linux.
 mod handed {
     #[cfg(any(target_os = "macos", test))]
     use std::collections::BTreeMap;
@@ -159,16 +146,13 @@ mod handed {
     #[cfg(any(target_os = "macos", test))]
     use std::time::{Duration, Instant};
 
-    #[cfg(not(target_os = "linux"))]
-    use spatiand_audio::server as engine;
+    #[cfg(not(all(test, target_os = "linux")))]
+    pub(super) use spatiand_audio::server as engine;
     /// The phone's and the Mac's, with nothing at its end.
-    #[cfg(target_os = "linux")]
-    use spatiand_audio::server_fed as engine;
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) use spatiand_audio::server_fed as engine;
 
     use super::{room, Name, Place};
-
-    /// Of a sound that waits for its window so much is kept, in frames: the 120 ms its cushion has room for.
-    const MOST: usize = 5_760;
 
     /// One sound, from whichever thread it is handed over.
     #[derive(Clone)]
@@ -236,12 +220,13 @@ mod handed {
             }
             let slot = match place {
                 Place::NotYet => {
-                    let too_old = self.pieces.len().saturating_sub(MOST * self.channels);
+                    let too_old = self.pieces.len().saturating_sub(engine::Player::WAITS * self.channels);
                     self.pieces.drain(..too_old);
                     return true;
                 }
                 Place::Closed => {
                     self.pieces.clear();
+                    self.player.stop();
                     return false;
                 }
                 Place::At(sink) => engine::slot_of_sink(&sink),
@@ -328,6 +313,7 @@ mod handed {
         }
 
         /// They wait no longer, and are not heard.
+        #[cfg(any(target_os = "macos", target_os = "android", test))]
         pub(super) fn let_go(self) {
             for Sound(handed) in &self.sounds {
                 handed.lock().unwrap_or_else(PoisonError::into_inner).pieces.clear();
@@ -348,8 +334,7 @@ mod handed {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "android", test))]
-pub use handed::Sound;
+pub use handed::{engine::Player, Sound};
 #[cfg(any(target_os = "macos", test))]
 pub use handed::Sounds;
 

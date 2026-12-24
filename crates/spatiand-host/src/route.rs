@@ -75,7 +75,7 @@ pub enum Word {
 
 pub struct Router {
     /// None where the graph cannot be watched, which has been said.
-    client: Option<Client>,
+    client: Option<Arc<Client>>,
     wiring: Arc<Mutex<Wiring>>,
     from: Receiver<Word>,
 }
@@ -96,8 +96,14 @@ impl Router {
         });
         let client = client
             .map_err(|e| log::warn!("sound: could not watch the audio graph ({e}); an application that picks its own output device will play on this computer"))
-            .ok();
+            .ok()
+            .map(Arc::new);
         Router { client, wiring, from }
+    }
+
+    /// The host's connection, for its microphone too.
+    pub fn client(&self) -> Option<Arc<Client>> {
+        self.client.clone()
     }
 
     /// Say what is running now.
@@ -158,9 +164,6 @@ impl Watch {
         }
         let none = Graph::default();
         let graph = graph.unwrap_or(&none);
-        if wiring.source.as_ref().is_some_and(|source| graph.device(source).is_some()) {
-            crate::microphone::in_the_graph();
-        }
         for sink in wiring.sinks.values().filter(|sink| graph.device(sink).is_some()) {
             crate::audio::in_the_graph(sink);
         }

@@ -28,6 +28,8 @@ pub mod mic_use;
 #[path = "mic_use_coreaudio.rs"]
 pub mod mic_use;
 pub mod panner;
+#[cfg(all(feature = "server", target_os = "linux"))]
+pub mod player;
 pub mod render;
 pub mod ring;
 #[cfg(all(feature = "server", target_os = "linux"))]

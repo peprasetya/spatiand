@@ -5025,6 +5025,7 @@ dependencies = [
  "quinn",
  "serde",
  "smithay",
+ "spatiand-audio",
  "spatiand-ffmpeg",
  "spatiand-host-catalog",
  "spatiand-host-open",

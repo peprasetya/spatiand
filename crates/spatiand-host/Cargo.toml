@@ -23,7 +23,9 @@ spatiand-platform = { path = "../spatiand-platform" }
 # The gamepad applications here are played with: the same device the session makes locally.
 spatiand-pad = { path = "../spatiand-pad" }
 serde.workspace = true
-# The audio graph; see `route`. PipeWire's library is loaded when it runs, where there is one.
+# How much of a voice is in hand, by the rule the room has too; nothing else of it is used here.
+spatiand-audio = { path = "../spatiand-audio" }
+# The audio graph; see `route` and `microphone`. PipeWire's library is loaded when it runs, where there is one.
 spatiand-pipewire = { path = "../spatiand-pipewire" }
 toml.workspace = true
 log.workspace = true

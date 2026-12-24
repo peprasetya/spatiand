@@ -187,6 +187,10 @@ pub struct Player {
 }
 
 impl Player {
+    /// Of a sound that is to be handed over and whose window is not known yet, so many frames are worth keeping:
+    /// the 120 ms that the cushion of one from here has room for.
+    pub const WAITS: usize = 5_760;
+
     /// One for a sound that is made on this machine -- Spatiand's own applications', or another's that is taken
     /// off its speakers: it arrives like clockwork, and needs only a short wait before it is played. With more
     /// it would only be behind its picture.
@@ -201,7 +205,7 @@ impl Player {
 
     fn with(cushion: (usize, usize)) -> Player {
         let playing = Arc::new(Playing {
-            queue: Held::new(QUEUE_FRAMES, SURROUND_CHANNELS),
+            queue: Held::new(QUEUE_FRAMES, 2, SURROUND_CHANNELS),
             cushion,
             slot: AtomicU64::new(NOWHERE),
             layout: AtomicU32::new(0),
@@ -243,6 +247,11 @@ impl Player {
         if window.is_some_and(|window| window.closed.load(Ordering::Relaxed)) {
             self.playing.queue.clear();
         }
+    }
+
+    /// Nothing more of it is heard, nor what is in hand: its window has closed.
+    pub fn stop(&mut self) {
+        self.playing.queue.clear();
     }
 
     /// The same as two ears hear it where the window is, and as the speakers round them do.

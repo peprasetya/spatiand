@@ -576,8 +576,8 @@ fn run_host(
     // And the recording device, for the same reason: a program reads the list of microphones
     // once too, and one that appears when the buddy first speaks appears too late to be
     // chosen. It is quiet until there is something to put in it.
-    if renderer.is_some() {
-        microphone::start();
+    if let Some(router) = &router {
+        microphone::start(router.client());
     }
     let mut wiring = route::Wiring::default();
     let mut recording = false;
@@ -966,7 +966,6 @@ fn run_host(
             match word {
                 // What could not be made without it is tried once more.
                 route::Word::Met => {
-                    microphone::met();
                     if let Some(sounds) = &mut host.sounds {
                         sounds.met();
                     }
@@ -1614,9 +1613,9 @@ fn something_has_ended() -> bool {
 
 /// Collect those of `children` that have ended: which, and how, as `waitpid` says it.
 ///
-/// **Those and no other.** What a thread of this program starts and waits for -- the microphone's
-/// source, for one -- is that thread's to collect: when the loop took whatever had ended, the thread
-/// was told "No child processes", and never how it had.
+/// **Those and no other.** What a thread of this program starts and waits for is that thread's to
+/// collect: when the loop took whatever had ended, the thread was told "No child processes", and never
+/// how it had.
 fn collect(children: impl IntoIterator<Item = i32>) -> Vec<(i32, i32)> {
     let ended = |child| {
         let mut status = 0;
@@ -1657,9 +1656,9 @@ fn check() {
             "  their sound, and the microphone:    {}",
             if let Err(why) = spatiand_pipewire::usable() {
                 format!("no -- PipeWire's library is not here: {why}")
-            } else if !(found("pw-record") && found("pw-cat")) {
-                "no -- PipeWire's pw-record and pw-cat are not both installed".into()
-            } else if !spatiand_platform::pipewire::knows("pw-cat", &["-P", "{}"]).unwrap_or(false) {
+            } else if !found("pw-record") {
+                "no -- PipeWire's pw-record is not installed".into()
+            } else if !spatiand_platform::pipewire::knows("pw-record", &["-P", "{}"]).unwrap_or(false) {
                 "no -- this PipeWire is too old, 0.3.52 is the first that can".into()
             } else {
                 "yes".to_string()

@@ -543,13 +543,13 @@ into the host, nothing to install where PipeWire runs.
 A sink ends with PipeWire, and is made again if it was in the graph (2026-12-23), so an application
 that goes on running is heard in the headset again once PipeWire is back. It used to be made again only
 when its application was launched again: until then what runs played on the computer itself, aloud. One
-that found no PipeWire is made when there is one: see "And both are made once PipeWire is met" below.
+that found no PipeWire is made when there is one: see "And an application's sink is made once PipeWire is met" below.
 
 Silence is dropped on the host. Everything else goes as raw s16 48 kHz stereo (1.5 Mbit/s) on one
 QUIC stream per application, opened when it first makes a sound (`spatiand_stream::audio`). On the
-Deck each stream is played by a `pw-cat` aimed at that application's window sink — the same kind
-of sink a local window gets — so it is placed at the window. At most 120 ms may wait; older sound
-is dropped rather than letting it lag the picture.
+Deck each stream is played into that application's window sink — the same kind
+of sink a local window gets — so it is placed at the window. (By a `pw-cat` until 2026-12-24; what that
+came to is told below, and what plays it since under "The Deck plays it itself".)
 
 Checked with `probe-session`: three seconds played into `spatiand-host.chrome` arrived as three
 seconds of sound. Chrome clears its own `/proc/<pid>/environ`; its children show the variables.
@@ -680,6 +680,32 @@ to 77 ms, with one gap of 5 ms; and over ten minutes with 200 stalls there were 
 202 ms long on average, and it was 95 to 104 ms late by the minute, in the last as in the first. The copy
 that a recording's surround track gets of a sound without a window was 0 ms apart from it, on the cable and
 through seven stalls.
+
+**The Deck plays it itself** (2026-12-24). The room is a client of PipeWire's (`crates/spatiand-pipewire`),
+and a host's sound is a stream of its own, `spatiand-audio`'s `player.rs`: PipeWire asks for the next of it with
+every cycle, and what is in hand waits in the room, where all of it can still be left out. There is no program
+to start, no pipe, no page that may have been read, and no thread that looks every two milliseconds whether
+something has come: it was woken 484 times a second for as long as an application on the host had its sound open,
+and is 50 times now while that plays, and not while it is silent. The rule is the same, 60 ms and 150 at the most, and now it is the one piece of code that
+the phone and the Mac have; and so is the way a sound waits for its window (`heard.rs`). A sound begins in the
+middle of a cycle if that is where its 60 ms are: an output may ask for 21 ms at a time, and a sound that
+began with the next would be late by some of that for good.
+
+| | before, by `pw-cat` | | | since | | |
+|---|---|---|---|---|---|---|
+| | gaps in the first 5 s | in 20 s after a pause | later | in the first 5 s | in the 20 s | later |
+| cable | none | none | 59 to 83, then 64 to 71 ms | none | none | 71 to 75, then 70 to 76 ms |
+| wireless | 1 of 5 ms | none | 71 to 85 ms | 1 of 4 or 5 ms | none | 81 to 90 ms |
+| 250 ms stalls | 2, 212 to 236 ms | 7, 1435 to 1442 ms | 70 to 138 ms | 2, 204 to 237 ms | 7, 1312 to 1380 ms | 69 to 160 ms |
+
+So nothing is gained in what is heard: it is some 5 ms later on the cable and 8 over the wireless link, as the 60 ms
+are all there now when PipeWire asks, where `pw-cat` counted some that it was about to play. With 45 it was 59 to 80
+ms on the cable and 71 to 73 on the wireless link, with no more gaps in these few runs; the 60 are left as the
+measurements above found them.
+
+A first sound is as late as what has come until it is known whether it has a window and its stream is made, and that
+is left as it is until the first pause, as it always was: in one of twelve runs on a cable, with other work on
+the machine, that came to 130 ms.
 
 **The same on the phone and the Mac**, by the same rule (`spatiand_audio::cushion`). There an output asks
 for the sound, and what is in hand waits in the engine: 150 ms before a sound begins, since 80 were not
@@ -857,8 +883,9 @@ the host starts, so a host starts where there is none, and `spatiand-host --chec
 
 A viewer with voice in it needs a microphone, and the only useful one is on the headset. It
 goes up on a stream of its own with the same header sound coming down carries, mono at 48 kHz,
-and becomes a **source in the host's graph**: `pw-cat --playback` declaring itself
-`Audio/Source`, the mirror of the `pw-record` sink trick. Applications find it as
+and becomes a **source in the host's graph**: a stream of the host's own that declares itself
+`Audio/Source`, the mirror of the `pw-record` sink trick. (Until 2026-12-24 it was a `pw-cat --playback`, of
+which much of what follows tells: see "The host is the source itself".) Applications find it as
 `PULSE_SOURCE`, and one that picks its own input device is moved to it the same way its sound
 is.
 
@@ -881,40 +908,29 @@ So the source is opened at startup and fed silence when there is nothing else to
 is the rule the virtual gamepad already follows, for the same reason: **a program reads the
 list of devices once.**
 
-**Where it cannot be made, it is tried once each time the session starts to send, and the log says
-why, once** (2026-12-23), in `pw-cat`'s own words. It used to be made again whenever a piece of sound
-found it gone: on a computer with no PipeWire that was twice a second for as long as a device sent its
-microphone, and each time the log said that applications would see a recording device. That is said now
-when the watcher below has read the device in the graph. One that did work, and then ends, is made
-again at once. It worked if it took some of the sound or was seen in the graph: with nobody recording
-it takes none. So with PipeWire restarted under systemd, which holds its socket meanwhile, the
-microphone is back when PipeWire is; if nobody was speaking it used to be gone until the host was
-restarted, since nothing records from a device it cannot see.
+**It is there whenever PipeWire is** (2026-12-24): it is a stream of the host's own connection, and that is made as soon
+as there is a PipeWire, whether that is started after the host or started again, with its socket held by systemd
+or not (42 and 44 ms after it, measured). Until then it was a `pw-cat` that had to be started for each of
+these, and tried once more for each reason there was to think that it might work now.
 
-**And both are made once PipeWire is met**, the microphone and an application's sink (2026-12-23): where
-it is started after the host, or restarted with nobody holding its socket, they found none, and an
-application that started then never had the microphone in its list and was heard on the computer itself.
-The watcher below, which reads the graph every second, says when it has read one and could not at the
-look before, or when it is another PipeWire's than then: each makes up a number as it starts (the
-core's `info.cookie`), so one that was gone for less than a second is told from the one before. What had
-ended is then tried once more, and so is what is only on its way out for want of one. That bounds the
-tries as well where the graph can be read and the device still cannot be made: one as the host starts,
-or the application, one for each PipeWire that is met, and for the microphone one each time the session
-starts to send.
+**And an application's sink is made once PipeWire is met** (2026-12-23): where PipeWire is started after the host,
+or restarted with nobody holding its socket, it found none, and the application was heard on the computer itself.
+The watcher of the graph says when there is one that was not there before, by the number each makes up as it
+starts (the core's `info.cookie`). What had ended is then tried once more, and so is what is only on its way out
+for want of one. That bounds the tries as well where the graph can be read and the sink still cannot be made: one
+as the application starts, and one for each PipeWire that is met.
 
 **A device in the graph is not an open microphone in somebody's room.** The two questions stay
 separate. The source here is always present; the headset is only asked to *capture* while an
 application is actually recording, which is still what the graph watcher decides, and
-`remote_microphone = false` in the preferences means it never is at all. Silence costs 10 kB a
-second on a pipe inside one machine while an application records, nothing while none does, and
-nothing on the link.
+`remote_microphone = false` in the preferences means it never is at all. While none does it is asked
+for nothing, and nothing goes over the link.
 
 Nothing is left behind in the desktop's sound menu, neither this nor an application's sink: the
-kernel ends their programs when the host goes, however it goes (2026-12-23, `goes_with_the_host`).
-That the pipe between them closes was taken to do it and does not, since nothing is read from it
-while nobody records and nothing written while nothing plays: a host that was stopped by hand left a
-microphone that hears nothing, and one that was killed its sinks as well. (Under systemd the service's
-stop ends whatever the host leaves.)
+microphone goes with the host's connection, and the kernel ends the sinks' programs when the host goes,
+however it goes (2026-12-23, `goes_with_the_host`). That the pipe between them closes was taken to do it
+and does not, since nothing is written while nothing plays: a host that was killed left its sinks. (Under
+systemd the service's stop ends whatever the host leaves.)
 
 **An application still has to choose it.** Firestorm reads its capture list at startup and
 when its voice preferences open, so it wants a fresh launch and then *Preferences → Sound &
@@ -1027,6 +1043,26 @@ places in the pipe, of which somebody with a thousand pipes open is given two. T
 late for good after one stall; with so few the pipe is left as it was, and the voice is whole at 91 to
 98 ms on a cable, and at 96 to 110 with the stalls.
 
+**The host is the source itself** (2026-12-24), a stream of its own connection to PipeWire, so there is neither
+a pipe nor a program that reads ahead. What is before the source is all in the host and is counted exactly; it
+is left out by the rule that every sound over the link has (`spatiand_audio::cushion`), 40 ms ahead and 100 at
+the most, and what is left of a recording goes with it. Three applications for each link, in one run before and three
+since:
+
+| | there after, before | missing of the first second | after that, in 20 s | later than on the device | there after, since | first second | after that | later |
+|---|---|---|---|---|---|---|---|---|
+| cable | 1.0 to 1.1 s | 0, 0 and 10 ms | 0, 10 and 10 ms | 75 to 89 ms | 0.1 to 0.2 s | none, but once 22 ms | none | 59 to 88 ms |
+| wireless | 0.2 to 1.1 s | 18, 0 and 20 ms | 9, 9 and 20 ms | 92 to 107 ms | 0.1 s | 2 to 16 ms | 1 to 35 ms | 67 to 108 ms |
+| and stalls | 0.2 to 1.0 s | 18, 225 and 18 ms | 1.2 to 1.4 s | 91 to 121 ms | 0.1 to 0.2 s | 0 to 28 ms, or a stall | 1.2 to 1.5 s | 65 to 133 ms |
+
+Of the recording before, 1 to 10 ms used to be heard first, and now nothing. The voice is there after 0.1 s because
+the host hears at once that somebody records.
+
+The 40 ms are for the device: what `pw-record` gives it 21 ms at a time goes out in pieces of 20, so what lies before the
+source swings by 41 ms, and by a cycle of the graph. Begun at the wrong moment it runs dry once in the first
+second, which was so in one of nine recordings on a cable; with 30 it was so in two of three. A PipeWire client in
+the room for the microphone too should end that.
+
 **The Deck records it in 32 bits** (2026-12-23), and sends 16, to have it sooner. `pw-record` writes
 through C's own buffer and hands its sound over 4096 bytes at a time, whatever latency it is asked for:
 in 16 bits that is 43 ms of a voice, more than the four chunks that may wait, and six per cent of it was
@@ -1057,7 +1093,7 @@ live — the log says so at both ends, and nothing else does.
 
 **A Mac as the host (2026-12-06, built; its driver not yet installed, so not yet heard).** The same stream, the same
 `HostMessage::Microphone` asked only while an application there records, the same refusal to
-let sound wait and become delay. What differs is the device: macOS has no `pw-cat`, so the
+let sound wait and become delay. What differs is the device: macOS lets no program be one, so the
 source is a sound input device made by a driver the Mac app carries, which has to be put in
 `/Library/Audio/Plug-Ins/HAL` with the Mac's password once, and Opus is decoded by the Mac's own
 decoder. And where this host moves an application's capture stream to its source, the Mac makes
