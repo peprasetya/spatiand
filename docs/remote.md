@@ -1895,8 +1895,9 @@ that one its file choosers, and to be out of the way for nothing costs a link. T
 login screen's, or came by a login of which logind says that it is x11, which is the second sign. Taken for a
 desktop's, a login screen has the host without its names whenever nobody is logged in, and its links open
 nowhere. An X server whose socket's file is gone listens at the abstract one of the same
-name, which that table has with an `@` before it. A container's table may be another network's: a socket that
-is mounted there, or an X server's folder that is, counts as a desktop's too, whoever the table names. And
+name, which that table has with an `@` before it. The table is one network's, and a server and this host may
+be in two, as with a container: a socket that it has nothing of is asked itself whether it is somebody's
+("The host's X server beside others"), and counts as a desktop's then. And
 whether `ssh -X` listens at a port of this computer's is in `/proc/net/tcp` and `tcp6`: whoever connects there
 connects to an X server at the other end. A Wayland compositor bears a connection that is hung up (a KWin 6
 went on after two hundred); it is read all the same, for one rule.
@@ -2215,9 +2216,13 @@ application that stays larger all the same is not shown, and the log says why.
 **The host's X server beside others** (2026-12-25). Its lock and its socket (`/tmp/.X<n>-lock`,
 `/tmp/.X11-unix/X<n>`) go as the host ends, also when it is told to in its first moments; one that is killed
 leaves them, and the next X server to want that number takes it. A lock left behind made the portal think of
-no desktop: a display counts only where somebody listens on it. And a number on which somebody listens and that has
+no desktop: a display counts only where somebody listens on it. And a number that somebody has and that has
 no lock, as SDDM's and GDM's X servers leave none, is left alone (our Smithay, patch 0007, so the room's
-too); before, the host removed that server's socket file and went on to the next number. Shown by
+too); before, the host removed that server's socket file and went on to the next number. Whether somebody has it
+is asked of the socket, by one of datagrams: the kernel refuses that with `EPROTOTYPE` where it is somebody's and
+`ECONNREFUSED` where it is dead, no server hears of it, and it is so also of a server in a container with a network
+of its own and the same `/tmp`, of which `/proc/net/unix` has nothing. The portal's look at displays
+(`displays.rs`) asks the same. Shown by
 `tools/remote-sound-e2e.py <programs> display`.
 
 In the headless room a focus change from its control socket does reach a host's window (activated, and

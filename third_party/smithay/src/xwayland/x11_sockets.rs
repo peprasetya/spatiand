@@ -120,12 +120,12 @@ impl X11Lock {
         }
     }
 
-    /// spatiand: the display's sockets, unless somebody listens on them already. An X server that finds its
+    /// spatiand: the display's sockets, unless somebody has them already. An X server that finds its
     /// number by itself (`-displayfd`, as a display manager starts one) has no lockfile: having the lock does not
     /// make the number free, and to remove its socket's file took that display from every client that has only
     /// the file (one in a sandbox).
     fn open_sockets(&mut self, open_abstract_socket: bool) -> rustix::io::Result<Vec<UnixStream>> {
-        if is_listened_on(self.display) {
+        if is_somebodys(self.display) {
             return Err(Errno::ADDRINUSE);
         }
         self.has_socket = true;
@@ -152,28 +152,38 @@ impl Drop for X11Lock {
     }
 }
 
-/// spatiand: whether somebody listens on either socket of this display, by the kernel's table of them. It is not
-/// tried by connecting: an X server that has no client yet begins anew, or ends, as the first one leaves.
+/// spatiand: whether either socket of this display is somebody's. It is not tried by connecting: an X server that
+/// has no client yet begins anew, or ends, as the first one leaves.
 #[cfg(target_os = "linux")]
-fn is_listened_on(display: u32) -> bool {
-    listens_in(&::std::fs::read("/proc/net/unix").unwrap_or_default(), display)
+fn is_somebodys(display: u32) -> bool {
+    let path = format!("/tmp/.X11-unix/X{display}");
+    // (Neither is too long, as below.)
+    has_the_file(&SocketAddrUnix::new(path.as_bytes()).unwrap())
+        || has_the_name(&SocketAddrUnix::new_abstract_name(path.as_bytes()).unwrap())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn is_listened_on(_display: u32) -> bool {
+fn is_somebodys(_display: u32) -> bool {
     false
 }
 
-/// The same of a table: `Num RefCount Protocol Flags Type St Inode Path`, a socket a line, of which the flags
-/// are `00010000` where somebody listens, and the path begins with `@` where it has no file.
-#[cfg(any(target_os = "linux", test))]
-fn listens_in(table: &[u8], display: u32) -> bool {
-    let path = format!("/tmp/.X11-unix/X{display}");
-    table.split(|b| *b == b'\n').any(|line| {
-        let mut fields = line.split(|b| *b == b' ').filter(|field| !field.is_empty());
-        let (flags, name) = (fields.nth(3), fields.nth(3));
-        flags == Some(b"00010000") && name.is_some_and(|name| name.strip_prefix(b"@").unwrap_or(name) == path.as_bytes())
-    })
+/// Whether somebody has the socket whose file is there. It is asked by a socket of another kind, of datagrams, which
+/// the kernel refuses with `EPROTOTYPE` where somebody has it and `ECONNREFUSED` where its file is all there is;
+/// no server hears of it. And that is so whatever network its server is in, where `/proc/net/unix` lists those
+/// of this one alone: a container may have one of its own, and share `/tmp`.
+#[cfg(target_os = "linux")]
+fn has_the_file(addr: &SocketAddrUnix) -> bool {
+    use rustix::net::{connect, socket_with, AddressFamily, SocketFlags, SocketType};
+    socket_with(AddressFamily::UNIX, SocketType::DGRAM, SocketFlags::CLOEXEC, None)
+        .is_ok_and(|asks| connect(&asks, addr) == Err(Errno::PROTOTYPE))
+}
+
+/// Whether somebody has the socket of this name with no file, which is one network's: it is to be had if not.
+#[cfg(target_os = "linux")]
+fn has_the_name(addr: &SocketAddrUnix) -> bool {
+    use rustix::net::{bind, socket_with, AddressFamily, SocketFlags, SocketType};
+    socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None)
+        .is_ok_and(|asks| bind(&asks, addr) == Err(Errno::ADDRINUSE))
 }
 
 /// Open the two unix sockets an X server listens on
@@ -230,21 +240,29 @@ fn open_socket(addr: SocketAddrUnix) -> rustix::io::Result<UnixStream> {
     Ok(UnixStream::from(fd))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::listens_in;
+    use super::*;
+    use std::os::{linux::net::SocketAddrExt, unix::net::{SocketAddr, UnixListener}};
 
     #[test]
-    fn who_listens_is_read_of_the_kernels_table() {
-        let table = b"Num       RefCount Protocol Flags    Type St Inode Path
-0000000000000000: 00000002 00000000 00010000 0001 01 60111 /tmp/.X11-unix/X1
-0000000000000000: 00000002 00000000 00010000 0001 01 60112 @/tmp/.X11-unix/X2
-0000000000000000: 00000003 00000000 00000000 0001 03 60113 /tmp/.X11-unix/X3
-0000000000000000: 00000003 00000000 00000000 0001 03 60114
-0000000000000000: 00000002 00000000 00010000 0001 01     7 /tmp/.X11-unix/X44
-";
-        // By its file or by its name alone; not of a connection, nor of a number that begins alike.
-        let listened: Vec<u32> = (0..60).filter(|n| listens_in(table, *n)).collect();
-        assert_eq!(listened, [1, 2, 44]);
+    fn a_socket_is_somebodys_until_they_let_go_of_it() {
+        let at = std::env::temp_dir().join(format!("somebodys-{}", std::process::id()));
+        let addr = SocketAddrUnix::new(&at).unwrap();
+        assert!(!has_the_file(&addr), "there is none");
+        let listens = UnixListener::bind(&at).unwrap();
+        assert!(has_the_file(&addr));
+        // Nobody came to it.
+        listens.set_nonblocking(true).unwrap();
+        assert!(listens.accept().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock));
+        drop(listens);
+        assert!(!has_the_file(&addr), "its file is all there is");
+        let _ = std::fs::remove_file(&at);
+
+        let name = at.as_os_str().as_encoded_bytes();
+        let addr = SocketAddrUnix::new_abstract_name(name).unwrap();
+        assert!(!has_the_name(&addr));
+        let _listens = UnixListener::bind_addr(&SocketAddr::from_abstract_name(name).unwrap()).unwrap();
+        assert!(has_the_name(&addr));
     }
 }

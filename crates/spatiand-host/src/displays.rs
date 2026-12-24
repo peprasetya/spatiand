@@ -298,7 +298,7 @@ impl Displays {
                 break (socket, lock);
             } else if age < JUST_MADE && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(1));
-            } else if is == Bound::Not && !self.is_of_elsewhere(at) {
+            } else if is == Bound::Not && !is_somebodys(at) {
                 return Server { stays: age >= SETTLED, ..Server::new(Whose::Nobodys, name) };
             } else {
                 // Somebody has it, and may listen yet. Or has it in a container, of which that table has nothing.
@@ -384,13 +384,6 @@ impl Displays {
         servers.min().map(|(_, pid, rights)| (pid, rights))
     }
 
-    /// Whether a socket has been put here from elsewhere, by itself or, an X server's, with the folder it is in:
-    /// as a container is given its computer's displays. The kernel's table is of one network's sockets, and a
-    /// container may have one of its own.
-    fn is_of_elsewhere(&self, at: &Path) -> bool {
-        is_a_mount(at) || self.folders[1].as_deref().is_some_and(|folder| at.parent() == Some(folder) && is_a_mount(folder))
-    }
-
     /// Whether a server's applications ask on another session bus than this host's, by what it was started
     /// with: theirs is what it had, or what is in its runtime folder.
     fn is_elsewhere(&self, pid: i32) -> bool {
@@ -439,16 +432,13 @@ fn is_same(one: &Path, other: &Path) -> bool {
     one == other || inode_at(one).is_some_and(|one| inode_at(other) == Some(one))
 }
 
-/// Whether something is mounted at this place.
-fn is_a_mount(at: &Path) -> bool {
-    let Ok(at) = std::ffi::CString::new(at.as_os_str().as_bytes()) else { return false };
-    // SAFETY: a struct of numbers, for which nought is one like any other; the path ends with a nought, and both are
-    // there until the call returns.
-    let (done, is) = unsafe {
-        let mut is: libc::statx = std::mem::zeroed();
-        (libc::statx(libc::AT_FDCWD, at.as_ptr(), libc::AT_SYMLINK_NOFOLLOW, 0, &raw mut is), is)
-    };
-    done == 0 && is.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 != 0
+/// Whether somebody has the socket at this place, **whatever network they are in**: the kernel's table is of one
+/// network's sockets, and a container may have one of its own, beside displays that both see. It is asked by a socket
+/// of another kind, of datagrams, which the kernel refuses with a word for this and one for a socket that is dead:
+/// nobody is connected to, and no server hears of it. (Our Smithay asks the same before it takes a number, patch 0007.)
+fn is_somebodys(at: &Path) -> bool {
+    let refused = std::os::unix::net::UnixDatagram::unbound().and_then(|asks| asks.connect(at));
+    refused.is_err_and(|e| e.raw_os_error() == Some(libc::EPROTOTYPE))
 }
 
 /// What the kernel's table of sockets says of one.
@@ -892,8 +882,13 @@ mod tests {
         let listens = UnixListener::bind(&at).unwrap();
         let (_one, _other) = (std::os::unix::net::UnixStream::connect(&at).unwrap(), listens.accept().unwrap());
         assert_eq!(bound(&at).0, Bound::Listens);
+        // Asked of the socket itself, which is so in every network: it is somebody's until they let go of it, and
+        // nobody comes to the one who listens there.
+        assert!(is_somebodys(&at) && is_somebodys(&another_way) && !is_somebodys(Path::new("/not/here/X0")));
+        listens.set_nonblocking(true).unwrap();
+        assert!(listens.accept().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock));
         closed(listens, &at);
-        assert!(is_a_mount(Path::new("/proc")) && !is_a_mount(Path::new("/proc/self")) && !is_a_mount(&x) && !is_a_mount(Path::new("/not/here")));
+        assert!(!is_somebodys(&at));
     }
 
     #[test]
