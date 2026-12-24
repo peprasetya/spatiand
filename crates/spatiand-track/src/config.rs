@@ -78,6 +78,9 @@ pub fn save_axes(map: &AxisMap) -> std::io::Result<PathBuf> {
 pub struct Remembered {
     pub gyro_bias: Option<glam::DVec3>,
     pub hard_iron: Option<crate::HardIron>,
+    /// Whether `hard_iron` was measured on purpose (`crate::compass`), and so is not to be
+    /// replaced by what ordinary wear makes of it.
+    pub on_purpose: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -97,6 +100,10 @@ struct MagnetometerFile {
     signs: [f64; 3],
     /// Gauss.
     offset: [f64; 3],
+    /// Left out when it is not so: a file from ordinary wear is then what every build wrote, and
+    /// a build from before this passes over it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    on_purpose: bool,
 }
 
 pub fn sensors_path() -> PathBuf {
@@ -126,6 +133,7 @@ fn load_sensors_from(path: &std::path::Path, device: &str, axes: &AxisMap) -> Re
     }
     Remembered {
         gyro_bias: file.gyro_bias.map(glam::DVec3::from_array),
+        on_purpose: file.magnetometer.as_ref().is_some_and(|m| m.on_purpose),
         hard_iron: file.magnetometer.and_then(|m| {
             let usable = m.order.iter().all(|a| *a < 3) && m.signs.iter().all(|s| s.abs() == 1.0);
             usable.then(|| crate::HardIron {
@@ -158,6 +166,7 @@ fn save_sensors_to(
             order: [h.axes[0].0, h.axes[1].0, h.axes[2].0],
             signs: [h.axes[0].1, h.axes[1].1, h.axes[2].1],
             offset: h.offset.to_array(),
+            on_purpose: remembered.on_purpose,
         }),
     };
     if let Some(dir) = path.parent() {
@@ -186,6 +195,7 @@ mod tests {
                 axes: [(1, 1.0), (0, -1.0), (2, 1.0)],
                 offset: glam::DVec3::new(0.17, -0.13, 0.12),
             }),
+            on_purpose: false,
         };
         save_sensors_to(&path, "XREAL Air", &AxisMap::XREAL_AIR, &remembered).expect("saves");
         assert_eq!(load_sensors_from(&path, "XREAL Air", &AxisMap::XREAL_AIR), remembered);
@@ -199,6 +209,9 @@ mod tests {
             Remembered::default(),
             "measured under another map, it means nothing"
         );
+        let on_purpose = Remembered { on_purpose: true, ..remembered };
+        save_sensors_to(&path, "XREAL Air", &AxisMap::XREAL_AIR, &on_purpose).expect("saves");
+        assert_eq!(load_sensors_from(&path, "XREAL Air", &AxisMap::XREAL_AIR), on_purpose);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -282,6 +295,7 @@ mod toml_files {
                 axes: [(1, 1.0), (0, -1.0), (2, 1.0)],
                 offset: glam::DVec3::new(0.17, -0.13, 0.12),
             }),
+            on_purpose: false,
         };
         save_sensors_to(&path, "XREAL Air", &AxisMap::XREAL_AIR, &remembered).unwrap();
         written_as_before("sensors.toml", &std::fs::read_to_string(&path).unwrap());

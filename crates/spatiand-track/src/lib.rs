@@ -9,6 +9,7 @@
 
 pub mod axis;
 pub mod calibration;
+pub mod compass;
 pub mod config;
 pub mod hard_iron;
 pub mod memory;
@@ -19,6 +20,7 @@ pub use axis::{AxisMap, CURRENT_VERSION as AXIS_MAP_VERSION};
 pub use hard_iron::{FitState, HardIron};
 pub use memory::SensorMemory;
 pub use calibration::{Phase, PhaseCollector};
+pub use compass::{Ask, CompassState, Unclear};
 pub use smoothing::{Hold, OneEuroFilter, PoseSmoother, Steadiness, Steady, SteadyView};
 pub use tracker::{Euler, HeadTracker, MagneticStatus, TrackerConfig};
 

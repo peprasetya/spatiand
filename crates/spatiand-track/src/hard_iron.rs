@@ -194,7 +194,7 @@ impl Window {
 /// simply comes out pointing the other way, with the offset negated — so nothing can tell
 /// them apart. Nothing needs to: the anchor compares headings, and both turn together. So the
 /// first axis always keeps its sign.
-fn arrangements() -> Vec<HardIron> {
+pub(crate) fn arrangements() -> Vec<HardIron> {
     const ORDERS: [[usize; 3]; 6] = [
         [0, 1, 2],
         [0, 2, 1],

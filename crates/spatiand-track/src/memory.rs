@@ -57,7 +57,11 @@ impl SensorMemory {
         }
         match remembered.hard_iron {
             Some(fit) => {
-                tracker.set_hard_iron(Some(fit));
+                if remembered.on_purpose {
+                    tracker.set_measured_hard_iron(fit);
+                } else {
+                    tracker.set_hard_iron(Some(fit));
+                }
                 log::info!(
                     "magnetometer: axes {}, own field {:.3} G, from last time — the yaw anchor \
                      runs",
@@ -86,13 +90,18 @@ impl SensorMemory {
         let Some(device) = self.device.as_deref() else {
             return;
         };
-        if self.last_save.elapsed() < SAVE_EVERY {
+        // At once when it was measured on purpose: nobody should have to do that twice because
+        // they took the glasses off within the minute.
+        let on_purpose = tracker.hard_iron_on_purpose();
+        let new = on_purpose && tracker.hard_iron() != self.saved.hard_iron;
+        if self.last_save.elapsed() < SAVE_EVERY && !new {
             return;
         }
         self.last_save = Instant::now();
         let now = Remembered {
             gyro_bias: tracker.desk_bias().or(self.saved.gyro_bias),
             hard_iron: tracker.hard_iron().or(self.saved.hard_iron),
+            on_purpose: if tracker.hard_iron().is_some() { on_purpose } else { self.saved.on_purpose },
         };
         if now == self.saved {
             return;

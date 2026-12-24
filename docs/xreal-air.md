@@ -994,5 +994,45 @@ sense, where the trim must be gone afterwards.
 **What this does not fix** is the reason the reference was wrong. The hard-iron fit is still
 undecided on ordinary wear — the head does not turn through enough of the sphere to tell 24
 possible axis arrangements apart, and on a real recording the best four sat within three
-percentage points of each other. A deliberate calibration motion is what settles that, and it
-is the next piece of work.
+percentage points of each other. A deliberate calibration motion is what settles that: see "Six
+movements, asked for once" below.
+
+## Six movements, asked for once — 2026-12-25
+
+That calibration motion. "Stop the room turning" in the settings asks for six slow looks, one at a
+time: left, right (30 degrees), up, down (20), and a tilt to each shoulder (15). Ten seconds or so
+of movement, a second time round and a little further if the first was not enough
+(`crates/spatiand-track/src/compass.rs`; what the buddy sees is `crates/spatiand/src/compass.rs`).
+
+**Why these.** 12,000 simulated runs: turning about one axis only, which is ordinary wear, picks
+the right one of the 24 arrangements about one time in ten. Any two of yaw, pitch and roll are
+nearly enough and all three settle it, every time in an even field and 97.6% of the time with a
+strong magnet 25 to 60 cm away. A slower movement or a third time round adds little.
+
+**When it is refused.** An offset that is wrong steers the room, which is worse than drifting. So
+the answer has to leave under 12% of the field unexplained, beat the next arrangement by 0.7, win
+again with each of the six movements left out, and not move by more than 4 degrees of heading when
+that is done. Refused, whatever was in use stays in use.
+
+**What it holds.** `a_room_that_turned_stays_where_it_is` is a simulated head at a desk for fifteen
+minutes, in a building's uneven field, with the gyro bias out by 0.1 and 0.2 deg/s:
+
+```text
+                     without the movements   after them
+bias +0.10 deg/s out        -59 deg             +0.8
+bias +0.20 deg/s out       -180                 +1.4
+bias -0.20 deg/s out       +174                 -0.8
+```
+
+It is kept in `sensors.toml` as `on_purpose = true`, at once, and wear does not refine it -- unless
+wear says something clearly different three windows running, as with a magnetic clip-on added.
+
+**Simulated, not yet seen on glasses.** What only a head can say: whether the movements are
+comfortable at this size, what the accept limits make of a real desk, and which arrangement the
+glasses really have.
+
+**A second opinion nobody has asked for yet.** The calibration file inside the glasses, readable
+over the IMU's HID interface, has a `gyro_q_mag`. In other projects' published dumps it is nearly
+always an exact axis permutation -- `-0.5 0.5 -0.5 0.5` for an Air 2 Pro. None was found for the
+first Air. Read from the real glasses, it either agrees with what the movements measure or says
+that something is wrong.

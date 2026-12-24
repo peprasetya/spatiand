@@ -17,7 +17,16 @@ use glam::{DQuat, DVec3};
 use spatiand_hmd::ImuSample;
 
 use crate::axis::AxisMap;
-use crate::hard_iron::{FitState, HardIron, HardIronFit};
+use crate::compass::{CompassRun, CompassState};
+use crate::hard_iron::{FitState, HardIron, HardIronFit, PLAUSIBLE_GAUSS};
+
+/// Worn this long, in seconds, without an offset, and ordinary wear is not going to find it.
+const COMPASS_WANTED_AFTER_S: f64 = 300.0;
+/// Looks around this many windows running have to say otherwise before an offset measured on
+/// purpose is given up for theirs...
+const DISAGREE_WINDOWS: u32 = 3;
+/// ...and by this much, in gauss, if the axes are the same: past what either can be wrong by.
+const DISAGREE_GAUSS: f64 = 0.06;
 
 /// Euler angles in degrees, already recentred.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -223,6 +232,16 @@ pub struct HeadTracker {
     /// and until then the anchor does not run: see `hard_iron.rs`.
     hard_iron: Option<HardIron>,
     hard_iron_fit: HardIronFit,
+    /// Whether `hard_iron` was measured on purpose (`compass.rs`) rather than during wear.
+    on_purpose: bool,
+    /// Windows running in which wear has said something else than what was measured on purpose.
+    disagreed: u32,
+    /// The measurement on purpose, while it runs and until its answer has been shown.
+    compass: Option<CompassRun>,
+    /// Whether a magnetometer reading worth the name has ever come.
+    mag_seen: bool,
+    /// Seconds on a head, which is to say not lying still.
+    worn_for: f64,
     mag_reference: Option<DVec3>,
     mag_reference_strength: f64,
     mag_reference_inclination: f64,
@@ -279,6 +298,11 @@ impl HeadTracker {
             seconds_since_bias_update: 0.0,
             hard_iron: None,
             hard_iron_fit: HardIronFit::new(),
+            on_purpose: false,
+            disagreed: 0,
+            compass: None,
+            mag_seen: false,
+            worn_for: 0.0,
             mag_reference: None,
             mag_reference_strength: 0.0,
             mag_reference_inclination: 0.0,
@@ -347,6 +371,11 @@ impl HeadTracker {
             self.idle_accumulator += dt;
         }
 
+        if self.idle_accumulator < 30.0 {
+            self.worn_for += dt;
+        }
+        self.mag_seen |= (0.02..PLAUSIBLE_GAUSS).contains(&mag.length());
+
         self.update_bias(gyro, accel);
 
         // --- predict from the gyro ---
@@ -373,7 +402,16 @@ impl HeadTracker {
                 self.adopt_fit();
             }
         }
-        self.update_magnetic_anchor(mag, dt);
+        match self.compass.as_mut().filter(|run| run.is_asking() && self.seeded) {
+            // The anchor waits, holding what it has: it would turn the very orientation the
+            // measurement is made against, and what steers it is what is being measured.
+            Some(run) => {
+                if let Some(fit) = run.feed(self.q, corrected.length(), mag, dt) {
+                    self.set_measured_hard_iron(fit);
+                }
+            }
+            None => self.update_magnetic_anchor(mag, dt),
+        }
 
         // --- correct pitch and roll against gravity ---
         // Only when the accelerometer is plausibly measuring gravity alone; during real head
@@ -494,6 +532,7 @@ impl HeadTracker {
     /// anchor's reference is learned again: one recorded through another offset means nothing.
     pub fn set_hard_iron(&mut self, hard_iron: Option<HardIron>) {
         self.hard_iron = hard_iron;
+        self.on_purpose = false;
         self.mag_reference = None;
         self.mag_accumulator = DVec3::ZERO;
         self.mag_strength_accumulator = 0.0;
@@ -507,12 +546,74 @@ impl HeadTracker {
         self.hard_iron
     }
 
+    /// Begin measuring the magnetometer on purpose. See [`crate::compass`].
+    pub fn start_compass(&mut self) {
+        self.compass = Some(CompassRun::new());
+    }
+
+    /// Where that measurement stands, or `None` when none is running.
+    pub fn compass(&self) -> Option<CompassState> {
+        self.compass.as_ref().map(CompassRun::state)
+    }
+
+    /// Put the measurement away: cancelled while it is still asking, or done being shown.
+    pub fn stop_compass(&mut self) {
+        self.compass = None;
+    }
+
+    /// Whether these glasses send magnetometer readings at all.
+    pub fn has_magnetometer(&self) -> bool {
+        self.mag_seen
+    }
+
+    /// Whether the measurement would help: the glasses have been worn for some minutes and the
+    /// yaw anchor has nothing it can trust -- no offset, or one from ordinary wear whose
+    /// reference keeps having to be given up.
+    pub fn compass_wanted(&self) -> bool {
+        self.mag_seen
+            && !self.on_purpose
+            && self.worn_for >= COMPASS_WANTED_AFTER_S
+            && (self.hard_iron.is_none() || self.mag_failures >= 3)
+    }
+
+    /// Adopt an offset measured on purpose, now or in an earlier session. Unlike one from
+    /// ordinary wear it is not refined afterwards: see `adopt_fit`.
+    pub fn set_measured_hard_iron(&mut self, hard_iron: HardIron) {
+        self.set_hard_iron(Some(hard_iron));
+        self.on_purpose = true;
+        self.disagreed = 0;
+        self.mag_failures = 0;
+        self.mag_changed_for = 0.0;
+        self.mag_lost_for = 0.0;
+        self.mag_trim = DVec3::ZERO;
+        // What was gathered before may be about glasses that have changed since.
+        self.hard_iron_fit = HardIronFit::new();
+    }
+
+    /// Whether the offset in use was measured on purpose, and so is worth remembering as such.
+    pub fn hard_iron_on_purpose(&self) -> bool {
+        self.on_purpose
+    }
+
     /// Take the fit's answer if it has one that differs from what is in use. Small refinements
     /// are left alone: every change throws the anchor's reference away.
     fn adopt_fit(&mut self) {
         let FitState::Fitted { fit, .. } = self.hard_iron_fit.state() else {
+            self.disagreed = 0;
             return;
         };
+        // Six movements made for it know the offset better than an hour of glancing about, so
+        // what was measured on purpose stays -- unless the glasses themselves have changed, by a
+        // magnetic clip-on or a new cover, and wear says so clearly and goes on saying it.
+        if let (true, Some(measured)) = (self.on_purpose, self.hard_iron) {
+            let same = measured.axes == fit.axes
+                && (measured.offset - fit.offset).length() <= DISAGREE_GAUSS;
+            self.disagreed = if same { 0 } else { self.disagreed + 1 };
+            if self.disagreed < DISAGREE_WINDOWS {
+                return;
+            }
+            log::info!("the glasses' own field is no longer what was measured on purpose; using what wear says");
+        }
         let differs = match self.hard_iron {
             None => true,
             Some(current) => {
