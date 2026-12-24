@@ -457,6 +457,11 @@ mod tests {
     /// A listener that is full says nothing to one more, and this one is closed while that is still waiting. So
     /// what it hears is a refusal, a second after it asked: the system's own, as late as a machine with too
     /// much to do might give it.
+    ///
+    /// That is Linux. A Mac's full listener resets one more at once (seen on macOS 27), which is somebody's
+    /// answer and no silence: there this shows that the port is somebody's while it listens and nobody's
+    /// after, and a refusal that comes late is not shown. (To show it there, the system's packet filter would
+    /// have to drop what goes to the port for a while, which takes root.)
     #[test]
     fn a_port_that_is_refused_late_is_nobodys() {
         let _alone = alone();
@@ -464,6 +469,13 @@ mod tests {
         runtime.block_on(async {
             let full = full().await;
             let port = full.0.local_addr().unwrap().port();
+            if full.2 {
+                assert!(answered(port).await, "it resets one more: somebody is there");
+                drop(full);
+                assert!(!answered(port).await, "nobody is there any more");
+                println!("a full listener resets one more here: no refusal can be made to come late this way");
+                return;
+            }
             let closed = async {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 drop(full);
@@ -525,7 +537,7 @@ mod tests {
                 listening.close(1);
             }
             // One that listens and takes nobody in just now is there.
-            let (full, _waiting) = full().await;
+            let (full, _waiting, _resets) = full().await;
             assert!(answered(full.local_addr().unwrap().port()).await, "full: what one more gets there is above");
             // Nor is one that resets every connection as it takes it in taken for nobody.
             const ASKED: usize = 2000;
@@ -639,9 +651,9 @@ mod tests {
         }
     }
 
-    /// A listener that has as many waiting as it lets wait, and those. It says what one more gets there:
-    /// on Linux nothing at all.
-    async fn full() -> (tokio::net::TcpListener, Vec<tokio::net::TcpStream>) {
+    /// A listener that has as many waiting as it lets wait, those, and whether one more is reset there. It says
+    /// what one more gets: on Linux nothing at all, on a Mac a reset.
+    async fn full() -> (tokio::net::TcpListener, Vec<tokio::net::TcpStream>, bool) {
         let socket = tokio::net::TcpSocket::new_v4().unwrap();
         socket.bind((V4, 0).into()).unwrap();
         // (One, and not none: asked for none, a Mac had more than 64 waiting.)
@@ -653,7 +665,8 @@ mod tests {
                 Ok(Ok(one)) => waiting.push(one),
                 one_more => {
                     println!("a listener that has {} waiting, and what one more gets there: {one_more:?}", waiting.len());
-                    return (listener, waiting);
+                    let resets = matches!(&one_more, Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset);
+                    return (listener, waiting, resets);
                 }
             }
             assert!(waiting.len() < 1_000, "it goes on taking them in");
