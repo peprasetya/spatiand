@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 24 Dec 2026 07:45:00 +0700
+Subject: [PATCH] Spatiand: a PDF pinched in is drawn at its size while the fingers move
+
+The owner, 2026-12-24, on the Mac in SpatiLoupe: "Zoom out is work fine, but zoom in, the page like
+stuck on certain zoom, but the scroll bar is changing the zoom ... just not refresh until I release my
+finger." While a pinch zooms in, the PDF viewer rasters nothing new by design
+(PdfViewWebPlugin::HandleViewportMessage, kUpdateZoomIn): it scales the last picture by a layer
+transform (PaintManager::SetTransform -> UpdateLayerTransform). That transform is applied only in
+Paint(), and UpdateLayerTransform asked for no paint, so once the page filled the viewer's width the
+page stayed at the size it was last painted at while the zoom and the scroll bars went on; zooming out
+rasters at every step and was drawn. UpdateLayerTransform now invalidates the plugin's container, as
+UpdateSnapshot does. (The same code in Chromium's main of 2026-12-24.) Spatiand's PDF rig shows it:
+tools/spatiloupe-pdf-e2e.py, case `pinchheld`.
+---
+ pdf/pdf_view_web_plugin.cc | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/pdf/pdf_view_web_plugin.cc b/pdf/pdf_view_web_plugin.cc
+--- a/pdf/pdf_view_web_plugin.cc
++++ b/pdf/pdf_view_web_plugin.cc
+@@ -2767,6 +2767,12 @@
+   snapshot_translate_ = translate;
+   snapshot_scale_ = scale;
+   UpdateScaledValues();
++  // Spatiand: `Paint()` is what applies the transform to `snapshot_`, and nothing else asks for
++  // it while a pinch zooms in (no reraster then, by design): repaint the container now, or the
++  // page stays at the size it was last painted at until the pinch ends.
++  if (!plugin_rect_.IsEmpty()) {
++    InvalidatePluginContainer();
++  }
+ }
+ 
+ void PdfViewWebPlugin::EnableAccessibility() {
+-- 
+2.43.0
