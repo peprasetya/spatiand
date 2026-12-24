@@ -549,7 +549,7 @@ pub fn place_window_sounds(
     spatial_audio: &mut Audio,
     awaiting_app_id: &mut Vec<(usize, std::time::Instant, Option<u32>)>,
 ) {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     // One of Spatiand's own applications: its sound comes over `own::sound`, from its
     // process, and every window it opens shares that process's slot.
     let own_app = |app_id: &str| app_id.starts_with("id.prasetya.spatiand.");
@@ -589,7 +589,7 @@ pub fn place_window_sounds(
                 match state.window_sound_key_of_id(*id, *pid) {
                     Some(key) => spatial_audio.adopt_keyed(*id, &key, spatiand_audio::server::Width::Full),
                     // Its key not said yet: a while longer, then by its process as any.
-                    None if since.elapsed() < Duration::from_secs(10) => return true,
+                    None if since.elapsed() < AWAITED_FOR => return true,
                     None => spatial_audio.adopt(*id, *pid),
                 }
             } else if own_app(&app_id) {
@@ -600,7 +600,7 @@ pub fn place_window_sounds(
             }
             false
         }
-        None if since.elapsed() < Duration::from_secs(10) => true,
+        None if since.elapsed() < AWAITED_FOR => true,
         None => {
             spatial_audio.adopt(*id, *pid);
             false
@@ -610,6 +610,20 @@ pub fn place_window_sounds(
         awaiting_app_id.retain(|(w, _, _)| *w != id);
         spatial_audio.forget(id);
     }
+}
+
+/// How long a window is waited for to say whose it is -- its application, or SpatiMesh's window
+/// its key -- before it is given a sink by its process, as any other.
+#[cfg(any(target_os = "macos", target_os = "android"))]
+const AWAITED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// When a loop that sleeps is to come round for [`place_window_sounds`] with nothing else to wake
+/// it: the first of the windows that wait for their word to have waited its time out. A window
+/// that says its word wakes the loop by saying it.
+#[cfg(any(target_os = "macos", target_os = "android"))]
+pub fn window_sounds_due(awaiting_app_id: &[(usize, std::time::Instant, Option<u32>)]) -> Option<std::time::Duration> {
+    let first = awaiting_app_id.iter().map(|(_, since, _)| *since).min()?;
+    Some((first + AWAITED_FOR).saturating_duration_since(std::time::Instant::now()))
 }
 
 /// Tell what plays which sinks the windows have, where that has changed. Once they have been aimed: told

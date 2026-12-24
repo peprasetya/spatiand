@@ -507,6 +507,29 @@ pub mod tests {
     }
 
     #[test]
+    fn a_room_with_no_glasses_gives_its_windows_their_slots_before_it_sleeps() {
+        // The phone's and the Mac's: a window that comes or goes while there are no glasses has its slot given or
+        // taken back on the pass its event woke, heard flat through it, and placed once there are glasses. And the
+        // loop comes round for one that has not said whose it is in its time, with nothing else to wake it.
+        let [_, (phone_and_mac, _), _] = rooms();
+        let pass: Vec<&str> = phone_and_mac
+            .iter()
+            .skip_while(|line| !line.contains("let Some(output) = glasses.as_ref() else {"))
+            .take_while(|line| line.trim() != "continue;")
+            .copied()
+            .collect();
+        let at = |what: &str| pass.iter().position(|line| line.trim().starts_with(what)).unwrap_or_else(|| panic!("{what}"));
+        let (dispatched, placed, said, sleeps) = (
+            at("display.dispatch_clients("),
+            at("crate::audio::place_window_sounds("),
+            at("crate::audio::say_where_sounds_go("),
+            at("event_loop.dispatch(due"),
+        );
+        assert!(dispatched < placed && placed < said && said < sleeps, "{dispatched} {placed} {said} {sleeps}");
+        assert!(pass[..sleeps].iter().any(|line| line.contains("crate::audio::window_sounds_due(&awaiting_app_id)")), "its deadline");
+    }
+
+    #[test]
     fn what_has_no_window_is_heard_as_it_comes_from_its_beginning() {
         let mut windows = Windows::none();
         // One click of the assistant's voice, and nothing after it; and the sound of an application.

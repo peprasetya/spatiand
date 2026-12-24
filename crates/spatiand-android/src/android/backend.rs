@@ -476,6 +476,14 @@ pub fn run(
                 }
                 crate::clipboard::exchange(&mut remotes, &mut runtime.state);
             }
+            // **Each window that comes is given its sound's slot, and each that goes takes it
+            // back**, as with glasses: heard flat, as nothing aims it, but at its own volume and
+            // through its own slot, and placed the moment there are glasses. (Not done here before
+            // 2026-12-24: a window opened meanwhile was heard as it came, unplaced, and one closed
+            // kept its slot, until the glasses were back.) On the clients' events, which wake this
+            // loop, and on one deadline: a window that has not said whose it is in its time.
+            crate::audio::place_window_sounds(&mut runtime.state, &mut spatial_audio, &mut awaiting_app_id);
+            crate::audio::say_where_sounds_go(&mut spatial_audio);
             // **A switched-on assistant is started here too**, where no frame looks every few
             // seconds as the room's does (`assist::keep_running`): on this state's events, never
             // on a pass -- the loop just come to it, the setting changed (here, or brought from
@@ -518,9 +526,12 @@ pub fn run(
             // (`super::desk_due`), the assistant's start given its time, and what is owed to it --
             // a close, a window opening, typing waiting for its field, a look at the view -- at each
             // one's own deadline (`assist::due_with_no_room`), where it came round every 50 ms.
-            let due = [super::desk_due(), crate::assist::due_with_no_room()].into_iter().flatten().min();
+            let due = [super::desk_due(), crate::assist::due_with_no_room(), crate::audio::window_sounds_due(&awaiting_app_id)]
+                .into_iter()
+                .flatten()
+                .min();
             event_loop.dispatch(due, runtime)?;
-            // No window has a place here for its sound.
+            // Its windows' sound has been looked at (above), with no place to aim it.
             crate::heard::been_round();
             continue;
         };
