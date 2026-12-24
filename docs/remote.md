@@ -2199,7 +2199,9 @@ pictures and gives back packets that no decoder takes, so a Deck as a host showe
 them. As it starts, a host now encodes four pictures and decodes them with FFmpeg's own decoder on the
 processor (`crates/spatiand-host/src/proof.rs`); where one does not come out whole, at its size or padded,
 the next codec is taken: HEVC, then H.264, both by VA-API, which every session takes. The log says which is
-passed over and why, and so does `--check`. It adds under a tenth of a second to a start here. With neither
+passed over and why, and so does `--check`: of the host that is running, if one is, which found it out as it
+started, and beside it what a new one would take, where that is another. It adds under a tenth of a second to a
+start here. With neither
 the host shows no applications: Spatiand's FFmpeg is LGPL and has no encoder of either on the processor.
 
 **The host's X server beside others** (2026-12-25). Its lock and its socket (`/tmp/.X<n>-lock`,

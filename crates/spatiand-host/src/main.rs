@@ -461,7 +461,7 @@ fn run_host(
             Err(e) => log::warn!("that {node} can be used is not told of here ({e}): this host is to be started again then"),
         }
     }
-    let shown = pictures.as_ref().map(|pictures| pictures.codec.label().to_string()).map_err(String::clone);
+    let shown = pictures.as_ref().map(|pictures| pictures.said(&node)).map_err(String::clone);
     let mut renderer = match pictures {
         Ok(pictures) => {
             let renderer = pictures.renderer;
@@ -1709,6 +1709,53 @@ struct Pictures {
     passed_over: Vec<(Codec, String)>,
 }
 
+impl Pictures {
+    /// What this host does, for `--check` to print a line for each: also of one that has been running for a while, which
+    /// found it out as it started ([`control::Asked::Pictures`]).
+    fn said(&self, node: &str) -> String {
+        said_of(node, self.codec, &self.passed_over)
+    }
+}
+
+fn said_of(node: &str, codec: Codec, passed_over: &[(Codec, String)]) -> String {
+    let not = passed_over.iter().map(|(codec, why)| format!("; not as {}: {why}", codec.label()));
+    std::iter::once(format!("{} by VA-API on {node}", codec.label())).chain(not).collect()
+}
+
+/// What `--check` says of applications in the glasses: what the host that is `running` does, if one is and says so,
+/// which it found out as it started; and what one would that is started `now`, by this terminal's login.
+fn shown_in_the_glasses(now: &Result<String, String>, running: &Option<Result<String, String>>) -> Vec<String> {
+    const WHAT: &str = "  applications shown in the glasses:  ";
+    const ANEW: &str = "`systemctl --user restart spatiand-host`";
+    let as_what = |said: &str| said.split("; ").next().unwrap_or_default().to_string();
+    let listed = |said: &str| {
+        let more = said.split("; ").skip(1).map(|more| format!("      {more}"));
+        std::iter::once(format!("{WHAT}yes ({})", as_what(said))).chain(more).collect::<Vec<_>>()
+    };
+    match (now, running) {
+        (Err(why), Some(Ok(running))) => {
+            let mut lines = listed(running);
+            lines.push(format!("      One that is started now would show none: {why}"));
+            lines
+        }
+        (Err(why), _) => vec![format!("{WHAT}no -- {why}")],
+        (Ok(now), None) => listed(now),
+        (Ok(now), Some(Ok(running))) => {
+            let mut lines = listed(running);
+            // (One built before this says the codec alone.)
+            let codec = |said: &str| said.split([' ', ';']).next().map(str::to_string);
+            if codec(now) != codec(running) {
+                lines.push(format!("      One that is started now would send them as {}: {ANEW}", as_what(now)));
+            }
+            lines
+        }
+        (Ok(now), Some(Err(why))) => vec![
+            format!("{WHAT}not by the host that is running here -- {why}"),
+            format!("      One that is started now would show them, as {}: {ANEW}", as_what(now)),
+        ],
+    }
+}
+
 /// What draws the windows and what encodes the pictures of them, proved to work. Otherwise why not, in
 /// words for the person whose machine it is. An NVIDIA card on its own driver draws and has no VA-API
 /// encoder; a server may have no GPU at all.
@@ -1786,18 +1833,8 @@ fn check() {
     let pictures = open_renderer(&render_node());
     // What can be done now, and by this terminal's login, may not be so for the host that is running.
     let running = control::shown_by_the_running_host();
-    match (&pictures, &running) {
-        (Ok(pictures), Some(Err(why))) => {
-            println!("  applications shown in the glasses:  not by the host that is running here -- {why}");
-            println!("      One that is started now would show them, as {} by VA-API on {}: `systemctl --user restart spatiand-host`", pictures.codec.label(), render_node());
-        }
-        (Ok(pictures), _) => {
-            println!("  applications shown in the glasses:  yes ({} by VA-API on {})", pictures.codec.label(), render_node());
-            for (codec, why) in &pictures.passed_over {
-                println!("      not as {}: {why}", codec.label());
-            }
-        }
-        (Err(why), _) => println!("  applications shown in the glasses:  no -- {why}"),
+    for line in shown_in_the_glasses(&pictures.as_ref().map(|pictures| pictures.said(&render_node())).map_err(String::clone), &running) {
+        println!("{line}");
     }
     for line in nodes::to_have(&render_node()) {
         println!("      {line}");
@@ -2609,6 +2646,29 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **`--check` speaks of the host that is running**: of the codec that one took as it started, and why not the one before it,
+    /// whatever its own try has taken just now.
+    #[test]
+    fn a_check_says_what_the_running_host_does() {
+        let node = "/dev/dri/renderD128";
+        let hevc = said_of(node, Codec::H265, &[]);
+        let fell_back = said_of(node, Codec::H264, &[(Codec::H265, "of 4 pictures its encoder made, 0 decode".into())]);
+        let says = |now: &Result<String, String>, running| shown_in_the_glasses(now, &running).join("\n");
+        let (yes, no) = ("  applications shown in the glasses:  yes", "  applications shown in the glasses:  no");
+        assert_eq!(says(&Ok(hevc.clone()), None), format!("{yes} (HEVC by VA-API on {node})"));
+        assert_eq!(says(&Ok(hevc.clone()), Some(Ok(hevc.clone()))), format!("{yes} (HEVC by VA-API on {node})"));
+        let it_did = format!("{yes} (H.264 by VA-API on {node})\n      not as HEVC: of 4 pictures its encoder made, 0 decode");
+        assert_eq!(says(&Ok(fell_back.clone()), None), it_did);
+        let said = says(&Ok(hevc.clone()), Some(Ok(fell_back)));
+        assert!(said.starts_with(&format!("{it_did}\n      One that is started now would send them as HEVC by VA-API")), "{said}");
+        assert_eq!(says(&Ok(hevc.clone()), Some(Ok("HEVC".into()))), format!("{yes} (HEVC)"));
+        let said = says(&Ok(hevc), Some(Err("no GPU".into())));
+        assert!(said.starts_with(&format!("{no}t by the host that is running here -- no GPU\n      One that is started now")), "{said}");
+        assert_eq!(says(&Err("no GPU".into()), None), format!("{no} -- no GPU"));
+        assert_eq!(says(&Err("no GPU".into()), Some(Err("no node".into()))), format!("{no} -- no GPU"));
+        assert_eq!(says(&Err("no GPU".into()), Some(Ok("HEVC".into()))), format!("{yes} (HEVC)\n      One that is started now would show none: no GPU"));
+    }
 
     #[test]
     fn the_end_of_a_program_that_a_thread_here_waits_for_is_left_to_it() {

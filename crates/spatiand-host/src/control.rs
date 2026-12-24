@@ -24,7 +24,8 @@
 //! ← launched chrome | failed <why>
 //!
 //! → pictures                        whether it shows applications
-//! ← pictures yes <as what>          (what `--check` asks: one that began without the GPU does not)
+//! ← pictures yes <as what>          (what `--check` asks: one that began without the GPU does not. After a "; "
+//!                                    each, what else there is to know: which codec was passed over, and why)
 //! ← pictures no <why>
 //!
 //! → list                            what is open
