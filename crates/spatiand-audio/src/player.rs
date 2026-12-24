@@ -10,7 +10,7 @@
 //! more, what it had read ahead could not be seen, and its start took so long that the first of a sound was
 //! gathered here meanwhile.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -119,8 +119,8 @@ impl Playing {
         }
         *lock(&self.sound.copy) = None;
         self.copy = (recording > 0).then(|| {
-            let ring = Arc::new(Ring::new(ROOM * self.channels));
-            let stream = play_beside(client, layout, ring.clone());
+            let (ring, copy) = beside(self.channels);
+            let stream = play_beside(client, "spatiand.remote.surround", "Spatiand, for the recording", layout, copy);
             *lock(&self.sound.copy) = Some(ring);
             (recording, stream)
         });
@@ -185,32 +185,53 @@ fn play(client: &Client, slot: Option<Slot>, layout: Layout, sound: Arc<Sound>) 
         properties.push(("target.object", &name));
     }
     let wish = Wish { name: "from another computer", properties: &properties, rate: RATE as u32, positions: &positions(layout) };
-    client.plays(&wish, Plays::of(sound, layout.count()), {
+    client.plays(&wish, Plays::of(sound.clone(), layout.count()), {
         let name = name.clone();
         move |now| match now {
-            State::There => log::info!("spatial audio: a sound from another computer plays into {name}"),
+            State::There => {
+                sound.held.has_an_output();
+                log::info!("spatial audio: a sound from another computer plays into {name}");
+            }
+            State::Gone => sound.held.has_no_output(),
             State::Failed(why) => log::warn!("spatial audio: a sound from another computer does not play into {name}: {why}"),
-            State::Channels(_) | State::Gone => {}
+            State::Channels(_) => {}
         }
     })
 }
 
-/// The same sound into the recording's surround track, once it is heard: from `ring`, as it is played.
-fn play_beside(client: &Client, layout: Layout, ring: Arc<Ring>) -> Stream {
-    let properties = [("node.name", "spatiand.remote.surround"), ("node.description", "Spatiand, for the recording"), ("target.object", SURROUND_SINK), ("node.dont-reconnect", "true")];
-    let wish = Wish { name: "for the recording", properties: &properties, rate: RATE as u32, positions: &positions(layout) };
-    let mut begun = false;
-    let fill = move |out: &mut [f32]| {
-        if !std::mem::replace(&mut begun, true) {
-            // What was heard while this was made.
-            ring.clear();
+/// What is heard, on its way into the recording's surround track: a window's, or a sound's that has none.
+pub(crate) struct Beside {
+    ring: Arc<Ring>,
+    /// Whether it is asked for. What gathers before that would put it off for as long as it is recorded.
+    begun: Arc<AtomicBool>,
+}
+
+/// For so many channels: what is heard is written into the one, and taken out of the other.
+pub(crate) fn beside(channels: usize) -> (Arc<Ring>, Beside) {
+    let ring = Arc::new(Ring::of(ROOM, channels));
+    (ring.clone(), Beside { ring, begun: Arc::default() })
+}
+
+impl Fills<f32> for Beside {
+    fn fill(&mut self, out: &mut [f32]) {
+        if !self.begun.swap(true, Ordering::Relaxed) {
+            self.ring.clear();
         }
-        ring.read(out);
-    };
-    client.plays(&wish, fill, |now| {
-        if let State::Failed(why) = now {
-            log::warn!("spatial audio: a sound from another computer is not in the surround track: {why}");
-        }
+        self.ring.read(out);
+    }
+}
+
+/// Plays that into the recording's surround track, and nowhere else: a surround mix turning up on the glasses would be
+/// the sound twice, once of it not placed.
+pub(crate) fn play_beside(client: &Client, name: &str, what: &str, layout: Layout, copy: Beside) -> Stream {
+    let properties = [("node.name", name), ("node.description", what), ("target.object", SURROUND_SINK), ("node.dont-reconnect", "true")];
+    let wish = Wish { name, properties: &properties, rate: RATE as u32, positions: &positions(layout) };
+    let (name, begun) = (name.to_string(), copy.begun.clone());
+    client.plays(&wish, copy, move |now| match now {
+        // Made again, it begins again.
+        State::Gone => begun.store(false, Ordering::Relaxed),
+        State::Failed(why) => log::warn!("spatial audio: no {name}, so it is not in the surround track: {why}"),
+        State::There | State::Channels(_) => {}
     })
 }
 
@@ -295,6 +316,35 @@ mod tests {
     }
 
     #[test]
+    fn half_a_second_that_comes_at_once_leaves_every_channel_in_its_place() {
+        for channels in [2, 6, 8, 12] {
+            let mut asked = Asked::new(channels);
+            let (ring, mut copy) = beside(channels);
+            *lock(&asked.plays.sound.copy) = Some(ring);
+            let mut begins = vec![0.0; CYCLE * channels];
+            copy.fill(&mut begins);
+            asked.goes_on(ms(2000));
+            // The link stands still, and brings all of it after that.
+            (0..ms(500) / CYCLE).for_each(|_| asked.cycle());
+            asked.arrives(ms(500));
+            // The recording's output did not ask for any of it meanwhile. Each frame of a cycle is looked at, there
+            // as in the sound itself.
+            for _ in 0..ms(10_000) / (15 * CYCLE) {
+                asked.goes_on(15 * CYCLE);
+                for _ in 0..15 {
+                    let mut out = vec![9.0; CYCLE * channels];
+                    copy.fill(&mut out);
+                    for frame in out.chunks(channels) {
+                        let own = |(channel, sample): (usize, &f32)| *sample == if frame[0] == 0.0 { 0.0 } else { frame[0] + channel as f32 / 16.0 };
+                        assert!(frame.iter().enumerate().all(own), "in the recording each channel has its own: {frame:?}");
+                    }
+                }
+            }
+            assert!(asked.later() <= ms(150) + CYCLE, "{}, {channels} channels", asked.later());
+        }
+    }
+
+    #[test]
     fn its_output_sleeps_a_minute_after_the_last_of_it_and_no_sooner() {
         let mut asked = Asked::new(2);
         asked.goes_on(ms(500));
@@ -340,13 +390,15 @@ mod tests {
                 player.feed(slot, &[(level * 32768.0) as i16; 2 * ms(10)], 2);
                 std::thread::sleep(Duration::from_millis(10));
             }
+            assert!(!lock(heard).contains(&(9000.0 / 32768.0)), "what has passed is heard at {to}");
         };
         hears(&mut player, Some(7), &made, "spatiand.remote", &sink_name(7), 1000);
         hears(&mut player, None, &made, "spatiand.remote", "glasses", 2000);
         RECORDING.store(1, Ordering::Relaxed);
         hears(&mut player, None, &made, "spatiand.remote.surround", SURROUND_SINK, 3000);
-        // PipeWire is started again.
+        // PipeWire is started again. What comes while there is none is not heard later.
         made.stop();
+        (0..30).for_each(|_| player.feed(None, &[9000; 2 * ms(10)], 2));
         made.start();
         hears(&mut player, None, &made, "spatiand.remote", "glasses", 4000);
         hears(&mut player, None, &made, "spatiand.remote.surround", SURROUND_SINK, 5000);

@@ -141,14 +141,18 @@ impl Device {
         let second = rate as usize;
         let cushion = Cushion::of(VOICE_MS, second);
         let voice = Arc::new(Held::new(second / 4, channels.into(), 0));
-        let heard = voice.clone();
+        let (heard, plays) = (voice.clone(), voice.clone());
         let fill = move |out: &mut [f32]| {
             heard.read(cushion, out, None);
         };
-        let told = |now| match now {
-            State::There => log::info!("microphone: applications here will see one recording device, {NODE}, quiet until the buddy speaks"),
+        let told = move |now| match now {
+            State::There => {
+                plays.has_an_output();
+                log::info!("microphone: applications here will see one recording device, {NODE}, quiet until the buddy speaks");
+            }
+            State::Gone => plays.has_no_output(),
             State::Failed(why) => log::warn!("microphone: nothing here can be spoken into: {why}"),
-            State::Gone | State::Channels(_) => {}
+            State::Channels(_) => {}
         };
         let stream = client.plays(&Wish { name: NODE, properties: &properties, rate, positions }, fill, told);
         Some(Device { shape: (rate, channels), voice, _stream: stream })
@@ -236,6 +240,7 @@ mod tests {
         // PipeWire is started again, and the device is in it.
         drop(records);
         made.stop();
+        (0..10).for_each(|_| microphone.feed(&voice(5000, 20), RATE, CHANNELS));
         made.start();
         let records = Records::from_the_device(&client, &made);
         records.heard();

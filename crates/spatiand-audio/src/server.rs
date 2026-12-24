@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use spatiand_pipewire::{position, Client, Options, State, Stream, Wish};
 
 pub use crate::player::Player;
-use crate::player::RECORDING;
+use crate::player::{beside, play_beside, RECORDING};
 use crate::render::{Binaural, Directness};
 use crate::ring::Ring;
 use crate::stage::{Channel, Layout, Speaker};
@@ -489,8 +489,9 @@ impl Engine {
     /// Send a window's surround sound to [`SURROUND_SINK`], for as long as the node holds it.
     fn start_bed(&self, slot: Slot, node: &mut Node) {
         let Some(client) = &self.client else { return };
-        let ring = Arc::new(Ring::of(QUEUE_FRAMES, BED_CHANNELS));
-        node.bed = Some(open_bed(client, slot, self.rate, ring.clone()));
+        let (ring, copy) = beside(BED_CHANNELS);
+        let name = format!("{}.surround", sink_name(slot));
+        node.bed = Some(play_beside(client, &name, "Spatiand window, for the recording", crate::stage::BED, copy));
         *lock(&node.state.bed) = Some(ring);
     }
 
@@ -673,22 +674,6 @@ fn open_out(client: &Client, slot: Slot, rate: u32, state: Arc<SlotState>) -> St
         last_fed = fed;
     };
     client.plays(&Wish { name: &name, properties: &properties, rate, positions: &positions(Layout::Stereo) }, fill, failed(name.clone()))
-}
-
-fn open_bed(client: &Client, slot: Slot, rate: u32, ring: Arc<Ring>) -> Stream {
-    let name = format!("{}.surround", sink_name(slot));
-    let properties = [
-        ("node.name", name.as_str()),
-        ("node.description", "Spatiand window, for the recording"),
-        // Only ever to the recording's own sink: a surround mix turning up on the glasses
-        // would be the window's sound twice, once of it not placed.
-        ("target.object", SURROUND_SINK),
-        ("node.dont-reconnect", "true"),
-    ];
-    let fill = move |out: &mut [f32]| {
-        ring.read(out);
-    };
-    client.plays(&Wish { name: &name, properties: &properties, rate, positions: &positions(crate::stage::BED) }, fill, failed(name.clone()))
 }
 
 /// The sink every window's surround stream plays into, which hands the mix to `into`.

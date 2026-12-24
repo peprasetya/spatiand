@@ -84,6 +84,8 @@ pub struct Held {
     silence: AtomicUsize,
     /// What was in hand has been let go of, and the reader is yet to see it.
     cleared: AtomicBool,
+    /// There is no output that would play it.
+    away: AtomicBool,
     /// Whether there is anything beside it. The writer's, as is the next.
     has_beside: AtomicBool,
     /// By how many samples what is beside the sound's first frame lies further on in its own ring. What
@@ -118,6 +120,7 @@ impl Held {
             speakers,
             silence: AtomicUsize::new(NOTHING),
             cleared: AtomicBool::new(false),
+            away: AtomicBool::new(false),
             has_beside: AtomicBool::new(false),
             offset: AtomicUsize::new(0),
             dry: AtomicUsize::new(0),
@@ -127,6 +130,9 @@ impl Held {
 
     /// More of the sound, and what goes beside it.
     pub fn write(&self, sound: &[f32], beside: Option<&[f32]>) {
+        if self.away.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(beside) = beside {
             if !self.has_beside.load(Ordering::Relaxed) {
                 // What waits already has nothing beside it.
@@ -155,6 +161,22 @@ impl Held {
     pub fn clear(&self) {
         self.sound.clear();
         self.cleared.store(true, Ordering::Release);
+    }
+
+    /// What played it has gone, for as long as that takes: all that comes until it is back is too old by then. It is
+    /// let go of as it comes, with what was in hand.
+    pub fn has_no_output(&self) {
+        self.away.store(true, Ordering::Release);
+        self.clear();
+    }
+
+    /// It is back, and what comes now begins as a sound does.
+    pub fn has_an_output(&self) {
+        if self.away.load(Ordering::Relaxed) {
+            // With what was on its way in as it went.
+            self.clear();
+            self.away.store(false, Ordering::Release);
+        }
     }
 
     /// The next of it, and of what is beside it: silence as far as there is none.
@@ -465,6 +487,25 @@ mod tests {
             assert_eq!((playing.breaks(900), playing.dry), (0, 0), "{asks} at a time");
             // It swings by a piece and by an ask.
             assert!(playing.later() + 480 + asks >= before, "{} frames in hand, and {before} before, {asks} at a time", playing.later());
+        }
+    }
+
+    #[test]
+    fn what_comes_while_there_is_no_output_is_not_heard_once_there_is() {
+        for away in [40, 100, 700, 5000] {
+            let mut playing = Playing::new(FROM_AFAR_LINUX, 1024);
+            playing.go_on(1000);
+            playing.held.has_no_output();
+            playing.arrive(frames(away));
+            playing.held.has_an_output();
+            let (passed, now) = (playing.written, playing.heard.len());
+            playing.go_on(1000);
+            assert!(playing.heard[now..].iter().all(|n| *n == 0 || *n > passed), "after {away} ms");
+            assert!(playing.later() <= FROM_AFAR_LINUX.ahead + 480 + 1024 && playing.breaks(900) == 0, "{} frames in hand after {away} ms", playing.later());
+            // An output that was there all the time changes nothing.
+            playing.held.has_an_output();
+            playing.go_on(100);
+            assert_eq!(playing.breaks(1000), 0);
         }
     }
 
