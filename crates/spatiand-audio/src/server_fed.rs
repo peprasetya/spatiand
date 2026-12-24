@@ -873,7 +873,7 @@ mod tests {
     #[test]
     fn a_sound_is_back_where_it_was_after_a_link_or_an_output_that_stood_still() {
         let (engine, _one) = alone();
-        let surround = Arc::new(Ring::new(48_000 * SURROUND_CHANNELS));
+        let surround = Arc::new(Ring::of(48_000, SURROUND_CHANNELS));
         record_surround(Some(surround.clone()));
         for (slot, player, (ahead, most)) in [(1, Player::from_afar(), FROM_AFAR_MS), (2, Player::local(), FROM_HERE_MS)] {
             engine.open(slot, Width::Stereo);
@@ -1045,7 +1045,7 @@ mod tests {
             // As ears hear it, and after that as a recording has it, as speakers.
             let hear = |one: bool, other: bool| -> Vec<f32> {
                 let (engine, _one) = alone();
-                let surround = Arc::new(Ring::new(48_000 * SURROUND_CHANNELS));
+                let surround = Arc::new(Ring::of(48_000, SURROUND_CHANNELS));
                 record_surround(Some(surround.clone()));
                 engine.open(1, Width::Full);
                 let at = Stage { yaw: 0.7, pitch: 0.2, half_width: 0.3 };
@@ -1157,7 +1157,7 @@ mod tests {
     fn a_recording_of_one_window_has_all_that_sounds_in_it_and_nothing_else() {
         let (engine, _one) = alone();
         engine.set_directness(Directness::PLAIN);
-        let (window, surround) = (Arc::new(Ring::new(48_000)), Arc::new(Ring::new(48_000 * SURROUND_CHANNELS)));
+        let (window, surround) = (Arc::new(Ring::new(48_000)), Arc::new(Ring::of(48_000, SURROUND_CHANNELS)));
         record_slot(Some((1, window.clone())));
         record_surround(Some(surround.clone()));
         // The third has been opened, and the room has not said yet where it is.

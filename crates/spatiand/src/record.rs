@@ -189,7 +189,7 @@ impl Recorder {
         let path = dir.join(format!("spatiand-{}{}.mkv", if window.is_some() { "window-" } else { "" }, stamp()));
 
         let rate = crate::audio::RATE;
-        let ring = |channels: usize| Arc::new(Ring::new(rate as usize * RING_SECONDS * channels));
+        let ring = |channels: usize| Arc::new(Ring::of(rate as usize * RING_SECONDS, channels));
         let mut captures = Vec::new();
         let mut sources = Vec::new();
 

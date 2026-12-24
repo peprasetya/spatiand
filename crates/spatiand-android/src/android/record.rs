@@ -145,7 +145,7 @@ impl Recorder {
         let (input, output) = codec::open(size, display, context, FPS, BITS_PER_SECOND)?;
 
         // --- the sound ---
-        let ring = |channels: usize| Arc::new(Ring::new(RATE as usize * RING_SECONDS * channels));
+        let ring = |channels: usize| Arc::new(Ring::of(RATE as usize * RING_SECONDS, channels));
         let heard = ring(2);
         let surround = ring(spatiand_audio::server::SURROUND_CHANNELS);
         let mic = ring(1);

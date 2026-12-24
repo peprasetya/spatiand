@@ -235,7 +235,7 @@ impl SlotState {
             dropped: AtomicU32::new(0),
             starved: AtomicU32::new(0),
             fed: AtomicU32::new(0),
-            bed: Ring::new(QUEUE_FRAMES * BED_CHANNELS),
+            bed: Ring::of(QUEUE_FRAMES, BED_CHANNELS),
             bed_on: AtomicBool::new(false),
         }
     }

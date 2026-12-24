@@ -35,22 +35,37 @@ pub struct Ring {
     /// How many samples have ever been read, or never will be. The consumer's; see [`Ring::read_to`].
     read: AtomicUsize,
     capacity: usize,
+    /// How many samples it holds at the most: as many whole frames as there is room for. What is left out
+    /// where there is no more room is so many less than was written, so the reader stays at a frame's start.
+    holds: usize,
 }
 
 impl Ring {
     /// A ring holding `capacity` samples, rounded up to a power of two so wrapping is a mask.
     pub fn new(capacity: usize) -> Ring {
-        let capacity = capacity.next_power_of_two().max(2);
+        Ring::of(capacity, 1)
+    }
+
+    /// A ring for frames of so many channels, with room for `frames` of them or more. It is written and read
+    /// in whole frames, and where there is no more room whole frames are left out: with a count of channels
+    /// that is no power of two (5.1, 7.1.4) the room is no whole number of them, and the oldest sample that
+    /// still fits is in the middle of one. Left there, the reader took every channel for another from then
+    /// on.
+    pub fn of(frames: usize, channels: usize) -> Ring {
+        let channels = channels.max(1);
+        let capacity = (frames * channels).next_power_of_two().max(2);
         Ring {
             samples: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
             capacity,
+            holds: capacity - capacity % channels,
         }
     }
 
+    /// How many samples it holds at the most.
     pub fn capacity(&self) -> usize {
-        self.capacity
+        self.holds
     }
 
     /// How many samples are waiting to be read.
@@ -67,16 +82,16 @@ impl Ring {
     pub fn write(&self, input: &[f32]) -> usize {
         let written = self.written.load(Ordering::Relaxed);
         let read = self.read.load(Ordering::Acquire);
-        let free = self.capacity - written.wrapping_sub(read);
+        let free = self.holds.saturating_sub(written.wrapping_sub(read));
 
         // More than the whole ring: only the tail could ever be heard anyway. Whatever is
         // trimmed here counts as dropped just as much as what is pushed out below -- it is
         // audio that was handed over and will not be played -- and leaving it out of the
         // count would report a healthy ring while it threw sound away.
-        let (input, trimmed) = if input.len() > self.capacity {
+        let (input, trimmed) = if input.len() > self.holds {
             (
-                &input[input.len() - self.capacity..],
-                input.len() - self.capacity,
+                &input[input.len() - self.holds..],
+                input.len() - self.holds,
             )
         } else {
             (input, 0)
@@ -94,7 +109,7 @@ impl Ring {
         if dropped > 0 {
             // The oldest audio is now behind the reader; move it up so the reader does not
             // read samples that have been overwritten underneath it.
-            self.read_to(written.wrapping_add(input.len()).wrapping_sub(self.capacity));
+            self.read_to(written.wrapping_add(input.len()).wrapping_sub(self.holds));
         }
         dropped
     }
@@ -184,6 +199,33 @@ mod tests {
         let mut out = [1.0; 4];
         assert_eq!(r.read(&mut out), 4);
         assert_eq!(out, [0.0; 4]);
+    }
+
+    /// Six channels, each frame says which it is in every sample and each sample which channel it is. Whatever
+    /// is written at once and however much does not fit, what is read begins at a frame's first channel.
+    #[test]
+    fn what_is_left_out_of_frames_of_six_or_twelve_is_whole_frames() {
+        for channels in [6usize, 12] {
+            for at_once in [1usize, 7, 100, 3_000] {
+                let r = Ring::of(64, channels);
+                assert_eq!(r.capacity() % channels, 0);
+                let mut frame = 0;
+                let mut out = vec![0.0; 2 * channels];
+                for round in 0..40 {
+                    let piece: Vec<f32> = (frame..frame + at_once).flat_map(|f| (0..channels).map(move |c| (f * 100 + c) as f32)).collect();
+                    frame += at_once;
+                    r.write(&piece);
+                    // The reader takes two frames now and then, so that the ring is full most of the time.
+                    if round % 3 == 0 {
+                        let short = r.read(&mut out);
+                        assert_eq!(short % channels, 0);
+                        for (i, s) in out[..out.len() - short].iter().enumerate() {
+                            assert_eq!(*s as usize % 100, i % channels, "{channels} channels, {at_once} frames at once, round {round}: {out:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

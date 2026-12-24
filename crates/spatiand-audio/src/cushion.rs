@@ -102,7 +102,7 @@ impl Held {
     pub fn new(frames: usize, speakers: usize) -> Held {
         Held {
             sound: Ring::new(frames * 2),
-            beside: Ring::new(frames * speakers),
+            beside: Ring::of(frames, speakers),
             speakers,
             silence: AtomicUsize::new(NOTHING),
             cleared: AtomicBool::new(false),
