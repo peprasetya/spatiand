@@ -1584,6 +1584,11 @@ impl Pal {
                     self.forget_chat(id, false);
                 }
                 Down::Notice { line } => {
+                    // Counted as what it was sent to say, said or not, where the host counts it too
+                    // (`link::DEVICE_CAN`'s `notices`): another device's answer waits while this says it.
+                    if self.hosts.can(&from, "notices") {
+                        self.says_from.entry(from.clone()).or_default().0 += 1;
+                    }
                     if !self.hosts.new_reminder(&line) {
                         return;
                     }

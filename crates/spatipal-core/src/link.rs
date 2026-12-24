@@ -29,7 +29,10 @@ use crate::store::{Chat, Settings};
 /// - `reply`: what a change made in the settings did is answered with [`Down::Reply`], to a device
 ///   that reads it ([`DEVICE_CAN`]);
 /// - `spoken`: [`Up::Spoken`], a device's word that its voice has said what it was sent.
-pub const CAN: &[&str] = &["route", "forget", "reply", "spoken"];
+/// - `notices`: a reminder or a report it sends a device that says so too ([`Down::Notice`], said
+///   aloud there) is counted in [`Up::Spoken`] as a [`Down::Say`] is: while the device says it,
+///   another device's answer waits as it does for an answer's voice.
+pub const CAN: &[&str] = &["route", "forget", "reply", "spoken", "notices"];
 
 /// What a device of this build does that the first builds did not, as its [`Up::Hello`] says:
 ///
@@ -48,7 +51,11 @@ pub const CAN: &[&str] = &["route", "forget", "reply", "spoken"];
 ///   as before, when the buddy asks at another.
 /// - `elsewhere`: it reads [`Down::Elsewhere`], and its own voice -- the "Yes?" to its name -- waits
 ///   while another device says something.
-pub const DEVICE_CAN: &[&str] = &["reply", "hush", "forget", "spoken", "elsewhere"];
+/// - `notices`: of a host that says it can ([`CAN`]), it counts each [`Down::Notice`] in what it
+///   tells with [`Up::Spoken`], as a [`Down::Say`]: its voice saying a reminder is its voice
+///   saying something, and is waited for (FIX5 left it uncounted: a reminder said at one device was
+///   talked over by another's answer). Neither end counts it unless both say so.
+pub const DEVICE_CAN: &[&str] = &["reply", "hush", "forget", "spoken", "elsewhere", "notices"];
 
 /// A turn asked of the host: what [`crate::brain::Turn`] is on a device, and the chat whole --
 /// the host may not have it yet.
@@ -285,7 +292,7 @@ mod tests {
         assert!(matches!(welcome, Down::Welcome { holder: true, ref can, .. } if can.is_empty()));
         // This host's says what it can, in a list an older device passes over.
         let ours = serde_json::to_string(&Down::Welcome { name: "birch".into(), holder: true, can: CAN.iter().map(|c| c.to_string()).collect() }).unwrap();
-        assert!(ours.contains(r#""can":["route","forget","reply","spoken"]"#), "{ours}");
+        assert!(ours.contains(r#""can":["route","forget","reply","spoken","notices"]"#), "{ours}");
         assert!(matches!(serde_json::from_str::<older::Down>(&ours).unwrap(), older::Down::Welcome { holder: true, .. }));
         // With none to say (the rig's older host, `SPATIPAL_TEST_CAN=`), no list at all: as an older
         // host's on the wire.
@@ -316,7 +323,7 @@ mod tests {
         assert!(serde_json::from_str::<older::Up>(&serde_json::to_string(&Up::Forget { id: "c".into() }).unwrap()).is_err());
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Reply { line: "Undone".into() }).unwrap()).is_err());
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Forget { id: "c".into() }).unwrap()).is_err());
-        assert!(DEVICE_CAN.contains(&"forget") && hello.contains(r#""can":["reply","hush","forget","spoken","elsewhere"]"#), "{hello}");
+        assert!(DEVICE_CAN.contains(&"forget") && hello.contains(r#""can":["reply","hush","forget","spoken","elsewhere","notices"]"#), "{hello}");
         // Nor its voice's end: an older host fails on it, and is not told.
         assert!(serde_json::from_str::<older::Up>(&serde_json::to_string(&Up::Spoken { says: 3 }).unwrap()).is_err());
         // Nor another's voice, to an older device.

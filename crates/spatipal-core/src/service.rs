@@ -479,12 +479,19 @@ impl State {
             }
             what => what,
         };
-        if let (Down::Say { text }, Some(l)) = (&what, self.links.get_mut(&link)) {
+        // A reminder said aloud is the device's voice saying something, as an answer's is, where both ends count it
+        // (`link::DEVICE_CAN`'s `notices`).
+        let spoken = match &what {
+            Down::Say { text } => Some(text),
+            Down::Notice { line } if self.links.get(&link).is_some_and(|l| l.can("notices")) => Some(line),
+            _ => None,
+        };
+        let said = spoken.is_some();
+        if let (Some(text), Some(l)) = (spoken, self.links.get_mut(&link)) {
             l.says += 1;
             let from = l.voice_until.filter(|until| *until > Instant::now()).unwrap_or_else(Instant::now);
             l.voice_until = Some(from + Duration::from_secs_f64(text.chars().count() as f64 / SPOKEN_LETTERS) + a_sentence_stalls());
         }
-        let said = matches!(what, Down::Say { .. });
         self.tell(link, what);
         if said {
             self.tell_elsewhere();
@@ -2919,6 +2926,9 @@ mod tests {
         assert!(store::reminders().iter().any(|r| r.id == 51 && r.done), "the reminder was not taken");
         phone.spoke(&story);
         assert_eq!(desk.notice_within(Duration::from_secs(2)).as_deref(), Some("Reminder: stretch"));
+        // (Said: the desk's voice saying it is waited for too.)
+        desk.said.set(desk.said.get() + 1);
+        service.heard(desk.link, Up::Spoken { says: desk.said.get() });
         // At the device still saying: to its own voice, at once.
         service.heard(phone.link, ask(2, &Chat::new(), "tell me a short story please", &server));
         let story = phone.voice_until(|d| matches!(d, Down::Told { tag: 2, told: Told::Done(_) }));
@@ -2926,6 +2936,34 @@ mod tests {
         store::change_reminders(|all| all.push(store::Reminder { id: 52, text: "drink".into(), due: store::now(), ..Default::default() })).unwrap();
         assert_eq!(phone.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: drink"));
         phone.spoke(&story);
+    }
+
+    /// **A reminder being said at a device is its voice saying something** (FIX5 left it): the desk
+    /// says a reminder aloud, and the phone's answer asked meanwhile waits for it as for an answer's
+    /// voice, and is said once the desk tells that it has said it (`Up::Spoken`, counting the
+    /// reminder: `link::DEVICE_CAN`'s `notices`). A device that does not say it counts them is not
+    /// waited for: the phone's answer is said at once, as before.
+    #[test]
+    fn a_reminder_being_said_at_a_device_is_waited_for_as_an_answers_voice_where_both_ends_count_it() {
+        for counts in [true, false] {
+            let rig = Rig::start("host");
+            let service = rig.service.clone();
+            let server = storyteller();
+            let phone = Device::attach_telling(&service, "phone");
+            let can = crate::link::DEVICE_CAN.iter().filter(|c| counts || **c != "notices").map(|c| c.to_string()).collect();
+            let desk = Device::attach_can(&service, "desk", true, can);
+            service.heard(desk.link, Up::Here { glasses: true, utc_offset: None });
+            store::change_reminders(|all| all.push(store::Reminder { id: 61, text: "stretch".into(), due: store::now(), ..Default::default() })).unwrap();
+            assert_eq!(desk.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: stretch"));
+            service.heard(phone.link, ask(1, &Chat::new(), "what is seven times eight", &server));
+            if counts {
+                assert!(!phone.says_within(Duration::from_millis(1500)), "the phone spoke over the desk's reminder");
+                desk.said.set(desk.said.get() + 1);
+                service.heard(desk.link, Up::Spoken { says: desk.said.get() });
+            }
+            let heard = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(said) } if said.text == "Fifty-six."));
+            assert!(heard.iter().any(|h| h == "say Fifty-six."), "counts {counts}: {heard:?}");
+        }
     }
 
     /// **A device that never tells its voice's end holds another's answer only to the bound** (the
