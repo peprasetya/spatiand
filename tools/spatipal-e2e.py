@@ -97,6 +97,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               answered where it was asked
     twodevices  two rooms on one host: the same words from both a moment apart asked once, the second
               told its turn is over; the second's request over the first's answer cuts it, the first told so
+    onevoice  two rooms on one host, their voices on: the second asks while the first still says an
+              answer that is whole; the first says it to its end, then the second says its own
     forgotten a chat deleted while it is answered in: its answer stopped, its file gone for good
     everydaygone  the everyday chat deleted, then talked in again: begun anew, kept by the host, and shown
               on the device as the host keeps it
@@ -2289,6 +2291,73 @@ def main():
             check(f"twodevices: and its voice stopped: nothing more of the story said ({a_spoken})",
                   any("Once upon a time there was a pal" in l for l in a_spoken) and not any(w in l for l in a_spoken for w in story_later))
             check(f"twodevices: the second's request answered ({[c for c in kept_said(hosts['maple']['shared']) if any(s.get('text') == other for s in c)][:1]})", answer_kept(hosts["maple"]["shared"], other))
+        finally:
+            for name in list(hosts):
+                stop_host(name)
+
+    if want("onevoice"):
+        # **One voice at a time** (the owner, 2026-12-24, of two voices heard at once: "Keep the one
+        # that's still saying until finish. Then let the one device asking take the control."): two
+        # rooms on one host, their voices on. The first's answer is whole on the host while its
+        # voice still says it -- the stand-ins' speech held, so that its sentence waits there --
+        # when the second asks. The second's answer is kept on the host, and not begun in its voice;
+        # the speech let go, the first says all of its answer, and then the second its own. (A voice
+        # from the library by name, nothing to make: the sentence's own request is what waits --
+        # a voice described is made first, and that waited two minutes.)
+        side = {"SPATIAND_SIDE": "1"}
+        make_host("aspen", moved(47820))
+        try:
+            device("onevoice-a", ["aspen"])
+            device("onevoice-b", ["aspen"])
+            start_host("aspen")
+            time.sleep(2)
+            story, other = "tell me a short story please", "something else entirely now"
+            b_ready, a_whole, b_said = (mark("onevoice", w) for w in ("b-ready", "a-whole", "b-said"))
+            host = lambda: host_log("aspen")
+
+            def said_in(name):
+                path = os.path.join(out, f"{name}-spatipal.log")
+                return [l.split(": ", 1)[-1][-48:] for l in open(path, errors="replace").read().splitlines() if "voice: sentence" in l] if os.path.exists(path) else []
+            # (Both devices' stand-ins answer alike: either may be asked, `twodevices`.)
+            both_say = [("short story", lambda m: [("text", "Once upon a time there was a pal. It walked far. It sang at night. The end.")]),
+                        ("something else", lambda m: [("text", "Something else, then.")])]
+            b_context, seen = {}, {}
+
+            def second(c):
+                threading.Thread(target=lambda: run("onevoice-b", start + [f"waitfor:{a_whole}"] + talk(other, 0)[:-1] + [f"waitfor:{b_said}", "wait:2", "window:Spati", f"dump:{p('onevoice-b', 'after')}"],
+                                                    by_words=both_say, environment=side, settings={"spoken": True, "voice": "alba"}, during=b_context.update), daemon=True).start()
+                # Speech held on both from the start: whichever a voice asks, its sentence waits.
+                c["hemera"].speech_stalled = True
+                waited = time.time()
+                while "hemera" not in b_context and time.time() - waited < 120:
+                    time.sleep(0.2)
+                if "hemera" in b_context:
+                    b_context["hemera"].speech_stalled = True
+                b_log = os.path.join(out, "onevoice-b-spatipal.log")
+                mark_when(b_ready, lambda: os.path.exists(b_log) and "holds the session" in open(b_log, errors="replace").read())
+                mark_when(a_whole, lambda: answer_kept(hosts["aspen"]["shared"], story) and any("Once upon a time" in l for l in said_in("onevoice-a")))
+                mark_when(mark("onevoice", "b-kept"), lambda: answer_kept(hosts["aspen"]["shared"], other))
+                # (Deliberately waited: what must not happen -- the second's voice begun -- has no
+                # event of its own.)
+                time.sleep(3)
+                seen.update(a=said_in("onevoice-a"), b=said_in("onevoice-b"), host=host())
+                for stand_in in (c["hemera"], b_context.get("hemera")):
+                    if stand_in:
+                        stand_in.release.set()
+                mark_when(b_said, lambda: any("Something else" in l for l in said_in("onevoice-b")), seconds=120)
+            run("onevoice-a", start + [f"waitfor:{b_ready}"] + talk(story, 0)[:-1] + [f"waitfor:{b_said}", "wait:3", "window:Spati", f"dump:{p('onevoice-a', 'after')}"],
+                by_words=both_say, environment=side, settings={"spoken": True, "voice": "alba"}, during=second)
+            began = time.time()
+            while "onevoice-b" not in results and time.time() - began < 120:
+                time.sleep(0.5)
+            log = host_log("aspen")
+            a_spoken, b_spoken = said_in("onevoice-a"), said_in("onevoice-b")
+            check(f"onevoice: the first's answer was whole on the host, its voice still on its first sentence, when the second's was kept ({seen.get('a')})",
+                  bool(seen.get("a")) and not any("The end" in l for l in seen.get("a", [])) and answer_kept(hosts["aspen"]["shared"], other))
+            check(f"onevoice: the second's voice had begun nothing of its answer meanwhile ({seen.get('b')})", "b" in seen and not any("Something else" in l for l in seen["b"]))
+            check("onevoice: the host said the second's answer waits for the first's voice", "still saying an answer" in seen.get("host", ""))
+            check(f"onevoice: the first said its answer to its end, not hushed ({a_spoken})", any("The end" in l for l in a_spoken) and any("It sang at night" in l for l in a_spoken))
+            check(f"onevoice: then the second said its own ({b_spoken})", any("Something else" in l for l in b_spoken) and "said what it was sent" in log)
         finally:
             for name in list(hosts):
                 stop_host(name)

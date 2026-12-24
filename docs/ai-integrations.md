@@ -2026,8 +2026,8 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
 
 **The session between a device and the host** (2026-12-23, round 3 of the review of 12-22).
 - **Each end says what it does that the first builds did not**: a host in its welcome
-  (`link::CAN`: `route`, `forget`, `reply`), a device in its hello (`link::DEVICE_CAN`: `reply`,
-  `hush`, `forget`).
+  (`link::CAN`: `route`, `forget`, `reply`, `spoken`), a device in its hello (`link::DEVICE_CAN`:
+  `reply`, `hush`, `forget`, `spoken`).
   What an end has not said it does is not asked of it; an older one says nothing, and passes over
   the other's list. `SPATIPAL_TEST_CAN` on a host gives it a list of its own, for the rig (empty: a
   welcome as an older host's).
@@ -2046,6 +2046,21 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   saying an answer that was whole went on under the new one. Not a turn of the window's own,
   which quiets only the answer it cuts, nor the same words heard by both. A Stop counts only from
   the turn's own device, and never stops a scheduled task.
+- **One voice at a time** (the owner, 2026-12-24, of two voices heard at once: "Keep the one that's
+  still saying until finish. Then let the one device asking take the control."). A device that asks
+  while another still says an answer the host has finished is answered, its words shown as they
+  come; what of it is heard -- its voice, its thinking tone, a reminder said there -- and the turn's
+  end wait on the host (`service::Held`) until the other's voice is done. That one is not hushed
+  then; it is once it is done, its conversation over, when the buddy asked (not for a turn of the
+  window's own, which waits all the same). A device tells its voice's end (`Up::Spoken`: how many
+  of the `Down::Say` it was sent are said, or let go by a hush or Stop) as its voice falls quiet,
+  an event; only one that says so in its hello (`spoken`) is waited for, and only by a host that
+  says it reads it -- an older device is hushed at once, as before. The wait ends too with that
+  device's link (its window closed), the asking device's Stop (its answer then unsaid), the
+  buddy asking anew at any device (it takes the control; the waiting answer is shown, not said),
+  its chat deleted, and -- for a device that never tells it -- once what it was sent could have
+  been said (8 letters a second and 12 s a sentence: `SPOKEN_LETTERS`), looked at with whatever
+  a device says next. A turn being written when another device asks is cut, as above.
 - **A hushed device's conversation is over**: it is one conversation, and it is at the device the
   buddy asked. What is said near the others needs its name, as after something typed there
   (`Conversation::typed`). A hush while a device says nothing -- most say nothing just then --

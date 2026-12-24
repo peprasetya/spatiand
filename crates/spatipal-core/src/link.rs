@@ -27,8 +27,9 @@ use crate::store::{Chat, Settings};
 ///   answer, and moved there with [`Down::Routed`] when it belongs elsewhere;
 /// - `forget`: [`Up::Forget`];
 /// - `reply`: what a change made in the settings did is answered with [`Down::Reply`], to a device
-///   that reads it ([`DEVICE_CAN`]).
-pub const CAN: &[&str] = &["route", "forget", "reply"];
+///   that reads it ([`DEVICE_CAN`]);
+/// - `spoken`: [`Up::Spoken`], a device's word that its voice has said what it was sent.
+pub const CAN: &[&str] = &["route", "forget", "reply", "spoken"];
 
 /// What a device of this build does that the first builds did not, as its [`Up::Hello`] says:
 ///
@@ -40,7 +41,12 @@ pub const CAN: &[&str] = &["route", "forget", "reply"];
 /// - `forget`: it reads [`Down::Forget`], a chat deleted on another device. One that does not say
 ///   so is not told, and a chat it still shows is a new conversation when it is asked in there
 ///   (`crate::service`).
-pub const DEVICE_CAN: &[&str] = &["reply", "hush", "forget"];
+/// - `spoken`: it tells a host that says it can ([`CAN`]) when its voice has said what that host
+///   sent it ([`Up::Spoken`]). **Only such a device is waited for** (one voice at a time,
+///   `crate::service`): another device asking while it still says an answer is answered, and its
+///   voice says that once this one is done. One that does not say so is never waited for: hushed,
+///   as before, when the buddy asks at another.
+pub const DEVICE_CAN: &[&str] = &["reply", "hush", "forget", "spoken"];
 
 /// A turn asked of the host: what [`crate::brain::Turn`] is on a device, and the chat whole --
 /// the host may not have it yet.
@@ -153,6 +159,13 @@ pub enum Up {
     /// nowhere, the host's file goes, and the host does not show it again. Sent only to a host
     /// that says it can ([`CAN`]); to an older one, [`Up::Stop`] when its turn is in it.
     Forget { id: String },
+    /// **Its voice has said what the host sent it** (the owner, 2026-12-24: "Keep the one that's
+    /// still saying until finish. Then let the one device asking take the control."): of the
+    /// [`Down::Say`] sent on this link, `says` -- all of them it was sent, said, or let go of: by a
+    /// hush, a Stop, its voice turned off. Told as its voice falls quiet, so a count, not a
+    /// word: one more sent meanwhile is still to be said. Sent only to a host that says it can
+    /// ([`CAN`]), by a device that says so in its hello ([`DEVICE_CAN`]).
+    Spoken { says: u64 },
     /// SpatiPal on this device has closed: nothing more is for it.
     Bye,
 }
@@ -264,7 +277,7 @@ mod tests {
         assert!(matches!(welcome, Down::Welcome { holder: true, ref can, .. } if can.is_empty()));
         // This host's says what it can, in a list an older device passes over.
         let ours = serde_json::to_string(&Down::Welcome { name: "birch".into(), holder: true, can: CAN.iter().map(|c| c.to_string()).collect() }).unwrap();
-        assert!(ours.contains(r#""can":["route","forget","reply"]"#), "{ours}");
+        assert!(ours.contains(r#""can":["route","forget","reply","spoken"]"#), "{ours}");
         assert!(matches!(serde_json::from_str::<older::Down>(&ours).unwrap(), older::Down::Welcome { holder: true, .. }));
         // With none to say (the rig's older host, `SPATIPAL_TEST_CAN=`), no list at all: as an older
         // host's on the wire.
@@ -295,7 +308,9 @@ mod tests {
         assert!(serde_json::from_str::<older::Up>(&serde_json::to_string(&Up::Forget { id: "c".into() }).unwrap()).is_err());
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Reply { line: "Undone".into() }).unwrap()).is_err());
         assert!(serde_json::from_str::<older::Down>(&serde_json::to_string(&Down::Forget { id: "c".into() }).unwrap()).is_err());
-        assert!(DEVICE_CAN.contains(&"forget") && hello.contains(r#""can":["reply","hush","forget"]"#), "{hello}");
+        assert!(DEVICE_CAN.contains(&"forget") && hello.contains(r#""can":["reply","hush","forget","spoken"]"#), "{hello}");
+        // Nor its voice's end: an older host fails on it, and is not told.
+        assert!(serde_json::from_str::<older::Up>(&serde_json::to_string(&Up::Spoken { says: 3 }).unwrap()).is_err());
         // The device's offset from UTC, in its hello, its asking and its word that the buddy is
         // there: an older host passes over it, and an older device says none -- the host's zone.
         let hello = serde_json::to_string(&Up::Hello { name: "phone".into(), glasses: true, can: Vec::new(), utc_offset: Some(540) }).unwrap();

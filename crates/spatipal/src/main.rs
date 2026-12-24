@@ -161,6 +161,10 @@ struct Pal {
     here_at: Option<Instant>,
     /// The room's answers to what was said to a host (`to_host`).
     host_sent: (Sender<String>, Receiver<String>),
+    /// **What each host sent this device to say on its link, and what it was told of that**
+    /// (`link::Up::Spoken`): the host's answer for another device waits while this voice says its
+    /// own ([`Pal::tell_spoken`]).
+    says_from: std::collections::HashMap<String, (u64, u64)>,
     /// The hosts linked, of which one may keep the mind instead (`crate::host`).
     hosts: host::Hosts,
     room_asks: Receiver<(String, Sender<String>)>,
@@ -1391,6 +1395,8 @@ impl Pal {
         match said {
             host::Said::Linked { fingerprint, name, here, glasses } => {
                 log::info!("the host {name} is linked");
+                // (Its count of what it sent to say begins again with the link.)
+                self.says_from.remove(&fingerprint);
                 self.hosts.link(fingerprint.clone(), name, glasses);
                 self.to_host(&fingerprint, &Up::Hello { name: host::device_name(&here), glasses, can: can_here(), utc_offset: Some(spatipal_core::time::offset_here()) });
             }
@@ -1491,13 +1497,21 @@ impl Pal {
                 // of one stopped here since, whose words and tone still coming were said and left
                 // on after the stop (the review of 2026-12-22), nor of a scheduled task's, which
                 // is done quietly.
-                Down::Say { text } if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == from) => self.voice.say(&text),
+                Down::Say { text } if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == from) => {
+                    self.says_from.entry(from).or_default().0 += 1;
+                    self.voice.say(&text);
+                }
+                // (Counted all the same: what it was sent and does not say is said, for the host.)
+                Down::Say { .. } => {
+                    self.says_from.entry(from).or_default().0 += 1;
+                    log::debug!("a host spoke of no turn of this device's: not taken");
+                }
                 Down::Thinking { on } if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == from) => {
                     self.tone = on;
                     self.voice.set_thinking(on);
                 }
                 Down::Generating { on } if self.hosts.turn.as_ref().is_some_and(|(_, host)| *host == from) => self.voice.set_generating(on),
-                Down::Say { .. } | Down::Thinking { .. } | Down::Generating { .. } => log::debug!("a host spoke of no turn of this device's: not taken"),
+                Down::Thinking { .. } | Down::Generating { .. } => log::debug!("a host spoke of no turn of this device's: not taken"),
                 // The buddy asked at another device (or deleted there the chat this one was
                 // answering in): what is being said here ends, **and so does the conversation** --
                 // it is one, and it is there now. What is said near this device after needs its
@@ -2523,6 +2537,28 @@ impl Pal {
         }
     }
 
+    /// **Each host that sent this device something to say is told once its voice has said it**
+    /// (`link::Up::Spoken`; the owner, 2026-12-24: "Keep the one that's still saying until finish.
+    /// Then let the one device asking take the control."): another device's answer waits for it on
+    /// the host. Told as the voice falls quiet -- all said, hushed, stopped, turned off, or a
+    /// sentence hemera said nothing of let go -- which wakes the window (`Voice::set_waker`,
+    /// `next_due`'s `quiet`); a count, so that one sent meanwhile is still waited for. Only to a
+    /// host that says it reads it.
+    fn tell_spoken(&mut self) {
+        if self.voice.busy() {
+            return;
+        }
+        let due: Vec<(String, u64)> = self.says_from.iter_mut().filter(|(_, (sent, told))| sent > told).map(|(host, (sent, told))| {
+            *told = *sent;
+            (host.clone(), *sent)
+        }).collect();
+        for (host, says) in due {
+            if self.hosts.can(&host, "spoken") {
+                self.to_host(&host, &Up::Spoken { says });
+            }
+        }
+    }
+
     /// What the figure is doing, told to the room when it changes: by name (`state`), and as one
     /// of the moods every room knows (`mood`), for a room that does not know the name yet.
     ///
@@ -2844,6 +2880,8 @@ impl Pal {
             // The ears know whether something said to it is being answered (`ears::Conversation::
             // set_answering`): however its turn ended -- done, failed, cut, hushed -- by now.
             self.conversation.set_answering(self.answering.is_some() && self.turn_spoken);
+            // A host told when this voice has said what it sent: what waits for it may be said.
+            self.tell_spoken();
             // And the conversation of voices ends when its time is up with nothing going on
             // (woken then by `next_due`'s `open`).
             let idle = self.answering.is_none() && !self.voice.busy() && self.ear == Ear::Quiet;
@@ -3655,6 +3693,7 @@ fn main() {
             hosts,
             room_asks,
             host_sent: channel(),
+            says_from: Default::default(),
             asking: Asking::default(),
             turn_spoken: false,
             awaited: None,
