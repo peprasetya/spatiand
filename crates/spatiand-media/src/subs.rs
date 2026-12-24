@@ -188,6 +188,15 @@ pub fn at(cues: &[Cue], time: f64) -> Option<&Cue> {
     cues[..before].iter().rev().take(4).find(|cue| cue.end > time)
 }
 
+/// When what is on at `time` next changes, in cues in the order they begin: the next to begin,
+/// or the end of one that is on.
+pub fn change_after<C: std::borrow::Borrow<Cue>>(cues: &[C], time: f64) -> Option<f64> {
+    let before = cues.partition_point(|cue| cue.borrow().start <= time);
+    let next = cues.get(before).map(|cue| cue.borrow().start);
+    let ends = cues[..before].iter().rev().take(16).map(|cue| cue.borrow().end).filter(|end| *end > time);
+    next.into_iter().chain(ends).min_by(f64::total_cmp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +209,22 @@ mod tests {
         assert_eq!(plain("3,0,Sign,,0,0,0,,{\\an7\\p2}m 0 0 l 10 10 l 0 10{\\p0}Exit"), "Exit");
         assert_eq!(plain("3,0,Sign,,0,0,0,,{\\pos(10,20)\\pbo0}Sign"), "Sign");
         assert_eq!(plain("1,0,Default,,0,0,0,,  spaced\\hout  "), "spaced out");
+    }
+
+    /// When what is on next changes: the next cue's start, or the end of one on, whichever first;
+    /// after the last, never.
+    #[test]
+    fn what_is_on_changes_at_the_next_start_or_end() {
+        let cue = |start, end| Cue { start, end, words: Words::Text(String::new()) };
+        let cues = [cue(1.0, 3.5), cue(2.0, 2.5), cue(10.0, 12.0)];
+        assert_eq!(change_after(&cues, 0.0), Some(1.0));
+        assert_eq!(change_after(&cues, 1.5), Some(2.0));
+        assert_eq!(change_after(&cues, 2.2), Some(2.5));
+        assert_eq!(change_after(&cues, 3.0), Some(3.5));
+        assert_eq!(change_after(&cues, 5.0), Some(10.0));
+        assert_eq!(change_after(&cues, 12.0), None);
+        let shared: Vec<std::sync::Arc<Cue>> = cues.iter().cloned().map(std::sync::Arc::new).collect();
+        assert_eq!(change_after(&shared, 11.0), Some(12.0));
     }
 
     #[test]

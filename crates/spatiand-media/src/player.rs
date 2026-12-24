@@ -429,9 +429,24 @@ struct Shared {
     /// Told, under `ends`, each time one of the film's threads ends (`Thread`).
     ends: Mutex<()>,
     ended: Condvar,
+    /// The application's word for news ([`Player::on_news`]), and whether it waits for some: it
+    /// asked when the next picture is due and could be told no time (`Player::picture_in`), or
+    /// whether one is on its way (`Player::picture_due`).
+    news: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    news_wanted: AtomicBool,
 }
 
 impl Shared {
+    /// What the application could not have been given a time for has happened -- a picture come,
+    /// a move made, the file read to its end, a decoder done, a failure: told, if it waits.
+    fn news(&self) {
+        if self.news_wanted.swap(false, Ordering::AcqRel) {
+            if let Some(news) = self.news.lock().unwrap().as_ref() {
+                news();
+            }
+        }
+    }
+
     /// Whether the film's sound is being heard: a track playing, into an output that is there.
     /// Without, nothing is waited for to be heard and nothing of the sound is read.
     fn heard(&self) -> bool {
@@ -935,6 +950,8 @@ impl Player {
                 soundless: AtomicBool::new(false),
                 ends: Mutex::new(()),
                 ended: Condvar::new(),
+                news: Mutex::new(None),
+                news_wanted: AtomicBool::new(false),
             });
 
             let source = Arc::new(Source { format, video_stream, start, _io: io, _interrupt: interrupt.clone() });
@@ -1183,6 +1200,13 @@ impl Player {
         on
     }
 
+    /// When the subtitles [`Player::subtitles`] gives next change after `now`, in the film's
+    /// seconds: for an application with no picture in hand to draw them with. One decoded later
+    /// is told ([`Player::on_news`]).
+    pub fn subtitles_change_after(&self, now: f64) -> Option<f64> {
+        crate::subs::change_after(&self.shared.cues.lock().unwrap(), now)
+    }
+
     /// Play faster or slower than the film was made, its sound's pitch staying where it was.
     pub fn set_speed(&mut self, speed: f32) {
         let speed = speed.clamp(0.5, 3.0);
@@ -1297,11 +1321,63 @@ impl Player {
     /// Not for longer than three seconds after the move: a picture that never comes (a move past
     /// the film's last) is not waited for at a frame's pace for ever, and one slower than that is
     /// shown with the next thing that happens.
+    ///
+    /// While it is, the application is told when the picture comes ([`Player::on_news`]).
     pub fn picture_due(&self) -> bool {
         let shared = &self.shared;
+        // Asked for first: a picture that comes while this looks is told of.
+        shared.news_wanted.store(true, Ordering::Release);
         let moving = shared.moved.load(Ordering::Relaxed) != shared.asked.load(Ordering::Relaxed);
         let due = shared.pictured && (moving || shared.seek.lock().unwrap().is_some() || !shared.target.lock().unwrap().1);
-        due && shared.wall.lock().unwrap().since.elapsed() < Duration::from_secs(3)
+        let due = due && shared.wall.lock().unwrap().since.elapsed() < Duration::from_secs(3);
+        if !due {
+            shared.news_wanted.store(false, Ordering::Release);
+        }
+        due
+    }
+
+    /// **Tell the application, with `news`, what it could be given no time for**, so that it need
+    /// not look every few milliseconds whether it has come: a picture, where [`Player::picture_in`]
+    /// had none in hand to say the time of (the decoder behind, a move on its way, the end) or
+    /// [`Player::picture_due`] said one is on its way; and with it a move made, the file read to
+    /// its end, a decoder done with what it was given, the sound found not to be decodable --
+    /// what [`Player::ended`] and [`Player::over_in`] change with. Once for each such answer, from
+    /// the film's own threads; a call that finds nothing new costs a look. SpatiReel woke every 8 ms
+    /// for these, 125 times a second for a film of sound alone.
+    pub fn on_news(&mut self, news: impl Fn() + Send + Sync + 'static) {
+        *self.shared.news.lock().unwrap() = Some(Box::new(news));
+    }
+
+    /// **How long until the film is over by its own clock**, where nothing more is to come that
+    /// would say so: its sound given out to the last of it, heard through ([`Player::ended`] then
+    /// waits only for that), or with nothing to see and nothing heard, its length by the wall.
+    /// `None` where it is not known yet -- told instead ([`Player::on_news`]) as that changes.
+    /// Not less than 8 ms: past the time and not yet over (the output still has the last of it),
+    /// it is looked at again that soon, until it is.
+    pub fn over_in(&self) -> Option<Duration> {
+        let shared = &self.shared;
+        if self.paused() || self.ended() {
+            return None;
+        }
+        let speed = self.speed().max(0.1) as f64;
+        let left = |film_seconds: f64| Duration::from_secs_f64((film_seconds / speed).max(0.008));
+        let moving = shared.seek.lock().unwrap().is_some() || shared.moved.load(Ordering::Relaxed) != shared.asked.load(Ordering::Relaxed);
+        if moving {
+            return None;
+        }
+        if !shared.pictured && !shared.heard() {
+            let length = self.info.duration;
+            return (length > 0.0 && !self.info.duration_guessed).then(|| left(length - 0.05 - self.position()));
+        }
+        // Everything read and decoded, no picture left in hand: only the sound to be heard out.
+        let decoded = shared.read_out.load(Ordering::Relaxed) && shared.video_out.load(Ordering::Relaxed) && shared.audio_out.load(Ordering::Relaxed);
+        if !decoded || !shared.pictures.lock().unwrap().is_empty() {
+            return None;
+        }
+        let sound = shared.sound.as_ref().filter(|s| s.alive())?;
+        let serial = shared.serial.load(Ordering::Relaxed);
+        let through = sound.heard_through(serial)?;
+        Some(left(through - self.position()))
     }
 
     /// How long until [`Player::picture`] takes a new picture, by the clock it takes them by: the
@@ -1314,10 +1390,17 @@ impl Player {
     /// An application waits that long rather than looking every few milliseconds whether a
     /// picture is due: SpatiReel looked every 8 ms, 125 times a second for a film of 30 pictures,
     /// on show or put away.
+    ///
+    /// Playing and `None`, the application is told when there is news ([`Player::on_news`]).
     pub fn picture_in(&self, all: bool) -> Option<Duration> {
         let shared = &self.shared;
+        if self.paused() {
+            return None;
+        }
+        // Asked for first: a picture that comes while this looks is told of.
+        shared.news_wanted.store(true, Ordering::Release);
         let moving = shared.moved.load(Ordering::Relaxed) != shared.asked.load(Ordering::Relaxed);
-        if self.paused() || moving || shared.seek.lock().unwrap().is_some() || !shared.target.lock().unwrap().1 {
+        if moving || shared.seek.lock().unwrap().is_some() || !shared.target.lock().unwrap().1 {
             return None;
         }
         // Read before the pictures' lock: the clock takes it itself.
@@ -1328,6 +1411,8 @@ impl Player {
             let mut ours = pictures.iter().filter(|p| p.serial == serial);
             if all { ours.last() } else { ours.next() }?.time
         };
+        // A time to wait for: nothing to be told.
+        shared.news_wanted.store(false, Ordering::Release);
         // As `picture` takes one: within 4 ms of its time.
         let film_seconds = (time - 0.004 - now).max(0.0);
         Some(Duration::from_secs_f64(film_seconds / self.speed().max(0.1) as f64))
@@ -1703,6 +1788,7 @@ fn read(source: Arc<Source>, shared: Arc<Shared>) {
                 // Made, or not to be made: what comes now is where the film is.
                 if waiting.is_none() {
                     shared.moved.store(number, Ordering::Relaxed);
+                    shared.news();
                 }
             }
             // Waiting to judge a seek, more is wanted whatever is in hand.
@@ -1764,6 +1850,7 @@ fn read(source: Arc<Source>, shared: Arc<Shared>) {
                 shared.video.push(None, serial);
                 shared.audio.push(None, serial);
                 shared.read_out.store(true, Ordering::Relaxed);
+                shared.news();
                 continue;
             }
             let stream = (*packet).stream_index as usize;
@@ -2220,15 +2307,21 @@ fn decode_pictures(decoder: Decoder, stream: Stream, _on_gpu: bool, start: f64, 
                 while pictures.len() >= PICTURES_AHEAD && !shared.stop.load(Ordering::Relaxed) && serial == shared.serial.load(Ordering::Relaxed) && mine() {
                     pictures = shared.room.wait(pictures).unwrap();
                 }
-                if serial == shared.serial.load(Ordering::Relaxed) && mine() {
+                let pushed = serial == shared.serial.load(Ordering::Relaxed) && mine();
+                if pushed {
                     pictures.push_back(picture);
                 }
+                drop(pictures);
                 *shared.video_alive.lock().unwrap() = Instant::now();
+                if pushed {
+                    shared.news();
+                }
             }
             if ending {
                 ffi::avcodec_flush_buffers(decoder.context);
                 if serial == shared.serial.load(Ordering::Relaxed) {
                     shared.video_out.store(true, Ordering::Relaxed);
+                    shared.news();
                 }
             }
         }
@@ -2249,6 +2342,7 @@ fn cannot_be_heard(shared: &Shared, why: &str) {
         return;
     }
     *shared.failed.lock().unwrap() = Some(format!("its sound cannot be decoded: {why}"));
+    shared.news();
 }
 
 /// How many packets in a row a sound decoder that has never made anything may fail on before
@@ -2326,6 +2420,7 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                 _ => {
                     if packet_serial == shared.serial.load(Ordering::Relaxed) {
                         shared.audio_out.store(true, Ordering::Relaxed);
+                        shared.news();
                         cannot_be_heard(&shared, broken.as_ref().map_or("", |(_, why)| why.as_str()));
                     }
                     continue;
@@ -2374,6 +2469,7 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                         let why = format!("its sound is of a shape nothing can be made of ({} Hz, {} channels)", shape.1, shape.2);
                         if serial == shared.serial.load(Ordering::Relaxed) {
                             shared.audio_out.store(true, Ordering::Relaxed);
+                            shared.news();
                             cannot_be_heard(&shared, &why);
                         }
                         broken = Some((wanted, why));
@@ -2435,6 +2531,7 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                 log::warn!("no sound from this track: {why}; the film keeps time without it");
                 if serial == shared.serial.load(Ordering::Relaxed) {
                     shared.audio_out.store(true, Ordering::Relaxed);
+                    shared.news();
                     cannot_be_heard(&shared, &why);
                 }
                 broken = Some((wanted, why));
@@ -2444,6 +2541,7 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                 ffi::avcodec_flush_buffers(decoder.context);
                 if serial == shared.serial.load(Ordering::Relaxed) {
                     shared.audio_out.store(true, Ordering::Relaxed);
+                    shared.news();
                 }
             }
         }
@@ -2554,6 +2652,9 @@ fn decode_words(streams: Vec<Stream>, start: f64, frame: (u32, u32), shared: Arc
             // What is long past is not kept: a film has thousands.
             let now = begins;
             cues.retain(|cue| cue.end > now - 30.0);
+            drop(cues);
+            // A film with no picture in hand to wake its application: the words, when they are.
+            shared.news();
         }
     }
 }
@@ -2920,6 +3021,63 @@ mod tests {
         player.seek(5.0);
         assert_eq!(player.picture_in(false), None, "said before the picture after the move was shown");
         drop(player);
+    }
+
+    /// **What no time can be said for is told when it comes** ([`Player::on_news`]), once for each
+    /// time it was asked: a film's first picture, which `picture_in` cannot say the time of; and
+    /// the end's time is said ([`Player::over_in`]) once only the sound is left to be heard, and the
+    /// film is over by then -- SpatiReel looked every 8 ms for both. A song with nowhere for its
+    /// sound to go says its end by the wall.
+    #[test]
+    fn what_has_no_time_is_told_when_it_comes_and_the_end_is_said() {
+        let Some(film) = made(
+            "news",
+            "film.mkv",
+            &["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=1.5", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5", "-map", "0", "-map", "1", "-c:v", "mpeg4", "-c:a", "flac"],
+        ) else {
+            return;
+        };
+        let mut player = open(&film, Heard::Unpulled);
+        let told = Arc::new(AtomicU64::new(0));
+        let counter = told.clone();
+        player.on_news(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        // Its first picture not shown yet: no time to say, and told when it comes.
+        assert_eq!(player.picture_in(false), None);
+        let until = Instant::now() + Duration::from_secs(5);
+        while told.load(Ordering::Relaxed) == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(told.load(Ordering::Relaxed), 1, "told of the first picture");
+        // Nothing more unasked, though the decoder makes more meanwhile.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(told.load(Ordering::Relaxed), 1, "told again unasked");
+        // Played on: the end's time said once only the sound is left, and the film over by then.
+        let sound = player.shared.sound.clone().expect("a voice");
+        let started = Instant::now();
+        let mut said = None;
+        while started.elapsed() < Duration::from_secs(8) && !player.ended() {
+            sound.pull(0.01, Instant::now());
+            player.picture();
+            if said.is_none() {
+                said = player.over_in().map(|left| started.elapsed() + left);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let over = started.elapsed();
+        assert!(player.ended(), "not over in {over:?}");
+        let due = said.expect("the end's time never said");
+        assert!(due <= over + Duration::from_millis(100), "the end said for {due:?}, over at {over:?}");
+        drop(player);
+        // A song heard nowhere: its end by the wall, from the start.
+        let Some(song) = made("news-song", "tone.flac", &["-f", "lavfi", "-i", "sine=frequency=440:duration=1.5"]) else { return };
+        let player = open(&song, Heard::Nowhere);
+        let left = player.over_in().expect("the end of a song heard nowhere said");
+        assert!(left > Duration::from_millis(1000) && left <= Duration::from_millis(1500), "{left:?}");
+        drop(player);
+        let _ = std::fs::remove_dir_all(film.parent().unwrap());
+        let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
     /// A web server for `file` that gives no more than its first `given` bytes, whatever is

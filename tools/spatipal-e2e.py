@@ -1649,7 +1649,8 @@ def main():
                 # applications of another build -- master's, for a before).
                 program, *more = client[4:].split("|")
                 named = lambda m: re.match(r"^[A-Z][A-Z_]*=", m)
-                path = os.path.join(os.environ["SPP_OWN"], os.path.basename(program)) if os.environ.get("SPP_OWN") else os.path.join(target, program)
+                # (A program by its whole path is that one, whichever build: a link of the test's.)
+                path = program if os.path.isabs(program) else os.path.join(os.environ["SPP_OWN"], os.path.basename(program)) if os.environ.get("SPP_OWN") else os.path.join(target, program)
                 given = " ".join(shlex.quote(m) for m in more if named(m))
                 arguments = " ".join(shlex.quote(m) for m in more if not named(m))
                 lines.append(f'env -u SPATIAND_ASSIST_KEY {given} "{path}" {arguments} 2>>"{out}/{name}-{os.path.basename(program)}.log" &')
@@ -4957,11 +4958,19 @@ def main():
             subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
                             "-t", "400", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", "-g", "60", "-c:a", "aac", "-b:a", "64k", "-shortest", film], check=False)
             subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=640x480", "-frames:v", "1", still], check=False)
-        check(f"wakes: a film with sound and a still picture made up for it ({ffmpeg})", os.path.exists(film) and os.path.exists(still))
+        # And a film of sound alone, in a SpatiReel of its own, named apart in the table: its loop
+        # had no picture in hand to wait for, and looked every 8 ms whether one had come.
+        song = os.path.join(made, "Idle song.m4a")
+        if ffmpeg:
+            subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000", "-t", "1200", "-c:a", "aac", "-b:a", "48k", song], check=False)
+        singer = os.path.join(made, "spatireel-song")
+        if not os.path.lexists(singer):
+            os.symlink(os.path.join(os.environ.get("SPP_OWN") or target, "spatireel"), singer)
+        check(f"wakes: a film with sound, one of sound alone and a still picture made up for it ({ffmpeg})", os.path.exists(film) and os.path.exists(song) and os.path.exists(still))
         seconds = float(os.environ.get("SPP_WAKES_SECONDS", "30"))
         apps = [("spatireel", f"own:spatireel|{film}"), ("spatiloupe", f"own:spatiloupe|{still}"), ("spatishelf", f"own:spatishelf|{made}/folder"),
                 ("spatiquill", "quill"), ("spatikey", "own:spatikey"), ("choose", f"own:spatiand-choose|--dir|{made}/folder"),
-                ("notepad", "own:examples/notepad|NOTEPAD_TITLE=Notepad idle"), ("spatipal", None)]
+                ("notepad", "own:examples/notepad|NOTEPAD_TITLE=Notepad idle"), ("spatipal", None), ("idle song", f"own:{singer}|{song}")]
         if os.environ.get("SPP_WAKES_MESH"):
             page = os.path.join(made, "still.html")
             open(page, "w").write("<!doctype html><title>Still page</title><p>Nothing moves here.</p>\n")

@@ -14,6 +14,8 @@ woken (voluntary context switches) over ten seconds of nothing happening:
     shelf        SpatiShelf on that folder: its window and its tab
     reel-start   SpatiReel at its start, asking no network (SPATIREEL_DLNA=off)
     reel-paused  SpatiReel on a film of its own, paused, its controls gone
+    reel-song    SpatiReel playing a film of sound alone, its controls (all it shows) on show:
+                 woken for the times and the bar as they change, not every 8 ms
 
 and, while the application sleeps, what used to be seen by a timer is changed and must still be
 seen: the look (prefs.toml flipped from light to dark: SpatiLoupe's and SpatiShelf's windows
@@ -102,6 +104,9 @@ def main():
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=60:size=640x360:rate=30",
                     "-f", "lavfi", "-i", "sine=frequency=440:duration=60",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", film], check=True)
+    # Sound alone, long enough that its bar moves a thousandth (`face`) less often than a second.
+    song = os.path.join(work, "song.m4a")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1200", "-c:a", "aac", "-b:a", "48k", song], check=True)
 
     def run(case, label, folder, program, args, steps, count_at, during_extra=None, environment=None):
         """One room with `program` started on `args`; ten seconds counted from `count_at` seconds
@@ -247,6 +252,10 @@ def main():
         # SpatiReel on a film, paused with Space, its controls gone by themselves.
         if case("reel-paused"):
             run("reel-paused", label, folder, "spatireel", [film], start + ["window:SpatiReel", "wait:3", "key:57", "wait:28"], 18)
+        # SpatiReel playing a film of sound alone: its controls are all it shows, and their times
+        # change each second, their bar each 1.2 s. It looked every 8 ms whether a picture had come.
+        if case("reel-song"):
+            run("reel-song", label, folder, "spatireel", [song], start + ["window:SpatiReel", "wait:24"], 10)
 
     if before:
         cases("before", os.path.abspath(before))
@@ -272,8 +281,14 @@ def main():
         if case == "pal":
             check(f"pal ({label}): follows the AI settings changed while it slept", "the AI settings changed" in apps and "somebody-2" in apps)
     for (case, label, kind), (n, by) in sorted(counted.items()):
-        if label == "after" and case != "reel-paused":
+        if label == "after" and case not in ("reel-paused", "reel-song"):
             check(f"{case} {kind}: asleep with nothing changing ({n} wakes in {COUNT_FOR} s)", n == 0)
+        # Its loop (the main thread): the times each second and the bar each 1.2 s, each picture
+        # drawn some four or five wakes with the room's word for it (12-24: 86 in 10 s); not the
+        # 125 a second of a look every 8 ms (1240).
+        if label == "after" and case == "reel-song":
+            loop = by.get("spatireel", 0)
+            check(f"{case}: its loop woken as its controls change ({loop} wakes in {COUNT_FOR} s)", 0 < loop <= 12 * COUNT_FOR)
     done(work)
     print(f"\n{len(failures)} failed" if failures else "\nall passed")
     sys.exit(1 if failures else 0)

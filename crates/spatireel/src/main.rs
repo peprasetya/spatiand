@@ -288,6 +288,10 @@ impl Reel {
     }
 
     fn begin(&mut self, ticket: u64, source: Arc<dyn Source>, item: Item, player: spatiand_media::player::Player, play: &source::Play) -> Result<(), String> {
+        let mut player = player;
+        // What the player cannot say the time of wakes the loop when it comes (`Playing::next_wake`).
+        let waker = self.app.waker();
+        player.on_news(move || waker.wake());
         let mut playing = Playing::new(self.app.gl()?, player, play, &item.name, &item.title, item.layout)?;
         playing.hands_said(self.app.says_hands());
         playing.scale = self.film_scale;
@@ -855,7 +859,14 @@ impl Reel {
             // due, or nothing: the threads wake the loop when they bring something back (`Work`).
             let wait = match self.playing.as_ref() {
                 // Seen while its window, or the sky it is drawn in, is on show.
-                Some((playing, _)) => playing.next_wake(!self.app.away(self.window) || playing.sky().is_some_and(|sky| !self.app.away(sky))),
+                Some((playing, watched)) => {
+                    let next = playing.next_wake(!self.app.away(self.window) || playing.sky().is_some_and(|sky| !self.app.away(sky)));
+                    // Where it is, told its source every ten seconds while it plays (`keep_place`):
+                    // a film of sound alone has nothing else to wake for meanwhile.
+                    let place = (!playing.paused() && watched.chaining.is_none())
+                        .then(|| (watched.told + Duration::from_secs(10)).saturating_duration_since(Instant::now()));
+                    [next, place].into_iter().flatten().min()
+                }
                 // A list loading moves by itself, for nobody while the window is put away: what it
                 // waits for wakes the loop itself (`Work`).
                 None if self.screen.animating() && !self.app.away(self.window) => Some(Duration::from_millis(33)),

@@ -457,6 +457,11 @@ impl Playing {
         })
     }
 
+    /// Whether the film is paused.
+    pub fn paused(&self) -> bool {
+        self.player.paused()
+    }
+
     pub fn player(&mut self) -> &mut Player {
         &mut self.player
     }
@@ -612,25 +617,62 @@ impl Playing {
     /// Playing, the next picture at its time (`Player::picture_in`); `seen` false -- every
     /// window of the film put away -- the last of the pictures in hand, which are then all taken
     /// at once, as nothing of them is drawn: the decoder makes more and the sound plays on. It
-    /// woke every 8 ms whatever the pictures' times, 125 times a second on show and put away. Where
-    /// the player has no picture in hand to say the time of -- the decoder behind, a move on its
-    /// way, a film of sound alone, its end -- every 8 ms still, as before.
+    /// woke every 8 ms whatever the pictures' times, 125 times a second on show and put away.
+    /// **Where the player has no picture in hand** to say the time of -- the decoder behind, a
+    /// move on its way, a film of sound alone, its end -- the player says when one comes, or what
+    /// the end waits for (`Player::on_news`, which wakes the application), and what the film's
+    /// clock changes meanwhile is waited for to its time ([`Playing::by_clock_in`]), as is its
+    /// end (`Player::over_in`). It woke every 8 ms for these as well.
     pub fn next_wake(&self, seen: bool) -> Option<Duration> {
         if self.skipping.is_some() {
             return Some(Duration::from_millis(8));
         }
         if !self.player.paused() {
-            let picture = self.player.picture_in(!seen).unwrap_or(Duration::from_millis(8));
+            let picture = self.player.picture_in(!seen);
+            let by_clock = if picture.is_none() { self.by_clock_in(seen) } else { None };
             let controls = self.clock.left(Instant::now()).map(|left| left + Duration::from_millis(5));
-            return Some(controls.map_or(picture, |controls| controls.min(picture)));
+            return [picture, by_clock, controls, self.player.over_in()].into_iter().flatten().min();
         }
         // Moved while paused: the picture where it was moved to is on its way, and shown when it
-        // comes (the decoder has no word of its own to wake the window with).
-        let picture = self.player.picture_due().then(|| Duration::from_millis(8));
+        // comes -- the player says so (`Player::picture_due` asks it to).
+        self.player.picture_due();
         let controls = self.clock.left(Instant::now()).map(|left| left + Duration::from_millis(5));
         // The paused frame's text: read once it has stayed, a press held, a translation.
         let text = self.text_wake().map(|text| text.max(Duration::from_millis(4)));
-        [picture, controls, text].into_iter().flatten().min()
+        [controls, text].into_iter().flatten().min()
+    }
+
+    /// **With no picture in hand that would draw it again, what the film's clock changes next**,
+    /// in the time it takes to: the controls' times and bar while they are seen (a song's
+    /// controls are all it shows), the subtitle on show while it is seen, and Next Episode coming
+    /// on offer. Each once, when it is due.
+    fn by_clock_in(&self, seen: bool) -> Option<Duration> {
+        let info = self.player.info();
+        let position = self.player.position().max(0.0);
+        let mut changes: Vec<f64> = Vec::new();
+        if seen && (self.controls_shown() || self.staging.controls_alone()) {
+            // The times, to the whole second (`clock`), and the bar, in thousandths (`face`).
+            changes.push(position.floor() + 1.0);
+            if info.duration > 0.0 {
+                let through = (position / info.duration).clamp(0.0, 1.0);
+                changes.push(((through * 1000.0).floor() + 1.0) / 1000.0 * info.duration);
+            }
+        }
+        if seen {
+            let at = position - self.words_late;
+            let words = match self.said {
+                Said::Nothing => None,
+                Said::Beside(_) => subs::change_after(&self.beside, at),
+                Said::Track(_) => self.player.subtitles_change_after(at),
+            };
+            changes.extend(words.map(|change| change + self.words_late));
+        }
+        if self.next.is_some() && !self.offer_shown && info.duration > 0.0 && !info.duration_guessed {
+            changes.push(info.duration - crate::next::offered_for(info.duration));
+        }
+        let speed = self.player.speed().max(0.1) as f64;
+        // Just past each, so that it has changed when looked at.
+        changes.into_iter().filter(|at| *at > position).map(|at| Duration::from_secs_f64((at - position) / speed) + Duration::from_millis(1)).min()
     }
 
     /// How the picture is turned to be the right way up: as its film's display matrix says, for
