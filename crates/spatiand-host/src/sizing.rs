@@ -1,0 +1,118 @@
+//! **The size each of the host's windows is asked to be**, by the rule the room keeps for its own
+//! (`spatiand_stream::sizes::Asked`, the room's `Spatiand::request_size` and
+//! `Spatiand::keep_size_in_step`): one rule, one type, for both ends.
+//!
+//! Every configure carries a size, and smithay's is the last one proposed: for an application that
+//! chose its own size, the host's first offer (1280x800, `state.rs`). So the host's own configures
+//! -- the focus come or gone, the decoration, `suspended` -- asked such a window to be 1280x800, and
+//! an application that takes a configure's size for a resize was resized. Now what is proposed
+//! follows the size the window draws at, at each of its commits with every configure acked, except
+//! while a size the room asked is in flight: then the size asked stands.
+//!
+//! And a size from the room that is the window's own asks nothing -- compared before it is made
+//! even and kept within reason, so that a window of an odd or a small size of its own is not
+//! resized by a pixel, or up to 160x120, the first time the room says its size again.
+
+use smithay::desktop::Window;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::utils::{Logical, Size};
+use smithay::wayland::shell::xdg::ToplevelSurface;
+use spatiand_stream::sizes::Asked;
+
+/// What was asked of this toplevel's size and not yet answered, kept with its surface.
+fn asked<T>(toplevel: &ToplevelSurface, f: impl FnOnce(&mut Asked) -> T) -> T {
+    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        states.data_map.insert_if_missing_threadsafe(|| std::sync::Mutex::new(Asked::default()));
+        let mut asked = states.data_map.get::<std::sync::Mutex<Asked>>().expect("inserted above").lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut asked)
+    })
+}
+
+fn wh(size: Size<i32, Logical>) -> spatiand_stream::sizes::Size {
+    (size.w, size.h)
+}
+
+/// The size to ask for, of what the room says: the window's own, if that is what it says; else
+/// even -- a codec works in pairs of pixels -- and within reason, so that a session asking for
+/// something absurd does not take the encoder with it.
+pub fn wanted(width: u32, height: u32, is: (i32, i32)) -> (i32, i32) {
+    if (width as i64, height as i64) == (is.0 as i64, is.1 as i64) {
+        return is;
+    }
+    ((width.clamp(160, 7680) as i32) & !1, (height.clamp(120, 4320) as i32) & !1)
+}
+
+/// The room asks a window to be this size (`ClientMessage::Configure`).
+pub fn ask(id: u32, window: &Window, width: u32, height: u32) {
+    if let Some(x11) = window.x11_surface() {
+        let is = x11.geometry().size;
+        let size: Size<i32, Logical> = wanted(width, height, wh(is)).into();
+        if is != size {
+            log::info!("window {id} resized: {}x{} -> {}x{}", is.w, is.h, size.w, size.h);
+            if let Err(e) = x11.configure(smithay::utils::Rectangle::new((0, 0).into(), size)) {
+                log::warn!("could not resize an X11 window: {e}");
+            }
+        }
+        return;
+    }
+    let Some(toplevel) = window.toplevel() else { return };
+    let is = window.geometry().size;
+    let size: Size<i32, Logical> = wanted(width, height, wh(is)).into();
+    let proposed = toplevel.with_pending_state(|s| s.size);
+    if asked(toplevel, |asked| asked.ask(wh(size), wh(is), proposed.map(wh))) {
+        log::info!("window {id} resized: {}x{} -> {}x{}", is.w, is.h, size.w, size.h);
+        toplevel.with_pending_state(|s| s.size = Some(size));
+        // Sent whatever smithay last sent: what is proposed now may be what it sent last (the
+        // first offer) while what the window is, is not.
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
+    }
+}
+
+/// A window committed: what is proposed to it follows the size it is now, by the rule
+/// (`Asked::drawn`), once every configure it was sent is acked. Not for one full screen or
+/// maximised, which is the size it was told.
+pub fn keep_in_step(window: &Window) {
+    let Some(toplevel) = window.toplevel() else { return };
+    let size = window.geometry().size;
+    if size.w <= 0 || size.h <= 0 || !toplevel.is_initial_configure_sent() {
+        return;
+    }
+    let acked = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok().map(|d| d.pending_configures().is_empty()))
+            .unwrap_or(false)
+    });
+    if !acked {
+        return;
+    }
+    let proposed = toplevel.with_pending_state(|s| s.size);
+    if !asked(toplevel, |asked| asked.drawn(wh(size), proposed.map(wh))) {
+        return;
+    }
+    toplevel.with_pending_state(|s| {
+        let floating = !s.states.contains(xdg_toplevel::State::Fullscreen) && !s.states.contains(xdg_toplevel::State::Maximized);
+        if floating && s.size != Some(size) {
+            s.size = Some(size);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wanted;
+
+    #[test]
+    fn a_size_that_is_the_windows_own_is_kept_as_it_is() {
+        // An X11 window of an odd size, and one smaller than the least asked.
+        assert_eq!(wanted(801, 601, (801, 601)), (801, 601));
+        assert_eq!(wanted(100, 80, (100, 80)), (100, 80));
+        // Another size: even, and within reason.
+        assert_eq!(wanted(801, 601, (800, 600)), (800, 600));
+        assert_eq!(wanted(100, 80, (640, 480)), (160, 120));
+        assert_eq!(wanted(9000, 5000, (640, 480)), (7680, 4320));
+    }
+}

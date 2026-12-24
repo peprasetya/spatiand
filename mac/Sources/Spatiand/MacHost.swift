@@ -57,13 +57,17 @@ final class MacHost {
     private final class Shared {
         let id: UInt16
         var info: MacWindowInfo
-        let capture: MacCapture
+        /// Made anew when it is shown again after being away (`away(_:)`).
+        var capture: MacCapture
         let lock = NSLock()
         var encoder: HostEncoder?
         var lastPixels: CVPixelBuffer?
         var wantsKey = true
         /// This Mac is locked: no picture of it is encoded or sent (under `lock`).
         var paused = false
+        /// The room has put it away: it is not captured, and nothing of it is encoded or sent
+        /// (under `lock`; `away(_:)`).
+        var away = false
         /// Its share of the host's limit, kbit/s, which its encoder is made with (under `lock`).
         var kbit: Int
         /// Which part of its pictures is the window, as the session was last told (under `lock`).
@@ -409,7 +413,7 @@ final class MacHost {
         status = "In use"
         clipboard.connected = true
         link.say(["Welcome": ["version": Self.protocolVersion, "host": Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
-                              "reattached": !launched.isEmpty]])
+                              "reattached": !launched.isEmpty, "reads_away": true]])
         // The buddy's microphone is this Mac's while the device is here; the session is asked
         // to send it once an application records from it (`tick`).
         HostMicrophone.shared.attached()
@@ -761,12 +765,6 @@ final class MacHost {
         // (An even part until its first picture says how big it is: `rebudget`.)
         let s = Shared(id: id, info: info, kbit: max(1_500, kbit / (shared.count + 1)))
         shared[id] = s
-        s.capture.setRate(rate)
-        // A screen's picture is in its own pixels, which are not always two to a point.
-        // **A screen is sent at the size it looks**, not at the size macOS draws it before
-        // scaling it down: 1792 across and not 3584. That is what is seen on it, at a
-        // quarter of the pixels to encode, send and decode.
-        s.capture.pointsOnly = info.display != nil
         let scale = info.display != nil ? 1 : NSScreen.screens.first { $0.frame.intersects(info.frame) }?.backingScaleFactor ?? 2
         link.say(["Opened": ["window": Int(id), "app": info.bundle, "title": info.display != nil ? "Screen \u{2014} " + info.title : info.title,
                              "width": Int(info.frame.width * scale), "height": Int(info.frame.height * scale), "parent": NSNull()]])
@@ -777,6 +775,18 @@ final class MacHost {
         if info.display == nil, NSRunningApplication(processIdentifier: info.pid)?.activationPolicy == .regular {
             link.say(["Menu": ["Offered": ["window": Int(id)]]])
         }
+        capture(s)
+    }
+
+    /// Capture a window being shared: as it is shared, and again when it is shown after being away.
+    private func capture(_ s: Shared) {
+        let info = s.info, id = s.id
+        s.capture.setRate(rate)
+        // A screen's picture is in its own pixels, which are not always two to a point.
+        // **A screen is sent at the size it looks**, not at the size macOS draws it before
+        // scaling it down: 1792 across and not 3584. That is what is seen on it, at a
+        // quarter of the pixels to encode, send and decode.
+        s.capture.pointsOnly = info.display != nil
         s.capture.onFrame = { [weak self, weak s] pixels, micros in
             guard let self, let s else { return }
             self.frame(s, pixels, micros)
@@ -792,8 +802,9 @@ final class MacHost {
                 }
             }
         }
+        let capture = s.capture
         Task { [weak self] in
-            do { try await s.capture.start() } catch {
+            do { try await capture.start() } catch {
                 await MainActor.run {
                     print("host: could not capture \(info.app): \(error)")
                     self?.shared[id] = nil
@@ -832,7 +843,7 @@ final class MacHost {
         guard let link else { return }
         s.lock.lock()
         defer { s.lock.unlock() }
-        guard !s.paused else { return }
+        guard !s.paused, !s.away else { return }
         s.lastPixels = pixels
         let w = CVPixelBufferGetWidth(pixels), h = CVPixelBufferGetHeight(pixels)
         // **Which part of this picture is the window**, said when it changes and with every new
@@ -933,6 +944,31 @@ final class MacHost {
             if !s.paused, let pixels = s.lastPixels, let encoder = s.encoder {
                 encoder.encode(pixels, microseconds: UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000), key: true)
                 s.wantsKey = false
+            }
+        }
+    }
+
+    /// **The windows the room has put away and shows nowhere** (`ClientMessage::Away`, the whole
+    /// set): a window in it is not captured, and nothing of it is encoded or sent -- its capture is
+    /// stopped, its encoder given nothing; the moment it leaves the set it is captured anew and
+    /// its last picture sent at once as a key frame, until the new capture's first comes. Its
+    /// sound goes on (it is its application's, not its window's). Said only to a host that says
+    /// it reads it, in its `Welcome`; a session that detaches takes its set with it (`detach`).
+    private func away(_ now: Set<UInt16>) {
+        for (id, s) in shared {
+            s.lock.lock()
+            let was = s.away
+            s.away = now.contains(id)
+            s.lock.unlock()
+            guard s.away != was else { continue }
+            if s.away {
+                print("host: window \(id) (\(s.info.app)) is away in the room: not captured until it is back")
+                s.capture.invalidate()
+            } else {
+                print("host: window \(id) (\(s.info.app)) is shown again: captured anew, its last picture sent at once")
+                s.capture = MacCapture(s.info)
+                capture(s)
+                resend(s)
             }
         }
     }
@@ -1048,6 +1084,8 @@ final class MacHost {
             }
         case "WantKeyframe":
             if let id = windowNumber(fields), let s = shared[id] { resend(s) }
+        case "Away":
+            away(Set(((fields["windows"] as? [NSNumber]) ?? []).map { UInt16(truncatingIfNeeded: $0.intValue) }))
         case "InputAt", "Input":
             if let id = windowNumber(fields), let s = shared[id], let input = fields["input"] { act(on: s, input) }
         case "Clipboard":

@@ -410,6 +410,11 @@ async fn serve(
     // rebuilt encoders and keyframes. One every `RESIZE_EVERY`, and the last one always.
     let mut resize_sent: HashMap<u32, Instant> = HashMap::new();
     let mut resize_pending: HashMap<u32, (u32, u32)> = HashMap::new();
+    // Which of its windows the room has put away, as last said to the host (`ClientMessage::Away`):
+    // none, as a connection begins; said only to a host that reads it, from its welcome on.
+    let mut reads_away = false;
+    let mut said_away: Vec<u32> = Vec::new();
+    let mut away_due = false;
     // Sent only while the host says something there is listening, and never if the buddy
     // has said no.
     let mut microphone = super::microphone::Microphone::default();
@@ -489,7 +494,10 @@ async fn serve(
                         Some((message, rest)) => {
                             control = Box::pin(hear(rest));
                             match message {
-                                HostMessage::Welcome { version, host, reattached } => {
+                                HostMessage::Welcome { version, host, reattached, reads_away: reads } => {
+                                    // What is away already is said as the session attaches.
+                                    reads_away = reads;
+                                    away_due = reads;
                                     // Each version changes what the other end has to
                                     // understand: a host of 2 cannot read `InputAt`, and would
                                     // drop every key and click without a word. Refused, it is
@@ -1137,6 +1145,17 @@ async fn serve(
             }
             for id in std::mem::take(&mut client.closing) {
                 say(&out, ClientMessage::Close { window: WindowId(id) });
+            }
+            // **Which of its windows nobody sees**, the whole set, whenever it differs from what was
+            // last said: the host makes no pictures of those (`ClientMessage::Away`).
+            let away_changed = std::mem::take(&mut client.away_changed);
+            if reads_away && (away_changed || std::mem::take(&mut away_due)) {
+                let away = client.away();
+                if away != said_away {
+                    log::info!("remote: windows {away:?} of {} are away in the room; telling the host", config.host);
+                    say(&out, ClientMessage::Away { windows: away.iter().map(|id| WindowId(*id)).collect() });
+                    said_away = away;
+                }
             }
             // Everything the buddy did, in the order they did it. Reliable and ordered,
             // because a key that arrives twice or out of turn is worse than one that is late.

@@ -1348,7 +1348,7 @@ mod tests {
     }
 
     fn welcome() -> HostMessage {
-        HostMessage::Welcome { version: spatiand_stream::VERSION, host: "workshop".into(), reattached: false }
+        HostMessage::Welcome { version: spatiand_stream::VERSION, host: "workshop".into(), reattached: false, reads_away: true }
     }
 
     fn refused() -> HostMessage {

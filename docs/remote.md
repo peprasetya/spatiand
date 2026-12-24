@@ -1821,3 +1821,54 @@ the link that room had was left alone; another device taking the session over ha
 at once; and nothing was opened for a device that says no more than that it opens links. The same
 with programs built before this on either side: an older host opened such a link nowhere, as it
 had, and so did a newer one for an older room; nothing else changed.
+
+## A window put away in the room costs its host nothing -- 2026-12-24
+
+A host's window that the buddy has put away -- hidden from the window list, behind a page's WebXR
+session, inside a place whose holder is away -- was drawn, composed, encoded, sent and decoded for
+nobody: the room told the windows of its own connection (a host's, the phone's own apps', the Mac's)
+nothing of being away (`away_to_tell`, crates/spatiand/src/state.rs). Now it tells them as every
+window, in xdg-shell's `suspended`, and the room's client keeps which are away
+(`remote::client::Client::away`).
+
+- **The word**: `ClientMessage::Away { windows }`, the last variant: the whole set of this host's
+  windows that are away now, said whenever it differs from what was last said on the connection,
+  which begins with none away -- a set that is not empty is said as the session attaches -- and
+  only to a host that says it reads it: `HostMessage::Welcome`'s `reads_away`, at its end, absent
+  from an older host's. A host built before it is told nothing and is as it was; a room built before
+  it says nothing, and its windows are sent as before. `Visibility` stays as it was, unused.
+- **The Linux host** (crates/spatiand-host/src/away.rs): a window in the set is left out where
+  pictures are made, its stream stays open, its application is told `suspended` (an X11 window,
+  which has no such word, nothing: its pictures are only not made); frame callbacks go on as for
+  every window, as in the room; its sound goes on. Leaving the set, `suspended` is taken back and a
+  key frame of it is sent at once, without waiting for its next slot. A session that leaves, or
+  another that takes over, takes its set with it.
+- **The sizes** (crates/spatiand-host/src/sizing.rs), by the room's rule, one type for both ends
+  (`spatiand_stream::sizes::Asked`): what is proposed to a window follows the size it draws at, at
+  each commit with its configures acked, unless a size the room asked is in flight -- so the host's
+  own configures (its focus, its decoration, `suspended`) carry the size the window is, not the
+  host's first offer of 1280x800; a size from the room is asked by the rule, and one that is the
+  window's own asks nothing, compared before it is made even and kept within 160x120 and 7680x4320.
+- **The Mac as a host** (mac/Sources/Spatiand/MacHost.swift, `away`): a window in the set has its
+  capture stopped and nothing of it encoded or sent; back, it is captured anew and its last picture
+  sent at once as a key frame until the new capture's first comes. Says `reads_away` in its welcome.
+  Type-checked here; the Swift is built only on a Mac, and not yet.
+
+**Measured** on deepmagpie (`tools/remote-sound-e2e.py <programs> away --links cable,wireless --old
+<a build before it>`, four minutes a link; a film of 24 changing pictures at 60 a second with its
+own sound, in sealed sessions): on show 25 Mbit/s towards the device, the host 12% of a core and the
+room 11%; put away, before (a host built before it) 24.9 Mbit/s, the host 13% and the room 13%, and now
+1.6 Mbit/s (its sound), the host 5% and the room 6%, the host's reports while away "nothing to send",
+the film told `suspended`, its sound without a gap; back, the room had its next picture 28-29 ms after
+it was shown again on the cable, 42-57 ms on the wireless link; the session that had it away gone, it
+was told it is not, and the next session and another device taking over each began with none away.
+An application of its own size (1280x720) was asked for no other as its keys came and went and it was
+put away and back; resized by the handles to 1024x576, and to 1152x640 put away and back at once before
+its pictures came, it ended at the size asked.
+
+**Found, not changed**: a window resized to a size the encoder pads (1000x600) is shown in the room at
+the padded size (1024x608), and the room's next word of its size asks the application for the padded
+size of what it asked (1216x700 for 1200x700); the stream is said to be 1000x600. Which end pads it is
+not looked into.
+In the headless room a focus change from its control socket does reach a host's window (activated, and
+not), with SPATIAND_INPUT=off: a rig that saw none had no keyboard to move.

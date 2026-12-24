@@ -185,8 +185,21 @@ pub enum ClientMessage {
     /// arrived: a device that went to sleep, or out of reach, is only known to be gone a quarter of
     /// a minute later -- and opens it itself; the session lets go of those that wait.
     ///
-    /// Last, and must stay so: a host built before it passes it over.
+    /// After `LinkHere`: a host built before it passes it over.
     LinkHad { id: u32 },
+    /// **These of the host's windows are put away in the room and shown nowhere**: hidden from the
+    /// list of windows, behind a page's WebXR session, inside a place whose holder is away. The
+    /// whole set, never a difference: said whenever it differs from what was last said on this
+    /// connection, which begins with none away -- so a set that is not empty is said once as the
+    /// session attaches -- and taken away with the session when it detaches.
+    ///
+    /// The host composes, encodes and sends nothing of a window in it, and tells its application
+    /// xdg-shell's `suspended`; its sound goes on. The moment a window leaves it, `suspended` is
+    /// taken back and a key frame of it is sent at once. Only said to a host that says it reads it
+    /// ([`HostMessage::Welcome`]'s `reads_away`); one that never hears it is as it was before.
+    ///
+    /// Last, and must stay so: a host built before it passes it over.
+    Away { windows: Vec<WindowId> },
 }
 
 /// What the host sends.
@@ -198,6 +211,10 @@ pub enum HostMessage {
         host: String,
         /// True when this host already had windows for this session and is handing them back.
         reattached: bool,
+        /// It reads [`ClientMessage::Away`]: only a host that says so is told which of its windows
+        /// are away. At the end, and absent from an older host's, which is told nothing of it.
+        #[serde(default, deserialize_with = "absent_at_end")]
+        reads_away: bool,
     },
     Refused { version: u32, reason: String },
     /// Everything this host can run. Sent after `Welcome`, and again whenever it changes —
@@ -869,6 +886,8 @@ mod tests {
             ClientMessage::Links { opens: true, says_had: true },
             ClientMessage::LinkHere { id: 7 },
             ClientMessage::LinkHad { id: 8 },
+            ClientMessage::Away { windows: vec![] },
+            ClientMessage::Away { windows: vec![WindowId(3), WindowId(9)] },
         ];
         for message in client {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -881,6 +900,7 @@ mod tests {
                 version: crate::VERSION,
                 host: "workshop".into(),
                 reattached: true,
+                reads_away: true,
             },
             HostMessage::Opened(WindowInfo {
                 window: WindowId(1),
@@ -1098,6 +1118,12 @@ mod tests {
             More { path: String, modified_ms: u64, hash: u64, offset: u64 },
         }
 
+        /// The host's first word as it was before `reads_away` (its first variant: the same tag).
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        pub enum HostMessage {
+            Welcome { version: u32, host: String, reattached: bool },
+        }
+
         #[derive(Serialize, Deserialize, Debug, PartialEq)]
         pub enum Side {
             Hello { name: String, host: bool },
@@ -1168,6 +1194,39 @@ mod tests {
         let mut unknown = stopping.clone();
         unknown[0] += 1;
         assert!(crate::from_bytes::<HostMessage>(&unknown).is_err());
+    }
+
+    /// `Away` comes after `LinkHad`, and a host says it reads it at the end of its `Welcome`:
+    /// either end may have been built before them.
+    #[test]
+    fn windows_away_are_said_only_to_a_host_that_reads_it_whichever_end_is_older() {
+        let had = crate::to_bytes(&ClientMessage::LinkHad { id: 1 }).unwrap();
+        let away = crate::to_bytes(&ClientMessage::Away { windows: vec![WindowId(2)] }).unwrap();
+        assert_eq!(away[0], had[0] + 1, "the tag after LinkHad: an older host passes it over");
+        // A host of this build says it reads it; a session built before reads its welcome as ever.
+        let welcome = HostMessage::Welcome { version: crate::VERSION, host: "h".into(), reattached: false, reads_away: true };
+        let bytes = crate::to_bytes(&welcome).unwrap();
+        assert_eq!(crate::from_bytes::<HostMessage>(&bytes).unwrap(), welcome);
+        assert_eq!(
+            crate::from_bytes::<older::HostMessage>(&bytes).unwrap(),
+            older::HostMessage::Welcome { version: crate::VERSION, host: "h".into(), reattached: false }
+        );
+        // A host built before says nothing of it: it is told nothing.
+        let old = crate::to_bytes(&older::HostMessage::Welcome { version: crate::VERSION, host: "h".into(), reattached: true }).unwrap();
+        assert_eq!(
+            crate::from_bytes::<HostMessage>(&old).unwrap(),
+            HostMessage::Welcome { version: crate::VERSION, host: "h".into(), reattached: true, reads_away: false }
+        );
+        // And as the Mac's host hands it to its app, and its app writes its welcome.
+        assert_eq!(serde_json::to_string(&ClientMessage::Away { windows: vec![WindowId(2), WindowId(5)] }).unwrap(), r#"{"Away":{"windows":[2,5]}}"#);
+        assert_eq!(
+            serde_json::from_str::<HostMessage>(r#"{"Welcome":{"version":3,"host":"m","reattached":false}}"#).unwrap(),
+            HostMessage::Welcome { version: 3, host: "m".into(), reattached: false, reads_away: false }
+        );
+        assert_eq!(
+            serde_json::from_str::<HostMessage>(r#"{"Welcome":{"version":3,"host":"m","reattached":false,"reads_away":true}}"#).unwrap(),
+            HostMessage::Welcome { version: 3, host: "m".into(), reattached: false, reads_away: true }
+        );
     }
 
     /// `says_had` came after `opens`: either end may have been built before it.

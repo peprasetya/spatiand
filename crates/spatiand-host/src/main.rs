@@ -25,6 +25,7 @@ mod apps;
 mod budget;
 mod appcontrol;
 mod audio;
+mod away;
 mod clipboard;
 mod xwayland;
 mod compose;
@@ -43,6 +44,7 @@ mod pad;
 mod pair;
 mod pose;
 mod route;
+mod sizing;
 mod state;
 // **This machine's notifications, for the buddy looking at it from somewhere else.** The room's
 // own server for them, the same file: it answers `org.freedesktop.Notifications` where nobody
@@ -660,8 +662,10 @@ fn run_host(
                         here = Some(who);
                         here_session = session;
                         // Whoever this is says for itself whether it opens links; what crossed to
-                        // the one before, and its ways back, are not this one's.
+                        // the one before, and its ways back, are not this one's. Nor is what it
+                        // had put away: a session begins with none.
                         links_left(&mut host);
+                        away::set(&mut host, &[]);
                         if paired.contains(&who) {
                             log::info!("{} is a session this host knows", who.short());
                             admitted = true;
@@ -728,6 +732,8 @@ fn run_host(
                         here = None;
                         host.settings_peer = false;
                         links_left(&mut host);
+                        // What it had put away goes with it.
+                        away::set(&mut host, &[]);
                         attached = false;
                         // What the session was holding goes with it. What was copied here
                         // stays, so a paste between two applications on this machine still
@@ -1214,6 +1220,7 @@ fn run_host(
             }
         }
         for id in departed {
+            away::gone(&mut host, id);
             pacer.forget(id);
             streams.remove(&id.0);
             encoder_failed.remove(&id.0);
@@ -1317,6 +1324,8 @@ fn run_host(
             let work: Vec<(u32, smithay::desktop::Window, (u32, u32), u64)> = host
                 .windows
                 .iter()
+                // Nothing of a window the room has put away (`away`).
+                .filter(|tracked| !host.away.contains(&tracked.id))
                 .filter_map(|tracked| {
                     state::surface_of(&tracked.window)?;
                     let size = tracked.window.geometry().size;
@@ -1842,6 +1851,7 @@ fn greet(
         version: spatiand_stream::VERSION,
         host: hostname(),
         reattached: !streams.is_empty(),
+        reads_away: true,
     }));
     // A session arriving to find something already listening should start sending straight
     // away, rather than when the next application opens a microphone.
@@ -2091,34 +2101,21 @@ fn said(
         } => {
             // The buddy dragged the window's frame. Resizing the *application* is what makes
             // this feel like a window rather than a video of one: the picture stops being
-            // stretched, and the application lays itself out for the shape it now has.
+            // stretched, and the application lays itself out for the shape it now has. Asked by
+            // the rule both ends keep (`sizing`): a size that is the window's own asks nothing.
             let Some(tracked) = host.windows.iter().find(|t| t.id == window) else {
                 return;
             };
-            // Even, and within reason: a codec works in pairs of pixels, and a session asking
-            // for something absurd should not take the encoder with it.
-            let size: smithay::utils::Size<i32, smithay::utils::Logical> = (
-                (width.clamp(160, 7680) as i32) & !1,
-                (height.clamp(120, 4320) as i32) & !1,
-            )
-                .into();
-            let id = tracked.id.0;
-            let window = tracked.window.clone();
-            let was = window.geometry().size;
-            if was != size {
-                log::info!("window {id} resized: {}x{} -> {}x{}", was.w, was.h, size.w, size.h);
-            }
-            if let Some(x11) = window.x11_surface() {
-                if x11.geometry().size != size {
-                    if let Err(e) = x11.configure(smithay::utils::Rectangle::new((0, 0).into(), size))
-                    {
-                        log::warn!("could not resize an X11 window: {e}");
-                    }
-                }
-            } else if let Some(toplevel) = window.toplevel() {
-                if toplevel.current_state().size != Some(size) {
-                    toplevel.with_pending_state(|s| s.size = Some(size));
-                    toplevel.send_pending_configure();
+            sizing::ask(tracked.id.0, &tracked.window, width, height);
+        }
+        // **Which windows nobody sees**: none of their pictures is made from now on, and each
+        // that is back is sent a key frame at once, without waiting for its next slot.
+        Says::Away { windows } => {
+            for id in away::set(host, &windows) {
+                if let Some(stream) = streams.get_mut(&id.0) {
+                    stream.encoded_at = 0;
+                    stream.wants_keyframe = true;
+                    stream.sent_at = None;
                 }
             }
         }

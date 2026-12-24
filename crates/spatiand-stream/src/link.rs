@@ -317,6 +317,7 @@ mod tests {
                                     version: crate::VERSION,
                                     host: "workshop".into(),
                                     reattached: false,
+                                    reads_away: false,
                                 },
                                 _ => HostMessage::Refused {
                                     version: crate::VERSION,
@@ -405,7 +406,7 @@ mod tests {
             let Some(incoming) = endpoint.accept().await else { return };
             let Ok(connection) = incoming.await else { return };
             let Ok(mut control) = connection.open_uni().await else { return };
-            let welcome = HostMessage::Welcome { version: crate::VERSION, host: "old".into(), reattached: false };
+            let welcome = HostMessage::Welcome { version: crate::VERSION, host: "old".into(), reattached: false, reads_away: false };
             let _ = tell(&mut control, &welcome).await;
             let _ = connection.closed().await;
         });

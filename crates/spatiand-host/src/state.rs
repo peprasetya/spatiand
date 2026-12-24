@@ -195,6 +195,8 @@ pub struct Host {
     /// Windows that have appeared or gone since the last time anyone looked.
     pub arrived: Vec<WindowId>,
     pub departed: Vec<WindowId>,
+    /// The windows the session says are away in the room (`crate::away`).
+    pub away: std::collections::BTreeSet<WindowId>,
 }
 
 /// Whether xkbcommon would find any layouts: the folders it looks in, by its own rules.
@@ -344,6 +346,7 @@ impl Host {
             loop_handle: loop_handle.clone(),
             arrived: Vec::new(),
             departed: Vec::new(),
+            away: Default::default(),
         }
     }
 
@@ -685,6 +688,7 @@ impl CompositorHandler for Host {
             .cloned()
         {
             window.on_commit();
+            crate::sizing::keep_in_step(&window);
         }
         self.popups.commit(surface);
         if let Some(tracked) = self.tracked_mut(&root) {

@@ -1230,7 +1230,7 @@ mod tests {
     }
 
     fn welcome() -> HostMessage {
-        HostMessage::Welcome { version: spatiand_stream::VERSION, host: "littleotter".into(), reattached: false }
+        HostMessage::Welcome { version: spatiand_stream::VERSION, host: "littleotter".into(), reattached: false, reads_away: true }
     }
 
     /// What a Mac that is stopped says last, after what it said before, and what it waits for: as
