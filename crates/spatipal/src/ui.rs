@@ -1464,12 +1464,34 @@ mod tests {
         Input::Key { key, text: None, modifiers: Modifiers::default(), letter: None }
     }
 
-    /// A folder of pals of a test's own.
-    fn pals_root(name: &str) -> std::path::PathBuf {
+    /// A folder of pals of a test's own, taken away when the test ends, passed or failed (three
+    /// of them were left in TMPDIR by every run).
+    struct Root(std::path::PathBuf);
+
+    impl std::ops::Deref for Root {
+        type Target = std::path::PathBuf;
+        fn deref(&self) -> &std::path::PathBuf {
+            &self.0
+        }
+    }
+
+    impl AsRef<std::path::Path> for Root {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn pals_root(name: &str) -> Root {
         let root = std::env::temp_dir().join(format!("spatipal-ui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        root
+        Root(root)
     }
 
     fn view<'a>(settings: &'a Settings, pack: &'a crate::pack::Pack, pals: &'a [String], voices: &'a [String]) -> View<'a> {
