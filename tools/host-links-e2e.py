@@ -84,7 +84,7 @@ except ImportError:  # said when it is wanted, on the host side
 
 PORT = 48410          # the host's session port (and the one after it, its side link)
 SIGN_IN = 48731       # a made-up application's sign-in listener, on the host's loopback
-SIGN_IN_PORTAL = 48733  # and one whose link is asked of the desktop portal
+SIGN_IN_PORTAL = 48735  # and one whose link is asked of the desktop portal
 IN_USE = 48732        # a port the device has in use already
 SILENT = 48733        # one that may be listened at there and says nothing when it is asked (LED)
 FULL = 48734          # where that one leads
@@ -1323,9 +1323,6 @@ class Rig:
               'if sys.argv[1:] and sys.argv[1].startswith(("http://", "https://")):\n'
               '    os.execve("/usr/bin/xdg-open", ["xdg-open"] + sys.argv[1:], dict(os.environ, DE="generic"))\n'
               'if any("stays-open" in arg for arg in sys.argv[1:]):\n    time.sleep(30)\n' % os.path.join(work, "asker.py")), 0o755)
-        # The host's own look at the sound graph, by the real program, with a line for each.
-        self.looks = os.path.join(self.records, "looks-at-the-graph")
-        write(os.path.join(self.real_bin, "pw-dump"), '#!/bin/sh\necho "$$" >> "%s"\nexec "%s" "$@"\n' % (self.looks, shutil.which("pw-dump") or "/usr/bin/pw-dump"), 0o755)
         self.mesh = os.path.join(work, "mesh")
         write(os.path.join(self.mesh, "run.sh"), RECORDER % ("device", self.records, ""), 0o755)
         write(os.path.join(work, "signin.py"), SIGN_IN_SERVER)
@@ -2067,17 +2064,14 @@ def inside(work, folder, run, only):
         buses.procs["bus"].send_signal(signal.SIGCONT)
         check("the session bus stands still, the portal's thread waiting for it -> the host goes on answering", answer.startswith("here ") and took < 0.5, (answer, took))
 
-        # No clock. The host's own look at the sound graph, once a second, wants no thread for sound and is told
-        # so. Else each would ask the portal for RTKit's limits, as every program of PipeWire's does as it
-        # starts, and have the host look each time; and with a desktop logging in just then, the bus would start
-        # that one's portal for it.
+        # No clock, the host's look at the sound graph included: it hears of that by its own connection to PipeWire,
+        # and starts none of PipeWire's programs, each of which would ask the portal for RTKit's limits.
         time.sleep(1)  # for the look that waited on the bus to end
-        looks = lambda: open(rig.looks).read().count("\n")
-        asked, before = buses.say(environment=plain)["asked"], looks()
+        asked = buses.say(environment=plain)["asked"]
         time.sleep(6)
-        heard, looked = buses.say(environment=plain), looks() - before
-        check("nothing happens for six seconds but the host's own pw-dump, which asks for no thread -> nobody is asked anything",
-              heard["asked"] == asked and heard["limits"] == [] and looked >= 4 and buses.owner() == me, (asked, heard, looked))
+        heard = buses.say(environment=plain)
+        check("nothing happens for six seconds -> nobody is asked anything",
+              heard["asked"] == asked and heard["limits"] == [] and buses.owner() == me, (asked, heard))
 
     def pressed():
         """More asked of the portal than anybody has to ask, and longer things, with nobody attached."""
@@ -2333,6 +2327,10 @@ def inside(work, folder, run, only):
         buses.until_owned_by(host.pid)
         env, link, has = strangers_env("hands", buses, buses.runtime), url("portal-handed"), lambda: len(os.listdir("/proc/%d/fd" % host.pid))
 
+        def whats_open():
+            of = "/proc/%d/fd" % host.pid
+            return {n: os.readlink(os.path.join(of, n)) for n in os.listdir(of) if os.path.islink(os.path.join(of, n))}
+
         def handed(calls, what, link):
             """What so many calls are answered with, who has the name then, what descriptors the host has at most,
             and whether a link asked of it is opened."""
@@ -2348,14 +2346,17 @@ def inside(work, folder, run, only):
             settle()
             opened = ended_with({"stdout": done_.stdout}, 0) and len(rig.with_url("host", link)) == 1 and took < 3
             return got, who(), most, opened, (done_, round(took, 2))
-        before, mine = has(), who()
+        # (The name is its own before it has started all of itself.)
+        settle()
+        at_first, mine = whats_open(), who()
+        before = len(at_first)
         got, now, most, opened, rest = handed(3, "plain", link)
         until = time.time() + 2
         while has() > before and time.time() < until:
             time.sleep(0.01)
         check("calls with sockets that take an hour to close -> each is answered at once, and so is whoever asks next; the host has closed them all, and is on the bus as before",
               [answer for answer, *_ in got or []] == ["UnknownMethod"] * 3 and all(max(took) < 0.5 for _, *took in got)
-              and opened and now == mine and has() <= before, (got, now, mine, before, most, has(), rest))
+              and opened and now == mine and has() <= before, (got, now, mine, before, most, [it for it in whats_open().items() if it not in at_first.items()], rest))
         # (Four of them bring as many as may wait. The next is the last that the bus hands over; with one more it
         # would be the bus that nobody gets an answer from, for an hour.)
         got, now, most, opened, rest = handed(5, "inside", link + "&2")
@@ -2575,8 +2576,7 @@ def inside(work, folder, run, only):
         got += [rig.ask(line, control=control) for line in ("kill long", "launch none")]
         check("... and one that runs, one that has been ended, and one that there is not -> each is said as before",
               got == ["launched long", "done", "failed long is not running", "failed none is not in the catalogue"], got)
-        # More of them than there may be, by eight programs. Sixty-four are served, and sixteen may be on their way out;
-        # and the host's own look at the sound here, each second, has a few pipes.
+        # More of them than there may be, by eight programs. Sixty-four are served, and sixteen may be on their way out.
         opened, answered = lambda: len(os.listdir("/proc/%d/fd" % host.pid)), lambda: rig.ask("list", control=control) == "end"
         had, most, until = opened(), 0, time.time() + 3
         many = [subprocess.Popen([sys.executable, "-I", os.path.join(work, "flood.py"), control, "3", "16", "silent"]) for _ in range(8)]
@@ -2586,7 +2586,7 @@ def inside(work, folder, run, only):
         for one in many:
             one.wait(timeout=20)
         check("a hundred and twenty-eight who ask for nothing, and stay -> only so many are let in, and when they have gone somebody else is answered",
-              32 < most < 90 and answered(), most)
+              32 < most < 84 and answered(), most)
         # The host can open nothing more: whoever connects then waits until it can.
         spent = lambda: sum(map(int, open("/proc/%d/stat" % host.pid).read().rpartition(")")[2].split()[11:13])) / os.sysconf("SC_CLK_TCK")
         limits = resource.prlimit(host.pid, resource.RLIMIT_NOFILE)

@@ -1965,12 +1965,10 @@ the system bus, and passes back what RTKit says: its limits, its yes, or its ref
 what xdg-desktop-portal does, and the outcome is the one the program would have had by itself, since
 RTKit judges the process whose thread it is and not who asks. The host asks only for a thread of the
 process that the bus says is asking. Its own thread does not wait for the answer; whoever asked is told
-after two seconds that there is none, and at once where there is no RTKit or no system bus. The two
-programs of PipeWire's that the host itself starts only to ask or to say something -- `pw-dump`, every
-second while an application there has sound, and `pw-metadata` -- want no such thread and are told so
-(`DISABLE_RTKIT`, which PipeWire goes by). Without that each asks first whether somebody has the name,
-and then what it wants of them; and where a desktop logs in between the two, so that the host lets go of
-the name, the second has the bus start that desktop's portal before the desktop is ready for it.
+after two seconds that there is none, and at once where there is no RTKit or no system bus. The host is
+such a program itself, by its own connection to PipeWire ("The sound of an application that picks its own
+device", above): that asks once, as it is made, first whether somebody has the name and then what it wants
+of them.
 
 Its limits:
 
@@ -2180,8 +2178,7 @@ where the host had the name and where nobody had it. (Its `pw-cat` asked for the
 thread starts when a session manager links it, and none was run, as it would open this computer's sound
 cards.) RTKit's refusal came back as it was. A thread of another process's was refused, and one asked
 for from a sandbox with process numbers of its own, without RTKit being asked. With RTKit silent,
-whoever asked was told so after two seconds, and links and other calls were answered meanwhile. The
-host's own `pw-dump`, run once a second, asked for nothing, and nobody was asked about a desktop for a
-program that did. (Before it was told to want no thread it had, once, as a made-up desktop logged in,
-that desktop's portal started by the bus.) Not tried: the real RTKit, which gives a user logged in over
-ssh alone no such thread anyway.
+whoever asked was told so after two seconds, and links and other calls were answered meanwhile. (While
+the host still started `pw-dump` once a second, one of those asked at the moment in which a made-up desktop
+logged in, and had the bus start that desktop's portal. It starts none any more.) Not tried: the real
+RTKit, which gives a user logged in over ssh alone no such thread anyway.

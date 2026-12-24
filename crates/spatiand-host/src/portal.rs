@@ -98,8 +98,8 @@ const REQUEST: &str = "org.freedesktop.portal.Request";
 /// And of [`REALTIME`], which has had no other.
 const VERSION: u32 = 1;
 
-/// What PipeWire's programs ask of whoever has the name, each as it starts. (Not the one that this host
-/// starts every second: `route::asking`.)
+/// What PipeWire's programs ask of whoever has the name, each as it starts; and this host's own connection to
+/// PipeWire (`route`), as it is made.
 const REALTIME: &str = "org.freedesktop.portal.Realtime";
 /// Its calls, which RTKit has under the same names, and what they take: a process, a thread of its and
 /// the priority.
