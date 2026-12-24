@@ -453,8 +453,10 @@ fn run_host(
     // having on a machine that is always on.
     let node = render_node();
     let mut codec = proof::CODECS[0];
+    let was_ours = nodes::may_open(node.as_ref());
     let mut pictures = open_renderer(&node);
-    if pictures.is_err() && options.run.is_none() && !nodes::may_open(node.as_ref()) {
+    // (Lent while it was being tried is as lent just after: asked for once more.)
+    if pictures.is_err() && options.run.is_none() && !(was_ours && nodes::may_open(node.as_ref())) {
         match nodes::Awaited::new(&node) {
             Ok(awaited) if awaited.is_there() => pictures = open_renderer(&node),
             Ok(awaited) => begin_anew_with(awaited, &event_loop.handle())?,
