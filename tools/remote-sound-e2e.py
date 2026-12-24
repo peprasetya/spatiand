@@ -2,8 +2,8 @@
 """A host application's sound on the device, and the device's microphone in an application on the host,
 as they are really heard: the gaps in them, how much is missing, and how late they are.
 
-    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [--links cable,wireless,stalls]
-                              [--seconds 20] [--late MS] [--film] [--show] [--keep]
+    tools/remote-sound-e2e.py <folder of the programs> [sound] [voice] [graph] [away] [--links cable,wireless,stalls]
+                              [--seconds 20] [--late MS] [--film] [--show] [--keep] [--old <folder>]
 
 The folder holds `spatiand` (the room) and `spatiand-host`, of a debug or a release build: here
 `target/debug`, on the Deck `target/release` of the tree its session runs from. Without `sound`,
@@ -42,6 +42,19 @@ What it prints, a row for each link:
     voice      --seconds of the microphone in each of the three that record it: how long after it began
                to record it is there, the gaps in its first second, in which it begins, and after it, how
                much later it is heard than it was spoken; and what is heard before it of the last recording
+
+    away       a host's window put away in the room (its control socket's `hide`), with a film playing in it
+               and the film's own sound: what the link carries towards the device, and the host's, the room's
+               and the film's share of a core, on show and away; what the host said it sent meanwhile; whether
+               the film was told `suspended`, and that it is not when back; its sound's gaps while away; and,
+               five times, how long after it is shown again the room has its next picture (0.1 s at most on
+               the cable). Then the sizes: the keys given to a second window and back, and away and back --
+               the film, of a size of its own, is asked for no other -- and resized by the handles (`size`),
+               also put away and back at once before its pictures of that size came: it ends at the size
+               asked. Then the sessions: the one that had it away gone, a new one, and another device
+               taking over. With --old, a folder of a room and a host built before `ClientMessage::Away`:
+               that host with this room (the before: nothing said, everything sent) and that room with this
+               host (nothing said, its windows sent as before). Four minutes a link.
 
     graph      how long after the device has an output, which it had not as an application began to play,
                that is heard; how long after somebody took the host's microphone out of the graph it is
@@ -108,11 +121,13 @@ def asked(args):
     p.add_argument("--links", default="cable,wireless,stalls")
     p.add_argument("--seconds", type=int, default=20)
     p.add_argument("--late", type=int, default=0)
+    p.add_argument("--old", default="", help="away: a folder of a room and a host built before it, to be mixed with these")
     for name in ("film", "show", "keep"):
         p.add_argument("--" + name, action="store_true")
     a = p.parse_intermixed_args(args)
     a.links, a.what = a.links.split(","), a.what or ["sound", "voice"]
-    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph"}:
+    a.old = os.path.realpath(a.old) if a.old else ""
+    for unknown in set(a.links) - set(LINKS) | set(a.what) - {"sound", "voice", "graph", "away"}:
         p.error("there is no `%s`" % unknown)
     return a
 
@@ -175,7 +190,7 @@ def sealed(a):
     home = os.path.realpath(os.path.expanduser("~"))
     box = ["bwrap", "--unshare-all", "--die-with-parent", "--clearenv", "--ro-bind", "/", "/", "--dev", "/dev", "--dev-bind", "/dev/dri", "/dev/dri",
            "--proc", "/proc", "--tmpfs", "/run", "--tmpfs", "/tmp", "--tmpfs", home]
-    for folder in folders_of(programs):
+    for folder in folders_of(programs) + (folders_of(a.old) if a.old else []):
         box += ["--ro-bind", folder, folder]
     box += ["--bind", work, work, "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8"]
     if os.environ.get("LD_LIBRARY_PATH"):
@@ -248,9 +263,17 @@ def record(path, more):
             f.write(struct.pack("<dII", now, samples, whole) + loud.tobytes())
 
 
-def film():
-    """A window that changes with every frame, as a film does: 1280 by 720, drawn beforehand, shown one after another."""
+def film(title="a film", sounds=""):
+    """A window that changes with every frame, as a film does: 1280 by 720, drawn beforehand, shown one after another.
+
+    It goes on drawing whatever it is told, and writes what each configure of its window said into
+    /tmp/<title>.told: when, the size, whether `suspended` and whether activated. Told another size,
+    it draws at that size from then on: two pictures of it, one after the other (but not the size its
+    first configure offers: it has a size of its own). Given `sounds`, a
+    number of seconds, it plays the tone so long as well, from a process of its own: its sound."""
     import mmap
+    if sounds and os.fork() == 0:
+        play(int(sounds), False, "node.name = the-film")
     s = socket.socket(socket.AF_UNIX)
     s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
     width, height, count = 1280, 720, 24
@@ -284,14 +307,15 @@ def film():
             break
         if of == 2 and event == 0:
             offered[body[8:8 + struct.unpack_from("<I", body, 4)[0] - 1].decode()] = struct.unpack_from("<I", body)[0]
-    for i, (name, version) in enumerate((("wl_compositor", 4), ("wl_shm", 1), ("xdg_wm_base", 1))):
+    for i, (name, version) in enumerate((("wl_compositor", 4), ("wl_shm", 1), ("xdg_wm_base", 6))):
         send(2, 0, words(offered[name]) + text(name) + words(version, 4 + i))
     surface, window, toplevel, pool, first, frame = 7, 8, 9, 10, 11, 11 + count
     send(4, 0, words(surface))
     send(6, 2, words(window, surface))
     send(window, 1, words(toplevel))
-    send(toplevel, 2, text("a film"))
+    send(toplevel, 2, text(title))
     send(surface, 6)
+    told = open("/tmp/%s.told" % title, "a", buffering=1)
     fd = os.memfd_create("film")
     os.ftruncate(fd, size * count)
     draw = random.Random(3)
@@ -307,19 +331,50 @@ def film():
     for n in range(count):
         send(pool, 0, words(first + n, n * size, width, height, width * 4, 1))
 
+    # Pictures of another size, when one is asked: (width, height, its two buffers), made as it is.
+    other, made, asked = None, [frame + 1], None
+
+    def sized(w, h):
+        pool_id, buffers = made[0], (made[0] + 1, made[0] + 2)
+        made[0] += 3
+        mem = os.memfd_create("film-sized")
+        os.ftruncate(mem, w * h * 8)
+        with mmap.mmap(mem, w * h * 8) as pixels:
+            pixels.write(bytes((60, 120, 200, 255)) * (w * h) + bytes((200, 120, 60, 255)) * (w * h))
+        send(5, 0, words(pool_id, w * h * 8), [mem])
+        os.close(mem)
+        for i, b in enumerate(buffers):
+            send(pool_id, 0, words(b, i * w * h * 4, w, h, w * 4, 1))
+        return (w, h, buffers)
+
     def show(n):
         send(surface, 3, words(frame))
-        send(surface, 1, words(first + n % count, 0, 0))
-        send(surface, 2, words(0, 0, width, height))
+        if other:
+            send(surface, 1, words(other[2][n % 2], 0, 0))
+            send(surface, 2, words(0, 0, other[0], other[1]))
+        else:
+            send(surface, 1, words(first + n % count, 0, 0))
+            send(surface, 2, words(0, 0, width, height))
         send(surface, 6)
 
-    shown = 0
+    shown, started = 0, False
     for of, event, body in came:
         if of == 6 and event == 0:
             send(6, 3, body)
+        elif of == toplevel and event == 0:
+            w, h, length = struct.unpack_from("<iiI", body)
+            states = struct.unpack_from("<%dI" % (length // 4), body, 12)
+            told.write("%f %dx%d suspended=%d activated=%d\n" % (time.monotonic(), w, h, 9 in states, 4 in states))
+            # A size of its own: the first configure's is only an offer, and passed over.
+            asked = (w, h) if w > 0 and h > 0 and started else None
         elif of == window and event == 0:
             send(window, 4, body)
-            if not shown:
+            # Drawn at the size asked, from the next picture on; at its own, 1280 by 720, else.
+            if asked and asked != ((other or (width, height))[:2]):
+                other = None if asked == (width, height) else sized(*asked)
+            # (A second configure before the first picture's frame has come asks for nothing more.)
+            if not started:
+                started = True
                 show(shown)
         elif of == frame:
             shown += 1
@@ -336,9 +391,16 @@ def relay(stands, down, up, every, long):
     waiting, count, last = [], 0, {}
     stall = time.monotonic() + every if every else None
     held = 0.0
+    # What it has carried each way, in bytes, written down at most five times a second (`Rig.carried`).
+    carried, written = {"down": 0, "up": 0}, 0.0
     with open(stands, "w", buffering=1) as said:
         while True:
             now = time.monotonic()
+            if now - written >= 0.2:
+                written = now
+                with open("/tmp/carried.new", "w") as f:
+                    f.write("%f %d %d\n" % (now, carried["down"], carried["up"]))
+                os.replace("/tmp/carried.new", "/tmp/carried")
             if stall and now >= stall:
                 held, stall = now + long, stall + every
                 said.write("%f %f\n" % (now, held))
@@ -363,6 +425,7 @@ def relay(stands, down, up, every, long):
                 else:
                     way, late, out, to = "down", down, listen, whose[s]
                 count += 1
+                carried[way] += len(data)
                 last[way] = max(last.get(way, 0.0), max(now, held) + (draw.expovariate(1 / late) if late else 0.0))
                 heapq.heappush(waiting, (last[way], count, out, data, to))
 
@@ -530,6 +593,26 @@ class Computer:
         return self.start(sys.executable, "-I", ME, *args)
 
 
+def cpu(pid):
+    """A process's time on a processor so far, in seconds: nothing for one that has gone."""
+    try:
+        fields = open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def pid_of(words):
+    """The first process with these words in its command line (in the sandbox: all are this run's)."""
+    for pid in sorted(filter(str.isdigit, os.listdir("/proc")), key=int):
+        try:
+            if words in open("/proc/%s/cmdline" % pid, "rb").read().decode(errors="replace").replace("\0", " "):
+                return int(pid)
+        except OSError:
+            pass
+    return None
+
+
 def told(log, words, after=0, seconds=40, every=0.02):
     """Wait until these words are in a log, and say when they were."""
     until = time.time() + seconds
@@ -543,8 +626,9 @@ def told(log, words, after=0, seconds=40, every=0.02):
 
 
 class Rig:
-    def __init__(self, programs, seconds, late, film, show):
+    def __init__(self, programs, seconds, late, film, show, old=""):
         self.seconds, self.late, self.film, self.show, self.room, self.server = seconds, late, film, show, programs + "/spatiand", programs + "/spatiand-host"
+        self.old = old
         self.host, self.device = Computer("host"), Computer("device")
         self.host.sound()
         self.device.sound()
@@ -559,6 +643,10 @@ class Rig:
         maker = Computer("maker")
         fingerprint = lambda computer: computer.tell(self.server, "--fingerprint").split()[-1]
         mine = fingerprint(maker)
+        # And a second device's, for one that takes the host over (`away`).
+        second = Computer("maker2")
+        self.host.tell(self.server, "--trust", fingerprint(second))
+        self.second = second.home + "/.config/spatiand-host"
         os.makedirs(self.device.home + "/.config/spatiand")
         for name in ("identity.cert", "identity.key"):
             shutil.copy(maker.home + "/.config/spatiand-host/" + name, self.device.home + "/.config/spatiand/")
@@ -568,11 +656,13 @@ class Rig:
         entry = lambda name, *args: '[[app]]\nid = "%s"\nname = "%s"\nexec = "%s"\nargs = %s\n' % (name, name, sys.executable, json.dumps(["-I", ME, *args]))
         with open(self.host.home + "/.config/spatiand-host/apps.toml", "w") as f:
             f.write(entry("plays", "--inside-play", str(seconds + PAUSE_AT + 30), "pause", "node.name = the-app") + entry("film", "--inside-film"))
+            # (`away`: a film with its own sound, and a second window to give the keys to.)
+            f.write(entry("film-sound", "--inside-film", "a film", "900") + entry("second", "--inside-film", "second picture"))
             for i, more in enumerate(RECORDS.values()):
                 f.write(entry("records-%d" % i, "--inside-record", "/tmp/heard", "--target", "spatiand-host.microphone", *more))
         open(self.host.log, "w").close()
         open(self.device.log, "w").close()
-        self.host.start(self.server, "--port", str(PORT), log=self.host.log)
+        self.hosting = self.host.start(self.server, "--port", str(PORT), log=self.host.log)
         told(self.host.log, "listening for a session")
 
     def output(self):
@@ -590,17 +680,18 @@ class Rig:
                 return ""
 
     @contextlib.contextmanager
-    def joined(self, link, voice):
-        """The two, joined by this link, for as long as it is open."""
+    def joined(self, link, voice, room=None):
+        """The two, joined by this link, for as long as it is open: the room's process. `room` is
+        another room program than this build's."""
         there, back, every, long = LINKS[link]
         down, up = (back, there) if voice else (there, back)
         r = subprocess.Popen([sys.executable, "-I", ME, "--inside-relay", "/tmp/stalls", str(down), str(up), str(every), str(long)])
         after = os.path.getsize(self.host.log)
-        room = self.device.start(self.room, log=self.device.log, SPATIAND_BACKEND="headless", SPATIAND_HMD="null", SPATIAND_INPUT="off", XDG_CONFIG_HOME=self.device.home + "/.config")
+        room = self.device.start(room or self.room, log=self.device.log, SPATIAND_BACKEND="headless", SPATIAND_HMD="null", SPATIAND_INPUT="off", XDG_CONFIG_HOME=self.device.home + "/.config")
         try:
             told(self.host.log, "session", after)
             time.sleep(3)
-            yield
+            yield room
         finally:
             room.terminate()
             room.wait()
@@ -804,6 +895,245 @@ class Rig:
         say("somebody takes the microphone out of the graph: it is %s" % ("back after %d ms" % ((back - gone) * 1000) if there else "NOT back in 10 s"))
         return there
 
+    # --- a host's window put away in the room (`away`) ---
+
+    def room_ask(self, line, device=None):
+        """The room's own control socket (crates/spatiand/src/control.rs), as a test drives it."""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect((device or self.device).run + "/spatiand/control")
+            s.settimeout(10)
+            s.sendall(line.encode() + b"\n")
+            said = ""
+            while not said.endswith(("end\n", "done\n")) and "failed" not in said:
+                data = s.recv(65536)
+                if not data:
+                    break
+                said += data.decode(errors="replace")
+            return said
+
+    def window(self, title, device=None, seconds=30):
+        """A window of the room's by its title, waited for: its number and its size."""
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            for line in self.room_ask("list", device).splitlines():
+                parts = line.split(" ", 5)
+                if parts[0] == "window" and len(parts) == 6 and title in parts[5]:
+                    return int(parts[1]), parts[3]
+            time.sleep(0.2)
+        raise SystemExit("no window %r in the room within %d s" % (title, seconds))
+
+    def host_again(self, program):
+        """The host, this program of it, started again in its home: its identity and pairings stay."""
+        self.hosting.terminate()
+        self.hosting.wait()
+        after = os.path.getsize(self.host.log)
+        self.hosting = self.host.start(program, "--port", str(PORT), log=self.host.log)
+        told(self.host.log, "listening for a session", after)
+
+    def measured(self, seconds, pids):
+        """What the link carries towards the device, in Mbit/s, and each program's share of a core, in %, for so long."""
+        def carried():
+            t, down, _ = open("/tmp/carried").read().split()
+            return float(t), int(down)
+        (t0, d0), c0, began = carried(), {k: cpu(p) for k, p in pids.items()}, time.monotonic()
+        time.sleep(seconds + 0.3)
+        (t1, d1), c1, span = carried(), {k: cpu(p) for k, p in pids.items()}, time.monotonic() - began
+        return (d1 - d0) * 8 / max(0.1, t1 - t0) / 1e6, {k: 100 * (c1[k] - c0[k]) / span for k in pids}
+
+    def told_film(self, title="a film"):
+        """What the film's window was told by its host, configure by configure: (when, size, suspended, activated)."""
+        out = []
+        for line in open("/tmp/%s.told" % title):
+            t, size, suspended, activated = line.split()
+            out.append((float(t), size, suspended.endswith("1"), activated.endswith("1")))
+        return out
+
+    def drew_again(self, mark, title="a film"):
+        """How long after it was told it is shown the room had the window's next picture, in ms, as the room said."""
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            with open(self.device.log, errors="replace") as f:
+                f.seek(mark)
+                for line in f:
+                    if title in line and " drew again " in line:
+                        return int(line.split(" drew again ")[1].split(" ms")[0])
+            time.sleep(0.02)
+        return None
+
+    def pictures_said(self, begins, ends):
+        """What the host said it sent between two places in its log, by its report every two seconds: frames, Mbit/s."""
+        with open(self.host.log, errors="replace") as f:
+            f.seek(begins)
+            text = f.read(max(0, ends - begins))
+        frames = [int(l.split(" frames in ")[0].rsplit(" ", 1)[1]) for l in text.splitlines() if " frames in " in l]
+        quiet = sum(1 for l in text.splitlines() if "nothing to send" in l)
+        return sum(frames), len(frames), quiet
+
+    def away(self, link):
+        """Rows: a host's window put away in the room -- what it costs, what is told, and how soon it is back."""
+        good = True
+        room_says = lambda mark: open(self.device.log, errors="replace").read()[mark:]
+
+        def check(what, ok):
+            nonlocal good
+            good &= bool(ok)
+            if not ok:
+                say("%-9s|   NOT SO: %s" % ("", what))
+
+        def round_trip(rows, room, old_host=False):
+            """Shown, then away, then back; five times away and back for how soon it is back."""
+            self.ask("launch film-sound")
+            wid, _ = self.window("a film")
+            time.sleep(4)
+            pids = {"host": self.hosting.pid, "room": room.pid, "film": pid_of(ME + " --inside-film a film")}
+            shown = self.measured(6, pids)
+            told_before, mark, host_mark = len(self.told_film()), os.path.getsize(self.device.log), os.path.getsize(self.host.log)
+            self.room_ask("hide %d" % wid)
+            hidden_at = time.monotonic()
+            time.sleep(2.5)
+            host_away = os.path.getsize(self.host.log)
+            away = self.measured(6, pids)
+            host_shown = os.path.getsize(self.host.log)
+            out = Heard("/tmp/out")
+            heard = gaps(out, round(hidden_at * 1000) + 500, round(hidden_at * 1000) + 8000)
+            said_to = self.told_film()[told_before:]
+            back = []
+            for i in range(5):
+                if i:
+                    self.room_ask("hide %d" % wid)
+                    time.sleep(1.5)
+                at = os.path.getsize(self.device.log)
+                self.room_ask("show %d" % wid)
+                back.append(self.drew_again(at))
+                time.sleep(1.5)
+            frames, reports, quiet = self.pictures_said(host_away, host_shown)
+            last = self.told_film()[told_before:][-1:]
+            rows.append((shown, away, heard, said_to, back, (frames, reports, quiet), room_says(mark), open(self.host.log, errors="replace").read()[host_mark:], last))
+            return wid
+
+        def row(title, r):
+            shown, away, heard, said_to, back, (frames, reports, quiet), _, _, _ = r
+            line = lambda m: "%5.1f Mbit/s, the host %4.1f %%, the room %4.1f %%, the film %4.1f %% of a core" % (m[0], m[1]["host"], m[1]["room"], m[1]["film"])
+            say("%-9s| %s on show:  %s" % (link, title, line(shown)))
+            say("%-9s| %s away:     %s; the host's reports while away: %d frames in %d, %d with nothing to send; "
+                "its sound while away: %s; it was told: %s" % ("", title, line(away), frames, reports, quiet, as_said(heard, 7500),
+                                                              ", ".join("suspended" if t[2] else "not suspended" for t in said_to) or "nothing"))
+            say("%-9s| %s back:     its next picture in the room %s ms after it was shown again" % ("", title, ", ".join(str(b) for b in back)))
+
+        # This build at both ends: f, a and b.
+        with self.joined(link, False) as room:
+            mine = []
+            wid = round_trip(mine, room)
+            row("this build:", mine[0])
+            shown, away, heard, said_to, back, (frames, reports, quiet), room_said, host_said, last = mine[0]
+            check("the room tells the host its window is away", "are away in the room; telling the host" in room_said)
+            check("no picture of it leaves the host while it is away (%d frames reported)" % frames, frames == 0 and quiet >= 2)
+            check("what the link carries while away is a tenth of what it carried on show", away[0] < shown[0] / 10)
+            check("the application is told suspended, and that it is not when it is back", any(t[2] for t in said_to) and last and not last[0][2])
+            lost = sum(n for _, n in heard)
+            check("its sound goes on while away (%d ms of 7500 missing)" % lost, lost < 150)
+            if link == "cable":
+                check("back, its picture is new within 0.1 s (%s)" % back, all(b is not None and b <= 100 for b in back))
+            else:
+                check("back, its picture is new (%s)" % back, all(b is not None for b in back))
+            # e: the sizes. The keys to another window and back, and away and back: the film, of a size
+            # of its own, is asked for no other; resized by the handles, and away and back before its
+            # pictures of that size have come, it ends at the size asked.
+            self.ask("launch second")
+            other, _ = self.window("second picture")
+            told_before = len(self.told_film())
+            for _ in range(2):
+                self.room_ask("focus %d" % other)
+                time.sleep(0.7)
+                self.room_ask("focus %d" % wid)
+                time.sleep(0.7)
+            self.room_ask("hide %d" % wid)
+            time.sleep(0.7)
+            self.room_ask("show %d" % wid)
+            time.sleep(0.7)
+            sizes = [t for t in self.told_film()[told_before:]]
+            say("%-9s| sizes: as its keys came and went and it was put away and back, it was told %s" % ("", ", ".join("%s%s%s" % (t[1], " suspended" if t[2] else "", " active" if t[3] else "") for t in sizes)))
+            check("an application of its own size is asked for no other (%s)" % sorted({t[1] for t in sizes}), sizes and {t[1] for t in sizes} <= {"1280x720", "0x0"})
+            check("its keys coming and going tell it so (a configure each)", any(t[3] for t in sizes) and any(not t[3] for t in sizes))
+            told_before = len(self.told_film())
+            self.room_ask("size %d 1024 576" % wid)
+            time.sleep(1.5)
+            _, size_now = self.window("a film")
+            self.room_ask("size %d 1152 640" % wid)
+            self.room_ask("hide %d" % wid)
+            self.room_ask("show %d" % wid)
+            time.sleep(2.5)
+            _, size_last = self.window("a film")
+            resized = [t[1] for t in self.told_film()[told_before:]]
+            say("%-9s| sizes: resized by the handles to 1024x576 it is %s; to 1152x640 and away and back at once, %s; it was told %s" % ("", size_now, size_last, ", ".join(resized)))
+            check("resized, it is the size asked (%s)" % size_now, size_now == "1024x576")
+            check("resized, put away and back before its pictures came, it ends at the size asked (%s)" % size_last, size_last == "1152x640" and resized and resized[-1] == "1152x640")
+            # c: away as the session leaves.
+            self.room_ask("hide %d" % wid)
+            time.sleep(1)
+            told_before = len(self.told_film())
+        time.sleep(1.5)
+        left = self.told_film()[told_before:]
+        check("the session gone, the window is told it is not away (%s)" % left, left and not left[-1][2])
+        with self.joined(link, False) as room:
+            wid, _ = self.window("a film")
+            pids = {"host": self.hosting.pid, "room": room.pid, "film": pid_of(ME + " --inside-film a film")}
+            again = self.measured(3, pids)
+            told_before = len(self.told_film())
+            check("a session attached again begins with none away: its pictures come (%.1f Mbit/s)" % again[0], again[0] > 2)
+            self.room_ask("hide %d" % wid)
+            time.sleep(1)
+            check("and is told its own (suspended again)", any(t[2] for t in self.told_film()[told_before:]))
+            # Another device takes the host over while this one has the window away.
+            told_before = len(self.told_film())
+            other = Computer("device-%s" % link)
+            for name in ("identity.cert", "identity.key"):
+                os.makedirs(other.home + "/.config/spatiand", exist_ok=True)
+                shutil.copy(self.second + "/" + name, other.home + "/.config/spatiand/")
+            shutil.copy(self.device.home + "/.config/spatiand/prefs.toml", other.home + "/.config/spatiand/")
+            after = os.path.getsize(self.host.log)
+            second = other.start(self.room, log=other.log, SPATIAND_BACKEND="headless", SPATIAND_HMD="null", SPATIAND_INPUT="off", XDG_CONFIG_HOME=other.home + "/.config")
+            try:
+                told(self.host.log, "session", after)
+                self.window("a film", other)
+                time.sleep(2)
+                took = self.told_film()[told_before:]
+                check("another device attaching begins with none away: the window is told so (%s)" % took, took and not took[-1][2])
+                theirs = self.measured(3, {"host": self.hosting.pid, "room": second.pid, "film": pid_of(ME + " --inside-film a film")})
+                check("and its pictures go to that device (%.1f Mbit/s)" % theirs[0], theirs[0] > 2)
+                say("%-9s| sessions: the one that had it away gone, it was told %s; attached again, %.1f Mbit/s of it; put away there, told so; "
+                    "another device taking over then, it was told %s and %.1f Mbit/s of it went there" % (
+                        "", "not suspended" if left and not left[-1][2] else "NOTHING", again[0], "not suspended" if took and not took[-1][2] else "NOTHING", theirs[0]))
+            finally:
+                second.terminate()
+                second.wait()
+        # d: either end built before it. A host of before, with this room: the before of the measurement.
+        if self.old:
+            self.end(ME + " --inside-film", "node.name = the-film")
+            self.host_again(self.old + "/spatiand-host")
+            with self.joined(link, False) as room:
+                theirs = []
+                round_trip(theirs, room, old_host=True)
+                row("old host:", theirs[0])
+                shown, away, heard, said_to, back, _, room_said, host_said, _ = theirs[0]
+                check("to a host before it nothing is said", "are away in the room; telling the host" not in room_said)
+                check("and its window goes on as before: nothing told, its pictures sent (%.1f Mbit/s away)" % away[0], not said_to and away[0] > shown[0] / 2)
+            self.end(ME + " --inside-film", "node.name = the-film")
+            self.host_again(self.server)
+            mark = os.path.getsize(self.host.log)
+            with self.joined(link, False, room=self.old + "/spatiand") as room:
+                self.ask("launch film-sound")
+                self.window("a film")
+                time.sleep(3)
+                pids = {"host": self.hosting.pid, "room": room.pid, "film": pid_of(ME + " --inside-film a film")}
+                oldroom = self.measured(4, pids)
+                said = open(self.host.log, errors="replace").read()[mark:]
+                say("%-9s| old room: on show %5.1f Mbit/s; the host said %s" % (link, oldroom[0], "nothing of windows away" if " is away in the room" not in said else "WINDOWS AWAY"))
+                check("a room before it says nothing of it, and its windows are sent as before", oldroom[0] > 2 and " is away in the room" not in said)
+            self.end(ME + " --inside-film", "node.name = the-film")
+        self.end(ME + " --inside-film", "node.name = the-film")
+        return good
+
     def graph(self):
         """What the two do with their PipeWire's graph. After the first of it no device is joined to the host."""
         good = self.none_yet()
@@ -886,8 +1216,9 @@ def inside(work, a):
     os.makedirs("/tmp/.X11-unix", mode=0o1777)
     rig, good = None, True
     try:
-        rig = Rig(a["programs"], a["seconds"], a["late"], a["film"], a["show"])
-        for what, title in (("sound", "An application's sound on the device"), ("voice", "The device's microphone in applications on the host")):
+        rig = Rig(a["programs"], a["seconds"], a["late"], a["film"], a["show"], a.get("old", ""))
+        for what, title in (("sound", "An application's sound on the device"), ("voice", "The device's microphone in applications on the host"),
+                            ("away", "A host's window put away in the room, and back")):
             if what in a["what"]:
                 say(title)
                 for link in a["links"]:
@@ -920,7 +1251,7 @@ if __name__ == "__main__":
     elif role == "--inside-record":
         record(args[0], args[1:])
     elif role == "--inside-film":
-        film()
+        film(*args[:2])
     elif role == "--inside-relay":
         relay(args[0], float(args[1]) / 1000, float(args[2]) / 1000, float(args[3]), float(args[4]) / 1000)
     else:

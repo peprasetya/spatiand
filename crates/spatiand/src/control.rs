@@ -28,6 +28,12 @@
 //! → frame 3                       the head window 3 said its picture was drawn for
 //! ← frame <token> <x> <y> <z> <w> (`set_frame_pose`: the number, and the quaternion in
 //! ← frame none | failed <why>     millionths), or that it said none
+//! → hide 3                        put window 3 away, as its menu's Hide does
+//! ← done | failed <why>
+//! → show 3                        bring it back, as the window list does
+//! ← done | failed <why>
+//! → size 3 1000 600               ask window 3 to be this size, as its handles do
+//! ← done | failed <why>
 //! ```
 //!
 //! Keys go through the seat, so a window on a host receives them over the link like any other
@@ -55,6 +61,10 @@ enum Asked {
     Click { id: usize, x: f64, y: f64, count: u32 },
     Clipboard,
     Frame(usize),
+    /// Put away (`true`) or brought back.
+    Hide(usize, bool),
+    /// Asked to be this size, as the handles ask it (`Spatiand::request_size`).
+    Size(usize, i32, i32),
 }
 
 /// How long a clipboard read waits for whoever holds it to finish writing.
@@ -189,6 +199,24 @@ impl Control {
                     }
                     None => tell(&format!("failed no window {id}")),
                 },
+                Asked::Hide(id, hide) => match find(state, id) {
+                    Some(window) => {
+                        if hide {
+                            state.hide_window(&window);
+                        } else {
+                            state.show_window(&window);
+                        }
+                        tell("done");
+                    }
+                    None => tell(&format!("failed no window {id}")),
+                },
+                Asked::Size(id, w, h) => match find(state, id) {
+                    Some(window) => {
+                        state.request_size(&window, (w, h).into());
+                        tell("done");
+                    }
+                    None => tell(&format!("failed no window {id}")),
+                },
                 Asked::Clipboard => self.read_clipboard(state, client),
                 Asked::Frame(id) => {
                     use smithay::wayland::seat::WaylandFocus;
@@ -275,6 +303,16 @@ fn parse(line: &str) -> Result<Asked, String> {
         "clipboard" => Asked::Clipboard,
         "focus" => Asked::Focus(window(rest)?.0),
         "frame" => Asked::Frame(window(rest)?.0),
+        "hide" => Asked::Hide(window(rest)?.0, true),
+        "show" => Asked::Hide(window(rest)?.0, false),
+        "size" => {
+            let (id, rest) = window(rest)?;
+            let numbers: Vec<i32> = rest.split_whitespace().map(|n| n.parse().map_err(|_| format!("{n:?} is not a size"))).collect::<Result<_, _>>()?;
+            match numbers[..] {
+                [w, h] if w > 0 && h > 0 => Asked::Size(id, w, h),
+                _ => return Err("size wants a window, a width and a height".into()),
+            }
+        }
         "key" => {
             let (id, chords) = window(rest)?;
             let strokes = chords
@@ -424,6 +462,15 @@ mod tests {
             Asked::Click { id: 2, count: 3, x, .. } => assert_eq!(x, 40.5),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_window_is_put_away_brought_back_and_sized() {
+        assert!(matches!(parse("hide 4").unwrap(), Asked::Hide(4, true)));
+        assert!(matches!(parse("show 4").unwrap(), Asked::Hide(4, false)));
+        assert!(matches!(parse("size 4 1000 600").unwrap(), Asked::Size(4, 1000, 600)));
+        assert!(parse("size 4 1000").is_err());
+        assert!(parse("size 4 0 600").is_err());
     }
 
     #[test]
