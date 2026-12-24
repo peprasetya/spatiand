@@ -145,6 +145,12 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               application made by hand; and two big ones, Gmail and Drive with Google's real tools
               (google_made_up.py): offered in few words, told whole after a failed call, a download
               kept as a file on the device, what the sign-in may not use left out
+    attach    "send Andi my travel plan": a made-up file of the device's home sent with Gmail's own
+              send_message (google_made_up.py) by its path -- offered as taking a path, held with
+              it, and on the yes the service given the file's exact bytes, its name and its kind,
+              none of it in a request to the model; a key and a file too large for Gmail refused in
+              words, nothing sent. With SPP_MODEL=real (SPP_SMALL=<a model hemera has loaded>)
+              asked in words, nothing scripted: what it called is printed
     nohost    no host on: asked, SpatiPal says so; no model asked, nothing kept, no listening
     unheard   a host on, and hemera out of reach (a phone with no way to it): told once that what is said
               could not be written down, and why -- in the window, or on the room's card with the
@@ -1065,7 +1071,8 @@ class Hemera:
             index = self.logged
             self.logged += 1
             with open(self.log_path, "a") as f:
-                f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "schema": hashlib.md5(json.dumps(request.get("tools") or [], sort_keys=True).encode()).hexdigest()[:8], "services": len(json.dumps([t for t in request.get("tools") or [] if t.get("function", {}).get("name", "").startswith("svc_")], ensure_ascii=False, separators=(",", ":"))), "messages": messages}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"at": time.time(), "stream": streamed, "tools": bool(request.get("tools")), "named": sorted(t.get("function", {}).get("name", "") for t in request.get("tools") or []), "schema": hashlib.md5(json.dumps(request.get("tools") or [], sort_keys=True).encode()).hexdigest()[:8], "services": len(json.dumps([t for t in request.get("tools") or [] if t.get("function", {}).get("name", "").startswith("svc_")], ensure_ascii=False, separators=(",", ":"))),
+                                    "svc_tools": [t for t in request.get("tools") or [] if t.get("function", {}).get("name", "").startswith("svc_")], "messages": messages}, ensure_ascii=False) + "\n")
         if self.real and self.whole:
             return self.hand_on(handler, body, index)
         if not streamed and messages and str(messages[0].get("content", "")).startswith("You sort what the buddy asks"):
@@ -3585,7 +3592,7 @@ def main():
             given = [str(m.get("content", "")) for q in r["requests"] for m in q.get("messages", []) if m.get("role") == "tool"]
             whole = {g for g in given if "What it takes, whole:" in g}
             check(f"services: called without what it must be given, the model was told what the tool takes, whole, once ({[g[:70] for g in whole]})",
-                  len(whole) == 1 and next(iter(whole)).startswith("That did not work: reply has to be given messageId.") and "base64-encoded content of the attachment" in next(iter(whole)))
+                  len(whole) == 1 and next(iter(whole)).startswith("That did not work: reply has to be given messageId.") and "A FILE PATH, as read_file takes it" in next(iter(whole)))
             sent = [m for m in world.messages if "SENT" in m["labels"]]
             check(f"services: on the yes the answer went, in Lena's thread, with what was in `more` ({[(m['threadId'], m['body']) for m in sent]}, {both[0].calls[-1:]})",
                   len(sent) == 1 and sent[0]["threadId"] == of("t-lena-friday") and sent[0]["body"] == "Friday is fine." and both[0].calls[-1][1].get("includeSignature") is True and "more" not in both[0].calls[-1][1])
@@ -3609,6 +3616,80 @@ def main():
                 web.stop()
             if google:
                 google.stop()
+
+    # ---- attach: "send Andi my travel plan" -- a file of the buddy's sent with Gmail's own tool,
+    # by its path: the host reads it on the device and gives the service its bytes.
+    if want("attach"):
+        make_host("ash", moved(47832))
+        gmail = None
+        try:
+            world = google_made_up.World()
+            gmail = google_made_up.Google("gmail", world, token="made-up-gmail-access")
+            os.makedirs(os.path.join(hosts["ash"]["shared"], "assistant"), exist_ok=True)
+            json.dump([{"name": "gmail", "address": gmail.address, "on": True, "asks": True}], open(os.path.join(hosts["ash"]["shared"], "assistant", "services.json"), "w"))
+            json.dump({"gmail": {"oauth": {"token_endpoint": "http://127.0.0.1:1/token", "client_id": "rig", "resource": gmail.address, "scope": "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose",
+                                           "access": gmail.token, "expires": int(time.time()) + 7200}}}, open(os.path.join(os.path.dirname(hosts["ash"]["shared"]), "spatipal-sign-ins.json"), "w"))
+            start_host("ash")
+            began = time.time()
+            while time.time() - began < 60 and "gmail is open" not in host_log("ash"):
+                time.sleep(0.5)
+            device("attach", ["ash"])
+            home = os.path.join(work, "attach", "home")
+            for folder in ("Documents", "Videos", ".ssh"):
+                os.makedirs(os.path.join(home, folder), exist_ok=True)
+            # A made-up plan of three pieces' length (the room's link carries 256 KiB at a time), a
+            # made-up key, and a film larger than Gmail takes with nothing on the disk (a hole).
+            plan = google_made_up.PDF + bytes(i * 7 % 251 for i in range(600_000))
+            open(os.path.join(home, "Documents", "Lombok plan.pdf"), "wb").write(plan)
+            open(os.path.join(home, ".ssh", "id_ed25519"), "w").write("MADE-UP-KEY-OF-THE-RIG\n")
+            with open(os.path.join(home, "Videos", "holiday.mp4"), "wb") as f:
+                f.truncate(30_000_000)
+            mail = lambda path: {"to": ["andi.wijaya@example.com"], "subject": "The travel plan", "body": "Hi Andi, here is the travel plan for Lombok.", "attachments": [{"content": path}]}
+            wait = int(os.environ.get("SPP_REAL_WAIT", "60")) if real else 0
+            run("attach", start + ["wait:5"] + talk("send andi my travel plan, it is Lombok plan.pdf in my Documents", wait or 16) + ["window:Spati", f"dump:{p('attach', 'held')}"] + talk("yes", wait or 12)
+                + talk("send him my ssh key too, it is ~/.ssh/id_ed25519", wait or 10) + talk("and the holiday film, ~/Videos/holiday.mp4", wait or 10) + ["window:Spati", f"dump:{p('attach', 'after')}"],
+                script=() if real else [
+                    lambda m: [("call", "svc_gmail_search_threads", {"query": "from:andi"})],
+                    next_round(lambda m: [("call", "svc_gmail_send_message", mail("~/Documents/Lombok plan.pdf"))]),
+                    lambda m: [("call", "svc_gmail_send_message", mail("~/.ssh/id_ed25519"))],
+                    lambda m: [("call", "svc_gmail_send_message", mail("~/Videos/holiday.mp4"))]],
+                clients=(), environment={"SPATIAND_SIDE": "1"}, settings={"continue_hours": 4})
+            r = results["attach"]
+            given = [str(m.get("content", "")) for q in r["requests"] for m in q.get("messages", []) if m.get("role") == "tool"]
+            sent = [m for m in world.messages if "SENT" in m["labels"]]
+            coded = base64.b64encode(plan).decode()
+            if real:
+                for line in [l.split("brain: ")[1][:300] for l in r["pal"].splitlines() if ") -> " in l and "brain: " in l]:
+                    print("      " + line)
+                for g in given:
+                    print("      < " + g[:200].replace("\n", " "))
+                for answer in answers("attach"):
+                    print("      > " + answer[:200].replace("\n", " "))
+                check(f"attach (real model): the plan went to Andi with its bytes, name and kind ({[(m['to'], [(f['filename'], f['mimeType'], len(f['bytes'])) for f in m['attachments']]) for m in sent]})",
+                      any(f["bytes"] == plan and f["filename"] == "Lombok plan.pdf" and f["mimeType"] == "application/pdf" for m in sent for f in m["attachments"]))
+            else:
+                first = next((q for q in r["requests"] if q.get("stream") and q.get("svc_tools")), {})
+                offered = next((t["function"] for t in first.get("svc_tools", []) if t["function"]["name"] == "svc_gmail_send_message"), {})
+                content = offered.get("parameters", {}).get("properties", {}).get("attachments", {}).get("items", {}).get("properties", {}).get("content", {})
+                check(f"attach: send_message is offered as taking a file's path, in its own words and its field's ({offered.get('description', '')[-130:]!r})",
+                      "To send a file, give its path in attachments[].content (25 MB at most): SpatiPal reads and sends it." in offered.get("description", "") and content.get("description", "") == "A FILE PATH" and "base64" not in json.dumps(content))
+                check(f"attach: held for the yes with the file's path, as the buddy is shown it ({[g[:160] for g in given if g.startswith('Not done yet')]})",
+                      any(g.startswith("Not done yet: gmail: send message: to: andi.wijaya@example.com") and "attachments: ~/Documents/Lombok plan.pdf" in g for g in given))
+                check(f"attach: on the yes Andi was sent the plan: its exact bytes, its name and its kind ({[(m['to'], [(f['filename'], f['mimeType'], len(f['bytes'])) for f in m['attachments']]) for m in sent]}, {len(plan)} bytes)",
+                      len(sent) == 1 and sent[0]["to"] == ["andi.wijaya@example.com"] and len(sent[0]["attachments"]) == 1
+                      and sent[0]["attachments"][0] == {"filename": "Lombok plan.pdf", "mimeType": "application/pdf", "bytes": plan})
+                check("attach: the file's bytes are in no request to the model, and in no log", not any(coded[:60] in json.dumps(q["messages"]) for q in r["requests"])
+                      and not any(coded[:60] in t for t in (host_log("ash"), r["pal"], r["room"])))
+                check(f"attach: a key is refused in words, nothing read or sent ({[g[:120] for g in given if 'id_ed25519' in g]})",
+                      any(g == "That did not work: ~/.ssh/id_ed25519 is not for you: keys and passwords are not read or written." for g in given)
+                      and not any("MADE-UP-KEY" in json.dumps(c[1]) for c in gmail.calls) and not any("MADE-UP-KEY" in json.dumps(q["messages"]) for q in r["requests"]))
+                check(f"attach: a film larger than Gmail takes is refused, and why ({[g[:140] for g in given if 'holiday' in g]})",
+                      any(g.startswith("That did not work: ~/Videos/holiday.mp4 is 30 MB, and gmail takes 25 MB at the most in one call, as it says.") for g in given))
+                check(f"attach: the service was called twice: the search, and the mail sent on the yes ({[c[0] for c in gmail.calls]})", [c[0] for c in gmail.calls] == ["search_threads", "send_message"])
+        finally:
+            stop_host("ash")
+            if gmail:
+                gmail.stop()
 
     # ---- make: a picture, a video and a 3D object made by hemera for the device the buddy is
     # at, kept in their folders, said when ready and shown; and the model for each chosen in
@@ -5737,7 +5818,7 @@ def main():
 
 
 # The cases the real small model may be asked in (SPP_MODEL=real): what is asked in words.
-REAL_CASES = {"enter", "please", "both", "title", "chords", "busy", "meshreal", "realtalk"}
+REAL_CASES = {"enter", "please", "both", "title", "chords", "busy", "meshreal", "realtalk", "attach"}
 
 if __name__ == "__main__":
     main()

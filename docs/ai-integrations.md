@@ -302,6 +302,60 @@ seconds sooner. The misses, either way: a mail that says "here is the plan" with
 file, a draft "to: sari" (refused since). **Not tried**: a real Gmail or Drive with an account; what
 a tool of theirs answers is made up after their own schemas.
 
+### A file sent with a service's tool (2026-12-24)
+
+"Send Andi my plan": a service takes a file only as its bytes in base64, in a tool's argument or in
+a field of an item of a list -- Gmail's `attachments[].content`, Drive's `base64Content` -- and the
+model has the file's path, not its bytes. It sent the mail without the plan (above), or nothing.
+**The host fills them in** (`spatipal-core/src/attach.rs`); nothing in it is Gmail's own.
+
+- **Which fields hold a file** is read from what the tool takes, as the service says it, when it is
+  opened: a text with `contentEncoding: base64`, Google's `format: byte`, or words that say base64
+  or "attachment data" (without the names of the fields beside it: Drive's `textContent` says
+  "It's an error to set this and `base64Content`"), in the arguments, an object among them or each
+  item of a list; never one that is `deprecated` or `readOnly`, a list of values, a token, an id
+  or a hash. Beside it, the field for the file's name (`filename`, `fileName`, `name`, `title`) and
+  for its kind (`mimeType`, `contentMimeType`, `contentType`, ...) where the schema has them. In
+  Google's 48 tools: the attachments of Gmail's `create_draft`, `update_draft`, `send_message`,
+  `reply` and `forward`, and Drive's `create_file` and `upload_file_revision`, nothing else.
+- **The model is told** in the tool's words -- "To send a file, give its path in
+  attachments[].content (25 MB at most): SpatiPal reads and sends it." -- and in the field's, which
+  become "A FILE PATH, as read_file takes it: SpatiPal sends the file's bytes, its name in filename
+  and its kind in mimeType if left out. Never base64." (its `format`, `contentEncoding` and length
+  left out: a server that holds a call to the schema would refuse a path). A big service's tool,
+  offered in few words, has that field offered by its name with the shape of its items ("A FILE
+  PATH"), not only named in `more`: Gmail's four tools that send it, offered so, take some 700
+  characters more of every request (the rig's two big services: 7,467 characters of the 8,000 it allows). The fast turn and the thinking one have the same
+  tools. A path written in another shape -- `"attachments": "~/plan.pdf"`, a list of paths -- is made
+  what the tool takes.
+- **Held for the yes with the path** ("gmail: send message: to: andi.wijaya@example.com; subject:
+  The travel plan; attachments: ~/Documents/Lombok plan.pdf; ..."), after the file is looked at --
+  its size, nothing read. On the yes the host reads it and puts its bytes in the field as base64,
+  its name and its kind (by its ending, else by how it begins) where the model left them out.
+  What the model wrote as base64 itself goes as it is: a field's value is taken for a path when it
+  is one line with what no base64 has (a `.`, a space, `~`), or shorter than 256 characters and
+  not ending in `=`; a `data:` address is not.
+- **Read where the file tools read** (a file tool of its own, `attach_piece`, 256 KiB at a time):
+  on the buddy's device through the room's link, else on the host, by the same check as every file
+  tool's -- keys, passwords, a browser's files and Spatiand's own folder (but the pal's own, and
+  its photos by `photo:` name) are refused, in words, nothing read: "That did not work:
+  ~/.ssh/id_ed25519 is not for you: keys and passwords are not read or written." A device of
+  before says it cannot hand a file over and is to be updated.
+- **The most in one call**: what the service says, where it says it -- a size in the tool's words or
+  the fields' on the way to the file ("cannot exceed 25MB"; MB counted as 1,000,000 bytes), or a
+  field's `maxLength` -- else 24 MB; never more than 64 MiB, which the host holds whole to send.
+  All the files of a call together: "That did not work: ~/Videos/holiday.mp4 is 30 MB, and gmail
+  takes 25 MB at the most in one call, as it says. Tell the buddy; do not send it another way
+  unasked."
+- **Tried**: unit tests with Gmail's and Drive's real lists (the fields found, the limit read, the
+  tool as offered whole and in few words), a made-up Gmail of the test's own sent a made-up file
+  from a device's home in pieces (its bytes, name and kind; the model's own base64 as it was; a
+  key, a folder, nothing there and too large refused), and the rig's `attach` case: Gmail's own
+  `send_message` (`google_made_up.py`, which now keeps a mail's attachments and refuses content that
+  is not base64) sent "Lombok plan.pdf" of 601,303 bytes from the device's home on the yes, its
+  bytes in no request and no log; a key and a 30 MB film refused, nothing sent. **Not tried**: the
+  real Gmail -- whether it takes the attachment so (its schema says so; no account was used).
+
 ### A service's own application, made by hand (2026-12-22)
 
 The owner, 2026-12-22: "let a service under SpatiPal's Services take a client ID and secret

@@ -434,6 +434,9 @@ struct Offered {
     required: Vec<String>,
     /// Its service says it only reads.
     reads: bool,
+    /// The fields of what it takes that hold a file, which the model gives a path in
+    /// (`crate::attach`): told so in `properties`.
+    files: crate::attach::Files,
 }
 
 enum Way {
@@ -682,11 +685,17 @@ fn open(service: &Service, sign_in: &SignIn) -> Result<Open, String> {
             }
             // (Its own `required` too: a name twice in it is refused with the whole request.)
             let schema = sound(&t.get("inputSchema").cloned().unwrap_or(Value::Null));
+            let about: String = t.get("description").or_else(|| t.get("title")).and_then(Value::as_str).unwrap_or(name).chars().take(LONGEST_ABOUT).collect();
+            // A field that holds a file takes its path (`crate::attach`), and says so.
+            let mut properties = schema.get("properties").cloned().unwrap_or_else(|| json!({}));
+            let files = crate::attach::Files::of(&about, &properties);
+            crate::attach::told(&mut properties, &files);
             open.tools.push(Offered {
                 full,
                 name: name.to_string(),
-                about: t.get("description").or_else(|| t.get("title")).and_then(Value::as_str).unwrap_or(name).chars().take(LONGEST_ABOUT).collect(),
-                properties: schema.get("properties").cloned().unwrap_or_else(|| json!({})),
+                about,
+                properties,
+                files,
                 required: schema.get("required").and_then(Value::as_array).map(|r| r.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default(),
                 reads: t.pointer("/annotations/readOnlyHint").and_then(Value::as_bool) == Some(true),
             });
@@ -738,7 +747,13 @@ struct Opened {
 impl Opened {
     fn new(conn: Open) -> Opened {
         let described: Vec<Described> = conn.tools.iter().map(|t| t.described(&conn.of.0.name)).collect();
-        let (big, offer) = (crate::offer::big(&described), crate::offer::offered(&described));
+        let (big, mut offer) = (crate::offer::big(&described), crate::offer::offered(&described));
+        // How a file is sent with each tool that sends one (`crate::attach`).
+        for tool in offer.iter_mut() {
+            if let Some(t) = conn.tools.iter().find(|t| tool["function"]["name"] == t.full.as_str()) {
+                crate::attach::offered(tool, &t.files);
+            }
+        }
         Opened { of: Arc::new(conn.of.clone()), tools: Arc::new(conn.tools.clone()), big, offer: Arc::new(offer), conn: Arc::new(Mutex::new(conn)) }
     }
 }
@@ -1030,7 +1045,7 @@ fn decoded(text: &str, least: usize) -> Option<Vec<u8>> {
 }
 
 /// What kind of file these bytes are: as told, or by how they begin.
-fn kind_of(told: &str, bytes: &[u8]) -> String {
+pub(crate) fn kind_of(told: &str, bytes: &[u8]) -> String {
     let told = told.split(';').next().unwrap_or_default().trim().to_lowercase();
     if told.contains('/') && told != "application/octet-stream" {
         return told;
@@ -1258,6 +1273,8 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
     if of.big {
         crate::offer::unfold(&offered.properties, &mut arguments);
     }
+    // A path for a list of files that each hold one, or the like: made what the tool takes.
+    crate::attach::shaped(&mut arguments, &offered.files);
     // What it has to be given, and was not: said here, with what it takes, and nobody asked.
     let missing: Vec<&str> = offered.required.iter().map(String::as_str).filter(|name| offered.properties.get(*name).is_some() && arguments.get(*name).is_none_or(Value::is_null)).collect();
     if !missing.is_empty() {
@@ -1267,10 +1284,20 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
     if let Some(wrong) = crate::offer::wrong(&offered.properties, &arguments).filter(|_| of.big) {
         return Some(done(format!("That did not work: {wrong}.{}", whole_once(&service, &of, &offered)), None));
     }
-    // As it is done on the yes: by the tool's own name, with all it is given in one place.
+    // Nor for one with a file that is not to be read, or is too large (`crate::attach`): looked at,
+    // not read.
+    if let Err(why) = crate::attach::look(&arguments, &offered.files, room, &service) {
+        return Some(done(format!("That did not work: {}.", why.trim_end_matches('.')), None));
+    }
+    // As it is done on the yes: by the tool's own name, with all it is given in one place -- a
+    // file by its path, as the buddy is shown it.
     let call = &ToolCall { id: call.id.clone(), name: offered.full.clone(), arguments: arguments.to_string() };
     if !offered.reads && of.of.0.asks && !agreed {
-        return Some(held(call, format!("{service}: {does}{}", with_what(&arguments)), None, HeldKind::Service));
+        return Some(held(call, format!("{service}: {does}{}", with_what(&crate::attach::shown(&arguments, &offered.files))), None, HeldKind::Service));
+    }
+    // Each file read, and sent in its place.
+    if let Err(why) = crate::attach::filled(&mut arguments, &offered.files, room, &service) {
+        return Some(done(format!("That did not work: {}.", why.trim_end_matches('.')), None));
     }
     let answer = of.conn.lock().unwrap().ask("tools/call", json!({"name": offered.name, "arguments": arguments}), WAIT);
     Some(match answer {
@@ -1726,7 +1753,7 @@ for line in sys.stdin:
         // One it must be given is missing: said here, with all it takes -- the attachments' own
         // fields too, which it was offered by name alone.
         let missed = run(&call("svc_gmail_reply", json!({"body": "Yes."})), false).unwrap();
-        assert!(missed.content.starts_with("That did not work: reply has to be given messageId.\nWhat it takes, whole:\nReplies to a specific email message") && missed.content.contains("base64-encoded content of the attachment"), "{}", missed.content);
+        assert!(missed.content.starts_with("That did not work: reply has to be given messageId.\nWhat it takes, whole:\nReplies to a specific email message") && missed.content.contains("A FILE PATH, as read_file takes it"), "{}", missed.content);
         // Again in the turn, for the same tool: not again.
         let refused = run(&call("svc_gmail_reply", json!({"messageId": "m2", "body": "Yes."})), false).unwrap();
         assert_eq!(refused.content, "That did not work: gmail says: Requested entity was not found.");
@@ -2073,6 +2100,81 @@ for line in sys.stdin:
             let needs = crate::sign_in::needed(&address, &[tool]);
             assert!(crate::sign_in::opens(&format!("https://www.googleapis.com/auth/{scope}"), &needs[tool]), "{needs:?}");
         }
+    }
+
+    /// "Send Andi my plan": Gmail's own `send_message` given a file by its path, on the buddy's
+    /// device (a home of the test's own) -- held with the path, and on the yes sent with its bytes,
+    /// its name and its kind; base64 written by the model as it is; a key, a folder, nothing there
+    /// and a file too large for Gmail refused in words, and nothing sent.
+    #[test]
+    fn a_file_is_sent_by_its_path_with_its_bytes_name_and_kind() {
+        use base64::Engine;
+        let _one = files();
+        let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let got = sent.clone();
+        let (at, _) = like_gmail(move |tool, given| {
+            got.lock().unwrap().push(json!({"tool": tool, "given": given}));
+            says("{\"id\": \"19b-sent\"}")
+        });
+        change(&Change::Add { line: format!("gmail {at}") }).unwrap();
+        refresh();
+        a_turn_begins();
+        let home = std::env::current_exe().unwrap().with_extension(format!("attach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        for folder in ["Documents", "Videos", ".ssh"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let plan: Vec<u8> = b"%PDF-1.4 Lombok".iter().copied().chain((0..(crate::make::PIECE + 9)).map(|n| (n % 241) as u8)).collect();
+        std::fs::write(home.join("Documents/Lombok plan.pdf"), &plan).unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), b"MADE-UP-KEY").unwrap();
+        // (Larger than Gmail takes, and nothing on the disk: a file with a hole.)
+        std::fs::File::create(home.join("Videos/big.mp4")).unwrap().set_len(26_000_000).unwrap();
+        let (ask, asks) = channel::<(String, std::sync::mpsc::Sender<String>)>();
+        let device = home.clone();
+        std::thread::spawn(move || {
+            for (asked, reply) in asks {
+                let asked: Value = serde_json::from_str(&asked).unwrap();
+                let _ = reply.send(if asked["do"] == "file" { crate::files::here_at(&asked["with"], &device) } else { json!({}) }.to_string());
+            }
+        });
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        // Offered: its words say how, its attachments are offered by name and take a path.
+        let tool = offered().into_iter().find(|t| t["function"]["name"] == "svc_gmail_send_message").unwrap();
+        assert!(tool["function"]["description"].as_str().unwrap().ends_with("To send a file, give its path in attachments[].content (25 MB at most): SpatiPal reads and sends it."), "{tool}");
+        assert!(tool["function"]["parameters"]["properties"]["attachments"]["items"]["properties"]["content"]["description"].as_str().unwrap().starts_with("A FILE PATH"));
+        let mail = |files: Value| json!({"to": ["andi.wijaya@example.com"], "subject": "The travel plan", "body": "Here it is.", "attachments": files});
+        // Held with the path, as the buddy is shown it; nothing read, nothing sent.
+        let waits = super::run(&call("svc_gmail_send_message", mail(json!([{"content": "~/Documents/Lombok plan.pdf"}]))), &room, false).unwrap().held.expect("held");
+        assert!(waits.what.contains("attachments: ~/Documents/Lombok plan.pdf"), "{}", waits.what);
+        assert!(sent.lock().unwrap().is_empty());
+        // On the yes: its bytes, its name and its kind.
+        let done = super::run(&waits.call, &room, true).unwrap();
+        assert_eq!(told_of(&done), "{\"id\": \"19b-sent\"}");
+        let given = sent.lock().unwrap()[0]["given"].clone();
+        assert_eq!(given["attachments"], json!([{"content": base64::engine::general_purpose::STANDARD.encode(&plan), "filename": "Lombok plan.pdf", "mimeType": "application/pdf"}]));
+        assert_eq!((given["to"].clone(), given["subject"].clone()), (json!(["andi.wijaya@example.com"]), json!("The travel plan")));
+        // A path alone, its name given by the model, and base64 the model wrote: each as it is.
+        change(&Change::Asks { name: "gmail".into(), asks: false }).unwrap();
+        refresh();
+        let own = base64::engine::general_purpose::STANDARD.encode(vec![42u8; 300]);
+        super::run(&call("svc_gmail_send_message", mail(json!(["~/Documents/Lombok plan.pdf", {"content": "Documents/Lombok plan.pdf", "filename": "Plan.pdf"}, {"content": own, "filename": "x.bin"}]))), &room, false).unwrap();
+        let given = sent.lock().unwrap()[1]["given"]["attachments"].clone();
+        assert_eq!((given[0]["filename"].clone(), given[1]["filename"].clone(), given[1]["mimeType"].clone()), (json!("Lombok plan.pdf"), json!("Plan.pdf"), json!("application/pdf")));
+        assert_eq!((given[2]["content"].as_str(), given[2].get("mimeType")), (Some(own.as_str()), None));
+        // Refused in words, and nothing sent.
+        for (path, says) in [
+            ("~/.ssh/id_ed25519", "That did not work: ~/.ssh/id_ed25519 is not for you: keys and passwords are not read or written."),
+            ("~/Documents", "That did not work: ~/Documents is a folder: a file is sent, not a folder."),
+            ("~/Documents/nope.pdf", "That did not work: there is no file at ~/Documents/nope.pdf."),
+            ("~/Videos/big.mp4", "That did not work: ~/Videos/big.mp4 is 26 MB, and gmail takes 25 MB at the most in one call, as it says. Tell the buddy; do not send it another way unasked."),
+        ] {
+            let refused = super::run(&call("svc_gmail_send_message", mail(json!([{"content": path}]))), &room, false).unwrap();
+            assert_eq!(refused.content, says);
+        }
+        assert_eq!(sent.lock().unwrap().len(), 2);
+        change(&Change::Remove { name: "gmail".into() }).unwrap();
+        refresh();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     fn told_of(done: &Done) -> String {

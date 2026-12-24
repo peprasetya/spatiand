@@ -361,13 +361,26 @@ class Google:
     def get_message(self, args):
         return self.shown(self.message(args), True)
 
-    def sent(self, to, subject, body, thread=None):
+    def sent(self, to, subject, body, thread=None, attachments=()):
         if not to:
             raise Wrong("Recipient address required.")
         for one in to:
             if not re.search(r"[^\s@<]+@[^\s@>]+\.[^\s@>]+", one):
                 raise Wrong(f"Invalid To header: {one}")
-        m = {"id": self.world.new_id("m"), "threadId": thread or self.world.new_id("t"), "at": time.time(), "sender": f"Sam Porter <{ME}>", "to": to, "subject": subject, "body": body, "labels": ["SENT"]}
+        # Each attachment's content as Google takes it: base64, or the call is refused; all of
+        # them 25 MB at the most.
+        files = []
+        for at, one in enumerate(attachments or []):
+            if not isinstance(one, dict) or not isinstance(one.get("content"), str):
+                raise Wrong(f"Invalid value at 'attachments[{at}]' (type.googleapis.com/Attachment), {json.dumps(one)[:80]}")
+            try:
+                data = base64.b64decode(one["content"].replace("-", "+").replace("_", "/"), validate=True)
+            except ValueError:
+                raise Wrong(f"Invalid value at 'attachments[{at}].content' (TYPE_BYTES), Base64 decoding failed for \"{one['content'][:40]}\"")
+            files.append({"filename": one.get("filename", ""), "mimeType": one.get("mimeType", "application/octet-stream"), "bytes": data})
+        if sum(len(f["bytes"]) for f in files) > 25_000_000:
+            raise Wrong("Request contains an invalid argument: the combined size of attachments exceeds 25MB.")
+        m = {"id": self.world.new_id("m"), "threadId": thread or self.world.new_id("t"), "at": time.time(), "sender": f"Sam Porter <{ME}>", "to": to, "subject": subject, "body": body, "labels": ["SENT"], "attachments": files}
         self.world.messages.append(m)
         return {"id": m["id"], "threadId": m["threadId"], "viewUrl": f"https://mail.example/{m['id']}"}
 
@@ -388,7 +401,7 @@ class Google:
                 raise Wrong("Requested entity was not found.")
             return self.sent(d["toRecipients"], d["subject"], d["plaintextBody"])
         thread = args.get("replyThreadId") or (self.message(args, "replyToMessageId")["threadId"] if args.get("replyToMessageId") else None)
-        return self.sent((args.get("to") or []) + (args.get("cc") or []) + (args.get("bcc") or []), args.get("subject", ""), args.get("body") or args.get("htmlBody") or "", thread)
+        return self.sent((args.get("to") or []) + (args.get("cc") or []) + (args.get("bcc") or []), args.get("subject", ""), args.get("body") or args.get("htmlBody") or "", thread, args.get("attachments"))
 
     def create_draft(self, args):
         if args.get("replyToMessageId"):

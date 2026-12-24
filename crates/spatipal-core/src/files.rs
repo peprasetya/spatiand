@@ -429,6 +429,7 @@ fn photos(name: &str, args: &Value, home: &Path, own: &Path, pal: &Path, agreed:
             },
         },
         "show_file" => json!({"content": format!("Opened in SpatiLoupe: photo:{found}. look_at_window shows you its window."), "did": "opened a file", "open": {"app": "spatiloupe", "path": path.to_string_lossy()}}),
+        "attach_piece" => piece_of(&path, &format!("photo:{found}"), args),
         _ => json!({"error": "your own photos are pictures: they are looked at (read_file), and one more is kept with keep_photo"}),
     }
 }
@@ -492,6 +493,8 @@ fn here_as_asked(with: &Value, name: &str, args: Value, home: &Path, own: &Path,
     }
     let wrong = |why: String| json!({"error": why.replace(&home.display().to_string(), "~")});
     match name {
+        // A file to send with a service's tool (`crate::attach`): read as any file is, by the same check.
+        "attach_piece" => piece_of(&path, &shown, &args),
         "show_file" => {
             if !path.is_file() {
                 return wrong(format!("there is no file at {shown}"));
@@ -683,6 +686,137 @@ fn here_as_asked(with: &Value, name: &str, args: Value, home: &Path, own: &Path,
         }
         _ => json!({"error": "that is not a file tool"}),
     }
+}
+
+/// **A piece of a file to send with a service's tool** (`crate::attach`), read on this machine:
+/// `{name, kind, total, said}`, and unless `look`, up to [`crate::make::PIECE`] of its bytes from
+/// `at`, as base64, in `data`. Its kind is said by its ending, where that says one.
+fn piece_of(path: &Path, shown: &str, args: &Value) -> Value {
+    use std::io::{Read, Seek, SeekFrom};
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => meta,
+        Ok(meta) if meta.is_dir() => return json!({"error": format!("{shown} is a folder: a file is sent, not a folder")}),
+        _ => return json!({"error": format!("there is no file at {shown}")}),
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut out = json!({"name": name, "kind": kind_by_ending(path), "total": meta.len(), "said": shown});
+    if args.get("look").and_then(Value::as_bool) == Some(true) {
+        return out;
+    }
+    let at = args.get("at").and_then(Value::as_u64).unwrap_or(0);
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path).and_then(|mut file| {
+        file.seek(SeekFrom::Start(at))?;
+        file.take(crate::make::PIECE).read_to_end(&mut bytes)
+    });
+    if let Err(e) = read {
+        return json!({"error": format!("{shown}: {e}")});
+    }
+    use base64::Engine;
+    out["data"] = json!(base64::engine::general_purpose::STANDARD.encode(&bytes));
+    out
+}
+
+/// A file's kind by its ending, or nothing where it says none known here.
+fn kind_by_ending(path: &Path) -> &'static str {
+    let ending = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
+    match ending.as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "ics" => "text/calendar",
+        "vcf" => "text/vcard",
+        "doc" => "application/msword",
+        "xls" => "application/vnd.ms-excel",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        _ => "",
+    }
+}
+
+/// A file of the buddy's to send with a service's tool, as [`attached`] read it.
+#[derive(Debug)]
+pub(crate) struct Attached {
+    pub name: String,
+    pub kind: String,
+    /// Where it is, as the model is told it.
+    pub said: String,
+    pub total: u64,
+    /// Empty when only looked at, or larger than the most asked for.
+    pub bytes: Vec<u8>,
+}
+
+/// **A file of the buddy's to send with a service's tool** (`crate::attach`): on the machine the
+/// file tools act on -- the buddy's device, through the room's link, a piece at a time, else this
+/// one -- by the same check as every file tool's (what is kept from the pal is refused, in words,
+/// and nothing read). Its bytes only when `look` is not asked and it is no larger than `most`.
+pub(crate) fn attached(room: &Room, path: &str, most: u64, look: bool) -> Result<Attached, String> {
+    attached_by(room, path, most, look, &here)
+}
+
+fn attached_by(room: &Room, path: &str, most: u64, look: bool, here: &dyn Fn(&Value) -> Value) -> Result<Attached, String> {
+    let ask = |at: u64, look: bool| {
+        let with = json!({"tool": "attach_piece", "args": {"path": path, "at": at, "look": look}});
+        let far = room.ask(json!({"do": "file", "with": with}));
+        // (An answer with nothing in it is no device's: then it is done here, as any file tool is.)
+        if far.get("total").is_some() || far.get("error").is_some() { far } else { here(&with) }
+    };
+    let failed = |answer: &Value| {
+        answer.get("error").and_then(Value::as_str).map(|why| match why {
+            // A device of before 2026-12-24.
+            "that is not a file tool" => "the buddy's device has an older SpatiPal, which cannot hand a file to a service: it is to be updated first".to_string(),
+            why => why.to_string(),
+        })
+    };
+    let first = ask(0, look || most == 0);
+    if let Some(why) = failed(&first) {
+        return Err(why);
+    }
+    let text = |key: &str| first.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut one = Attached { name: text("name"), kind: text("kind"), said: text("said"), total: first.get("total").and_then(Value::as_u64).unwrap_or(0), bytes: Vec::new() };
+    if look || one.total > most {
+        return Ok(one);
+    }
+    use base64::Engine;
+    let mut answer = first;
+    loop {
+        let Some(piece) = answer.get("data").and_then(Value::as_str).and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()) else {
+            return Err(format!("{} could not be read whole", one.said));
+        };
+        if piece.is_empty() || one.bytes.len() as u64 + piece.len() as u64 > one.total {
+            break;
+        }
+        one.bytes.extend(piece);
+        if one.bytes.len() as u64 >= one.total {
+            break;
+        }
+        answer = ask(one.bytes.len() as u64, false);
+        if let Some(why) = failed(&answer) {
+            return Err(why);
+        }
+    }
+    if one.bytes.len() as u64 != one.total {
+        return Err(format!("{} changed while it was read: try again", one.said));
+    }
+    Ok(one)
 }
 
 /// **A file a service gave is kept where the pal reads files without asking**: in `downloads/` of
@@ -986,6 +1120,13 @@ fn run_by(call: &ToolCall, room: &Room, agreed: bool, guard: crate::tools::Guard
             ..done(content, answer.get("did").and_then(Value::as_str).map(str::to_string))
         },
     }
+}
+
+/// [`here`] in a home folder of a test's own, as a device's window does it: Spatiand's own folder
+/// and the pal's in it (a test of another module's, for its room).
+#[cfg(test)]
+pub(crate) fn here_at(with: &Value, home: &Path) -> Value {
+    here_in(with, home, &home.join(".config/spatiand"), &home.join(".config/spatiand/apps/assistant/pals/mira"))
 }
 
 #[cfg(test)]
@@ -1478,5 +1619,68 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         assert!(!run(&call("list_folder", json!({"path": outside})), &room, false).content.contains("On the host"));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// A file to send with a service's tool is read by the file tools' one check, on the device in
+    /// pieces: the buddy's, the pal's own and its photos; not a key, another pal's or the chats.
+    #[test]
+    fn a_file_to_send_is_read_in_pieces_by_the_one_check_of_the_file_tools() {
+        let home = home_of("attach");
+        let pal = home.join(".config/spatiand/apps/assistant/pals/mira");
+        std::fs::create_dir_all(pal.join("photos")).unwrap();
+        std::fs::create_dir_all(home.join("Documents")).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let plan: Vec<u8> = b"%PDF-1.4 plan".iter().copied().chain((0..(2 * crate::make::PIECE + 5)).map(|n| (n % 253) as u8)).collect();
+        std::fs::write(home.join("Documents/plan.pdf"), &plan).unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), b"MADE-UP-KEY").unwrap();
+        std::fs::write(pal.join("notes.md"), b"# mine").unwrap();
+        std::fs::write(pal.join("photos/base.png"), b"\x89PNG-made-up").unwrap();
+        let (ask, asks) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
+        let pieces = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (counted, device) = (pieces.clone(), home.clone());
+        std::thread::spawn(move || {
+            for (asked, reply) in asks {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = reply.send(here_at(&serde_json::from_str::<Value>(&asked).unwrap()["with"], &device).to_string());
+            }
+        });
+        let room = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
+        let nowhere = |_: &Value| json!({"error": "not here"});
+        // Looked at: its size and kind, nothing read. Then read in three pieces, whole.
+        let looked = attached_by(&room, "~/Documents/plan.pdf", 30 << 20, true, &nowhere).unwrap();
+        assert_eq!((looked.name.as_str(), looked.kind.as_str(), looked.said.as_str(), looked.total, looked.bytes.len()), ("plan.pdf", "application/pdf", "~/Documents/plan.pdf", plan.len() as u64, 0));
+        pieces.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(attached_by(&room, "Documents/plan.pdf", 30 << 20, false, &nowhere).unwrap().bytes, plan);
+        assert_eq!(pieces.load(std::sync::atomic::Ordering::SeqCst), 3);
+        // Larger than the most: not read.
+        pieces.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(attached_by(&room, "~/Documents/plan.pdf", 1000, false, &nowhere).unwrap().bytes.is_empty());
+        assert_eq!(pieces.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The pal's own, and its photo by name.
+        assert_eq!(attached_by(&room, "~/.config/spatiand/apps/assistant/pals/mira/notes.md", 1000, false, &nowhere).unwrap().bytes, b"# mine");
+        let photo = attached_by(&room, "photo:base", 1000, false, &nowhere).unwrap();
+        assert_eq!((photo.name.as_str(), photo.kind.as_str(), photo.said.as_str()), ("base.png", "image/png", "photo:base.png"));
+        // Refused in words, as the file tools refuse them.
+        for (path, says) in [
+            ("~/.ssh/id_ed25519", "~/.ssh/id_ed25519 is not for you: keys and passwords are not read or written."),
+            ("~/.config/spatiand/apps/assistant/pals/rob/pal.json", "is not for you: that is Spatiand's own folder"),
+            ("~/Documents", "~/Documents is a folder: a file is sent, not a folder"),
+            ("~/Documents/nope.pdf", "there is no file at ~/Documents/nope.pdf"),
+        ] {
+            let why = attached_by(&room, path, 1000, false, &nowhere).unwrap_err();
+            assert!(why.contains(says), "{path}: {why}");
+        }
+        // A device of before: said so, nothing read on the host in its place.
+        let (ask, asks) = std::sync::mpsc::channel::<(String, std::sync::mpsc::Sender<String>)>();
+        std::thread::spawn(move || {
+            for (_, reply) in asks {
+                let _ = reply.send(json!({"error": "that is not a file tool"}).to_string());
+            }
+        });
+        let older = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
+        let host = home.clone();
+        let why = attached_by(&older, "~/Documents/plan.pdf", 30 << 20, false, &move |with: &Value| here_at(with, &host)).unwrap_err();
+        assert!(why.contains("older SpatiPal"), "{why}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
