@@ -1301,13 +1301,36 @@ fn colour(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn pack(about: About, offers: Offers) -> Pack {
+    /// A test's pal, its folder taken away when the test ends, passed or failed: five of them
+    /// were left in the temporary folder after every run (2026-12-24).
+    struct Packed(Pack);
+
+    impl Drop for Packed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0.dir);
+        }
+    }
+
+    impl std::ops::Deref for Packed {
+        type Target = Pack;
+        fn deref(&self) -> &Pack {
+            &self.0
+        }
+    }
+
+    impl std::ops::DerefMut for Packed {
+        fn deref_mut(&mut self) -> &mut Pack {
+            &mut self.0
+        }
+    }
+
+    fn pack(about: About, offers: Offers) -> Packed {
         // A folder of each test's own: they run side by side.
         static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("spatipal-pack-test-{}-{n}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        Pack {
+        Packed(Pack {
             folder: "test".into(),
             dir,
             about,
@@ -1318,7 +1341,7 @@ mod tests {
             writable: true,
             moves: 0,
             stamps: Vec::new(),
-        }
+        })
     }
 
     fn offers() -> Offers {
@@ -1436,7 +1459,6 @@ mod tests {
         let (room, _) = p.apply(&json!({"keep_doing": "none", "pose": "none"})).unwrap();
         assert_eq!(room["pose"], "");
         assert!(p.note().starts_with("[How you look now: outfit dress; hair long; your face smirk.]"), "{}", p.note());
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]
@@ -1470,7 +1492,6 @@ mod tests {
         // None kept: none.
         std::fs::remove_file(&look).unwrap();
         assert_eq!(p.look_kept(), None);
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]
@@ -1556,7 +1577,6 @@ mod tests {
         let kept: Look = serde_json::from_str(&std::fs::read_to_string(p.dir.join("look.json")).unwrap()).unwrap();
         assert!(kept.own_pose.is_empty() && kept.pose.is_empty() && kept.options["outfit"] == "dress");
         assert!(!p.holds() && p.rest().is_none());
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]
@@ -1587,7 +1607,6 @@ mod tests {
         // The buddy's: never let go of by its model.
         assert!(p.forget("cartwheel").unwrap_err().contains("given to you"));
         assert!(p.moves_dir().join("cartwheel.bvh").is_file());
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]
@@ -1622,7 +1641,6 @@ mod tests {
         p.forget("one_leg").unwrap();
         assert_eq!(p.look.pose, "");
         assert!(p.forget("one_leg").unwrap_err().contains("yours are idle, twirl, wave"));
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]
@@ -1633,7 +1651,6 @@ mod tests {
         let mut p = pack(about(), offers());
         p.apply(&json!({"hair_colour": "red"})).unwrap();
         assert_eq!(p.look.colours.get("hair").map(String::as_str), Some("#c01c24"));
-        let _ = std::fs::remove_dir_all(&p.dir);
     }
 
     #[test]

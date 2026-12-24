@@ -1002,6 +1002,15 @@ mod assistant_tests {
         let base = std::env::temp_dir().join(format!("spatiand-own-private-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
+        // (Taken away when the test ends, passed or failed: failed -- as it does on a shared file
+        // system, which makes every file its own way -- it was left behind.)
+        struct Gone(std::path::PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _gone = Gone(base.clone());
         let dir = private_dir(&base).expect("made");
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
@@ -1009,7 +1018,6 @@ mod assistant_tests {
         std::fs::remove_dir(&dir).unwrap();
         std::os::unix::fs::symlink(&base, &dir).unwrap();
         assert_eq!(private_dir(&base), None, "a link");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// What another application asks the room to open is each argument as it was, read back by

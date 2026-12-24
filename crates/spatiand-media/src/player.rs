@@ -2776,6 +2776,7 @@ mod tests {
         };
         let dir = std::env::temp_dir().join(format!("spatiand-player-colours-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let _gone = Gone(dir.clone());
         // Black, white and a strong blue (40, 70, 220), side by side.
         let thirds = "color=c=black:s=96x96[a];color=c=white:s=96x96[b];color=c=0x2846dc:s=96x96[c];[a][b][c]hstack=inputs=3";
         for (name, layout) in [("444.jpg", "yuvj444p"), ("422.jpg", "yuvj422p"), ("thirds.png", "rgb24"), ("grey.png", "gray")] {
@@ -2795,7 +2796,18 @@ mod tests {
                 assert!(near(blue, [40.0, 70.0, 220.0], 14.0), "{name}: blue came out {blue:?}");
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A test's folder, taken away when the test ends**, passed or failed. Declared before
+    /// the player that opens a file in it, it goes after the player has closed it: on the share,
+    /// a file taken away while it is open is kept as `.nfs...`, and its folder with it -- six
+    /// folders of these tests were left after every run (2026-12-24).
+    struct Gone(std::path::PathBuf);
+
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     /// A file made by the system's ffmpeg program with these arguments, as `name` in a folder of
@@ -2839,6 +2851,7 @@ mod tests {
     #[test]
     fn sound_alone_with_nowhere_to_go_keeps_time_by_the_wall() {
         let Some(song) = made("unheard", "tone.flac", &["-f", "lavfi", "-i", "sine=frequency=440:duration=2.5"]) else { return };
+        let _gone = Gone(song.parent().unwrap().to_path_buf());
         for heard in ["none", "gone"] {
             let asked = Instant::now();
             let mut player = open(&song, if heard == "none" { Heard::Nowhere } else { Heard::Unpulled });
@@ -2856,7 +2869,6 @@ mod tests {
             let whole = asked.elapsed().as_secs_f64();
             assert!(whole > 2.4, "{heard}: ended {whole:.2} s after it was asked for");
         }
-        let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
     thread_local! {
@@ -2869,9 +2881,9 @@ mod tests {
     #[test]
     fn a_film_closed_before_its_decoders_have_begun_is_open_for_as_long_as_they_read_of_it() {
         let Some(film) = subtitled("closed-at-once") else { return };
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
         LATE.set(Some(Duration::from_millis(200)));
         drop(open(&film, Heard::Nowhere));
-        let _ = std::fs::remove_dir_all(film.parent().unwrap());
     }
 
     /// A song whose one track has no decoder -- a codec this FFmpeg does not have -- ends at once,
@@ -2880,6 +2892,7 @@ mod tests {
     #[test]
     fn a_song_whose_sound_cannot_be_decoded_ends_and_says_why() {
         let Some(song) = made("undecodable", "song.mka", &["-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:a", "pcm_s16le"]) else { return };
+        let _gone = Gone(song.parent().unwrap().to_path_buf());
         let mut bytes = std::fs::read(&song).unwrap();
         let at = bytes.windows(13).position(|w| w == b"A_PCM/INT/LIT").expect("the track's codec named in the file");
         bytes[at..at + 13].copy_from_slice(b"A_XYZ/INT/LIT");
@@ -2890,7 +2903,6 @@ mod tests {
         assert!(ended < 1.0, "ended only after {ended:.2} s");
         let why = player.failed().expect("ended with nothing said");
         assert!(why.contains("cannot be decoded"), "{why}");
-        let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
     /// A song whose track's decoder opens and then fails on every packet -- sound in the file
@@ -2899,6 +2911,7 @@ mod tests {
     #[test]
     fn a_song_whose_decoder_fails_on_every_packet_ends_and_says_why() {
         let Some(song) = made("failing", "song.mka", &["-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:a", "pcm_s16le"]) else { return };
+        let _gone = Gone(song.parent().unwrap().to_path_buf());
         let mut bytes = std::fs::read(&song).unwrap();
         let at = bytes.windows(13).position(|w| w == b"A_PCM/INT/LIT").expect("the track's codec named in the file");
         // FLAC, which FFmpeg has and opens with nothing more said, padded with nothing as
@@ -2911,7 +2924,6 @@ mod tests {
         assert!(ended < 1.0, "ended only after {ended:.2} s");
         let why = player.failed().expect("ended with nothing said");
         assert!(why.contains("cannot be decoded") && why.contains("every packet"), "{why}");
-        let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
     /// The context switches of this process's film threads so far, and how many there are.
@@ -2949,6 +2961,7 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("spatiand-player-paused-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let _gone = Gone(dir.clone());
         std::fs::write(dir.join("own.srt"), "1\n00:00:01,000 --> 00:00:03,000\none\n\n2\n00:00:12,000 --> 00:00:14,000\ntwo\n").unwrap();
         let Some(film) = made(
             "paused",
@@ -2960,6 +2973,7 @@ mod tests {
         ) else {
             return;
         };
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
         let mut player = open(&film, Heard::Unpulled);
         let sound = player.shared.sound.clone().expect("a voice");
         // Heard as an output hears it, a hundredth of a second at a time.
@@ -3011,7 +3025,6 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(500), "closing took {:.2} s", started.elapsed().as_secs_f64());
         #[cfg(target_os = "linux")]
         assert_eq!(film_switches().1, 0, "film threads were left behind");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// When the next picture is due is said while a film plays, by the clock its pictures are
@@ -3027,6 +3040,7 @@ mod tests {
         ) else {
             return;
         };
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
         let mut player = open(&film, Heard::Unpulled);
         let sound = player.shared.sound.clone().expect("a voice");
         let mut said = Vec::new();
@@ -3068,6 +3082,7 @@ mod tests {
         ) else {
             return;
         };
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
         let mut player = open(&film, Heard::Unpulled);
         let told = Arc::new(AtomicU64::new(0));
         let counter = told.clone();
@@ -3103,12 +3118,11 @@ mod tests {
         drop(player);
         // A song heard nowhere: its end by the wall, from the start.
         let Some(song) = made("news-song", "tone.flac", &["-f", "lavfi", "-i", "sine=frequency=440:duration=1.5"]) else { return };
+        let _gone = Gone(song.parent().unwrap().to_path_buf());
         let player = open(&song, Heard::Nowhere);
         let left = player.over_in().expect("the end of a song heard nowhere said");
         assert!(left > Duration::from_millis(1000) && left <= Duration::from_millis(1500), "{left:?}");
         drop(player);
-        let _ = std::fs::remove_dir_all(film.parent().unwrap());
-        let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
     /// **Past the film's time and the output not yet done with the last of its sound, the end is
@@ -3119,6 +3133,7 @@ mod tests {
     #[test]
     fn the_end_waited_for_the_output_is_told_when_it_has_taken_the_last_of_the_sound() {
         let Some(song) = made("drained", "tone.flac", &["-f", "lavfi", "-i", "sine=frequency=440:duration=1.5"]) else { return };
+        let _gone = Gone(song.parent().unwrap().to_path_buf());
         let mut player = open(&song, Heard::Unpulled);
         let told = Arc::new(AtomicU64::new(0));
         let counter = told.clone();
@@ -3149,7 +3164,6 @@ mod tests {
         assert_eq!(told.load(Ordering::Relaxed), before + 1, "not told when the output had the last of it");
         assert!(player.ended());
         drop(player);
-        let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
     /// A web server for `file` that gives no more than its first `given` bytes, whatever is
@@ -3197,6 +3211,7 @@ mod tests {
         // Twenty seconds of sound, 16 000 bytes a second, of which the server gives six: more
         // than FFmpeg reads to see what the file is.
         let Some(song) = made("starved", "song.wav", &["-f", "lavfi", "-i", "sine=frequency=440:duration=20:sample_rate=8000"]) else { return };
+        let _gone = Gone(song.parent().unwrap().to_path_buf());
         let address = stalling(&song, 44 + 6 * 16_000);
         let mut player = Player::open_named(CString::new(address.as_str()).unwrap(), &address, &[], Heard::Unpulled).unwrap();
         
@@ -3214,7 +3229,6 @@ mod tests {
         let at = player.position();
         assert!(most < 6.15, "the film ran on to {most:.2} s on six seconds of sound");
         assert!(at > 5.7, "the film stood at {at:.2} s, short of the six seconds heard");
-        let _ = std::fs::remove_dir_all(song.parent().unwrap());
     }
 
     /// A film of twelve seconds with a subtitle track of its own, its second line from four
@@ -3232,6 +3246,7 @@ mod tests {
     #[test]
     fn choosing_a_subtitle_track_keeps_the_films_place() {
         let Some(film) = subtitled("words-track") else { return };
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
         let mut player = open(&film, Heard::Out);
         player.seek(6.0);
         let (at, _) = play_for(&mut player, 1.0);
@@ -3247,7 +3262,6 @@ mod tests {
         }
         assert!(least > at - 0.1, "back to {least:.2} s from {at:.2} s");
         assert_eq!(said, [format!("{:?}", Words::Text("two".into()))], "at {:.2} s", player.position());
-        let _ = std::fs::remove_dir_all(film.parent().unwrap());
     }
 
     /// A film's own subtitles are those at the time asked for, not where the film is: the
@@ -3255,6 +3269,7 @@ mod tests {
     #[test]
     fn a_films_own_subtitles_are_had_at_the_time_asked_for() {
         let Some(film) = subtitled("words-late") else { return };
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
         let mut player = open(&film, Heard::Out);
         player.seek(4.5);
         player.set_subtitle(Some(0));
@@ -3266,7 +3281,6 @@ mod tests {
         // some earlier, between its second line and its third.
         assert_eq!(said(2.0), words("one"), "at {at:.2} s, asked for 2 s");
         assert!(said(9.5).is_empty(), "at {at:.2} s, asked for 9.5 s");
-        let _ = std::fs::remove_dir_all(film.parent().unwrap());
     }
 
     /// A sound track chosen with more channels than the one before is heard with all of them:
@@ -3279,6 +3293,7 @@ mod tests {
             "-filter_complex", "[0]aformat=channel_layouts=stereo[a];[1]aformat=channel_layouts=5.1[b]",
             "-map", "[a]", "-map", "[b]", "-c:a", "flac",
         ]) else { return };
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
         let mut player = open(&film, Heard::Unpulled);
         let channels = |player: &Player| player.shared.sound.as_ref().map(|s| s.channels());
         assert_eq!(player.info().audio.iter().map(|t| t.channels).collect::<Vec<_>>(), [2, 6]);
@@ -3307,7 +3322,6 @@ mod tests {
         assert!(at > before + 1.0, "at {at:.2} s after a second and a half of the 5.1 track from {before:.2} s");
         player.set_audio(0);
         assert_eq!(channels(&player), Some(2));
-        let _ = std::fs::remove_dir_all(film.parent().unwrap());
     }
 
     fn landed(target: f64) -> Landed {
