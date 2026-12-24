@@ -46,10 +46,10 @@
 //! no window had a sound until the room was started again.)
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use spatiand_pipewire::{position, Client, Options, Pieces, State, Stream, Wish};
+use spatiand_pipewire::{position, Client, Fills, Options, Pieces, State, Stream, Wish};
 
 pub use crate::head::Head;
 pub use crate::player::Player;
@@ -192,6 +192,108 @@ pub(crate) fn connection() -> Option<Arc<Client>> {
     *room = Arc::downgrade(&client);
     Some(client)
 }
+
+/// A short sound of the session's own, mono 16-bit at the engine's rate, played at once and unplaced: the click of a
+/// key. From one thread only, the render loop's, which does not wait.
+pub fn cue(pcm: &[i16]) {
+    if let Some(cues) = cues() {
+        cues.play(pcm);
+    }
+}
+
+/// The same for a sound that a recording is not to have, on the phone and the Mac. **Here it has it**: what is recorded
+/// is what the output is given, by whatever plays. Whoever plays it leaves it out while the room is recorded.
+pub fn cue_unrecorded(pcm: &[i16]) {
+    cue(pcm);
+}
+
+/// Whether short sounds may be wanted at any moment, as while a keyboard is up: the output is kept awake for them then.
+/// It takes some tens of milliseconds to wake otherwise, and a click that comes so late is an echo.
+pub fn cues_wanted(wanted: bool) {
+    if let Some(cues) = cues() {
+        cues.are_wanted(wanted);
+    }
+}
+
+fn cues() -> Option<&'static Cues> {
+    static CUES: OnceLock<Option<Cues>> = OnceLock::new();
+    CUES.get_or_init(|| connection().map(Cues::over)).as_ref()
+}
+
+/// The session's own short sounds: one stream into the default output, that rests while there are none.
+struct Cues {
+    sound: Arc<Cue>,
+    stream: Stream,
+    _client: Arc<Client>,
+}
+
+struct Cue {
+    /// What is still to be played.
+    waits: Ring,
+    wanted: AtomicBool,
+    /// There is no output that would play it: a sound that comes seconds after its key is worse than none.
+    away: AtomicBool,
+    /// For how many frames there has been nothing. The data thread's.
+    silent: AtomicUsize,
+}
+
+/// So long there must have been nothing before the output may sleep, in frames.
+const CUES_REST: usize = 24_000;
+
+impl Cues {
+    fn over(client: Arc<Client>) -> Cues {
+        // A third of a second, where a shutter is the half of that. What comes meanwhile is played after it.
+        let sound = Arc::new(Cue { waits: Ring::new(16_384), wanted: AtomicBool::new(false), away: AtomicBool::new(false), silent: AtomicUsize::new(0) });
+        let properties = [("node.name", CUES), ("node.latency", "720/48000")];
+        let cue = sound.clone();
+        let told = move |now| match now {
+            State::There => cue.away.store(false, Ordering::Release),
+            State::Gone | State::Failed(_) => {
+                cue.away.store(true, Ordering::Release);
+                // Nothing reads it any more.
+                cue.waits.clear();
+            }
+            State::Channels(_) => {}
+        };
+        let wish = Wish { name: "Spatiand", properties: &properties, rate: 48_000, positions: &[position::MONO] };
+        let stream = client.plays(&wish, NextCue(sound.clone()), told);
+        Cues { sound, stream, _client: client }
+    }
+
+    fn play(&self, pcm: &[i16]) {
+        if self.sound.away.load(Ordering::Acquire) {
+            return;
+        }
+        let sound: Vec<f32> = pcm.iter().map(|sample| f32::from(*sample) / 32768.0).collect();
+        self.sound.waits.write(&sound);
+        self.stream.plays_on();
+    }
+
+    fn are_wanted(&self, wanted: bool) {
+        self.sound.wanted.store(wanted, Ordering::Relaxed);
+        self.stream.plays_on();
+    }
+}
+
+/// What PipeWire asks for them.
+struct NextCue(Arc<Cue>);
+
+impl Fills<f32> for NextCue {
+    fn fill(&mut self, out: &mut [f32]) {
+        let cue = &self.0;
+        let nothing = cue.waits.read(out) == out.len();
+        let silent = if nothing { cue.silent.load(Ordering::Relaxed) + out.len() } else { 0 };
+        cue.silent.store(silent, Ordering::Relaxed);
+    }
+
+    fn rests(&self) -> bool {
+        let cue = &self.0;
+        !cue.wanted.load(Ordering::Relaxed) && cue.waits.available() == 0 && cue.silent.load(Ordering::Relaxed) > CUES_REST
+    }
+}
+
+/// What the session's own short sounds are called in the audio graph.
+const CUES: &str = "spatiand.cues";
 
 /// Where a recording's samples go, in pieces of ten milliseconds: on a thread of the recording's own, which it may
 /// keep for a while.
@@ -957,6 +1059,79 @@ mod tests {
             let (after, loud) = sounds(slot);
             assert!(after < 100 && loud >= 95, "window {slot}: heard after {after} ms, and {loud} ms of the first 100");
         }
+    }
+
+    /// How loud each piece of a sound is that something was heard in, by what is heard of the cues, with silence between.
+    fn heard_of(ears: &Heard, sounds: usize) -> Vec<Vec<f32>> {
+        let end = std::time::Instant::now() + LONG;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let heard: Vec<f32> = lock(&ears.0).iter().step_by(2).copied().collect();
+            let mut pieces: Vec<Vec<f32>> = vec![vec![]];
+            let mut quiet = 0;
+            for sample in heard {
+                quiet = if sample == 0.0 { quiet + 1 } else { 0 };
+                let last = pieces.last_mut().expect("there is one");
+                if quiet == 0 || (!last.is_empty() && quiet < 48) {
+                    last.push(sample);
+                } else if !last.is_empty() {
+                    pieces.push(vec![]);
+                }
+            }
+            if pieces.len() > sounds {
+                pieces.pop();
+                return pieces;
+            }
+            assert!(std::time::Instant::now() < end, "{} of {sounds} are heard", pieces.len() - 1);
+        }
+    }
+
+    #[test]
+    fn each_short_sound_is_heard_whole_and_the_output_sleeps_after_it() {
+        let Some(mut made) = PipeWire::made_up() else { return };
+        let client = Arc::new(Client::start(made.options()).expect("a thread"));
+        let ears = Heard::of(&client);
+        let cues = Cues::over(client.clone());
+        let join = |made: &PipeWire| made.join("spatiand.cues:output_MONO", "ears:input_FL");
+        join(&made);
+        // Nine milliseconds, as the click of a key is, that has a beginning and an end.
+        let click: Vec<i16> = (0..432).map(|at| 8000 - at).collect();
+        let is_whole = |piece: &Vec<f32>| {
+            let samples: Vec<i16> = piece.iter().take(432).map(|sample| (sample * 32768.0).round() as i16).collect();
+            assert!(samples == click, "{} samples, from {:?} to {:?}", piece.len(), samples.first(), samples.last());
+        };
+        // While they are wanted, one is heard soon.
+        cues.are_wanted(true);
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        for _ in 0..12 {
+            lock(&ears.0).clear();
+            let asked = std::time::Instant::now();
+            cues.play(&click);
+            heard_of(&ears, 1).iter().for_each(is_whole);
+            assert!(asked.elapsed() < std::time::Duration::from_millis(150), "{:?}", asked.elapsed());
+        }
+        // It sleeps once they are not, and one that nobody has announced is heard whole all the same.
+        cues.are_wanted(false);
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            lock(&ears.0).clear();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(lock(&ears.0).is_empty(), "the output is awake");
+            cues.play(&click);
+            heard_of(&ears, 1).iter().for_each(is_whole);
+        }
+        // What is asked for while there is no PipeWire is not heard as there is one again.
+        made.stop();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        lock(&ears.0).clear();
+        cues.play(&click);
+        made.start();
+        join(&made);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(lock(&ears.0).iter().all(|sample| *sample == 0.0), "it comes late");
+        lock(&ears.0).clear();
+        cues.play(&click);
+        heard_of(&ears, 1).iter().for_each(is_whole);
     }
 
     #[test]

@@ -456,7 +456,7 @@ pub fn record_slot(into: Option<(Slot, Arc<Ring>)>) {
 /// A short sound of the session's own, mono 16-bit at the engine's rate, played at once and
 /// unplaced. From one thread only: the render loop's.
 ///
-/// On the Deck the click is its own `pw-cat`; here there is one output, and it is this.
+/// The same on the Deck (`server.rs`), where they are a stream of their own.
 pub fn cue(pcm: &[i16]) {
     let stereo: Vec<f32> = pcm
         .iter()

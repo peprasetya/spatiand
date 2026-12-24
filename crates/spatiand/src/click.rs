@@ -8,65 +8,26 @@
 //! it is on by default — and why it is a buddy's choice rather than a constant, since a sound
 //! on every keystroke is also the fastest way to make a quiet room unpleasant.
 //!
-//! ## Why a long-lived `pw-cat` and not one process per press
+//! ## How it is played
 //!
-//! Playing a file with `pw-play` costs a fork, an exec, and a stream negotiation before the
-//! first sample — tens of milliseconds at best, and unbounded when the machine is busy. A
-//! click that arrives 80 ms after the key does not read as confirmation, it reads as an echo.
-//! So one `pw-cat` is started on the first press and kept, with the waveform written into its
-//! stdin each time. That is one stream negotiation for the session instead of one per letter.
+//! It goes into the engine (`spatiand_audio::server::cue`) as every short sound of the session's own does, on
+//! every platform. On Linux that is a stream of the room's own into the default output, which is the device the
+//! sidecar's own picker sets: PipeWire asks for the next of it with every cycle, so a click is played whole with the
+//! next, and nothing here has to write silence between two of them, nor to keep time.
 //!
-//! `wpctl` is already how [`crate::system`] talks to PipeWire, so this adds no dependency —
-//! and going through the sound server rather than a library means the click follows the
-//! default sink, which is the device the sidecar's own picker sets.
+//! **An output that sleeps takes some tens of milliseconds to wake**, and a click that arrives so late after the
+//! key does not read as confirmation, it reads as an echo. An output that never sleeps costs power for a session that
+//! may go hours without anyone typing. So the shell says when a keyboard is actually up ([`Clicks::wanted`]), and only
+//! then is it kept awake -- warm for every key of the burst it exists to serve, and let go the moment the keyboard is
+//! put away.
 //!
-//! ## Why the stream is fed continuously, and paced
-//!
-//! `pw-cat` plays a *stream*. It was first driven the obvious way for a one-shot — write nine
-//! milliseconds when a key goes down, write nothing until the next one — and that loses clicks.
-//! Measured on the Deck against a recording of the sink's own monitor: **ten of twelve** clicks
-//! arrived, and several of those that did were cut to under half their length. Between presses
-//! the stream starves, and what a starved stream does on being fed again is not "carry on".
-//!
-//! Padding each click with silence to exceed a buffer is worse, not better — five of twelve,
-//! all fragments. That result is what rules out the tempting explanation, that a write shorter
-//! than one quantum sits waiting for the rest of a buffer. It is not about the size of a write.
-//!
-//! So the stream is fed without gaps: a chunk every few milliseconds, silence when there is
-//! nothing to say, the waveform spliced in where a click belongs. Measured the same way, that
-//! is **twelve of twelve**, every one identical in length — where the varying lengths before
-//! were the artefacts of restarting, not the click.
-//!
-//! Paced, because feeding it as fast as the pipe will take leaves a backlog of silence sitting
-//! in front of the next click: unpaced, the same rig put roughly nine tenths of a second
-//! between the press and the sound. Each chunk is written only once it is nearly due, so what
-//! is buffered ahead of real time is never more than [`LEAD`].
-//!
-//! ## Why a thread
-//!
-//! The render loop must never block on this. A pipe whose reader has stalled fills up and the
-//! next write sleeps, which would be a compositor that stutters when the sound server hiccups.
-//! The loop instead drops a message into a small bounded queue and moves on; if the queue is
-//! full the click is dropped, which nobody can detect, whereas a dropped frame is the most
-//! visible thing in a headset.
-//!
-//! ## Why it is not simply left running
-//!
-//! A continuously fed stream is a wakeup every few milliseconds and an audio device that never
-//! idles, which is not a thing to leave switched on for a session that may go hours without
-//! anyone typing. So the shell says when a keyboard is actually up, and only then is the
-//! stream held open — warm for every key of the burst it exists to serve, and let go the moment
-//! the keyboard is put away.
+//! (Until 2026-12-24 this was a `pw-cat` on Linux, kept while a keyboard was up and fed by a thread of its own that woke
+//! two hundred times a second, silence where there was no click: a stream that is given nothing between two presses
+//! lost two of twelve.)
 
-// On Android the waveform is all that is used; the `pw-cat` player is the Deck's.
-#![cfg_attr(any(target_os = "android", target_os = "macos"), allow(dead_code, unused_imports))]
+use std::time::Duration;
 
-use std::io::Write;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{sync_channel, SyncSender, TryRecvError};
-use std::time::{Duration, Instant};
-
-/// Sample rate of the waveform, and what `pw-cat` is told to expect.
+/// Sample rate of the waveform, which is the engine's.
 pub const RATE: u32 = 48_000;
 
 /// How long the click lasts. Long enough to have a body, short enough that holding a key down
@@ -79,20 +40,6 @@ const LENGTH: Duration = Duration::from_micros(9_000);
 /// actually listening to; a click loud enough to be impressive on its own is one that has to
 /// be turned off within a minute.
 const PEAK: f32 = 0.22;
-
-/// The queue between the render loop and the thread that does the writing.
-///
-/// Two thumbs can press keys in the same frame, so one slot would drop a real press. Much more
-/// than that and a stalled sound server would bank up a burst of clicks to play all at once
-/// when it recovered, which is worse than having lost them.
-const QUEUE: usize = 4;
-
-/// How long to wait before trying to start `pw-cat` again after it has failed.
-///
-/// Without this, typing into a session with no sound server would fork a process per keystroke.
-const RETRY: Duration = Duration::from_secs(5);
-/// How long to wait between checks while backing off, so the thread is not spinning.
-const RETRY_POLL: Duration = Duration::from_millis(100);
 
 /// The click, as mono samples at [`RATE`].
 ///
@@ -155,34 +102,9 @@ pub fn waveform() -> Vec<i16> {
         .collect()
 }
 
-/// How much audio each write carries.
-///
-/// The click cannot start until the chunk it falls in is written, so this is the floor on how
-/// late it can be — and it is also how often the thread wakes, so it cannot simply be made
-/// tiny. Five milliseconds is a third of a frame at 72 Hz and two hundred wakeups a second,
-/// which is a fair trade against a keypress you can hear the delay on.
-const CHUNK: usize = (RATE as usize) / 200;
-
-/// How far ahead of real time the stream is allowed to run.
-///
-/// The whole reason for pacing. Fed as fast as the pipe accepts it, the silence between presses
-/// banks up in front of the next click: measured that way, roughly nine tenths of a second
-/// passed between the press and the sound. Writing each chunk only once it is nearly due caps
-/// what is queued ahead at this, and the cost of a smaller number is an underrun the first time
-/// the thread is scheduled late.
-const LEAD: Duration = Duration::from_millis(30);
-
-/// What the thread is being asked to do.
-enum Msg {
-    Play,
-    /// Whether a keyboard is up. The stream is only held open while one is, so a session
-    /// nobody types in never opens the audio device at all.
-    Wanted(bool),
-}
-
 /// A handle the render loop can click with, cheaply and without ever blocking.
 pub struct Clicks {
-    tx: SyncSender<Msg>,
+    pcm: Vec<i16>,
     /// The last thing [`Clicks::wanted`] was told, so that being told it every frame costs
     /// nothing. A `Cell` because this is the render loop's own handle and never leaves it.
     wanted: std::cell::Cell<bool>,
@@ -196,235 +118,29 @@ impl Default for Clicks {
 
 impl Clicks {
     pub fn new() -> Self {
-        let (tx, rx) = sync_channel(QUEUE);
-        // On Android the click goes into the session's one output instead; see `play`.
-        #[cfg(not(any(target_os = "android", target_os = "macos")))]
-        std::thread::Builder::new()
-            .name("spatiand-click".into())
-            .spawn(move || run(rx))
-            .ok();
-        #[cfg(any(target_os = "android", target_os = "macos"))]
-        drop(rx);
-        Self {
-            tx,
-            wanted: std::cell::Cell::new(false),
-        }
+        Self { pcm: waveform(), wanted: std::cell::Cell::new(false) }
     }
 
-    /// Make the sound, if there is room in the queue to ask for it.
-    ///
-    /// Never blocks and never fails: a click that could not be queued is a click nobody will
-    /// miss, and the alternative is stalling the frame.
+    /// Make the sound. Never blocks and never fails: where there is no output, nobody hears it.
     pub fn play(&self) {
-        #[cfg(any(target_os = "android", target_os = "macos"))]
-        {
-            static PCM: std::sync::OnceLock<Vec<i16>> = std::sync::OnceLock::new();
-            spatiand_audio::server::cue(PCM.get_or_init(waveform));
-        }
-        #[cfg(not(any(target_os = "android", target_os = "macos")))]
-        let _ = self.tx.try_send(Msg::Play);
+        spatiand_audio::server::cue(&self.pcm);
     }
 
-    /// Say whether a keyboard is up, and so whether the sound device should be held open.
+    /// Say whether a keyboard is up, and so whether the output should be kept awake.
     ///
-    /// Called every frame; only a change is sent. Passing `false` is what gives the device
-    /// back — there is no separate way to release it, because two ways to say the same thing
-    /// is how they come to disagree.
+    /// Called every frame; only a change is handed on. Passing `false` is what lets it sleep —
+    /// there is no separate way to say so, because two ways to say the same thing is how they
+    /// come to disagree.
     pub fn wanted(&self, wanted: bool) {
-        if self.wanted.get() == wanted {
-            return;
+        if self.wanted.replace(wanted) != wanted {
+            spatiand_audio::server::cues_wanted(wanted);
         }
-        // Where the click goes into the session's own output, that output does not rest meanwhile.
-        #[cfg(any(target_os = "android", target_os = "macos"))]
-        spatiand_audio::server::cues_wanted(wanted);
-        // Kept as said only once it has been: with the queue full -- the thread waiting to
-        // try the sound server again, four clicks behind it -- the change was dropped and
-        // remembered as sent, so the stream stayed open, or shut, until the keyboard next came
-        // and went. Not kept, it is said again next frame. (Nobody listening, as where the
-        // click goes into the session's own output, is not a reason to go on saying it.)
-        if !matches!(self.tx.try_send(Msg::Wanted(wanted)), Err(std::sync::mpsc::TrySendError::Full(_))) {
-            self.wanted.set(wanted);
-        }
-    }
-}
-
-/// The thread: keep a stream fed for as long as one is wanted, and splice clicks into it.
-fn run(rx: std::sync::mpsc::Receiver<Msg>) {
-    let pcm = waveform();
-    let mut player: Option<Player> = None;
-    // Where in the waveform the click being played has reached, if one is.
-    let mut at: Option<usize> = None;
-    let mut wanted = false;
-    let mut retry_at = Instant::now();
-    // Samples written since this stream opened, and when it opened. Together they say when the
-    // next chunk falls due.
-    let (mut written, mut epoch) = (0u64, Instant::now());
-
-    loop {
-        loop {
-            match rx.try_recv() {
-                Ok(Msg::Play) => at = Some(0),
-                Ok(Msg::Wanted(w)) => wanted = w,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
-        }
-
-        // Nothing to feed. Give the device back and sleep on the channel — an idle session
-        // should cost nothing, which is the whole point of being told when a keyboard is up.
-        if !wanted && at.is_none() {
-            player = None;
-            match rx.recv() {
-                Ok(Msg::Play) => at = Some(0),
-                Ok(Msg::Wanted(w)) => wanted = w,
-                Err(_) => return,
-            }
-            continue;
-        }
-
-        if player.is_none() {
-            if Instant::now() < retry_at {
-                // No stream and not yet time to try again. Drop the click rather than saving
-                // it: a sound that arrives seconds after the key is worse than none.
-                at = None;
-                std::thread::sleep(RETRY_POLL);
-                continue;
-            }
-            player = Player::start();
-            match player {
-                Some(_) => {
-                    written = 0;
-                    epoch = Instant::now();
-                }
-                None => {
-                    retry_at = Instant::now() + RETRY;
-                    at = None;
-                    continue;
-                }
-            }
-        }
-
-        // One chunk: the next of the waveform where a click is playing, silence elsewhere.
-        let mut chunk = [0u8; CHUNK * 2];
-        if let Some(pos) = at.as_mut() {
-            for slot in chunk.chunks_exact_mut(2) {
-                match pcm.get(*pos) {
-                    Some(sample) => {
-                        slot.copy_from_slice(&sample.to_le_bytes());
-                        *pos += 1;
-                    }
-                    None => break,
-                }
-            }
-            if *pos >= pcm.len() {
-                at = None;
-            }
-        }
-
-        if let Some(p) = player.as_mut() {
-            if p.write(&chunk).is_err() {
-                // The sound server went away, or was restarted. Let the next request open a
-                // new stream rather than trying to rescue this one.
-                log::debug!("the click stream closed; will reopen it");
-                player = None;
-                retry_at = Instant::now() + RETRY;
-                continue;
-            }
-        }
-        written += CHUNK as u64;
-
-        // Sleep until this much audio is nearly due, so no more than `LEAD` of it is ever
-        // queued ahead of real time. Behind rather than ahead, the sleep is skipped and the
-        // next chunks catch up.
-        let due = epoch + Duration::from_secs_f64(written as f64 / RATE as f64);
-        if let Some(wait) = due
-            .checked_sub(LEAD)
-            .and_then(|d| d.checked_duration_since(Instant::now()))
-        {
-            std::thread::sleep(wait);
-        }
-    }
-}
-
-/// One `pw-cat` and the pipe into it.
-struct Player {
-    child: Child,
-}
-
-impl Player {
-    fn start() -> Option<Self> {
-        let child = Command::new("pw-cat")
-            .args(spatiand_platform::pipewire::raw("pw-cat"))
-            .args([
-                "--playback",
-                "--format",
-                "s16",
-                "--rate",
-                &RATE.to_string(),
-                "--channels",
-                "1",
-                // Its own buffering, on top of what this thread keeps ahead of real time.
-                "--latency",
-                "15ms",
-                "-",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| log::info!("no keyboard click: could not start pw-cat ({e})"))
-            .ok()?;
-        child.stdin.as_ref()?;
-        Some(Self { child })
-    }
-
-    fn write(&mut self, pcm: &[u8]) -> std::io::Result<()> {
-        let stdin = self
-            .child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
-        stdin.write_all(pcm)?;
-        stdin.flush()
-    }
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        // Closing the pipe is what tells `pw-cat` to finish; killing it as well is what stops
-        // a stuck one outliving the session it belonged to.
-        self.child.stdin.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_change_that_could_not_be_said_is_said_again() {
-        // The handle without its thread, so the queue is only emptied here.
-        let (tx, rx) = sync_channel(QUEUE);
-        let clicks = Clicks { tx, wanted: std::cell::Cell::new(false) };
-        for _ in 0..QUEUE {
-            clicks.tx.try_send(Msg::Play).expect("room in an empty queue");
-        }
-        // The keyboard comes up with the queue full: dropped, and not taken as said.
-        clicks.wanted(true);
-        assert!(rx.try_iter().all(|m| matches!(m, Msg::Play)));
-        // Next frame there is room.
-        clicks.wanted(true);
-        assert!(matches!(rx.try_recv(), Ok(Msg::Wanted(true))));
-        // And said once: the frames after send nothing.
-        clicks.wanted(true);
-        assert!(rx.try_recv().is_err());
-        // With nobody listening it is not said for ever.
-        drop(rx);
-        clicks.wanted(false);
-        assert!(!clicks.wanted.get());
-    }
 
     #[test]
     fn the_click_is_short_enough_to_keep_up_with_typing() {
@@ -491,26 +207,6 @@ mod tests {
         let body_rms = body / (w.len() - split) as i64;
         assert!(strike_rms > body_rms, "the strike is not the loud part");
     }
-
-    #[test]
-    fn asking_for_a_click_never_blocks_even_with_nobody_listening() {
-        // The property the render loop depends on. `play` is called from the frame; if it can
-        // ever wait on a full queue or a stalled pipe, the compositor stutters when the sound
-        // server does.
-        let (tx, _rx) = sync_channel::<Msg>(QUEUE);
-        let clicks = Clicks {
-            tx,
-            wanted: std::cell::Cell::new(true),
-        };
-        let start = Instant::now();
-        for _ in 0..10_000 {
-            clicks.play();
-        }
-        assert!(
-            start.elapsed() < Duration::from_millis(200),
-            "play() blocked"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -522,23 +218,22 @@ mod hardware {
     //! the *shape* of the waveform, which is what regressions show up in; whether it is a
     //! pleasant sound is not something an assertion can settle.
     //!
-    //! Run it **on the host**, not inside the build container — `pw-cat` is part of PipeWire
-    //! and the container has no reason to carry it, so in there this passes while playing
-    //! nothing at all. `target/debug/deps/spatiand-* --ignored audible_on_this_machine`.
+    //! Run it **on the host**, not inside the build container, which has no PipeWire: in there
+    //! this passes while playing nothing at all.
     use super::*;
 
     #[test]
     #[ignore]
     fn audible_on_this_machine() {
         let clicks = Clicks::new();
-        // Without this there is no keyboard up, so no stream is held open and nothing plays.
+        // As with a keyboard that is up.
         clicks.wanted(true);
         std::thread::sleep(Duration::from_millis(400));
         for _ in 0..6 {
             clicks.play();
             std::thread::sleep(Duration::from_millis(300));
         }
-        // The stream is closed when `clicks` drops, so give the last one time to be heard.
+        // Give the last one time to be heard.
         std::thread::sleep(Duration::from_millis(500));
     }
 }

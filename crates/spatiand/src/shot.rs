@@ -235,69 +235,23 @@ fn shutter_pcm() -> &'static [i16] {
 /// recording's sound where that can be helped. Never blocks the loop that calls it and never
 /// fails it; nothing is left open or running after the sound.
 ///
+/// It goes into the engine (`spatiand_audio::server::cue_unrecorded`), the same on every platform.
+///
 /// * On the Beam Pro and the Mac the room has one output, open for as long as the room is: the
-///   shutter goes into it after the place a recording takes "what you heard" from
-///   (`spatiand_audio::server::cue_unrecorded`), so a recording running at the time has none of
-///   it.
-/// * On the Deck and any other Linux it is a `pw-cat` of its own to the default output, as
-///   the keyboard's click is -- started for this one sound, given all of it, and gone when it
-///   has played. A recording's "what you heard" there is what the output device was given, by
+///   shutter goes into it after the place a recording takes "what you heard" from, so a recording
+///   running at the time has none of it.
+/// * On the Deck and any other Linux it is a stream into the default output, as the keyboard's
+///   click is. A recording's "what you heard" there is what the output device was given, by
 ///   whatever played it, and the shutter cannot be kept out of that; so while the room is
 ///   being recorded (`recording`) it is not played at all.
 pub fn shutter(recording: bool) {
+    if recording && !cfg!(any(target_os = "android", target_os = "macos")) {
+        log::info!("shutter: not played, the room is being recorded and would record it");
+        return;
+    }
     let pcm = shutter_pcm();
-    #[cfg(any(target_os = "android", target_os = "macos"))]
-    {
-        let _ = recording;
-        spatiand_audio::server::cue_unrecorded(pcm);
-        log::info!("shutter: {} samples handed to the room's output", pcm.len());
-    }
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
-    {
-        if recording {
-            log::info!("shutter: not played, the room is being recorded and would record it");
-            return;
-        }
-        let spawned = std::thread::Builder::new().name("spatiand-shutter".into()).spawn(move || match play_once(pcm) {
-            Ok(()) => log::info!("shutter: {} samples handed to pw-cat, and played", pcm.len()),
-            Err(e) => log::info!("no shutter sound: pw-cat ({e})"),
-        });
-        if let Err(e) = spawned {
-            log::info!("no shutter sound: {e}");
-        }
-    }
-}
-
-/// One `pw-cat`, the whole sound written to it, its pipe closed, and waited for: it plays what
-/// it was given and ends.
-#[cfg(not(any(target_os = "android", target_os = "macos")))]
-fn play_once(pcm: &[i16]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("pw-cat")
-        .args(spatiand_platform::pipewire::raw("pw-cat"))
-        .args(["--playback", "--format", "s16", "--rate", &RATE.to_string(), "--channels", "1", "--latency", "20ms", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let written = (|| {
-        let mut stdin = child.stdin.take().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
-        let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-        stdin.write_all(&bytes)?;
-        // A little silence after, so that the last of the sound is not what a stream ending
-        // cuts short.
-        stdin.write_all(&[0u8; (RATE as usize / 20) * 2])?;
-        stdin.flush()
-    })();
-    // The pipe is closed by now: that is what tells it to finish.
-    let status = child.wait()?;
-    written?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!("it ended with {status}")))
-    }
+    spatiand_audio::server::cue_unrecorded(pcm);
+    log::info!("shutter: {} samples handed to the room's output", pcm.len());
 }
 
 #[cfg(test)]

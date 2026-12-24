@@ -138,9 +138,9 @@ Now (`crates/spatiand/src/shot.rs`, one file for the three room loops and the sn
   low knock, made in code as the keyboard's click is (no sound file). At the listener, not
   placed. On the Beam Pro and the Mac it goes into the output the room already has open, after
   the point a recording takes "what you heard" from (`spatiand_audio::server::cue_unrecorded`),
-  so a recording has none of it. On the Deck and other Linux it is one `pw-cat` to the default
-  output, started for that sound and gone when it has played; a recording's "what you heard"
-  there is the output device's own monitor, which the shutter cannot be kept out of, so **while
+  so a recording has none of it. On the Deck and other Linux it goes the same way into a stream
+  of the room's own to the default output, as the keyboard's click does (2026-12-24; a `pw-cat`
+  each before); a recording's "what you heard" there is the output device's own monitor, which the shutter cannot be kept out of, so **while
   the room is being recorded on Linux the shutter is not played** (the proper way would be the
   recorder taking its sound before the output rather than from its monitor).
 - The Mac's `sp_screenshot` is what the app's test modes call (`--selftest-*`, to take pictures
