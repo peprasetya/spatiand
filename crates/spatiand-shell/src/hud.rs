@@ -63,6 +63,9 @@ pub enum HudAction {
     /// see `AxisMap::from_mounting`. This entry is for hardware whose mounting nobody has
     /// measured yet, which is the only case left that needs it.
     Calibrate,
+    /// Measure the glasses' magnetometer, in the world: six slow head movements, after which the
+    /// room can hold its heading by it. See [`Hud::offer_compass`].
+    MeasureCompass,
     /// Save what the buddy is looking at, so a problem can be shown rather than described.
     Screenshot,
     /// Show the window in front of the buddy on the device's own screen, or stop showing it:
@@ -525,6 +528,31 @@ impl Hud {
         );
     }
 
+    /// Offer the measurement that stops the room turning by itself, after the calibration's row:
+    /// the other half minute of head movements, and as seldom. For glasses with a magnetometer,
+    /// which show it only once their first samples are in, so the settings may be open by then --
+    /// the cursor stays on the row it was on.
+    ///
+    /// The label is what it is for, not what it does: nobody whose room turns is looking for a
+    /// magnetometer.
+    pub fn offer_compass(&mut self) {
+        if self.items.iter().any(|i| i.action == HudAction::MeasureCompass) {
+            return;
+        }
+        let at = self.items.iter().position(|i| i.action == HudAction::Calibrate).map_or(self.items.len(), |i| i + 1);
+        self.items.insert(
+            at,
+            HudItem {
+                label: "Stop the room turning",
+                detail: "If it drifts round by itself: six slow head movements, about half a minute",
+                action: HudAction::MeasureCompass,
+            },
+        );
+        if at <= self.cursor {
+            self.cursor += 1;
+        }
+    }
+
     /// What the sound devices' list shows: each device's name, whether it is a microphone, and
     /// whether it is the one in use. Outputs first, as given.
     pub fn set_audio(&mut self, devices: &[(String, bool, bool)]) {
@@ -862,6 +890,39 @@ mod tests {
         assert_eq!(labels[at - 1], "Windows");
         assert_eq!(labels[at + 1], "Look and feel");
         assert_eq!(labels.iter().filter(|l| **l == "Sound devices").count(), 1);
+    }
+
+    #[test]
+    fn stopping_the_room_turning_sits_under_the_calibration_once_offered() {
+        // Not there until the glasses have a magnetometer: a row that can only refuse is worse
+        // than none.
+        assert!(Hud::default().items().iter().all(|i| i.action != HudAction::MeasureCompass));
+        for calibrated in [false, true] {
+            let mut hud = Hud::with_calibration(DesktopPanels::ALL, calibrated);
+            let rows = hud.items().len();
+            hud.offer_compass();
+            hud.offer_compass();
+            assert_eq!(hud.items().len(), rows + 1, "once, however often it is offered");
+            let at = hud.items().iter().position(|i| i.action == HudAction::MeasureCompass).unwrap();
+            assert_eq!(hud.items()[at].label, "Stop the room turning");
+            assert_eq!(hud.items()[at - 1].action, HudAction::Calibrate);
+            // Leaving stays where muscle memory has it, and the first two rows as they were.
+            assert_eq!(hud.items().last().unwrap().action, HudAction::ReturnToDesktop);
+            assert_eq!(hud.items()[0].action, HudAction::Recentre);
+        }
+    }
+
+    #[test]
+    fn a_row_offered_while_the_settings_are_open_leaves_the_cursor_on_its_own() {
+        for calibrated in [false, true] {
+            for down in 0..Hud::with_calibration(DesktopPanels::ALL, calibrated).items().len() {
+                let mut hud = Hud::with_calibration(DesktopPanels::ALL, calibrated);
+                hud.select(down);
+                let before = hud.activate();
+                hud.offer_compass();
+                assert_eq!(hud.activate(), before);
+            }
+        }
     }
 
     #[test]

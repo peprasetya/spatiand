@@ -347,6 +347,11 @@ impl Shell {
         self.hud.offer_audio();
     }
 
+    /// Offer the measurement that stops the room turning by itself; see [`Hud::offer_compass`].
+    pub fn offer_compass(&mut self) {
+        self.hud.offer_compass();
+    }
+
     /// Say what sound devices there are; see [`Hud::set_audio`].
     pub fn set_audio(&mut self, devices: &[(String, bool, bool)]) {
         self.audio.set_audio(devices);
