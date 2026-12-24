@@ -1331,7 +1331,9 @@ impl Spatiand {
     }
 
     /// Whether a window is put away in the room: hidden itself, or the inside of a place in a
-    /// window that is (as far up as places go inside places).
+    /// window that is (as far up as places go inside places) -- or of a place that is not shown:
+    /// one of no size, as SpatiLoupe makes the PDF's while its carousel slides, or one whose
+    /// rectangle its holder has yet to commit. Neither is drawn ([`crate::embed::guests_of`]).
     fn put_away(&self, window: &smithay::desktop::Window) -> bool {
         use smithay::wayland::seat::WaylandFocus;
         if self.layout.is_hidden(window) {
@@ -1340,6 +1342,9 @@ impl Spatiand {
         let mut inside = window.wl_surface().map(|s| s.into_owned());
         for _ in 0..PLACES_DEEP {
             let Some(host) = inside.as_ref().and_then(|s| crate::embed::host_of(self, s)) else { return false };
+            if !inside.as_ref().is_some_and(|s| crate::embed::place_shows(self, s)) {
+                return true;
+            }
             let Some(holder) = self.space.elements().find(|w| w.wl_surface().is_some_and(|s| *s == host)) else { return false };
             if self.layout.is_hidden(holder) {
                 return true;
@@ -3299,6 +3304,48 @@ mod away_tests {
         room.state.show_window(&window);
         turn(&mut room, &mut late);
         assert_eq!(late.seen.configures.last(), Some(&false));
+    }
+
+    #[test]
+    fn a_window_inside_a_place_of_no_size_is_away_until_the_place_has_one() {
+        // SpatiLoupe hides the PDF's place with a rectangle of no size while its carousel
+        // slides: SpatiMesh's page inside drew on into it, unseen.
+        let mut room = room();
+        let mut holder = Client::new(&mut room);
+        let (surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut holder, 6);
+        let (embed, token) = place(&mut room, &mut holder, &surface);
+        let mut guest = Client::new(&mut room);
+        let _inside = guest_in(&mut room, &mut guest, &token);
+        assert_eq!(guest.seen.configures, [false], "inside a place on show: not away");
+        embed.set_rect(0, 0, 0, 0);
+        surface.commit();
+        turn(&mut room, &mut holder);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.last(), Some(&true), "its place has no size: away");
+        // The holder drawing again with the place still of no size says nothing more.
+        let told = guest.seen.configures.len();
+        holder.draw(&surface);
+        turn(&mut room, &mut holder);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.len(), told);
+        embed.set_rect(0, 0, 4, 4);
+        surface.commit();
+        turn(&mut room, &mut holder);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.last(), Some(&false), "its place has a size again: shown");
+        // With its holder put away, a place given a size keeps it away.
+        room.state.hide_window(&window);
+        embed.set_rect(0, 0, 0, 0);
+        surface.commit();
+        turn(&mut room, &mut holder);
+        embed.set_rect(0, 0, 4, 4);
+        surface.commit();
+        turn(&mut room, &mut holder);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.last(), Some(&true), "its holder is away");
+        room.state.show_window(&window);
+        turn(&mut room, &mut guest);
+        assert_eq!(guest.seen.configures.last(), Some(&false));
     }
 
     /// The keyboard given to `window`, as a focus change tells the windows which is active

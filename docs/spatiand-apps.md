@@ -2062,7 +2062,8 @@ keeps it: `App::embed`, `set_embed_rect`, `App::commit`, then `App::show_page(pl
 folder is gone back to, or SpatiMesh is asked again: one page to a place. SpatiMesh is asked only once the
 PDF has stayed the one looked at for 0.3 s, at rest: one slid past on the way to another starts nothing.
 While the carousel takes the PDF away or brings it, the place is hidden (a rectangle of no size keeps its
-window) and the PDF's tile slides as any file's does. A place let go of before SpatiMesh's window came
+window, which the room tells it is away meanwhile, as a window put away: `embed::committed`) and the PDF's
+tile slides as any file's does. A place let go of before SpatiMesh's window came
 into it is closed at once: the room asks a window that comes later naming a place taken away to close as
 it arrives, never shown (`spatiand_xr_embed_v1`, 2026-11-27 -- until then SpatiLoupe kept such a place
 hidden for up to two minutes to close the window with it, a workaround now gone). `EmbedAttached`,

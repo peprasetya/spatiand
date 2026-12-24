@@ -460,7 +460,8 @@ by SpatiMesh's viewer"; `tools/spatiloupe-pdf-e2e.py`); a SpatiMesh without this
 ones until the 159 build -- takes no notice of `--spatiand-embed` and opens the PDF in a window of its own,
 which SpatiLoupe, its place still empty after 10 s, leaves be and says so. **Put away with its holder**
 (2026-12-23): the window in a place is told xdg-shell's `suspended` with the window it is in, and that it is
-shown again with it (`Spatiand::tell_away`), and draws again some 40 ms after. Chromium takes the state there --
+shown again with it (`Spatiand::tell_away`), and draws again some 40 ms after; and while its place has no size
+(SpatiLoupe's while its carousel slides) or no rectangle yet, as nothing of it is drawn then either (2026-12-24). Chromium takes the state there --
 `WaylandToplevelWindow::MaybeUpdateOcclusionState` -- but the page in a place's window stays visible
 (`document.visibilityState`, read over DevTools before, during and after): a page that moves drew on at a third
 of its pace while its holder was away, 97 pictures in 9.6 s (`tools/spatiloupe-pdf-e2e.py`, `awaypage`); a PDF,

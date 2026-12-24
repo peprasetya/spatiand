@@ -129,11 +129,16 @@ pub fn set_rect(state: &mut Spatiand, object: &SpatiandXrEmbedV1, rect: Rect) {
 /// said a place's token goes inside it (or comes out, given none).
 pub fn committed(state: &mut Spatiand, surface: &WlSurface, embedded: Option<String>) {
     let mut resized = Vec::new();
+    let mut shown_or_not = Vec::new();
     for slot in state.embeds.slots.iter_mut().filter(|s| s.host == *surface) {
         if let Some(rect) = slot.pending_rect.take() {
             if slot.rect != Some(rect) {
+                let showed = slot.rect.is_some_and(|r| r.shows());
                 slot.rect = Some(rect);
                 if let Some(guest) = slot.guest.clone() {
+                    if showed != rect.shows() {
+                        shown_or_not.push(guest.clone());
+                    }
                     resized.push((guest, rect));
                 }
             }
@@ -141,6 +146,15 @@ pub fn committed(state: &mut Spatiand, surface: &WlSurface, embedded: Option<Str
     }
     for (guest, rect) in resized {
         size_guest(state, &guest, rect);
+    }
+    // **A place of no size is a place put away** (`Spatiand::tell_away`): SpatiLoupe hides the
+    // PDF's place so while its carousel slides, and SpatiMesh's page drew and played on into a
+    // place nobody saw. Told it is away as the place loses its size, and that it is shown, so
+    // that it draws at once, as the place has one again.
+    for guest in shown_or_not {
+        if let Some(window) = window_of(state, &guest) {
+            state.tell_away(&window);
+        }
     }
     match embedded.as_deref() {
         Some("") => come_out(state, surface),
@@ -435,6 +449,12 @@ pub fn with_insides(host: Option<&str>, insides: &[String]) -> String {
         }
     }
     said.to_string()
+}
+
+/// Whether the place a window is inside is shown: it has a rectangle in effect, of some size,
+/// as [`guests_of`] draws it.
+pub fn place_shows(state: &Spatiand, guest: &WlSurface) -> bool {
+    state.embeds.slots.iter().any(|s| s.guest.as_ref() == Some(guest) && s.rect.is_some_and(|r| r.shows()))
 }
 
 /// The host of the window inside a place.
