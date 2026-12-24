@@ -4,8 +4,13 @@
 # fresh: copy the real folder again, new browser profile. keep: both as the last run left them.
 T=/tmp/crt; C=/tmp/crt-config; P=/tmp/crt-keep
 mode=${1:-fresh}; secs=${2:-120}; shift 2
+# Not the Deck's session bus (tools/scratch_dir.py): started as a unit of the user's manager
+# (room.sh, skroom.sh), this script has the manager's DBUS_SESSION_BUS_ADDRESS, and the room and
+# the browser it starts spoke to the Deck's own session -- its notifications, media keys and
+# portals. Dropped here, for all of them; their runtime folder is their own ($T), where no bus is.
+unset DBUS_SESSION_BUS_ADDRESS
 if [ "$mode" = fresh ]; then rm -rf $C $P; cp -a ~/.config/spatiand $C; mkdir -p $P; fi
-rm -rf $T; mkdir -p $T
+rm -rf $T; mkdir -p -m 700 $T
 : > /tmp/crt-chrome.log
 cd /home/deck/spatiand
 export SPATIAND_APPS_CONFIG=$C

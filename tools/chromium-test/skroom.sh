@@ -6,6 +6,8 @@ T=/tmp/crt; C=/tmp/crt-config; P=/tmp/crt-keep
 pkill -f "[e]xamples/soft-service" ; pkill -f "[p]ython3 -m http.server 18765"; pkill -f "[r]ange-server" ; sleep 0.5
 cat > /tmp/sk-run.sh <<E
 #!/bin/bash
+# (Nor the fake service and the page server: no session bus for anything the test starts.)
+unset DBUS_SESSION_BUS_ADDRESS
 mkdir -p /tmp/crt-sk
 /home/deck/spatiand/target/release/examples/soft-service /tmp/crt-sk /tmp/crt-sk/sock > /tmp/crt-sk/log 2>&1 &
 cd /tmp/crt-skpages && python3 -m http.server 18765 --bind 127.0.0.1 > /tmp/crt-sk/http.log 2>&1 &

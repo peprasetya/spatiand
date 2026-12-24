@@ -15,6 +15,16 @@ Copy `crsync.sh` to `~`, the others to `/tmp`, and `pages/` to `/tmp/crt-skpages
 
 `STEPS` is the room's `SPATIAND_STEPS`: `wait:9;click:0.2,0.37;type:abc;key:28`.
 
+Nothing the test room starts has the Deck's session bus: `crsync.sh` drops `DBUS_SESSION_BUS_ADDRESS`, which a
+unit of the user's manager has, and gives the room and the browser a runtime folder of their own (`/tmp/crt`). To
+see it, while a room runs:
+
+    for p in $(pgrep -f 'user-data-dir=/tmp/crt-keep') $(pgrep -f target/release/spatiand); do
+      tr '\0' '\n' < /proc/$p/environ | grep -E '^(DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)='; done
+
+which prints `XDG_RUNTIME_DIR=/tmp/crt` for each and no bus; and `busctl --user list | grep -i chrom` lists no
+test browser on the Deck's bus.
+
 Things that cost time:
 
 * Start the room through `room.sh`, not `nohup` or `setsid`: the session's end kills everything else, and a browser
