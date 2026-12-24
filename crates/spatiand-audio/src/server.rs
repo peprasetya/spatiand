@@ -376,7 +376,15 @@ impl Track {
         let mut properties = vec![("node.name", "spatiand.recording"), ("media.name", "Spatiand recording"), ("node.latency", "960/48000")];
         match recorded {
             Recorded::Heard => properties.push(("stream.capture.sink", "true")),
-            Recorded::Sink(sink) => properties.extend([("stream.capture.sink", "true"), ("target.object", sink), ("node.dont-fallback", "true")]),
+            // This one alone: for as long as it is not there nothing is recorded, and what the session manager says of
+            // where the stream should go -- as it does of one whose own target is the default output -- is not heard.
+            Recorded::Sink(sink) => properties.extend([
+                ("stream.capture.sink", "true"),
+                ("target.object", sink),
+                ("node.dont-move", "true"),
+                ("node.dont-fallback", "true"),
+                ("node.linger", "true"),
+            ]),
             Recorded::Microphone => {}
         }
         let wish = Wish { name: "Spatiand recording", properties: &properties, rate: 48_000, positions: &positions(layout) };
@@ -1177,6 +1185,45 @@ mod tests {
             assert!(std::time::Instant::now() < end, "it is still held");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// A session manager has a stream that was joined to the default output, by its own wish, follow the default one from
+    /// then on; and one that would have no other than its own it ended for that.
+    #[test]
+    fn a_windows_sound_is_recorded_where_its_sink_is_the_default_output_and_where_it_comes_later() {
+        let Some(made) = PipeWire::managed() else { return };
+        let client = Arc::new(Client::start(made.options()).expect("a thread"));
+        let tone = |name: &'static str, into: &'static str| {
+            let properties = [("node.name", name), ("target.object", into)];
+            client.plays(&Wish { name, properties: &properties, rate: 48_000, positions: &positions(Layout::Stereo) }, |out: &mut [f32]| out.fill(0.25), |_| {})
+        };
+        let recorded = |ring: &Ring, what: &str| {
+            let end = std::time::Instant::now() + LONG;
+            let (mut frames, mut whole) = (vec![0.0; 960], 0);
+            while whole < 24_000 {
+                assert!(std::time::Instant::now() < end, "{what}: {whole} frames are recorded");
+                if ring.available() < frames.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                ring.read(&mut frames);
+                whole = if frames.iter().all(|sample| *sample == 0.25) { whole + 480 } else { 0 };
+            }
+        };
+        let ring = || Arc::new(Ring::of(96_000, 2));
+        // There is one output, which is the default therefore.
+        let _tone = tone("tone", "speaker");
+        let (of_default, of_later) = (ring(), ring());
+        let _default = Track::over(client.clone(), Recorded::Sink("speaker"), 2, of_default.clone()).expect("a track");
+        recorded(&of_default, "of the default output");
+        // One that is not there yet, as when PipeWire has just been started again.
+        let _later = Track::over(client.clone(), Recorded::Sink("later"), 2, of_later.clone()).expect("a track");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(of_later.available(), 0, "it hears another output");
+        let sink = [("media.class", "Audio/Sink"), ("node.name", "later")];
+        let _sink = client.records(&Wish { name: "later", properties: &sink, rate: 48_000, positions: &positions(Layout::Stereo) }, |_: &[f32]| {}, |_| {});
+        let _tone = tone("another tone", "later");
+        recorded(&of_later, "of one that came later");
     }
 
     /// How loud each piece of a sound is that something was heard in, by what is heard of the cues, with silence between.
