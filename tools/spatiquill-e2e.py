@@ -111,11 +111,18 @@ def main():
         }
         for script, text in scripts.items():
             open(os.path.join(home, script), "w").write(text)
+        # The shell says it has begun: what is typed before it is (the window's first picture
+        # comes before the shell under it) was lost on a busy machine (2026-12-23: the room typed
+        # 3 s after the first picture, and that came 6 s late). The steps wait for it
+        # (`waitfor:~/...`), not for a time.
+        open(os.path.join(home, ".bashrc"), "w").write("touch ~/.shell-began\n")
         return home
 
     def run(name, steps, during=None, environment=None):
         """One run of the room with SpatiQuill; `during(log, runtime)` runs beside it."""
         home = home_of(name)
+        # (A file the room waits for is named from the case's home: `waitfor:~/.shell-began`.)
+        steps = [f"waitfor:{home}/{s[len('waitfor:~/'):]}" if s.startswith("waitfor:~/") else s for s in steps]
         runtime = tempfile.mkdtemp(prefix="spq-", dir="/tmp")
         launcher = os.path.join(work, f"{name}.sh")
         open(launcher, "w").write(f'#!/bin/sh\nexec "{quill}"\n')
@@ -137,6 +144,8 @@ def main():
             "SPATIAND_SNAPSHOT": os.path.join(out, f"{name}.png"),
             "SPATIAND_SNAPSHOT_MODE": "flat",
             "SPATIAND_CLIENT": launcher,
+            # (How long its first picture may take at the most: the steps begin when it comes.)
+            "SPATIAND_CLIENT_WAIT": "30",
             "SPATIAND_HMD": "null",
             "SPATIAND_INPUT": "off",
             "SPATIAND_STEPS": ";".join(steps),
@@ -171,10 +180,12 @@ def main():
                     said.append({"text": line})
         return said
 
-    start = ["wait:4", "window:SpatiQuill", "click:0.5,0.5", "wait:1"]
+    # (The room's steps begin once SpatiQuill's window has drawn; the shell in it, a moment or
+    # several later.)
+    start = ["waitfor:~/.shell-began", "wait:1", "window:SpatiQuill", "click:0.5,0.5", "wait:1"]
 
     if want("typed"):
-        run("typed", start + ["type:echo typed-$((6*7))", ENTER, "wait:2", "describe", "wait:1", f"dump:{os.path.join(out, 'typed-quill.png')}",
+        run("typed", start + ["type:echo typed-$((6*7)) && touch .typed", ENTER, "waitfor:~/.typed", "wait:1", "describe", "wait:1", f"dump:{os.path.join(out, 'typed-quill.png')}",
                               "type:cd Projects", ENTER, "wait:2", "describe", "wait:1"])
     if want("title"):
         run("title", start + ["type:sh title.sh", ENTER, "wait:3", "type:echo after-$((1+1))", ENTER, "wait:2", "describe", "wait:1",

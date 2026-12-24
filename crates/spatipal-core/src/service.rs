@@ -2367,12 +2367,25 @@ mod tests {
 
     /// **A router that is slow does not keep the request** (round 3 of the review of 2026-12-22):
     /// its four seconds over, the request stays where it was asked and is answered then.
+    ///
+    /// **By what happens, not by the clock** (2026-12-24): the router answers only when the test
+    /// lets it, after the answer -- so an answer at all is one that did not wait for it (a turn
+    /// that waited would be silent past `until`'s ten seconds) -- and nothing is told before its
+    /// time is over. It was "answered within 6 s", and loaded machines answered in 6.1 to 9.4 s.
+    /// Timed (2026-12-24, at loads of 9 to 22): the turn goes on 4.02 to 4.09 s after it was
+    /// asked, when the router's own request gives up (`topics`, 4 s), never at its answer; one of
+    /// those failures, 6.1 s, was before the stand-in's answer at 7 s could have come at all.
     #[test]
     fn a_slow_router_leaves_the_request_where_it_was_asked_on_time() {
         let rig = Rig::start("host");
         let service = rig.service.clone();
-        let (server, _) = stand_in_replies(|body| match router_asked(body) {
-            Some(_) => router_says(7000, "new: Never heard"),
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let (server, heard) = stand_in_replies(move |body| match router_asked(body) {
+            Some(_) => {
+                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                router_says(0, "new: Never heard")
+            }
             None => Reply::Events(vec![(0, words("Ten past nine."))]),
         });
         let deck = Device::attach(&service, "deck");
@@ -2382,7 +2395,9 @@ mod tests {
         assert!(deck.told_within(Duration::from_millis(3500)).is_none(), "told before the router's time was over");
         assert_eq!(deck.done(), "Ten past nine.");
         let took = began.elapsed();
-        assert!(took < Duration::from_secs(6), "answered {took:?} after it was asked");
+        let router = heard.lock().unwrap().iter().find(|h| router_asked(&h.body).is_some()).map(|h| h.done);
+        assert_eq!(router, Some(false), "the router was not asked, or had answered before the turn was done ({took:?})");
+        let _ = release.send(());
         assert_eq!(Chat::load(&chat.id).unwrap().said.len(), 2);
     }
 
