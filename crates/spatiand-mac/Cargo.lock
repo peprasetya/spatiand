@@ -3247,6 +3247,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "spatiand-ai",
+ "spatiand-sync",
  "spatiand-voice",
 ]
 
@@ -3255,7 +3256,6 @@ name = "spatipal-host"
 version = "0.1.0"
 dependencies = [
  "log",
- "notify",
  "serde_json",
  "spatiand-ai",
  "spatiand-stream",

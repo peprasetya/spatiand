@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::bus::Folders;
+use crate::folders::Folders;
 use crate::notifications::{self, Target};
 use crate::whose;
 
@@ -204,14 +204,18 @@ impl Displays {
             }
             watched
         };
-        self.watched = Folders::new()
-            .map(watch)
-            .map_err(|e| {
+        self.watched = match Folders::new() {
+            Ok(folders) => {
+                self.said = false;
+                Some(watch(folders))
+            }
+            Err(e) => {
                 if !std::mem::replace(&mut self.said, true) {
-                    log::warn!("a desktop's display that is new will not be told of here ({e}): it is only looked for as something else happens");
+                    log::warn!("a desktop's display that is new is not told of here ({e}): it is looked for, and that asked for again, as something else happens");
                 }
-            })
-            .ok();
+                None
+            }
+        };
     }
 
     /// **A display that is a desktop's**, if there is one now.

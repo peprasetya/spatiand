@@ -2520,6 +2520,47 @@ def inside(work, folder, run, only):
               (took, done_, open(log).read()[-900:]))
         rig.stop(host)
         buses.stop()
+        # With none of the system's watches left (128 of them, for all that an account runs): as far as this host is
+        # told, while a file is there. (Not by using them up: they are this account's own.)
+        used_up, none_left = os.path.join(rig.work, "used-up"), os.path.join(rig.work, "none-left.so")
+        subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-o", none_left, "-"], check=True, text=True, input="""
+            #include <errno.h>
+            #include <stdlib.h>
+            #include <sys/syscall.h>
+            #include <unistd.h>
+            int inotify_init1(int flags) {
+                if (access(getenv("SPATIAND_USED_UP"), F_OK) == 0) { errno = EMFILE; return -1; }
+                return syscall(SYS_inotify_init1, flags);
+            }""")
+        lacking = {"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/run/user/%d/nowhere" % rig.uid, "LD_PRELOAD": none_left, "SPATIAND_USED_UP": used_up}
+        instances = lambda host: sum("inotify" in os.readlink(e.path) for e in os.scandir("/proc/%d/fd" % host.pid) if os.path.islink(e.path))
+        buses = Buses(rig, runtime("watches"), theirs=False)
+        host, log = rig.other_host("watches", buses, lacking)
+        took = [buses.until_owned_by(host.pid)]
+        at_rest = instances(host)
+        open(used_up, "w").close()
+        for _ in range(2):
+            rig.stop(buses.procs["bus"])
+            time.sleep(0.3)
+            buses.start("bus")
+            took.append(buses.until_owned_by(host.pid))
+        check("a host at rest holds three of the 128 watches an account has (the settings', the portal's, PipeWire's); with none left, the session bus is restarted twice -> it has the name there each time, at once",
+              at_rest == 3 and all(t is not None and t < 1 for t in took), (at_rest, took, open(log).read()[-900:]))
+        rig.stop(host)
+        buses.stop()
+        buses = Buses(rig, runtime("watchless"), theirs=False, there=False)
+        host, log = rig.other_host("watchless", buses, lacking)
+        time.sleep(1)
+        none, stretches = instances(host), sleeps(host, 4)
+        os.remove(used_up)
+        rig.wait_log(log, "a bus's coming back is told of here again", 10, "the host's word that it has a watch")
+        buses.start("bus")
+        took = buses.until_owned_by(host.pid)
+        check("a host that starts with none left, and no session bus -> it says so and the portal's thread sleeps on; once there are some, and then the bus -> it has the name there, at once",
+              none == 0 and "a bus's coming back is not told of here" in open(log).read() and slept_on(stretches) and took is not None and took < 1,
+              (none, stretches, took, open(log).read()[-900:]))
+        rig.stop(host)
+        buses.stop()
         # Thrown off the bus, which goes on. (The host comes to it by way of the rig.)
         buses = Buses(rig, runtime("cut"))
         buses.say(session="52")

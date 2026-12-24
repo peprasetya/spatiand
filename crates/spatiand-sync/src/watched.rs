@@ -94,6 +94,41 @@ impl Watched {
     }
 }
 
+/// What is told of a change ([`on_change`]).
+type Hears = dyn Fn(Option<&Path>) + Send + Sync;
+
+/// Everybody who is told, each by its number, with the folder it asked for.
+static HEARERS: Mutex<Vec<(u64, PathBuf, Arc<Hears>)>> = Mutex::new(Vec::new());
+
+/// Whoever asked is told for as long as this is there ([`on_change`]).
+pub struct Heard(u64);
+
+impl Drop for Heard {
+    fn drop(&mut self) {
+        HEARERS.lock().unwrap().retain(|(number, ..)| *number != self.0);
+    }
+}
+
+/// **Be told of each change in this folder**, on the watch's own thread: of what, by its path in the folder, or
+/// `None` where that is not known -- the watch lost track, or there is one (again) after a while without --
+/// and everything is to be looked at. By the one watch that this program has for its settings' sync and its roster, so
+/// that it costs none of the system's more; where there can be none yet, from when there is (the roster's thread asks).
+pub fn on_change(folder: &Path, heard: impl Fn(Option<&Path>) + Send + Sync + 'static) -> Heard {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    HEARERS.lock().unwrap().push((number, folder.to_path_buf(), Arc::new(heard)));
+    shared(folder);
+    Heard(number)
+}
+
+fn tell(folder: &Path, what: Option<&Path>) {
+    // (Not called under the lock: who is told may ask for something here.)
+    let theirs: Vec<Arc<Hears>> = HEARERS.lock().unwrap().iter().filter(|(_, f, _)| f == folder).map(|(.., heard)| heard.clone()).collect();
+    for heard in theirs {
+        heard(what);
+    }
+}
+
 /// The folder `folder` watched for this process, made if it is not yet or if the one there was has
 /// lost track. `None` where it cannot be watched -- it is not there, or the system's watches are all
 /// taken: said once in the log --, and then whoever asked looks for themselves, as before, and asks
@@ -107,6 +142,8 @@ pub(crate) fn shared(folder: &Path) -> Option<Arc<Watched>> {
     }
     let watched = Arc::new(watch(folder)?);
     all.push((folder.to_path_buf(), watched.clone()));
+    drop(all);
+    tell(folder, None);
     Some(watched)
 }
 
@@ -117,6 +154,7 @@ fn watch(folder: &Path) -> Option<Watched> {
     let roots: Vec<PathBuf> = [Some(folder.to_path_buf()), std::fs::canonicalize(folder).ok()].into_iter().flatten().collect();
     let rosters: Vec<PathBuf> = roots.iter().map(|r| r.join("roster")).collect();
     let told = counts.clone();
+    let of = folder.to_path_buf();
     let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
     let watcher = notify::RecommendedWatcher::new(
         move |event: notify::Result<notify::Event>| match &event {
@@ -125,21 +163,32 @@ fn watch(folder: &Path) -> Option<Watched> {
             Ok(event) if event.need_rescan() || event.paths.is_empty() => {
                 told.any.fetch_add(1, Ordering::SeqCst);
                 told.roster_changed();
+                tell(&of, None);
             }
             Ok(event) => {
                 // The folder itself removed or moved away: nothing more will be told of it.
                 let gone = matches!(event.kind, notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)));
                 if gone && event.paths.iter().any(|p| roots.contains(p)) {
                     told.lose();
+                    tell(&of, None);
                     return;
                 }
                 told.any.fetch_add(1, Ordering::SeqCst);
                 if event.paths.iter().any(|p| rosters.iter().any(|r| p.starts_with(r))) {
                     told.roster_changed();
                 }
+                // (A file only opened or closed is none; it is not asked for, and one told anyway is let go.)
+                if !matches!(event.kind, notify::EventKind::Access(_)) {
+                    for path in &event.paths {
+                        tell(&of, roots.iter().find_map(|root| path.strip_prefix(root).ok()));
+                    }
+                }
             }
             // Events lost, or the watch broken: made again by the next to ask.
-            Err(_) => told.lose(),
+            Err(_) => {
+                told.lose();
+                tell(&of, None);
+            }
         },
         config,
     )

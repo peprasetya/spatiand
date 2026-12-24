@@ -1904,6 +1904,12 @@ impl Portal {
         self.says.say(Word::Look);
     }
 
+    /// The same, for whoever hears elsewhere of a reason to.
+    pub fn to_look(&self) -> impl Fn() + Send + Sync + 'static {
+        let says = self.says.clone();
+        move || says.say(Word::Look)
+    }
+
     /// The host ends: nothing that is asked for is opened any more, and whoever waits is told so, from now on.
     pub fn end(&mut self) {
         self.told.get_or_insert_with(Instant::now);

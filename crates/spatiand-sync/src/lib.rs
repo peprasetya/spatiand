@@ -26,6 +26,7 @@
 
 pub mod roster;
 mod watched;
+pub use watched::{on_change, Heard};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -1937,6 +1938,26 @@ pub(crate) mod tests {
             assert!(!matches!(&reply, ConfigSync::Want { paths } if paths.contains(&"reel.json".to_string())), "asked for again");
         }
         assert!(!dir.join("apps/reel.json").exists());
+    }
+
+    /// **Who else has to know of the settings' changes hears of them by the sync's own watch**: what, by its path; and
+    /// nothing any more once it has let go.
+    #[test]
+    fn a_change_is_told_to_whoever_asked_by_the_one_watch() {
+        let dir = Dir::fresh("spatiand-sync", "on-change");
+        std::fs::create_dir_all(dir.join("apps/assistant")).unwrap();
+        let _sync = Sync::open_with(dir.join("apps"), dir.join("local"), true);
+        let (tell, told) = std::sync::mpsc::channel();
+        let heard = on_change(&dir.join("apps"), move |what| {
+            let _ = tell.send(what.map(Path::to_path_buf));
+        });
+        std::fs::write(dir.join("apps/assistant/reminders.json"), "[]").unwrap();
+        let within = std::time::Duration::from_secs(5);
+        while told.recv_timeout(within).expect("it was told") != Some(PathBuf::from("assistant/reminders.json")) {}
+        drop(heard);
+        while told.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
+        std::fs::write(dir.join("apps/ai.json"), "{}").unwrap();
+        assert!(told.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "let go of");
     }
 
     /// A link that is let go of is told nothing more, and leaves nothing behind.

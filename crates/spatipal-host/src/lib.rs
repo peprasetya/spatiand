@@ -106,36 +106,27 @@ impl Minder {
         let m = minder.clone();
         std::thread::Builder::new().name("minder".into()).spawn(move || m.run(events)).map_err(|e| e.to_string())?;
         let (changed, changes) = std::sync::mpsc::channel::<()>();
-        // Told of changes only (`spatipal_core::watch::watcher`): a file or folder opened or read
-        // in the shared folder -- the roster read, the folders listed by the room and the host --
-        // woke this watcher's thread for each, some 12 times a second with nothing changing.
-        // A watch that lost track -- a rescan, an error -- is a change too: looked at again
-        // (`spatipal_core::watch::is_change`).
-        let watcher = spatipal_core::watch::watcher(move |event: notify::Result<notify::Event>| {
-            if spatipal_core::watch::is_change(&event) {
-                let _ = changed.send(());
-            }
-        });
+        // By the watch that the settings' sync has of it, which is told of changes only, never of a file opened
+        // or read; one that lost track is a change too. (This had one of its own: one more of the 128 that
+        // the system lets an account have, and where there was none left it heard of nothing here again.)
         let _ = std::fs::create_dir_all(shared);
-        match watcher.and_then(|mut w| notify::Watcher::watch(&mut w, shared, notify::RecursiveMode::Recursive).map(|_| w)) {
-            Ok(watcher) => {
-                let m = minder.clone();
-                std::thread::Builder::new()
-                    .name("minder-settings".into())
-                    .spawn(move || {
-                        let _watcher = watcher;
-                        while changes.recv().is_ok() {
-                            let first = Instant::now();
-                            while first.elapsed() < SETTLED_MOST && changes.recv_timeout(SETTLED).is_ok() {}
-                            m.say_settings();
-                            // The host chosen may be another now.
-                            m.settle();
-                        }
-                    })
-                    .map_err(|e| e.to_string())?;
-            }
-            Err(e) => log::warn!("side: {} cannot be watched ({e}): what changes here is said when another machine says its own", shared.display()),
-        }
+        let heard = spatiand_sync::on_change(shared, move |_| {
+            let _ = changed.send(());
+        });
+        let m = minder.clone();
+        std::thread::Builder::new()
+            .name("minder-settings".into())
+            .spawn(move || {
+                let _heard = heard;
+                while changes.recv().is_ok() {
+                    let first = Instant::now();
+                    while first.elapsed() < SETTLED_MOST && changes.recv_timeout(SETTLED).is_ok() {}
+                    m.say_settings();
+                    // The host chosen may be another now.
+                    m.settle();
+                }
+            })
+            .map_err(|e| e.to_string())?;
         log::info!("pal: this host keeps SpatiPal's session; side links at {}", minder.listening().map(|a| a.to_string()).unwrap_or_default());
         Ok(minder)
     }

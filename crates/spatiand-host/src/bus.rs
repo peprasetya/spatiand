@@ -26,16 +26,15 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::closing;
+use crate::folders::Folders;
 use crate::notifications::{authenticate, encode, Came, Conn, Header, Msg, Target, BUS, BUS_PATH, CALL, ERROR, NO_REPLY_EXPECTED, R, RETURN, SIGNAL, W};
 
 /// The longest message read whole, and the longest sent. The longest thing asked of this host is a link,
@@ -621,11 +620,13 @@ pub struct Door {
     /// How many were lost before it, one after the other.
     lost: u32,
     appearing: Option<Appearing>,
+    /// Nothing tells of it, though something should: the system has nothing left to tell by. Said once.
+    unheard: bool,
 }
 
 impl Door {
     pub fn new(connect: Connect, paths: Vec<PathBuf>, descriptors: bool, start: fn(&mut Bus, Option<Instant>) -> Result<(), Failed>) -> Door {
-        Door { connect, paths, descriptors, flooded: false, start, over: None, due: true, tried: Instant::now(), open: false, lost: 0, appearing: None }
+        Door { connect, paths, descriptors, flooded: false, start, over: None, due: true, tried: Instant::now(), open: false, lost: 0, appearing: None, unheard: false }
     }
 
     /// The way to whichever of these is there, with descriptors or without.
@@ -661,7 +662,7 @@ impl Door {
         self.due = false;
         self.tried = Instant::now();
         // Before the try, so that nothing falls between the two.
-        self.appearing = Appearing::at(&self.paths).map_err(|e| log::warn!("a bus's coming back will not be told of here ({e})")).ok().flatten();
+        self.be_told();
         let over = self.over.clone();
         let takes_them = self.descriptors && !self.flooded && !closing::behind();
         let opened = (self.connect)(takes_them, &|stream| wait_unless(over.as_deref(), &[], stream.as_raw_fd(), until)).map_err(Failed::Gone);
@@ -680,6 +681,20 @@ impl Door {
             Err(_) => self.has_lost_one(),
         }
         opened
+    }
+
+    /// Have the system tell of its socket. Whether it does.
+    fn be_told(&mut self) -> bool {
+        let appearing = Appearing::at(&self.paths);
+        let unheard = appearing.as_ref().err().map(io::Error::to_string);
+        match (&unheard, self.unheard) {
+            (Some(e), false) => log::warn!("a bus's coming back is not told of here ({e}): that is asked for again at whatever happens next"),
+            (None, true) => log::info!("a bus's coming back is told of here again"),
+            _ => {}
+        }
+        self.unheard = unheard.is_some();
+        self.appearing = appearing.ok().flatten();
+        self.appearing.is_some()
     }
 
     fn has_lost_one(&mut self) {
@@ -702,8 +717,14 @@ impl Door {
         self.appearing.as_ref().map(|appearing| appearing.folders.fd())
     }
 
-    /// Whether that has told: then there is a reason to try.
+    /// Whether that has told: then there is a reason to try. Asked at whatever wakes who has this: and so, where the
+    /// system had nothing to tell by, it is asked for that again, by no clock. (It tells nobody when it has.)
+    /// Once it does, what it did not tell of may have happened.
     pub fn listen(&mut self) -> bool {
+        if self.unheard && !self.open && self.be_told() {
+            self.knock();
+            return true;
+        }
         let told = self.appearing.as_ref().is_some_and(Appearing::told);
         if told {
             self.knock();
@@ -760,57 +781,11 @@ impl Appearing {
     }
 }
 
-/// **What happens in folders, as the system tells it** (inotify), for whoever sleeps to be woken by.
-pub struct Folders(File);
-
-impl Folders {
-    /// One of them is not there any more; or more has happened than was told.
-    pub const LOST_SIGHT: u32 = libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED | libc::IN_UNMOUNT | libc::IN_Q_OVERFLOW;
-
-    pub fn new() -> io::Result<Folders> {
-        // SAFETY: no memory is touched, and what comes of it is a new descriptor that nobody else has.
-        unsafe {
-            let inotify = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
-            if inotify < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Folders(File::from(OwnedFd::from_raw_fd(inotify))))
-        }
-    }
-
-    pub fn fd(&self) -> RawFd {
-        self.0.as_raw_fd()
-    }
-
-    /// Be told of these `events` in a folder, and of its own end. The number it is told of by, if there is
-    /// such a folder.
-    pub fn watch(&self, folder: &Path, events: u32) -> Option<i32> {
-        let at = CString::new(folder.as_os_str().as_bytes()).ok()?;
-        let events = events | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_ONLYDIR;
-        // SAFETY: a descriptor that this holds, and a text that ends, which is only read.
-        let number = unsafe { libc::inotify_add_watch(self.fd(), at.as_ptr(), events) };
-        (number >= 0).then_some(number)
-    }
-
-    /// What has happened, so much of it at a time: in which folder, what, and to which name there.
-    pub fn each(&self, mut told: impl FnMut(i32, u32, &OsStr)) {
-        let mut events = [0; 4096];
-        let read = (&self.0).read(&mut events).unwrap_or(0);
-        let mut left = &events[..read];
-        // The folder, what, a number that says nothing here, how long the name is, and the name.
-        while let Some((&head, rest)) = left.split_first_chunk::<16>() {
-            let number = |n: usize| u32::from_ne_bytes([head[4 * n], head[4 * n + 1], head[4 * n + 2], head[4 * n + 3]]);
-            let (name, others) = rest.split_at(rest.len().min(number(3) as usize));
-            told(number(0) as i32, number(1), OsStr::from_bytes(name.split(|b| *b == 0).next().unwrap_or_default()));
-            left = others;
-        }
-    }
-}
-
 /// The other end of a [`Bus`], for a test to play.
 #[cfg(test)]
 pub mod played {
     use super::*;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::net::UnixListener;
 
     /// A connection that has said its hello, and is `:1.1`, and the bus.
@@ -909,7 +884,7 @@ pub mod played {
     pub struct Starting(OwnedFd);
 
     impl Starting {
-        pub fn new(at: &Path) -> Starting {
+        pub fn new(at: &std::path::Path) -> Starting {
             // SAFETY: an address is made of numbers alone, for each of which zero will do; and it is read for as
             // long as it is, a new descriptor that nobody else has beside it.
             unsafe {

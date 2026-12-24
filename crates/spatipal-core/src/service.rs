@@ -1577,13 +1577,16 @@ impl Service {
     /// longer** ([`State::voice_due`]): woken as something begins to wait, it sleeps until then, once.
     fn remind(&self, looks: Receiver<()>) {
         let look = self.look.clone();
-        let mut folders = crate::watch::Folders::new(move || {
-            let _ = look.send(());
-        });
         // The folder is there to be watched: on a host that has kept nothing yet it was not,
         // and what another machine then put in it went unseen.
         let _ = std::fs::create_dir_all(store::folder());
-        folders.watch_only(vec![store::folder()]);
+        // By the watch that the settings' sync has of the shared folder, in which it is: of what is in this one
+        // itself, not in the chats' folder below it.
+        let _heard = spatiand_sync::on_change(&store::shared(), move |what| {
+            if what.is_none_or(|what| what.parent() == Some(std::path::Path::new("assistant"))) {
+                let _ = look.send(());
+            }
+        });
         let mut next: Option<u64> = None;
         loop {
             let due_at = next.map(|due| Instant::now() + Duration::from_secs(due.saturating_sub(store::now())));

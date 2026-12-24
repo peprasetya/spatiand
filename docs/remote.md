@@ -2108,6 +2108,16 @@ at once; and nothing was opened for a device that says no more than that it open
 with programs built before this on either side: an older host opened such a link nowhere, as it
 had, and so did a newer one for an older room; nothing else changed.
 
+**The system's watches** -- 2026-12-25. An account has 128 inotify instances for all its programs, and one that is
+free again is told to nobody. A host had six: the shared settings watched three times over (the sync's, SpatiPal's
+links', its reminders'), the displays, and one for each bus while that was away, made just then; when there was none
+to be had the bus was not heard to come back until something else had the host look. It has three now, made at its
+start and kept: the settings' (`spatiand_sync::on_change`), the portal's (`crates/spatiand-host/src/folders.rs`) and
+PipeWire's (`spatiand-pipewire`). A room has one, the settings', and PipeWire's. A host that starts when there are
+none says so and asks again at whatever wakes the portal's thread, and as the settings get theirs, for which the
+roster asks every two seconds while it is without. (Measured in the links rig, with the limit played by a
+library in the host's way: the bus restarted twice with none left was not heard of before, and is at once now.)
+
 ## A window put away in the room costs its host nothing -- 2026-12-24
 
 A host's window that the buddy has put away -- hidden from the window list, behind a page's WebXR

@@ -5397,7 +5397,6 @@ name = "spatipal-host"
 version = "0.1.0"
 dependencies = [
  "log",
- "notify",
  "serde_json",
  "spatiand-ai",
  "spatiand-stream",

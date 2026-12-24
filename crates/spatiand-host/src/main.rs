@@ -34,6 +34,7 @@ mod compose;
 mod control;
 mod displays;
 mod encode;
+mod folders;
 mod input;
 mod links;
 mod menus;
@@ -588,6 +589,16 @@ fn run_host(
     // Both where no desktop is logged in to answer them, for which this watches. From before the first
     // application starts.
     let mut portal = net.as_ref().and_then(|_| portal::Portal::start(host.links.is_some()));
+    // Where the system had no watch left for this account (`folders`), it tells nobody when it has one again. But one
+    // that the settings' sync has got after all says so.
+    let _watches_again = portal.as_ref().map(|portal| {
+        let look = portal.to_look();
+        spatiand_sync::on_change(&spatiand_sync::default_folders().0, move |what| {
+            if what.is_none() {
+                look();
+            }
+        })
+    });
     // Watches the audio graph: it puts an application's sound in the right sink even when the
     // application picked its own device, and notices when one of them wants a microphone. Not on
     // a machine that shows no applications, as below.
