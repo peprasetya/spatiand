@@ -32,15 +32,27 @@ mod device;
 /// Nothing: for the tests, which run on Linux and ask for the sound themselves.
 #[cfg(target_os = "linux")]
 mod device {
+    use std::sync::atomic::{AtomicBool, Ordering};
     pub const NAME: &str = "nothing";
+    /// Whether the output stands still, for the tests to see.
+    pub static RESTS: AtomicBool = AtomicBool::new(false);
     pub struct Output;
     impl Output {
         pub fn xruns(&self) -> i32 {
             0
         }
+        pub fn pause(&self) -> bool {
+            RESTS.store(true, Ordering::SeqCst);
+            true
+        }
+        pub fn resume(&self) -> bool {
+            RESTS.store(false, Ordering::SeqCst);
+            true
+        }
     }
     pub fn open_output(_rate: u32, _device: i32) -> Option<Output> {
-        None
+        RESTS.store(false, Ordering::SeqCst);
+        Some(Output)
     }
     pub struct Capture;
 }
@@ -225,6 +237,7 @@ impl Player {
             }
         };
         self.playing.queue.write(&output, bed.as_deref());
+        wanted();
         // It may have closed since: see [`Window::closes`].
         fence(Ordering::SeqCst);
         if window.is_some_and(|window| window.closed.load(Ordering::Relaxed)) {
@@ -429,6 +442,7 @@ fn front_pair(stereo: &[f32], bed: &mut [f32]) {
 /// Copy what the output plays, stereo at the engine's rate, into `into` from now on, or stop.
 pub fn record_heard(into: Option<Arc<Ring>>) {
     *shared().heard.lock().unwrap() = into;
+    wanted();
 }
 
 /// Copy what one window's slot plays -- stereo at the engine's rate, placed where the window
@@ -436,6 +450,7 @@ pub fn record_heard(into: Option<Arc<Ring>>) {
 /// a recording of that window alone. Silence while nothing plays in it.
 pub fn record_slot(into: Option<(Slot, Arc<Ring>)>) {
     *shared().one.lock().unwrap() = into;
+    wanted();
 }
 
 /// A short sound of the session's own, mono 16-bit at the engine's rate, played at once and
@@ -451,6 +466,7 @@ pub fn cue(pcm: &[i16]) {
         })
         .collect();
     shared().cues.write(&stereo);
+    wanted();
 }
 
 /// A short sound of the session's own that a recording is not to have -- the shutter, heard as a
@@ -465,6 +481,7 @@ pub fn cue_unrecorded(pcm: &[i16]) {
         })
         .collect();
     shared().cues_unrecorded.write(&stereo);
+    wanted();
 }
 
 /// Play to this audio device from now on -- the platform's own id for it -- or 0 for wherever
@@ -473,6 +490,7 @@ pub fn set_output_device(id: i32) {
     let shared = shared();
     if shared.device.swap(id, Ordering::SeqCst) != id {
         shared.reopen.store(true, Ordering::SeqCst);
+        keeper_wakes();
     }
 }
 
@@ -498,6 +516,8 @@ pub fn played(frames: usize) -> Vec<f32> {
 /// What the output plays, and the room it needs to add it together.
 struct Mixer {
     playing: List,
+    /// For how many frames it has had nothing to play: see [`REST_AFTER`].
+    quiet: usize,
     scratch: Vec<f32>,
     alone: Vec<f32>,
     bed: Vec<f32>,
@@ -512,6 +532,7 @@ impl Mixer {
         let room = |channels: usize| vec![0.0f32; Mixer::MOST * channels];
         Mixer {
             playing,
+            quiet: 0,
             scratch: room(2),
             alone: room(2),
             bed: room(SURROUND_CHANNELS),
@@ -528,6 +549,28 @@ impl Mixer {
             }
         }
         let frames = out.len() / 2;
+        // Whether it has anything to play, or a recording to keep up: if not for long enough, the output may rest.
+        let busy = shared.cues.available() > 0
+            || shared.cues_unrecorded.available() > 0
+            || self.playing.iter().any(|sound| sound.queue.waits())
+            || shared.heard.try_lock().map_or(true, |heard| heard.is_some())
+            || shared.one.try_lock().map_or(true, |one| one.is_some())
+            || SURROUND_ON.load(Ordering::Relaxed);
+        if busy {
+            self.quiet = 0;
+        } else {
+            let rest_after = REST_AFTER.as_millis() as usize * shared.rate.load(Ordering::Relaxed) as usize / 1000;
+            let was = self.quiet;
+            self.quiet = self.quiet.saturating_add(frames);
+            if was < rest_after && self.quiet >= rest_after {
+                QUIET.store(true, Ordering::SeqCst);
+                keeper_wakes();
+            }
+        }
+        if PLAYS_AGAIN.swap(false, Ordering::Relaxed) {
+            PLAYED_AGAIN_AT.store(since_start(), Ordering::Relaxed);
+            self.quiet = 0;
+        }
         let scratch = &mut self.scratch[..out.len()];
         let alone = &mut self.alone[..out.len()];
         let bed = &mut self.bed[..frames * SURROUND_CHANNELS];
@@ -593,6 +636,7 @@ impl Mixer {
 #[cfg(target_os = "android")]
 fn lost() {
     shared().reopen.store(true, Ordering::SeqCst);
+    keeper_wakes();
 }
 
 /// How often network sound ran dry while playing, and how often too much was waiting and was
@@ -618,6 +662,163 @@ static SURROUND_ON: AtomicBool = AtomicBool::new(false);
 pub fn record_surround(into: Option<Arc<Ring>>) {
     SURROUND_ON.store(into.is_some(), Ordering::Relaxed);
     *shared().surround.lock().unwrap() = into;
+    wanted();
+}
+
+/// **With nothing to play the output rests** after so long: stopped, so that neither the device's callback -- some
+/// 500 times a second on the phone -- nor anything else of the sound wakes while nothing sounds. A sound that comes
+/// then starts it again, and waits in its cushion meanwhile: nothing of it is lost as long as the output plays again
+/// before more than the cushion's most is in hand (120 ms of one from here), and it is no later than before as long
+/// as it does so within the cushion's start (30 ms). How long that took is said as the output rests again.
+/// Never while a recording is made: it is of what is heard, all the while.
+pub const REST_AFTER: Duration = Duration::from_secs(2);
+
+/// The thread that keeps the output: asleep but for what it is told.
+static KEEPER: OnceLock<std::thread::Thread> = OnceLock::new();
+/// There is no output playing -- it rests, or there is none -- and the keeper is to be woken when there is something
+/// to play.
+static RESTS: AtomicBool = AtomicBool::new(false);
+/// The output's callback has had nothing to play for [`REST_AFTER`].
+static QUIET: AtomicBool = AtomicBool::new(false);
+/// The output has been asked to play again, and has not yet; and when it first did, since [`since_start`]'s start.
+static PLAYS_AGAIN: AtomicBool = AtomicBool::new(false);
+static PLAYED_AGAIN_AT: AtomicU64 = AtomicU64::new(0);
+/// How often the keeper has woken, for the tests.
+static KEEPER_WOKE: AtomicU32 = AtomicU32::new(0);
+
+fn keeper_wakes() {
+    if let Some(keeper) = KEEPER.get() {
+        keeper.unpark();
+    }
+}
+
+/// Something has been given to play: an output that rests plays again.
+fn wanted() {
+    fence(Ordering::SeqCst);
+    if RESTS.load(Ordering::SeqCst) {
+        keeper_wakes();
+    }
+}
+
+/// Microseconds since the first time this was asked: a time the output's callback can keep in an atomic.
+fn since_start() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+/// How long the output took to play again after it was asked at this [`since_start`], if it has.
+fn took_to_play_again(asked: u64) -> Option<Duration> {
+    let at = PLAYED_AGAIN_AT.load(Ordering::Relaxed);
+    (at >= asked).then(|| Duration::from_micros(at - asked))
+}
+
+/// Whether anything waits to be played, or a recording wants the output to go on.
+fn anything_to_play() -> bool {
+    let shared = shared();
+    shared.cues.available() > 0
+        || shared.cues_unrecorded.available() > 0
+        || playing_now().iter().any(|sound| sound.queue.waits())
+        || shared.heard.lock().map_or(true, |heard| heard.is_some())
+        || shared.one.lock().map_or(true, |one| one.is_some())
+        || SURROUND_ON.load(Ordering::Relaxed)
+}
+
+/// The keeper's own: the output opened, opened again when its device changes or goes, rested while nothing plays and
+/// started again when something does. Woken only for those, and while the output plays every ten seconds to say how
+/// it went; never on a period while it rests.
+fn keep_output(rate: u32) {
+    // Before anything can want it woken.
+    let _ = KEEPER.set(std::thread::current());
+    let shared = shared();
+    let mut output = device::open_output(rate, 0);
+    let mut resting = false;
+    let mut failed: Option<Instant> = output.is_none().then(Instant::now);
+    RESTS.store(output.is_none(), Ordering::SeqCst);
+    let mut said = Instant::now();
+    let mut xruns_before = 0;
+    let mut asked_again: Option<u64> = None;
+    let mut played_since = Instant::now();
+    while shared.running.load(Ordering::SeqCst) {
+        KEEPER_WOKE.fetch_add(1, Ordering::Relaxed);
+        if shared.reopen.swap(false, Ordering::SeqCst) {
+            // The old one closes before the new one opens: two on one device fight.
+            drop(output.take());
+            failed = None;
+            resting = false;
+        }
+        if output.is_none() && failed.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            output = device::open_output(rate, shared.device.load(Ordering::SeqCst));
+            failed = output.is_none().then(Instant::now);
+            xruns_before = 0;
+            resting = false;
+            played_since = Instant::now();
+            RESTS.store(output.is_none(), Ordering::SeqCst);
+        }
+        if let Some(playing) = output.as_ref().filter(|_| !resting) {
+            if QUIET.swap(false, Ordering::SeqCst) {
+                // Said first, then looked: either what is given meanwhile sees it and wakes this, or it is seen here.
+                RESTS.store(true, Ordering::SeqCst);
+                fence(Ordering::SeqCst);
+                if !anything_to_play() && playing.pause() {
+                    resting = true;
+                    let again = asked_again.take().and_then(took_to_play_again).map(|took| {
+                        format!("; it had begun to play again {} ms after it was asked", took.as_millis())
+                    });
+                    log::info!(
+                        "spatial audio: the output rests, nothing having played for {} s (it played for {} s{})",
+                        REST_AFTER.as_secs(),
+                        played_since.elapsed().as_secs(),
+                        again.unwrap_or_default()
+                    );
+                } else {
+                    RESTS.store(false, Ordering::SeqCst);
+                }
+            }
+        } else if let Some(rested) = output.as_ref().filter(|_| resting) {
+            if anything_to_play() {
+                QUIET.store(false, Ordering::SeqCst);
+                PLAYED_AGAIN_AT.store(0, Ordering::Relaxed);
+                PLAYS_AGAIN.store(true, Ordering::Relaxed);
+                asked_again = Some(since_start());
+                if rested.resume() {
+                    resting = false;
+                    played_since = Instant::now();
+                    RESTS.store(false, Ordering::SeqCst);
+                } else {
+                    // Opened anew, as one that went away.
+                    log::warn!("spatial audio: the output would not play again; opening it anew");
+                    drop(output.take());
+                    resting = false;
+                    continue;
+                }
+            }
+        }
+        if output.is_some() && !resting && said.elapsed() >= Duration::from_secs(10) {
+            said = Instant::now();
+            let dry = RAN_DRY.swap(0, Ordering::Relaxed);
+            let trimmed = TRIMMED.swap(0, Ordering::Relaxed);
+            // Late network: the queues run dry. Late phone: the output itself
+            // underran (AAudio's xruns), with sound waiting to go.
+            let xruns = output.as_ref().map(|o| o.xruns()).unwrap_or(0);
+            let new_xruns = xruns - xruns_before;
+            xruns_before = xruns;
+            if dry + trimmed > 0 || new_xruns > 0 {
+                log::info!(
+                    "spatial audio: in 10 s, network sound ran dry {dry} times and was trimmed {trimmed}; the output underran {new_xruns} times"
+                );
+            }
+        }
+        match (&output, resting) {
+            // Playing: woken by what it is told, and to say how it went.
+            (Some(_), false) => std::thread::park_timeout(Duration::from_secs(10).saturating_sub(said.elapsed())),
+            // None to be had: again in a second, if something wants one meanwhile.
+            (None, _) if anything_to_play() => {
+                std::thread::park_timeout(Duration::from_secs(1).saturating_sub(failed.map_or(Duration::ZERO, |at| at.elapsed())))
+            }
+            _ => std::thread::park(),
+        }
+    }
+    drop(output);
 }
 
 /// The engine: the session's handle on the windows' sound.
@@ -637,36 +838,9 @@ impl Engine {
         if !shared.running.swap(true, Ordering::SeqCst) {
             // One thread keeps the output open: opening one is not something to do from a
             // callback, and a device going away is reported from one.
-            let _ = std::thread::Builder::new().name("spatial-audio".into()).spawn(move || {
-                let mut output = device::open_output(rate, 0);
-                let mut said = std::time::Instant::now();
-                let mut xruns_before = 0;
-                while shared.running.load(Ordering::SeqCst) {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    if said.elapsed() >= std::time::Duration::from_secs(10) {
-                        said = std::time::Instant::now();
-                        let dry = RAN_DRY.swap(0, Ordering::Relaxed);
-                        let trimmed = TRIMMED.swap(0, Ordering::Relaxed);
-                        // Late network: the queues run dry. Late phone: the output itself
-                        // underran (AAudio's xruns), with sound waiting to go.
-                        let xruns = output.as_ref().map(|o| o.xruns()).unwrap_or(0);
-                        let new_xruns = xruns - xruns_before;
-                        xruns_before = xruns;
-                        if dry + trimmed > 0 || new_xruns > 0 {
-                            log::info!(
-                                "spatial audio: in 10 s, network sound ran dry {dry} times and was trimmed {trimmed}; the output underran {new_xruns} times"
-                            );
-                        }
-                    }
-                    if shared.reopen.swap(false, Ordering::SeqCst) || output.is_none() {
-                        // The old one closes before the new one opens: two on one device fight.
-                        drop(output.take());
-                        output = device::open_output(rate, shared.device.load(Ordering::SeqCst));
-                        xruns_before = 0;
-                    }
-                }
-                drop(output);
-            });
+            if let Err(e) = std::thread::Builder::new().name("spatial-audio".into()).spawn(move || keep_output(rate)) {
+                log::warn!("spatial audio: no thread for the output: {e}");
+            }
         }
         *shared.head.lock().unwrap() = head.open(rate);
         log::info!("spatial audio: running at {rate} Hz, on {}", device::NAME);
@@ -794,7 +968,9 @@ mod tests {
         // What the last one has left.
         shared().slots.lock().unwrap_or_else(PoisonError::into_inner).clear();
         let none = Players::default();
-        shared().mixer.lock().unwrap_or_else(PoisonError::into_inner).playing = none.now.clone();
+        let mut mixer = shared().mixer.lock().unwrap_or_else(PoisonError::into_inner);
+        (mixer.playing, mixer.quiet) = (none.now.clone(), 0);
+        drop(mixer);
         *shared().playing.lock().unwrap_or_else(PoisonError::into_inner) = none;
         *shared().head.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(crate::Panner::new(48_000));
         record_slot(None);
@@ -843,6 +1019,53 @@ mod tests {
             assert!(heard.abs_diff(recorded) < 48, "heard after {heard} frames, and in the recording after {recorded}");
             heard / 48
         }
+    }
+
+    #[test]
+    fn with_nothing_to_play_the_output_rests_asleep_and_a_sound_that_comes_then_is_heard_whole_and_no_later() {
+        let (_engine, _one) = alone();
+        // The keeper, as the room starts it, and its output: one that does nothing here but say whether it rests.
+        let _started = Engine::start(48_000, Head::Reasoned, Directness::default());
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !is_so() {
+                assert!(began.elapsed() < Duration::from_secs(10), "not after ten seconds: {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let rests = || device::RESTS.load(Ordering::SeqCst);
+        // A cue played, as it plays.
+        cue(&[0; 480]);
+        until("it plays", &|| !rests());
+        for _ in 0..REST_AFTER.as_millis() as usize / 10 - 1 {
+            played(PIECE);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!rests(), "not before it has been quiet for {REST_AFTER:?}");
+        for _ in 0..2 {
+            played(PIECE);
+        }
+        until("it rests", &rests);
+        // And nothing of the sound wakes meanwhile.
+        let woke = KEEPER_WOKE.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(KEEPER_WOKE.load(Ordering::Relaxed), woke, "the keeper slept");
+        // A sound comes: it plays again, and the sound is heard from its beginning, as late as it would have been.
+        let mut player = Player::local();
+        player.feed(None, &[16_000; PIECE * 2], 2);
+        until("it plays again", &|| !rests());
+        let heard: Vec<f32> = (0..20).flat_map(|_| played(PIECE)).collect();
+        let loud: Vec<usize> = heard.chunks(2).enumerate().filter(|(_, ears)| ears[0].abs() > 0.1).map(|(at, _)| at).collect();
+        assert_eq!(loud.len(), PIECE, "all of it");
+        assert_eq!(loud[0], FROM_HERE_MS.0 * MS, "after its cushion, as with an output that never rested");
+        // A recording keeps it playing, quiet or not.
+        record_heard(Some(Arc::new(Ring::new(48_000 * 2))));
+        for _ in 0..REST_AFTER.as_millis() as usize / 10 + 20 {
+            played(PIECE);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!rests(), "it records");
+        record_heard(None);
     }
 
     #[test]

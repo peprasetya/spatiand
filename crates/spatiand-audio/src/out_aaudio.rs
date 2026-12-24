@@ -32,6 +32,16 @@ impl Output {
     pub fn xruns(&self) -> i32 {
         unsafe { ndk::AAudioStream_getXRunCount(self.0) }
     }
+
+    /// Stop playing, while nothing is to be heard: its callback is not called meanwhile.
+    pub fn pause(&self) -> bool {
+        unsafe { ndk::AAudioStream_requestStop(self.0) == ndk::AAUDIO_OK as i32 }
+    }
+
+    /// Play again.
+    pub fn resume(&self) -> bool {
+        unsafe { ndk::AAudioStream_requestStart(self.0) == ndk::AAUDIO_OK as i32 }
+    }
 }
 
 impl Drop for Output {

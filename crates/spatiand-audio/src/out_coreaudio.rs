@@ -148,6 +148,16 @@ impl Output {
     pub fn xruns(&self) -> i32 {
         0
     }
+
+    /// Stop playing, while nothing is to be heard: its callback is not called meanwhile.
+    pub fn pause(&self) -> bool {
+        unsafe { AudioOutputUnitStop(self.0) == 0 }
+    }
+
+    /// Play again.
+    pub fn resume(&self) -> bool {
+        unsafe { AudioOutputUnitStart(self.0) == 0 }
+    }
 }
 
 impl Drop for Output {
