@@ -2026,6 +2026,10 @@ Its limits:
   whose session goes on closing, are noticed at the next event;
 - a session bus that goes and whose address is no file's (`unix:abstract=`): nothing tells of the next, so
   the host goes to it when a device connects, or when something happens on the system bus;
+- where this user's programs have all the inotify instances that Linux gives one user (128, unless it is set
+  higher), a session bus that goes is not told of when it is back, nor a display that is new: the host says so
+  in its log, and looks again when a device connects, or when something else tells it (met on 2026-12-24, with
+  other tests running beside the rig);
 - while logind or the user manager is away for a moment, on a computer that has a portal of its own, the
   name is let go of, and a link still waiting then is not opened;
 - a program of this account's that means to can keep the sixty-four places full, so that others' links are
@@ -2212,7 +2216,9 @@ answered at once: what comes while the host asks the bus about somebody else had
 call. At the host's end a device that does not hang up and a bus that stands still are waited for at once, not
 one after the other. And where a second host of the same user's runs beside the first, with an application by
 the name of one of the first's (`--only "another host"`), each says of its own alone that it runs: that one's
-windows are nobody's at the first host, and so are its links.
+windows are nobody's at the first host, and so are its links. Once it has the name and has opened a link,
+none of the threads for the portal, the notifications and the links wakes in 30 seconds in which nothing
+happens (2026-12-24).
 
 **[verified]** of the thread for sound, by the same cases: a real PipeWire 1.6.2, with the settings it
 is installed with, had RTKit hear of the same two threads, with the same priorities and time limit,

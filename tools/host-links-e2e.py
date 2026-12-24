@@ -575,6 +575,9 @@ PORTAL = "org.freedesktop.portal.Desktop"
 PORTAL_PATH = "/org/freedesktop/portal/desktop"
 NOTICES = "org.freedesktop.Notifications"
 
+# How long nothing happens, where it is counted what wakes all the same.
+AT_REST = 10
+
 # Who says whether a desktop is logged in, made up: logind on the system bus and the user manager on
 # the session bus, answering in the real ones' shapes and telling only what those tell. And RTKit, on the
 # system bus once it is told to be there. It does what it is told on its input, a JSON object a line, and
@@ -2290,6 +2293,15 @@ def inside(work, folder, run, only):
                 if status.startswith("Name:\tportal\n"):
                     return [l for l in status.splitlines() if "ctxt_switches" in l]
 
+        def waits_of(host):
+            """How often each thread of what is here has gone to sleep, by its name (which the kernel cuts)."""
+            of = {}
+            for task in os.listdir("/proc/%d/task" % host.pid):
+                said_ = dict(line.split(":\t", 1) for line in open("/proc/%d/task/%s/status" % (host.pid, task)).read().splitlines() if ":\t" in line)
+                if said_["Name"] in ("portal", "closing", "notifications", "notifications-w", "spatiand-host-w", "spatiand-host-c"):
+                    of[said_["Name"]] = of.get(said_["Name"], 0) + int(said_["voluntary_ctxt_switches"])
+            return of
+
         def sleeps(host, seconds):
             """How often it did in each stretch of so many seconds: until it did not once, or did with nothing new in the folders
             that it hears of. Those are on the way to a bus that is not to be had, and this computer's own: each login over
@@ -2569,10 +2581,16 @@ def inside(work, folder, run, only):
         took = buses.until_owned_by(host.pid)
         check("... and the host's when they go, told by the bus", took is not None and took < 1, took)
         time.sleep(1)
-        asked, before = buses.say(environment=[])["asked"], slept(host)
-        time.sleep(6)
-        check("it then has the name and nothing happens for six seconds -> its portal's thread never wakes, and nobody is asked anything",
-              before is not None and slept(host) == before and buses.say(environment=[])["asked"] == asked and buses.owner() == host.pid, (before, slept(host), asked))
+        # One link first, so that who reads whose it is has been there, and who closes what comes with a call.
+        rig.run("linker", "at rest", asker + [url("at-rest")], env=buses.env())
+        time.sleep(3)
+        asked, before, all_before = buses.say(environment=[])["asked"], slept(host), waits_of(host)
+        time.sleep(AT_REST)
+        woken = {name: n - all_before.get(name, 0) for name, n in waits_of(host).items()}
+        print("      (woken in %d seconds, of the threads of the portal, the notifications and the links: %s)" % (AT_REST, woken), flush=True)
+        check("it then has the name, has opened a link, and nothing happens for ten seconds -> no thread of the portal's, the notifications' or the links' wakes, and nobody is asked anything",
+              before is not None and slept(host) == before and {"portal", "notifications", "notifications-w", "spatiand-host-c"} <= set(woken) and not any(woken.values())
+              and buses.say(environment=[])["asked"] == asked and buses.owner() == host.pid, (before, slept(host), woken, asked))
 
         # What the name costs the sound of the programs here: nothing.
         tune = os.path.join(work, "tune.wav")
