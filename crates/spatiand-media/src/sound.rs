@@ -212,14 +212,28 @@ impl Bus {
         }
     }
 
-    /// The output is there, for the first time or again. Whoever has a voice in it plays on, from where that is by now.
+    /// The output is there, for the first time or again, and `say` says so. Whoever has a voice in it plays on, from
+    /// where that is by now.
     #[cfg(target_os = "linux")]
-    fn lives(&self) {
+    fn lives(&self, say: impl FnOnce()) {
         let voices = self.voices.lock().unwrap();
         self.dead.store(false, Ordering::Relaxed);
         for voice in voices.iter().filter(|voice| voice.dead.load(Ordering::Relaxed)) {
             voice.back.store(true, Ordering::Release);
         }
+        say();
+    }
+
+    /// The output was waited for and is not there: dead until it is. Whether that is so -- it may have come this
+    /// moment, which is not said a second time: [`Bus::lives`] is over by now, or still to begin.
+    #[cfg(target_os = "linux")]
+    fn is_late(&self, there: &std::sync::mpsc::Receiver<()>) -> bool {
+        let _voices = self.voices.lock().unwrap();
+        let late = there.try_recv().is_err();
+        if late {
+            self.dead.store(true, Ordering::Relaxed);
+        }
+        late
     }
 }
 
@@ -562,10 +576,7 @@ impl Sound {
         let told = move |state| {
             let Some(bus) = feed.upgrade().filter(|_| !stopped.load(Ordering::Relaxed)) else { return };
             match state {
-                State::There => {
-                    bus.lives();
-                    let _ = heard.send(());
-                }
+                State::There => bus.lives(|| _ = heard.send(())),
                 State::Channels(_) => {}
                 State::Gone => {
                     log::warn!("sound: PipeWire has gone; what plays keeps time without it until it is back");
@@ -579,9 +590,8 @@ impl Sound {
         };
         let playing = client.plays_in_pieces("film-speaker", &wish, rate as usize / 100, WAITS, gives, told).map_err(|e| format!("no thread for sound: {e}"))?;
         // There in some ten milliseconds, where there is a PipeWire. Without, nothing is waited for to be heard.
-        if is_heard.recv_timeout(Duration::from_millis(250)).is_err() {
+        if is_heard.recv_timeout(Duration::from_millis(250)).is_err() && bus.is_late(&is_heard) {
             log::warn!("sound: no PipeWire takes it yet; what plays keeps time without it until one does");
-            bus.dead.store(true, Ordering::Relaxed);
         }
         log::info!("sound: {channels} channels at {rate} Hz into PipeWire ({})", channel_names(channels).join(","));
         Ok((Going { stop, wake: bus.wake.clone(), _playing: playing, _client: client }, rate, channels))
@@ -1149,6 +1159,32 @@ mod tests {
         let bus = std::sync::Arc::downgrade(&sound.bus);
         drop(sound);
         assert!(bus.upgrade().is_none());
+    }
+
+    /// PipeWire takes the sound just as it is given up on, before that and after: heard in the end each time.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_output_that_comes_as_it_is_given_up_on_is_heard() {
+        let (say, there) = std::sync::mpsc::channel();
+        let bus = Bus::default();
+        bus.lives(|| say.send(()).unwrap());
+        assert!(!bus.is_late(&there) && !bus.dead.load(Ordering::Relaxed), "it has come, and is given up on");
+        assert!(bus.is_late(&there) && bus.dead.load(Ordering::Relaxed));
+        let voice = Sound::inner(48_000, 2, Default::default(), Default::default());
+        voice.dead.store(true, Ordering::Relaxed);
+        bus.voices.lock().unwrap().push(voice.clone());
+        bus.lives(|| say.send(()).unwrap());
+        assert!(!bus.dead.load(Ordering::Relaxed) && voice.back.load(Ordering::Relaxed), "it came after, and plays on");
+        // Both at once, however they fall.
+        for _ in 0..2_000 {
+            let (say, there) = std::sync::mpsc::channel();
+            let bus = Bus::default();
+            std::thread::scope(|both| {
+                both.spawn(|| bus.lives(|| _ = say.send(())));
+                bus.is_late(&there);
+            });
+            assert!(!bus.dead.load(Ordering::Relaxed));
+        }
     }
 
     /// Without any PipeWire a sound is opened all the same, and says at once that it is not heard.
