@@ -147,6 +147,7 @@ pub struct Encoder {
     /// Converts whatever the client's buffer is into the encoder's NV12.
     filter: Filter,
     packet: *mut ffi::AVPacket,
+    pub codec: Codec,
     pub width: u32,
     pub height: u32,
     next_pts: i64,
@@ -297,6 +298,7 @@ impl Encoder {
                 canvas_dmabuf,
                 filter,
                 packet,
+                codec,
                 width,
                 height,
                 next_pts: 0,
@@ -351,6 +353,15 @@ impl Encoder {
         }
     }
 
+    /// The first `count` frames it makes, of whatever its canvas holds: what tells whether it makes
+    /// anything that decodes ([`crate::proof`]). Not for one whose pictures are sent.
+    pub fn some(&mut self, count: usize) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        for n in 0..count {
+            out.extend(self.encode(n as i64 * 16, n == 0)?.into_iter().map(|frame| frame.bytes));
+        }
+        Ok(out)
+    }
 }
 
 impl Drop for Encoder {

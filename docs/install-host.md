@@ -26,8 +26,9 @@ What you need
 That is all it takes to install, and to keep settings in step. **To show
 applications** it also needs:
 
-  * A GPU whose driver encodes HEVC through VA-API: Intel and AMD with Mesa's
-    drivers do. Some distributions leave the encoder out of Mesa for patent
+  * A GPU whose driver encodes HEVC or H.264 through VA-API: Intel and AMD with
+    Mesa's drivers do. The host tries its encoder as it starts and takes H.264
+    where the HEVC does not decode; `spatiand-host --check` says which it is. Some distributions leave the encoder out of Mesa for patent
     reasons (Fedora: install `mesa-va-drivers-freeworld` from RPM Fusion). An
     NVIDIA card on NVIDIA's own driver has no VA-API encoder, so such a
     computer keeps settings in step and shows no applications.

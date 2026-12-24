@@ -285,7 +285,7 @@ Download the newest release from the
         curl -fsSL https://raw.githubusercontent.com/peprasetya/spatiand/master/tools/get-spatiand-host.sh | sh
 
     Its applications then open as windows in the glasses, where its GPU encodes
-    HEVC through VA-API; on any other computer — a server with no GPU — it still
+    HEVC or H.264 through VA-API; on any other computer — a server with no GPU — it still
     keeps your settings in step between your machines
     ([docs/install-host.md](docs/install-host.md)).
 

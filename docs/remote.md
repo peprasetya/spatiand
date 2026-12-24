@@ -2163,6 +2163,14 @@ the true size (`HostMessage::Stream`); the room now shows that much of the pictu
 (`remote/client.rs`, `unpadded`), on all three devices and with a host of any age. Shown by
 `tools/remote-sound-e2e.py <programs> sizes`: 1001x601, 1000x600, 1200x700 and 1366x768, before 1018x602,
 1024x608, 1216x700 and 1406x768.
+**The encoder is tried before it is trusted** (2026-12-25). The Steam Deck's HEVC by VA-API opens, takes
+pictures and gives back packets that no decoder takes, so a Deck as a host showed windows with nothing in
+them. As it starts, a host now encodes four pictures and decodes them with FFmpeg's own decoder on the
+processor (`crates/spatiand-host/src/proof.rs`); where one does not come out whole, at its size or padded,
+the next codec is taken: HEVC, then H.264, both by VA-API, which every session takes. The log says which is
+passed over and why, and so does `--check`. It adds under a tenth of a second to a start here. With neither
+the host shows no applications: Spatiand's FFmpeg is LGPL and has no encoder of either on the processor.
+
 In the headless room a focus change from its control socket does reach a host's window (activated, and
 not), with SPATIAND_INPUT=off: a rig that saw none had no keyboard to move.
 

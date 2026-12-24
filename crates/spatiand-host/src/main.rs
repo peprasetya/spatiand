@@ -47,6 +47,7 @@ mod pad;
 mod pair;
 mod portal;
 mod pose;
+mod proof;
 mod route;
 mod sizing;
 mod state;
@@ -405,14 +406,20 @@ fn run_host(
     // host run on a machine whose desktop is in use, or on one with no desktop at all.
     //
     // **And a machine that cannot send pictures is still a host.** One with no GPU, or whose
-    // GPU's driver has no HEVC encoder by VA-API, runs no applications and offers none; it is
+    // GPU's driver has no encoder by VA-API that works, runs no applications and offers none; it is
     // still one of the owner's machines -- paired, on the list of their devices, and keeping
     // the applications' settings in step with every other (`spatiand_sync`), which is worth
     // having on a machine that is always on.
     let node = render_node();
+    let mut codec = proof::CODECS[0];
     let mut renderer = match open_renderer(&node) {
-        Ok(renderer) => {
-            log::info!("host renderer ready on {node}");
+        Ok(pictures) => {
+            let renderer = pictures.renderer;
+            codec = pictures.codec;
+            for (codec, why) in &pictures.passed_over {
+                log::warn!("this GPU's {} is passed over: {why}", codec.label());
+            }
+            log::info!("host renderer ready on {node}; windows are sent as {}", codec.label());
             for line in nodes::to_have(&node) {
                 log::info!("{line}");
             }
@@ -1410,6 +1417,7 @@ fn run_host(
                     &mut composer,
                     renderer,
                     &node,
+                    codec,
                     id,
                     &window,
                     &host.x11_menus_on(WindowId(id)),
@@ -1438,7 +1446,7 @@ fn run_host(
                             if let (Some(net), true) = (&net, attached) {
                                 net.send(ToSession::Control(HostMessage::Stream {
                                     window: WindowId(id),
-                                    codec: Codec::H265,
+                                    codec,
                                     width: size.0,
                                     height: size.1,
                                     eyes: presented(&host, id).0,
@@ -1599,11 +1607,21 @@ fn render_node() -> String {
     std::env::var("SPATIAND_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into())
 }
 
-/// What draws the windows, on a machine that can also send what is drawn: a GLES renderer on the
-/// render node, and proof that the node's driver opens an HEVC encoder by VA-API. Otherwise why
-/// not, in words for the person whose machine it is. An NVIDIA card on its own driver draws and
-/// has no VA-API encoder; a server may have no GPU at all.
-fn open_renderer(node: &str) -> Result<GlesRenderer, String> {
+/// What a machine that shows applications does it with.
+struct Pictures {
+    /// What draws the windows: GLES on the render node.
+    renderer: GlesRenderer,
+    /// What their pictures are encoded as, by the node's driver through VA-API: its first encoder whose
+    /// pictures decode ([`proof`]).
+    codec: Codec,
+    /// Those that would have been taken before it, and what is wrong with each.
+    passed_over: Vec<(Codec, String)>,
+}
+
+/// What draws the windows and what encodes the pictures of them, proved to work. Otherwise why not, in
+/// words for the person whose machine it is. An NVIDIA card on its own driver draws and has no VA-API
+/// encoder; a server may have no GPU at all.
+fn open_renderer(node: &str) -> Result<Pictures, String> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1622,11 +1640,20 @@ fn open_renderer(node: &str) -> Result<GlesRenderer, String> {
         .map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
     // Asked before the encoder asks it, or its answer would be put down to the driver.
     spatiand_ffmpeg::usable()?;
-    // A window is sent as HEVC, encoded by the GPU. Opened once here, at an ordinary size, and
-    // let go: a window's own is opened when it has a size.
-    Encoder::new(node, Codec::H265, 1280, 720, 4000, 60)
-        .map_err(|e| format!("its GPU's driver has no HEVC encoder by VA-API ({e})"))?;
-    Ok(renderer)
+    // Opened once here, at an ordinary size, tried and let go: a window's own is opened when it has a
+    // size.
+    let size = (1280, 720);
+    let tried = proof::first_that_decodes(&proof::CODECS, |codec| {
+        let mut encoder = Encoder::new(node, codec, size.0, size.1, 4000, 60).map_err(|e| e.to_string())?;
+        Ok((encoder.some(proof::PICTURES).map_err(|e| e.to_string())?, size))
+    });
+    match tried {
+        Ok((codec, passed_over)) => Ok(Pictures { renderer, codec, passed_over }),
+        Err(wrong) => {
+            let each: Vec<String> = wrong.iter().map(|(codec, why)| format!("{}: {why}", codec.label())).collect();
+            Err(format!("its GPU's driver has no encoder by VA-API that works ({})", each.join("; ")))
+        }
+    }
 }
 
 /// Whether a program this one started has ended and is not collected yet: one look, whatever runs,
@@ -1667,7 +1694,12 @@ fn check() {
     println!("  settings and devices kept in step:  yes");
     let pictures = open_renderer(&render_node());
     match &pictures {
-        Ok(_) => println!("  applications shown in the glasses:  yes (HEVC by VA-API on {})", render_node()),
+        Ok(pictures) => {
+            println!("  applications shown in the glasses:  yes ({} by VA-API on {})", pictures.codec.label(), render_node());
+            for (codec, why) in &pictures.passed_over {
+                println!("      not as {}: {why}", codec.label());
+            }
+        }
         Err(why) => println!("  applications shown in the glasses:  no -- {why}"),
     }
     for line in nodes::to_have(&render_node()) {
@@ -1924,7 +1956,7 @@ fn greet(
         if let Some(stream) = streams.get(&tracked.id.0) {
             net.send(ToSession::Control(HostMessage::Stream {
                 window: tracked.id,
-                codec: Codec::H265,
+                codec: stream.encoder.codec,
                 width: stream.encoder.width,
                 height: stream.encoder.height,
                 eyes: presented(host, tracked.id.0).0,
@@ -2362,6 +2394,7 @@ fn encode_window(
     composer: &mut Composer,
     renderer: &mut GlesRenderer,
     node: &str,
+    codec: Codec,
     id: u32,
     window: &smithay::desktop::Window,
     menus: &[(
@@ -2397,7 +2430,7 @@ fn encode_window(
     if !streams.contains_key(&id) {
         // The rate the session's display runs at, which is what the ceiling is shared out
         // over. Not how often this window will actually draw.
-        let encoder = Encoder::new(node, Codec::H265, size.0, size.1, kbit.max(500), fps)
+        let encoder = Encoder::new(node, codec, size.0, size.1, kbit.max(500), fps)
             .map_err(|e| e.to_string())?;
         streams.insert(
             id,
