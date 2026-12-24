@@ -23,6 +23,21 @@ pub const CODECS: [Codec; 2] = [Codec::H265, Codec::H264];
 /// How many pictures are tried: a key frame, and some that are made of the one before.
 pub const PICTURES: usize = 4;
 
+/// **The largest picture an encoder takes**, as `(width, height)`: each side tried by itself, from the largest that a
+/// window here is asked to be, on a picture as high, or as wide, as one that it has made, of the size `proved`. `opens`
+/// says whether it opens at such a size.
+///
+/// The encoders of one GPU differ in it: H.264's stop at 4096 where HEVC's go on. A window that was larger had
+/// an encoder tried for it every two seconds, and was not shown.
+pub fn largest(mut opens: impl FnMut(u32, u32) -> bool, proved: (u32, u32)) -> (u32, u32) {
+    let width = [LARGEST.0, 4096, 3840, 2560, 1920].into_iter().find(|w| opens(*w, proved.1));
+    let height = [LARGEST.1, 4096, 2304, 2160, 1440, 1088].into_iter().find(|h| opens(proved.0, *h));
+    (width.unwrap_or(proved.0), height.unwrap_or(proved.1))
+}
+
+/// The largest that a window is asked to be, whatever encodes it.
+pub const LARGEST: (u32, u32) = (7680, 4320);
+
 /// The first of `codecs` whose pictures decode, and those before it with what is wrong with each; or all
 /// of them so. `encoded` gives the frames that the encoder for a codec makes of some pictures, and the
 /// size of those.
@@ -129,6 +144,16 @@ mod tests {
     use super::*;
     use crate::encode::Encoder;
 
+    #[test]
+    fn the_largest_picture_is_found_side_by_side() {
+        let up_to = |most: (u32, u32)| largest(|w, h| w <= most.0 && h <= most.1, (1280, 720));
+        assert_eq!(up_to((8192, 4352)), LARGEST);
+        assert_eq!(up_to((4096, 4096)), (4096, 4096));
+        assert_eq!(up_to((4096, 2304)), (4096, 2304));
+        // One that takes nothing of that kind, and has made pictures all the same.
+        assert_eq!(largest(|_, _| false, (1280, 720)), (1280, 720));
+    }
+
     /// Three pictures of 128x96, a key frame and two made of the one before: x265's and x264's.
     const HEVC: &[u8] = include_bytes!("../testdata/three-pictures.hevc");
     const H264: &[u8] = include_bytes!("../testdata/three-pictures.h264");
@@ -225,6 +250,13 @@ mod tests {
                     eprintln!("no {} by VA-API here: not tried", codec.label());
                     break;
                 };
+                if (width, height) == (1280, 720) {
+                    // And at the widest that it is said to take.
+                    let most = largest(|w, h| Encoder::new(&node, codec, w, h, 4000, 60).is_ok(), (width, height));
+                    eprintln!("{} by VA-API here: {}x{} at the most", codec.label(), most.0, most.1);
+                    let mut widest = Encoder::new(&node, codec, most.0, height, 4000, 60).expect("an encoder as wide");
+                    assert_eq!(widest.some(PICTURES).expect("pictures").len(), PICTURES);
+                }
                 let frames = encoder.some(PICTURES).expect("pictures");
                 assert_eq!(frames.len(), PICTURES, "{}", codec.label());
                 match decodes(codec, &frames, (width, height)) {

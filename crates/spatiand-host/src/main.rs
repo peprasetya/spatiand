@@ -465,6 +465,7 @@ fn run_host(
     let mut renderer = match pictures {
         Ok(pictures) => {
             let renderer = pictures.renderer;
+            sizing::at_most(pictures.most);
             codec = pictures.codec;
             for (codec, why) in &pictures.passed_over {
                 log::warn!("this GPU's {} is passed over: {why}", codec.label());
@@ -1476,6 +1477,16 @@ fn run_host(
                 if too_soon && !refresh_all {
                     continue;
                 }
+                // **Larger than the encoder takes**: it is asked to be as large as that, once for each size it
+                // has. (An application may do as it likes. One that stays as large is not shown.)
+                if let Some(most) = sizing::more_than_it_takes(size) {
+                    streams.remove(&id);
+                    if encoder_failed.insert(id, (now, size)).is_none_or(|(_, was)| was != size) {
+                        log::warn!("window {id} is {}x{}, and {} here takes {}x{} at the most: it is asked to be smaller", size.0, size.1, codec.label(), most.0, most.1);
+                        sizing::ask(id, &window, size.0, size.1);
+                    }
+                    continue;
+                }
                 // A window's size is not known when it opens — it has committed nothing yet —
                 // so the size that matters is the one its stream is opened at, and that is
                 // what the session is told. Said again whenever it changes: a resized window
@@ -1707,13 +1718,16 @@ struct Pictures {
     codec: Codec,
     /// Those that would have been taken before it, and what is wrong with each.
     passed_over: Vec<(Codec, String)>,
+    /// The largest picture it takes.
+    most: (u32, u32),
 }
 
 impl Pictures {
     /// What this host does, for `--check` to print a line for each: also of one that has been running for a while, which
     /// found it out as it started ([`control::Asked::Pictures`]).
     fn said(&self, node: &str) -> String {
-        said_of(node, self.codec, &self.passed_over)
+        let most = (self.most != proof::LARGEST).then(|| format!("; windows of {}x{} at the most", self.most.0, self.most.1));
+        said_of(node, self.codec, &self.passed_over) + &most.unwrap_or_default()
     }
 }
 
@@ -1786,7 +1800,11 @@ fn open_renderer(node: &str) -> Result<Pictures, String> {
         Ok((encoder.some(proof::PICTURES).map_err(|e| e.to_string())?, size))
     });
     match tried {
-        Ok((codec, passed_over)) => Ok(Pictures { renderer, codec, passed_over }),
+        Ok((codec, passed_over)) => {
+            // (What it says of a size it does not take is no news here.)
+            let most = encode::quietly(|| proof::largest(|w, h| Encoder::new(node, codec, w, h, 4000, 60).is_ok(), size));
+            Ok(Pictures { renderer, codec, passed_over, most })
+        }
         Err(wrong) => {
             let each: Vec<String> = wrong.iter().map(|(codec, why)| format!("{}: {why}", codec.label())).collect();
             Err(format!("its GPU's driver has no encoder by VA-API that works ({})", each.join("; ")))

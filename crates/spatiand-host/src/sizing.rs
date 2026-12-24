@@ -19,6 +19,26 @@ use smithay::utils::{Logical, Size};
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use spatiand_stream::sizes::Asked;
 
+use crate::proof::LARGEST;
+
+/// The most that this host's encoder takes ([`crate::proof::largest`]), which it finds out as it starts.
+static MOST: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+/// No window is asked to be larger than this from now on.
+pub fn at_most(most: (u32, u32)) {
+    let _ = MOST.set(most);
+}
+
+fn most() -> (u32, u32) {
+    MOST.get().copied().unwrap_or(LARGEST)
+}
+
+/// The most the encoder takes, if a window of this size is more than that.
+pub fn more_than_it_takes((width, height): (u32, u32)) -> Option<(u32, u32)> {
+    let most = most();
+    (width > most.0 || height > most.1).then_some(most)
+}
+
 /// What was asked of this toplevel's size and not yet answered, kept with its surface.
 fn asked<T>(toplevel: &ToplevelSurface, f: impl FnOnce(&mut Asked) -> T) -> T {
     smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
@@ -34,19 +54,20 @@ fn wh(size: Size<i32, Logical>) -> spatiand_stream::sizes::Size {
 
 /// The size to ask for, of what the room says: the window's own, if that is what it says; else
 /// even -- a codec works in pairs of pixels -- and within reason, so that a session asking for
-/// something absurd does not take the encoder with it.
-pub fn wanted(width: u32, height: u32, is: (i32, i32)) -> (i32, i32) {
-    if (width as i64, height as i64) == (is.0 as i64, is.1 as i64) {
+/// something absurd does not take the encoder with it, and within what the encoder takes at the `most`: its
+/// own size too, where that is more.
+fn wanted(width: u32, height: u32, is: (i32, i32), most: (u32, u32)) -> (i32, i32) {
+    if (width as i64, height as i64) == (is.0 as i64, is.1 as i64) && width <= most.0 && height <= most.1 {
         return is;
     }
-    ((width.clamp(160, 7680) as i32) & !1, (height.clamp(120, 4320) as i32) & !1)
+    ((width.clamp(160, most.0) as i32) & !1, (height.clamp(120, most.1) as i32) & !1)
 }
 
 /// The room asks a window to be this size (`ClientMessage::Configure`).
 pub fn ask(id: u32, window: &Window, width: u32, height: u32) {
     if let Some(x11) = window.x11_surface() {
         let is = x11.geometry().size;
-        let size: Size<i32, Logical> = wanted(width, height, wh(is)).into();
+        let size: Size<i32, Logical> = wanted(width, height, wh(is), most()).into();
         if is != size {
             log::info!("window {id} resized: {}x{} -> {}x{}", is.w, is.h, size.w, size.h);
             if let Err(e) = x11.configure(smithay::utils::Rectangle::new((0, 0).into(), size)) {
@@ -57,7 +78,7 @@ pub fn ask(id: u32, window: &Window, width: u32, height: u32) {
     }
     let Some(toplevel) = window.toplevel() else { return };
     let is = window.geometry().size;
-    let size: Size<i32, Logical> = wanted(width, height, wh(is)).into();
+    let size: Size<i32, Logical> = wanted(width, height, wh(is), most()).into();
     let proposed = toplevel.with_pending_state(|s| s.size);
     if asked(toplevel, |asked| asked.ask(wh(size), wh(is), proposed.map(wh))) {
         log::info!("window {id} resized: {}x{} -> {}x{}", is.w, is.h, size.w, size.h);
@@ -103,16 +124,25 @@ pub fn keep_in_step(window: &Window) {
 
 #[cfg(test)]
 mod tests {
-    use super::wanted;
+    use super::*;
 
     #[test]
     fn a_size_that_is_the_windows_own_is_kept_as_it_is() {
         // An X11 window of an odd size, and one smaller than the least asked.
-        assert_eq!(wanted(801, 601, (801, 601)), (801, 601));
-        assert_eq!(wanted(100, 80, (100, 80)), (100, 80));
+        assert_eq!(wanted(801, 601, (801, 601), LARGEST), (801, 601));
+        assert_eq!(wanted(100, 80, (100, 80), LARGEST), (100, 80));
         // Another size: even, and within reason.
-        assert_eq!(wanted(801, 601, (800, 600)), (800, 600));
-        assert_eq!(wanted(100, 80, (640, 480)), (160, 120));
-        assert_eq!(wanted(9000, 5000, (640, 480)), (7680, 4320));
+        assert_eq!(wanted(801, 601, (800, 600), LARGEST), (800, 600));
+        assert_eq!(wanted(100, 80, (640, 480), LARGEST), (160, 120));
+        assert_eq!(wanted(9000, 5000, (640, 480), LARGEST), (7680, 4320));
+    }
+
+    /// Nor larger than the encoder takes, which would leave it without a picture: asked by the room, or by itself.
+    #[test]
+    fn no_window_is_asked_to_be_more_than_the_encoder_takes() {
+        let h264 = (4096, 4096);
+        assert_eq!(wanted(5120, 1440, (1920, 1080), h264), (4096, 1440));
+        assert_eq!(wanted(5120, 1440, (5120, 1440), h264), (4096, 1440), "it opened so");
+        assert_eq!(wanted(4096, 1441, (4096, 1441), h264), (4096, 1441));
     }
 }

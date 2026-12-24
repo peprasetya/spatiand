@@ -157,6 +157,18 @@ pub struct Encoder {
 // are not shared between threads. One encoder lives on one thread, which is the design.
 unsafe impl Send for Encoder {}
 
+/// Do this without libav's own word of what goes wrong in it.
+pub fn quietly<T>(what: impl FnOnce() -> T) -> T {
+    // SAFETY: a number is read and written.
+    unsafe {
+        let was = ffi::av_log_get_level();
+        ffi::av_log_set_level(ffi::AV_LOG_QUIET);
+        let is = what();
+        ffi::av_log_set_level(was);
+        is
+    }
+}
+
 impl Encoder {
     /// Open an encoder on `node`, for pictures of exactly this size.
     pub fn new(

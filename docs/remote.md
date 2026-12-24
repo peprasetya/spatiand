@@ -2204,6 +2204,13 @@ started, and beside it what a new one would take, where that is another. It adds
 start here. With neither
 the host shows no applications: Spatiand's FFmpeg is LGPL and has no encoder of either on the processor.
 
+**No window is larger than the encoder takes** (2026-12-25). The encoders of one GPU differ in it (H.264's by VA-API
+mostly end at 4096 where HEVC's go on), and one that would not open at a window's size was tried again every two
+seconds, the window without a picture. A host finds the largest width and height out as it starts, each by
+opening the encoder at it (`proof::largest`), keeps what the room asks for within that
+(`sizing.rs`), and asks a window that is larger by itself to be as large as that, once for each size it takes. An
+application that stays larger all the same is not shown, and the log says why.
+
 **The host's X server beside others** (2026-12-25). Its lock and its socket (`/tmp/.X<n>-lock`,
 `/tmp/.X11-unix/X<n>`) go as the host ends, also when it is told to in its first moments; one that is killed
 leaves them, and the next X server to want that number takes it. A lock left behind made the portal think of
