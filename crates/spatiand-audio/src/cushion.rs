@@ -12,7 +12,7 @@
 //!
 //! **How much too much is.** What is in hand swings by itself, with how late the link brings each piece
 //! and with how much is handed over at a time at either end: by up to 60 ms, over a wireless link that
-//! does not stand still. So a sound from another computer may have 60 more than it begins with, or it
+//! does not stand still. So a sound from another computer may have 60 or 70 more than it begins with, or it
 //! would be cut without any stall. No more: by as much as it is later than the picture it lies behind
 //! it, and from 125 ms on that is noticed (ITU-R BT.1359). docs/remote.md has the measurements.
 //!
@@ -29,8 +29,9 @@ use crate::ring::Ring;
 /// which is what a burst of WiFi can be late by without being heard, and the most there is. 80 were not
 /// enough on the Beam Pro's WiFi, which loses bursts of packets.
 pub const FROM_AFAR_MS: (usize, usize) = (150, 210);
-/// The same on the Deck and on any other Linux: 60 is what it takes over WiFi there (docs/remote.md).
-pub const FROM_AFAR_LINUX_MS: (usize, usize) = (60, 150);
+/// The same on the Deck and on any other Linux: 60 is what it takes over WiFi there (docs/remote.md). With the 21 that
+/// PipeWire asks for at a time there it is never later than 150.
+pub const FROM_AFAR_LINUX_MS: (usize, usize) = (60, 130);
 /// The same for a sound that is made on the phone or the Mac itself, which is never late: enough for the two callbacks --
 /// the one it is taken in and the one it is played in -- not to be in step. It may have 90 more than it
 /// begins with, as a player that was held up itself hands over all that it missed at once: as far as that
@@ -40,12 +41,12 @@ pub const FROM_HERE_MS: (usize, usize) = (30, 120);
 /// For the buddy's voice on a host, where an application records it.
 pub const VOICE_MS: (usize, usize) = (40, 100);
 
-/// How much is in hand, in frames of the sound.
+/// How much is in hand, in frames of the sound, beside what an output asks for at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cushion {
     /// With so much a sound begins, silence as far as it has not come yet.
     pub ahead: usize,
-    /// More there never is.
+    /// More there never is, once what was asked for has been taken.
     pub most: usize,
 }
 
@@ -298,11 +299,13 @@ mod tests {
         beside: Vec<usize>,
         too_old: usize,
         dry: usize,
+        /// How much of it had come, at the most, as the first of what was asked for was played, with that itself.
+        latest: usize,
     }
 
     impl Playing {
         fn new(cushion: Cushion, asks: usize) -> Playing {
-            Playing { held: Held::new(12_000, 2, SPEAKERS), cushion, asks, recorded: false, written: 0, heard: Vec::new(), beside: Vec::new(), too_old: 0, dry: 0 }
+            Playing { held: Held::new(12_000, 2, SPEAKERS), cushion, asks, recorded: false, written: 0, heard: Vec::new(), beside: Vec::new(), too_old: 0, dry: 0, latest: 0 }
         }
 
         /// So many frames of the sound arrive at once.
@@ -323,6 +326,9 @@ mod tests {
             let read = self.held.read(self.cushion, &mut out, self.recorded.then_some(&mut beside[..]));
             self.too_old += read.too_old;
             self.dry += usize::from(read.dry);
+            if out[0] > 0.0 {
+                self.latest = self.latest.max(self.written + 1 - out[0] as usize);
+            }
             self.heard.extend(out.chunks(2).map(|pair| {
                 assert_eq!(pair[0], pair[1], "left and right are of one frame");
                 pair[0] as usize
@@ -392,6 +398,20 @@ mod tests {
                 // And there is no more to it.
                 playing.go_on(5000);
                 assert_eq!((playing.breaks(5000), playing.later().abs_diff(after) <= 480 + asks), (0, true));
+            }
+        }
+    }
+
+    #[test]
+    fn a_hosts_sound_on_the_deck_is_never_later_than_150_ms_with_what_is_asked_for_at_a_time() {
+        for asks in [480, 1024] {
+            for stood_still in (20..400).step_by(5) {
+                let mut playing = Playing::new(FROM_AFAR_LINUX, asks);
+                playing.go_on(1000);
+                playing.stand_still(stood_still);
+                playing.latest = 0;
+                playing.go_on(2000);
+                assert!(playing.latest <= frames(152), "{} ms, after {stood_still}, {asks} at a time", playing.latest * 1000 / RATE);
             }
         }
     }

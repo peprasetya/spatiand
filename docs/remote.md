@@ -686,8 +686,10 @@ and a host's sound is a stream of its own, `spatiand-audio`'s `player.rs`: PipeW
 every cycle, and what is in hand waits in the room, where all of it can still be left out. There is no program
 to start, no pipe, no page that may have been read, and no thread that looks every two milliseconds whether
 something has come: it was woken 484 times a second for as long as an application on the host had its sound open,
-and is 50 times now while that plays, and not while it is silent. The rule is the same, 60 ms and 150 at the most, and now it is the one piece of code that
-the phone and the Mac have; and so is the way a sound waits for its window (`heard.rs`). A sound begins in the
+and is 50 times now while that plays, and not while it is silent. The rule is the same, 60 ms and 150 at the most, of which
+20 are what PipeWire asks for at a time (130 beside that, as `pw-cat`'s page of 21 ms was within the 150: with 150
+beside it, as on the first day, a sound was up to 171 ms late), and now it is the one piece of code that the phone
+and the Mac have; and so is the way a sound waits for its window (`heard.rs`). A sound begins in the
 middle of a cycle if that is where its 60 ms are: an output may ask for 21 ms at a time, and a sound that
 began with the next would be late by some of that for good.
 
@@ -696,7 +698,7 @@ began with the next would be late by some of that for good.
 | | gaps in the first 5 s | in 20 s after a pause | later | in the first 5 s | in the 20 s | later |
 | cable | none | none | 59 to 83, then 64 to 71 ms | none | none | 71 to 75, then 70 to 76 ms |
 | wireless | 1 of 5 ms | none | 71 to 85 ms | 1 of 4 or 5 ms | none | 81 to 90 ms |
-| 250 ms stalls | 2, 212 to 236 ms | 7, 1435 to 1442 ms | 70 to 138 ms | 2, 204 to 237 ms | 7, 1312 to 1380 ms | 69 to 160 ms |
+| 250 ms stalls | 2, 212 to 236 ms | 7, 1435 to 1442 ms | 70 to 138 ms | 2, 204 to 237 ms | 7, 1417 ms | 73 to 143 ms |
 
 So nothing is gained in what is heard: it is some 5 ms later on the cable and 8 over the wireless link, as the 60 ms
 are all there now when PipeWire asks, where `pw-cat` counted some that it was about to play. With 45 it was 59 to 80
