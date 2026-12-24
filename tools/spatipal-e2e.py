@@ -173,8 +173,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               microphone, as when another application records -- not listening, and what is heard
               meanwhile (SPATIPAL_TEST_HEARD) not taken; after, listening and taking it again
     michost   an application on a host records (a real spatiand-host of the test's own, with a made-up
-              PipeWire of its own, no sound card in it; the device's capture, pw-record, is stood in
-              for): the host asks for the buddy's microphone and the assistant is told the host has
+              PipeWire of its own, no sound card in it; the device has none, and sends nothing):
+              the host asks for the buddy's microphone and the assistant is told the host has
               it, by its name; the same as for dictation, until the host withdraws, and again until
               its link goes. The host's own is made once
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
@@ -4715,8 +4715,9 @@ def main():
     # records; when the host withdraws, and when its link goes, it is the assistant's again. A real
     # spatiand-host of the test's own starts a made-up window, in a PipeWire of the test's own
     # (crates/spatiand-pipewire/made-up.conf: no sound card, no session manager), where a recording
-    # begins that says it is that window's process's. What stands in is only the device's capture
-    # (`pw-record`: a room's quiet), and this machine's microphone is never opened.
+    # begins that says it is that window's process's. The room finds no PipeWire in its own runtime
+    # folder, so it has no microphone to send the sound of, and this machine's is never opened:
+    # what is heard of one is for tools/remote-sound-e2e.py.
     if want("michost"):
         name, host = "michost", "michost-h"
         port = next(ports)
@@ -4725,16 +4726,6 @@ def main():
         os.makedirs(catalogue, exist_ok=True)
         open(os.path.join(catalogue, "apps.toml"), "w").write(
             f'[[app]]\nid = "sightplain"\nname = "Sight plain"\nexec = "{target}/examples/sight-probe"\nargs = ["plain"]\n')
-        stand_ins = os.path.join(work, name, "stand-ins")
-        os.makedirs(os.path.join(stand_ins, "device"), exist_ok=True)
-        open(os.path.join(stand_ins, "device", "pw-record"), "w").write(
-            "#!/usr/bin/env python3\n# A room's quiet, 16 kHz mono 16-bit, in real time: what the device's microphone would give.\n"
-            "# Asked for its version, with the options the room means to use, it knows them.\n"
-            "import random, struct, sys, time\nif sys.argv[-1] == '--version': sys.exit(0)\n"
-            "out, due = sys.stdout.buffer, time.time()\nwhile True:\n"
-            "    out.write(struct.pack('<160h', *[random.randint(-40, 40) for _ in range(160)]))\n    out.flush()\n"
-            "    due += 0.01\n    time.sleep(max(0.0, due - time.time()))\n")
-        os.chmod(os.path.join(stand_ins, "device", "pw-record"), 0o755)
         sound = {}
 
         def in_its_sound(what, *command):
@@ -4803,7 +4794,7 @@ def main():
             run(name, steps, script=[lambda m: [("text", "Four.")]], clients=(), settings={"listening": True, "continue_hours": 4},
                 pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=host_records,
                 environment={"SPATIAND_SIDE": "1", "SPATIAND_REMOTE": "1", "SPATIAND_REMOTE_USE": f"127.0.0.1:{port},sightplain", "SPATIAND_REMOTE_WAIT": "8",
-                             "SPATIAND_LISTEN_WAV": quietly, "PATH": os.path.join(stand_ins, "device") + ":" + os.environ.get("PATH", "")})
+                             "SPATIAND_LISTEN_WAV": quietly})
         finally:
             stop_host(host)
             for program in sound.values():

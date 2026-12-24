@@ -49,7 +49,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use spatiand_pipewire::{position, Client, Options, State, Stream, Wish};
+use spatiand_pipewire::{position, Client, Options, Pieces, State, Stream, Wish};
 
 pub use crate::head::Head;
 pub use crate::player::Player;
@@ -192,6 +192,55 @@ pub(crate) fn connection() -> Option<Arc<Client>> {
     *room = Arc::downgrade(&client);
     Some(client)
 }
+
+/// Where a recording's samples go, in pieces of ten milliseconds: on a thread of the recording's own, which it may
+/// keep for a while.
+pub type Sink = Box<dyn FnMut(&[i16]) + Send>;
+
+/// The microphone, being recorded, for as long as this is held: whatever the desktop's own sound settings call the
+/// default source -- the Deck's, the glasses', a headset's. It goes on with the next PipeWire, where that is started
+/// again, and with another source where that becomes the default.
+///
+/// The same on the phone and the Mac (`out_aaudio.rs`, `out_coreaudio.rs`). Until 2026-12-24 it was a `pw-record` here,
+/// which hands over 21 or 128 ms at a time, by how wide its samples are.
+pub struct Capture {
+    _recording: Pieces,
+    /// Its connection, which is to outlast it.
+    _client: Arc<Client>,
+}
+
+impl Capture {
+    /// Record `channels` at `rate`.
+    pub fn open(rate: u32, channels: u16, sink: Sink) -> Result<Capture, String> {
+        spatiand_pipewire::usable()?;
+        Capture::over(connection().ok_or("there is no thread for it")?, rate, channels, sink)
+    }
+
+    /// As [`Capture::open`], for what only listens beside the buddy's applications: here every recording shares the
+    /// microphone, so it is the same.
+    pub fn open_beside(rate: u32, channels: u16, sink: Sink) -> Result<Capture, String> {
+        Capture::open(rate, channels, sink)
+    }
+
+    fn over(client: Arc<Client>, rate: u32, channels: u16, mut sink: Sink) -> Result<Capture, String> {
+        let layout = Layout::from_count(channels.into()).ok_or_else(|| format!("nothing is recorded in {channels} channels"))?;
+        // The name says that it is the room's: [`crate::mic_use`]. A graph that is asked for 20 ms runs by some 10, as
+        // for a sound.
+        let latency = format!("{}/{rate}", rate / 50);
+        let properties = [("node.name", MICROPHONE), ("media.name", "Spatiand (microphone)"), ("node.latency", &*latency)];
+        let wish = Wish { name: MICROPHONE, properties: &properties, rate, positions: &positions(layout) };
+        let told = |now| match now {
+            State::Failed(why) => log::warn!("the microphone is not recorded: {why}"),
+            State::Gone => log::info!("the microphone is not recorded until PipeWire is back"),
+            State::There | State::Channels(_) => {}
+        };
+        let recording = client.records_in_pieces("microphone", &wish, rate as usize / 100, move |sound: &[i16]| sink(sound), told);
+        Ok(Capture { _recording: recording.map_err(|e| format!("no thread for the microphone: {e}"))?, _client: client })
+    }
+}
+
+/// What the room's own recording of the microphone is called in the audio graph.
+const MICROPHONE: &str = "spatiand.microphone";
 
 /// What to put in the environment of an app so its audio finds its window.
 ///
@@ -908,6 +957,49 @@ mod tests {
             let (after, loud) = sounds(slot);
             assert!(after < 100 && loud >= 95, "window {slot}: heard after {after} ms, and {loud} ms of the first 100");
         }
+    }
+
+    #[test]
+    fn the_microphone_is_handed_on_whole_ten_milliseconds_at_a_time() {
+        let Some(mut made) = PipeWire::made_up() else { return };
+        let client = Arc::new(Client::start(made.options()).expect("a thread"));
+        // Each sample is one more than the last, and never none.
+        let mut at = 0i16;
+        let speaks = move |out: &mut [i16]| {
+            for sample in out {
+                at = at % 30_000 + 1;
+                *sample = at;
+            }
+        };
+        let properties = [("node.name", "voice"), ("node.autoconnect", "false")];
+        let _voice = client.plays(&Wish { name: "voice", properties: &properties, rate: 48_000, positions: &[position::MONO] }, speaks, |_| {});
+        let (say, told) = std::sync::mpsc::channel();
+        let handed_on = Box::new(move |sound: &[i16]| drop(say.send((std::time::Instant::now(), sound.to_vec()))));
+        let capture = Capture::over(client.clone(), 48_000, 1, handed_on).expect("a thread");
+        for _ in 0..2 {
+            made.join("voice:output_MONO", "spatiand.microphone:input_MONO");
+            let (began, mut last, mut longest) = (std::time::Instant::now(), None::<(std::time::Instant, i16)>, std::time::Duration::ZERO);
+            for _ in 0..100 {
+                let (when, sound) = told.recv_timeout(LONG).expect("it is recorded");
+                assert_eq!(sound.len(), 480);
+                for sample in sound {
+                    let before = last.replace((when, sample));
+                    let next = before.is_none_or(|(_, before)| before == 0 || (i32::from(sample) - i32::from(before % 30_000) - 1).abs() <= 1);
+                    assert!(next, "{before:?} and then {sample}");
+                    longest = longest.max(before.map_or(longest, |(before, _)| when - before));
+                }
+            }
+            println!("a second within {:?}, no piece later than {longest:?} after the one before", began.elapsed());
+            // PipeWire is started again, and it goes on.
+            made.stop();
+            while told.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
+            made.start();
+        }
+        made.join("voice:output_MONO", "spatiand.microphone:input_MONO");
+        told.recv_timeout(LONG).expect("it is recorded");
+        drop(capture);
+        while told.recv_timeout(LONG).is_ok() {}
+        assert_eq!(told.recv_timeout(LONG).map(drop), Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "its sink is let go of");
     }
 
     #[test]

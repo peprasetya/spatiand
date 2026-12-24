@@ -1074,19 +1074,23 @@ since:
 Of the recording before, 1 to 10 ms used to be heard first, and now nothing. The voice is there after 0.1 s because
 the host hears at once that somebody records.
 
-The 40 ms are for the device: what `pw-record` gives it 21 ms at a time goes out in pieces of 20, so what lies before the
-source swings by 41 ms, and by a cycle of the graph. Begun at the wrong moment it runs dry once in the first
-second, which was so in one of nine recordings on a cable; with 30 it was so in two of three. A PipeWire client in
-the room for the microphone too should end that.
+The 40 ms were for the device: what a `pw-record` gave it 21 ms at a time went out in pieces of 20, so what lay before
+the source swung by 41 ms, and by a cycle of the graph. Begun at the wrong moment it ran dry once in the first
+second, which was so in one of nine recordings on a cable; with 30 it was so in two of three.
 
-**The Deck records it in 32 bits** (2026-12-23), and sends 16, to have it sooner. `pw-record` writes
-through C's own buffer and hands its sound over 4096 bytes at a time, whatever latency it is asked for:
-in 16 bits that is 43 ms of a voice, more than the four chunks that may wait, and six per cent of it was
-dropped there, on a link that took all it was given. In 32 bits it is 21 ms, and none is. The phone and
-the Mac do not go this way: theirs is handed over as it is recorded. **It is a way round `pw-record`**; a
-PipeWire client of the room's own, as its sound engine is one, would be handed every quantum as it comes
-and save some 20 ms of delay (measured with C's buffer turned off, by `stdbuf -o0 pw-record`: 53 ms on
-the cable, against 73 in the same runs).
+**The Deck's is recorded by the room itself** (2026-12-24), over its one connection to PipeWire: the same
+`spatiand_audio::server::Capture` as on the phone and the Mac, handed over ten milliseconds at a time as it is
+recorded, for a host as for the room's own listening. A `pw-record` wrote through C's own buffer, 4096 bytes at a
+time whatever latency it was asked for: 43 ms of a voice in 16 bits, of which six per cent was dropped, and 21 in
+the 32 bits it was asked for from the 23rd on. By `tools/remote-sound-e2e.py`, a run each, one recording for each
+latency that an application asks for (its own, 10 ms, 1024 frames):
+
+| | later than on the device, before | since | of the first second is missing, before | since |
+|---|---|---|---|---|
+| cable | 73, 65 and 68 ms | 61, 52 and 54 ms | 0, 2 and 0 ms | nothing |
+| wireless | 102, 89 and 80 to 92 ms | 60 to 75, 54 to 62 and 71 to 84 ms | 27, 25 and 10 ms | 0, 7 and 0 ms |
+
+The 40 ms are as they were, since a host does not know how old the device's program is.
 
 **It is Opus now, not samples.** Mono at 48 kHz raw is 768 kbit/s spent on one person talking,
 on the uplink, which is the direction with the least to spare; the same voice in Opus is about

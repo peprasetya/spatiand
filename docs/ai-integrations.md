@@ -891,7 +891,7 @@ to a host for its application or to hemera for SpatiPal, never to both.
   probe builds and says "free" with nothing recording. The rig's `micdictate` (the room's
   `dictate:` step, a WAV of its own as dictation's microphone) and `michost` (a real
   spatiand-host and a PipeWire of the rig's own, in which a recording begins that is its
-  application's; the device's capture -- `pw-record`, a room's quiet -- stands in): the window says why it does not listen ("not listening -- deepMagpie is using the
+  application's): the window says why it does not listen ("not listening -- deepMagpie is using the
   microphone" in its picture), what it hears meanwhile (`SPATIPAL_TEST_HEARD`) is not taken and
   what it hears after is; the host withdrawing and its link going each give it back.
   The rig's `micmid`: the microphone taken in the middle of a phrase and given back before its
@@ -934,8 +934,8 @@ leaves it holding memory until it is stopped (`POST /hemera/api/models/stop {"na
 
 ### Hearing
 
-- The microphone the compositor already opens for remote hosts (`pw-record` on the Deck, Core
-  Audio and AAudio through `spatiand_audio::server::Capture`), at 16 kHz mono.
+- The microphone the compositor already opens for remote hosts (`spatiand_audio::server::Capture`:
+  PipeWire on Linux, Core Audio on the Mac, AAudio on the phone), at 16 kHz mono.
 - **Phrases are cut on the device** by a pause detector (loudness over the room's own noise), and
   each phrase is one `POST /v1/audio/transcriptions` (`whisper-large-v3-turbo`, temperature 0):
   0.4–1.5 s measured. **Not** the Realtime socket hemera's note suggests: while any Realtime socket

@@ -1,21 +1,20 @@
 //! The microphone, for what the room itself listens with -- dictation, the assistant -- and, on the
 //! phone and the Mac, for a page of SpatiMesh's that records (`own::mic`).
 //!
-//! The same devices as a remote host's microphone (`remote/microphone.rs`): `pw-record` on the
-//! default source on Linux, which is whatever the desktop's sound settings chose, and the
-//! platform's own capture on the Mac and Android. 16 kHz mono, Whisper's own, handed to a sink
-//! in ten-millisecond pieces on a thread of the capture's. Stopped when dropped.
+//! The microphone is the engine's on every platform (`spatiand_audio::server::Capture`), as a remote
+//! host's is (`remote/microphone.rs`): PipeWire's default source on Linux, which is whatever the
+//! desktop's sound settings chose, and the platform's own capture on the Mac and Android. 16 kHz mono,
+//! Whisper's own, handed to a sink on a thread of the capture's. Stopped when dropped.
 //!
 //! `SPATIAND_LISTEN_WAV=<file>` makes a WAV file the microphone, played at its own pace and
 //! followed by a room's quiet: how all of them are tested with nobody there to speak, and with no
 //! microphone opened in anybody's room.
 
+use spatiand_audio::server::Capture;
+
 /// What is recording.
 pub struct Microphone {
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
-    child: Option<std::process::Child>,
-    #[cfg(any(target_os = "android", target_os = "macos"))]
-    _capture: Option<spatiand_audio::server::Capture>,
+    _capture: Option<Capture>,
     /// A file playing as the microphone: told to stop when this is dropped.
     file: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -25,41 +24,6 @@ pub type Sink = Box<dyn FnMut(&[i16]) + Send>;
 
 impl Microphone {
     /// Open the microphone at `rate`, mono.
-    #[cfg(not(any(target_os = "android", target_os = "macos")))]
-    pub fn open(rate: u32, mut sink: Sink) -> Result<Microphone, String> {
-        use std::io::Read;
-        if let Some(file) = std::env::var_os("SPATIAND_LISTEN_WAV") {
-            return play_file(std::path::Path::new(&file), rate, sink);
-        }
-        let mut child = std::process::Command::new("pw-record")
-            .args(spatiand_platform::pipewire::raw("pw-record"))
-            .args(["--format", "s16", "--rate", &rate.to_string(), "--channels", "1", "--latency", "20ms"])
-            .args(["-P", "{ media.name = \"Spatiand (dictation)\" }", "-"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("could not start pw-record: {e}"))?;
-        let mut out = child.stdout.take().ok_or("pw-record has no output")?;
-        let piece = (rate as usize / 100) * 2;
-        std::thread::Builder::new()
-            .name("listen".into())
-            .spawn(move || {
-                let mut bytes = vec![0u8; piece];
-                let mut samples = vec![0i16; piece / 2];
-                while out.read_exact(&mut bytes).is_ok() {
-                    for (s, pair) in samples.iter_mut().zip(bytes.chunks_exact(2)) {
-                        *s = i16::from_le_bytes([pair[0], pair[1]]);
-                    }
-                    sink(&samples);
-                }
-            })
-            .map_err(|e| format!("no thread for the microphone: {e}"))?;
-        Ok(Microphone { child: Some(child), file: None })
-    }
-
-    /// Open the microphone at `rate`, mono.
-    #[cfg(any(target_os = "android", target_os = "macos"))]
     pub fn open(rate: u32, sink: Sink) -> Result<Microphone, String> {
         Microphone::open_as(rate, sink, false)
     }
@@ -69,13 +33,9 @@ impl Microphone {
     /// (`spatiand_audio::server::Capture::open_beside`: on Android it is not private, and a call
     /// has the microphone while it listens; PipeWire and the Mac share it with everyone anyway).
     pub fn open_beside(rate: u32, sink: Sink) -> Result<Microphone, String> {
-        #[cfg(any(target_os = "android", target_os = "macos"))]
-        return Microphone::open_as(rate, sink, true);
-        #[cfg(not(any(target_os = "android", target_os = "macos")))]
-        Microphone::open(rate, sink)
+        Microphone::open_as(rate, sink, true)
     }
 
-    #[cfg(any(target_os = "android", target_os = "macos"))]
     fn open_as(rate: u32, sink: Sink, beside: bool) -> Result<Microphone, String> {
         if let Some(file) = std::env::var_os("SPATIAND_LISTEN_WAV") {
             return play_file(std::path::Path::new(&file), rate, sink);
@@ -86,7 +46,7 @@ impl Microphone {
         if !crate::mac::MICROPHONE_ALLOWED.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("Spatiand may not use the microphone yet: choose \u{201C}Allow the microphone\u{201D} in Spatiand's menu on the Mac".into());
         }
-        let capture = if beside { spatiand_audio::server::Capture::open_beside(rate, 1, sink)? } else { spatiand_audio::server::Capture::open(rate, 1, sink)? };
+        let capture = if beside { Capture::open_beside(rate, 1, sink)? } else { Capture::open(rate, 1, sink)? };
         Ok(Microphone { _capture: Some(capture), file: None })
     }
 }
@@ -95,11 +55,6 @@ impl Drop for Microphone {
     fn drop(&mut self) {
         if let Some(stop) = &self.file {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        #[cfg(not(any(target_os = "android", target_os = "macos")))]
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
         }
     }
 }
@@ -166,12 +121,6 @@ fn play_file(path: &std::path::Path, rate: u32, mut sink: Sink) -> Result<Microp
             }
         })
         .map_err(|e| format!("no thread for the microphone: {e}"))?;
-    Ok(Microphone {
-        #[cfg(not(any(target_os = "android", target_os = "macos")))]
-        child: None,
-        #[cfg(any(target_os = "android", target_os = "macos"))]
-        _capture: None,
-        file: Some(stop),
-    })
+    Ok(Microphone { _capture: None, file: Some(stop) })
 }
 
