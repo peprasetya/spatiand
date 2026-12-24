@@ -68,6 +68,11 @@ pub fn devices() -> Option<&'static Devices> {
     ONE.get_or_init(|| Devices::over(Options::default()).map_err(|e| log::warn!("sound devices: not watched ({e})")).ok()).as_ref()
 }
 
+/// Whether there is a PipeWire's library here to watch them with.
+pub fn usable() -> bool {
+    spatiand_pipewire::usable().is_ok()
+}
+
 impl Devices {
     pub fn over(options: Options) -> std::io::Result<Devices> {
         let shared = Arc::<Shared>::default();
@@ -113,14 +118,20 @@ impl Devices {
 
 impl Shared {
     fn hear(&self, graph: Option<&Graph>, hands: &mut Hands) {
-        let asks = std::mem::take(&mut *lock(&self.asks));
-        for ask in asks {
+        let mut now = graph.map_or(Now::default(), Now::of);
+        for ask in std::mem::take(&mut *lock(&self.asks)) {
             let output = |graph: &Graph| graph.device(&graph.default_output).map(|(id, _)| id);
             let done = graph.is_some_and(|graph| match ask {
                 Ask::Volume(volume) => output(graph).is_some_and(|id| hands.set_volume(id, volume)),
                 Ask::Muted(muted) => output(graph).is_some_and(|id| hands.set_muted(id, muted)),
                 Ask::Choose(id) => graph.nodes.get(&id).is_some_and(|node| hands.choose(recordable(graph, node))),
             });
+            // The graph says so once it is done.
+            match (&ask, &mut now.volume) {
+                (Ask::Volume(volume), Some((is, _))) if done => *is = *volume,
+                (Ask::Muted(muted), Some((_, is))) if done => *is = *muted,
+                _ => {}
+            }
             if !done {
                 match ask {
                     Ask::Choose(id) => log::warn!("sound: {id} cannot be chosen: it has gone, or there is no session manager"),
@@ -128,7 +139,6 @@ impl Shared {
                 }
             }
         }
-        let now = graph.map_or(Now::default(), Now::of);
         let mut is = lock(&self.now);
         if is.as_ref() == Some(&now) {
             return;
@@ -263,6 +273,7 @@ mod tests {
             let (volume, _) = devices.now().volume.unwrap();
             assert!((volume - step - 0.1).abs() < 1e-3, "{volume}");
             devices.set_volume(volume - 0.1);
+            std::thread::sleep(Duration::from_millis((step * 10.0) as u64 % 3));
         }
         devices.set_muted(true);
         assert!(devices.now().volume.is_some_and(|(_, muted)| muted));

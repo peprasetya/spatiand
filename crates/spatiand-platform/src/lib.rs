@@ -12,7 +12,6 @@ pub mod desktop_entry;
 pub mod icons;
 pub mod installed;
 pub mod launch;
-pub mod pipewire;
 pub mod settings;
 #[cfg(any(target_os = "android", all(test, target_os = "linux")))]
 mod spawn;

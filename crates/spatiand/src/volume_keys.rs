@@ -21,21 +21,16 @@
 //!
 //! ## Not on the frame loop
 //!
-//! Changing the volume means asking the audio server, and on this machine `wpctl` takes 27 ms
-//! a call -- measured, every time, not a cold start. A step is a read and a write, and turning
-//! it up also unmutes, so doing it where the keys are read would stall the renderer for about
-//! eighty milliseconds a step: six frames at 72 Hz, with the world frozen to the head the
-//! whole time, repeated for as long as the button is held. [`Mixer`] does it on a thread of
-//! its own, in order, and reports the level back for the sidecar to show.
+//! [`Mixer`] has a thread of its own, which does what is asked in order and reports the level back
+//! for the sidecar to show. It was made for `wpctl`, which took 27 ms a call: some eighty for a
+//! step, six frames at 72 Hz with the world frozen to the head. Since 2026-12-24 none is started:
+//! the volume and the lists are what PipeWire last told of them over the engine's own connection
+//! (`crate::system`), and the thread waits for nothing but its next job.
 //!
 //! ## Reading it back
 //!
-//! The sidecar also shows the volume as it stands, and lists the outputs and inputs, and all
-//! three used to be re-read on the frame loop every two seconds: `wpctl get-volume` at 27 ms
-//! and `wpctl status`, once per list, at 30 ms each. That is 87 ms every two seconds -- six
-//! frames at 72 Hz, a hitch in the world as regular as a clock, for as long as the sidecar is
-//! up, which on the Deck is always. The same thread does that now, and so does switching the
-//! default device, which is a call of its own followed by reading the volume again.
+//! The sidecar also shows the volume as it stands, and lists the outputs and inputs. The same
+//! thread hands them over, and switches the default device.
 //!
 //! The same thread rather than one beside it, because a reading is only true until the next
 //! change. Taken on another thread, a reading could start just before a button press and
@@ -88,16 +83,6 @@ const REPEAT_DELAY: Duration = Duration::from_millis(400);
 /// Silence to full in about a second and a half: quick enough that nobody holds the button
 /// wondering whether it is working, slow enough to let go on the level wanted.
 const REPEAT_EVERY: Duration = Duration::from_millis(80);
-
-/// How long `pw-mon` is waited for again after it ended, the first time: it ends when the sound
-/// server restarts, which takes a moment. Doubled at each end that follows soon after the last
-/// start, up to [`WATCH_AGAIN_AT_MOST`], so a `pw-mon` that cannot stay up is not started every
-/// two seconds for as long as the session lasts.
-const WATCH_AGAIN: Duration = Duration::from_secs(2);
-/// The longest wait before `pw-mon` is started again.
-const WATCH_AGAIN_AT_MOST: Duration = Duration::from_secs(300);
-/// A `pw-mon` that ran this long ended for a reason of the moment: the next wait is the first.
-const WATCH_RAN_WELL: Duration = Duration::from_secs(60);
 
 /// How long after the sound server says something changed the reading is taken: its changes
 /// come several at once (a device plugged in is a dozen), and one reading does for all.
@@ -155,10 +140,10 @@ impl Volume {
 /// a round number that can be found again. Clamped to 0..1: the slider will not go above unity
 /// because the Deck's speakers distort there, and neither will this.
 pub fn stepped(current: f32, up: bool) -> f32 {
-    // How close to a grid line counts as on it, in steps. Generous on purpose: `wpctl` prints
-    // two decimals, so a level set to exactly 0.50 can read back anywhere within half a
-    // hundredth of it -- a tenth of a step -- and a level that is really on the grid must
-    // not be taken for one a hair short of it, or pressing up does nothing visible.
+    // How close to a grid line counts as on it, in steps. Generous on purpose: what
+    // another mixer set and rounded can be anywhere within half a hundredth of it -- a tenth
+    // of a step -- and a level that is really on the grid must not be taken for one a hair
+    // short of it, or pressing up does nothing visible.
     const ON_GRID: f32 = 0.15;
     let position = current.clamp(0.0, 1.0) / STEP;
     let next = if up {
@@ -264,7 +249,7 @@ enum Job {
     /// Read the volume and the lists now rather than at the next poll: the room's list of
     /// sound devices has just opened.
     Look,
-    /// The sound server says something changed ([`watch`]).
+    /// The sound server says something changed (`crate::system::on_sound_changed`).
     Changed,
 }
 
@@ -301,12 +286,7 @@ impl Mixer {
             .name("volume".into())
             .spawn(move || work(&from, &worker));
         let changed = to.clone();
-        let watching = std::thread::Builder::new()
-            .name("volume-watch".into())
-            .spawn(move || watch(&changed));
-        if let Err(e) = watching {
-            log::warn!("no thread to watch the sound server ({e}); the volume is read only on the room's own changes");
-        }
+        crate::system::on_sound_changed(move || _ = changed.send(Job::Changed));
         if let Err(e) = spawned {
             log::warn!(
                 "no volume thread ({e}); volume keys will do nothing and the sidecar will \
@@ -358,10 +338,8 @@ impl Mixer {
     /// The outputs and inputs as last read, once.
     ///
     /// Also what keeps them being read. The sidecar calls this every frame it is up; with no
-    /// sidecar nothing does, and the worker stops asking the sound server for lists nobody
-    /// will see -- otherwise a session without a second screen would run `wpctl` twice more
-    /// at every change the sound server tells of. (The volume it reads regardless: the room
-    /// shows a change of it, sidecar or none.)
+    /// sidecar nothing does, and the worker stops handing over lists nobody will see. (The volume
+    /// it reads regardless: the room shows a change of it, sidecar or none.)
     pub fn take_devices(&self) -> Option<crate::sidecar::Audio> {
         self.shared.watching.store(true, Ordering::Relaxed);
         self.shared.devices.lock().ok()?.take()
@@ -448,144 +426,6 @@ fn read_after(now: Instant, own_change: Option<Instant>) -> Instant {
     match own_change {
         Some(own) if own + OWN_ECHO > settled => own + OWN_ECHO,
         _ => settled,
-    }
-}
-
-/// What `pw-mon` prints is an event's first line (`added:`, `changed:`, `removed:`), then
-/// tab-indented lines of which one is `id:` and, but for a removal, one `type:`. Which events
-/// are worth a reading: a node or a device (an output, an input, a stream) added, changed or
-/// removed. Not the rest -- every program that asks the sound server anything is a client
-/// added and removed, which on a busy machine is several a second.
-#[derive(Default)]
-struct Events {
-    /// The event being read: its first line, and its id once seen.
-    event: Option<(Kind, Option<u32>)>,
-    /// The ids that are nodes or devices, to know a removal by.
-    ours: std::collections::HashSet<u32>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Added,
-    Changed,
-    Removed,
-}
-
-impl Events {
-    /// One line of `pw-mon`; true when it completes an event worth a reading.
-    fn line(&mut self, line: &str) -> bool {
-        if !line.starts_with(['\t', ' ']) {
-            self.event = match line.trim_end().trim_end_matches(':') {
-                "added" => Some((Kind::Added, None)),
-                "changed" => Some((Kind::Changed, None)),
-                "removed" => Some((Kind::Removed, None)),
-                _ => None,
-            };
-            return false;
-        }
-        let Some((kind, id)) = self.event.as_mut() else { return false };
-        let field = line.trim();
-        if let Some(value) = field.strip_prefix("id:") {
-            *id = value.trim().parse().ok();
-            // A removal says no more than which.
-            if *kind == Kind::Removed {
-                let gone = id.is_some_and(|id| self.ours.remove(&id));
-                self.event = None;
-                return gone;
-            }
-        } else if let Some(value) = field.strip_prefix("type:") {
-            let ours = value.contains("Interface:Node") || value.contains("Interface:Device");
-            if let (true, Some(id)) = (ours, *id) {
-                self.ours.insert(id);
-            }
-            self.event = None;
-            return ours;
-        }
-        false
-    }
-}
-
-/// Watch the sound server for as long as the session lasts, and say when something changed.
-///
-/// `pw-mon` is run, and run again when it ends (the sound server restarted), after a wait that
-/// grows while it keeps ending ([`watch_again_after`]); what it prints when it starts --
-/// everything there is, as added -- is one change like any other. Told at most once in half of
-/// [`SETTLE`]: the volume thread reads once, that long after the first. Where there is no
-/// `pw-mon` at all the watch ends at once: it would not be there two seconds later either.
-fn watch(to: &mpsc::Sender<Job>) {
-    watch_with("pw-mon", to);
-}
-
-/// [`watch`], with the program to run named: a test names one that is not there.
-fn watch_with(program: &str, to: &mpsc::Sender<Job>) {
-    use std::io::BufRead;
-    let mut wait = None;
-    loop {
-        let mut command = std::process::Command::new(program);
-        command
-            .args(["--no-colors", "--hide-props", "--hide-params"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        // It goes when the session does. Left to itself it would only go at its next line
-        // (nobody reading), and where nothing changes it prints none.
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt;
-            // SAFETY: prctl is async-signal-safe and touches only the child being made.
-            unsafe {
-                command.pre_exec(|| {
-                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                    Ok(())
-                });
-            }
-        }
-        let child = command.spawn();
-        let started = Instant::now();
-        match child {
-            Ok(mut child) => {
-                log::info!("watching the sound server for changes (pw-mon)");
-                let mut events = Events::default();
-                let mut told: Option<Instant> = None;
-                if let Some(out) = child.stdout.take() {
-                    for line in std::io::BufReader::new(out).lines() {
-                        let Ok(line) = line else { break };
-                        if events.line(&line) && told.is_none_or(|at| at.elapsed() >= SETTLE / 2) {
-                            told = Some(Instant::now());
-                            if to.send(Job::Changed).is_err() {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                return;
-                            }
-                        }
-                    }
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                log::warn!("the sound server is not watched (no pw-mon); the volume is read only on the room's own changes");
-                return;
-            }
-            Err(e) => log::warn!("the sound server is not watched for now (pw-mon: {e})"),
-        }
-        // The session over: nobody to tell.
-        if to.send(Job::Changed).is_err() {
-            return;
-        }
-        let next = watch_again_after(started.elapsed(), wait);
-        wait = Some(next);
-        log::info!("pw-mon ended; watched again in {next:?}");
-        std::thread::sleep(next);
-    }
-}
-
-/// How long to wait before starting `pw-mon` again, after one that ran for `ran` and ended,
-/// the wait before it having been `previous` (none the first time).
-fn watch_again_after(ran: Duration, previous: Option<Duration>) -> Duration {
-    match previous {
-        Some(previous) if ran < WATCH_RAN_WELL => (previous * 2).min(WATCH_AGAIN_AT_MOST),
-        _ => WATCH_AGAIN,
     }
 }
 
@@ -694,88 +534,6 @@ mod tests {
 
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
-    }
-
-    #[test]
-    fn the_sound_servers_events_worth_a_reading_are_nodes_and_devices() {
-        // As pw-mon 1.6 prints them with properties and parameters hidden.
-        let mut events = Events::default();
-        let mut worth = |text: &str| text.lines().filter(|l| events.line(l)).count();
-        assert_eq!(worth("added:\n\tid: 63\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Node (version 3)\n*\tinput ports: 2/65\n"), 1);
-        // A volume or a mute set by anything.
-        assert_eq!(worth("changed:\n\tid: 63\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Node (version 3)\n"), 1);
-        // Something asking the sound server a question, and done: not worth one.
-        assert_eq!(worth("added:\n\tid: 90\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Client (version 3)\n"), 0);
-        assert_eq!(worth("removed:\n\tid: 90\n"), 0);
-        assert_eq!(worth("added:\n\tid: 70\n\ttype: PipeWire:Interface:Link (version 3)\nremoved:\n\tid: 70\n"), 0);
-        // An output unplugged, known by its id; and only once.
-        assert_eq!(worth("added:\n\tid: 44\n\ttype: PipeWire:Interface:Device (version 3)\n"), 1);
-        assert_eq!(worth("removed:\n\tid: 44\n"), 1);
-        assert_eq!(worth("removed:\n\tid: 44\n"), 0);
-        assert_eq!(worth("removed:\n\tid: 63\n"), 1);
-    }
-
-    #[test]
-    fn with_no_pw_mon_the_watch_ends_and_says_nothing() {
-        let (to, from) = mpsc::channel::<Job>();
-        let began = Instant::now();
-        watch_with("spatiand-no-such-program", &to);
-        assert!(began.elapsed() < Duration::from_secs(1), "the watch returned at once");
-        drop(to);
-        assert!(from.recv().is_err(), "nothing was said");
-    }
-
-    #[test]
-    fn a_pw_mon_that_keeps_ending_is_started_again_ever_later() {
-        let quick = Duration::from_millis(50);
-        let mut wait = watch_again_after(quick, None);
-        assert_eq!(wait, WATCH_AGAIN);
-        let mut seen = vec![wait];
-        for _ in 0..12 {
-            wait = watch_again_after(quick, Some(wait));
-            seen.push(wait);
-        }
-        assert_eq!(&seen[..4], &[WATCH_AGAIN, WATCH_AGAIN * 2, WATCH_AGAIN * 4, WATCH_AGAIN * 8]);
-        assert_eq!(wait, WATCH_AGAIN_AT_MOST);
-        // One that ran a good while ended for a reason of its moment: the first wait again.
-        assert_eq!(watch_again_after(WATCH_RAN_WELL, Some(WATCH_AGAIN_AT_MOST)), WATCH_AGAIN);
-    }
-
-    /// With a real PipeWire: `cargo test -p spatiand the_watch_hears -- --ignored`. Plays
-    /// silence as a stream of its own and changes that stream's volume, so nothing anybody is
-    /// listening to is touched.
-    #[test]
-    #[ignore = "needs a running PipeWire with pw-mon, pw-cat, pw-dump and wpctl"]
-    fn the_watch_hears_a_volume_changed_by_something_else() {
-        use std::process::{Command, Stdio};
-        let (to, from) = mpsc::channel::<Job>();
-        std::thread::spawn(move || watch(&to));
-        let mut stream = Command::new("pw-cat")
-            .args(["-p", "--raw", "--format", "s16", "--rate", "48000", "--channels", "2", "-P", "{ node.name = spatiand-watch-test }", "/dev/zero"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("pw-cat");
-        std::thread::sleep(Duration::from_millis(1500));
-        let dump = Command::new("pw-dump").output().expect("pw-dump");
-        let dump = String::from_utf8_lossy(&dump.stdout).into_owned();
-        // The object's "id" is the last one before its name.
-        let at = dump.find("spatiand-watch-test").expect("the test stream is not in the graph");
-        let before = &dump[..at];
-        let id_at = before.rfind("\"id\": ").expect("no id") + 6;
-        let id: String = before[id_at..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        // What it said while everything was starting.
-        while from.recv_timeout(Duration::from_millis(600)).is_ok() {}
-        let quiet = from.recv_timeout(Duration::from_millis(1500)).is_err();
-        let began = Instant::now();
-        Command::new("wpctl").args(["set-volume", &id, "0.37"]).status().expect("wpctl");
-        let heard = from.recv_timeout(Duration::from_secs(2));
-        let took = began.elapsed();
-        let _ = stream.kill();
-        let _ = stream.wait();
-        assert_eq!(heard, Ok(Job::Changed), "nothing heard of the change");
-        eprintln!("heard {took:?} after the change; quiet before it: {quiet}");
-        assert!(took < Duration::from_millis(500), "{took:?}");
     }
 
     #[test]

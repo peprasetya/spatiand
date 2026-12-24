@@ -395,12 +395,12 @@ brightness bars are touchable (below).
 
 **Sound devices in the glasses.** The settings' *Sound devices* row, which the Mac has had, is
 the Deck's too (2026-11-17): where sound comes out and which microphone listens, from PipeWire
-through the mixer's thread (`volume_keys::Mixer`, `wpctl`, the sidecar picker's lists), chosen
-with A; the tick moves at once and the list is read again when PipeWire says something changed
-(`volume_keys::watch`). Nothing is read on a clock (2026-12-09): where there is no `pw-mon`, the
-volume and lists are read on the room's own changes and when a list opens; a `pw-mon` that keeps
-ending is started again after a wait that doubles up to five minutes.
-Offered where there is a `wpctl`. `SPATIAND_VIEW=audio` photographs it.
+through the mixer's thread (`volume_keys::Mixer`, the sidecar picker's lists), chosen
+with A; the tick moves at once and the list is read again when PipeWire says something changed.
+Nothing is read on a clock (2026-12-09), and since 2026-12-25 no program is started for it, where a
+`wpctl` answered each question and a `pw-mon` watched: the room's own connection to PipeWire is told
+of the volume, the outputs and inputs and the default ones, and sets them (`spatiand_audio::devices`).
+Offered where there is PipeWire's library. `SPATIAND_VIEW=audio` photographs it.
 
 **Notifications.** The room answers `org.freedesktop.Notifications` on the session bus
 (`crates/spatiand/src/notifications.rs`, D-Bus written out by hand, no stack): a desktop
@@ -434,9 +434,8 @@ percent, head-locked at the top of the view in the middle, on the status bar's g
 (`Scene::draw_volume`). The first telling and one that says nothing new show nothing; it is drawn
 over a menu, not on the waiting screen, and nothing points at it. Told by the Deck's mixer thread
 after each change it makes and at each reading (so the rocker, a keyboard's keys, the sidecar's
-slider, and a change by anything else as PipeWire reports it: since 2026-12-01 the thread reads
-when `pw-mon` prints a node or device added, changed or removed, not every two seconds, which
-it falls back to where there is no `pw-mon`), by the Mac's CoreAudio listeners on the default output
+slider, and a change by anything else as PipeWire reports it: not every two
+seconds since 2026-12-01, and over the room's own connection since 2026-12-25), by the Mac's CoreAudio listeners on the default output
 (`crates/spatiand-mac/src/mac/volume.rs`; nothing on the Mac's desktop, where macOS shows its
 own), and by the Beam Pro's app hearing the media stream change (`Volume.java`,
 `Native.volume`). `SPATIAND_SNAPSHOT_VOLUME=45[,muted]` photographs it.

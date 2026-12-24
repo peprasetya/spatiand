@@ -320,7 +320,7 @@ impl Audio {
 /// What a touch asked the machine to do.
 ///
 /// The sidecar decides *what was meant* and the backend decides *how to do it*. Keeping
-/// `wpctl` and sysfs out of this file is what lets the whole interaction -- where a finger
+/// PipeWire and sysfs out of this file is what lets the whole interaction -- where a finger
 /// landed, what it grabbed, what it chose -- be tested with no panel, no mixer and no
 /// backlight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -883,7 +883,7 @@ impl Sidecar {
 
     /// Feed the touchscreen, and say what the machine should now do.
     ///
-    /// Returning actions rather than calling `wpctl` and writing to sysfs from here keeps this
+    /// Returning actions rather than calling PipeWire and writing to sysfs from here keeps this
     /// file about layout. It also means the whole interaction — where a finger landed, what it
     /// grabbed, what it dragged — is testable without a panel, a mixer or a backlight.
     pub fn touch(

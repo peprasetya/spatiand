@@ -413,7 +413,7 @@ pub fn run(
     shell.set_local_name(&crate::system::machine_name());
     crate::own::adopt(&mut shell);
     // The settings offer the sound devices' list where the session does: on the Mac always, on
-    // Linux where there is a `wpctl` to read PipeWire with.
+    // Linux where there is PipeWire's library to hear of them with.
     if cfg!(target_os = "macos") || crate::system::can_choose_audio() {
         shell.offer_audio();
     }

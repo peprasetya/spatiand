@@ -64,8 +64,8 @@ impl Indicator {
     /// The output's volume is `level` (0 to 1) and it is muted or not. True when that is a
     /// change, which is shown from `now`.
     ///
-    /// Compared as the percent that is shown: a level read back a hair off what was set (the
-    /// Deck's `wpctl` prints two decimals) is the same number on the indicator and no change.
+    /// Compared as the percent that is shown: a level read back a hair off what was set (a
+    /// mixer that rounds) is the same number on the indicator and no change.
     pub fn tell(&mut self, level: f32, muted: bool, now: Instant) -> bool {
         let level = if level.is_finite() { level } else { 0.0 };
         let told = ((level.clamp(0.0, 1.0) * 100.0).round() as u8, muted);
