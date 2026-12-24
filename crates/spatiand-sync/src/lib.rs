@@ -101,6 +101,11 @@ struct Peer {
     /// `Changes` of its own. Until then -- and always to an end that predates them -- every
     /// change is said as the whole manifest, as before.
     reads_changes: bool,
+    /// **Files that did not arrive** on this link, either way: the other end asked for one this
+    /// end could not read, or sent one this end could not write. Said again, as this end has
+    /// them, with the next thing said on the link at either end, as the whole manifest that
+    /// every change was said by showed them again; the other end then sends or asks for each.
+    unsettled: BTreeSet<String>,
 }
 
 /// A link, as the one [`Sync`] that serves several names it: the session's (the calls without a
@@ -143,6 +148,9 @@ pub struct Sync {
     /// The versions the message being handled showed both ends to have, as this end has them:
     /// the link it came on is not told them again ([`Sync::handle`]).
     agreed: Vec<ConfigFile>,
+    /// The files that did not arrive in the message being handled, either way: kept with the
+    /// link it came on ([`Peer::unsettled`]).
+    unsettled: Vec<String>,
     /// The session's calls serve two links at once, and what they say goes to both
     /// ([`Sync::session_calls_serve_two_links`]).
     session_two: bool,
@@ -201,7 +209,7 @@ impl Sync {
         let bin = local.join("sync-bin");
         let watched = if watch { watched::shared(&shared) } else { None };
         let hold = std::env::var_os("SPATIAND_SYNC_HOLD").filter(|h| !h.is_empty()).map(PathBuf::from);
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), session_two: false }
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), session_two: false }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -404,12 +412,16 @@ impl Sync {
         let files = self.manifest();
         let peer = self.peers.entry(key).or_default();
         let said = peer.said.as_ref();
-        let differ: Vec<ConfigFile> = files.iter().filter(|f| said.and_then(|s| s.get(&f.path)) != Some(*f)).cloned().collect();
+        let mut differ: Vec<ConfigFile> = files.iter().filter(|f| said.and_then(|s| s.get(&f.path)) != Some(*f)).cloned().collect();
         let left = said.is_none_or(|s| s.len() + differ.iter().filter(|f| !s.contains_key(&f.path)).count() != files.len());
         if differ.is_empty() && !left {
             return None;
         }
         let whole = left || !peer.reads_changes || (key == LinkKey::Session && self.session_two);
+        // What did not arrive goes with it (in a manifest, being all of it).
+        let unsettled = std::mem::take(&mut peer.unsettled);
+        let again: Vec<ConfigFile> = files.iter().filter(|f| unsettled.contains(&f.path) && !differ.iter().any(|d| d.path == f.path)).cloned().collect();
+        differ.extend(again);
         peer.said = Some(files.iter().map(|f| (f.path.clone(), f.clone())).collect());
         Some(if whole { ConfigSync::Manifest { files, reads_changes: true } } else { ConfigSync::Changes { files: differ } })
     }
@@ -433,7 +445,7 @@ impl Sync {
             return ConfigSync::Want { paths: Vec::new() };
         }
         let files = self.manifest();
-        self.peers.insert(key, Peer { said: Some(files.iter().map(|f| (f.path.clone(), f.clone())).collect()), reads_changes: false });
+        self.peers.insert(key, Peer { said: Some(files.iter().map(|f| (f.path.clone(), f.clone())).collect()), ..Peer::default() });
         ConfigSync::Manifest { files, reads_changes: true }
     }
 
@@ -554,6 +566,7 @@ impl Sync {
                 let _ = std::fs::create_dir_all(parent);
             }
             if std::fs::write(&scratch, b"").is_err() {
+                self.unsettled.push(path);
                 return Vec::new();
             }
             self.arriving.insert(path.clone(), Arriving { modified_ms, hash, total, received: 0 });
@@ -570,6 +583,7 @@ impl Sync {
             log::warn!("settings: could not keep a piece of {path}: {e}");
             self.arriving.remove(&path);
             let _ = std::fs::remove_file(&scratch);
+            self.unsettled.push(path);
             return Vec::new();
         }
         let received = offset + bytes.len() as u64;
@@ -582,6 +596,7 @@ impl Sync {
         if whole.is_none() {
             log::warn!("settings: {path} did not arrive as it was sent; let go");
             let _ = std::fs::remove_file(&scratch);
+            self.unsettled.push(path);
             return Vec::new();
         }
         let placed = (|| {
@@ -604,7 +619,10 @@ impl Sync {
                 self.state.known.insert(path);
                 self.save_state();
             }
-            Err(e) => log::warn!("settings: could not write {path}: {e}"),
+            Err(e) => {
+                log::warn!("settings: could not write {path}: {e}");
+                self.unsettled.push(path);
+            }
         }
         Vec::new()
     }
@@ -646,15 +664,35 @@ impl Sync {
             peer.reads_changes = reads;
         }
         let tell = matches!(message, ConfigSync::Manifest { reads_changes: true, .. });
+        // The other end said what it has, all of it (each file compared here and sent or asked
+        // for), or what changed there (what did not arrive before is said again with it).
+        let whole = matches!(message, ConfigSync::Manifest { .. });
+        let changes = matches!(&message, ConfigSync::Changes { files } if !files.is_empty());
         self.looked = None;
         let mut replies = self.take(message);
         self.looked = None;
         // What the other end has just shown it has, as this end has it too, is not said to it
         // again: a file taken from it, a deletion, what both had already.
         let agreed = std::mem::take(&mut self.agreed);
+        let failed = std::mem::take(&mut self.unsettled);
         let two = key == LinkKey::Session && self.session_two;
-        if let Some(said) = self.peers.get_mut(&key).filter(|_| !two).and_then(|p| p.said.as_mut()) {
-            said.extend(agreed.into_iter().map(|f| (f.path.clone(), f)));
+        let mut again = BTreeSet::new();
+        if let Some(peer) = self.peers.get_mut(&key).filter(|_| !two) {
+            if let Some(said) = peer.said.as_mut() {
+                said.extend(agreed.into_iter().map(|f| (f.path.clone(), f)));
+            }
+            if whole {
+                peer.unsettled.clear();
+            } else if changes && peer.reads_changes {
+                again = std::mem::take(&mut peer.unsettled);
+            }
+            peer.unsettled.extend(failed);
+        }
+        if !again.is_empty() {
+            let files: Vec<ConfigFile> = self.manifest().into_iter().filter(|f| again.contains(&f.path)).collect();
+            if !files.is_empty() {
+                replies.push(ConfigSync::Changes { files });
+            }
         }
         if tell {
             replies.push(ConfigSync::Changes { files: Vec::new() });
@@ -666,7 +704,17 @@ impl Sync {
         match message {
             ConfigSync::Manifest { files, .. } => self.take_files(files, true),
             ConfigSync::Changes { files } => self.take_files(files, false),
-            ConfigSync::Want { paths } => paths.iter().filter_map(|p| self.file_message(p)).collect(),
+            ConfigSync::Want { paths } => {
+                let mut sent = Vec::new();
+                for path in paths {
+                    match self.file_message(&path) {
+                        Some(message) => sent.push(message),
+                        // Asked for and not sent: said again later ([`Peer::unsettled`]).
+                        None => self.unsettled.push(path),
+                    }
+                }
+                sent
+            }
             ConfigSync::Part { path, modified_ms, hash, total, offset, bytes } => self.take_part(path, modified_ms, hash, total, offset, bytes),
             ConfigSync::More { path, modified_ms, hash, offset } => {
                 // The next piece, of the version asked for, if it is still the one here.
@@ -707,7 +755,10 @@ impl Sync {
                     }
                 }
                 // Newer here: sent.
-                Some(_) => replies.extend(self.file_message(&f.path)),
+                Some(_) => match self.file_message(&f.path) {
+                    Some(message) => replies.push(message),
+                    None => self.unsettled.push(f.path.clone()),
+                },
                 None if f.deleted => {
                     // Never had it: the deletion is remembered, so that it is passed on.
                     self.state.deleted.insert(f.path.clone(), f.modified_ms);
@@ -773,7 +824,10 @@ impl Sync {
                         self.state.known.insert(path);
                         self.save_state();
                     }
-                    Err(e) => log::warn!("settings: could not write {path}: {e}"),
+                    Err(e) => {
+                        log::warn!("settings: could not write {path}: {e}");
+                        self.unsettled.push(path);
+                    }
                 }
             }
         }
@@ -1705,6 +1759,65 @@ mod tests {
         let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700));
         assert!(matches!(&said, ConfigSync::Manifest { files, .. } if files.len() == 1), "{said:?}");
         assert!(y.handle(said).iter().any(|m| matches!(m, ConfigSync::File { path, .. } if path == "storage/remotes.conf")), "its copy is sent back");
+        let _ = std::fs::remove_dir_all(dir_a);
+        let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    /// **A file that did not arrive is tried again with the next change said on the link, at either
+    /// end**, as it was when every change was said by the whole manifest, which showed again what
+    /// each end had: the other end could not write it (its folder not writable for a while), or
+    /// this end could not read it when it was asked for. Said as only what changed, neither end
+    /// said it again for as long as the link lasted, and the two kept different files.
+    #[test]
+    fn a_file_that_did_not_arrive_is_tried_again_with_the_next_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (mut a, dir_a) = end("again-a");
+        let (mut b, dir_b) = end("again-b");
+        write_at(&dir_a, "storage/remotes.conf", "[drive]", now_ms() - 60_000);
+        write_at(&dir_a, "spatireel.json", "servers", now_ms() - 60_000);
+        write_at(&dir_b, "ai.json", "{}", now_ms() - 60_000);
+        let mut x = At { sync: &mut a, link: Some(1), old: false };
+        let mut y = At { sync: &mut b, link: Some(1), old: false };
+        open(&mut x, &mut y);
+        let storage = dir_b.join("apps/storage");
+        mode(&storage, 0o500);
+        if std::fs::write(storage.join("probe"), b"").is_ok() {
+            eprintln!("(run as a user who writes where it may not: not tried)");
+            return;
+        }
+        // The other end cannot write it: changed here, said, asked for, sent, and not taken.
+        write_at(&dir_a, "storage/remotes.conf", "[drive] one", now_ms() - 50_000);
+        tick(&mut x, &mut y);
+        mode(&storage, 0o700);
+        assert_eq!(std::fs::read_to_string(storage.join("remotes.conf")).unwrap(), "[drive]");
+        // The next change, at the end that could not take it: it comes then.
+        write_at(&dir_b, "ai.json", "{\"b\":1}", now_ms() - 40_000);
+        tick(&mut x, &mut y);
+        assert_eq!(std::fs::read_to_string(storage.join("remotes.conf")).unwrap(), "[drive] one", "after the next change there");
+        // Again, the next change at the end that sent it.
+        mode(&storage, 0o500);
+        write_at(&dir_a, "storage/remotes.conf", "[drive] two", now_ms() - 30_000);
+        tick(&mut x, &mut y);
+        mode(&storage, 0o700);
+        write_at(&dir_a, "spatireel.json", "servers, more", now_ms() - 20_000);
+        tick(&mut x, &mut y);
+        assert_eq!(std::fs::read_to_string(storage.join("remotes.conf")).unwrap(), "[drive] two", "after the next change here");
+        // This end cannot read it when it is asked for: the next change at either end brings it.
+        let conf = dir_a.join("apps/storage/remotes.conf");
+        write_at(&dir_a, "storage/remotes.conf", "[drive] three", now_ms() - 10_000);
+        let said = x.changed().expect("said");
+        let asked = y.handle(said);
+        mode(&conf, 0o000);
+        let sent = x.handle(asked.into_iter().next().expect("asked for"));
+        mode(&conf, 0o600);
+        assert!(sent.is_empty(), "{sent:?}");
+        write_at(&dir_b, "ai.json", "{\"b\":2}", now_ms() - 5_000);
+        tick(&mut x, &mut y);
+        assert_eq!(std::fs::read_to_string(storage.join("remotes.conf")).unwrap(), "[drive] three", "after the next change there");
+        // And nothing more said after, at either end.
+        let (by_a, by_b) = tick(&mut x, &mut y);
+        assert_eq!((by_a.bytes, by_b.bytes), (0, 0), "{by_a:?} {by_b:?}");
         let _ = std::fs::remove_dir_all(dir_a);
         let _ = std::fs::remove_dir_all(dir_b);
     }
