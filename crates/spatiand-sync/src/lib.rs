@@ -1011,8 +1011,14 @@ mod tests {
         }
         assert!(seen, "the folder made again is looked at");
         std::fs::write(dir.join("apps/later.json"), b"{}").unwrap();
-        let files = change_said(&mut a, Duration::from_secs(3)).expect("and watched anew");
-        assert!(files.iter().any(|f| f.path == "later.json"));
+        // (Said in a manifest of its own if the folder made again was not said yet: what is asked
+        // at once after the write can be listed before the system has told of it.)
+        let until = Instant::now() + Duration::from_secs(3);
+        let mut said = false;
+        while Instant::now() < until && !said {
+            said = change_said(&mut a, Duration::from_millis(200)).is_some_and(|files| files.iter().any(|f| f.path == "later.json"));
+        }
+        assert!(said, "and watched anew");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir_b);
     }
