@@ -423,6 +423,8 @@ struct Shared {
     pictured: bool,
     /// Its sound has been found gone, and the wall took the time over from what was heard last.
     deaf: AtomicBool,
+    /// Its sound's output is back, and the reader has been asked for what is heard from here on.
+    returns: AtomicBool,
     /// A film of sound alone whose track cannot be decoded: over, failed (`cannot_be_heard`).
     /// Forgotten at a seek, which another track chosen comes with.
     soundless: AtomicBool,
@@ -505,6 +507,15 @@ enum Heard {
     /// Into a voice whose output nothing pulls from: a test's, that hears it by hand.
     #[cfg(test)]
     Unpulled,
+    /// Into a PipeWire of a test's own.
+    #[cfg(all(test, target_os = "linux"))]
+    MadeUp,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// The connection to it, for a film opened here.
+    static OVER: std::cell::RefCell<Option<Arc<spatiand_pipewire::Client>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A film being played.
@@ -922,6 +933,8 @@ impl Player {
                 Heard::Nowhere => Err("asked for none".to_string()),
                 #[cfg(test)]
                 Heard::Unpulled => Ok(Sound::unpulled(wanted)),
+                #[cfg(all(test, target_os = "linux"))]
+                Heard::MadeUp => Ok(Sound::over(wanted, OVER.with_borrow(|client| client.clone()).expect("a connection"))),
             };
             let sound = audio_stream.and_then(|_| opened(wanted).map_err(|e| log::warn!("no sound: {e}")).ok()).map(Arc::new);
             let shared = Arc::new(Shared {
@@ -962,6 +975,7 @@ impl Player {
                 failed: Mutex::new(None),
                 pictured: video_stream.is_some_and(|index| (*streams[index]).disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as c_int == 0),
                 deaf: AtomicBool::new(false),
+                returns: AtomicBool::new(false),
                 soundless: AtomicBool::new(false),
                 ends: Mutex::new(()),
                 ended: Condvar::new(),
@@ -1070,6 +1084,9 @@ impl Player {
         // has been seen or heard, the film is where it was asked to go.
         // Sound that has nowhere to go any more keeps no time: the wall does.
         let sound = shared.sound.as_ref().filter(|s| s.alive());
+        if sound.is_some() {
+            shared.deaf.store(false, Ordering::Relaxed);
+        }
         let serial = shared.serial.load(Ordering::Relaxed);
         // Gone while it played: the wall goes on from what was heard last.
         if let Some(gone) = shared.sound.as_ref().filter(|s| !s.alive()) {
@@ -1102,7 +1119,12 @@ impl Player {
             }
         };
         // Never past the end -- where the end is known: one only guessed at may be short of it.
-        position.clamp(0.0, if self.info.duration > 0.0 && !self.info.duration_guessed { self.info.duration } else { f64::MAX })
+        let position = position.clamp(0.0, if self.info.duration > 0.0 && !self.info.duration_guessed { self.info.duration } else { f64::MAX });
+        // It has somewhere to go again: heard once it is read from where the wall has the film.
+        if sound.is_none() && shared.sound.as_ref().is_some_and(|s| s.is_back()) && !shared.returns.swap(true, Ordering::Relaxed) {
+            self.go(position, position);
+        }
+        position
     }
 
     /// Whether the sound is starved: none waiting to be heard, no packet of it or of the
@@ -1164,11 +1186,19 @@ impl Player {
         // seconds skipped started such a film again from its beginning.
         let most = if self.info.duration > 0.0 { (self.info.duration - 0.25).max(0.0) } else { f64::MAX };
         let seconds = seconds.clamp(0.0, most);
+        self.go(seconds, (seconds - before).max(0.0));
+    }
+
+    /// To `seconds`, read from `from` on.
+    fn go(&self, seconds: f64, from: f64) {
+        if self.shared.fixed.load(Ordering::Relaxed) {
+            return play_on(&self.shared);
+        }
         *self.shared.target.lock().unwrap() = (seconds, false);
         *self.shared.wall.lock().unwrap() = Wall { time: seconds, since: Instant::now() };
         let mut seek = self.shared.seek.lock().unwrap();
         self.shared.asked.fetch_add(1, Ordering::Relaxed);
-        *seek = Some((seconds - before).max(0.0));
+        *seek = Some(from);
         drop(seek);
         self.shared.reader.ring();
     }
@@ -1647,6 +1677,7 @@ fn start_afresh(shared: &Shared, video: bool) {
     if let Some(sound) = shared.sound.as_ref() {
         sound.clear();
     }
+    play_on(shared);
     shared.read_out.store(false, Ordering::Relaxed);
     *shared.failed.lock().unwrap() = None;
     shared.soundless.store(false, Ordering::Relaxed);
@@ -1658,6 +1689,15 @@ fn start_afresh(shared: &Shared, video: bool) {
 /// come being where it is.
 fn stay(shared: &Shared) {
     *shared.target.lock().unwrap() = (0.0, false);
+    play_on(shared);
+}
+
+/// The sound is heard from here on, where its output had gone and is back.
+fn play_on(shared: &Shared) {
+    if let Some(sound) = shared.sound.as_ref() {
+        sound.play_on();
+    }
+    shared.returns.store(false, Ordering::Relaxed);
 }
 
 /// Where a seek by time landed, judged by the picture packets that come after it.
@@ -2844,7 +2884,7 @@ mod tests {
     }
 
     /// A file of sound alone with nowhere for its sound to go -- no output to open, or the
-    /// output gone (`pw-cat` died, the room's socket closed) -- plays on by the wall, and ends
+    /// output gone (PipeWire stopped, the room's socket closed) -- plays on by the wall, and ends
     /// at its end. With no output it stood at nought and never ended; with the output gone, the
     /// whole file was read at once, sound with nowhere to go being dropped, and it ended at once
     /// -- its source told it had been watched to the end.
@@ -2869,6 +2909,48 @@ mod tests {
             let whole = asked.elapsed().as_secs_f64();
             assert!(whole > 2.4, "{heard}: ended {whole:.2} s after it was asked for");
         }
+    }
+
+    /// PipeWire stopped and started while a film plays: it goes on by the wall meanwhile, and is heard again from
+    /// where it is then. It was heard no more, until it was opened again.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_film_goes_on_without_pipewire_and_is_heard_again_when_it_is_back() {
+        use spatiand_pipewire::made_up::PipeWire;
+        let Some(song) = made("pipewire", "tone.flac", &["-f", "lavfi", "-i", "sine=frequency=440:duration=30"]) else { return };
+        let _gone = Gone(song.parent().unwrap().to_path_buf());
+        let Some(mut pipewire) = PipeWire::made_up() else { return };
+        let client = Arc::new(spatiand_pipewire::Client::start(pipewire.options()).expect("a thread"));
+        OVER.set(Some(client.clone()));
+        let mut player = open(&song, Heard::MadeUp);
+        let join = |pipewire: &PipeWire| pipewire.join("spatiand-media:output_MONO", "speaker:playback_FL");
+        join(&pipewire);
+        let heard = |player: &Player| player.shared.sound.as_ref().is_some_and(|sound| sound.alive());
+        // How far the film is from where it was as this began, against the time gone by.
+        let mut goes_on = |player: &mut Player, seconds: f64, what: &str| {
+            let (from, since) = (player.position(), Instant::now());
+            let (mut at, mut worst) = (from, 0f64);
+            while since.elapsed().as_secs_f64() < seconds {
+                let now = player.position();
+                // Back is by as much as it takes until the first of it is heard, as after any move.
+                assert!(now > at - 0.5, "{what}: from {at:.3} back to {now:.3}");
+                worst = worst.max((now - from - since.elapsed().as_secs_f64()).abs());
+                at = now;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("{what}: {worst:.3} s from the time gone by at the worst");
+            worst
+        };
+        play_for(&mut player, 0.5);
+        assert!(heard(&player) && goes_on(&mut player, 1.0, "heard") < 0.06);
+        pipewire.stop();
+        assert!(goes_on(&mut player, 1.0, "without") < 0.06);
+        assert!(!heard(&player));
+        pipewire.start();
+        join(&pipewire);
+        assert!(goes_on(&mut player, 1.5, "again") < 0.5);
+        assert!(heard(&player) && player.shared.sound.as_ref().unwrap().time(player.shared.serial.load(Ordering::Relaxed)).is_some(), "it is not heard again");
+        OVER.set(None);
     }
 
     thread_local! {

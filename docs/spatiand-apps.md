@@ -179,8 +179,8 @@ snapshot backend, pictures going over as dmabufs.
 * **Any real server.** There is no Jellyfin, Emby, Vibrefy or DLNA server this session could
   reach; the stand-ins answer what the documentation says the real ones answer. Expect
   differences.
-* Sound, by ear: lip-sync, the stretcher's quality, surround on the Deck (`pw-cat` with named
-  channels has never run in a Spatiand session).
+* Sound, by ear: lip-sync, the stretcher's quality, surround on the Deck (six named
+  channels have been into a made-up PipeWire's sink, never into a Spatiand session's).
 * SpatiReel on the Deck at all: built only on deepmagpie. Nothing is deployed to the Deck.
 * Picture subtitles (PGS, VobSub) on a real disc's track: the code path has not had one.
 * HEVC through VAAPI: ~~it is switched off on Linux~~, because one HEVC file (encoded by a
@@ -1176,6 +1176,16 @@ alone touches -- with the reader itself for its context a call still under way w
 deleted ended the program (11-17), and the reader was looked at every half millisecond since.
 **Not tried:** the Beam Pro at run time (unreachable on 12-11; type-checked); the Mac's room writer
 (the same `write_on_clock`; `cargo test` on the Mac).
+
+*A film's sound without `pw-cat`, 2026-12-24.* On Linux the sound is a stream of the program's own in
+PipeWire (`crates/spatiand-pipewire`, `plays_in_pieces`), which `film-speaker` mixes for as PipeWire
+takes it, 40 ms ahead, and not by a clock of its own. So the film's clock is what PipeWire took, and
+when: in the sink within a millisecond of where it was said to be, over some seconds and with the
+thread held up for 30 ms now and then, where the `pw-cat` was reckoned as 70 ms from the write to
+the ear whatever its pipe held (38 of them before the sink, measured). The 32 after the sink are the
+room's, as before, and are not measured. PipeWire stopped and started under a film: it goes on by the
+wall meanwhile and is heard again from there, where it stayed silent until it was opened again. A
+paused film's stream sleeps after a second.
 
 **Tests:** `cargo test -p spatiand-app` (a wake ends a wait with no timeout; prefs.toml, kdeglobals
 renamed into place and ai.json each wake, another file, a read and the folder below do not; a

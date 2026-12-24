@@ -84,6 +84,23 @@ pub struct Stream {
 impl Stream {
     /// There may be something to play again. Costs nothing where it was not resting; see [`Fills::rests`].
     pub fn plays_on(&self) {
+        self.handle().now();
+    }
+
+    /// For whoever plays into it and does not hold it.
+    pub(crate) fn handle(&self) -> PlaysOn {
+        PlaysOn { to: self.to.clone(), resting: self.resting.clone() }
+    }
+}
+
+/// What [`Stream::plays_on`] does.
+pub(crate) struct PlaysOn {
+    to: Arc<Shared>,
+    resting: Arc<AtomicBool>,
+}
+
+impl PlaysOn {
+    pub(crate) fn now(&self) {
         if self.resting.load(SeqCst) && self.resting.swap(false, SeqCst) {
             self.to.ring();
         }

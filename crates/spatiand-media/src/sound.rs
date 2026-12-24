@@ -59,9 +59,12 @@ struct Inner {
     speed: AtomicU32,
     rate: u32,
     channels: u16,
-    /// Where the sound was going has gone (the room's socket closed, `pw-cat` gone, the device
-    /// unplugged): nothing is heard any more, so the film keeps time by the wall instead.
+    /// Where the sound was going has gone (the room's socket closed, PipeWire stopped, the device
+    /// unplugged): nothing is heard any more, so the film keeps time by the wall instead. PipeWire
+    /// comes back by itself: see `back`.
     dead: AtomicBool,
+    /// Whether that is there again, and this has not been played on into it ([`Sound::play_on`]).
+    back: AtomicBool,
     /// Rung when room is made for more, when what waits is thrown away, and when the voice
     /// dies, is made again or leaves the mix: the decoder waits on it for room. Every voice a
     /// sound is given in turn has the same one, so a decoder waiting on the old voice is told.
@@ -192,9 +195,9 @@ impl Bus {
         }
     }
 
-    /// Whether any voice has sound to give now: not paused, and something waiting.
+    /// Whether any voice has sound to give now: not dead or paused, and something waiting.
     fn giving(&self) -> bool {
-        self.voices.lock().unwrap().iter().any(|voice| !voice.paused.load(Ordering::Relaxed) && voice.waiting.lock().unwrap().samples > 0)
+        self.voices.lock().unwrap().iter().any(|voice| !voice.dead.load(Ordering::Relaxed) && !voice.paused.load(Ordering::Relaxed) && voice.waiting.lock().unwrap().samples > 0)
     }
 
     /// Where the output has gone: none of its voices is heard any more.
@@ -202,9 +205,20 @@ impl Bus {
         self.dead.store(true, Ordering::Relaxed);
         let voices = self.voices.lock().unwrap().clone();
         for voice in voices {
+            voice.back.store(false, Ordering::Relaxed);
             voice.dead.store(true, Ordering::Relaxed);
             voice.bell.ring();
             voice.drained.tell(false);
+        }
+    }
+
+    /// The output is there, for the first time or again. Whoever has a voice in it plays on, from where that is by now.
+    #[cfg(target_os = "linux")]
+    fn lives(&self) {
+        let voices = self.voices.lock().unwrap();
+        self.dead.store(false, Ordering::Relaxed);
+        for voice in voices.iter().filter(|voice| voice.dead.load(Ordering::Relaxed)) {
+            voice.back.store(true, Ordering::Release);
         }
     }
 }
@@ -240,18 +254,19 @@ impl Drop for Going {
 #[cfg(not(target_os = "linux"))]
 unsafe impl Send for Going {}
 
-/// On the Deck: the `pw-cat` the samples are written to, and the word that stops the thread
-/// writing them.
+/// On the Deck and other Linux: the stream in PipeWire, the connection it is made over, and the word
+/// that stops the thread mixing for it.
 #[cfg(target_os = "linux")]
 struct Going {
-    child: std::process::Child,
     stop: std::sync::Arc<AtomicBool>,
     wake: std::sync::Arc<crate::bell::Bell>,
+    _playing: spatiand_pipewire::Pieces,
+    _client: std::sync::Arc<spatiand_pipewire::Client>,
 }
 
 #[cfg(target_os = "linux")]
 impl Going {
-    /// `pw-cat` takes whatever channels it is opened with, and the sink places them.
+    /// A stream takes whatever channels it is made with, and the sink places them.
     fn is_device(&self) -> bool {
         false
     }
@@ -262,9 +277,21 @@ impl Drop for Going {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.wake.ring();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
+}
+
+/// This program's one connection to PipeWire, while any sound is held.
+#[cfg(target_os = "linux")]
+fn pipewire() -> Result<std::sync::Arc<spatiand_pipewire::Client>, String> {
+    static ONE: Mutex<std::sync::Weak<spatiand_pipewire::Client>> = Mutex::new(std::sync::Weak::new());
+    let mut one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(client) = one.upgrade() {
+        return Ok(client);
+    }
+    let client = spatiand_pipewire::Client::start(Default::default()).map_err(|e| format!("no thread for sound: {e}"))?;
+    let client = std::sync::Arc::new(client);
+    *one = std::sync::Arc::downgrade(&client);
+    Ok(client)
 }
 
 impl Sound {
@@ -280,6 +307,7 @@ impl Sound {
             rate,
             channels,
             dead: AtomicBool::new(false),
+            back: AtomicBool::new(false),
             bell,
             drained,
         })
@@ -314,7 +342,7 @@ impl Sound {
                 bus.dead.store(false, Ordering::Relaxed);
                 let opened = Sound::open_output(bus, needed)?;
                 for voice in bus.voices.lock().unwrap().iter() {
-                    voice.dead.store(false, Ordering::Relaxed);
+                    voice.dead.store(bus.dead.load(Ordering::Relaxed), Ordering::Relaxed);
                 }
                 *out = Some(opened);
             }
@@ -327,6 +355,7 @@ impl Sound {
         {
             let mut voices = bus.voices.lock().unwrap();
             voices.retain(|v| !std::sync::Arc::ptr_eq(v, &old));
+            new.dead.store(bus.dead.load(Ordering::Relaxed), Ordering::Relaxed);
             voices.push(new.clone());
         }
         *self.inner.lock().unwrap() = new;
@@ -359,7 +388,7 @@ impl Sound {
             bus.dead.store(false, Ordering::Relaxed);
             let (going, rate, channels) = Sound::open_output(&bus, needed)?;
             for voice in bus.voices.lock().unwrap().iter() {
-                voice.dead.store(false, Ordering::Relaxed);
+                voice.dead.store(bus.dead.load(Ordering::Relaxed), Ordering::Relaxed);
             }
             *out = Some((going, rate, channels));
         }
@@ -373,7 +402,11 @@ impl Sound {
             _ => own,
         };
         let inner = Sound::inner(rate, own, Default::default(), Default::default());
-        bus.voices.lock().unwrap().push(inner.clone());
+        {
+            let mut voices = bus.voices.lock().unwrap();
+            inner.dead.store(bus.dead.load(Ordering::Relaxed), Ordering::Relaxed);
+            voices.push(inner.clone());
+        }
         drop(out);
         Ok(Sound { inner: Mutex::new(inner), bus })
     }
@@ -486,62 +519,84 @@ impl Sound {
         Ok((Going::Device(stream), rate, channels))
     }
 
-    /// Open a `pw-cat` of our own for a track of `wanted` channels.
+    /// A stream in PipeWire for a track of `wanted` channels.
     ///
-    /// A child of this process, so it has this process's environment -- and that is where
-    /// Spatiand says which window's sink the sound is for (`PIPEWIRE_PROPS`, docs/apps.md).
-    /// The sink places channels by what they are, so the track is given one of the counts it
-    /// knows, each channel named: a 5.1 film's six stay six and are heard from six places.
+    /// It is this process's own, whose environment is where Spatiand says which window's sink its sound
+    /// is for (`PIPEWIRE_PROPS`, docs/apps.md). The sink places channels by what they are, so the track is
+    /// given one of the counts it knows, each channel named: a 5.1 film's six stay six and are heard from
+    /// six places.
+    ///
+    /// The bus is dead for as long as there is no PipeWire to hear it, and is no longer as soon as there is.
     #[cfg(target_os = "linux")]
     fn open_output(bus: &std::sync::Arc<Bus>, wanted: u16) -> Result<(Going, u32, u16), String> {
-        use std::io::Write;
+        Sound::open_stream(bus, wanted, pipewire()?)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_stream(bus: &std::sync::Arc<Bus>, wanted: u16, client: std::sync::Arc<spatiand_pipewire::Client>) -> Result<(Going, u32, u16), String> {
+        use spatiand_pipewire::{position, State, Wish};
+        /// What a window's sink has is heard about this much later: the room's own way to the ears. (Of the 70 ms
+        /// that a `pw-cat` was reckoned with here until 2026-12-24, 38 lay before the sink, measured.)
+        const BEHIND: Duration = Duration::from_millis(32);
+        /// What waits for PipeWire: what the film's own threads may be late by.
+        const WAITS: Duration = Duration::from_millis(40);
         let channels = crate::audio::nearest_placeable(wanted.max(1));
-        let map = channel_names(channels).join(",");
+        let positions: Vec<u32> = channel_names(channels).iter().map(|name| position::named(name).expect("a place of PipeWire's")).collect();
         let rate = 48_000u32;
-        let mut child = std::process::Command::new("pw-cat")
-            .args(spatiand_platform::pipewire::raw("pw-cat"))
-            .args(["--playback", "--format", "f32", "--rate", &rate.to_string(), "--channels", &channels.to_string()])
-            .args(["--channel-map", &map, "--latency", "40ms", "--media-role", "Movie", "-"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("pw-cat would not start: {e}"))?;
-        let mut pipe = child.stdin.take().ok_or("pw-cat has nowhere to be written to")?;
-        let feed = std::sync::Arc::downgrade(bus);
+        let wish = Wish {
+            name: "Playback",
+            properties: &[("node.name", "spatiand-media"), ("media.role", "Movie"), ("node.latency", "1920/48000")],
+            rate,
+            positions: &positions,
+        };
         let stop = std::sync::Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
-        let wake = bus.wake.clone();
-        std::thread::Builder::new()
-            .name("film-speaker".into())
-            .spawn(move || {
-                // Written as fast as the pipe would take it, the pipe would hold a sixth of a
-                // second nobody could account for. What is written now is heard about this much
-                // later. While the writer rests, pw-cat's stream runs dry and plays nothing (its
-                // own underruns, not the sink's: tried on PipeWire 1.6, 2026-12-11).
-                const BEHIND: Duration = Duration::from_millis(70);
-                write_on_clock(&feed, &wake, &stopped, channels, rate, BEHIND, |block| {
-                    // SAFETY: f32 has no bytes that are not sound; the machine's own order is
-                    // the order `f32` on the command line means.
-                    let bytes = unsafe { std::slice::from_raw_parts(block.as_ptr() as *const u8, block.len() * 4) };
-                    if pipe.write_all(bytes).is_ok() {
-                        return true;
-                    }
-                    // Closed on purpose (the film or the page ended, the output made again with
-                    // more channels): `pw-cat` was killed, which is no news, and the voices of
-                    // the bus's next output are not this one's to mark dead.
-                    if !stopped.load(Ordering::Relaxed) {
-                        log::warn!("sound: pw-cat has gone; the film keeps time without it");
-                        if let Some(feed) = feed.upgrade() {
-                            feed.died();
-                        }
-                    }
-                    false
-                });
-            })
-            .map_err(|e| format!("no thread for sound: {e}"))?;
-        log::info!("sound: {channels} channels at {rate} Hz through pw-cat ({map})");
-        Ok((Going { child, stop, wake: bus.wake.clone() }, rate, channels))
+        let (feed, wake, stopped) = (std::sync::Arc::downgrade(bus), bus.wake.clone(), stop.clone());
+        let mut scratch = Vec::new();
+        let gives = move |out: &mut [f32], clock: &spatiand_pipewire::Clock| {
+            let Some(bus) = giving(&feed, &wake, &stopped) else { return false };
+            bus.mix(out, channels, clock.next() + BEHIND, &mut scratch);
+            true
+        };
+        let (feed, stopped) = (std::sync::Arc::downgrade(bus), stop.clone());
+        let (heard, is_heard) = std::sync::mpsc::channel();
+        let told = move |state| {
+            let Some(bus) = feed.upgrade().filter(|_| !stopped.load(Ordering::Relaxed)) else { return };
+            match state {
+                State::There => {
+                    bus.lives();
+                    let _ = heard.send(());
+                }
+                State::Channels(_) => {}
+                State::Gone => {
+                    log::warn!("sound: PipeWire has gone; what plays keeps time without it until it is back");
+                    bus.died();
+                }
+                State::Failed(why) => {
+                    log::warn!("sound: PipeWire does not take it: {why}");
+                    bus.died();
+                }
+            }
+        };
+        let playing = client.plays_in_pieces("film-speaker", &wish, rate as usize / 100, WAITS, gives, told).map_err(|e| format!("no thread for sound: {e}"))?;
+        // There in some ten milliseconds, where there is a PipeWire. Without, nothing is waited for to be heard.
+        if is_heard.recv_timeout(Duration::from_millis(250)).is_err() {
+            log::warn!("sound: no PipeWire takes it yet; what plays keeps time without it until one does");
+            bus.dead.store(true, Ordering::Relaxed);
+        }
+        log::info!("sound: {channels} channels at {rate} Hz into PipeWire ({})", channel_names(channels).join(","));
+        Ok((Going { stop, wake: bus.wake.clone(), _playing: playing, _client: client }, rate, channels))
+    }
+
+    /// A voice in an output of its own, over this connection to PipeWire: a test's.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn over(wanted: u16, client: std::sync::Arc<spatiand_pipewire::Client>) -> Sound {
+        let bus = std::sync::Arc::new(Bus::default());
+        let (going, rate, channels) = Sound::open_stream(&bus, wanted, client).expect("a thread");
+        *bus.out.lock().unwrap() = Some((going, rate, channels));
+        let inner = Sound::inner(rate, channels, Default::default(), Default::default());
+        inner.dead.store(bus.dead.load(Ordering::Relaxed), Ordering::Relaxed);
+        bus.voices.lock().unwrap().push(inner.clone());
+        Sound { inner: Mutex::new(inner), bus }
     }
 
     /// A voice in an output of its own that nothing pulls from: a test's, which hears it by
@@ -561,7 +616,7 @@ impl Sound {
         self.voice().fill(&mut out, at);
     }
 
-    /// The output gone, as when `pw-cat` dies.
+    /// The output gone, as when PipeWire is stopped.
     #[cfg(test)]
     pub(crate) fn unplug(&self) {
         self.bus.died();
@@ -578,6 +633,20 @@ impl Sound {
     /// Whether the sound is still going anywhere.
     pub(crate) fn alive(&self) -> bool {
         !self.voice().dead.load(Ordering::Relaxed)
+    }
+
+    /// Whether it has nowhere to go but could again: then [`Sound::play_on`].
+    pub(crate) fn is_back(&self) -> bool {
+        self.voice().back.load(Ordering::Acquire)
+    }
+
+    /// Where its output is back, what is offered from now on is heard.
+    pub(crate) fn play_on(&self) {
+        let voice = self.voice();
+        if voice.back.swap(false, Ordering::AcqRel) {
+            *voice.waiting.lock().unwrap() = Waiting::default();
+            voice.dead.store(false, Ordering::Relaxed);
+        }
     }
 
     /// Take a block if there is room for it; `false` is "not yet". Sound with nowhere to go is
@@ -711,6 +780,23 @@ impl Drop for Sound {
     }
 }
 
+/// The bus, once a voice in it has sound to give; none once the output is closed. Until then it rests
+/// on the bus's bell. The bus is held only while it is looked at -- it closes its output when it goes,
+/// which is what wakes this.
+fn giving(feed: &std::sync::Weak<Bus>, wake: &crate::bell::Bell, stopped: &AtomicBool) -> Option<std::sync::Arc<Bus>> {
+    loop {
+        if stopped.load(Ordering::Relaxed) {
+            return None;
+        }
+        let bus = feed.upgrade()?;
+        if bus.giving() {
+            return Some(bus);
+        }
+        drop(bus);
+        wake.wait_while(|| !stopped.load(Ordering::Relaxed) && feed.upgrade().is_some_and(|bus| !bus.giving()));
+    }
+}
+
 /// An output's writer: the bus's sound a hundredth of a second at a time, on the clock, handed
 /// to `write` (`false` from it ends the writer), heard `behind` after it is written -- for as
 /// long as any voice has sound to give. While none has (every film paused, or nothing decoded
@@ -719,6 +805,7 @@ impl Drop for Sound {
 /// to catch up. It wrote silence on the clock, a hundred times a second, for as long as a film
 /// stood paused; what is heard is the same, since a voice with nothing to give gave silence and
 /// moved no clock.
+#[cfg(any(test, not(target_os = "linux")))]
 fn write_on_clock(
     feed: &std::sync::Weak<Bus>,
     wake: &crate::bell::Bell,
@@ -733,17 +820,11 @@ fn write_on_clock(
     let mut scratch = Vec::new();
     let mut due = Instant::now();
     loop {
-        if stopped.load(Ordering::Relaxed) {
-            return;
-        }
-        // Nothing to give: rest until there is, or the output is closed. The bus is held only
-        // while it is looked at -- it closes its output when it goes, which is what wakes this.
-        let Some(bus) = feed.upgrade() else { return };
-        if !bus.giving() {
-            drop(bus);
-            wake.wait_while(|| !stopped.load(Ordering::Relaxed) && feed.upgrade().is_some_and(|bus| !bus.giving()));
+        let asked = Instant::now();
+        let Some(bus) = giving(feed, wake, stopped) else { return };
+        if asked.elapsed() > step {
+            // It rested.
             due = Instant::now();
-            continue;
         }
         let now = Instant::now();
         if now < due {
@@ -876,6 +957,7 @@ impl Stream {
         self.phase = position - frames as f64;
         let tail = &samples[(frames - 1) * channels..frames * channels];
         self.last = (0..out_channels).map(|c| pick(tail, c)).collect();
+        self.sound.play_on();
         let _ = self.sound.offer(&Block { samples: out, channels: out_channels as u16, time: f64::NAN, serial: 0 });
     }
 
@@ -961,5 +1043,120 @@ mod tests {
             std::thread::yield_now();
         }
         writer.join().unwrap();
+    }
+
+    /// What is heard at an output with these channels, each piece with when it came.
+    #[cfg(target_os = "linux")]
+    type Ears = (spatiand_pipewire::Stream, std::sync::mpsc::Receiver<(Instant, Vec<f32>)>);
+    #[cfg(target_os = "linux")]
+    fn ears(client: &spatiand_pipewire::Client, channels: u16) -> Ears {
+        let (says, heard) = std::sync::mpsc::channel();
+        let positions: Vec<u32> = channel_names(channels).iter().map(|name| spatiand_pipewire::position::named(name).unwrap()).collect();
+        let sink = [("media.class", "Audio/Sink"), ("node.name", "ears"), ("node.latency", "512/48000")];
+        let wish = spatiand_pipewire::Wish { name: "ears", properties: &sink, rate: 48_000, positions: &positions };
+        (client.records(&wish, move |sound: &[f32]| drop(says.send((Instant::now(), sound.to_vec()))), |_| {}), heard)
+    }
+
+    /// A film's six channels are heard whole, each from its own place, and when the film's clock says; nothing is while
+    /// it is paused; and where PipeWire is stopped and started the voice is dead meanwhile and then heard again.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_films_channels_are_heard_from_pipewire_when_its_clock_says() {
+        use spatiand_pipewire::made_up::{PipeWire, LONG};
+        let Some(mut made) = PipeWire::made_up() else { return };
+        let client = std::sync::Arc::new(spatiand_pipewire::Client::start(made.options()).expect("a thread"));
+        let (_stream, heard) = ears(&client, 6);
+        let sound = std::sync::Arc::new(Sound::over(6, client.clone()));
+        assert!(sound.alive());
+        let join = |made: &PipeWire| for name in channel_names(6) {
+            made.join(&format!("spatiand-media:output_{name}"), &format!("ears:playback_{name}"));
+        };
+        join(&made);
+        // Each frame says which it is, and each channel its own.
+        let sample = |frame: usize, channel: usize| ((frame % 100_000) * 8 + channel + 1) as f32 / (1 << 20) as f32;
+        let feeds = sound.clone();
+        let ends = std::sync::Arc::new(AtomicBool::new(false));
+        let ended = ends.clone();
+        let decoder = std::thread::spawn(move || {
+            let mut at = 0;
+            while !ended.load(Ordering::Relaxed) {
+                let samples: Vec<f32> = (at..at + 1024).flat_map(|frame| (0..6).map(move |channel| sample(frame, channel))).collect();
+                let block = Block { samples, channels: 6, time: at as f64 / 48_000.0, serial: 0 };
+                while !feeds.offer(&block) && !ended.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                at += 1024;
+            }
+        });
+        // The next so many frames that are heard: the first of them, and how far the film's clock was from each piece.
+        let next = |frames: usize| {
+            let (mut first, mut last, mut apart) = (None, None::<usize>, Vec::new());
+            while last.unwrap_or(0) < first.unwrap_or(0) + frames {
+                let (now, piece) = heard.recv_timeout(LONG).expect("it is heard");
+                for (place, frame) in piece.chunks_exact(6).enumerate() {
+                    // Nothing yet; or its channels are being joined, one after the other.
+                    if frame.iter().all(|sample| *sample == 0.0) || first.is_none() && frame.contains(&0.0) {
+                        continue;
+                    }
+                    let is = (frame[0] * (1 << 20) as f32) as usize / 8;
+                    assert!((0..6).all(|channel| frame[channel] == sample(is, channel)), "{frame:?} is not frame {is}");
+                    assert!(last.is_none_or(|last| is == last + 1), "{is} after {last:?}");
+                    if place == 0 && first.is_some() {
+                        // The room's way to the ears is what is left between the two.
+                        let clock = sound.time(0).expect("it is heard") - now.elapsed().as_secs_f64();
+                        apart.push((is as f64 / 48_000.0 - clock) * 1e3);
+                    }
+                    first.get_or_insert(is);
+                    last = Some(is);
+                }
+            }
+            apart.sort_by(f64::total_cmp);
+            (first.unwrap(), last.unwrap(), apart)
+        };
+        let (first, _, apart) = next(48_000);
+        println!("in the sink {:.1} ms before the clock says it is heard, {:.1} to {:.1}", apart[apart.len() / 2], apart[2], apart[apart.len() - 3]);
+        assert_eq!(first, 0);
+        assert!(apart[2] > 26.0 && apart[apart.len() - 3] < 38.0, "{apart:?}");
+        // Paused, and played on with what comes next: nothing is lost, and nothing heard between.
+        sound.set_paused(true);
+        std::thread::sleep(Duration::from_millis(100));
+        while heard.try_recv().is_ok() {}
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(heard.try_iter().all(|(_, piece)| piece.iter().all(|sample| *sample == 0.0)), "heard while paused");
+        sound.set_paused(false);
+        next(4_800);
+        made.stop();
+        let until = Instant::now() + LONG;
+        while sound.alive() {
+            assert!(Instant::now() < until, "it is not said that there is nowhere for it to go");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        made.start();
+        while !sound.is_back() {
+            assert!(Instant::now() < until, "it is not heard again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while heard.try_recv().is_ok() {}
+        join(&made);
+        assert!(!sound.alive());
+        sound.play_on();
+        next(4_800);
+        ends.store(true, Ordering::Relaxed);
+        decoder.join().unwrap();
+        // Let go of, it leaves the graph, and its thread ends.
+        let bus = std::sync::Arc::downgrade(&sound.bus);
+        drop(sound);
+        assert!(bus.upgrade().is_none());
+    }
+
+    /// Without any PipeWire a sound is opened all the same, and says at once that it is not heard.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn without_pipewire_a_voice_is_dead_and_what_is_offered_it_is_taken() {
+        let nowhere = std::env::temp_dir().join("no-pipewire-here").to_string_lossy().into_owned();
+        let client = spatiand_pipewire::Client::start(spatiand_pipewire::Options { properties: vec![("remote.name".into(), nowhere)], ..Default::default() }).expect("a thread");
+        let sound = Sound::over(2, std::sync::Arc::new(client));
+        assert!(!sound.alive());
+        assert!((0..100).all(|_| sound.offer(&Block { samples: vec![0.1; 9600], channels: 2, time: 0.0, serial: 0 })));
     }
 }

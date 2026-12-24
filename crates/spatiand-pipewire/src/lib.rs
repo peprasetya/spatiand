@@ -45,7 +45,7 @@ mod stream;
 
 pub use client::{Client, Hands, Options};
 pub use graph::{Graph, Node, Properties};
-pub use pieces::Pieces;
+pub use pieces::{Clock, Pieces};
 pub use stream::{Fills, Sample, State, Stream, Wish};
 
 /// Which PipeWire's library is here, by its version, or why there is none that can be used. Nothing is

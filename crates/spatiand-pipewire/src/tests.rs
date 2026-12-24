@@ -3,7 +3,7 @@
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -317,4 +317,77 @@ fn a_connection_that_breaks_with_any_error_is_made_anew() {
     made.start();
     until(&told, "that it is there", |state| *state == State::There);
     drop(to);
+}
+
+/// Each sample is one more than the last: what is given in pieces is heard whole and in its order, when its clock said that
+/// it would be, while whoever gives it is late by as much as it may be; and the output sleeps while there is nothing.
+#[test]
+fn a_sound_made_in_pieces_is_heard_whole_and_when_it_was_said_to_be() {
+    let Some(mut made) = PipeWire::made_up() else { return };
+    let client = Client::start(made.options()).expect("a thread");
+    let (says, heard) = channel();
+    let hears = move |sound: &[f32]| drop(says.send((Instant::now(), sound.to_vec())));
+    let sink = [("media.class", "Audio/Sink"), ("node.name", "ears"), ("node.latency", "480/48000")];
+    let _ears = client.records(&wish("ears", &sink, &[position::MONO]), hears, |_| {});
+    let (gives, given) = channel::<usize>();
+    let (mut left, mut at, said) = (0, 0, Arc::new(Mutex::new(Vec::new())));
+    let when = said.clone();
+    let writes = move |out: &mut [f32], clock: &Clock| {
+        // Nothing to give: waited for here.
+        while left == 0 {
+            match given.recv() {
+                Ok(pieces) => left = pieces,
+                Err(_) => return false,
+            }
+        }
+        left -= 1;
+        when.lock().unwrap().push((at + 1, clock.next()));
+        for sample in out {
+            at += 1;
+            *sample = at as f32 / (1 << 24) as f32;
+        }
+        // Held up now and then, by less than is to wait.
+        if at % 24_000 == 0 {
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        true
+    };
+    let voice = [("node.name", "voice"), ("node.latency", "480/48000")];
+    let _voice = client.plays_in_pieces("voice", &wish("voice", &voice, &[position::MONO]), 480, Duration::from_millis(40), writes, |_| {}).expect("a thread");
+    let mut next = 1;
+    for round in 0..3 {
+        // Joined still, in the second.
+        if round != 1 {
+            made.join("voice:output_MONO", "ears:playback_MONO");
+        }
+        gives.send(150).unwrap();
+        let all = next + 150 * 480;
+        let mut late = Vec::new();
+        while next < all {
+            let (now, sound) = heard.recv_timeout(LONG).expect("it is heard");
+            for (place, sample) in sound.iter().enumerate().filter(|(_, sample)| **sample != 0.0) {
+                assert_eq!((sample * (1 << 24) as f32) as usize, next, "in round {round}");
+                if let Some((_, said)) = said.lock().unwrap().iter().find(|(first, _)| *first == next) {
+                    // The sound card would have it this much later than it was said to be taken.
+                    let heard = now + Duration::from_secs_f64(place as f64 / 48_000.0);
+                    late.push(heard.saturating_duration_since(*said).as_secs_f64() * 1e3 - said.saturating_duration_since(heard).as_secs_f64() * 1e3);
+                }
+                next += 1;
+            }
+        }
+        // Not the first tenth of a second, when the output wakes.
+        late.drain(..10);
+        late.sort_by(f64::total_cmp);
+        println!("round {round}: {:.1} ms after it was said to be taken, {:.1} at the least and {:.1} at the most", late[70], late[0], late[late.len() - 1]);
+        assert!(late[late.len() - 14] - late[14] < 12.0, "{late:?}");
+        // It sleeps, once a second has gone by with nothing. Nothing is lost as it wakes, nor with the next PipeWire.
+        std::thread::sleep(Duration::from_millis(1300));
+        if round == 1 {
+            made.stop();
+            std::thread::sleep(Duration::from_millis(100));
+            made.start();
+        }
+    }
+    // Whoever gives the sound is told by its own that there is no more.
+    drop(gives);
 }
