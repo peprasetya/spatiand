@@ -2108,8 +2108,11 @@ and a reminder both say is said once on the device (`host::Hosts::new_reminder`)
   in each conversation forgotten under the id (SHA-256 of the id, who said it, when, and the words:
   `store::first_of`), never the words -- the buddy deleted them; a conversation begun anew under the
   id begins with something else, and is not taken for the forgotten one. Bounded: of one id the
-  last 8 conversations; each record kept 90 days after its chat was last forgotten, and of all of
-  them the newest 500, trimmed whenever a chat is forgotten (no timer). Safe because what brings a
+  last 8 conversations; each record kept 90 days after its chat was last forgotten -- by the time
+  written in it (12-24: by the file's time, which a restore or a copy makes new; a record of before
+  goes by its file's time) --, and of all of them the newest 500, trimmed whenever a chat is
+  forgotten (no timer). **A device keeps the chats deleted on it the same way** (12-24), so that its
+  window started again does not take one back from a host that still has it. Safe because what brings a
   chat back once its record has gone is only a device that still *shows* it: its file is deleted on
   every machine the settings' link reaches, a deletion each remembers for good, and a device that
   reads `Down::Forget` is told at once -- so an older device with the chat open since it was deleted,

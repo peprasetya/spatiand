@@ -502,13 +502,20 @@ struct Forgotten {
     /// last, [`FORGOTTEN_EACH`] at most: the everyday chat's id is always the same, and each time
     /// it is deleted it is another conversation.
     firsts: Vec<String>,
+    /// **When a conversation under the id was last forgotten**, in seconds since 1970: what the
+    /// record is trimmed by ([`FORGOTTEN_DAYS`]) -- not its file's time, which a restore from a
+    /// backup or a copy makes new (the review of 2026-12-24). None in a record written before: that
+    /// one goes by its file's time, as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<u64>,
 }
 
 /// Of one id, the conversations known again ([`Forgotten::firsts`]).
 const FORGOTTEN_EACH: usize = 8;
 
 /// **What bounds the records**: each is kept this long after its chat was last forgotten (by the
-/// file's time, which the settings' link carries with it), and of all of them the newest this many,
+/// time in it, [`Forgotten::at`]; one without, by its file's time, which the settings' link carries
+/// with it), and of all of them the newest this many,
 /// trimmed whenever a chat is forgotten -- no timer. Why that is safe: what can bring a forgotten
 /// chat back once its record has gone is a device that still *shows* it and asks in it -- its file
 /// is deleted on every machine the settings' link reaches, a deletion each remembers for good, and a
@@ -575,6 +582,7 @@ fn forget_at(folder: &Path, id: &str, first: &Said, now: u64, days: u64, most: u
     record.firsts.push(known);
     let over = record.firsts.len().saturating_sub(FORGOTTEN_EACH);
     record.firsts.drain(..over);
+    record.at = Some(now);
     write(&folder.join(format!("{id}.json")), &serde_json::to_string(&record).map_err(|e| e.to_string())?)?;
     trim_forgotten(folder, id, now, days, most);
     Ok(())
@@ -589,8 +597,9 @@ fn trim_forgotten(folder: &Path, kept: &str, now: u64, days: u64, most: usize) {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json") && e.path().file_stem().and_then(|s| s.to_str()) != Some(kept))
         .map(|e| {
-            let at = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-            (at, e.path())
+            let file_time = || e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+            let said = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Forgotten>(&b).ok()).and_then(|r| r.at);
+            (said.unwrap_or_else(file_time), e.path())
         })
         .collect();
     others.sort_by(|a, b| b.0.cmp(&a.0));
@@ -1265,6 +1274,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **A record is trimmed by the time it says it was last forgotten, not its file's** (the review of
+    /// 2026-12-24): a restore from a backup, or a copy, makes the file new, and a record 100 days old
+    /// was kept another 90. One written before the time was in it is trimmed by its file's time, as
+    /// before.
+    #[test]
+    fn a_record_of_a_forgotten_chat_is_trimmed_by_its_own_time() {
+        let dir = std::env::temp_dir().join(format!("spatipal-forgotten-time-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let now = now();
+        let first = |n: u64| said("user", &format!("request {n}"), 1_766_000_000 + n);
+        // Forgotten 100 days ago, its file restored today.
+        forget_at(&dir, "restored", &first(1), now - 100 * 86_400, 10_000, 1000).unwrap();
+        std::fs::File::options().write(true).open(dir.join("restored.json")).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+        // Two of before the time was kept: one whose file is 100 days old, one of today.
+        let hash = |n: u64, id: &str| format!("{{\"firsts\":[\"{}\"]}}", first_of(id, &first(n)));
+        std::fs::write(dir.join("before-old.json"), hash(2, "before-old")).unwrap();
+        std::fs::File::options().write(true).open(dir.join("before-old.json")).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(100 * 86_400)).unwrap();
+        std::fs::write(dir.join("before-new.json"), hash(3, "before-new")).unwrap();
+        assert!(forgotten_at(&dir, &Chat { id: "before-new".into(), said: vec![first(3)], ..Default::default() }), "a record of before the time is read as before");
+        forget_at(&dir, "today", &first(4), now, 90, 500).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["before-new.json", "today.json"], "trimmed by the file's time, not the record's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// **The records are bounded** ([`FORGOTTEN_DAYS`], [`FORGOTTEN_MOST`]), trimmed as a chat is
     /// forgotten: one older than the days goes, and beyond the most the oldest go first -- never the
     /// one just written. And of one id, the last [`FORGOTTEN_EACH`] conversations.
@@ -1273,15 +1308,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("spatipal-forgotten-bound-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let now = now();
-        let ago = |seconds: u64| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(now - seconds);
         let first = |n: u64| said("user", &format!("request {n}"), 1_766_000_000 + n);
         // Five forgotten, the oldest 95 days ago, the newest 10: a sixth, at a bound of 90 days and
         // four at most, takes the one past the days and then the oldest left away.
-        for n in 1..=5u64 {
-            forget_at(&dir, &format!("chat-{n}"), &first(n), now, 10_000, 1000).unwrap();
-        }
+        // (Their times are in them, `Forgotten::at`; the files are of today.)
         for (n, days) in [(1u64, 95u64), (2, 40), (3, 30), (4, 20), (5, 10)] {
-            std::fs::File::options().write(true).open(dir.join(format!("chat-{n}.json"))).unwrap().set_modified(ago(days * 86_400)).unwrap();
+            forget_at(&dir, &format!("chat-{n}"), &first(n), now - days * 86_400, 10_000, 1000).unwrap();
         }
         forget_at(&dir, "chat-6", &first(6), now, 90, 4).unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
