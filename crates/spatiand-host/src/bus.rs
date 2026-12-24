@@ -807,45 +807,6 @@ impl Folders {
     }
 }
 
-/// Connect to a socket, or not, without waiting for whoever listens on it: `WouldBlock`, where so many wait
-/// for that one already as it lets.
-pub fn connect_at_once(to: &Target) -> io::Result<UnixStream> {
-    let (address, length) = address_of(to)?;
-    // SAFETY: a new descriptor that nobody else has; and an address, read for as long as it is.
-    unsafe {
-        let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
-        if socket < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let stream = UnixStream::from(OwnedFd::from_raw_fd(socket));
-        if libc::connect(socket, (&raw const address).cast(), length) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(stream)
-    }
-}
-
-/// A socket's address as the kernel takes it, and how long that is.
-fn address_of(target: &Target) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
-    // An abstract one begins with a zero, which no path has.
-    let (first, name) = match target {
-        Target::Path(path) => (0, path.as_os_str().as_bytes()),
-        Target::Abstract(name) => (1, &name[..]),
-    };
-    // SAFETY: an address is made of numbers alone, for each of which zero will do.
-    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    address.sun_family = libc::AF_UNIX as _;
-    // A path has a zero after it.
-    if first + name.len() >= address.sun_path.len() || (first == 0 && (name.is_empty() || name.contains(&0))) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    for (to, from) in address.sun_path[first..].iter_mut().zip(name) {
-        *to = *from as _;
-    }
-    let length = std::mem::offset_of!(libc::sockaddr_un, sun_path) + name.len() + 1;
-    Ok((address, length as _))
-}
-
 /// The other end of a [`Bus`], for a test to play.
 #[cfg(test)]
 pub mod played {
@@ -949,9 +910,17 @@ pub mod played {
 
     impl Starting {
         pub fn new(at: &Path) -> Starting {
-            let (address, length) = address_of(&Target::Path(at.to_path_buf())).unwrap_or_else(|_| panic!("{at:?} is too long for a socket"));
-            // SAFETY: as in `connect_at_once`.
+            // SAFETY: an address is made of numbers alone, for each of which zero will do; and it is read for as
+            // long as it is, a new descriptor that nobody else has beside it.
             unsafe {
+                let mut address: libc::sockaddr_un = std::mem::zeroed();
+                address.sun_family = libc::AF_UNIX as _;
+                let path = at.as_os_str().as_bytes();
+                assert!(path.len() < address.sun_path.len(), "{at:?} is too long for a socket");
+                for (to, from) in address.sun_path.iter_mut().zip(path) {
+                    *to = *from as _;
+                }
+                let length = std::mem::size_of_val(&address) as libc::socklen_t;
                 let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
                 assert!(socket >= 0);
                 let socket = OwnedFd::from_raw_fd(socket);

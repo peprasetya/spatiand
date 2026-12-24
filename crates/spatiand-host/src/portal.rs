@@ -3124,10 +3124,10 @@ mod tests {
     #[test]
     fn a_desktops_portal_is_left_behind_when_no_display_that_it_knows_answers() {
         let place = Place::new("left-behind");
-        std::fs::create_dir_all(&place.0).unwrap();
-        let (x, own) = (place.0.join("X7"), place.0.join("wayland-7"));
+        std::fs::create_dir_all(place.0.join("x")).unwrap();
+        let (x, own) = (place.0.join("x/X7"), place.0.join("wayland-7"));
         let mut stage = Stage::new();
-        stage.service.watch.displays = Displays::of([Some(place.0.clone()), Some(place.0.clone())], -1, Vec::new(), None);
+        stage.service.watch.displays = Displays::of([Some(place.0.clone()), Some(place.0.join("x"))], -1, Vec::new(), None);
         // `meanwhile`, it runs.
         let mut left_with = |called: &str, environment: &[(&str, &str)], meanwhile: &dyn Fn() -> Option<Serving>| {
             let mut portal = portal_with(called, environment);
@@ -3753,12 +3753,12 @@ mod tests {
     #[test]
     fn a_portal_left_behind_has_the_name_no_longer_than_that_is_seen() {
         let place = Place::new("takes-it");
-        std::fs::create_dir_all(&place.0).unwrap();
-        let displays = Displays::of([Some(place.0.clone()), Some(place.0.clone())], -1, Vec::new(), None);
+        std::fs::create_dir_all(place.0.join("x")).unwrap();
+        let displays = Displays::of([Some(place.0.clone()), Some(place.0.join("x"))], -1, Vec::new(), None);
         let (to_system, _) = to_logind(&Arc::default());
         // A display that is no desktop's of this user's, and that this portal has all the same: the system had
         // it started for them.
-        let mut server = Serving::at(&place.0.join("X7"), &[(crate::whose::KEY, "0123456789abcdef0123456789abcdef")]);
+        let mut server = Serving::at(&place.0.join("x/X7"), &[(crate::whose::KEY, "0123456789abcdef0123456789abcdef")]);
         let mut portals: Vec<_> = (0..2).map(|_| portal_with(THEIRS, &[("DISPLAY", ":7")])).collect();
         let (portal, mut connect) = on_played_buses(to_system, displays);
         let mut bus = connect("this bus", ":1.1");

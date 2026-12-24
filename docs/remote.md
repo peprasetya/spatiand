@@ -1843,17 +1843,32 @@ anybody, and gives up if somebody has it. So the host lets it be taken, and has 
 no desktop open. It looks for a sign of one, for each by itself and in this order, and at the first there is
 it lets go of the name, before it asks anything more:
 
-1. a display server that answers, that this user started, and whose applications ask on this session bus
+1. a display server that listens, that this user started, and whose applications ask on this session bus
    (`crates/spatiand-host/src/displays.rs`): the sockets `X<n>` in `/tmp/.X11-unix` and `wayland-*` in the
    runtime folder. Every desktop has one, also one that logind goes on calling a text login: `startx` on a
    terminal, or a compositor that has its seat from `seatd`. None are a Spatiand host's own displays and
    those that its applications make; another user's, and the system's, as the login screen's is; a server
    started for another session bus or with another runtime folder (`dbus-run-session`, a test that is sealed
-   off); and a socket that nobody listens on any more. What cannot be told counts as a desktop's;
+   off); and a socket that nobody listens on any more. What cannot be told counts as a desktop's. **None of
+   them is connected to**: that is read, as below;
 2. a session of theirs that logind calls x11, wayland or mir, and not closing;
 3. the user manager's `graphical-session.target`, running or being started;
 4. a display that `DISPLAY` or `WAYLAND_DISPLAY` names in the user manager's environment, wherever that is,
-   and that answers. The variable stays there after a logout, and alone it is no sign.
+   and where somebody listens. The variable stays there after a logout, and alone it is no sign.
+
+*Who is at a display* the host finds out without a word to it. An X server that has no client yet, and that is
+not given `-noreset`, begins anew when somebody connects and hangs up, and ends every connection it has by
+then; one started with `-terminate` ends itself. (LightDM gives its own neither. It connects to that as the
+server says that it is ready, and once: beside a host that connected to each new socket it had, now and then,
+no login screen.) So: whether anybody listens is in `/proc/net/unix`; who, in the server's own lock, for an X
+server the number in `/tmp/.X<n>-lock`, for a compositor whoever `/proc/locks` says holds
+`wayland-<n>.lock`. Both make the lock before the socket. Without one, somebody listens of whom nothing can be
+told, which counts as a desktop. An X server whose socket's file is gone listens at the abstract one of the same
+name, which that table has with an `@` before it. A container's table may be another network's: a socket that
+is mounted there, or an X server's folder that is, counts as a desktop's too, whoever the table names. And
+whether `ssh -X` listens at a port of this computer's is in `/proc/net/tcp` and `tcp6`: whoever connects there
+connects to an X server at the other end. A Wayland compositor bears a connection that is hung up (a KWin 6
+went on after two hundred); it is read all the same, for one rule.
 
 None is left: the name is taken again. Somebody else has it: it is theirs, and asked for when they let go --
 but for one, the *portal that a desktop has left behind*. Only a desktop that stops
@@ -2155,8 +2170,15 @@ login, which logind goes on calling one, were noticed only after 13 and 15 secon
 stayed out for as long as a variable or the desktop's own portal was left behind; two logouts of GNOME's
 within a minute ended this until the host was started again. **Those have been tried since with made-up
 desktops only.** In this rig the name was free within 5 to 7 ms of each sign (it is asked for every 5), also
-where the user manager took a second and a half to answer; a portal that was left behind lost the name to the
+where the user manager took a second and a half to answer, and within 21 where that is a Wayland compositor
+alone (the kernel takes 10 over its table of locks); a portal that was left behind lost the name to the
 host at once, and ended; and somebody else with that name kept it.
+
+LightDM without a login screen was seen beside a real one (Debian 13), a host there connecting to each new
+socket as it did then: of twenty of its starts four to six X servers began anew as they became ready, and at one
+or two nobody could log in; of twenty without the host none. In this rig an Xwayland that nobody uses yet was
+ready twice at each start or, with `-terminate`, ended. Beside the host that reads who is there it is ready
+once, and runs on.
 
 And read a second time to break it. One message as long as the bus takes any, twice, had ended the portal
 for good; another held it for as long as its sender liked, by a socket that lingers as it is closed; and

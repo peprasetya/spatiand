@@ -773,20 +773,45 @@ Portal(bus, "/org/freedesktop/portal/desktop")
 GLib.MainLoop().run()
 '''
 
-# A display server, made up, for whoever only looks whether one answers: `server.py <socket>`. Told to end it
-# takes its socket with it; killed, it leaves that.
+# A display server, made up, for whoever only looks whether there is one: `server.py <socket>`. It has the lock that
+# such a one has: an X server its number in a file, a compositor an empty one that it holds. Told to end it leaves none
+# of it behind, killed it does.
 SERVER = r'''
-import os, signal, socket, sys
+import fcntl, os, signal, socket, sys
+at = sys.argv[1]
+folder, name = os.path.split(at)
+is_x = name[:1] == "X" and name[1:].isdigit()
+lock = os.path.join(os.path.dirname(folder), "." + name + "-lock") if is_x else at + ".lock"
+held = open(lock, "w")
+if is_x:
+    held.write("%10d\n" % os.getpid())
+    held.flush()
+else:
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
 listens = socket.socket(socket.AF_UNIX)
-listens.bind(sys.argv[1])
+listens.bind(at)
 listens.listen(8)
 def ends(*_):
-    os.unlink(sys.argv[1])
-    os._exit(0)
+    os.unlink(at)
+    os.unlink(lock)
+    sys.exit(0)
 signal.signal(signal.SIGTERM, ends)
 print("listens", flush=True)
 while True:
-    signal.pause()
+    try:
+        listens.accept()[0].close()
+    except OSError:
+        pass
+'''
+
+# An X server that nobody uses, as its display manager starts it: `ready.py <server> <its arguments>`. It tells
+# whoever started it by a signal that it is ready, and once more each time that it has begun anew. Each is a line here.
+READY = r'''
+import signal, subprocess, sys, threading
+signal.signal(signal.SIGUSR1, lambda *_: print("ready", flush=True))
+server = subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=lambda: signal.signal(signal.SIGUSR1, signal.SIG_IGN))
+threading.Thread(target=lambda: (sys.stdin.read(), server.terminate()), daemon=True).start()
+print("ended", server.wait(), flush=True)
 '''
 
 # A process has its own memory locked from here on, by a page of `NeverWrittenBack`'s. Its number is in the
@@ -1362,7 +1387,7 @@ class Rig:
             "BROWSER": self.made_up_browser,
         })
         for name, text in (("says.py", SAYS), ("theirs.py", THEIRS), ("asker.py", ASKER), ("locked.py", LOCKED), ("sounds.py", SOUNDS),
-                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("unread.py", UNREAD), ("flood.py", FLOOD), ("pings.py", PINGS), ("server.py", SERVER)):
+                           ("crowd.py", CROWD), ("forger.py", FORGER), ("long.py", LONG), ("longest.py", LONGEST), ("hands.py", HANDS), ("unread.py", UNREAD), ("flood.py", FLOOD), ("pings.py", PINGS), ("server.py", SERVER), ("ready.py", READY)):
             write(os.path.join(work, name), text)
         # What a desktop's portal is started as. The host goes by that.
         self.xdg_desktop_portal = os.path.join(work, "libexec", "xdg-desktop-portal")
@@ -2114,6 +2139,32 @@ def inside(work, folder, run, only):
         deaf.close()
         check("a program that asks the host itself two thousand times and reads no answer -> hung up on, and the host goes on answering the others",
               all(isinstance(wait, float) and wait < 1 for wait in waits), waits)
+
+    def x_servers():
+        """Real X servers, that nobody uses yet. Whoever connects to one and hangs up has it begin anew, and end every
+        connection that it has by then, its display manager's; and one that is to end when nobody is left does."""
+        buses, me = rig.buses, rig.host.pid
+        plain, tried, said_ = ["-nolisten", "tcp"], {}, {}
+        if shutil.which("Xvfb"):
+            tried["Xvfb"] = ["Xvfb", ":40", "-screen", "0", "640x480x24"], {}
+        if shutil.which("Xwayland"):
+            tried["Xwayland"] = ["Xwayland", ":40", "-geometry", "320x240"], {"WAYLAND_DISPLAY": rig.app_env("linker")["WAYLAND_DISPLAY"]}
+        if not tried:
+            return print("(neither Xvfb nor Xwayland here: that no X server is touched is not tried)")
+        for what, (argv, more) in tried.items():
+            for turn, last in enumerate((plain, plain, plain + ["-terminate"])):
+                buses.until_owned_by(me)
+                out = os.path.join(work, "ready-%s-%d.txt" % (what, turn))
+                server = subprocess.Popen([sys.executable, "-I", os.path.join(work, "ready.py")] + argv + last, env=dict(strangers_env("desktop"), **more), stdin=subprocess.PIPE, stdout=open(out, "w"))
+                rig.procs.append(server)
+                gone = buses.until_owned_by(None)
+                time.sleep(2)
+                said_["%s, turn %d" % (what, turn + 1)] = open(out).read().split("\n")[:-1], gone is not None and gone < 1
+                server.stdin.close()
+                server.wait(timeout=20)
+        back = buses.until_owned_by(me)
+        check("a real X server (%s) that has no client yet is a desktop's from the first, and is not touched -> it is ready once and not again, and one started with -terminate runs on" % ", ".join(tried),
+              all(each == (["ready"], True) for each in said_.values()) and back is not None, (said_, back))
 
     def gone_for_a_moment():
         """logind, or the user manager, away as while its package is upgraded: nobody says that there is no
@@ -2910,6 +2961,9 @@ def inside(work, folder, run, only):
 
         if wanted("portal"):
             with_no_session()
+        if wanted("portal, x servers"):
+            x_servers()
+        if wanted("portal"):
             pressed()
             gone_for_a_moment()
             mark = rig.log_size(rig.host_log)
