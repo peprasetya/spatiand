@@ -1598,6 +1598,12 @@ two versions stays, and what was arriving goes with its link and begins again on
 figure cut off by a dropped link never arrived for as long as that program ran, and two versions on two
 links let go of each other.
 
+In the room what is said of the settings is answered on a thread of each link's own, the session's too
+(`crates/spatiand/src/remote/settings.rs`), and an assistant's question to a host goes by the same one, after
+the files it is about. The thread that draws the room tends the side links once a frame, and with one list for
+all links it waited for the session's work at it: with a 64 MiB file arriving there, 187 to 227 ms at the
+longest in three tries on deepmagpie, and 0.15 ms since (a debug build, its files in memory).
+
 `spatiand-host` now ends its loop on SIGTERM and SIGINT rather than being killed by them, so that
 its side links are ended and the other hosts know at once.
 

@@ -36,6 +36,7 @@ pub mod menu;
 mod microphone;
 mod pairing;
 mod session;
+mod settings;
 pub mod side;
 pub mod sound;
 

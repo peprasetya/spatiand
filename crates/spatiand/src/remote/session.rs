@@ -466,11 +466,13 @@ async fn serve(
         // way as the connection died, or still waited here, is then opened there, and not nowhere.
         say(&out, ClientMessage::Links { opens: crate::own::chromium_spatimesh().is_some(), says_had: true });
         // Spatiand's applications' settings, the same here and there: what this machine has,
-        // said first; a host that knows of it answers, one that does not ignores it. The room's one
-        // list of them, which the side links have too ([`super::side`]).
-        let settings = spatiand_sync::Link::new(spatiand_sync::shared());
+        // said at once; a host that knows of it answers, one that does not ignores it. The room's one
+        // list of them, which the side links have too ([`super::side`]), and not on this thread.
+        let settings = super::settings::Exchange::start(spatiand_sync::shared(), {
+            let out = out.clone();
+            move |what| say(&out, ClientMessage::ConfigSync(what))
+        });
         let mut settings_looked = Instant::now();
-        say(&out, ClientMessage::ConfigSync(settings.hello()));
         for app in config.launch.iter().chain(launch_first.iter()) {
             say(&out, ClientMessage::Launch { app: app.clone() });
         }
@@ -582,9 +584,7 @@ async fn serve(
                                     }
                                 }
                                 HostMessage::ConfigSync(what) => {
-                                    for reply in settings.handle(what) {
-                                        say(&out, ClientMessage::ConfigSync(reply));
-                                    }
+                                    settings.said(what);
                                 }
                                 HostMessage::Clipboard(what) => {
                                     // Queued for the compositor, which owns the selection and
@@ -930,9 +930,7 @@ async fn serve(
             // What changed in the settings here, said every few seconds.
             if settings_looked.elapsed() >= Duration::from_secs(3) {
                 settings_looked = Instant::now();
-                if let Some(changed) = settings.changed() {
-                    say(&out, ClientMessage::ConfigSync(changed));
-                }
+                settings.look();
             }
 
             // --- decode and show whatever is waiting ---
@@ -1251,7 +1249,9 @@ async fn serve(
         }
         say(&out, ClientMessage::Detach);
         // A goodbye is only worth anything if it goes out before the link does. Dropping the
-        // sender ends the writer, which finishes the stream once the queue is empty.
+        // sender ends the writer, which finishes the stream once the queue is empty. (The settings'
+        // thread has one too.)
+        drop(settings);
         drop(out);
         let _ = tokio::time::timeout(Duration::from_millis(200), writer).await;
         Ended::Stopped
