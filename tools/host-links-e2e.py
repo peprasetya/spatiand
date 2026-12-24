@@ -2791,7 +2791,7 @@ def inside(work, folder, run, only):
         # rig's folder may be on another one, which answers when it likes.
         home = os.path.join(buses.runtime, "home")
         write(os.path.join(home, ".config", "spatiand-host", "apps.toml"),
-              "".join('[[app]]\nid = "%s"\nname = "%s"\nexec = "/bin/sleep"\nargs = ["%s"]\n' % one for one in (("short", "Short", "0.01"), ("long", "Long", "600"))))
+              "".join('[[app]]\nid = "%s"\nname = "%s"\nexec = "/bin/sleep"\nargs = ["%s"]\n' % one for one in (("short", "Short", "0.01"), ("long", "Long", "600"), ("early", "Early", "600"), ("again", "Again", "600"))))
         host, log = rig.other_host("flooded", buses, dict(
             rig.base_env(home, buses.runtime), PATH="/usr/bin:/bin", XDG_DATA_DIRS="/usr/share", RUST_LOG="info,spatiand_host=debug", **buses.env()),
             log=os.path.join(home, "log"), memory=1 << 30)
@@ -2857,14 +2857,17 @@ def inside(work, folder, run, only):
             for one in asking:
                 one.join()
             return [said_[n] for n in range(len(lines))]
-        got = all_at_once("launch long", "kill long")
+        # Of one that has not been started before: its sound is made for it, and it is started once that has had the time
+        # to be there. It is kept, so the next start is at once.
+        got = all_at_once("launch early", "kill early")
         running = rig.ask("running", control=control)
         check("an application that is ended before it has started -> it is not started, and whoever asked for it is told so",
-              got == ["failed long was ended before it had started", "done"] and "long" not in running, (got, running))
-        got = all_at_once("launch long", "kill long", "launch long")
+              got == ["failed early was ended before it had started", "done"] and "early" not in running, (got, running))
+        got = all_at_once("launch again", "kill again", "launch again")
         running = rig.ask("running", control=control)
         check("... and asked for again meanwhile -> it is, once",
-              got == ["launched long", "done", "launched long"] and len([line for line in running.splitlines() if " long " in line]) == 1, (got, running))
+              got == ["launched again", "done", "launched again"] and len([line for line in running.splitlines() if " again " in line]) == 1, (got, running))
+        rig.ask("kill again", control=control)
         got = [rig.ask(line, control=control) for line in ("launch long", "kill long")]
         until = time.time() + 5
         while "long" in rig.ask("running", control=control) and time.time() < until:
