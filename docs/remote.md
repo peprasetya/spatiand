@@ -2028,6 +2028,11 @@ Its limits:
 - an X server with the system's rights that this user started, that has no lock, and whose process is hidden from
   this user (`/proc` mounted with `hidepid`) is not seen for a desktop's: that would be `startx` with
   `-displayfd`, on a computer where X needs those rights. The user manager's target is a sign of it still;
+- in a desktop with no notification server that works, as a window manager by itself under `startx`, an
+  application's notification is seen nowhere: the host leaves the name to that desktop, and hears only what
+  somebody answers. (Until 2026-12-24 it had the name there, and showed them on the device, and other desktops'
+  own servers found it taken.) What could be done, and is not: the host hears the bus there already; once the
+  desktop's session is up and still nobody has the name it would take it, and leave it when somebody asks;
 - under a login screen whose X server outlives the logout (xdm; most start another) a portal that the desktop
   left behind still has a display that answers, and is not known for one: it keeps the name, the host stays
   out, and what the host's sandboxed applications open stays on that computer (seen with Debian 13's xdm,
