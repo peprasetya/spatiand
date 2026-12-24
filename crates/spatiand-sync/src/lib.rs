@@ -83,6 +83,12 @@ struct State {
     deleted: BTreeMap<String, u64>,
     /// What was here when last looked, to tell a file deleted from one never had.
     known: BTreeSet<String>,
+    /// **Gone with most of the folder at once, and not taken as deletions** ([`MOST_GONE`]): never
+    /// taken as such until each is here again or deleted elsewhere. The guard held for the look
+    /// that found them gone only: as the other ends' copies came back, one message each, the rest
+    /// fell under [`MANY_GONE`] and became deletions, on every machine.
+    #[serde(default)]
+    held_gone: BTreeSet<String>,
 }
 
 /// What one link has been told, and what it reads. See [`Sync::changed`].
@@ -322,7 +328,8 @@ impl Sync {
         let is_unsure = |path: &str| {
             unsure.iter().any(|u| u.is_empty() || path == u || path.strip_prefix(u.as_str()).is_some_and(|rest| rest.starts_with('/')))
         };
-        let gone: Vec<String> = self.state.known.iter().filter(|k| !found.contains_key(*k) && !is_unsure(k)).cloned().collect();
+        // (What went with most of the folder before is still no deletion: see `held_gone`.)
+        let gone: Vec<String> = self.state.known.iter().filter(|k| !found.contains_key(*k) && !is_unsure(k) && !self.state.held_gone.contains(*k)).cloned().collect();
         let most = gone.len() >= MANY_GONE && gone.len() as f32 >= self.state.known.len() as f32 * MOST_GONE;
         if most {
             log::warn!(
@@ -331,6 +338,8 @@ impl Sync {
                 self.state.known.len(),
                 self.shared.display()
             );
+            self.state.held_gone.extend(gone);
+            changed = true;
         } else {
             for gone in gone {
                 self.state.deleted.insert(gone, now_ms());
@@ -341,7 +350,15 @@ impl Sync {
             if self.state.deleted.remove(back).is_some() {
                 changed = true;
             }
+            if self.state.held_gone.remove(back) {
+                changed = true;
+            }
         }
+        // Deleted elsewhere since: a deletion, which the guard no longer holds.
+        let held = self.state.held_gone.len();
+        let deleted = &self.state.deleted;
+        self.state.held_gone.retain(|path| !deleted.contains_key(path));
+        changed |= self.state.held_gone.len() != held;
         let mut known: BTreeSet<String> = found.keys().cloned().collect();
         // Still known: not seen, but not deleted either.
         known.extend(self.state.known.iter().filter(|k| !self.state.deleted.contains_key(*k) && !found.contains_key(*k)).cloned());
@@ -982,6 +999,76 @@ mod tests {
         b.manifest();
         std::fs::remove_file(dir.join("apps/3.json")).unwrap();
         assert_eq!(b.manifest().iter().filter(|f| f.deleted).count(), 1);
+    }
+
+    /// **Most of the folder gone at once stays no deletion while its copies come back one by one**:
+    /// the other end sends them back, one message each, and this end looks at its folder before
+    /// each it takes. With 9 of 10 gone the guard held; with 2 of them back, 7 gone of 10 was under
+    /// [`MANY_GONE`], and the 7 still to come were taken for deletions -- timed now, newer than the
+    /// copies on their way, which were then refused, and said to the other end, which deleted its
+    /// own: the owner's files gone from every machine. One by one, a look between each, as a link
+    /// does; and the end looking at its folder again after a restart halfway.
+    #[test]
+    fn most_of_the_folder_gone_stays_no_deletion_as_its_copies_come_back() {
+        let (mut a, dir_a) = end("most-back-a");
+        let (mut b, dir_b) = end("most-back-b");
+        for i in 0..10 {
+            write_at(&dir_a, &format!("assistant/chats/{i}.json"), &format!("chat {i}"), now_ms() - 60_000);
+        }
+        {
+            let mut x = At { sync: &mut a, link: Some(1), old: false };
+            let mut y = At { sync: &mut b, link: Some(1), old: false };
+            open(&mut x, &mut y);
+        }
+        assert!((0..10).all(|i| dir_b.join(format!("apps/assistant/chats/{i}.json")).exists()));
+        for i in 0..9 {
+            std::fs::remove_file(dir_a.join(format!("apps/assistant/chats/{i}.json"))).unwrap();
+        }
+        // What is here, said whole (9 left the list neither deleted nor here), and the other end's
+        // copies in answer: one message each.
+        let said = a.changed_on(1).expect("said");
+        assert!(matches!(&said, ConfigSync::Manifest { files, .. } if files.iter().all(|f| !f.deleted)), "{said:?}");
+        let copies: Vec<ConfigSync> = b.handle_on(1, said).into_iter().filter(|m| matches!(m, ConfigSync::File { .. })).collect();
+        assert_eq!(copies.len(), 9);
+        for copy in copies {
+            let back = a.handle_on(1, copy);
+            let mut x = At { sync: &mut a, link: Some(1), old: false };
+            let mut y = At { sync: &mut b, link: Some(1), old: false };
+            talk(&mut x, &mut y, back, vec![]);
+            tick(&mut x, &mut y);
+        }
+        for (end, sync, dir) in [("this end", &mut a, &dir_a), ("the other", &mut b, &dir_b)] {
+            let gone: Vec<String> = sync.manifest().into_iter().filter(|f| f.deleted).map(|f| f.path).collect();
+            assert!(gone.is_empty(), "{end} took {gone:?} for deleted");
+            for i in 0..10 {
+                assert_eq!(std::fs::read_to_string(dir.join(format!("apps/assistant/chats/{i}.json"))).ok().as_deref(), Some(format!("chat {i}").as_str()), "{end}: chat {i}");
+            }
+        }
+        // The same, the end restarted after 2 of them came back (a backup put back by hand, a
+        // folder mounted again in part): what the guard held is held still.
+        let (mut c, dir_c) = end("most-back-c");
+        for i in 0..10 {
+            write_at(&dir_c, &format!("{i}.json"), "x", now_ms() - 60_000);
+        }
+        c.manifest();
+        for i in 0..9 {
+            std::fs::remove_file(dir_c.join(format!("apps/{i}.json"))).unwrap();
+        }
+        assert!(c.manifest().iter().all(|f| !f.deleted));
+        drop(c);
+        let mut c = Sync::open_with(dir_c.join("apps"), dir_c.join("local"), false);
+        for i in 0..2 {
+            write_at(&dir_c, &format!("{i}.json"), "x", now_ms() - 60_000);
+        }
+        let gone: Vec<String> = c.manifest().into_iter().filter(|f| f.deleted).map(|f| f.path).collect();
+        assert!(gone.is_empty(), "after a restart, {gone:?} taken for deleted");
+        // And one deleted on purpose after it is a deletion, as ever.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        std::fs::remove_file(dir_c.join("apps/9.json")).unwrap();
+        assert_eq!(c.manifest().into_iter().filter(|f| f.deleted).map(|f| f.path).collect::<Vec<_>>(), vec!["9.json".to_string()]);
+        for dir in [dir_a, dir_b, dir_c] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
