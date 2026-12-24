@@ -911,7 +911,11 @@ list of devices once.**
 **It is there whenever PipeWire is** (2026-12-24): it is a stream of the host's own connection, and that is made as soon
 as there is a PipeWire, whether that is started after the host or started again, with its socket held by systemd
 or not (42 and 44 ms after it, measured). Until then it was a `pw-cat` that had to be started for each of
-these, and tried once more for each reason there was to think that it might work now.
+these, and tried once more for each reason there was to think that it might work now. Whoever takes one of these
+streams out of the graph, as with `pw-cli destroy`, sees it back a millisecond later, or with the next that happens
+there where that is done again within a second. And what is only said of a stream does not end it: a sound that
+begins while there is no output at all, of which the session manager says "no target node available", is heard 28 ms
+after there is one. (On the day this came in it was not heard until PipeWire was started again.)
 
 **And an application's sink is made once PipeWire is met** (2026-12-23): where PipeWire is started after the host,
 or restarted with nobody holding its socket, it found none, and the application was heard on the computer itself.

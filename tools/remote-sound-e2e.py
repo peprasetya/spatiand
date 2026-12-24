@@ -8,7 +8,7 @@ as they are really heard: the gaps in them, how much is missing, and how late th
 The folder holds `spatiand` (the room) and `spatiand-host`, of a debug or a release build: here
 `target/debug`, on the Deck `target/release` of the tree its session runs from. Without `sound`,
 `voice` or `graph` it measures the first two, over those three links, in five and a half minutes;
-`sound --links cable` takes 40 seconds, and `graph`, which has no link, two and a half minutes.
+`sound --links cable` takes 40 seconds, and `graph`, which has no link but once, three minutes.
 
 **Nobody's sound, home, host or room is touched**, and nothing here can be heard. It runs in a sandbox
 (bwrap) with process numbers, a network, a /tmp, a /dev and a /run of its own -- so no sound card, no
@@ -42,7 +42,9 @@ What it prints, a row for each link:
                to record it is there, the gaps in its first second, in which it begins, and after it, how
                much later it is heard than it was spoken; and what is heard before it of the last recording
 
-    graph      what the host does with its PipeWire's graph: how long after an application there began
+    graph      how long after the device has an output, which it had not as an application began to play,
+               that is heard; how long after somebody took the host's microphone out of the graph it is
+               there again; and what the host does with that graph: how long after an application there began
                to record the session is asked for the microphone, twenty times; how often each thread of
                the host was woken in 30 s while nothing changes, and how many programs and threads were
                started in all; the same with no PipeWire there; and how long after PipeWire is back, its
@@ -545,7 +547,7 @@ class Rig:
         self.host.sound()
         self.device.sound()
         # The device's own output, and its microphone, with what an application there would hear of it.
-        self.device.itself("--inside-record", "/tmp/out", "-P", "{ media.class = Audio/Sink node.name = out }", "--latency", "10ms")
+        self.output()
         self.long = 120 + 4 * len(LINKS) * (seconds + 40)  # s: more than all of it takes
         self.device.itself("--inside-play", str(self.long), "", "media.class = Audio/Source node.name = mic node.description = Mic priority.session = 2000")
         self.mic_began = time.monotonic()
@@ -570,6 +572,9 @@ class Rig:
         open(self.device.log, "w").close()
         self.host.start(self.server, "--port", str(PORT), log=self.host.log)
         told(self.host.log, "listening for a session")
+
+    def output(self):
+        self.device.itself("--inside-record", "/tmp/out", "-P", "{ media.class = Audio/Sink node.name = out }", "--latency", "10ms")
 
     def ask(self, line):
         """The host's own control socket, as its settings window and its command line use it."""
@@ -761,8 +766,41 @@ class Rig:
             keeper.close()
         return None not in there.values()
 
+    def none_yet(self):
+        """An application plays while the device has no output, and one comes three seconds later."""
+        with self.joined("cable", False):
+            self.end("node.name = out")
+            time.sleep(1)
+            mark = os.path.getsize(self.device.log)
+            if not self.ask("launch plays").startswith("launched"):
+                raise SystemExit("the host did not start the application")
+            told(self.device.log, "sound from", mark, 20)
+            time.sleep(3)
+            self.output()
+            time.sleep(4)
+            self.end("node.name = the-app")
+        out, came = Heard("/tmp/out"), float(open("/tmp/out.began").read()) * 1000
+        heard = next((i + out.start - came for i, tone in enumerate(out.tone) if tone), None)
+        say("the device has no output as an application on the host begins to play, and one comes 3 s later: it is heard %s" % ("NOT AT ALL in 4 s" if heard is None else "%d ms after that" % heard))
+        return heard is not None
+
+    def ended(self):
+        """The host's microphone is taken out of the graph by somebody, as with `pw-cli destroy`."""
+        mark = os.path.getsize(self.host.log)
+        self.host.tell("pw-cli", "destroy", "spatiand-host.microphone")
+        gone = told(self.host.log, "nothing here can be spoken into", mark, 5, 0.001)
+        try:
+            back = told(self.host.log, "applications here will see one recording device", mark, 10, 0.001)
+        except SystemExit:
+            back = None
+        there = back is not None and "spatiand-host.microphone:" in self.host.tell("pw-link", "-io")
+        say("somebody takes the microphone out of the graph: it is %s" % ("back after %d ms" % ((back - gone) * 1000) if there else "NOT back in 10 s"))
+        return there
+
     def graph(self):
-        """What the host does with its PipeWire's graph. No device is joined to it."""
+        """What the two do with their PipeWire's graph. After the first of it no device is joined to the host."""
+        good = self.none_yet()
+        good &= self.ended()
         draw = random.Random(5)
         if not self.ask("launch plays").startswith("launched"):
             raise SystemExit("the host did not start the application")
@@ -776,7 +814,7 @@ class Rig:
         self.end("node.name = the-app")
         time.sleep(3)
         self.idle("nothing changes, with a sink and the microphone there")
-        good = self.back("PipeWire is stopped and started", False)
+        good &= self.back("PipeWire is stopped and started", False)
         good &= self.back("the same, its socket held", True)
         self.host.silence()
         time.sleep(5)
@@ -848,7 +886,7 @@ def inside(work, a):
                 for link in a["links"]:
                     good &= getattr(rig, what)(link)
         if "graph" in a["what"]:
-            say("The host and its PipeWire's graph")
+            say("The two and their PipeWire's graph")
             good &= rig.graph()
         for log in ("host", "device"):
             for line in open("/tmp/%s.log" % log, errors="replace"):

@@ -642,14 +642,16 @@ fn open_sink(client: &Client, slot: Slot, rate: u32, head: Head, width: Layout, 
                 drop(aim);
                 *lock(&state.render) = Left { new: true, this: Some(render) };
             }
-            State::Gone => {
+            State::Gone | State::Failed(_) => {
+                if let State::Failed(why) = now {
+                    log::warn!("spatial audio: no {name}: {why}");
+                }
                 // Neither of its two streams runs now. What was left in between would be heard behind
                 // everything from here on.
                 state.queue.clear();
                 state.peak.store(0, Ordering::Relaxed);
                 state.sounding.store(0, Ordering::Relaxed);
             }
-            State::Failed(why) => log::warn!("spatial audio: no {name}: {why}"),
         }
     };
     client.records(&Wish { name: &name, properties: &properties, rate, positions: &positions(width) }, move |sound: &[f32]| renders.takes(sound), told)

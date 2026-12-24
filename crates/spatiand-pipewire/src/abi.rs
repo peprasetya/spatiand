@@ -169,6 +169,9 @@ pub struct pw_client_events {
 pub struct pw_client_methods {
     pub version: u32,
     pub add_listener: unsafe extern "C" fn(*mut c_void, *mut spa_hook, *const pw_client_events, *mut c_void) -> c_int,
+    /// Told to that client, of something in the graph.
+    #[cfg(test)]
+    pub error: unsafe extern "C" fn(*mut c_void, u32, c_int, *const c_char) -> c_int,
 }
 
 #[repr(C)]
@@ -297,6 +300,7 @@ functions! {
     pw_stream_destroy(*mut pw_stream);
     pw_stream_add_listener(*mut pw_stream, *mut spa_hook, *const pw_stream_events, *mut c_void);
     pw_stream_connect(*mut pw_stream, c_int, u32, c_int, *mut *const spa_pod, u32) -> c_int;
+    pw_stream_get_state(*mut pw_stream, *mut *const c_char) -> c_int;
     pw_stream_set_active(*mut pw_stream, bool) -> c_int;
     pw_stream_dequeue_buffer(*mut pw_stream) -> *mut pw_buffer;
     pw_stream_queue_buffer(*mut pw_stream, *mut pw_buffer) -> c_int;

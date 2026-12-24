@@ -66,7 +66,8 @@ pub enum State {
     Channels(usize),
     /// It has gone with PipeWire, and is made again as that is back.
     Gone,
-    /// It could not be made, or was ended by somebody, and is not made again until PipeWire is.
+    /// It could not be made, or somebody has ended it. It is made again with the next that happens in the graph, or
+    /// that there is to play ([`Stream::plays_on`]), a second after it was made at the soonest.
     Failed(String),
 }
 
@@ -252,6 +253,11 @@ impl Made {
 
     pub(crate) unsafe fn news(&self) -> Vec<News> {
         std::mem::take(&mut *(*self.running).news.borrow_mut())
+    }
+
+    /// Whether it is in error itself, which it does not leave again; and not only been told of one.
+    pub(crate) unsafe fn is_broken(&self) -> bool {
+        ((*self.running).library.pw_stream_get_state)((*self.running).raw, std::ptr::null_mut()) == abi::STREAM_ERROR
     }
 
     /// Has the output sleep where there is nothing to play, and wakes it where there is again.

@@ -100,6 +100,9 @@ impl Player {
         }
         playing.sound.held.write(&sound, None);
         playing.stream.plays_on();
+        if let Some((_, copy)) = &playing.copy {
+            copy.plays_on();
+        }
     }
 
     /// Nothing more of it is heard, nor what is in hand: its window has closed.
@@ -193,7 +196,10 @@ fn play(client: &Client, slot: Option<Slot>, layout: Layout, sound: Arc<Sound>) 
                 log::info!("spatial audio: a sound from another computer plays into {name}");
             }
             State::Gone => sound.held.has_no_output(),
-            State::Failed(why) => log::warn!("spatial audio: a sound from another computer does not play into {name}: {why}"),
+            State::Failed(why) => {
+                sound.held.has_no_output();
+                log::warn!("spatial audio: a sound from another computer does not play into {name}: {why}");
+            }
             State::Channels(_) => {}
         }
     })
@@ -230,7 +236,10 @@ pub(crate) fn play_beside(client: &Client, name: &str, what: &str, layout: Layou
     client.plays(&wish, copy, move |now| match now {
         // Made again, it begins again.
         State::Gone => begun.store(false, Ordering::Relaxed),
-        State::Failed(why) => log::warn!("spatial audio: no {name}, so it is not in the surround track: {why}"),
+        State::Failed(why) => {
+            begun.store(false, Ordering::Relaxed);
+            log::warn!("spatial audio: no {name}, so it is not in the surround track: {why}");
+        }
         State::There | State::Channels(_) => {}
     })
 }

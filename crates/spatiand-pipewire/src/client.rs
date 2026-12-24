@@ -147,6 +147,17 @@ impl Hands<'_> {
         unsafe { connection.move_to(stream, serial) }
     }
 
+    /// Tell the client this stream is of that something is the matter with it, as a session manager does.
+    #[cfg(test)]
+    pub fn complain(&mut self, stream: u32, client: u32, why: &CStr) {
+        let Some(connection) = self.connection.as_deref_mut() else { return };
+        // SAFETY: as above.
+        unsafe {
+            connection.bind(client, CLIENT, false);
+            call!(connection.bound[&client].proxy => abi::pw_client_methods, error, stream, -libc::ENOENT, why.as_ptr());
+        }
+    }
+
     /// Be told again in this time, if nothing has changed before: for what ought to change, and may not.
     pub fn look_again_in(&mut self, time: Duration) {
         *self.again = Some(Instant::now() + time);
@@ -181,9 +192,15 @@ struct Thread {
 struct Wanted {
     kept: Box<Kept>,
     made: Option<Made>,
-    /// It has failed over this connection.
+    /// When it was last made over this connection, or tried to be.
+    since: Option<Instant>,
+    /// Whether it has been said that it is not there.
     failed: bool,
 }
+
+/// A stream that has ended is made again with whatever happens next, its own end or a sound to play among that; but
+/// not within this since it was made, or what ended it would be answered as often as it does so.
+const ANEW: Duration = Duration::from_secs(1);
 
 impl Thread {
     fn new(shared: Arc<Shared>, options: Options, watcher: Option<Watcher>) -> Thread {
@@ -198,7 +215,7 @@ impl Thread {
             for command in self.shared.heard() {
                 match command {
                     Command::Add(id, kept) => {
-                        self.streams.insert(id, Wanted { kept, made: None, failed: false });
+                        self.streams.insert(id, Wanted { kept, made: None, since: None, failed: false });
                     }
                     Command::Remove(id) => {
                         if let Some(mut wanted) = self.streams.remove(&id) {
@@ -302,7 +319,7 @@ impl Thread {
     fn end(&mut self, connection: Connection) {
         for wanted in self.streams.values_mut() {
             wanted.end();
-            wanted.failed = false;
+            (wanted.since, wanted.failed) = (None, false);
         }
         // SAFETY: on its thread, and nothing is left that was made over it.
         unsafe { connection.end() };
@@ -316,14 +333,17 @@ impl Thread {
 
     fn make_streams(&mut self) {
         let Some(connection) = self.connection.as_ref().filter(|connection| connection.met) else { return };
-        for wanted in self.streams.values_mut().filter(|wanted| wanted.made.is_none() && !wanted.failed) {
+        for wanted in self.streams.values_mut().filter(|wanted| wanted.made.is_none()) {
+            if wanted.since.is_some_and(|since| since.elapsed() < ANEW) {
+                // Whoever has a sound to play says so again.
+                wanted.kept.resting.store(true, SeqCst);
+                continue;
+            }
+            wanted.since = Some(Instant::now());
             // SAFETY: on the connection's thread.
             match unsafe { Made::make(connection.library, connection.core, &mut wanted.kept, &self.options.streams, &self.shared) } {
                 Ok(made) => wanted.made = Some(made),
-                Err(why) => {
-                    wanted.failed = true;
-                    (wanted.kept.told)(State::Failed(why));
-                }
+                Err(why) => wanted.has_failed(why),
             }
         }
     }
@@ -362,10 +382,15 @@ impl Wanted {
             let Some(made) = &mut self.made else { return };
             match news {
                 News::Channels(channels) => (self.kept.told)(State::Channels(channels)),
-                News::State(abi::STREAM_ERROR, why) => self.fail(why.as_deref().unwrap_or("no reason is given")),
-                News::State(abi::STREAM_UNCONNECTED, _) => self.fail("it was ended"),
+                // SAFETY: as above.
+                News::State(abi::STREAM_ERROR, why) if !unsafe { made.is_broken() } => {
+                    // Said of it, as where there is no output yet; it is joined to one as soon as there is.
+                    log::warn!("PipeWire, of {}: {}", self.kept.name.to_string_lossy(), why.unwrap_or_default());
+                }
+                News::State(abi::STREAM_ERROR, why) => self.ends(why),
+                News::State(abi::STREAM_UNCONNECTED, _) => self.ends(Some("somebody has ended it".into())),
                 News::State(state, _) if state >= abi::STREAM_PAUSED && !made.there => {
-                    made.there = true;
+                    (made.there, self.failed) = (true, false);
                     (self.kept.told)(State::There);
                 }
                 News::State(..) => {}
@@ -377,10 +402,18 @@ impl Wanted {
         }
     }
 
-    fn fail(&mut self, why: &str) {
+    fn ends(&mut self, why: Option<String>) {
         self.end();
-        self.failed = true;
-        (self.kept.told)(State::Failed(why.to_string()));
+        // Whoever has a sound to play is asked to say so: see `ANEW`.
+        self.kept.resting.store(true, SeqCst);
+        self.has_failed(why.unwrap_or_else(|| "no reason is given".into()));
+    }
+
+    /// Said once until it is there again, however often that is tried.
+    fn has_failed(&mut self, why: String) {
+        if !std::mem::replace(&mut self.failed, true) {
+            (self.kept.told)(State::Failed(why));
+        }
     }
 }
 

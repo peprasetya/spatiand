@@ -199,3 +199,101 @@ fn a_sound_with_nothing_to_play_rests_until_it_is_told_that_there_is() {
     sound.plays_on();
     assert!(rests(first + 20) >= first + 20);
 }
+
+/// A stream of the name "sound" and what is told of it; and what looks at it from outside: with every graph, whether
+/// it is in it and by which number.
+struct Told {
+    made: PipeWire,
+    sound: Stream,
+    of_it: Receiver<State>,
+    cycles: Arc<AtomicU32>,
+    graphs: Receiver<Option<u32>>,
+    /// The stream's client is told that something is the matter with it.
+    complains: Arc<AtomicBool>,
+    outside: Client,
+    client: Client,
+}
+
+impl Told {
+    fn of_a(class: &'static str) -> Option<Told> {
+        let made = PipeWire::made_up()?;
+        let (complains, cycles, (say, graphs)) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)), channel());
+        let asked = complains.clone();
+        let outside = Client::watching(made.options(), move |graph, hands| {
+            let sound = graph.and_then(|graph| graph.nodes.iter().find(|(_, node)| node.name() == "sound"));
+            if let Some((id, node)) = sound.filter(|_| asked.swap(false, SeqCst)) {
+                hands.complain(*id, node.client().expect("somebody's"), c"no target node available");
+            }
+            let _ = say.send(sound.map(|(id, _)| *id));
+        });
+        let client = Client::start(made.options()).expect("a thread");
+        let (count, (say, of_it)) = (cycles.clone(), channel());
+        let plays = move |out: &mut [f32]| {
+            out.fill(0.5);
+            count.fetch_add(1, SeqCst);
+        };
+        let sound = client.plays(&wish("a sound", &[("node.name", "sound"), ("media.class", class)], &[position::MONO]), plays, move |state| drop(say.send(state)));
+        let told = Told { made, sound, of_it, cycles, graphs, complains, outside: outside.expect("a thread"), client };
+        told.is_there();
+        Some(told)
+    }
+
+    fn is_there(&self) -> u32 {
+        until(&self.of_it, "that it is there", |state| *state == State::There);
+        until(&self.graphs, "that others see it", Option::is_some).expect("as it was just said")
+    }
+
+    fn is_ended(&self) {
+        let id = std::iter::from_fn(|| self.graphs.try_recv().ok()).last().flatten();
+        let id = id.unwrap_or_else(|| {
+            self.outside.look_again();
+            until(&self.graphs, "which it is", Option::is_some).expect("as it was just said")
+        });
+        assert!(self.made.run("pw-cli").args(["destroy", &id.to_string()]).status().expect("pw-cli").success());
+        until(&self.of_it, "that it has ended", |state| matches!(state, State::Failed(_)));
+        until(&self.graphs, "that others see it no more", Option::is_none);
+    }
+}
+
+#[test]
+fn a_stream_of_which_something_is_only_said_goes_on() {
+    let Some(told) = Told::of_a("Stream/Output/Audio") else { return };
+    // As with a sound that has begun while there was no output: the session manager says so, and joins it to the
+    // next there is.
+    told.complains.store(true, SeqCst);
+    told.outside.look_again();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(told.of_it.try_iter().find(|state| matches!(state, State::Failed(_))), None);
+    told.made.join("sound:output_MONO", "speaker:playback_FL");
+    let end = Instant::now() + LONG;
+    while told.cycles.load(SeqCst) < 10 {
+        assert!(Instant::now() < end, "it is not asked for its sound");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_stream_that_somebody_ends_is_made_again() {
+    let Some(told) = Told::of_a("Audio/Source") else { return };
+    // It has been there for a while: it is there again.
+    std::thread::sleep(Duration::from_millis(1200));
+    told.is_ended();
+    told.is_there();
+    // Not at once where it was made only just now, as whoever ended it may do so again, but with the next that
+    // happens after a while: here that there is something to play.
+    told.is_ended();
+    let ended = Instant::now();
+    assert!(told.of_it.recv_timeout(Duration::from_millis(500)).is_err(), "it is made again and again");
+    while told.of_it.try_recv() != Ok(State::There) {
+        assert!(ended.elapsed() < LONG, "it is not there again");
+        told.sound.plays_on();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ended.elapsed() < Duration::from_millis(1500), "{:?}", ended.elapsed());
+    until(&told.graphs, "that others see it", Option::is_some);
+    // Or here that another stream is asked for.
+    told.is_ended();
+    std::thread::sleep(Duration::from_millis(1100));
+    let _another = told.client.records::<f32>(&wish("another", &[("node.name", "another")], &[position::MONO]), |_| {}, |_| {});
+    told.is_there();
+}

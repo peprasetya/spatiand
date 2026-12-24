@@ -151,7 +151,10 @@ impl Device {
                 log::info!("microphone: applications here will see one recording device, {NODE}, quiet until the buddy speaks");
             }
             State::Gone => plays.has_no_output(),
-            State::Failed(why) => log::warn!("microphone: nothing here can be spoken into: {why}"),
+            State::Failed(why) => {
+                plays.has_no_output();
+                log::warn!("microphone: nothing here can be spoken into: {why}");
+            }
             State::Channels(_) => {}
         };
         let stream = client.plays(&Wish { name: NODE, properties: &properties, rate, positions }, fill, told);
