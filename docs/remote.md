@@ -1840,7 +1840,9 @@ window, in xdg-shell's `suspended`, and the room's client keeps which are away
 - **The Linux host** (crates/spatiand-host/src/away.rs): a window in the set is left out where
   pictures are made, its stream stays open, its application is told `suspended` (an X11 window,
   which has no such word, nothing: its pictures are only not made); frame callbacks go on as for
-  every window, as in the room; its sound goes on. Leaving the set, `suspended` is taken back and a
+  every window, as in the room -- so an application that pays no heed to `suspended` goes on
+  drawing with the host's GPU, and only the encoding and the sending are saved for it; its sound
+  goes on. Leaving the set, `suspended` is taken back and a
   key frame of it is sent at once, without waiting for its next slot. A session that leaves, or
   another that takes over, takes its set with it.
 - **The sizes** (crates/spatiand-host/src/sizing.rs), by the room's rule, one type for both ends
