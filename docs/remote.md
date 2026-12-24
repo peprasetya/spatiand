@@ -774,7 +774,10 @@ sounds and five windows it did so 13 times in two minutes here, 2 ms of every wi
 it always has a list to play, whatever the others are about: one is never changed, another is put in its
 place. A window's first sound began 230 to 270 ms late and without its first 200 ms, since the
 measured head was opened anew for each window as its first piece came; it is opened once, as the engine
-starts, and the sound is heard whole and after 20 ms. A mono sound was heard from its window's left
+starts, and the sound is heard whole and after 20 ms. (On the Deck too since later that day: there it was opened by
+the thread that hears PipeWire, so a second window waited for the first one's as well. A window's first sound came
+224 ms after it was asked for, without its first 220; now it is whole and comes after 10. A thread of its own opens
+the head, and what plays within a quarter of a second of the room's start is heard as soon as that is done.) A mono sound was heard from its window's left
 edge, where the middle is its place. Two sounds that have no window were written into one queue by two
 threads, and could garble each other; each has its own. And the room's pictures waited while a sound's
 direction was looked up, up to 1.3 ms with four films of 7.1.4 and a head that turns, all on one core; they

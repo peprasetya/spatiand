@@ -32,7 +32,8 @@
 //! * The **compositor** thread calls the methods on [`Engine`]. Everything it does is a word
 //!   left for another thread, and returns immediately.
 //! * The **connection's** thread (`spatiand-pipewire`'s, as the third) makes and ends the
-//!   streams, and makes a head for each sound once it is known how many channels it has.
+//!   streams, and makes what renders each. The head they share is opened once, by a thread that ends
+//!   with that: it takes a quarter of a second.
 //! * The **data** thread is PipeWire's, and runs the process callbacks. Nothing here may
 //!   block it: no allocation, no waiting on a lock. Where it needs something another thread
 //!   also touches, it takes the lock only if it is free and skips the update otherwise —
@@ -50,11 +51,13 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use spatiand_pipewire::{position, Client, Options, State, Stream, Wish};
 
+pub use crate::head::Head;
 pub use crate::player::Player;
 use crate::player::{beside, play_beside, RECORDING};
 use crate::render::{Binaural, Directness};
 use crate::ring::Ring;
 use crate::stage::{Channel, Layout, Speaker};
+use crate::Spatialise;
 
 /// Tells a **native PipeWire** client which window its sound belongs to.
 ///
@@ -293,6 +296,13 @@ impl SlotState {
         }
     }
 
+    /// It is rendered by this from now on, of so many channels.
+    fn is_heard_with(&self, head: Arc<dyn Spatialise>, layout: Layout, rate: u32) {
+        let directness = lock(&self.directness).this;
+        let render = Binaural::new(layout, Box::new(head), directness, rate);
+        *lock(&self.render) = Left { new: true, this: Some(render) };
+    }
+
     fn status(&self) -> Status {
         Status {
             layout: layout_from_code(self.layout.load(Ordering::Relaxed)),
@@ -335,21 +345,52 @@ pub const SURROUND_SINK: &str = "spatiand.recording.surround";
 /// Channels in the surround track: 7.1.4.
 pub const BED_CHANNELS: usize = 12;
 
-/// How the head is made: measured if the machine has a dataset, worked out if not.
-#[derive(Debug, Clone, Copy)]
-pub enum Head {
-    /// Load a SOFA dataset, falling back to the arithmetic head if it cannot be read.
-    Measured,
-    /// Always the arithmetic head. For a machine with no dataset, and for telling the two
-    /// apart when something sounds wrong.
-    Reasoned,
+/// The head that every window's sound is heard with. It is opened once, as the engine starts, by a thread of its own:
+/// until it is there no window has any sound, so a first one that had to wait for it was heard without its beginning.
+struct TheHead {
+    rate: u32,
+    head: Mutex<Opened>,
+}
+
+enum Opened {
+    /// Not yet, and these wait for it.
+    Awaited(Vec<(Weak<SlotState>, Layout)>),
+    /// It is there.
+    As(Arc<dyn Spatialise>),
+}
+
+impl TheHead {
+    fn opens(head: Head, rate: u32) -> Arc<TheHead> {
+        let the = Arc::new(TheHead { rate, head: Mutex::new(Opened::Awaited(Vec::new())) });
+        let opens = the.clone();
+        if let Err(e) = std::thread::Builder::new().name("spatial-head".into()).spawn(move || opens.is(head.open(rate))) {
+            log::warn!("spatial audio: no thread to open the head: {e}");
+            the.is(head.open(rate));
+        }
+        the
+    }
+
+    fn is(&self, head: Arc<dyn Spatialise>) {
+        let mut now = lock(&self.head);
+        if let Opened::Awaited(windows) = std::mem::replace(&mut *now, Opened::As(head.clone())) {
+            windows.iter().filter_map(|(state, layout)| Some((state.upgrade()?, *layout))).for_each(|(state, layout)| state.is_heard_with(head.clone(), layout, self.rate));
+        }
+    }
+
+    /// Have this window's sound, of these channels, rendered from the start: at once, or as soon as there is a head.
+    fn renders(&self, state: &Arc<SlotState>, layout: Layout) {
+        match &mut *lock(&self.head) {
+            Opened::Awaited(windows) => windows.push((Arc::downgrade(state), layout)),
+            Opened::As(head) => state.is_heard_with(head.clone(), layout, self.rate),
+        }
+    }
 }
 
 /// The audio engine: a PipeWire connection, and one sink per window that makes a sound.
 pub struct Engine {
     client: Option<Arc<Client>>,
     rate: u32,
-    head: Head,
+    head: Arc<TheHead>,
     kept: Mutex<Kept>,
 }
 
@@ -382,7 +423,7 @@ impl Engine {
 
     fn over(client: Option<Arc<Client>>, rate: u32, head: Head, directness: Directness) -> Engine {
         log::info!("spatial audio: running at {rate} Hz");
-        Engine { client, rate, head, kept: Mutex::new(Kept { nodes: HashMap::new(), directness, surround: None }) }
+        Engine { client, rate, head: TheHead::opens(head, rate), kept: Mutex::new(Kept { nodes: HashMap::new(), directness, surround: None }) }
     }
 
     pub fn rate(&self) -> u32 {
@@ -410,8 +451,10 @@ impl Engine {
             return;
         }
         let state = Arc::new(SlotState::new(kept.directness));
+        // Before anything plays into it, or the beginning of that would be lost.
+        self.head.renders(&state, width.layout());
         let node = kept.nodes.entry(slot).or_insert(Node {
-            _sink: self.client.as_ref().map(|client| open_sink(client, slot, self.rate, self.head, width.layout(), state.clone())),
+            _sink: self.client.as_ref().map(|client| open_sink(client, slot, self.rate, self.head.clone(), width.layout(), state.clone())),
             _out: self.client.as_ref().map(|client| open_out(client, slot, self.rate, state.clone())),
             state,
             bed: None,
@@ -522,22 +565,6 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn make_head(head: &Head, rate: u32) -> Box<dyn crate::Spatialise> {
-    match head {
-        Head::Measured => match crate::hrtf::Hrtf::system(rate) {
-            Ok(h) => Box::new(h),
-            Err(e) => {
-                log::warn!(
-                    "spatial audio: no measured head ({e}); \
-                     sounds will be placed but not convincingly behind you"
-                );
-                Box::new(crate::Panner::new(rate))
-            }
-        },
-        Head::Reasoned => Box::new(crate::Panner::new(rate)),
-    }
-}
-
 /// Where each channel of a layout is, in its order.
 pub(crate) fn positions(layout: Layout) -> Vec<u32> {
     layout.channels().iter().map(|channel| spa_position(*channel)).collect()
@@ -550,11 +577,17 @@ const BLOCK: usize = 4096;
 struct Renders {
     state: Arc<SlotState>,
     render: Option<Binaural>,
+    /// Whether that has been told where the sound is.
+    aimed: bool,
     output: Vec<f32>,
     bed_output: Vec<f32>,
 }
 
 impl Renders {
+    fn of(state: Arc<SlotState>) -> Renders {
+        Renders { state, render: None, aimed: false, output: vec![0.0; BLOCK * 2], bed_output: vec![0.0; BLOCK * BED_CHANNELS] }
+    }
+
     /// What the app has just played.
     fn takes(&mut self, sound: &[f32]) {
         let state = &self.state;
@@ -562,12 +595,15 @@ impl Renders {
         if let Ok(mut left) = state.render.try_lock() {
             if std::mem::take(&mut left.new) {
                 std::mem::swap(&mut left.this, &mut self.render);
+                self.aimed = false;
             }
         }
         let Some(render) = self.render.as_mut() else { return };
         if let Ok(mut left) = state.aim.try_lock() {
-            if std::mem::take(&mut left.new) {
+            // What is new begins where the last one was: that is said once, however often there is another.
+            if std::mem::take(&mut left.new) || !self.aimed {
                 render.aim(&left.this.0, left.this.1);
+                self.aimed = !left.this.0.is_empty();
             }
         }
         if let Ok(mut left) = state.directness.try_lock() {
@@ -605,7 +641,7 @@ impl Renders {
 /// nothing has to be taught about any of this. It is deliberately not a candidate for the
 /// machine's default sink: a window's sink is for that window's app, and anything that
 /// landed here by accident would be placed at a window it has nothing to do with.
-fn open_sink(client: &Client, slot: Slot, rate: u32, head: Head, width: Layout, state: Arc<SlotState>) -> Stream {
+fn open_sink(client: &Client, slot: Slot, rate: u32, head: Arc<TheHead>, width: Layout, state: Arc<SlotState>) -> Stream {
     let name = sink_name(slot);
     let properties = [
         ("media.class", "Audio/Sink"),
@@ -620,9 +656,11 @@ fn open_sink(client: &Client, slot: Slot, rate: u32, head: Head, width: Layout, 
         // one wide sink serves a song and a film equally.
         ("channelmix.upmix", "false"),
     ];
-    let mut renders = Renders { state: state.clone(), render: None, output: vec![0.0; BLOCK * 2], bed_output: vec![0.0; BLOCK * BED_CHANNELS] };
+    let mut renders = Renders::of(state.clone());
     let told = {
         let name = name.clone();
+        // What it is rendered as.
+        let mut rendered = width;
         move |now| match now {
             State::There => log::info!("spatial audio: opened {name}"),
             State::Channels(channels) => {
@@ -634,13 +672,9 @@ fn open_sink(client: &Client, slot: Slot, rate: u32, head: Head, width: Layout, 
                 };
                 log::info!("spatial audio: a window's app is sending {layout:?}");
                 state.layout.store(layout_code(layout), Ordering::Relaxed);
-                let directness = lock(&state.directness).this;
-                let render = Binaural::new(layout, make_head(&head, rate), directness, rate);
-                // It begins where the last one was: that is said once, however often a head is made.
-                let mut aim = lock(&state.aim);
-                aim.new |= !aim.this.0.is_empty();
-                drop(aim);
-                *lock(&state.render) = Left { new: true, this: Some(render) };
+                if std::mem::replace(&mut rendered, layout) != layout {
+                    head.renders(&state, layout);
+                }
             }
             State::Gone | State::Failed(_) => {
                 if let State::Failed(why) = now {
@@ -651,6 +685,8 @@ fn open_sink(client: &Client, slot: Slot, rate: u32, head: Head, width: Layout, 
                 state.queue.clear();
                 state.peak.store(0, Ordering::Relaxed);
                 state.sounding.store(0, Ordering::Relaxed);
+                // Nor is the end of that to be heard in what comes next.
+                head.renders(&state, rendered);
             }
         }
     };
@@ -789,6 +825,89 @@ mod tests {
         lock(&ears.0).clear();
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(lock(&ears.0).iter().all(|sample| sample.abs() < 1e-3), "muted");
+    }
+
+    /// What a window's first sound, of which the first tenth of a second is loud, comes to: how long after it was first
+    /// asked for the first of it is heard, and how much of that tenth, in milliseconds.
+    fn begins(made: &PipeWire, client: &Client, slot: Slot) -> (u128, usize) {
+        let (sink, app, ears) = (sink_name(slot), format!("app{slot}"), format!("ears{slot}"));
+        let stereo = positions(Layout::Stereo);
+        let properties = [("node.name", &*ears), ("node.autoconnect", "false")];
+        let heard: Arc<Mutex<(Option<std::time::Instant>, Vec<f32>)>> = Arc::default();
+        let hears = heard.clone();
+        let _ears = client.records(&Wish { name: &ears, properties: &properties, rate: 48_000, positions: &stereo }, move |sound: &[f32]| {
+            let mut heard = lock(&hears);
+            if heard.0.is_some() || sound.iter().any(|sample| *sample != 0.0) {
+                heard.0.get_or_insert_with(std::time::Instant::now);
+                heard.1.extend(sound);
+            }
+        }, |_| {});
+        for ear in ["FL", "FR"] {
+            made.join(&format!("{sink}.out:output_{ear}"), &format!("{ears}:input_{ear}"));
+        }
+        let asked: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
+        let (first, mut at) = (asked.clone(), 0usize);
+        let plays = move |out: &mut [f32]| {
+            lock(&first).get_or_insert_with(std::time::Instant::now);
+            for frame in out.chunks_mut(2) {
+                frame.fill((at as f32 * 0.13).sin() * if at < 4800 { 0.5 } else { 0.01 });
+                at += 1;
+            }
+        };
+        let properties = [("node.name", &*app)];
+        let _app = client.plays(&Wish { name: &app, properties: &properties, rate: 48_000, positions: &stereo }, plays, |_| {});
+        for ear in ["FL", "FR"] {
+            made.join(&format!("{app}:output_{ear}"), &format!("{sink}:playback_{ear}"));
+        }
+        let end = std::time::Instant::now() + LONG;
+        while lock(&heard).1.len() < 48_000 {
+            assert!(std::time::Instant::now() < end, "nothing is heard");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let heard = lock(&heard);
+        let loud = heard.1.chunks(96).filter(|ms| ms.iter().any(|sample| sample.abs() > 0.05)).count();
+        let after = heard.0.expect("it is heard") - lock(&asked).expect("it was asked for");
+        (after.as_millis(), loud)
+    }
+
+    #[test]
+    fn what_renders_a_sound_anew_is_told_where_it_is_with_its_first_cycle() {
+        let state = Arc::new(SlotState::new(Directness::SPATIAL));
+        let mut renders = Renders::of(state.clone());
+        let stage = crate::stage::Stage { yaw: 90f64.to_radians(), pitch: 0.0, half_width: 14f64.to_radians() };
+        *lock(&state.aim) = Left { new: true, this: (crate::stage::place(Layout::Stereo, &stage, glam::DQuat::IDENTITY), 90f64.to_radians()) };
+        let sound: Vec<f32> = (0..1024).flat_map(|at| [(at as f32 * 0.05).sin() * 0.5; 2]).collect();
+        for time in 0..3 {
+            // Where it is has not been said again.
+            state.is_heard_with(Head::Reasoned.open(48_000), Layout::Stereo, 48_000);
+            renders.takes(&sound);
+            let mut heard = vec![0.0; 2048];
+            state.queue.read(&mut heard);
+            let loud = |ear: usize| heard.iter().skip(ear).step_by(2).fold(0.0, |loud: f32, sample| loud.max(sample.abs()));
+            assert!(loud(0) > loud(1) * 1.3, "the time {time}: {} and {}", loud(0), loud(1));
+        }
+    }
+
+    #[test]
+    fn a_windows_first_sound_is_heard_whole_with_the_measured_head() {
+        // Which takes a quarter of a second to open. Where the machine has none there is less to show.
+        let Some(made) = PipeWire::made_up() else { return };
+        let engine = Engine::over(Client::start(made.options()).ok().map(Arc::new), 48_000, Head::Measured, Directness::SPATIAL);
+        let client = Client::start(made.options()).expect("a thread");
+        let stage = crate::stage::Stage { yaw: 0.0, pitch: 0.0, half_width: 14f64.to_radians() };
+        let sounds = |slot: Slot| {
+            engine.open(slot, Width::Stereo);
+            engine.aim(slot, crate::stage::place(Layout::Stereo, &stage, glam::DQuat::IDENTITY), 0.0);
+            let begins = begins(&made, &client, slot);
+            println!("window {slot}: heard after {} ms, and {} ms of the first 100", begins.0, begins.1);
+            begins
+        };
+        // One that plays while it is still being opened is heard as soon as it is.
+        sounds(7);
+        for slot in [8, 9] {
+            let (after, loud) = sounds(slot);
+            assert!(after < 100 && loud >= 95, "window {slot}: heard after {after} ms, and {loud} ms of the first 100");
+        }
     }
 
     #[test]

@@ -20,6 +20,7 @@
 
 pub mod cushion;
 pub mod ears;
+pub mod head;
 pub mod hrtf;
 #[cfg(all(feature = "server", target_os = "linux"))]
 pub mod mic_use;

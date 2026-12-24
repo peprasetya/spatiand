@@ -46,7 +46,7 @@ mod device {
 }
 
 use crate::cushion::{Cushion, Held, FROM_AFAR_MS, FROM_HERE_MS};
-use crate::ears::Ears;
+pub use crate::head::Head;
 use crate::render::{Binaural, Directness};
 use crate::ring::Ring;
 use crate::stage::{Layout, Speaker};
@@ -106,23 +106,6 @@ pub fn routing_env(slot: Slot) -> Vec<(String, String)> {
         (ROUTING_ENV.to_string(), format!("{{ target.object = \"{sink}\" }}")),
         (PULSE_ROUTING_ENV.to_string(), sink),
     ]
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum Head {
-    Measured,
-    Reasoned,
-}
-
-/// A head that several sounds are heard with, each on a thread of its own.
-impl Spatialise for Arc<dyn Spatialise> {
-    fn ears_into(&self, direction: glam::DVec3, out: &mut Ears) {
-        (**self).ears_into(direction, out);
-    }
-
-    fn taps(&self) -> usize {
-        (**self).taps()
-    }
 }
 
 /// One window: where its sound is heard from and how loud, whatever plays in it.
@@ -685,25 +668,7 @@ impl Engine {
                 drop(output);
             });
         }
-        // Said once, at the start, rather than when the first sound arrives: whether sound can
-        // come from behind is worth knowing before anything plays.
-        let measured = match head {
-            Head::Measured => match crate::hrtf::Hrtf::system(rate) {
-                Ok(h) => {
-                    log::info!("spatial audio: a measured head, {} taps", h.taps());
-                    Some(h)
-                }
-                Err(e) => {
-                    log::warn!("spatial audio: no measured head ({e}); placing by panning");
-                    None
-                }
-            },
-            Head::Reasoned => None,
-        };
-        *shared.head.lock().unwrap() = match measured {
-            Some(h) => Arc::new(h),
-            None => Arc::new(crate::Panner::new(rate)),
-        };
+        *shared.head.lock().unwrap() = head.open(rate);
         log::info!("spatial audio: running at {rate} Hz, on {}", device::NAME);
         Engine { rate }
     }
@@ -810,6 +775,7 @@ pub type Sink = Box<dyn FnMut(&[i16]) + Send>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ears::Ears;
     use crate::stage::{bed_gains, place, Channel, Stage};
     use std::alloc::{GlobalAlloc, System};
     use std::any::Any;
