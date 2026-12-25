@@ -8598,10 +8598,23 @@ index 6296b6a802..b11431229a 100644
    void WriteToPickle(const base::FilePath& profile_path,
                       base::Pickle* pickle) const;
 diff --git a/components/constrained_window/constrained_window_views.cc b/components/constrained_window/constrained_window_views.cc
-index cd235694d9..de8232e561 100644
+index cd235694d9..138e2b75f4 100644
 --- a/components/constrained_window/constrained_window_views.cc
 +++ b/components/constrained_window/constrained_window_views.cc
-@@ -419,7 +419,7 @@ bool SupportsGlobalScreenCoordinates() {
+@@ -345,7 +345,11 @@ views::Widget* CreateBrowserModalDialogViews(views::DialogDelegate* dialog,
+ 
+   bool requires_positioning = dialog->use_custom_frame();
+ 
+-#if BUILDFLAG(IS_APPLE)
++// Spatiand: the Linux UI on macOS has no sheets: its window-modal dialogs are
++// Aura windows in the browser's own, placed by their host as on Linux. Left
++// unplaced they kept a bubble's bounds with no anchor, centred on the window's
++// top-left corner (x = -width/2, y = 0), half outside it.
++#if BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_MAC_LINUX_UI)
+   // On Mac, window modal dialogs are displayed as sheets, so their position is
+   // managed by the parent window.
+   requires_positioning = false;
+@@ -419,7 +423,7 @@ bool SupportsGlobalScreenCoordinates() {
  }
  
  bool PlatformClipsChildrenToViewport() {
@@ -26825,7 +26838,7 @@ index 6f89181ce2..9c54f3bd71 100644
  #else
          event->key_code() == ui::VKEY_F10 && event->IsShiftDown();
 diff --git a/ui/views/widget/widget.cc b/ui/views/widget/widget.cc
-index 2335a9c34c..63114dd4a2 100644
+index 2335a9c34c..113b41c167 100644
 --- a/ui/views/widget/widget.cc
 +++ b/ui/views/widget/widget.cc
 @@ -74,7 +74,7 @@
@@ -26837,7 +26850,19 @@ index 2335a9c34c..63114dd4a2 100644
  #include "ui/linux/linux_ui.h"
  #endif
  
-@@ -2889,7 +2889,7 @@ const ui::NativeTheme* Widget::GetNativeTheme() const {
+@@ -2183,7 +2183,10 @@ void Widget::OnNativeWidgetVisibilityChanged(bool visible) {
+     root->layer()->SetVisible(visible);
+   }
+ 
+-#if !BUILDFLAG(IS_MAC)
++// Spatiand: the Linux UI on macOS has no NativeWidgetMacNSWindowHost and no
++// sheets; its window-modal dialogs tell their parent as on Linux (the browser
++// dims itself behind them: BrowserView's window scrim).
++#if !BUILDFLAG(IS_MAC) || BUILDFLAG(IS_MAC_LINUX_UI)
+   // MacOS sends these notifications through the NativeWidgetMacNSWindowHost's
+   // OnSheetModalShown and OnSheetModalClosed methods because there're non-views
+   // window modal sheets.
+@@ -2889,7 +2892,7 @@ const ui::NativeTheme* Widget::GetNativeTheme() const {
      return parent_->GetNativeTheme();
    }
  
