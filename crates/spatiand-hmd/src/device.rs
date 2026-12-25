@@ -60,6 +60,9 @@ pub struct DeviceSpec {
     /// a per-user question at all — see [`Mounting`].
     #[serde(default)]
     pub sensor_axes: Option<Mounting>,
+    /// The same for the magnetometer, which is another chip. `None`: the tracker works it out.
+    #[serde(default)]
+    pub mag_axes: Option<Mounting>,
     /// The display's EDID manufacturer ID and product code, if read off real hardware: how a
     /// platform that sees several screens picks out the glasses' (see devices.toml).
     #[serde(default)]
@@ -83,6 +86,11 @@ pub fn all() -> &'static [DeviceSpec] {
             toml::from_str(raw).expect("devices.toml is malformed; fix the table");
         parsed.device
     })
+}
+
+/// The row of this name.
+pub fn by_name(name: &str) -> Option<&'static DeviceSpec> {
+    all().iter().find(|d| d.name == name)
 }
 
 pub fn lookup(vid: u16, pid: u16) -> Option<&'static DeviceSpec> {

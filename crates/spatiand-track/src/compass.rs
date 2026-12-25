@@ -22,7 +22,7 @@
 
 use glam::{DMat3, DQuat, DVec3};
 
-use crate::hard_iron::{arrangements, plausible, HardIron};
+use crate::hard_iron::{arrangements, plausible, HardIron, Layout};
 
 /// One sample every this many seconds, as the fit made during wear.
 const SAMPLE_EVERY_S: f64 = 0.02;
@@ -55,7 +55,9 @@ const MAX_LEFT_OVER: f64 = 0.12;
 const DECISIVE: f64 = 0.7;
 /// ...and still by this one with any one movement left out.
 const DECISIVE_WITHOUT_ONE: f64 = 0.85;
-/// How far leaving one movement out may move the answer, as degrees of heading.
+/// How far leaving one movement out may move the answer, as degrees of heading. The same with the
+/// layout known: beside a magnet the offset comes out about twice this far wrong. (The buddy's own
+/// glasses, 13 to 17 here, are refused by it; ordinary wear, which has more to go by, settles them.)
 const MAX_SPREAD_DEG: f64 = 4.0;
 /// Under this share of the field lying flat there is hardly a heading in it.
 const MIN_FLAT_SHARE: f64 = 0.25;
@@ -151,10 +153,11 @@ pub(crate) struct CompassRun {
     since_sample: f64,
     samples: Vec<Sample>,
     ended: Option<CompassState>,
+    layout: Option<Layout>,
 }
 
 impl CompassRun {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(layout: Option<Layout>) -> Self {
         Self {
             start: None,
             movement: 0,
@@ -167,6 +170,7 @@ impl CompassRun {
             since_sample: 0.0,
             samples: Vec::new(),
             ended: None,
+            layout,
         }
     }
 
@@ -233,7 +237,7 @@ impl CompassRun {
             return None;
         }
         self.movement = 0;
-        match settle(&self.samples) {
+        match settle(&self.samples, self.layout) {
             Err(why) if self.round < ROUNDS => {
                 log::info!("the magnetometer is not settled yet ({why:?}); asking once more");
                 self.round += 1;
@@ -383,7 +387,7 @@ fn eliminate(mut a: [[f64; 9]; 8]) -> Option<[f64; 8]> {
 }
 
 /// The answer the samples give, or why they do not give one.
-fn settle(samples: &[Sample]) -> Result<HardIron, Unclear> {
+fn settle(samples: &[Sample], known: Option<Layout>) -> Result<HardIron, Unclear> {
     let middle = |i: usize, axis: usize| {
         let mut near: Vec<f64> =
             samples[i.saturating_sub(2)..(i + 3).min(samples.len())].iter().map(|s| s.m[axis]).collect();
@@ -402,7 +406,7 @@ fn settle(samples: &[Sample]) -> Result<HardIron, Unclear> {
     if each.iter().any(|m| m.n < MIN_PER_MOVE as f64 / 2.0) {
         return Err(Unclear::NoReadings);
     }
-    let all = arrangements();
+    let all = arrangements(known);
     let without = |left_out: usize| {
         each.iter()
             .enumerate()
@@ -411,7 +415,8 @@ fn settle(samples: &[Sample]) -> Result<HardIron, Unclear> {
     };
     let ranked = without(usize::MAX).ranked(&all).ok_or(Unclear::Undecided)?;
     let (left_over, fit, field) = ranked[0];
-    let ratio = left_over / ranked[1].0.max(1e-12);
+    let over_next = |ranked: &[(f64, HardIron, DVec3)]| ranked.get(1).map_or(0.0, |next| ranked[0].0 / next.0.max(1e-12));
+    let ratio = over_next(&ranked);
     let flat = field.truncate().length();
 
     let mut offsets = Vec::new();
@@ -420,7 +425,7 @@ fn settle(samples: &[Sample]) -> Result<HardIron, Unclear> {
     for i in 0..each.len() {
         let ranked = without(i).ranked(&all).ok_or(Unclear::Undecided)?;
         agree += usize::from(ranked[0].1.axes == fit.axes);
-        without_one = without_one.max(ranked[0].0 / ranked[1].0.max(1e-12));
+        without_one = without_one.max(over_next(&ranked));
         if let Some((_, same, _)) = ranked.iter().find(|r| r.1.axes == fit.axes) {
             offsets.push(same.offset);
         }
@@ -639,7 +644,7 @@ mod tests {
 
     #[test]
     fn six_movements_settle_every_arrangement() {
-        for (i, arrangement) in arrangements().into_iter().enumerate() {
+        for (i, arrangement) in arrangements(None).into_iter().enumerate() {
             let turn = i as f64;
             let offset = DVec3::new(turn.sin(), (turn * 2.3).cos(), (turn * 1.7).sin()) * 0.17;
             let mut head = Head::new(HardIron { offset, ..arrangement }, 0.15, Room::default());
@@ -724,6 +729,24 @@ mod tests {
         };
         assert_eq!(fit.axes, truth.axes);
         assert!((fit.offset - truth.offset).length() < 0.03, "{:?}", fit.offset);
+    }
+
+    /// With the layout known, a magnet beside the head still may not make it steer wrong.
+    #[test]
+    fn with_the_layout_known_beside_a_magnet_it_is_refused_or_right_enough() {
+        let mut measured = 0;
+        for magnet in [0.0, 0.02, 0.05, 0.1, 0.2, 0.45] {
+            let truth = swapped();
+            let mut head = Head::new(truth, 0.1, Room { magnet, ..Room::default() });
+            head.tracker.set_magnetometer_layout(Some(truth.axes));
+            if let CompassState::Measured { fit } = head.measured().0 {
+                measured += 1;
+                assert_eq!(fit.axes, truth.axes);
+                let wrong = ((fit.offset - truth.offset).length() / FIELD.truncate().length()).to_degrees();
+                assert!(wrong < 8.0, "{wrong:.0} deg wrong beside {magnet} G");
+            }
+        }
+        assert!(measured > 0);
     }
 
     #[test]

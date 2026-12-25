@@ -33,6 +33,19 @@ use serde::{Deserialize, Serialize};
 /// misinterpreted. Version 1 folded signs into a left-handed convention.
 pub const CURRENT_VERSION: u32 = 2;
 
+/// A head direction in the canonical frame: X forward, Y left, Z up.
+pub(crate) fn unit(direction: spatiand_hmd::device::HeadDirection) -> DVec3 {
+    use spatiand_hmd::device::HeadDirection as D;
+    match direction {
+        D::Forward => DVec3::X,
+        D::Back => -DVec3::X,
+        D::Left => DVec3::Y,
+        D::Right => -DVec3::Y,
+        D::Up => DVec3::Z,
+        D::Down => -DVec3::Z,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AxisMap {
     #[serde(default = "default_version")]

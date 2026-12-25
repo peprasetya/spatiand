@@ -45,7 +45,22 @@ impl SensorMemory {
     /// Hand the tracker what was learned last time. Call after the axis map is settled: a new
     /// map resets the tracker, and what is remembered belongs to one map.
     pub fn restore(&mut self, device: &str, tracker: &mut HeadTracker) {
-        let remembered = crate::config::load_sensors(device, &tracker.axes());
+        let mut remembered = crate::config::load_sensors(device, &tracker.axes());
+        // The table's layouts are about the way it says the glasses are mounted, no other.
+        let layout = spatiand_hmd::device::by_name(device).and_then(|spec| {
+            let imu = crate::AxisMap::from_mounting(spec.sensor_axes?)?;
+            if imu != tracker.axes() {
+                return None;
+            }
+            crate::hard_iron::layout(&imu, spec.mag_axes?)
+        });
+        tracker.set_magnetometer_layout(layout);
+        if let (Some(known), Some(fit)) = (layout, remembered.hard_iron) {
+            if fit.axes != known {
+                remembered.hard_iron = None;
+                remembered.on_purpose = false;
+            }
+        }
         if let Some(bias) = remembered.gyro_bias {
             tracker.preset_bias(bias);
             log::info!(

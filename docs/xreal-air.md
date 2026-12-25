@@ -1053,5 +1053,16 @@ gyro's bias stayed what a desk had said two days before.
   rather than steered by: what is left of it turns with the head.
 - The 30-second line says what the magnetometer reads.
 
-Tested on a simulated head with that field. On real glasses it is not yet known whether the sensor
-still tells Earth's field well enough beside one fifteen times as strong.
+**The magnetometer's layout is now in the device table** (`mag_axes`: +X forward, +Y right, +Z down).
+A recording on the buddy's head that night (Mac, 5.8 G, six movements twice, lying down) and both halves
+of the September one each put this one first of the 24, as the Deck's own wear had. What the sensor
+tells of Earth's field beside the magnet is what it told without: 0.164 G then, 0.17 to 0.18 in September.
+With only the offset left to find, `examples/compass_replay` on both recordings has **ordinary wear settle
+it by itself**, in 90 s in September and at the first real look around (7 minutes) in December, and the
+anchor then holds within about 2.5 degrees. With the gyro's bias set 0.05 deg/s wrong either way the
+heading walks 20 degrees before that and stays where it is after it.
+
+"Stop the room turning" keeps its strict limits and would still refuse these glasses (10 to 13 % left over,
+13 to 17 degrees between runs with a movement left out): loosened, a magnet beside the head got through 44
+degrees wrong. Bending of the field by the glasses' own iron is the likely rest (a full 3x3 fit
+leaves a third less); it is not fitted.

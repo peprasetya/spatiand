@@ -40,6 +40,10 @@ mode_stereo_fallback = 0x03 # 3840x1080 @60
 # the chip is soldered, so it is the same on every Air gen 1 and there is nothing here for a
 # per-user calibration to find.
 sensor_axes = ["left", "back", "up"]
+# The magnetometer is a chip of its own, and sits another way round: +X forward, +Y right, +Z
+# down. From recordings on two days three months apart (2026-09-19 and 2026-12-26), whose halves
+# each give this one of the 24 possible ways, as ordinary wear on the Deck had (docs/xreal-air.md).
+mag_axes = ["forward", "right", "down"]
 # The display's EDID: manufacturer ID and product code, as an OS reports them (macOS's
 # CGDisplayVendorNumber/ModelNumber, its framebuffer's LegacyManufacturerID/ProductID). How a
 # platform that sees several screens tells the glasses' from the others. Read off real

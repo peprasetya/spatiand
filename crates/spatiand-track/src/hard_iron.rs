@@ -38,6 +38,8 @@ use std::collections::VecDeque;
 
 use glam::{DMat3, DQuat, DVec3};
 
+use crate::AxisMap;
+
 /// One sample every this many seconds. The field changes slowly; 50 Hz is plenty and keeps
 /// the sums from being dominated by any one still moment.
 const SAMPLE_EVERY_S: f64 = 0.02;
@@ -76,6 +78,29 @@ const MIN_COVERAGE: f64 = 0.006;
 const MAX_RESIDUAL_SHARE: f64 = 0.15;
 /// ...and the best axis arrangement must beat the next best by this factor.
 const DECISIVE: f64 = 0.6;
+
+/// How a magnetometer's axes map onto the gyro's: [`HardIron::axes`].
+pub type Layout = [(usize, f64); 3];
+
+/// The layout of glasses whose device table says how both chips sit in them.
+pub fn layout(imu: &AxisMap, magnetometer: spatiand_hmd::device::Mounting) -> Option<Layout> {
+    // Where each raw axis lands: in the tracker's frame, as a reading does, and in truth.
+    let raw = [DVec3::X, DVec3::Y, DVec3::Z];
+    let lands = raw.map(|v| imu.apply(v));
+    let truly = magnetometer.map(crate::axis::unit);
+    let mut rows = [(3, 0.0); 3];
+    for (from, to) in lands.iter().zip(&truly) {
+        let one = |v: &DVec3| (0..3).find(|i| v[*i].abs() > 0.5).map(|i| (i, v[i].signum()));
+        let ((a, sa), (b, sb)) = (one(from)?, one(to)?);
+        rows[b] = (a, sa * sb);
+    }
+    if rows.iter().any(|r| r.0 == 3) {
+        return None;
+    }
+    // As `arrangements` has them: of a layout and its negative, the one whose first is positive.
+    let first = rows[0].1;
+    Some(rows.map(|(axis, sign)| (axis, sign * first)))
+}
 
 /// A fitted offset and how the magnetometer's axes map onto the gyro's.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,7 +233,10 @@ impl Window {
 /// simply comes out pointing the other way, with the offset negated — so nothing can tell
 /// them apart. Nothing needs to: the anchor compares headings, and both turn together. So the
 /// first axis always keeps its sign.
-pub(crate) fn arrangements() -> Vec<HardIron> {
+pub(crate) fn arrangements(known: Option<Layout>) -> Vec<HardIron> {
+    if let Some(axes) = known {
+        return vec![HardIron { axes, offset: DVec3::ZERO }];
+    }
     const ORDERS: [[usize; 3]; 6] = [
         [0, 1, 2],
         [0, 2, 1],
@@ -247,13 +275,18 @@ impl Default for HardIronFit {
 
 impl HardIronFit {
     pub fn new() -> Self {
+        Self::knowing(None)
+    }
+
+    /// With the layout known from the device table, only the offset is left to find.
+    pub fn knowing(layout: Option<Layout>) -> Self {
         Self {
             windows: VecDeque::new(),
             current: Window::default(),
             window_age: 0.0,
             since_sample: 0.0,
             state: FitState::Gathering { seconds: 0.0 },
-            arrangements: arrangements(),
+            arrangements: arrangements(layout),
         }
     }
 
@@ -316,7 +349,7 @@ impl HardIronFit {
                 residual_share: share,
             };
         }
-        if share > DECISIVE * scored[1].0 {
+        if scored.get(1).is_some_and(|next| share > DECISIVE * next.0) {
             return FitState::Undecided;
         }
         FitState::Fitted {
@@ -443,6 +476,17 @@ mod tests {
             let m = reading(q, truth, field) + DVec3::new(jitter(), jitter(), jitter());
             fit.feed(q, 10.0, m, dt);
         }
+    }
+
+    /// What the recordings and the Deck's own wear gave (docs/xreal-air.md), out of the table.
+    #[test]
+    fn the_air_s_magnetometer_sits_as_it_was_measured() {
+        let spec = spatiand_hmd::device::by_name("XREAL Air").unwrap();
+        let imu = AxisMap::from_mounting(spec.sensor_axes.unwrap()).unwrap();
+        let known = layout(&imu, spec.mag_axes.unwrap()).unwrap();
+        assert_eq!(known, [(1, 1.0), (0, 1.0), (2, -1.0)]);
+        assert!(arrangements(None).iter().any(|a| a.axes == known));
+        assert_eq!(arrangements(Some(known)).len(), 1);
     }
 
     #[test]

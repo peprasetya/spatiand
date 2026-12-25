@@ -18,7 +18,7 @@ use spatiand_hmd::ImuSample;
 
 use crate::axis::AxisMap;
 use crate::compass::{CompassRun, CompassState};
-use crate::hard_iron::{plausible, FitState, HardIron, HardIronFit, FIELD_GAUSS};
+use crate::hard_iron::{plausible, FitState, HardIron, HardIronFit, Layout, FIELD_GAUSS};
 
 /// Worn this long, in seconds, without an offset, and ordinary wear is not going to find it.
 const COMPASS_WANTED_AFTER_S: f64 = 300.0;
@@ -232,6 +232,8 @@ pub struct HeadTracker {
     /// and until then the anchor does not run: see `hard_iron.rs`.
     hard_iron: Option<HardIron>,
     hard_iron_fit: HardIronFit,
+    /// How the magnetometer sits, where the device table says it: see `hard_iron::layout`.
+    mag_layout: Option<Layout>,
     /// Whether `hard_iron` was measured on purpose (`compass.rs`) rather than during wear.
     on_purpose: bool,
     /// Windows running in which wear has said something else than what was measured on purpose.
@@ -302,6 +304,7 @@ impl HeadTracker {
             seconds_since_bias_update: 0.0,
             hard_iron: None,
             hard_iron_fit: HardIronFit::new(),
+            mag_layout: None,
             on_purpose: false,
             disagreed: 0,
             compass: None,
@@ -537,6 +540,12 @@ impl HeadTracker {
         self.desk_bias
     }
 
+    /// Say how the magnetometer sits in these glasses, so that only its offset is to be found.
+    pub fn set_magnetometer_layout(&mut self, layout: Option<Layout>) {
+        self.mag_layout = layout;
+        self.hard_iron_fit = HardIronFit::knowing(layout);
+    }
+
     /// Adopt a magnetometer offset measured earlier (or `None` to switch the anchor off). The
     /// anchor's reference is learned again: one recorded through another offset means nothing.
     pub fn set_hard_iron(&mut self, hard_iron: Option<HardIron>) {
@@ -558,7 +567,7 @@ impl HeadTracker {
 
     /// Begin measuring the magnetometer on purpose. See [`crate::compass`].
     pub fn start_compass(&mut self) {
-        self.compass = Some(CompassRun::new());
+        self.compass = Some(CompassRun::new(self.mag_layout));
     }
 
     /// Where that measurement stands, or `None` when none is running.
@@ -602,7 +611,7 @@ impl HeadTracker {
         self.mag_lost_for = 0.0;
         self.mag_trim = DVec3::ZERO;
         // What was gathered before may be about glasses that have changed since.
-        self.hard_iron_fit = HardIronFit::new();
+        self.hard_iron_fit = HardIronFit::knowing(self.mag_layout);
     }
 
     /// Whether the offset in use was measured on purpose, and so is worth remembering as such.
@@ -684,7 +693,7 @@ impl HeadTracker {
                     FIELD_GAUSS.end()
                 );
                 self.set_hard_iron(None);
-                self.hard_iron_fit = HardIronFit::new();
+                self.hard_iron_fit = HardIronFit::knowing(self.mag_layout);
             }
             self.fade_trim(dt);
             return;
