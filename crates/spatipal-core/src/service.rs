@@ -1634,6 +1634,10 @@ impl Service {
             };
             let question_keeps = question_keeps.map(|at| now + at.saturating_duration_since(Instant::now()).as_secs() + 1);
             let name = self.state.lock().unwrap().name.clone();
+            // The reminders' file is read and written several times from here to what is said, and where the
+            // settings are on a slow disk (a share) that is what makes a reminder late: said, so that a late one
+            // names its cause.
+            let files_from = Instant::now();
             match free.then(|| store::claim_task(now, &name, present, zone)).transpose() {
                 Ok(Some(Some(task))) => self.do_task(task),
                 Ok(_) => {}
@@ -1659,6 +1663,9 @@ impl Service {
                     continue;
                 }
             };
+            if files_from.elapsed() >= Duration::from_secs(1) {
+                log::warn!("reminders: the file took {} ms to read and write", files_from.elapsed().as_millis());
+            }
             if due.is_empty() {
                 continue;
             }
