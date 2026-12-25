@@ -2779,15 +2779,23 @@ impl Scene {
             };
             // A piece too wide to stay flat, as the strips it is drawn in: each strip's model,
             // and the part of the piece's width it covers.
+            //
+            // A lifted piece -- a menu -- is moved `lift` out along each strip's own normal, which
+            // lays it on a cylinder `lift` wider than the window's: each strip's chord is made as
+            // much longer, or neighbouring strips no longer meet. They fell short by `lift` times
+            // the step, which at a third menu's 3 mm is more than the strips' overlap: the page
+            // behind showed through the seams as single white pixels in a dark menu, more or
+            // fewer as the head moved (the owner's report, 2026-12-25).
             let across = |y: f32, z: f32, w: f32, h: f32, lift: f32| -> Vec<Cut> {
                 let all = crate::window::strips(radius, y as f64, w as f64);
                 let last = all.len().saturating_sub(1);
+                let wider = ((radius + lift as f64) / radius.max(1e-6)) as f32;
                 all.into_iter()
                     .enumerate()
                     .map(|(i, strip)| {
                         let (at, turned) = bent(strip.y as f32, z, lift);
                         Cut {
-                            model: self.panel_model(at, turned, strip.chord as f32, h),
+                            model: self.panel_model(at, turned, strip.chord as f32 * wider, h),
                             from: strip.from as f32,
                             to: strip.to as f32,
                             seams: (i > 0, i < last),
