@@ -16,11 +16,16 @@
 //! asked for (`EventKindMask::CORE`: made, removed, written, renamed, its details changed), never a
 //! file opened or read. A watch that has lost track -- events lost, the folder itself removed or
 //! moved away -- says so ([`Watched::lost`]) and is made again by the next to ask.
+//!
+//! **A folder made in it is watched only after the system has told of it** (inotify has a watch for each folder), and
+//! what was put in it before that is told by nobody: a host's `assistant` folder, say, made as it starts. So when there
+//! is one, and once it is watched, everything is to be looked at ([`Folders`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a change of the roster is given to be whole -- a file written beside and renamed over,
@@ -77,7 +82,41 @@ impl Counts {
 pub(crate) struct Watched {
     counts: Arc<Counts>,
     /// (None in the tests that tell it themselves what changed.)
-    _watcher: Option<notify::RecommendedWatcher>,
+    _watcher: Option<Arc<Mutex<notify::RecommendedWatcher>>>,
+}
+
+/// New folders in one that is watched: the thread that sees to them sleeps until there is one, and ends with the watch.
+struct Folders {
+    watcher: Weak<Mutex<notify::RecommendedWatcher>>,
+    folder: PathBuf,
+    counts: Arc<Counts>,
+}
+
+impl Folders {
+    fn runs(self, new: Receiver<()>) {
+        use notify::Watcher;
+        while new.recv().is_ok() {
+            while new.try_recv().is_ok() {}
+            let Some(watcher) = self.watcher.upgrade() else { return };
+            // Asked for again, it answers once it has watched each new one it was told of, and any that it was not.
+            // (Where that fails the folder itself has gone, which it says by itself.)
+            let _ = watcher.lock().unwrap().watch(&self.folder, notify::RecursiveMode::Recursive);
+            self.counts.any.fetch_add(1, Ordering::SeqCst);
+            self.counts.roster_changed();
+            tell(&self.folder, None);
+        }
+    }
+}
+
+/// Whether this tells of a new folder where each has a watch of its own.
+fn is_a_new_folder(event: &notify::Event) -> bool {
+    use notify::event::{CreateKind, ModifyKind, RenameMode};
+    cfg!(any(target_os = "linux", target_os = "android"))
+        && match event.kind {
+            notify::EventKind::Create(CreateKind::Folder) => true,
+            notify::EventKind::Modify(ModifyKind::Name(RenameMode::To)) => event.paths.iter().any(|path| path.is_dir()),
+            _ => false,
+        }
 }
 
 impl Watched {
@@ -150,7 +189,7 @@ impl Drop for Heard {
 }
 
 /// **Be told of each change in this folder**, on the watch's own thread: of what, by its path in the folder, or
-/// `None` where that is not known -- the watch lost track, or there is one (again) after a while without --
+/// `None` where that is not known -- the watch lost track, there is one (again) after a while without, or a folder was made --
 /// and everything is to be looked at. By the one watch that this program has for its settings' sync and its roster, so
 /// that it costs none of the system's more; where there can be none yet, from when there is (the roster's thread asks).
 pub fn on_change(folder: &Path, heard: impl Fn(Option<&Path>) + Send + Sync + 'static) -> Heard {
@@ -200,6 +239,7 @@ fn watch(folder: &Path) -> Option<Watched> {
     let rosters: Vec<PathBuf> = roots.iter().map(|r| r.join("roster")).collect();
     let told = counts.clone();
     let of = folder.to_path_buf();
+    let (makes, new) = std::sync::mpsc::channel();
     let config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
     let watcher = notify::RecommendedWatcher::new(
         move |event: notify::Result<notify::Event>| match &event {
@@ -237,6 +277,9 @@ fn watch(folder: &Path) -> Option<Watched> {
                         tell(&of, roots.iter().find_map(|root| path.strip_prefix(root).ok()));
                     }
                 }
+                if is_a_new_folder(event) {
+                    let _ = makes.send(());
+                }
             }
             // Events lost, or the watch broken: made again by the next to ask.
             Err(_) => {
@@ -248,11 +291,48 @@ fn watch(folder: &Path) -> Option<Watched> {
     )
     .and_then(|mut watcher| watcher.watch(folder, notify::RecursiveMode::Recursive).map(|()| watcher));
     match watcher {
-        Ok(watcher) => Some(Watched { counts, _watcher: Some(watcher) }),
+        Ok(watcher) => {
+            let watcher = Arc::new(Mutex::new(watcher));
+            let folders = Folders { watcher: Arc::downgrade(&watcher), folder: folder.to_path_buf(), counts: counts.clone() };
+            if let Err(e) = std::thread::Builder::new().name("new-folders".into()).spawn(move || folders.runs(new)) {
+                log::warn!("settings: no thread for {}'s new folders ({e}): what is put in one as it is made may go unheard", folder.display());
+            }
+            Some(Watched { counts, _watcher: Some(watcher) })
+        }
         Err(e) => {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| log::warn!("settings: {} cannot be watched ({e}): the roster is read every two seconds and the folder listed whenever a link asks, until it can be", folder.display()));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever looks when told finds what is there, also in a folder that was made just before: some of those were told to nobody.
+    #[test]
+    fn what_is_put_in_a_folder_as_it_is_made_is_heard_of() {
+        let dir = std::env::temp_dir().join(format!("spatiand-new-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (says, told) = std::sync::mpsc::channel();
+        let _heard = on_change(&dir, move |_| {
+            let _ = says.send(());
+        });
+        for n in 0..100 {
+            let folder = dir.join(n.to_string());
+            std::fs::create_dir(&folder).unwrap();
+            // Some of them a little later: the watch comes at any moment of it.
+            std::thread::sleep(Duration::from_micros(n % 20 * 10));
+            let file = folder.join("reminders.json");
+            // It is looked at now, and from here on only when something is told.
+            while told.try_recv().is_ok() {}
+            std::fs::write(&file, "[]").unwrap();
+            let end = Instant::now() + Duration::from_secs(5);
+            while told.recv_timeout(end.saturating_duration_since(Instant::now())).map(|()| !file.exists()).unwrap_or_else(|_| panic!("the file in folder {n} was told to nobody")) {}
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

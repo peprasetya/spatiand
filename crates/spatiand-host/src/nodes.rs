@@ -261,7 +261,8 @@ mod tests {
         let (folder, node) = (place.0.join("dri"), place.0.join("dri/renderD128"));
         std::fs::create_dir_all(&place.0).unwrap();
         let mut awaited = Awaited::new(node.to_str().unwrap()).unwrap();
-        assert!(!awaited.is_there() && !readable(&awaited));
+        // (What wakes it may be another test's, in the folders on the way: whether it is told is asked, not whether it is woken.)
+        assert!(!awaited.is_there() && !awaited.told());
         // The driver comes late: the folder is made, and then the node, which is nobody's yet.
         std::fs::create_dir(&folder).unwrap();
         assert!(readable(&awaited) && !awaited.told());
@@ -270,7 +271,7 @@ mod tests {
         assert!(readable(&awaited) && !awaited.told() && !awaited.is_there());
         // Something else there; and then it is lent.
         std::fs::write(folder.join("card0"), "").unwrap();
-        assert!(!awaited.told() && !readable(&awaited));
+        assert!(!awaited.told());
         std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(readable(&awaited) && awaited.told());
     }
