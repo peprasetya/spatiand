@@ -469,6 +469,18 @@ pub fn cue(pcm: &[i16]) {
     wanted();
 }
 
+/// Whether short sounds may be wanted at any moment -- a keyboard that clicks is up: the output does not rest
+/// meanwhile, so that a click after a pause in typing is not late by the time the output takes to play again
+/// (88 to 103 ms on the Beam Pro, measured 2026-12-25), as the Deck's stream for them is kept awake.
+pub fn cues_wanted(are: bool) {
+    CUES_WANTED.store(are, Ordering::Relaxed);
+    if are {
+        wanted();
+    }
+}
+
+static CUES_WANTED: AtomicBool = AtomicBool::new(false);
+
 /// A short sound of the session's own that a recording is not to have -- the shutter, heard as a
 /// picture is taken -- mono 16-bit at the engine's rate, played at once and unplaced, into the
 /// output the room already has open. From one thread only: the render loop's.
@@ -555,7 +567,8 @@ impl Mixer {
             || self.playing.iter().any(|sound| sound.queue.waits())
             || shared.heard.try_lock().map_or(true, |heard| heard.is_some())
             || shared.one.try_lock().map_or(true, |one| one.is_some())
-            || SURROUND_ON.load(Ordering::Relaxed);
+            || SURROUND_ON.load(Ordering::Relaxed)
+            || CUES_WANTED.load(Ordering::Relaxed);
         if busy {
             self.quiet = 0;
         } else {
@@ -721,6 +734,7 @@ fn anything_to_play() -> bool {
         || shared.heard.lock().map_or(true, |heard| heard.is_some())
         || shared.one.lock().map_or(true, |one| one.is_some())
         || SURROUND_ON.load(Ordering::Relaxed)
+        || CUES_WANTED.load(Ordering::Relaxed)
 }
 
 /// The keeper's own: the output opened, opened again when its device changes or goes, rested while nothing plays and
@@ -1066,6 +1080,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(!rests(), "it records");
         record_heard(None);
+        // And so does a keyboard that clicks, for as long as it is up; once it is away the output rests again.
+        cues_wanted(true);
+        for _ in 0..REST_AFTER.as_millis() as usize / 10 + 20 {
+            played(PIECE);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!rests(), "a keyboard is up");
+        cues_wanted(false);
+        for _ in 0..REST_AFTER.as_millis() as usize / 10 + 2 {
+            played(PIECE);
+        }
+        until("it rests with the keyboard away", &rests);
+        // A keyboard that comes while it rests has it playing before the first click.
+        cues_wanted(true);
+        until("it plays for the keyboard", &|| !rests());
+        cues_wanted(false);
     }
 
     #[test]

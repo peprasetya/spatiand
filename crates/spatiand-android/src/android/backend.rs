@@ -484,6 +484,8 @@ pub fn run(
             // loop, and on one deadline: a window that has not said whose it is in its time.
             crate::audio::place_window_sounds(&mut runtime.state, &mut spatial_audio, &mut awaiting_app_id);
             crate::audio::say_where_sounds_go(&mut spatial_audio);
+            // (No keyboard is typed on with no glasses: the output may rest, whatever was up when they went.)
+            clicks.wanted(false);
             // **A switched-on assistant is started here too**, where no frame looks every few
             // seconds as the room's does (`assist::keep_running`): on this state's events, never
             // on a pass -- the loop just come to it, the setting changed (here, or brought from
@@ -1369,6 +1371,8 @@ pub fn run(
                 crate::own::adopt(&mut shell);
             }
             keyboard.dictating = dictation.look();
+            // Its output stays awake while there is a keyboard that clicks, as on the Deck.
+            clicks.wanted(keyboard.click && keyboard.open);
             if keyboard.open {
                 scene.sync_keyboard(&mut renderer, &mut text, &keyboard, ppd)?;
                 keyboard_struck.retain(|(_, when)| when.elapsed() < PRESS_SHOWN);

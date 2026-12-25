@@ -234,6 +234,9 @@ impl Clicks {
         if self.wanted.get() == wanted {
             return;
         }
+        // Where the click goes into the session's own output, that output does not rest meanwhile.
+        #[cfg(any(target_os = "android", target_os = "macos"))]
+        spatiand_audio::server::cues_wanted(wanted);
         // Kept as said only once it has been: with the queue full -- the thread waiting to
         // try the sound server again, four clicks behind it -- the change was dropped and
         // remembered as sent, so the stream stayed open, or shut, until the keyboard next came
