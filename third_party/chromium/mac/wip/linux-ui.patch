@@ -729,7 +729,7 @@ index 5595f3374c..2fcdcefabf 100644
  #endif // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
  
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index f2f4597e44..ba9375385f 100644
+index 9fa8f7b51e..8eae5b9638 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
 @@ -681,7 +681,8 @@ if (!is_android) {
@@ -846,7 +846,7 @@ index f2f4597e44..ba9375385f 100644
        "spatiand/bookmark_sync.cc",
        "spatiand/bookmark_sync.h",
        "spatiand/cookie_sync.cc",
-@@ -1983,6 +2007,20 @@ source_set("core") {
+@@ -1985,6 +2009,20 @@ source_set("core") {
        "spatiand/translate.h",
        "spatiand/spatikey_window.h",
        "spatiand/shared_folder.h",
@@ -867,7 +867,7 @@ index f2f4597e44..ba9375385f 100644
        "fullscreen_linux.cc",
        "icon_loader_auralinux.cc",
        "shell_integration_linux.cc",
-@@ -1991,8 +2029,6 @@ source_set("core") {
+@@ -1993,8 +2031,6 @@ source_set("core") {
        ":fullscreen",
        ":shell_integration_linux",
        "//chrome/browser/lifetime",
@@ -885,7 +885,7 @@ index f2f4597e44..ba9375385f 100644
        sources += [
          "spatiand/webxr.cc",
          "spatiand/webxr.h",
-@@ -3981,7 +4017,8 @@ source_set("browser") {
+@@ -3997,7 +4033,8 @@ source_set("browser") {
      public_deps +=
          [ "//chrome/browser/enterprise/connectors/analysis:sdk_manager" ]
    }
@@ -895,7 +895,7 @@ index f2f4597e44..ba9375385f 100644
      deps += [
        ":shell_integration_linux",
        "//chrome/app/theme:chrome_unscaled_resources_grit",
-@@ -4118,7 +4155,8 @@ source_set("browser") {
+@@ -4134,7 +4171,8 @@ source_set("browser") {
        "//chrome/browser/ui/webui/signin/batch_upload:mojo_bindings",
      ]
    }
@@ -905,7 +905,7 @@ index f2f4597e44..ba9375385f 100644
      deps += [
        ":app_controller_mac",
        ":chrome_browser_application_mac",
-@@ -4153,7 +4191,19 @@ source_set("browser") {
+@@ -4169,7 +4207,19 @@ source_set("browser") {
        "Carbon.framework",
        "Quartz.framework",
      ]
@@ -926,7 +926,7 @@ index f2f4597e44..ba9375385f 100644
      public_deps += [ "//chrome/browser/privacy:traffic_annotation_proto" ]
    }
    if (enable_extensions_core) {
-@@ -4311,13 +4361,16 @@ source_set("browser") {
+@@ -4327,13 +4377,16 @@ source_set("browser") {
    if (is_linux || is_chromeos) {
      deps += [ "//third_party/fontconfig" ]
    }
@@ -24247,7 +24247,7 @@ index 9919577b5a..799cef71e7 100644
    sk_sp<SkSurface> sk_surface_;
 diff --git a/ui/ozone/platform/wayland/host/spatiand_iosurface_handover.cc b/ui/ozone/platform/wayland/host/spatiand_iosurface_handover.cc
 new file mode 100644
-index 0000000000..f8d8cf1ef5
+index 0000000000..5f1142bbd9
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/spatiand_iosurface_handover.cc
 @@ -0,0 +1,166 @@
@@ -24823,7 +24823,7 @@ index f269d3acf0..93d7dc88ae 100644
  #endif
  };
 diff --git a/ui/ozone/platform/wayland/host/wayland_frame_manager.cc b/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
-index 9b34d8d614..d4f9e1b4c0 100644
+index bd2aef2183..b155628500 100644
 --- a/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_frame_manager.cc
 @@ -5,7 +5,10 @@
@@ -24837,7 +24837,7 @@ index 9b34d8d614..d4f9e1b4c0 100644
  
  #include <cstdint>
  #include <ranges>
-@@ -900,8 +903,12 @@ void WaylandFrameManager::OnExplicitBufferRelease(WaylandSurface* surface,
+@@ -905,8 +908,12 @@ void WaylandFrameManager::OnExplicitBufferRelease(WaylandSurface* surface,
  
        if (fence.is_valid()) {
          if (frame->merged_release_fence_fd.is_valid()) {
@@ -24850,7 +24850,7 @@ index 9b34d8d614..d4f9e1b4c0 100644
          } else {
            frame->merged_release_fence_fd = std::move(fence);
          }
-@@ -940,8 +947,12 @@ void WaylandFrameManager::OnWlBufferRelease(WaylandSurface* surface,
+@@ -945,8 +952,12 @@ void WaylandFrameManager::OnWlBufferRelease(WaylandSurface* surface,
  
          if (fence.is_valid()) {
            if (frame->merged_release_fence_fd.is_valid()) {
@@ -25305,10 +25305,10 @@ index 220e24fed9..e4a2a62108 100644
                 void(WindowTiledEdges new_tiled_edges));
  #endif
 diff --git a/ui/platform_window/BUILD.gn b/ui/platform_window/BUILD.gn
-index 8e2a407a4a..bb4773e091 100644
+index d8fff57e58..edd486c079 100644
 --- a/ui/platform_window/BUILD.gn
 +++ b/ui/platform_window/BUILD.gn
-@@ -48,7 +48,9 @@ component("platform_window") {
+@@ -52,7 +52,9 @@ component("platform_window") {
      ]
    }
  
@@ -26897,6 +26897,59 @@ index e4f06c5f48..100614d9fb 100644
    return FrameBorderThickness();
  #else
    return widget_->IsMaximized() ? FrameBorderThickness()
+diff --git a/ui/views/window/dialog_delegate.cc b/ui/views/window/dialog_delegate.cc
+index badf0a72ad..ff389727a1 100644
+--- a/ui/views/window/dialog_delegate.cc
++++ b/ui/views/window/dialog_delegate.cc
+@@ -72,7 +72,8 @@ bool HasCallback(
+       [](const auto& variant) { return static_cast<bool>(variant); }, callback);
+ }
+ 
+-#if !BUILDFLAG(IS_APPLE)
++// Spatiand: the Linux UI on macOS follows Linux's path (see below).
++#if !BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_MAC_LINUX_UI)
+ bool UseDesktopWidgetOverride(WidgetDelegate* delegate) {
+ #if BUILDFLAG(IS_CHROMEOS)
+   return false;
+@@ -81,7 +82,7 @@ bool UseDesktopWidgetOverride(WidgetDelegate* delegate) {
+ #endif
+ }
+ 
+-#endif  // !BUILDFLAG(IS_APPLE)
++#endif  // !BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_MAC_LINUX_UI)
+ 
+ }  // namespace
+ 
+@@ -155,7 +156,8 @@ Widget::InitParams DialogDelegate::GetDialogWidgetInitParams(
+   if (!dialog || dialog->use_custom_frame()) {
+     params.opacity = Widget::InitParams::WindowOpacity::kTranslucent;
+     params.remove_standard_frame = true;
+-#if !BUILDFLAG(IS_MAC)
++// Spatiand: no window server draws a shadow for the Linux UI's Aura dialogs.
++#if !BUILDFLAG(IS_MAC) || BUILDFLAG(IS_MAC_LINUX_UI)
+     // Except on Mac, the bubble frame includes its own shadow; remove any
+     // native shadowing. On Mac, the window server provides the shadow.
+     params.shadow_type = views::Widget::InitParams::ShadowType::kNone;
+@@ -163,7 +165,8 @@ Widget::InitParams DialogDelegate::GetDialogWidgetInitParams(
+   }
+   params.context = context;
+   params.parent = parent;
+-#if !BUILDFLAG(IS_APPLE)
++// Spatiand: the Linux UI on macOS: web-modal dialogs are child widgets as on Linux.
++#if !BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_MAC_LINUX_UI)
+   // Web-modal (ui::mojom::ModalType::kChild) dialogs with parents are marked as
+   // child widgets to prevent top-level window behavior (independent movement,
+   // etc). However, on Mac or when forcing to use desktop widget, the
+@@ -625,7 +628,8 @@ int DialogDelegate::GetCornerRadius() const {
+   if (!Widget::IsWindowCompositingSupported()) {
+     return 0;
+   }
+-#if BUILDFLAG(IS_MAC)
++// Spatiand: no sheets on the Linux UI on macOS: its dialogs' corners are Linux's.
++#if BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_MAC_LINUX_UI)
+   // TODO(crbug.com/40144839): On Mac ModalType::kWindow is implemented using
+   // sheets which causes visual artifacts when corner radius is increased for
+   // modal types. Remove this after this issue has been addressed.
 diff --git a/ui/views/window/frame_background.cc b/ui/views/window/frame_background.cc
 index f65d51d765..be388d4c79 100644
 --- a/ui/views/window/frame_background.cc
