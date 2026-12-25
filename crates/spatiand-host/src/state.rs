@@ -207,11 +207,6 @@ pub struct Host {
     /// Where to post to the session, once there is a network. The clipboard needs it from
     /// inside a protocol handler, where nothing else is reachable.
     pub out: Option<tokio::sync::mpsc::UnboundedSender<crate::net::ToSession>>,
-    /// Spatiand's applications' settings, kept the same as the session's and as every machine's
-    /// on a side link (`spatipal_host`), which shares them: made when either first needs them.
-    pub settings: Option<std::sync::Arc<std::sync::Mutex<spatiand_sync::Sync>>>,
-    /// Whether the session attached now keeps them.
-    pub settings_peer: bool,
     /// Links the applications here open, sent to the device where it opens them (`links`): `None`
     /// where the opener is not beside this program, or nothing is shown from here.
     pub links: Option<crate::links::Links>,
@@ -370,8 +365,6 @@ impl Host {
             event_clock: Default::default(),
             clipboard: crate::clipboard::Clipboard::new(),
             out: None,
-            settings: None,
-            settings_peer: false,
             links: None,
             session_opens_links: false,
             loop_handle: loop_handle.clone(),

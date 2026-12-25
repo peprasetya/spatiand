@@ -22,7 +22,6 @@
 //! compositor does the work. Both are handled here, and which of them owns the selection is
 //! remembered, because serving a paste goes back to whichever it was.
 
-use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 

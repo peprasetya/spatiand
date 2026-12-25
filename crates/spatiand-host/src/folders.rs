@@ -276,8 +276,12 @@ mod tests {
         assert_eq!(told(&c), [(number, "four".into())]);
         // A folder that is not there any more is said, to whoever watches it.
         std::fs::remove_dir_all(&place.0).unwrap();
+        // (Once nobody has it any more: another test's program on its way out may, for a moment.)
         let mut lost = false;
-        c.each(|_, what, _| lost |= what & Folders::LOST_SIGHT != 0);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !lost && crate::bus::wait(&[c.fd()], libc::POLLIN, Some(until)) {
+            c.each(|_, what, _| lost |= what & Folders::LOST_SIGHT != 0);
+        }
         assert!(lost);
     }
 }

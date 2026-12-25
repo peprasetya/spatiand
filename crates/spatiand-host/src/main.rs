@@ -41,6 +41,7 @@ mod menus;
 mod microphone;
 mod voice;
 mod xr;
+mod disk;
 mod kept;
 mod net;
 mod nodes;
@@ -212,9 +213,9 @@ fn main() {
         std::process::exit(if paired { 0 } else { 1 });
     }
 
-    let library = Library::load();
+    let library = Library::load(&paired_path);
     if flag("--list") {
-        println!("{}", library.catalog_path.display());
+        println!("{}", library.own.catalog.display());
         for app in &library.served.apps {
             println!(
                 "  {:<20} {:<24} {:?}/{:?}",
@@ -239,7 +240,7 @@ fn main() {
         serve: !flag("--no-serve"),
     };
 
-    if let Err(e) = run_host(library, options, identity, paired, paired_path) {
+    if let Err(e) = run_host(library, options, identity, paired) {
         log::error!("{e}");
         std::process::exit(1);
     }
@@ -281,112 +282,90 @@ impl Begun {
     }
 }
 
-/// The catalogue as it is on disk, as it is served, and the host's settings — kept together
-/// because they are reloaded together.
+/// The catalogue as it is served, and the host's settings: as they were when the host began, and then as [`disk`] finds
+/// them.
 struct Library {
-    catalog_path: std::path::PathBuf,
-    settings_path: std::path::PathBuf,
     /// What is sent: the settings app first, then the file's entries, each with its icon
     /// rendered.
     served: Catalog,
     settings: spatiand_host_catalog::Settings,
-    seen: (Option<std::time::SystemTime>, Option<std::time::SystemTime>),
-    /// Set on a machine that cannot send pictures (see [`open_renderer`]): nothing is offered,
-    /// the settings application included, since nothing here could be shown.
-    no_applications: bool,
+    own: disk::Own,
 }
 
 impl Library {
-    fn load() -> Library {
-        let mut library = Library {
-            catalog_path: spatiand_host_catalog::catalog_path(),
-            settings_path: spatiand_host_catalog::settings_path(),
-            served: Catalog::default(),
-            settings: Default::default(),
-            seen: (None, None),
-            no_applications: false,
-        };
-        library.read_catalog();
-        library.read_settings();
-        library
+    /// (A list of the trusted that is read before this is read again.)
+    fn load(paired: &std::path::Path) -> Library {
+        let (catalog, settings) = (spatiand_host_catalog::catalog_path(), spatiand_host_catalog::settings_path());
+        let modified = spatiand_host_catalog::modified;
+        let seen = [None, modified(&catalog), modified(&settings)];
+        Library {
+            served: read_catalog(&catalog).unwrap_or_default(),
+            settings: read_settings(&settings).unwrap_or_default(),
+            own: disk::Own { paired: paired.to_path_buf(), catalog, settings, seen, no_applications: false },
+        }
     }
 
     /// This machine keeps settings in step and offers no applications. See [`open_renderer`].
     fn offer_no_applications(&mut self) {
-        self.no_applications = true;
+        self.own.no_applications = true;
         self.served = Catalog::default();
-    }
-
-    fn read_catalog(&mut self) {
-        self.seen.0 = spatiand_host_catalog::modified(&self.catalog_path);
-        if self.no_applications {
-            return;
-        }
-        let catalog = match spatiand_host_catalog::load_catalog(&self.catalog_path) {
-            Ok(catalog) => catalog,
-            Err(e) => {
-                // Keep serving what was there: a file saved half-edited by hand should not
-                // empty the launcher.
-                log::error!("{e}; keeping the catalogue as it was");
-                return;
-            }
-        };
-        let entries = spatiand_platform::scan();
-        let mut apps = Vec::new();
-        if let Some(settings) = std::env::current_exe()
-            .ok()
-            .and_then(|exe| spatiand_host_catalog::settings_app(&exe))
-        {
-            apps.push(settings);
-        } else {
-            log::warn!("spatiand-host-config is not beside this program; no settings app to offer");
-        }
-        apps.extend(catalog.apps);
-        for app in &mut apps {
-            app.icon_png = spatiand_host_catalog::icons::icon_png(app, &entries);
-        }
-        let with_icons = apps.iter().filter(|a| a.icon_png.is_some()).count();
-        log::info!(
-            "catalogue: {} application(s), {with_icons} with an icon",
-            apps.len()
-        );
-        self.served = Catalog { apps };
-    }
-
-    fn read_settings(&mut self) {
-        self.seen.1 = spatiand_host_catalog::modified(&self.settings_path);
-        match spatiand_host_catalog::load_settings(&self.settings_path) {
-            Ok(settings) => {
-                log::info!(
-                    "settings: {} kbit/s, {} fps, idle {} fps after {} ms",
-                    settings.max_kbit,
-                    settings.max_fps,
-                    settings.idle_fps,
-                    settings.idle_after_ms
-                );
-                self.settings = settings;
-            }
-            Err(e) => log::error!("{e}; keeping the settings as they were"),
-        }
-    }
-
-    /// Re-read whichever file changed. Says which did.
-    fn reload_if_changed(&mut self) -> (bool, bool) {
-        let apps = spatiand_host_catalog::modified(&self.catalog_path) != self.seen.0;
-        let settings = spatiand_host_catalog::modified(&self.settings_path) != self.seen.1;
-        if apps {
-            self.read_catalog();
-        }
-        if settings {
-            self.read_settings();
-        }
-        (apps, settings)
     }
 
     fn rates(&self, current: Rates) -> Rates {
         Rates {
             max_fps: self.settings.max_fps,
             ..current
+        }
+    }
+}
+
+/// The catalogue that is on the disk, as it is served. None where it cannot be read: what was there is served on, as a
+/// file saved half-edited by hand should not empty the launcher.
+fn read_catalog(path: &std::path::Path) -> Option<Catalog> {
+    let catalog = match spatiand_host_catalog::load_catalog(path) {
+        Ok(catalog) => catalog,
+        Err(e) => {
+            log::error!("{e}; keeping the catalogue as it was");
+            return None;
+        }
+    };
+    let entries = spatiand_platform::scan();
+    let mut apps = Vec::new();
+    if let Some(settings) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| spatiand_host_catalog::settings_app(&exe))
+    {
+        apps.push(settings);
+    } else {
+        log::warn!("spatiand-host-config is not beside this program; no settings app to offer");
+    }
+    apps.extend(catalog.apps);
+    for app in &mut apps {
+        app.icon_png = spatiand_host_catalog::icons::icon_png(app, &entries);
+    }
+    let with_icons = apps.iter().filter(|a| a.icon_png.is_some()).count();
+    log::info!(
+        "catalogue: {} application(s), {with_icons} with an icon",
+        apps.len()
+    );
+    Some(Catalog { apps })
+}
+
+fn read_settings(path: &std::path::Path) -> Option<spatiand_host_catalog::Settings> {
+    match spatiand_host_catalog::load_settings(path) {
+        Ok(settings) => {
+            log::info!(
+                "settings: {} kbit/s, {} fps, idle {} fps after {} ms",
+                settings.max_kbit,
+                settings.max_fps,
+                settings.idle_fps,
+                settings.idle_after_ms
+            );
+            Some(settings)
+        }
+        Err(e) => {
+            log::error!("{e}; keeping the settings as they were");
+            None
         }
     }
 }
@@ -438,7 +417,6 @@ fn run_host(
     options: Options,
     identity: Identity,
     mut paired: pair::Paired,
-    paired_path: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<state::Host> = EventLoop::try_new()?;
     // It sleeps until something happens: what every other thread rings is there before any of them is.
@@ -565,13 +543,15 @@ fn run_host(
     } else {
         None
     };
+    // The settings that all the owner's machines have: one `Sync` for the session and for every side link.
+    let all_settings = std::sync::Arc::new(std::sync::Mutex::new(spatiand_sync::Sync::open_default()));
     // SpatiPal's mind, and the side links of the owner's machines (`spatipal_host`): beside the
     // session, at the port after its. A host that cannot have them is still a host.
     let minder = if options.serve {
         let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
         let port = spatipal_host::side_port(options.port);
         let shared = spatiand_sync::default_folders().0;
-        let settings = host.settings.get_or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(spatiand_sync::Sync::open_default()))).clone();
+        let settings = all_settings.clone();
         let started = format!("[::]:{port}")
             .parse::<std::net::SocketAddr>()
             .map_err(|e| e.to_string())
@@ -684,22 +664,10 @@ fn run_host(
     if let Some(client) = router.as_ref().and_then(route::Router::client) {
         client.and_then_tell(wake::up);
     }
-    // `--trust` and `--forget` edit the paired list from another process; a running host notices at once rather than
-    // needing a restart, which for a service holding applications open is not something to ask for.
-    let modified = |path: &std::path::Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let mut paired_seen = modified(&paired_path);
-    // Of that list, and of the catalogue and the settings, it is told when they change (`kept`).
-    let mut may_have_changed = MayHaveChanged::new(&event_loop.handle(), &paired_path, &library);
-    // And of the settings that all the owner's machines have (`spatiand_sync`), whatever changes them here.
-    let all_settings = spatiand_sync::default_folders().0;
-    let _settings_change = spatiand_sync::on_change(&all_settings, {
-        let settings = may_have_changed.settings.clone();
-        move |_| {
-            settings.store(true, std::sync::atomic::Ordering::Release);
-            wake::up();
-        }
-    });
-    let mut settings_looked: Option<Instant> = None;
+    // Whom it trusts, the applications it offers and its settings may be others at any time: `--trust` and `--forget`
+    // edit the paired list from another process, and a service holding applications open is not something to have to
+    // restart for that. All of it, and what all the owner's machines have, is read and written by a thread (`disk`).
+    let mut disk = disk::Disk::new(library.own.clone(), all_settings, &spatiand_sync::default_folders().0)?;
     // Who is here now, and the list of the owner's devices: one paired with any of their machines
     // is paired with this one, and one removed on any is removed here, and hung up on.
     let mut here: Option<Fingerprint> = None;
@@ -710,7 +678,7 @@ fn run_host(
         let me = this_host.to_string();
         let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
         let address = spatiand_sync::roster::host_address(&name, options.port);
-        let list = paired_path.clone();
+        let list = library.own.paired.clone();
         let (says, roster) = std::sync::mpsc::channel();
         spatiand_sync::roster::Roster::watch_and_say(
             move || {
@@ -790,6 +758,7 @@ fn run_host(
                         // Whoever this is says for itself whether it opens links; what crossed to
                         // the one before, and its ways back, are not this one's. Nor is what it
                         // had put away: a session begins with none.
+                        disk.left();
                         links_left(&mut host);
                         away::set(&mut host, &[]);
                         if paired.contains(&who) {
@@ -816,7 +785,7 @@ fn run_host(
                             }
                             greet(net, &host, &library.served, &mut streams, recording);
                             refresh_all = true;
-                            may_have_changed.all();
+                            disk.look();
                             // Links go to somebody from here on.
                             if let Some(portal) = &portal {
                                 portal.look();
@@ -861,7 +830,7 @@ fn run_host(
                     }
                     FromSession::Left { .. } => {
                         here = None;
-                        host.settings_peer = false;
+                        disk.left();
                         links_left(&mut host);
                         // What it had put away goes with it.
                         away::set(&mut host, &[]);
@@ -890,7 +859,7 @@ fn run_host(
                             notifications::pressed();
                             continue;
                         }
-                        said(&mut host, &library.served, message, &mut streams, &mut pads, &mut pacer);
+                        said(&mut host, &disk, here_session, &library.served, message, &mut streams, &mut pads, &mut pacer);
                     }
                     // **The one waiting to pair.** Only its pairing is listened to, and it is
                     // answered by its number, so that no answer can reach the session. What
@@ -923,7 +892,8 @@ fn run_host(
                             Says::PairConfirm { confirm } => match p.window.confirm(who, &confirm) {
                                 Verdict::Paired(who) => {
                                     log::info!("session {} proved the code; pairing with it", who.short());
-                                    admit_pairing(&mut paired, &paired_path, &gate, &who);
+                                    admit_pairing(&mut paired, &mut disk, &gate, &who);
+                                    these_are_trusted(&paired, &gate, Some(net), minder.as_ref());
                                     if let Some(control) = &control {
                                         control.tell(p.client, &format!("paired {}", who.short()));
                                     }
@@ -933,7 +903,6 @@ fn run_host(
                                     // makes it the session, whoever was here is taken over, and
                                     // it comes back as `Joined`, where it is found in the list
                                     // just written, let in and greeted like any other.
-                                    net.set_paired(paired.fingerprints());
                                     net.send(ToSession::Proved { session });
                                 }
                                 Verdict::Stray => {}
@@ -973,26 +942,6 @@ fn run_host(
             }
         }
 
-        // What changed in the settings here -- by another session, before this one came -- said to a session that
-        // keeps them: at once, and then once a second for as long as they go on changing.
-        if host.settings_peer {
-            let can_be = settings_looked.map_or_else(Instant::now, |looked| looked + SETTINGS_EVERY);
-            if may_have_changed.settings.load(std::sync::atomic::Ordering::Acquire) && can_be <= Instant::now() {
-                may_have_changed.settings.store(false, std::sync::atomic::Ordering::Release);
-                settings_looked = Some(Instant::now());
-                let changed = host.settings.as_ref().and_then(|settings| settings.lock().unwrap().changed());
-                if let (Some(changed), Some(out)) = (changed, host.out.as_ref()) {
-                    let _ = out.send(crate::net::ToSession::Control(HostMessage::ConfigSync(changed)));
-                }
-                // Where the system has no watch for them, which the log says, they are looked at as they were.
-                if !spatiand_sync::is_watched(&all_settings) {
-                    may_have_changed.settings.store(true, std::sync::atomic::Ordering::Release);
-                }
-            }
-            if may_have_changed.settings.load(std::sync::atomic::Ordering::Acquire) {
-                due.at(settings_looked.map_or_else(Instant::now, |looked| looked + SETTINGS_EVERY));
-            }
-        }
         if let Some(entries) = roster.try_iter().last() {
             let me = this_host.to_string();
             let i_am_gone = entries.iter().any(|e| e.fp == me && e.removed());
@@ -1015,11 +964,8 @@ fn run_host(
                 }
             }
             if changed {
-                if let Err(e) = paired.save(&paired_path) {
-                    log::error!("could not write {}: {e}", paired_path.display());
-                }
-                // It is read back, and with that everybody is told of it.
-                may_have_changed.paired.set(true);
+                disk.trusts(&paired, None);
+                these_are_trusted(&paired, &gate, net.as_ref(), minder.as_ref());
             }
             // The side links are for the same machines; the hosts among them have an address.
             if let Some(minder) = &minder {
@@ -1031,18 +977,37 @@ fn run_host(
                 minder.set_members(&members);
             }
         }
-        let written = if may_have_changed.paired.take() { modified(&paired_path) } else { paired_seen };
-        if written != paired_seen {
-            paired_seen = written;
-            paired = pair::Paired::load(&paired_path);
-            gate.set_paired(paired.fingerprints());
-            if let Some(minder) = &minder {
-                minder.trust(&paired.fingerprints());
+        // --- what is on the disk, as it was found there ---
+        for found in disk.found() {
+            match found {
+                disk::Found::Paired(list) => {
+                    if list != paired {
+                        paired = list;
+                        these_are_trusted(&paired, &gate, net.as_ref(), minder.as_ref());
+                        log::info!("the paired list changed on disk; {} trusted now", paired.fingerprints().len());
+                    }
+                }
+                disk::Found::Catalog(served) => {
+                    library.served = served;
+                    if let Some(net) = net.as_ref().filter(|_| admitted) {
+                        net.send(ToSession::Control(HostMessage::Catalog {
+                            apps: library.served.apps.clone(),
+                        }));
+                    }
+                }
+                disk::Found::Settings(settings) => {
+                    library.settings = settings;
+                    pacer.set_rates(library.rates(pacer.rates()));
+                    // An encoder's bitrate is fixed when it is made, so new settings mean new
+                    // encoders. Each starts on a keyframe and tells the session what it is.
+                    streams.clear();
+                }
+                disk::Found::Say(session, what) => {
+                    if let Some(net) = net.as_ref().filter(|_| here.is_some() && session == here_session) {
+                        net.send(ToSession::Control(HostMessage::ConfigSync(what)));
+                    }
+                }
             }
-            if let Some(net) = &net {
-                net.set_paired(paired.fingerprints());
-            }
-            log::info!("the paired list changed on disk; {} trusted now", paired.fingerprints().len());
         }
 
         // **A link asked of the desktop portal**, one in a turn and not in every turn. Before the
@@ -1130,24 +1095,6 @@ fn run_host(
             );
             if let (Some(net), true) = (&net, attached) {
                 net.send(ToSession::Control(HostMessage::Microphone { wanted }));
-            }
-        }
-
-        // The catalogue and the settings, edited by the settings app while this runs.
-        if may_have_changed.library.take() {
-            let (apps_changed, settings_changed) = library.reload_if_changed();
-            if apps_changed && admitted {
-                if let Some(net) = &net {
-                    net.send(ToSession::Control(HostMessage::Catalog {
-                        apps: library.served.apps.clone(),
-                    }));
-                }
-            }
-            if settings_changed {
-                pacer.set_rates(library.rates(pacer.rates()));
-                // An encoder's bitrate is fixed when it is made, so new settings mean new
-                // encoders. Each starts on a keyframe and tells the session what it is.
-                streams.clear();
             }
         }
 
@@ -1718,62 +1665,6 @@ const UNTIL_THERE_IS_ROOM: Duration = Duration::from_millis(4);
 /// How often the host says in its log what it has done, for as long as it does something.
 const REPORT_EVERY: Duration = Duration::from_secs(2);
 
-/// How often at most a session is told what has changed in the settings: a sync of another device's writes many files.
-const SETTINGS_EVERY: Duration = Duration::from_secs(1);
-
-/// Which of the files that others change may be other ones now than were read last.
-struct MayHaveChanged {
-    paired: std::rc::Rc<std::cell::Cell<bool>>,
-    library: std::rc::Rc<std::cell::Cell<bool>>,
-    settings: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    files: Vec<std::path::PathBuf>,
-    handle: smithay::reexports::calloop::LoopHandle<'static, state::Host>,
-    watched: bool,
-}
-
-impl MayHaveChanged {
-    fn new(handle: &smithay::reexports::calloop::LoopHandle<'static, state::Host>, paired: &std::path::Path, library: &Library) -> MayHaveChanged {
-        let files = vec![paired.to_path_buf(), library.catalog_path.clone(), library.settings_path.clone()];
-        let mut this = MayHaveChanged { paired: Default::default(), library: Default::default(), settings: Default::default(), files, handle: handle.clone(), watched: false };
-        this.watch();
-        this
-    }
-
-    /// Be told, if that is not so yet. What has changed until then is looked at.
-    fn watch(&mut self) {
-        use smithay::reexports::calloop::{generic::Generic, Interest, Mode, PostAction};
-        if self.watched {
-            return;
-        }
-        let watch = || -> Result<(), Box<dyn std::error::Error>> {
-            let files = kept::Files::new(&self.files.iter().map(std::path::PathBuf::as_path).collect::<Vec<_>>())?;
-            let (paired, library) = (self.paired.clone(), self.library.clone());
-            self.handle
-                .insert_source(Generic::new(files, Interest::READ, Mode::Level), move |_, files, _| {
-                    // SAFETY: it is not dropped here, and keeps its descriptor.
-                    let told = unsafe { files.get_mut() }.told();
-                    paired.set(paired.get() | told[0]);
-                    library.set(library.get() | told[1] | told[2]);
-                    Ok(PostAction::Continue)
-                })
-                .map_err(|e| e.error)?;
-            Ok(())
-        };
-        match watch() {
-            Ok(()) => self.watched = true,
-            Err(e) => log::warn!("the system does not tell this host when its own files change ({e}): it looks at them when a session begins"),
-        }
-        (self.paired.set(true), self.library.set(true));
-    }
-
-    /// Any of them may, for all that is known: a session has begun.
-    fn all(&mut self) {
-        self.watch();
-        (self.paired.set(true), self.library.set(true));
-        self.settings.store(true, std::sync::atomic::Ordering::Release);
-    }
-}
-
 /// Kill an application and everything it started. Says how many process groups it reached.
 ///
 /// Each application is started in its own process group (see `apps::launch`), so one signal
@@ -2177,21 +2068,26 @@ fn pairing_failed(
 /// Write a session down as trusted, and shut the gate behind it.
 fn admit_pairing(
     paired: &mut pair::Paired,
-    path: &std::path::Path,
+    disk: &mut disk::Disk,
     gate: &Gate,
     who: &Fingerprint,
 ) {
-    spatiand_sync::roster::Roster::open_default().pair(&who.to_string(), "", "");
     if paired.trust(who) {
-        match paired.save(path) {
-            Ok(()) => log::info!("paired with {who}"),
-            Err(e) => log::error!("could not write the paired list: {e}"),
-        }
+        log::info!("paired with {who}");
     }
-    // Reading back what was just written is harmless, so there is no need to tell the
-    // on-disk check that this write was ours.
-    gate.set_paired(paired.fingerprints());
+    disk.trusts(paired, Some(*who));
     gate.set_open(false);
+}
+
+/// Everybody who lets somebody in here is told whom.
+fn these_are_trusted(paired: &pair::Paired, gate: &Gate, net: Option<&Net>, minder: Option<&spatipal_host::Minder>) {
+    gate.set_paired(paired.fingerprints());
+    if let Some(minder) = minder {
+        minder.trust(&paired.fingerprints());
+    }
+    if let Some(net) = net {
+        net.set_paired(paired.fingerprints());
+    }
 }
 
 /// Everything a session is told when it is let in.
@@ -2334,6 +2230,8 @@ fn arrival_ms() -> u32 {
 /// Act on one thing the session said.
 fn said(
     host: &mut state::Host,
+    disk: &disk::Disk,
+    session: u64,
     catalog: &Catalog,
     message: spatiand_stream::ClientMessage,
     streams: &mut HashMap<u32, Stream>,
@@ -2344,14 +2242,8 @@ fn said(
     match message {
         Says::Clipboard(what) => clipboard_said(host, what),
         Says::ConfigSync(what) => {
-            host.settings_peer = true;
-            let settings = host.settings.get_or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(spatiand_sync::Sync::open_default()))).clone();
-            let replies = settings.lock().unwrap().handle(what);
-            if let Some(out) = host.out.as_ref() {
-                for reply in replies {
-                    let _ = out.send(crate::net::ToSession::Control(HostMessage::ConfigSync(reply)));
-                }
-            }
+            // What there is to say to that comes back as something found, for this session alone.
+            disk.said(session, what);
         }
         Says::Bandwidth(b) => {
             let kbit = b.max_kbit.clamp(1_000, 400_000);
@@ -2600,10 +2492,6 @@ fn link_here(host: &mut state::Host, id: u32) {
 /// it is opened here, as [`link_here`] would have.
 fn links_left(host: &mut state::Host) {
     host.session_opens_links = false;
-    // Nor does it send the rest of a file that was arriving.
-    if let Some(settings) = &host.settings {
-        settings.lock().unwrap().session_left();
-    }
     for crossed in host.links.as_mut().map(|links| links.session_changed()).unwrap_or_default() {
         let what = format!("{}'s link to {}", crossed.app, link_for_log(&crossed.url));
         match open_crossed(host, crossed) {

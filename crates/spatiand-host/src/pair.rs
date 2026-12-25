@@ -35,7 +35,7 @@ use spatiand_stream::Fingerprint;
 pub const PAIRING_WINDOW: std::time::Duration = spatiand_stream::pairing::WINDOW;
 
 /// The machines allowed to connect.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Paired {
     trusted: BTreeSet<String>,
 }

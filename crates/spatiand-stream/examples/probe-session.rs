@@ -9,12 +9,13 @@
 //! ```text
 //! probe-session <host:port> <fingerprint> [--launch chrome] [--out /tmp/seen.hevc] [--seconds 20] [--menu [--menu-window n]]
 //!               [--links | --opens-links had|here|nothing] [--refresh 72000] [--pad] [--force-quit <app>] [--hold-key <evdev code>]
-//!               [--stamps <file>] [--moves <file>]
+//!               [--stamps <file>] [--moves <file>] [--settings <file>]
 //! ```
 //!
 //! `--stamps` writes down when each frame came, and `--moves` moves the pointer in the newest window every
 //! 150 to 450 ms and writes down when: with what the application writes down itself, how long a picture takes to
-//! be on the wire, and an input to be the application's (`tools/host-delays-e2e.py`).
+//! be on the wire, and an input to be the application's (`tools/host-delays-e2e.py`). With `--settings` it keeps the
+//! settings as a device does, has five files of them, and writes down which it is told of and sent, and when.
 //!
 //! `--links` says that this session opens links, as one built before `LinkHad` does: what it is sent
 //! is written down like everything else, and it never says that it has one.
@@ -44,7 +45,7 @@ use std::time::{Duration, Instant};
 use spatiand_stream::control::link_for_log;
 use spatiand_stream::video::{Arrival, Packet, Reassembler};
 use spatiand_stream::way_back;
-use spatiand_stream::{ClientMessage, Fingerprint, HostMessage, Identity};
+use spatiand_stream::{ClientMessage, ConfigSync, Fingerprint, HostMessage, Identity};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -74,6 +75,8 @@ async fn main() {
     let mut stamps = value("--stamps").map(|p| std::fs::File::create(p).expect("a file for the stamps"));
 
     let mut moves = value("--moves").map(|p| std::fs::File::create(p).expect("a file for the moves"));
+    let mut settings = value("--settings").map(|p| std::fs::File::create(p).expect("a file for what it is sent of the settings"));
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_nanos();
     let (mut moved, mut next_move) = (0u64, Instant::now() + Duration::from_secs(1));
 
     // Kept between runs, in the same place a session would keep it, so a host only has to pair
@@ -172,6 +175,22 @@ async fn main() {
                         } else {
                             println!("{message:?}");
                         }
+                        // It keeps the settings, and has five files of them. What it is sent it writes down.
+                        if let (HostMessage::Welcome { .. }, Some(_)) = (&message, &settings) {
+                            say(&connection, ClientMessage::ConfigSync(ConfigSync::Manifest { files: Vec::new(), reads_changes: true })).await;
+                            for n in 0..5 {
+                                let (path, bytes) = (format!("from-the-session-{n}.json"), Some(b"{}".to_vec()));
+                                say(&connection, ClientMessage::ConfigSync(ConfigSync::File { path, modified_ms: (now() / 1_000_000) as u64, bytes })).await;
+                            }
+                        }
+                        if let (HostMessage::ConfigSync(ConfigSync::File { path, .. }), Some(to)) = (&message, &mut settings) {
+                            let _ = writeln!(to, "{} sent {path}", now());
+                        }
+                        if let (HostMessage::ConfigSync(ConfigSync::Changes { files } | ConfigSync::Manifest { files, .. }), Some(to)) = (&message, &mut settings) {
+                            for file in files {
+                                let _ = writeln!(to, "{} told {}", now(), file.path);
+                            }
+                        }
                         if let HostMessage::Opened(info) = &message {
                             first_window.get_or_insert(info.window);
                             newest_window = Some(info.window);
@@ -249,8 +268,7 @@ async fn main() {
                         frames += 1;
                         bytes += frame.bytes.len() as u64;
                         if let Some(stamps) = stamps.as_mut() {
-                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970");
-                            writeln!(stamps, "{} {window} {}", now.as_nanos(), frame.captured_us).expect("writes");
+                            writeln!(stamps, "{} {window} {}", now(), frame.captured_us).expect("writes");
                         }
                         if let Some(file) = file.as_mut() {
                             file.write_all(&frame.bytes).expect("writes");
@@ -272,10 +290,9 @@ async fn main() {
                 moved += 1;
                 next_move = Instant::now() + Duration::from_micros(150_000 + moved.wrapping_mul(2_654_435_761) % 300_000);
                 if let (Some(moves), Some(window)) = (moves.as_mut(), newest_window) {
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970");
                     let x = (moved % 1000) as f64;
                     say(&connection, ClientMessage::Input { window, input: spatiand_stream::Input::Motion { x, y: 20.0 } }).await;
-                    writeln!(moves, "{} {} {x}", now.as_nanos(), window.0).expect("writes");
+                    writeln!(moves, "{} {} {x}", now(), window.0).expect("writes");
                 }
             }
             _ = tokio::time::sleep(Duration::from_millis(250)) => {}

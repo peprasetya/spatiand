@@ -27,14 +27,20 @@ pub fn up() {
     ring(BELL.load(Ordering::Acquire));
 }
 
-fn ring(bell: i32) {
+/// Ring this one, which may be another thread's.
+pub fn ring(bell: i32) {
     if bell >= 0 {
         // SAFETY: eight bytes that are there. (It fails where it was rung 2^64 times unheard, which is well.)
         unsafe { libc::write(bell, (&1u64 as *const u64).cast(), 8) };
     }
 }
 
-fn a_bell() -> io::Result<File> {
+/// What was rung so far is heard.
+pub fn hush(bell: &File) {
+    let _ = (&*bell).read(&mut [0; 8]);
+}
+
+pub fn a_bell() -> io::Result<File> {
     // SAFETY: a new descriptor that nobody else has, or an error.
     unsafe {
         match libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) {
