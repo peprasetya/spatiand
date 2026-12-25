@@ -18,7 +18,7 @@ use spatiand_hmd::ImuSample;
 
 use crate::axis::AxisMap;
 use crate::compass::{CompassRun, CompassState};
-use crate::hard_iron::{FitState, HardIron, HardIronFit, PLAUSIBLE_GAUSS};
+use crate::hard_iron::{plausible, FitState, HardIron, HardIronFit, FIELD_GAUSS};
 
 /// Worn this long, in seconds, without an offset, and ordinary wear is not going to find it.
 const COMPASS_WANTED_AFTER_S: f64 = 300.0;
@@ -240,6 +240,10 @@ pub struct HeadTracker {
     compass: Option<CompassRun>,
     /// Whether a magnetometer reading worth the name has ever come.
     mag_seen: bool,
+    /// How strong the last real reading was, in gauss, the glasses' own field included.
+    mag_raw: f64,
+    /// How long, in seconds, taking out the glasses' own field has not left Earth's.
+    mag_not_earth_for: f64,
     /// Seconds on a head, which is to say not lying still.
     worn_for: f64,
     mag_reference: Option<DVec3>,
@@ -302,6 +306,8 @@ impl HeadTracker {
             disagreed: 0,
             compass: None,
             mag_seen: false,
+            mag_raw: 0.0,
+            mag_not_earth_for: 0.0,
             worn_for: 0.0,
             mag_reference: None,
             mag_reference_strength: 0.0,
@@ -374,7 +380,10 @@ impl HeadTracker {
         if self.idle_accumulator < 30.0 {
             self.worn_for += dt;
         }
-        self.mag_seen |= (0.02..PLAUSIBLE_GAUSS).contains(&mag.length());
+        if plausible(mag) {
+            self.mag_seen = true;
+            self.mag_raw = mag.length();
+        }
 
         self.update_bias(gyro, accel);
 
@@ -533,6 +542,7 @@ impl HeadTracker {
     pub fn set_hard_iron(&mut self, hard_iron: Option<HardIron>) {
         self.hard_iron = hard_iron;
         self.on_purpose = false;
+        self.mag_not_earth_for = 0.0;
         self.mag_reference = None;
         self.mag_accumulator = DVec3::ZERO;
         self.mag_strength_accumulator = 0.0;
@@ -564,6 +574,11 @@ impl HeadTracker {
     /// Whether these glasses send magnetometer readings at all.
     pub fn has_magnetometer(&self) -> bool {
         self.mag_seen
+    }
+
+    /// How strong the last reading was, in gauss, the glasses' own field included; for the log.
+    pub fn magnetometer_reads(&self) -> f64 {
+        self.mag_raw
     }
 
     /// Whether the measurement would help: the glasses have been worn for some minutes and the
@@ -645,7 +660,7 @@ impl HeadTracker {
             self.fade_trim(dt);
             return;
         };
-        if mag.length() >= crate::hard_iron::PLAUSIBLE_GAUSS {
+        if !plausible(mag) {
             self.fade_trim(dt);
             return;
         }
@@ -655,6 +670,26 @@ impl HeadTracker {
             self.fade_trim(dt);
             return;
         }
+
+        // What is left has to be Earth's. When it goes on not being, the glasses have been near a
+        // magnet, or had one put on, since their own field was measured: steering by what is left,
+        // which turns with the head, would turn the room with it.
+        if !FIELD_GAUSS.contains(&strength) {
+            self.mag_accepted = false;
+            self.mag_not_earth_for += dt;
+            if self.mag_not_earth_for >= self.config.mag_changed_after {
+                log::warn!(
+                    "the glasses' own field is not what was measured any more ({strength:.2} G left \
+                     where Earth's is under {:.0}); it has to be measured again",
+                    FIELD_GAUSS.end()
+                );
+                self.set_hard_iron(None);
+                self.hard_iron_fit = HardIronFit::new();
+            }
+            self.fade_trim(dt);
+            return;
+        }
+        self.mag_not_earth_for = 0.0;
 
         let world = self.q * (mag / strength);
         let horizontal = (world.x * world.x + world.y * world.y).sqrt();

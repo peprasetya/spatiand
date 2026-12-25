@@ -49,9 +49,23 @@ const WINDOWS: usize = 60;
 /// Samples taken while the head turns faster than this are skipped: the magnetometer and the
 /// gyro are not sampled at exactly the same instant, and mid-flick that skew is an error.
 const MAX_RATE_DPS: f64 = 90.0;
-/// Readings stronger than this are glitches, not fields. Earth's is about 0.5 G at most, and
-/// the glasses' own magnets add a few tenths.
-pub const PLAUSIBLE_GAUSS: f64 = 2.0;
+/// A reading with an axis this strong, in gauss, is the sensor's rail and not a field: the XREAL Air
+/// sends (−16, −16, −16) now and then, an empty reading.
+const RAIL_GAUSS: f64 = 15.9;
+/// Earth's field, with room for what a building does to it. What is left of a reading once the
+/// glasses' own field is out has to be in here, or that own field is no longer what it was.
+pub(crate) const FIELD_GAUSS: std::ops::RangeInclusive<f64> = 0.05..=1.0;
+
+/// Whether a raw reading is a field at all.
+///
+/// How strong it is says nothing: the glasses' own magnets are a constant in the head's frame and
+/// come out in the fit whatever their size. Until 2026-12-26 anything over 2 G was a glitch, and a
+/// pair of glasses that had come to read 5.8 G all the time (0.3 to 0.4 in September: something
+/// magnetic had got to them) had every reading thrown away without a word, and their room turned.
+pub(crate) fn plausible(raw: DVec3) -> bool {
+    raw.length() > 0.02 && raw.abs().max_element() < RAIL_GAUSS
+}
+
 /// At least a minute of samples before any answer.
 const MIN_SAMPLES: f64 = 3000.0;
 /// How much the head must have turned about its least-turned axis, within windows. 0 means
@@ -255,11 +269,8 @@ impl HardIronFit {
         self.since_sample += dt;
         if self.since_sample >= SAMPLE_EVERY_S {
             self.since_sample = 0.0;
-            // A reading outside anything a magnetometer near a head can see is a glitch — the
-            // XREAL Air sends (−16, −16, −16) G now and then, and one such sample outweighs a
-            // window's worth of real ones in a least-squares fit.
-            let plausible = (0.02..PLAUSIBLE_GAUSS).contains(&raw_mag.length());
-            if rate_dps < MAX_RATE_DPS && plausible {
+            // One empty reading outweighs a window's worth of real ones in a least-squares fit.
+            if rate_dps < MAX_RATE_DPS && plausible(raw_mag) {
                 self.current.add(DMat3::from_quat(q), raw_mag);
             }
         }
@@ -300,7 +311,7 @@ impl HardIronFit {
 
         let scored = self.scores(&inverse, total);
         let (share, fit, field) = scored[0];
-        if share > MAX_RESIDUAL_SHARE || !(0.05..=1.0).contains(&field) {
+        if share > MAX_RESIDUAL_SHARE || !FIELD_GAUSS.contains(&field) {
             return FitState::NoFit {
                 residual_share: share,
             };

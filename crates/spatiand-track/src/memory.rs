@@ -175,7 +175,10 @@ fn describe(tracker: &HeadTracker) -> String {
         )
     };
     format!(
-        "tracker: bias {:+.3} {:+.3} {:+.3} deg/s{trim}; magnetometer {fit}; yaw anchor {anchor}",
-        bias.x, bias.y, bias.z
+        "tracker: bias {:+.3} {:+.3} {:+.3} deg/s{trim}; magnetometer reads {:.2} G, {fit}; yaw anchor {anchor}",
+        bias.x,
+        bias.y,
+        bias.z,
+        tracker.magnetometer_reads()
     )
 }

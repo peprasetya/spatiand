@@ -22,7 +22,7 @@
 
 use glam::{DMat3, DQuat, DVec3};
 
-use crate::hard_iron::{arrangements, HardIron, PLAUSIBLE_GAUSS};
+use crate::hard_iron::{arrangements, plausible, HardIron};
 
 /// One sample every this many seconds, as the fit made during wear.
 const SAMPLE_EVERY_S: f64 = 0.02;
@@ -202,7 +202,7 @@ impl CompassRun {
 
         if self.since_sample >= SAMPLE_EVERY_S {
             self.since_sample = 0.0;
-            if !self.too_fast && (0.02..PLAUSIBLE_GAUSS).contains(&raw_mag.length()) {
+            if !self.too_fast && plausible(raw_mag) {
                 self.in_movement += 1;
                 self.samples.push(Sample {
                     r: DMat3::from_quat(q),
@@ -703,6 +703,27 @@ mod tests {
             }
         }
         assert!(refused > 0, "a magnet as strong as Earth was believed");
+    }
+
+    /// The buddy's glasses on 2026-12-26: 5.8 G in every reading, and a field remembered from
+    /// before they came by it.
+    #[test]
+    fn glasses_with_a_strong_magnet_in_them_are_measured_like_any_other() {
+        let truth = HardIron { offset: DVec3::new(-2.76, 1.64, -4.83), ..swapped() };
+        let mut head = Head::new(truth, 0.1, Room::default());
+        head.tracker.set_measured_hard_iron(HardIron { offset: DVec3::new(0.28, -0.30, 0.0), ..swapped() });
+        // What is remembered is dropped, not steered by.
+        for _ in 0..40_000 {
+            head.step([0.0; 3], 25.0);
+        }
+        assert_eq!(head.tracker.hard_iron(), None);
+        assert!(!head.tracker.hard_iron_on_purpose());
+        assert!(head.tracker.has_magnetometer());
+        let CompassState::Measured { fit } = head.measured().0 else {
+            panic!("refused: {:?}", head.tracker.compass());
+        };
+        assert_eq!(fit.axes, truth.axes);
+        assert!((fit.offset - truth.offset).length() < 0.03, "{:?}", fit.offset);
     }
 
     #[test]

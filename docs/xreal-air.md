@@ -1036,3 +1036,22 @@ over the IMU's HID interface, has a `gyro_q_mag`. In other projects' published d
 always an exact axis permutation -- `-0.5 0.5 -0.5 0.5` for an Air 2 Pro. None was found for the
 first Air. Read from the real glasses, it either agrees with what the movements measure or says
 that something is wrong.
+
+## A magnetometer that reads 5.8 G -- 2026-12-26
+
+The room turned slowly through a two-hour session on the Deck, and its log said `measuring (-0 s of
+samples)` from the first line to the last, on the Deck and on the Mac, on 24 and 25 December. Read
+beside the room, the packets were good and the magnetometer alive: a steady **(1.64, −2.76, 4.83) G**,
+5.8 G in all, where the September recording of the same glasses reads 0.3 to 0.4. Something magnetic has
+got to the glasses; what is not known. Every reading over 2 G was taken for a glitch, so the anchor
+had nothing, the measurement on purpose was never offered (no magnetometer, it thought), and the
+gyro's bias stayed what a desk had said two days before.
+
+- A reading is refused only when an axis is at the sensor's rail (16 G, the empty reading). How strong
+  the glasses' own field is says nothing: it is a constant and comes out in the fit.
+- An own field that no longer leaves Earth's (0.05 to 1 G) for 30 s is dropped and measured again,
+  rather than steered by: what is left of it turns with the head.
+- The 30-second line says what the magnetometer reads.
+
+Tested on a simulated head with that field. On real glasses it is not yet known whether the sensor
+still tells Earth's field well enough beside one fifteen times as strong.
