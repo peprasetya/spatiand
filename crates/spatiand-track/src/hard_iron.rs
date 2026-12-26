@@ -57,7 +57,7 @@ const WINDOW_S: f64 = 20.0;
 const WINDOWS: usize = 60;
 /// Samples taken while the head turns faster than this are skipped: the magnetometer and the
 /// gyro are not sampled at exactly the same instant, and mid-flick that skew is an error.
-const MAX_RATE_DPS: f64 = 90.0;
+pub(crate) const MAX_RATE_DPS: f64 = 90.0;
 /// A reading with an axis this strong, in gauss, is the sensor's rail and not a field: the XREAL Air
 /// sends (−16, −16, −16) now and then, an empty reading.
 const RAIL_GAUSS: f64 = 15.9;
@@ -93,7 +93,7 @@ const EARTH_GAUSS: f64 = 0.3;
 /// the field points: not yet of use. Below that it is, because the anchor puts right only what is
 /// past the doubt. Tried at 0.4, 0.7 and 1 on three recordings: at 1 the anchor starts after 70 to
 /// 90 seconds in all of them, a buddy sitting still included, and holds as well or better.
-const MAX_DOUBT_SHARE: f64 = 1.0;
+pub(crate) const MAX_DOUBT_SHARE: f64 = 1.0;
 /// The most a worn head's window leaves unexplained by the best offset for that window alone, in
 /// gauss. What the glasses' magnets do at the sensor is not the same in a hand as on a head -- by up
 /// to half a gauss on the buddy's, 2026-12-26 -- so a window in which they are picked up, turned over

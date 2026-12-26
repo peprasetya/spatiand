@@ -497,13 +497,15 @@ mod tests {
         speed: [f64; 3],
         q: DQuat,
         seed: u64,
+        /// Lying on a table: nothing sways.
+        table: bool,
     }
 
     impl Head {
         fn new(truth: HardIron, stale: f64, room: Room) -> Self {
             let mut tracker = HeadTracker::new(AxisMap::IDENTITY, TrackerConfig::default());
             tracker.preset_bias(BIAS + DVec3::new(0.0, 0.0, stale));
-            Head { tracker, truth, room, t: 0.0, at: [0.0; 3], speed: [0.0; 3], q: DQuat::IDENTITY, seed: 0x9E3779B97F4A7C15 }
+            Head { tracker, truth, room, t: 0.0, at: [0.0; 3], speed: [0.0; 3], q: DQuat::IDENTITY, seed: 0x9E3779B97F4A7C15, table: false }
         }
 
         fn noise(&mut self) -> f64 {
@@ -544,7 +546,8 @@ mod tests {
                 self.speed[i] += (speed - self.speed[i]) * DT * 8.0;
                 self.at[i] += self.speed[i] * DT;
             }
-            let sway = |f: f64, p: f64| (t * f * std::f64::consts::TAU + p).sin();
+            let still = if self.table { 0.0 } else { 1.0 };
+            let sway = |f: f64, p: f64| (t * f * std::f64::consts::TAU + p).sin() * still;
             let q = DQuat::from_rotation_z((self.at[0] + 0.4 * sway(0.25, 0.0)).to_radians())
                 * DQuat::from_rotation_y((self.at[1] + 0.3 * sway(0.25, 2.0)).to_radians())
                 * DQuat::from_rotation_x((self.at[2] + 0.2 * sway(0.3, 0.5)).to_radians());
@@ -789,6 +792,45 @@ mod tests {
             println!("handled after {before} min: {worst:.1} deg in 15 minutes, {wrong:.0} at the far sides");
             assert!(head.tracker.magnetic_status().accepted);
             assert!(worst < 4.0, "{worst:.1}");
+        }
+    }
+
+    /// Worn, taken off and laid on the table, as on the Mac on 2026-12-26: the view went on turning by
+    /// 9 degrees a minute, by a correction nothing could check any more, and it was called holding.
+    #[test]
+    fn laid_on_the_table_the_view_does_not_turn_by_itself() {
+        let yaw = |q: DQuat| q.to_euler(glam::EulerRot::ZYX).0.to_degrees();
+        for (stale, own) in [(0.05, DVec3::new(0.05, -0.05, 0.03)), (-0.15, DVec3::new(-0.06, 0.06, 0.05)), (0.2, DVec3::new(0.0, 0.09, -0.03))] {
+            let mut head = his(stale);
+            sit(&mut head, 6.0, 0.0);
+            let worn = head.truth.offset;
+            let until = head.t + 25.0;
+            while head.t < until {
+                let t = head.t;
+                head.truth.offset = worn + DVec3::new(0.05, -0.5, 0.2) * (0.6 + 0.4 * (t * 0.9).sin());
+                head.step([170.0 * (t * 0.8).sin(), 80.0 * (t * 0.7).sin(), 170.0 * (t * 0.5).sin()], 300.0);
+            }
+            // Where they lie, what is left once the old offset is out has little of it level.
+            let lying = DQuat::from_rotation_z(20f64.to_radians()) * DQuat::from_rotation_y(10f64.to_radians());
+            let level = DVec3::new(FIELD.x, FIELD.y, 0.0);
+            let lies = worn + own - lying.inverse() * level * 0.85;
+            head.truth.offset = lies;
+            head.table = true;
+            let from = head.t;
+            let (mut start, mut worst) = (None, 0.0f64);
+            while head.t - from < 420.0 {
+                let t = head.t - from;
+                // Something beside them is moved, for a moment.
+                let nudge = if (45.0..60.0).contains(&t) { DVec3::new(-0.01, 0.03, 0.0) } else { DVec3::ZERO };
+                head.truth.offset = lies + nudge;
+                head.step([20.0, 10.0, 0.0], 60.0);
+                let off = (yaw(head.tracker.orientation()) - yaw(head.q) + 180.0).rem_euclid(360.0) - 180.0;
+                if t >= 30.0 {
+                    worst = worst.max((off - *start.get_or_insert(off)).abs());
+                }
+            }
+            println!("on the table: {worst:.1} deg in 6.5 minutes");
+            assert!(worst < 1.5, "it turned by {worst:.1} deg on the table");
         }
     }
 

@@ -36,6 +36,10 @@ const DISAGREE_DOUBTS: f64 = 3.0;
 /// between two wearings of the buddy's.
 const HANDLED_DOUBT_GAUSS: f64 = 0.1;
 
+/// The anchor is not called holding where it is in more doubt than this, in degrees, and finds
+/// nothing past it to put right.
+const HOLDING_DOUBT_DEG: f64 = 10.0;
+
 /// Over how many seconds it is judged whether the anchor is holding.
 const ANCHOR_SHOWN_S: f64 = 2.0;
 
@@ -518,6 +522,8 @@ impl HeadTracker {
                     self.set_measured_hard_iron(fit);
                 }
             }
+            // Nor by a head that is flicked round: the two chips are not read at the same instant.
+            None if corrected.length() > crate::hard_iron::MAX_RATE_DPS => {}
             None => {
                 let working = self.update_magnetic_anchor(mag, dt);
                 self.note_anchor(working, dt);
@@ -611,6 +617,9 @@ impl HeadTracker {
         self.calibrated = true;
         if desk {
             self.desk_bias = Some(self.gyro_bias);
+            // The gyro's zero has just been measured, so what the compass had added to stand in for
+            // that is over: kept, it is the only thing that still turns glasses lying on a table.
+            self.mag_trim *= 0.75;
         }
         self.still_samples = 0;
         self.bias_accumulator = DVec3::ZERO;
@@ -857,6 +866,17 @@ impl HeadTracker {
         }
         let inclination = (-world.z).atan2(horizontal);
 
+        // With the offset in doubt by as much as all that is level of the field, a turn of the view
+        // is always within the doubt, so nothing would ever stop one the anchor itself had begun.
+        let along = self.q.inverse() * DVec3::new(world.x, world.y, 0.0).normalize();
+        let unknown = along.dot(self.hard_iron_doubt * along).max(0.0).sqrt();
+        if unknown > crate::hard_iron::MAX_DOUBT_SHARE * strength * horizontal {
+            self.mag_doubt = 0.0;
+            self.mag_error = 0.0;
+            self.fade_trim(dt);
+            return false;
+        }
+
         let Some(reference) = self.mag_reference else {
             // Wait for a trustworthy attitude before deciding what "the field" is — anchoring
             // to a pose the filter has not settled into bakes in that error.
@@ -976,6 +996,13 @@ impl HeadTracker {
         }
         self.mag_lost_for = 0.0;
 
+        // It steers only while it says that it holds. At the edge of any of the limits above one
+        // sample in some passes, and those few would turn the view with the clock amber.
+        if !self.mag_accepted {
+            self.fade_trim(dt);
+            return self.mag_doubt <= HOLDING_DOUBT_DEG;
+        }
+
         // The anchor corrects the BIAS, not only the heading.
         //
         // Nudging the heading alone cannot keep up with a bias that is off: the nudge is
@@ -1001,6 +1028,12 @@ impl HeadTracker {
         }
 
         if self.mag_error.abs() <= self.config.mag_deadzone {
+            // Facing so far from where the reference was taken that it can say little: not holding,
+            // and what it taught is not kept up on no evidence.
+            if self.mag_doubt > HOLDING_DOUBT_DEG {
+                self.fade_trim(dt);
+                return false;
+            }
             return true;
         }
 

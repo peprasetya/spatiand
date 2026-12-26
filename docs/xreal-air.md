@@ -1110,3 +1110,15 @@ hands, so it does not serve. But a 20 s window of handling fits no offset at all
 The sitting recording, its first 150 s seven times over and then all the rest (nod, shaken head,
 hands), ends 37 degrees round by the gyro alone and stays within 4 with this.
 
+### Laid on the table, it turned by itself — 2026-12-26, evening
+
+Worn for seven minutes on the Mac it held to a degree or so. Taken off and laid down, the view turned by
+9° a minute, 46° in six minutes, and the log said `holding, +0.0 deg off and 79.3 in doubt`. The trim
+(what the anchor adds to the gyro's zero) had learned 0.15°/s from a moment's change, and as less of the
+field there was level than the offset was in doubt by, the turn it made was always within the doubt.
+
+So: an offset in doubt by more than the field's level part steers nothing; a desk-still window, which
+measures the gyro's zero, takes the trim away; the anchor steers only while it says that it holds; it does
+not say so past 10° of doubt; and readings from a head turning faster than 90°/s are left out. An error of
+ten or twenty degrees in one log line is mostly that: during turns up to a tenth of the readings in the
+recordings are so far off for a moment.
