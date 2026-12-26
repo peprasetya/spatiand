@@ -792,6 +792,50 @@ mod tests {
         }
     }
 
+    /// What the clock's colour says is what the anchor does: each of these stayed or flickered green.
+    #[test]
+    fn it_does_not_say_it_holds_when_it_does_not() {
+        let still = |head: &mut Head, seconds: f64| {
+            let (until, mut changes, mut last) = (head.t + seconds, 0, head.tracker.magnetic_status().holding());
+            while head.t < until {
+                head.step([0.0, 30.0, 0.0], 25.0);
+                let now = head.tracker.magnetic_status().holding();
+                changes += (now != last) as u32;
+                last = now;
+            }
+            (changes, last)
+        };
+        let known = |fit| {
+            let mut head = Head::new(swapped(), 0.0, Room::default());
+            head.tracker.set_measured_hard_iron(fit);
+            head
+        };
+        // Empty readings and all, it holds without a flicker.
+        let mut head = known(swapped());
+        assert_eq!(still(&mut head, 40.0), (1, true));
+        // The readings stop.
+        head.room.no_magnetometer = true;
+        assert_eq!(still(&mut head, 10.0), (1, false), "a magnetometer that stopped");
+        head.room.no_magnetometer = false;
+        assert_eq!(still(&mut head, 10.0), (1, true));
+
+        // The field turns by 40 degrees, as strong as before: nothing is put right by it.
+        let mut head = known(swapped());
+        still(&mut head, 40.0);
+        let level = FIELD.truncate().length();
+        head.truth.offset += head.q.inverse()
+            * (DQuat::from_rotation_z(40f64.to_radians()) * FIELD - FIELD);
+        let (changes, last) = still(&mut head, 12.0);
+        assert!(!last && changes == 1, "{changes} {last}, field {level:.2}");
+
+        // Right at the edge of the strength let through, where the noise decides.
+        let mut head = known(swapped());
+        still(&mut head, 40.0);
+        head.truth.offset += head.q.inverse() * FIELD * 0.15;
+        let (changes, _) = still(&mut head, 25.0);
+        assert!(changes <= 1, "it flickered {changes} times");
+    }
+
     #[test]
     fn beside_a_magnet_it_is_refused_or_right() {
         let mut refused = 0;

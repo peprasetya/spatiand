@@ -2902,8 +2902,12 @@ fn settle_axes(
     }
     match stored {
         Some(map) => tracker.set_axes(map),
-        None if calibration.is_none() => *calibration = Some(Calibration::new()),
-        None => {}
+        None => {
+            tracker.forget_glasses();
+            if calibration.is_none() {
+                *calibration = Some(Calibration::new());
+            }
+        }
     }
 }
 

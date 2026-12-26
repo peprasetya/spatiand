@@ -5590,9 +5590,10 @@ pub fn settle_axes(
                 "{} does not state its IMU mounting and nothing is stored — calibrating",
                 info.name
             );
+            tracker.forget_glasses();
             *calibration = Some(Calibration::new());
         }
-        None => {}
+        None => tracker.forget_glasses(),
     }
 }
 

@@ -36,6 +36,9 @@ const DISAGREE_DOUBTS: f64 = 3.0;
 /// between two wearings of the buddy's.
 const HANDLED_DOUBT_GAUSS: f64 = 0.1;
 
+/// Over how many seconds it is judged whether the anchor is holding.
+const ANCHOR_SHOWN_S: f64 = 2.0;
+
 /// Euler angles in degrees, already recentred.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Euler {
@@ -324,7 +327,10 @@ pub struct HeadTracker {
     mag_accumulator: MagReference,
     mag_strength_accumulator: f64,
     mag_samples: u32,
+    /// Whether the anchor is holding the heading, as it is told: see `note_anchor`.
     mag_accepted: bool,
+    /// The share of the last seconds' samples it has worked on.
+    mag_working: f64,
     mag_error: f64,
     /// How far wrong the offset can make the heading where the head now faces, in degrees.
     mag_doubt: f64,
@@ -395,6 +401,7 @@ impl HeadTracker {
             mag_strength_accumulator: 0.0,
             mag_samples: 0,
             mag_accepted: false,
+            mag_working: 0.0,
             mag_error: 0.0,
             mag_doubt: 0.0,
             mag_turned: 0.0,
@@ -414,6 +421,11 @@ impl HeadTracker {
     pub fn set_axes(&mut self, axes: AxisMap) {
         let config = self.config;
         *self = Self::new(axes, config);
+    }
+
+    /// Other glasses, whose axes nothing says yet: what was learned of the last pair goes.
+    pub fn forget_glasses(&mut self) {
+        self.set_axes(self.axes);
     }
 
     pub fn axes(&self) -> AxisMap {
@@ -506,7 +518,10 @@ impl HeadTracker {
                     self.set_measured_hard_iron(fit);
                 }
             }
-            None => self.update_magnetic_anchor(mag, dt),
+            None => {
+                let working = self.update_magnetic_anchor(mag, dt);
+                self.note_anchor(working, dt);
+            }
         }
 
         // --- correct pitch and roll against gravity ---
@@ -643,6 +658,7 @@ impl HeadTracker {
         self.mag_strength_accumulator = 0.0;
         self.mag_samples = 0;
         self.mag_accepted = false;
+        self.mag_working = 0.0;
         self.mag_error = 0.0;
     }
 
@@ -786,34 +802,36 @@ impl HeadTracker {
     /// in the WORLD frame at startup and treats that as the anchor. A field bent 40 degrees
     /// off true north by nearby electronics serves just as well, because the only thing
     /// required of it is to be the same field a minute later.
-    fn update_magnetic_anchor(&mut self, mag: DVec3, dt: f64) {
+    ///
+    /// Returns whether it is steering by this sample: not with no reading, no reference, a field
+    /// unlike the reference's, or a reference too far out to be believed.
+    fn update_magnetic_anchor(&mut self, mag: DVec3, dt: f64) -> bool {
         if !self.config.magnetic_anchor_enabled || !self.seeded || self.hard_iron_fit.handled() {
             self.fade_trim(dt);
-            return;
+            return false;
         }
         // Not without the glasses' own field taken out. Uncorrected it is bigger than Earth's,
         // and the anchor steers toward a heading tens of degrees wrong: see `hard_iron.rs`.
         let Some(hard_iron) = self.hard_iron else {
             self.fade_trim(dt);
-            return;
+            return false;
         };
         if !plausible(mag) {
             self.fade_trim(dt);
-            return;
+            return false;
         }
         let arranged = hard_iron.arrange(mag);
         let mag = arranged - hard_iron.offset;
         let strength = mag.length();
         if strength <= 1e-9 {
             self.fade_trim(dt);
-            return;
+            return false;
         }
 
         // What is left has to be Earth's. When it goes on not being, the glasses have been near a
         // magnet, or had one put on, since their own field was measured: steering by what is left,
         // which turns with the head, would turn the room with it.
         if !FIELD_GAUSS.contains(&strength) {
-            self.mag_accepted = false;
             self.mag_not_earth_for += dt;
             if self.mag_not_earth_for >= self.config.mag_changed_after {
                 log::warn!(
@@ -825,7 +843,7 @@ impl HeadTracker {
                 self.hard_iron_fit = HardIronFit::knowing(self.mag_layout);
             }
             self.fade_trim(dt);
-            return;
+            return false;
         }
         self.mag_not_earth_for = 0.0;
 
@@ -834,9 +852,8 @@ impl HeadTracker {
         // A near-vertical field carries almost no heading: the horizontal component is what
         // encodes yaw, and dividing by one this small amplifies noise without bound.
         if horizontal <= 0.15 {
-            self.mag_accepted = false;
             self.fade_trim(dt);
-            return;
+            return false;
         }
         let inclination = (-world.z).atan2(horizontal);
 
@@ -845,14 +862,14 @@ impl HeadTracker {
             // to a pose the filter has not settled into bakes in that error.
             if !self.calibrated {
                 self.fade_trim(dt);
-                return;
+                return false;
             }
             self.mag_accumulator.world += self.q * arranged;
             self.mag_accumulator.attitude += DMat3::from_quat(self.q);
             self.mag_strength_accumulator += strength;
             self.mag_samples += 1;
             if self.mag_samples < self.config.mag_samples_to_anchor {
-                return;
+                return false;
             }
 
             let n = self.mag_samples as f64;
@@ -873,7 +890,7 @@ impl HeadTracker {
             self.mag_accumulator = MagReference::NONE;
             self.mag_strength_accumulator = 0.0;
             self.fade_trim(dt);
-            return;
+            return false;
         };
 
         // How far wrong the offset can make the field, with the head turned from where the
@@ -897,7 +914,6 @@ impl HeadTracker {
         if strength_off >= self.config.mag_strength_tolerance + doubt_share
             || inclination_off >= self.config.mag_inclination_tolerance + doubt_share.to_degrees()
         {
-            self.mag_accepted = false;
             self.mag_changed_for += dt;
             if self.mag_changed_for >= self.config.mag_changed_after {
                 log::info!(
@@ -916,11 +932,10 @@ impl HeadTracker {
                 self.mag_failures += 1;
             }
             self.fade_trim(dt);
-            return;
+            return false;
         }
         // Counted down, not cleared: a field at the edge of the tolerance passes now and then.
         self.mag_changed_for = (self.mag_changed_for - dt).max(0.0);
-        self.mag_accepted = true;
 
         let mut error = reference.y.atan2(reference.x) - world.y.atan2(world.x);
         while error > std::f64::consts::PI {
@@ -953,12 +968,11 @@ impl HeadTracker {
                 self.mag_samples = 0;
                 self.mag_accumulator = MagReference::NONE;
                 self.mag_strength_accumulator = 0.0;
-                self.mag_accepted = false;
                 self.mag_lost_for = 0.0;
                 self.mag_failures += 1;
             }
             self.fade_trim(dt);
-            return;
+            return false;
         }
         self.mag_lost_for = 0.0;
 
@@ -987,7 +1001,7 @@ impl HeadTracker {
         }
 
         if self.mag_error.abs() <= self.config.mag_deadzone {
-            return;
+            return true;
         }
 
         // Correct faster while the head is moving. A degree per second of yaw correction is
@@ -1004,6 +1018,20 @@ impl HeadTracker {
         // Post-multiplying would tilt the horizon whenever you were not upright.
         self.q = (DQuat::from_axis_angle(DVec3::Z, step) * self.q).normalize();
         self.mag_turned += step.to_degrees();
+        true
+    }
+
+    /// Whether the anchor is holding, for the log and the clock's colour, from whether it worked on
+    /// each sample: most of the last seconds say so. A field at the edge of what is let through
+    /// passes one sample and not the next, a reading in some hundreds is empty, and neither is news.
+    fn note_anchor(&mut self, working: bool, dt: f64) {
+        let now = if working { 1.0 } else { 0.0 };
+        self.mag_working += (now - self.mag_working) * (dt / ANCHOR_SHOWN_S).min(1.0);
+        if self.mag_working > 0.8 {
+            self.mag_accepted = true;
+        } else if self.mag_working < 0.2 {
+            self.mag_accepted = false;
+        }
     }
 
     /// Give back what the anchor taught, while it is not being believed.
