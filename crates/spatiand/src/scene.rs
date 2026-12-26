@@ -5986,10 +5986,11 @@ type Glass = ([f32; 4], [f32; 4], [f32; 4]);
 const GLASS: Glass = ([0.80, 0.90, 1.0, 0.30], [0.03, 0.05, 0.10, 0.62], [0.10, 0.16, 0.28, 0.35]);
 /// The colour of what went wrong: the battery is low.
 const GLASS_LOW: Glass = ([1.0, 0.55, 0.48, 0.85], [0.16, 0.04, 0.04, 0.70], [0.34, 0.10, 0.09, 0.40]);
-/// Green: the compass holds the room where it is.
-const GLASS_HOLDING: Glass = ([0.45, 1.0, 0.62, 0.30], [0.01, 0.09, 0.04, 0.62], [0.05, 0.26, 0.12, 0.35]);
-/// Amber: there is a compass, and it does not hold the room yet, or not just now.
-const GLASS_NOT_YET: Glass = ([1.0, 0.78, 0.30, 0.30], [0.12, 0.06, 0.01, 0.62], [0.32, 0.18, 0.03, 0.35]);
+/// Green: the compass holds the room where it is. A thin tint, and more of the room seen through
+/// it than through the plain glass: it is there to be glanced at, not looked at.
+const GLASS_HOLDING: Glass = ([0.58, 0.95, 0.70, 0.26], [0.02, 0.08, 0.05, 0.42], [0.06, 0.22, 0.14, 0.26]);
+/// Amber: there is a compass, and it does not hold the room yet, or not just now. As thin.
+const GLASS_NOT_YET: Glass = ([0.98, 0.82, 0.50, 0.26], [0.10, 0.06, 0.02, 0.42], [0.26, 0.17, 0.07, 0.26]);
 
 /// The status bar's glass. A low battery comes first: it ends the session, and its text is marked
 /// as well.
@@ -6035,10 +6036,10 @@ mod tests {
         // Without a compass, what it has always been.
         let was = ([0.80, 0.90, 1.0, 0.30], [0.03, 0.05, 0.10, 0.62], [0.10, 0.16, 0.28, 0.35]);
         assert_eq!(status_glass(false, NoCompass), was);
-        // The tints let as much through, so the clock is as readable on them.
+        // The tints are thin: they let more of the room through than the plain glass, never less.
         for tinted in [status_glass(false, Holding), status_glass(false, NotYet)] {
             assert_ne!(tinted, was);
-            assert_eq!((tinted.0[3], tinted.1[3], tinted.2[3]), (was.0[3], was.1[3], was.2[3]));
+            assert!(tinted.0[3] < was.0[3] && tinted.1[3] < was.1[3] && tinted.2[3] < was.2[3]);
         }
         assert_ne!(status_glass(false, Holding), status_glass(false, NotYet));
         // A low battery is said whatever the compass does.
