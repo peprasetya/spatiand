@@ -13,7 +13,7 @@
 //! `(+0.6, −0.9, −0.7)` deg/s at rest — measured again on this hardware, and matching what
 //! HoloFrame recorded. Left uncorrected that is over 45 degrees of yaw drift per minute.
 
-use glam::{DQuat, DVec3};
+use glam::{DMat3, DQuat, DVec3};
 use spatiand_hmd::ImuSample;
 
 use crate::axis::AxisMap;
@@ -27,6 +27,10 @@ const COMPASS_WANTED_AFTER_S: f64 = 300.0;
 const DISAGREE_WINDOWS: u32 = 3;
 /// ...and by this much, in gauss, if the axes are the same: past what either can be wrong by.
 const DISAGREE_GAUSS: f64 = 0.06;
+
+/// How many times its doubt a passing answer of wear has to be from an offset that was firmly
+/// measured before it is taken instead, `DISAGREE_WINDOWS` running.
+const DISAGREE_DOUBTS: f64 = 3.0;
 
 /// Euler angles in degrees, already recentred.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -199,7 +203,32 @@ pub struct MagneticStatus {
     pub locked: bool,
     pub accepted: bool,
     pub error_deg: f64,
+    /// How far wrong the offset can make the heading where the head now faces, in degrees.
+    pub doubt_deg: f64,
+    /// How far the anchor has turned the view since the last recentre, in degrees.
+    pub turned_deg: f64,
     pub failures: u32,
+}
+
+/// Where the field points, as it was measured: from the readings themselves, so that when the
+/// glasses' own field comes to be known better the same reference can be read again through that.
+/// Throwing it away instead would accept as forward however far the room had turned by then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MagReference {
+    /// The mean of the readings, their axes arranged, turned into the world: the field and the
+    /// glasses' own, together.
+    world: DVec3,
+    /// The mean attitude they were taken at, which is what the glasses' own field is turned by.
+    attitude: DMat3,
+}
+
+impl MagReference {
+    const NONE: MagReference = MagReference { world: DVec3::ZERO, attitude: DMat3::ZERO };
+
+    /// The field alone, in the world, through this offset.
+    fn field(&self, offset: DVec3) -> DVec3 {
+        self.world - self.attitude * offset
+    }
 }
 
 pub struct HeadTracker {
@@ -234,6 +263,11 @@ pub struct HeadTracker {
     hard_iron_fit: HardIronFit,
     /// How the magnetometer sits, where the device table says it: see `hard_iron::layout`.
     mag_layout: Option<Layout>,
+    /// How far wrong `hard_iron` can be: `FitState::Fitted`'s `doubt`. Zero for one measured on
+    /// purpose or remembered.
+    hard_iron_doubt: DMat3,
+    /// Whether `hard_iron` is right whichever way the head faces, and so worth remembering.
+    hard_iron_firm: bool,
     /// Whether `hard_iron` was measured on purpose (`compass.rs`) rather than during wear.
     on_purpose: bool,
     /// Windows running in which wear has said something else than what was measured on purpose.
@@ -248,15 +282,20 @@ pub struct HeadTracker {
     mag_not_earth_for: f64,
     /// Seconds on a head, which is to say not lying still.
     worn_for: f64,
-    mag_reference: Option<DVec3>,
-    mag_reference_strength: f64,
-    mag_reference_inclination: f64,
-    mag_accumulator: DVec3,
+    mag_reference: Option<MagReference>,
+    /// Being gathered for the next reference: sums, and of the field's strength.
+    mag_accumulator: MagReference,
     mag_strength_accumulator: f64,
-    mag_inclination_accumulator: f64,
     mag_samples: u32,
     mag_accepted: bool,
     mag_error: f64,
+    /// How far wrong the offset can make the heading where the head now faces, in degrees.
+    mag_doubt: f64,
+    /// How far the anchor has turned the view since the last recentre, in degrees, its trim of
+    /// the bias included: how far the room would have turned without it.
+    mag_turned: f64,
+    /// Seconds since the last recentre.
+    since_recentre: f64,
     mag_failures: u32,
     /// What the anchor's integral has added to the bias, kept apart from the bias itself.
     ///
@@ -305,6 +344,8 @@ impl HeadTracker {
             hard_iron: None,
             hard_iron_fit: HardIronFit::new(),
             mag_layout: None,
+            hard_iron_doubt: DMat3::ZERO,
+            hard_iron_firm: true,
             on_purpose: false,
             disagreed: 0,
             compass: None,
@@ -313,14 +354,14 @@ impl HeadTracker {
             mag_not_earth_for: 0.0,
             worn_for: 0.0,
             mag_reference: None,
-            mag_reference_strength: 0.0,
-            mag_reference_inclination: 0.0,
-            mag_accumulator: DVec3::ZERO,
+            mag_accumulator: MagReference::NONE,
             mag_strength_accumulator: 0.0,
-            mag_inclination_accumulator: 0.0,
             mag_samples: 0,
             mag_accepted: false,
             mag_error: 0.0,
+            mag_doubt: 0.0,
+            mag_turned: 0.0,
+            since_recentre: 0.0,
             mag_trim: DVec3::ZERO,
             mag_lost_for: 0.0,
             mag_changed_for: 0.0,
@@ -372,6 +413,8 @@ impl HeadTracker {
         let corrected = gyro - self.bias(); // deg/s
         self.stillness_rate = self.stillness_rate.lerp(corrected, 0.01);
         self.seconds_since_bias_update += dt;
+        self.since_recentre += dt;
+        self.mag_turned -= self.mag_trim.dot(self.q.inverse() * DVec3::Z) * dt;
 
         // Anything on a head shows constant small motion; a desk does not.
         if corrected.length() > 3.0 {
@@ -551,11 +594,12 @@ impl HeadTracker {
     pub fn set_hard_iron(&mut self, hard_iron: Option<HardIron>) {
         self.hard_iron = hard_iron;
         self.on_purpose = false;
+        self.hard_iron_doubt = DMat3::ZERO;
+        self.hard_iron_firm = true;
         self.mag_not_earth_for = 0.0;
         self.mag_reference = None;
-        self.mag_accumulator = DVec3::ZERO;
+        self.mag_accumulator = MagReference::NONE;
         self.mag_strength_accumulator = 0.0;
-        self.mag_inclination_accumulator = 0.0;
         self.mag_samples = 0;
         self.mag_accepted = false;
         self.mag_error = 0.0;
@@ -563,6 +607,11 @@ impl HeadTracker {
 
     pub fn hard_iron(&self) -> Option<HardIron> {
         self.hard_iron
+    }
+
+    /// The offset if it is one to remember for another day: right whichever way the head faces.
+    pub fn firm_hard_iron(&self) -> Option<HardIron> {
+        self.hard_iron.filter(|_| self.hard_iron_firm)
     }
 
     /// Begin measuring the magnetometer on purpose. See [`crate::compass`].
@@ -619,37 +668,49 @@ impl HeadTracker {
         self.on_purpose
     }
 
-    /// Take the fit's answer if it has one that differs from what is in use. Small refinements
-    /// are left alone: every change throws the anchor's reference away.
+    /// Take the fit's answer if it has one that differs from what is in use.
     fn adopt_fit(&mut self) {
-        let FitState::Fitted { fit, .. } = self.hard_iron_fit.state() else {
+        let FitState::Fitted { fit, doubt, firm, .. } = self.hard_iron_fit.state() else {
             self.disagreed = 0;
             return;
         };
+        let Some(current) = self.hard_iron else {
+            self.set_hard_iron(Some(fit));
+            self.hard_iron_doubt = doubt;
+            self.hard_iron_firm = firm;
+            return;
+        };
+        let apart = fit.offset - current.offset;
         // Six movements made for it know the offset better than an hour of glancing about, so
         // what was measured on purpose stays -- unless the glasses themselves have changed, by a
         // magnetic clip-on or a new cover, and wear says so clearly and goes on saying it.
-        if let (true, Some(measured)) = (self.on_purpose, self.hard_iron) {
-            let same = measured.axes == fit.axes
-                && (measured.offset - fit.offset).length() <= DISAGREE_GAUSS;
+        // Likewise one that was firm, against a buddy who has only sat still since.
+        if self.on_purpose || (self.hard_iron_firm && !firm) {
+            let same = current.axes == fit.axes
+                && if firm {
+                    apart.length() <= DISAGREE_GAUSS
+                } else {
+                    let past = doubt + DMat3::IDENTITY * (DISAGREE_GAUSS / DISAGREE_DOUBTS).powi(2);
+                    apart.dot(past.inverse() * apart) <= DISAGREE_DOUBTS.powi(2)
+                };
             self.disagreed = if same { 0 } else { self.disagreed + 1 };
             if self.disagreed < DISAGREE_WINDOWS {
                 return;
             }
-            log::info!("the glasses' own field is no longer what was measured on purpose; using what wear says");
-        }
-        let differs = match self.hard_iron {
-            None => true,
-            Some(current) => {
-                // Small, because the part of the offset along the vertical is the slowest to
-                // measure and every hundredth of a gauss of it is a degree or two of heading
-                // that changes as you look up and down.
-                current.axes != fit.axes || (current.offset - fit.offset).length() > 0.004
-            }
-        };
-        if differs {
+            self.disagreed = 0;
+            log::info!("the glasses' own field is no longer what was measured before; using what wear says");
             self.set_hard_iron(Some(fit));
+        } else if current.axes != fit.axes {
+            self.set_hard_iron(Some(fit));
+        } else if apart.length() > 0.004 || !self.hard_iron_firm {
+            // Known better, not another field: the reference stays, read through the new offset.
+            self.hard_iron = Some(fit);
+            self.mag_not_earth_for = 0.0;
+        } else {
+            return;
         }
+        self.hard_iron_doubt = doubt;
+        self.hard_iron_firm = firm;
     }
 
     /// Nudge yaw back toward the magnetic anchor.
@@ -673,7 +734,8 @@ impl HeadTracker {
             self.fade_trim(dt);
             return;
         }
-        let mag = hard_iron.apply(mag);
+        let arranged = hard_iron.arrange(mag);
+        let mag = arranged - hard_iron.offset;
         let strength = mag.length();
         if strength <= 1e-9 {
             self.fade_trim(dt);
@@ -718,45 +780,55 @@ impl HeadTracker {
                 self.fade_trim(dt);
                 return;
             }
-            self.mag_accumulator += world;
+            self.mag_accumulator.world += self.q * arranged;
+            self.mag_accumulator.attitude += DMat3::from_quat(self.q);
             self.mag_strength_accumulator += strength;
-            self.mag_inclination_accumulator += inclination;
             self.mag_samples += 1;
             if self.mag_samples < self.config.mag_samples_to_anchor {
                 return;
             }
 
-            let mean = self.mag_accumulator / self.mag_samples as f64;
-            let coherence = mean.length();
-            // Averaging unit vectors: a mean much shorter than the samples that formed it
-            // means they disagreed about direction, so there is no single field here to
-            // anchor to. Better to stay on gyro alone than to nail yaw to a fiction.
+            let n = self.mag_samples as f64;
+            let mean = MagReference {
+                world: self.mag_accumulator.world / n,
+                attitude: self.mag_accumulator.attitude * (1.0 / n),
+            };
+            let coherence = mean.field(hard_iron.offset).length() / (self.mag_strength_accumulator / n);
+            // A mean much shorter than the samples that formed it means they disagreed about
+            // direction, so there is no single field here to anchor to. Better to stay on gyro
+            // alone than to nail yaw to a fiction.
             if coherence > 0.9 {
-                self.mag_reference = Some(mean / coherence);
-                self.mag_reference_strength =
-                    self.mag_strength_accumulator / self.mag_samples as f64;
-                self.mag_reference_inclination =
-                    self.mag_inclination_accumulator / self.mag_samples as f64;
+                self.mag_reference = Some(mean);
             } else {
                 self.mag_failures += 1;
             }
             self.mag_samples = 0;
-            self.mag_accumulator = DVec3::ZERO;
+            self.mag_accumulator = MagReference::NONE;
             self.mag_strength_accumulator = 0.0;
-            self.mag_inclination_accumulator = 0.0;
             self.fade_trim(dt);
             return;
         };
 
+        // How far wrong the offset can make the field, with the head turned from where the
+        // reference was taken to where it is now: nothing there, and more the further it looks.
+        let turned = DMat3::from_quat(self.q) - reference.attitude;
+        let doubt = turned * self.hard_iron_doubt * turned.transpose();
+        let reference = reference.field(hard_iron.offset);
+        let level = reference.truncate().length().max(1e-6);
+        let across = DVec3::new(-reference.y, reference.x, 0.0) / level;
+        self.mag_doubt = (across.dot(doubt * across).max(0.0).sqrt() / level).to_degrees();
+        let doubt_share = 2.0 * (doubt.x_axis.x + doubt.y_axis.y + doubt.z_axis.z).max(0.0).sqrt()
+            / reference.length().max(1e-6);
+
         // Both gates compare against what was measured when the anchor was set, never against
         // textbook values for Earth's field. A permanently distorted but uniform field is
         // fine; a field that has CHANGED is not, and that is the real distinction.
-        let strength_off =
-            (strength - self.mag_reference_strength).abs() / self.mag_reference_strength;
-        let inclination_off =
-            (inclination - self.mag_reference_inclination).abs() * 180.0 / std::f64::consts::PI;
-        if strength_off >= self.config.mag_strength_tolerance
-            || inclination_off >= self.config.mag_inclination_tolerance
+        let reference_strength = reference.length().max(1e-6);
+        let reference_inclination = (-reference.z).atan2(level);
+        let strength_off = (strength - reference_strength).abs() / reference_strength;
+        let inclination_off = (inclination - reference_inclination).abs().to_degrees();
+        if strength_off >= self.config.mag_strength_tolerance + doubt_share
+            || inclination_off >= self.config.mag_inclination_tolerance + doubt_share.to_degrees()
         {
             self.mag_accepted = false;
             self.mag_changed_for += dt;
@@ -765,14 +837,13 @@ impl HeadTracker {
                     "the field has been unlike the magnetic reference for {:.0} s (strength \
                      {:+.0}%, dip {:+.0} deg); measuring a new one here",
                     self.mag_changed_for,
-                    (strength / self.mag_reference_strength - 1.0) * 100.0,
-                    (inclination - self.mag_reference_inclination).to_degrees()
+                    (strength / reference_strength - 1.0) * 100.0,
+                    (inclination - reference_inclination).to_degrees()
                 );
                 self.mag_reference = None;
                 self.mag_samples = 0;
-                self.mag_accumulator = DVec3::ZERO;
+                self.mag_accumulator = MagReference::NONE;
                 self.mag_strength_accumulator = 0.0;
-                self.mag_inclination_accumulator = 0.0;
                 self.mag_changed_for = 0.0;
                 self.mag_lost_for = 0.0;
                 self.mag_failures += 1;
@@ -791,6 +862,9 @@ impl HeadTracker {
         while error < -std::f64::consts::PI {
             error += 2.0 * std::f64::consts::PI;
         }
+        // Only what the offset cannot be the cause of is put right.
+        let doubted = self.mag_doubt.to_radians();
+        error = error.signum() * (error.abs() - doubted).max(0.0);
         self.mag_error = error * 180.0 / std::f64::consts::PI;
 
         // **A reference can be wrong, and saying so is part of the job.** An error of tens of
@@ -810,9 +884,8 @@ impl HeadTracker {
                 );
                 self.mag_reference = None;
                 self.mag_samples = 0;
-                self.mag_accumulator = DVec3::ZERO;
+                self.mag_accumulator = MagReference::NONE;
                 self.mag_strength_accumulator = 0.0;
-                self.mag_inclination_accumulator = 0.0;
                 self.mag_accepted = false;
                 self.mag_lost_for = 0.0;
                 self.mag_failures += 1;
@@ -863,6 +936,7 @@ impl HeadTracker {
         // Pre-multiplied: this is a rotation about the WORLD's vertical, not the head's.
         // Post-multiplying would tilt the horizon whenever you were not upright.
         self.q = (DQuat::from_axis_angle(DVec3::Z, step) * self.q).normalize();
+        self.mag_turned += step.to_degrees();
     }
 
     /// Give back what the anchor taught, while it is not being believed.
@@ -908,6 +982,8 @@ impl HeadTracker {
             locked: self.mag_reference.is_some(),
             accepted: self.mag_accepted,
             error_deg: self.mag_error,
+            doubt_deg: self.mag_doubt,
+            turned_deg: self.mag_turned,
             failures: self.mag_failures,
         }
     }
@@ -1002,6 +1078,20 @@ impl HeadTracker {
     /// Deliberately manual: doing it automatically would fight you the moment you wanted to
     /// hold your gaze off-centre, for example on a window at the edge of the view.
     pub fn recenter(&mut self) {
+        // The one record of how far a room had turned: a buddy who recentres is saying it had.
+        // It includes wherever they were looking, so it is a clue and not a measurement.
+        let e = self.euler_degrees();
+        log::info!(
+            "recentred {:.0} s after the last time, facing {:+.1} deg to the left of what was \
+             forward and {:+.1} up; the yaw anchor {}, having turned the view by {:+.1} deg since",
+            self.since_recentre,
+            e.yaw,
+            e.pitch,
+            if self.mag_accepted { "was holding" } else { "was not holding" },
+            self.mag_turned
+        );
+        self.since_recentre = 0.0;
+        self.mag_turned = 0.0;
         self.yaw_offset = 0.0;
         self.pitch_offset = 0.0;
         let e = self.euler_of(self.q);

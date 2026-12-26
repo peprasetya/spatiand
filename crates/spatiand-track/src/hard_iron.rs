@@ -30,9 +30,16 @@
 //! ## What it needs from the buddy
 //!
 //! Nothing deliberate, but some variety. Turning only left and right leaves the offset along
-//! the vertical unmeasured, so the fit waits until the head has also looked up and down, which
-//! ordinary use does within a minute or two. Until it is satisfied it says why, and the anchor
-//! stays off.
+//! the vertical unmeasured. Where nothing says how the magnetometer sits, the fit waits until the
+//! head has also looked up and down; until it is satisfied it says why, and the anchor stays off.
+//!
+//! Where the device table says how it sits ([`layout`]) it does not wait for that. A buddy who
+//! sat and worked on 2026-12-26 turned his head by two degrees for minutes on end, never far
+//! enough up and down in twenty minutes, and the room turned all the while. Yet movements that
+//! small, enough of them, do say where the field points -- for a head that goes on facing much
+//! the same way. So the answer is taken as soon as it is good for *something*, together with how
+//! far wrong it can be ([`FitState::Fitted`]'s `doubt`), and the anchor corrects only what is
+//! past that doubt where the head is now facing.
 
 use std::collections::VecDeque;
 
@@ -74,6 +81,19 @@ const MIN_SAMPLES: f64 = 3000.0;
 /// never, 1 means every direction equally. Only turning left and right gives 0; glancing up
 /// and down by fifteen degrees or so now and then, as at a desk, gives about 0.01.
 const MIN_COVERAGE: f64 = 0.006;
+/// How far wrong one 50 Hz reading can be, in gauss, for the doubt of a fit. Ten times the
+/// sensor's noise: what is wrong with a reading is mostly the same a moment later (the field bent
+/// a little by the glasses, the gyro's own error), so a second of them is worth far fewer than
+/// fifty. With this the fits of the first minutes of three recordings lay within about 1.5 times
+/// their doubt of what the whole recording gave.
+const DOUBT_GAUSS: f64 = 0.07;
+/// What Earth's field may be along any axis before anything is known, in gauss.
+const EARTH_GAUSS: f64 = 0.3;
+/// A fit whose doubt is more than the whole of the field's horizontal part cannot tell which way
+/// the field points: not yet of use. Below that it is, because the anchor puts right only what is
+/// past the doubt. Tried at 0.4, 0.7 and 1 on three recordings: at 1 the anchor starts after 70 to
+/// 90 seconds in all of them, a buddy sitting still included, and holds as well or better.
+const MAX_DOUBT_SHARE: f64 = 1.0;
 /// The field that is left must be steady to within this share of its own size.
 const MAX_RESIDUAL_SHARE: f64 = 0.15;
 /// ...and the best axis arrangement must beat the next best by this factor.
@@ -120,12 +140,16 @@ impl HardIron {
 
     /// The raw reading in the gyro's frame, with the glasses' own field taken out.
     pub fn apply(&self, raw: DVec3) -> DVec3 {
-        let arranged = DVec3::new(
+        self.arrange(raw) - self.offset
+    }
+
+    /// The raw reading in the gyro's frame, the glasses' own field still in it.
+    pub(crate) fn arrange(&self, raw: DVec3) -> DVec3 {
+        DVec3::new(
             raw[self.axes[0].0] * self.axes[0].1,
             raw[self.axes[1].0] * self.axes[1].1,
             raw[self.axes[2].0] * self.axes[2].1,
-        );
-        arranged - self.offset
+        )
     }
 
     fn matrix(&self) -> DMat3 {
@@ -164,6 +188,11 @@ pub enum FitState {
         field: f64,
         residual_share: f64,
         coverage: f64,
+        /// How far wrong the offset can be: its covariance, in gauss squared, in the gyro's frame.
+        doubt: DMat3,
+        /// Whether the head has looked round enough for the offset to be right whichever way it
+        /// faces, and so worth remembering for another day.
+        firm: bool,
     },
 }
 
@@ -335,6 +364,9 @@ impl HardIronFit {
             info += DMat3::IDENTITY * w.n - w.sum_r.transpose() * w.sum_r / w.n;
         }
         let coverage = min_eigenvalue(&info) / total;
+        if let [only] = self.arrangements[..] {
+            return self.solve_known(only, info, total, coverage);
+        }
         if coverage < MIN_COVERAGE {
             return FitState::NarrowView { coverage };
         }
@@ -357,6 +389,74 @@ impl HardIronFit {
             field,
             residual_share: share,
             coverage,
+            doubt: DMat3::ZERO,
+            firm: true,
+        }
+    }
+
+    /// With the axes known: the offset, and how far to trust it, from however little the head has
+    /// turned.
+    ///
+    /// Least squares as above, started from "what is left is no field, give or take
+    /// `EARTH_GAUSS`", which decides only the directions the head has not turned about. The doubt
+    /// is what that start and the readings' own error leave open, and how much the windows
+    /// disagree with each other.
+    fn solve_known(&self, arrangement: HardIron, info: DMat3, total: f64, coverage: f64) -> FitState {
+        let p = arrangement.matrix();
+        let sums: Vec<(DVec3, DVec3)> = self.windows.iter().map(|w| w.sums(p)).collect();
+        let mean = sums.iter().map(|s| s.1).sum::<DVec3>() / total;
+        let prior = (DOUBT_GAUSS / EARTH_GAUSS).powi(2);
+        let Some(inverse) = invert(&(info + DMat3::IDENTITY * prior)) else {
+            return FitState::NarrowView { coverage };
+        };
+        let says = |w: &Window, (rm, m): &(DVec3, DVec3)| *m - w.sum_r.transpose() * *rm / w.n;
+        let mut rhs = mean * prior;
+        for (w, s) in self.windows.iter().zip(&sums) {
+            rhs += says(w, s);
+        }
+        let offset = inverse * rhs;
+
+        let mut disagree = DMat3::ZERO;
+        let (mut squares, mut field) = (0.0, 0.0);
+        for (w, s) in self.windows.iter().zip(&sums) {
+            let own = DMat3::IDENTITY * w.n - w.sum_r.transpose() * w.sum_r / w.n;
+            let off = says(w, s) - own * offset;
+            disagree += outer(off, off);
+            let f = (s.0 - w.sum_r * offset) / w.n;
+            squares += w.sum_mm - 2.0 * offset.dot(s.1) + w.n * offset.length_squared()
+                - w.n * f.length_squared();
+            field += f.length() * w.n;
+        }
+        let field = field / total;
+        let doubt = inverse
+            * (disagree + (info + DMat3::IDENTITY * prior) * DOUBT_GAUSS.powi(2))
+            * inverse;
+
+        // How well the field's horizontal part is known, along itself: too long or too short a
+        // field turns the wrong amount for a given turn of the head. (Across itself it only makes
+        // the heading wrong by a constant, which nothing here minds.)
+        let mut share = 0.0;
+        for (w, s) in self.windows.iter().zip(&sums) {
+            let r = w.sum_r * (1.0 / w.n);
+            let f = s.0 / w.n - r * offset;
+            let level = DVec3::new(f.x, f.y, 0.0);
+            let there = r.transpose() * level.normalize_or_zero();
+            share += w.n * (there.dot(doubt * there)).max(0.0).sqrt() / level.length().max(1e-6);
+        }
+        if share / total > MAX_DOUBT_SHARE {
+            return FitState::NarrowView { coverage };
+        }
+        let residual_share = (squares.max(0.0) / total).sqrt() / field.max(1e-6);
+        if residual_share > MAX_RESIDUAL_SHARE || !FIELD_GAUSS.contains(&field) {
+            return FitState::NoFit { residual_share };
+        }
+        FitState::Fitted {
+            fit: HardIron { offset, ..arrangement },
+            field,
+            residual_share,
+            coverage,
+            doubt,
+            firm: coverage >= MIN_COVERAGE,
         }
     }
 
@@ -429,6 +529,10 @@ fn min_eigenvalue(m: &DMat3) -> f64 {
     let phi = r.acos() / 3.0;
     // The three are q + 2p·cos(phi + 2πk/3); the smallest is k = 1.
     q + 2.0 * p * (phi + 2.0 * std::f64::consts::PI / 3.0).cos()
+}
+
+fn outer(a: DVec3, b: DVec3) -> DMat3 {
+    DMat3::from_cols(a * b.x, a * b.y, a * b.z)
 }
 
 fn invert(m: &DMat3) -> Option<DMat3> {

@@ -683,6 +683,89 @@ mod tests {
         }
     }
 
+    /// Sits and works, as the buddy did on 2026-12-26: a degree or two about one way of facing,
+    /// a glance aside every minute and a half. Returns how far yaw went off after `settled`
+    /// seconds, at most, and how far it was off just before, both in degrees.
+    fn sit(head: &mut Head, minutes: f64, settled: f64) -> (f64, f64) {
+        let yaw = |q: DQuat| q.to_euler(glam::EulerRot::ZYX).0.to_degrees();
+        let (from, mut worst, mut at) = (head.t, 0.0f64, None::<f64>);
+        while head.t - from < minutes * 60.0 {
+            let t = head.t - from;
+            let aside = if t % 90.0 > 84.0 { 14.0 } else { 0.0 };
+            head.step([1.5 * (t * 0.11).sin() + aside, 30.0 + 0.8 * (t * 0.07).sin(), 4.0], 25.0);
+            if t >= settled {
+                let off = yaw(head.tracker.orientation()) - yaw(head.q);
+                worst = worst.max((off - *at.get_or_insert(off)).abs());
+            }
+        }
+        (worst, at.unwrap_or(0.0))
+    }
+
+    /// His glasses: the strong magnet, and the layout out of the device table.
+    fn his(stale: f64) -> Head {
+        let truth = HardIron { offset: DVec3::new(1.68, 2.63, -4.92), ..swapped() };
+        let mut head = Head::new(truth, stale, Room { slope: 0.05, ..Room::default() });
+        head.tracker.set_magnetometer_layout(Some(truth.axes));
+        head
+    }
+
+    #[test]
+    fn a_buddy_who_sits_and_works_has_a_room_that_stays() {
+        for stale in [0.05, -0.05, 0.15] {
+            let mut head = his(stale);
+            let (worst, before) = sit(&mut head, 20.0, 150.0);
+            println!("bias {stale:+.2} out: {before:+.1} deg by the time it held, {worst:.1} more in 20 minutes");
+            let status = head.tracker.magnetic_status();
+            let FitState::Fitted { firm, .. } = status.fit else { panic!("{:?}", status.fit) };
+            assert!(!firm && head.tracker.firm_hard_iron().is_none(), "this is not one to remember");
+            assert!(status.accepted);
+            assert!(worst < 4.0, "the room still turned: {worst:.1}");
+            assert!(!head.tracker.compass_wanted());
+        }
+    }
+
+    /// What was learned facing one way is not trusted the other: looking there turns nothing.
+    #[test]
+    fn looking_far_aside_after_sitting_still_does_not_swing_the_room() {
+        let yaw = |q: DQuat| q.to_euler(glam::EulerRot::ZYX).0.to_degrees();
+        for want in [[70.0, 30.0, 0.0], [-70.0, 0.0, 0.0], [0.0, -30.0, 0.0], [170.0, 10.0, 0.0]] {
+            let mut head = his(0.05);
+            sit(&mut head, 5.0, 0.0);
+            let off = |h: &Head| (yaw(h.tracker.orientation()) - yaw(h.q) + 180.0).rem_euclid(360.0) - 180.0;
+            let (before, mut worst) = (off(&head), 0.0f64);
+            for _ in 0..90_000 {
+                head.step(want, 60.0);
+                worst = worst.max((off(&head) - before).abs());
+            }
+            println!("looking to {want:?}: {worst:.1} deg");
+            assert!(worst < 6.0, "{want:?}: it swung by {worst:.1} deg");
+        }
+    }
+
+    /// Known firmly, and then the magnet changes and the buddy only sits.
+    #[test]
+    fn sitting_replaces_a_firm_offset_only_when_the_glasses_changed() {
+        let mut head = his(0.0);
+        let until = 300.0;
+        while head.t < until {
+            let t = head.t;
+            head.step([45.0 * (t * 0.3).sin(), 20.0 * (t * 0.23).sin(), 12.0 * (t * 0.37).sin()], 40.0);
+        }
+        let firm = head.tracker.firm_hard_iron().expect("a firm one");
+        let mut again = his(0.05);
+        again.tracker.set_hard_iron(Some(firm));
+        sit(&mut again, 15.0, 0.0);
+        assert_eq!(again.tracker.firm_hard_iron(), Some(firm), "sitting still knew better");
+
+        let mut changed = his(0.05);
+        changed.truth.offset += DVec3::new(0.3, -0.3, 0.2);
+        changed.tracker.set_hard_iron(Some(firm));
+        let (worst, _) = sit(&mut changed, 20.0, 400.0);
+        println!("changed: {worst:.1} deg");
+        assert!(changed.tracker.hard_iron() != Some(firm));
+        assert!(worst < 5.0, "{worst:.1}");
+    }
+
     #[test]
     fn beside_a_magnet_it_is_refused_or_right() {
         let mut refused = 0;

@@ -4,7 +4,7 @@
 //! Two things are worth keeping. The gyro's resting offset: the first estimate of a session is
 //! the fragile one, taken on a head that is never still, and this sensor's offset barely moves
 //! from one day to the next. And the magnetometer's own field: without it the anchor does not
-//! run at all, and measuring it takes a minute or two of looking around. See
+//! run at all, and measuring it takes a minute or two of wear. See
 //! [`crate::hard_iron`].
 //!
 //! The log line is there because yaw drift is otherwise impossible to reason about after the
@@ -109,14 +109,16 @@ impl SensorMemory {
         // they took the glasses off within the minute.
         let on_purpose = tracker.hard_iron_on_purpose();
         let new = on_purpose && tracker.hard_iron() != self.saved.hard_iron;
+        // One found with the head hardly turning is good for that, not for another day.
+        let firm = tracker.firm_hard_iron();
         if self.last_save.elapsed() < SAVE_EVERY && !new {
             return;
         }
         self.last_save = Instant::now();
         let now = Remembered {
             gyro_bias: tracker.desk_bias().or(self.saved.gyro_bias),
-            hard_iron: tracker.hard_iron().or(self.saved.hard_iron),
-            on_purpose: if tracker.hard_iron().is_some() { on_purpose } else { self.saved.on_purpose },
+            hard_iron: firm.or(self.saved.hard_iron),
+            on_purpose: if firm.is_some() { on_purpose } else { self.saved.on_purpose },
         };
         if now == self.saved {
             return;
@@ -159,9 +161,12 @@ fn describe(tracker: &HeadTracker) -> String {
             field,
             residual_share,
             coverage,
+            firm,
+            ..
         } => format!(
-            "fitted: axes {}, own field {:.3} G, Earth {:.3} G, {:.0}% left over, coverage \
+            "{}: axes {}, own field {:.3} G, Earth {:.3} G, {:.0}% left over, coverage \
              {coverage:.3}",
+            if firm { "fitted" } else { "fitted for the way the head has faced" },
             fit.axes_summary(),
             fit.offset.length(),
             field,
@@ -173,7 +178,10 @@ fn describe(tracker: &HeadTracker) -> String {
     } else if !status.locked {
         "learning where the field points".to_string()
     } else if status.accepted {
-        format!("holding, {:+.1} deg off", status.error_deg)
+        format!(
+            "holding, {:+.1} deg off and {:.1} in doubt, view turned {:+.1} deg since the last recentre",
+            status.error_deg, status.doubt_deg, status.turned_deg
+        )
     } else {
         "paused: the field here differs from where it was learned".to_string()
     };

@@ -1066,3 +1066,28 @@ heading walks 20 degrees before that and stays where it is after it.
 13 to 17 degrees between runs with a movement left out): loosened, a magnet beside the head got through 44
 degrees wrong. Bending of the field by the glasses' own iron is the likely rest (a full 3x3 fit
 leaves a third less); it is not fitted.
+
+### Sitting still was not enough, and now is -- the same evening
+
+Worn on the Deck with the above for twenty minutes of work, the anchor never started: a head that
+works turns by two degrees for minutes on end, and the fit waited for it to look up and down
+(`coverage 0.000` throughout). Recorded beside the room (`/dev/hidraw4`, read only), the gyro alone
+turned the room by 20 degrees in six minutes.
+
+- With the layout known the fit no longer waits for a range of movement. It answers as soon as it can
+  tell which way the field points, **with how far wrong it can be** (`FitState::Fitted`'s `doubt`): 70 to
+  90 s in all three recordings.
+- The anchor puts right only what is **past that doubt where the head now faces**: nothing much the way
+  it has faced all along, much for a side it has never looked to. So an answer from small movements
+  holds the room there and cannot swing it elsewhere, and each look round narrows the doubt.
+- The reference is kept as raw readings and attitude, and read again through each better offset.
+  Before, every refinement took however far the room had turned by then for forward.
+- Only an offset good for every direction (`firm`, the old measure) is remembered for another day; one from
+  sitting still replaces a remembered one only when it differs clearly, three windows running.
+- `recentred N s after the last time, facing ...` and `view turned ... since the last recentre` are in the
+  log: how far a room had turned when its buddy recentred, and how far it would have without the anchor.
+
+Replayed, the sitting recording stays within about 4 degrees where the gyro alone goes 20, September's
+within 3 against 11, and the same with the gyro's bias set 0.05 deg/s wrong. The first 70 to 90 s of a
+session still turn as the gyro does, 1 to 2 degrees a minute with these.
+
