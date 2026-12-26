@@ -459,6 +459,13 @@ their USB goes). How the waiting screen is left is unchanged. `SPATIAND_SNAPSHOT
 photographs the pill and the card, with `SPATIAND_VIEW=waiting SPATIAND_VIEW_MISSING=lost` the
 screen.
 
+**The compass, in the clock's colour (2026-12-26, all three).** The status pill's glass is green
+while the yaw anchor holds the heading, amber while the glasses have a magnetometer and it does
+not (still measuring their own field, just handled, a field that makes no sense), and as it always
+was with no compass at all; a low battery's warm glass comes before either. Read with the clock,
+once a second (`crate::compass::shown`, `HeadTracker::anchor_shown`), by the same rule as the
+log's "yaw anchor holding". `SPATIAND_SNAPSHOT_COMPASS=holding|notyet` photographs it.
+
 **Tooling.** `SPATIAND_BACKEND=snapshot` renders a frame to a PNG from a render node, with no
 display, session or headset, and can host a real Wayland client while doing it. Almost every
 layout bug in this project was found by looking at its output. `tools/probe-*.py` established

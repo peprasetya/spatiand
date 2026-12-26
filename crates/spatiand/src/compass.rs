@@ -13,7 +13,7 @@
 use std::time::{Duration, Instant};
 
 use spatiand_shell::Shell;
-use spatiand_track::{Ask, AxisMap, CompassState, HeadTracker, Unclear};
+use spatiand_track::{AnchorShown, Ask, AxisMap, CompassState, HeadTracker, Unclear};
 
 use crate::calib::Prompt;
 use crate::prefs::Prefs;
@@ -139,6 +139,17 @@ pub fn offer(tracker: &HeadTracker, glasses: Option<&str>, prefs: &mut Prefs, sh
     }
 }
 
+/// What the clock's colour is to say of the compass: read by the frame loops when they read the
+/// clock and the battery, once a second. `glasses` is the name of the glasses that are open.
+/// Without any there is no compass, whatever the tracker still knows of the last ones; nor with
+/// the headset that is not there, whose readings are made up.
+pub fn shown(tracker: &HeadTracker, glasses: Option<&str>) -> AnchorShown {
+    match glasses {
+        Some(name) if name != spatiand_hmd::NullHmd::NAME => tracker.anchor_shown(),
+        _ => AnchorShown::NoCompass,
+    }
+}
+
 /// The card's two lines: what it is about, then what to do. The row is named as it is written.
 const NOTICE: (&str, &str) = ("If the room turns by itself", "Choose \"Stop the room turning\" in the settings.");
 
@@ -241,6 +252,24 @@ mod tests {
     /// One begun at `at`, with no tracker: what the tracker would say is handed in.
     fn begun(at: Instant) -> Compass {
         Compass { state: None, since: at, too_fast: None, axes: AxisMap::XREAL_AIR }
+    }
+
+    #[test]
+    fn only_glasses_on_the_buddy_s_head_have_a_compass_to_show() {
+        let mut tracker = HeadTracker::new(AxisMap::IDENTITY, spatiand_track::TrackerConfig::default());
+        assert_eq!(shown(&tracker, Some("XREAL Air")), AnchorShown::NoCompass, "none has been heard");
+        tracker.integrate(&spatiand_hmd::ImuSample {
+            timestamp_ns: 1_000_000,
+            gyro: glam::DVec3::ZERO,
+            accel: glam::DVec3::Z,
+            mag: glam::DVec3::new(0.21, 0.0, -0.21),
+            temperature_c: None,
+        });
+        assert_eq!(shown(&tracker, Some("XREAL Air")), AnchorShown::NotYet);
+        // Glasses that went, and the headset that is not there, which makes its readings up.
+        assert_eq!(shown(&tracker, None), AnchorShown::NoCompass);
+        let stand_in = spatiand_hmd::NullHmd::new();
+        assert_eq!(shown(&tracker, Some(&spatiand_hmd::Hmd::info(&stand_in).name)), AnchorShown::NoCompass);
     }
 
     #[test]

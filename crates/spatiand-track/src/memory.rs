@@ -188,15 +188,15 @@ fn describe(tracker: &HeadTracker) -> String {
             residual_share * 100.0
         ),
     };
-    let anchor = if status.hard_iron.is_none() {
-        "off until the magnetometer is measured".to_string()
-    } else if !status.locked {
-        "learning where the field points".to_string()
-    } else if status.accepted {
+    let anchor = if status.holding() {
         format!(
             "holding, {:+.1} deg off and {:.1} in doubt, view turned {:+.1} deg since the last recentre",
             status.error_deg, status.doubt_deg, status.turned_deg
         )
+    } else if status.hard_iron.is_none() {
+        "off until the magnetometer is measured".to_string()
+    } else if !status.locked {
+        "learning where the field points".to_string()
     } else {
         "paused: the field here differs from where it was learned".to_string()
     };
@@ -226,6 +226,27 @@ mod tests {
     use super::*;
     use crate::HardIron;
     use glam::DVec3;
+
+    #[test]
+    fn the_clock_s_colour_says_what_the_log_says_of_the_anchor() {
+        use crate::{AnchorShown, AxisMap, MagneticStatus, TrackerConfig};
+        let fit = HardIron { axes: [(1, 1.0), (0, 1.0), (2, -1.0)], offset: DVec3::new(1.0, 2.0, -4.0) };
+        let new = HeadTracker::new(AxisMap::IDENTITY, TrackerConfig::default());
+        // No reading has come: no compass, whatever else.
+        assert_eq!(new.anchor_shown(), AnchorShown::NoCompass);
+        let measuring = new.magnetic_status();
+        assert_eq!(measuring.shown(true), AnchorShown::NotYet);
+        let learning = MagneticStatus { hard_iron: Some(fit), ..measuring };
+        assert_eq!(learning.shown(true), AnchorShown::NotYet);
+        let paused = MagneticStatus { locked: true, ..learning };
+        assert_eq!(paused.shown(true), AnchorShown::NotYet);
+        let holding = MagneticStatus { accepted: true, ..paused };
+        assert_eq!(holding.shown(true), AnchorShown::Holding);
+        assert_eq!(holding.shown(false), AnchorShown::NoCompass);
+        // Nor with the reference or the glasses' own field gone, whatever the last reading was.
+        assert_eq!(MagneticStatus { locked: false, ..holding }.shown(true), AnchorShown::NotYet);
+        assert_eq!(MagneticStatus { hard_iron: None, ..holding }.shown(true), AnchorShown::NotYet);
+    }
 
     #[test]
     fn a_field_measured_in_the_hands_is_not_used_again() {

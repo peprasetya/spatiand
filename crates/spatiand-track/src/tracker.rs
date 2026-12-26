@@ -214,6 +214,39 @@ pub struct MagneticStatus {
     pub failures: u32,
 }
 
+impl MagneticStatus {
+    /// Whether the anchor is holding the heading: the glasses' own field is known, where Earth's
+    /// points has been learned, and the field here is still that one.
+    pub fn holding(&self) -> bool {
+        self.hard_iron.is_some() && self.locked && self.accepted
+    }
+
+    /// What a buddy is shown of it, `has_magnetometer` being whether the glasses have ever sent a
+    /// reading worth the name.
+    pub fn shown(&self, has_magnetometer: bool) -> AnchorShown {
+        if !has_magnetometer {
+            AnchorShown::NoCompass
+        } else if self.holding() {
+            AnchorShown::Holding
+        } else {
+            AnchorShown::NotYet
+        }
+    }
+}
+
+/// The anchor in the one word a buddy needs: whether the compass keeps the room from turning now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AnchorShown {
+    /// The compass is holding the heading.
+    Holding,
+    /// There is a compass, and it is not in use at the moment: the glasses' own field is still
+    /// being measured, they were just handled, or the field here makes no sense.
+    NotYet,
+    /// No compass at all: nothing to say.
+    #[default]
+    NoCompass,
+}
+
 /// Where the field points, as it was measured: from the readings themselves, so that when the
 /// glasses' own field comes to be known better the same reference can be read again through that.
 /// Throwing it away instead would accept as forward however far the room had turned by then.
@@ -1020,6 +1053,11 @@ impl HeadTracker {
             turned_deg: self.mag_turned,
             failures: self.mag_failures,
         }
+    }
+
+    /// Whether the compass is in use, for the clock's colour.
+    pub fn anchor_shown(&self) -> AnchorShown {
+        self.magnetic_status().shown(self.has_magnetometer())
     }
 
     pub fn is_bias_calibrated(&self) -> bool {

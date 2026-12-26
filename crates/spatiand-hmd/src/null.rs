@@ -36,6 +36,9 @@ pub struct NullHmd {
 }
 
 impl NullHmd {
+    /// What it calls itself, which is how a stand-in is told from glasses on somebody's head.
+    pub const NAME: &'static str = "Null headset (no hardware)";
+
     pub fn new() -> Self {
         let spin_deg_s = std::env::var("SPATIAND_NULL_SPIN")
             .ok()
@@ -43,7 +46,7 @@ impl NullHmd {
             .unwrap_or(0.0);
         Self {
             info: HmdInfo {
-                name: "Null headset (no hardware)".into(),
+                name: Self::NAME.into(),
                 // Deliberately the Air's geometry, so switching between null and real
                 // hardware does not also change the projection and confuse a comparison.
                 per_eye: (1920, 1080),

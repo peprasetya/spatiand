@@ -182,6 +182,8 @@ pub fn run(
     let mut last_status_update = Instant::now();
     let mut last_poll_attempt = Instant::now();
     let mut status_text = String::new();
+    // What the clock's colour says of the compass, read when the clock is.
+    let mut compass_shown = spatiand_track::AnchorShown::NoCompass;
     let mut controller = Controller::new();
     let mut controls = crate::controls::Controls::new();
     let mut controls_focus: Option<usize> = None;
@@ -1369,9 +1371,10 @@ pub fn run(
                 last_status_update = Instant::now();
                 let worn = hmd.as_ref().filter(|_| missing.is_none()).map(|h| h.info().name.as_str());
                 crate::compass::offer(&tracker, worn, &mut prefs, &mut shell);
+                compass_shown = crate::compass::shown(&tracker, hmd.as_ref().map(|h| h.info().name.as_str()));
             }
             let low = crate::low_battery::is_low(crate::low_battery::last());
-            scene.sync_status(&mut renderer, &mut text, &status_text, low, ppd)?;
+            scene.sync_status(&mut renderer, &mut text, &status_text, low, compass_shown, ppd)?;
             // The volume, while a change of it is on show (`crate::volume_shown`): told by the
             // phone's Java side, or the Mac's listeners.
             scene.sync_volume(&mut renderer, &mut text, crate::volume_shown::shown(), ppd)?;

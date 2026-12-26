@@ -22,7 +22,7 @@ pub use memory::SensorMemory;
 pub use calibration::{Phase, PhaseCollector};
 pub use compass::{Ask, CompassState, Unclear};
 pub use smoothing::{Hold, OneEuroFilter, PoseSmoother, Steadiness, Steady, SteadyView};
-pub use tracker::{Euler, HeadTracker, MagneticStatus, TrackerConfig};
+pub use tracker::{AnchorShown, Euler, HeadTracker, MagneticStatus, TrackerConfig};
 
 /// How far ahead to predict, in seconds. One frame at 72 Hz — the refresh the glasses run at
 /// in stereo mode.

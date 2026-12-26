@@ -105,6 +105,10 @@
 //! SPATIAND_VIEW_MISSING=lost` -- glasses that were there and went -- the waiting screen names
 //! it too.
 //!
+//! `SPATIAND_SNAPSHOT_COMPASS=holding|notyet` draws the status pill in the colour it has while the
+//! glasses' compass holds the room (green), or does not yet (amber); a picture has no glasses, so
+//! without it the pill is as with none.
+//!
 //! `SPATIAND_SNAPSHOT_VOLUME=<percent>[,muted]` draws the volume indicator as it is just after
 //! the volume changed to that (`crate::volume_shown`), which otherwise takes a sound server and
 //! a button; `SPATIAND_SNAPSHOT_VOLUME_AGE=<seconds>` draws it that long after the change, for
@@ -121,6 +125,15 @@ fn snapshot_battery() -> Option<crate::status::Battery> {
     let percent = parts.next()?.trim().parse::<u8>().ok()?;
     let charging = parts.next().map(str::trim) == Some("charging");
     Some(crate::status::Battery { percent: percent.min(100), charging })
+}
+
+/// What the pill's colour says of the compass: `SPATIAND_SNAPSHOT_COMPASS`, else that there is none.
+fn snapshot_compass() -> spatiand_track::AnchorShown {
+    match std::env::var("SPATIAND_SNAPSHOT_COMPASS").as_deref() {
+        Ok("holding") => spatiand_track::AnchorShown::Holding,
+        Ok("notyet") => spatiand_track::AnchorShown::NotYet,
+        _ => spatiand_track::AnchorShown::NoCompass,
+    }
 }
 
 /// The volume indicator to draw: `SPATIAND_SNAPSHOT_VOLUME`, told to an indicator of this
@@ -1472,6 +1485,7 @@ pub fn run(
         &mut text,
         &crate::status::line_with(battery),
         crate::low_battery::is_low(battery),
+        snapshot_compass(),
         ppd,
     )?;
     scene.sync_volume(&mut renderer, &mut text, snapshot_volume(), ppd)?;
@@ -3439,7 +3453,7 @@ impl Session {
             }
         }
         let battery = crate::low_battery::look_with(snapshot_battery());
-        room.scene.sync_status(room.renderer, room.text, &crate::status::line_with(battery), crate::low_battery::is_low(battery), ppd)?;
+        room.scene.sync_status(room.renderer, room.text, &crate::status::line_with(battery), crate::low_battery::is_low(battery), snapshot_compass(), ppd)?;
         let head = self.head();
         // No pointer drawn over a room that draws its own (`set_cursor_drawn`), where the ray is
         // on no window, as every room loop leaves it out (`PointerState::room_draws_cursor`).

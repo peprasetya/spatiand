@@ -573,6 +573,8 @@ pub struct Scene {
     status_text: String,
     /// Whether the bar is drawn warm: the battery is low and going down.
     status_low: bool,
+    /// What the bar's glass says of the compass.
+    status_compass: spatiand_track::AnchorShown,
     /// The volume as it was last shown, kept to be drawn while it is on show.
     volume: Option<VolumePill>,
     /// How much of the volume indicator is there this frame; 0 when it is not shown.
@@ -974,6 +976,7 @@ impl Scene {
             status: None,
             status_text: String::new(),
             status_low: false,
+            status_compass: spatiand_track::AnchorShown::NoCompass,
             volume: None,
             volume_alpha: 0.0,
             notice: None,
@@ -1997,16 +2000,19 @@ impl Scene {
     ///
     /// `low` is whether the battery in it is low and going down (`crate::low_battery::is_low`):
     /// the bar is then drawn warm, in the colour of what went wrong, as well as marked in its
-    /// text.
+    /// text. `compass` is whether the compass keeps the room from turning, which is the colour of
+    /// the glass (`status_glass`): only drawn otherwise, nothing is rebuilt for it.
     pub fn sync_status(
         &mut self,
         renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
         text: &mut TextRenderer,
         wanted: &str,
         low: bool,
+        compass: spatiand_track::AnchorShown,
         px_per_degree: f32,
     ) -> Result<(), String> {
         self.status_low = low;
+        self.status_compass = compass;
         if wanted == self.status_text && self.status.is_some() {
             return Ok(());
         }
@@ -2070,7 +2076,7 @@ impl Scene {
         let direction = head;
 
         let (plate_w, plate_h) = (width + height * 1.6, height * 1.8);
-        self.draw_capsule(gl, eye, centre, direction, plate_w, plate_h, self.status_low, 1.0);
+        self.draw_capsule(gl, eye, centre, direction, plate_w, plate_h, status_glass(self.status_low, self.status_compass), 1.0);
         let model = self.panel_model(centre, direction, width, height);
         // Warm when the battery is low: `look::trouble()`'s colour, which the text's own
         // near-white takes on.
@@ -2083,8 +2089,7 @@ impl Scene {
     /// and the volume. Without it the text is unreadable over a bright environment.
     ///
     /// Built up the way a glass bead is lit: a bright rim, a dark body, light caught along the
-    /// top and a little thrown back up from the bottom. `warm` makes the glass the colour of
-    /// what went wrong; `alpha` is how much of it is there, for one that fades.
+    /// top and a little thrown back up from the bottom. `glass` is its colours; `alpha` is how much of it is there, for one that fades.
     ///
     /// # Safety
     /// Context must be current.
@@ -2097,16 +2102,12 @@ impl Scene {
         direction: Quat,
         plate_w: f32,
         plate_h: f32,
-        warm: bool,
+        glass: Glass,
         alpha: f32,
     ) {
         let px = 64.0 / plate_h;
         let up = direction * Vec3::Z;
-        let (rim, body, inner) = if warm {
-            ([1.0, 0.55, 0.48, 0.85], [0.16, 0.04, 0.04, 0.70], [0.34, 0.10, 0.09, 0.40])
-        } else {
-            ([0.80, 0.90, 1.0, 0.30], [0.03, 0.05, 0.10, 0.62], [0.10, 0.16, 0.28, 0.35])
-        };
+        let (rim, body, inner) = glass;
         // (wider by, taller by, lifted by, tint) -- all in plate heights.
         let layers: [(f32, f32, f32, [f32; 4]); 5] = [
             (0.12, 1.12, 0.0, rim),
@@ -2227,7 +2228,7 @@ impl Scene {
         let content_deg = pill.symbol_deg.0 + VOLUME_GAP_DEG + VOLUME_BAR_DEG.0 + VOLUME_GAP_DEG + VOLUME_NUMBER_DEG;
         let tall_deg = pill.symbol_deg.1.max(pill.number_deg.1);
         let (plate_w, plate_h) = (m(content_deg) + m(tall_deg) * 1.1, m(tall_deg) * 1.45);
-        self.draw_capsule(gl, eye, centre, direction, plate_w, plate_h, false, alpha);
+        self.draw_capsule(gl, eye, centre, direction, plate_w, plate_h, GLASS, alpha);
 
         // Left to right from the content's left edge, each placed by its middle.
         let left = -m(content_deg) / 2.0;
@@ -3377,7 +3378,7 @@ impl Scene {
         // Beneath the ring; above it where that would be off the window's foot.
         let side = if mark.at.1 > 0.82 { 1.0 } else { -1.0 };
         let centre = point + up * side * (degree * MARK_RING_DEG * 0.62 + plate_h * 0.5);
-        self.draw_capsule(gl, eye, centre, facing, plate_w, plate_h, false, window.fade);
+        self.draw_capsule(gl, eye, centre, facing, plate_w, plate_h, GLASS, window.fade);
         self.quads.draw(gl, words.id, &(eye.view_projection() * self.panel_model(centre - forward * 0.002, facing, width, height)), [1.0, 1.0, 1.0, window.fade], (0.0, 1.0));
     }
 
@@ -5977,6 +5978,31 @@ pub fn window_quad(placement: &crate::window::Placement, aspect: f64) -> Quad {
     }
 }
 
+/// The colours of a capsule's glass (`Scene::draw_capsule`): its rim, its body, and the lighter
+/// inside of it.
+type Glass = ([f32; 4], [f32; 4], [f32; 4]);
+
+/// The glass as it is when it has nothing to say.
+const GLASS: Glass = ([0.80, 0.90, 1.0, 0.30], [0.03, 0.05, 0.10, 0.62], [0.10, 0.16, 0.28, 0.35]);
+/// The colour of what went wrong: the battery is low.
+const GLASS_LOW: Glass = ([1.0, 0.55, 0.48, 0.85], [0.16, 0.04, 0.04, 0.70], [0.34, 0.10, 0.09, 0.40]);
+/// Green: the compass holds the room where it is.
+const GLASS_HOLDING: Glass = ([0.45, 1.0, 0.62, 0.30], [0.01, 0.09, 0.04, 0.62], [0.05, 0.26, 0.12, 0.35]);
+/// Amber: there is a compass, and it does not hold the room yet, or not just now.
+const GLASS_NOT_YET: Glass = ([1.0, 0.78, 0.30, 0.30], [0.12, 0.06, 0.01, 0.62], [0.32, 0.18, 0.03, 0.35]);
+
+/// The status bar's glass. A low battery comes first: it ends the session, and its text is marked
+/// as well.
+fn status_glass(low: bool, compass: spatiand_track::AnchorShown) -> Glass {
+    use spatiand_track::AnchorShown;
+    match compass {
+        _ if low => GLASS_LOW,
+        AnchorShown::Holding => GLASS_HOLDING,
+        AnchorShown::NotYet => GLASS_NOT_YET,
+        AnchorShown::NoCompass => GLASS,
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -6002,6 +6028,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_clock_s_glass_says_whether_the_compass_holds_and_nothing_without_one() {
+        use spatiand_track::AnchorShown::{Holding, NoCompass, NotYet};
+        // Without a compass, what it has always been.
+        let was = ([0.80, 0.90, 1.0, 0.30], [0.03, 0.05, 0.10, 0.62], [0.10, 0.16, 0.28, 0.35]);
+        assert_eq!(status_glass(false, NoCompass), was);
+        // The tints let as much through, so the clock is as readable on them.
+        for tinted in [status_glass(false, Holding), status_glass(false, NotYet)] {
+            assert_ne!(tinted, was);
+            assert_eq!((tinted.0[3], tinted.1[3], tinted.2[3]), (was.0[3], was.1[3], was.2[3]));
+        }
+        assert_ne!(status_glass(false, Holding), status_glass(false, NotYet));
+        // A low battery is said whatever the compass does.
+        for compass in [Holding, NotYet, NoCompass] {
+            assert_eq!(status_glass(true, compass), GLASS_LOW);
+        }
+    }
 
     fn facing(yaw_deg: f64) -> glam::DQuat {
         glam::DQuat::from_axis_angle(glam::DVec3::Z, yaw_deg.to_radians())

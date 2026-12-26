@@ -227,6 +227,8 @@ pub fn run(
     // When we last got as far as polling the headset. See [`POLL_STALL_FORGIVENESS`].
     let mut last_poll_attempt = std::time::Instant::now();
     let mut status_text = String::new();
+    // What the clock's colour says of the compass, read when the clock is.
+    let mut compass_shown = spatiand_track::AnchorShown::NoCompass;
     let mut controller = spatiand_input::DeckController::open();
     if controller.is_none() {
         log::warn!("no controller; the return-to-desktop button will not work");
@@ -2281,9 +2283,10 @@ pub fn run(
                 // Glasses that show no picture show no card either.
                 let worn = hmd.as_ref().filter(|_| missing.is_none()).map(|h| h.info().name.as_str());
                 crate::compass::offer(&tracker, worn, &mut prefs, &mut shell);
+                compass_shown = crate::compass::shown(&tracker, hmd.as_ref().map(|h| h.info().name.as_str()));
             }
             let low = crate::low_battery::is_low(crate::low_battery::last());
-            scene.sync_status(&mut renderer, &mut text, &status_text, low, ppd)?;
+            scene.sync_status(&mut renderer, &mut text, &status_text, low, compass_shown, ppd)?;
             // The volume, while a change of it is on show (`crate::volume_shown`): told by the
             // mixer's thread.
             scene.sync_volume(&mut renderer, &mut text, crate::volume_shown::shown(), ppd)?;
