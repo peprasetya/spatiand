@@ -32,6 +32,10 @@ const DISAGREE_GAUSS: f64 = 0.06;
 /// measured before it is taken instead, `DISAGREE_WINDOWS` running.
 const DISAGREE_DOUBTS: f64 = 3.0;
 
+/// How far the glasses' own field may have moved once they have been handled, in gauss: 0.09
+/// between two wearings of the buddy's.
+const HANDLED_DOUBT_GAUSS: f64 = 0.1;
+
 /// Euler angles in degrees, already recentred.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Euler {
@@ -266,7 +270,7 @@ pub struct HeadTracker {
     /// How far wrong `hard_iron` can be: `FitState::Fitted`'s `doubt`. Zero for one measured on
     /// purpose or remembered.
     hard_iron_doubt: DMat3,
-    /// Whether `hard_iron` is right whichever way the head faces, and so worth remembering.
+    /// Whether `hard_iron` is right whichever way the head faces.
     hard_iron_firm: bool,
     /// Whether `hard_iron` was measured on purpose (`compass.rs`) rather than during wear.
     on_purpose: bool,
@@ -454,7 +458,11 @@ impl HeadTracker {
         if self.calibrated {
             let rate_dps = corrected.length();
             if self.hard_iron_fit.feed(self.q, rate_dps, mag, dt) {
-                self.adopt_fit();
+                if self.hard_iron_fit.handled() {
+                    self.forget_as_handled();
+                } else {
+                    self.adopt_fit();
+                }
             }
         }
         match self.compass.as_mut().filter(|run| run.is_asking() && self.seeded) {
@@ -609,7 +617,7 @@ impl HeadTracker {
         self.hard_iron
     }
 
-    /// The offset if it is one to remember for another day: right whichever way the head faces.
+    /// The offset if it is right whichever way the head faces.
     pub fn firm_hard_iron(&self) -> Option<HardIron> {
         self.hard_iron.filter(|_| self.hard_iron_firm)
     }
@@ -668,6 +676,32 @@ impl HeadTracker {
         self.on_purpose
     }
 
+    /// The glasses have been in somebody's hands. What the anchor learned meanwhile is about that,
+    /// and where they sit now their own field is near what it was and no more: so the reference
+    /// is taken anew once they are at rest on a head, and the offset is in doubt until wear has
+    /// said better. One measured on purpose stays trusted, as ever.
+    fn forget_as_handled(&mut self) {
+        if self.mag_reference.is_some() {
+            log::info!("the glasses were handled; the yaw anchor starts again when they are worn");
+        }
+        let (kept, on_purpose) = (self.hard_iron, self.on_purpose);
+        self.set_hard_iron(kept);
+        self.on_purpose = on_purpose;
+        self.mag_trim = DVec3::ZERO;
+        self.mag_changed_for = 0.0;
+        self.mag_lost_for = 0.0;
+        self.disagreed = 0;
+        if !on_purpose {
+            self.hard_iron_doubt = DMat3::IDENTITY * HANDLED_DOUBT_GAUSS.powi(2);
+            self.hard_iron_firm = false;
+        }
+    }
+
+    /// Whether how the magnetometer sits is known, and wear so finds its offset in a minute or two.
+    pub fn knows_magnetometer_layout(&self) -> bool {
+        self.mag_layout.is_some()
+    }
+
     /// Take the fit's answer if it has one that differs from what is in use.
     fn adopt_fit(&mut self) {
         let FitState::Fitted { fit, doubt, firm, .. } = self.hard_iron_fit.state() else {
@@ -720,7 +754,7 @@ impl HeadTracker {
     /// off true north by nearby electronics serves just as well, because the only thing
     /// required of it is to be the same field a minute later.
     fn update_magnetic_anchor(&mut self, mag: DVec3, dt: f64) {
-        if !self.config.magnetic_anchor_enabled || !self.seeded {
+        if !self.config.magnetic_anchor_enabled || !self.seeded || self.hard_iron_fit.handled() {
             self.fade_trim(dt);
             return;
         }

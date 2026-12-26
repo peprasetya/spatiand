@@ -766,6 +766,32 @@ mod tests {
         assert!(worst < 5.0, "{worst:.1}");
     }
 
+    /// 14:27 on 2026-12-26: the glasses turned about in the hands, where their magnets read half a
+    /// gauss otherwise, then worn again a little differently. That fit was taken, and the room
+    /// was swung by tens of degrees.
+    #[test]
+    fn glasses_turned_about_in_the_hands_do_not_teach_it_a_wrong_field() {
+        for before in [0.5, 6.0] {
+            let mut head = his(0.05);
+            sit(&mut head, before, 0.0);
+            let worn = head.truth.offset;
+            let until = head.t + 27.0;
+            while head.t < until {
+                let t = head.t;
+                // In a hand the temples close and open again.
+                head.truth.offset = worn + DVec3::new(0.05, -0.5, 0.2) * (0.6 + 0.4 * (t * 0.9).sin());
+                head.step([170.0 * (t * 0.8).sin(), 80.0 * (t * 0.7).sin(), 170.0 * (t * 0.5).sin()], 300.0);
+            }
+            head.truth.offset = worn + DVec3::new(0.05, -0.05, 0.03);
+            let (worst, _) = sit(&mut head, 15.0, 170.0);
+            let fit = head.tracker.hard_iron().expect("found again");
+            let wrong = head.heading_error(fit);
+            println!("handled after {before} min: {worst:.1} deg in 15 minutes, {wrong:.0} at the far sides");
+            assert!(head.tracker.magnetic_status().accepted);
+            assert!(worst < 4.0, "{worst:.1}");
+        }
+    }
+
     #[test]
     fn beside_a_magnet_it_is_refused_or_right() {
         let mut refused = 0;

@@ -94,6 +94,13 @@ const EARTH_GAUSS: f64 = 0.3;
 /// past the doubt. Tried at 0.4, 0.7 and 1 on three recordings: at 1 the anchor starts after 70 to
 /// 90 seconds in all of them, a buddy sitting still included, and holds as well or better.
 const MAX_DOUBT_SHARE: f64 = 1.0;
+/// The most a worn head's window leaves unexplained by the best offset for that window alone, in
+/// gauss. What the glasses' magnets do at the sensor is not the same in a hand as on a head -- by up
+/// to half a gauss on the buddy's, 2026-12-26 -- so a window in which they are picked up, turned over
+/// or taken off fits nothing: 0.10 to 0.27 G over, in two recordings, where nothing worn in three
+/// went past 0.036, a head shaken at 500 deg/s included. The glasses' own wear sensor does not do:
+/// it said "worn" in the hands.
+const HANDLED_GAUSS: f64 = 0.06;
 /// The field that is left must be steady to within this share of its own size.
 const MAX_RESIDUAL_SHARE: f64 = 0.15;
 /// ...and the best axis arrangement must beat the next best by this factor.
@@ -294,6 +301,7 @@ pub struct HardIronFit {
     since_sample: f64,
     state: FitState,
     arrangements: Vec<HardIron>,
+    handled: bool,
 }
 
 impl Default for HardIronFit {
@@ -316,11 +324,31 @@ impl HardIronFit {
             since_sample: 0.0,
             state: FitState::Gathering { seconds: 0.0 },
             arrangements: arrangements(layout),
+            handled: false,
         }
     }
 
     pub fn state(&self) -> FitState {
         self.state
+    }
+
+    /// Whether the glasses are being handled, not worn: true from the window that shows it until
+    /// one has passed that does not. Only told where the axes are known.
+    pub fn handled(&self) -> bool {
+        self.handled
+    }
+
+    /// What the best offset for this window alone leaves of its readings, in gauss.
+    fn left_over(&self, w: &Window) -> Option<f64> {
+        let [only] = self.arrangements[..] else { return None };
+        let (rm, m) = w.sums(only.matrix());
+        let prior = (DOUBT_GAUSS / EARTH_GAUSS).powi(2);
+        let info = DMat3::IDENTITY * (w.n + prior) - w.sum_r.transpose() * w.sum_r / w.n;
+        let c = invert(&info)? * (m - w.sum_r.transpose() * rm / w.n + m * (prior / w.n));
+        let f = (rm - w.sum_r * c) / w.n;
+        let squares =
+            w.sum_mm - 2.0 * c.dot(m) + w.n * c.length_squared() - w.n * f.length_squared();
+        Some((squares.max(0.0) / w.n).sqrt())
     }
 
     /// Feed one IMU sample: the orientation the gyro believes, how fast the head is turning,
@@ -342,6 +370,17 @@ impl HardIronFit {
         self.window_age = 0.0;
         let closed = std::mem::take(&mut self.current);
         if closed.n >= 10.0 {
+            let was = self.handled;
+            self.handled = self.left_over(&closed).is_some_and(|g| g > HANDLED_GAUSS);
+            if self.handled {
+                // They will not sit as they did, so nothing from before is about them now.
+                self.windows.clear();
+            }
+            if self.handled || was {
+                // The window after may have the end of it in it.
+                self.state = FitState::Gathering { seconds: 0.0 };
+                return true;
+            }
             self.windows.push_back(closed);
             while self.windows.len() > WINDOWS {
                 self.windows.pop_front();

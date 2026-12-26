@@ -1082,12 +1082,31 @@ turned the room by 20 degrees in six minutes.
   holds the room there and cannot swing it elsewhere, and each look round narrows the doubt.
 - The reference is kept as raw readings and attitude, and read again through each better offset.
   Before, every refinement took however far the room had turned by then for forward.
-- Only an offset good for every direction (`firm`, the old measure) is remembered for another day; one from
-  sitting still replaces a remembered one only when it differs clearly, three windows running.
+- An offset good for every direction (`firm`, the old measure) is replaced by one from sitting still only
+  when that differs clearly, three windows running.
 - `recentred N s after the last time, facing ...` and `view turned ... since the last recentre` are in the
   log: how far a room had turned when its buddy recentred, and how far it would have without the anchor.
 
 Replayed, the sitting recording stays within about 4 degrees where the gyro alone goes 20, September's
 within 3 against 11, and the same with the gyro's bias set 0.05 deg/s wrong. The first 70 to 90 s of a
 session still turn as the gyro does, 1 to 2 degrees a minute with these.
+
+**Glasses in the hands teach it a wrong field.** The same evening the buddy turned them about in his
+hands; the version he wore took its fit from that (5.718 G, "Earth 0.294 G, 14 % left over"), swung the
+room by 14 to 25 degrees and saved it. The own field of these glasses is up to 0.5 G different off the
+head, and 0.09 G different between two wearings; why is not known. The wear sensor said "worn" in the
+hands, so it does not serve. But a 20 s window of handling fits no offset at all:
+
+| | left over by the window's own best offset |
+|---|---|
+| worn, three recordings, a head shaken at 500 deg/s included | at most 0.036 G |
+| in the hands, or being taken off | 0.10 to 0.27 G |
+
+- Over 0.06 G the glasses are being handled: the windows, the reference and the trim are dropped, the
+  offset in use is kept with 0.1 G of doubt, and the anchor starts again once a window is clean.
+- An offset found by wear is no longer used from one session to the next where the table knows the
+  layout; one measured on purpose is.
+
+The sitting recording, its first 150 s seven times over and then all the rest (nod, shaken head,
+hands), ends 37 degrees round by the gyro alone and stays within 4 with this.
 

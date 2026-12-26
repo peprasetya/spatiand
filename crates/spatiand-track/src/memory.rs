@@ -14,6 +14,7 @@
 use std::time::{Duration, Instant};
 
 use crate::config::Remembered;
+use crate::hard_iron::Layout;
 use crate::{FitState, HeadTracker};
 
 const LOG_EVERY: Duration = Duration::from_secs(30);
@@ -55,12 +56,7 @@ impl SensorMemory {
             crate::hard_iron::layout(&imu, spec.mag_axes?)
         });
         tracker.set_magnetometer_layout(layout);
-        if let (Some(known), Some(fit)) = (layout, remembered.hard_iron) {
-            if fit.axes != known {
-                remembered.hard_iron = None;
-                remembered.on_purpose = false;
-            }
-        }
+        still_good(&mut remembered, layout);
         if let Some(bias) = remembered.gyro_bias {
             tracker.preset_bias(bias);
             log::info!(
@@ -84,6 +80,10 @@ impl SensorMemory {
                     fit.offset.length()
                 );
             }
+            None if layout.is_some() => log::info!(
+                "magnetometer: its own field is found anew at every wearing; the yaw anchor starts \
+                 in a minute or two"
+            ),
             None => log::info!(
                 "magnetometer: its own field is not measured yet, so the yaw anchor waits; \
                  look around, up and down as well as sideways, for a minute or two"
@@ -109,8 +109,10 @@ impl SensorMemory {
         // they took the glasses off within the minute.
         let on_purpose = tracker.hard_iron_on_purpose();
         let new = on_purpose && tracker.hard_iron() != self.saved.hard_iron;
-        // One found with the head hardly turning is good for that, not for another day.
-        let firm = tracker.firm_hard_iron();
+        // Not one that the next wearing finds for itself: see `restore`.
+        let firm = tracker
+            .firm_hard_iron()
+            .filter(|_| on_purpose || !tracker.knows_magnetometer_layout());
         if self.last_save.elapsed() < SAVE_EVERY && !new {
             return;
         }
@@ -139,6 +141,19 @@ impl SensorMemory {
             Ok(()) => self.saved = now,
             Err(e) => log::warn!("could not remember the sensor calibration: {e}"),
         }
+    }
+}
+
+/// Drops what was remembered of the magnetometer if it is not to be used.
+///
+/// Where wear finds it in a minute or two, what wear found another day is not: the magnets do not sit
+/// the same from one wearing to the next, and on 2026-12-26 one was measured, and saved, in the
+/// buddy's hands, which would have swung the room from the first second of the next session.
+fn still_good(remembered: &mut Remembered, layout: Option<Layout>) {
+    let (Some(known), Some(fit)) = (layout, remembered.hard_iron) else { return };
+    if fit.axes != known || !remembered.on_purpose {
+        remembered.hard_iron = None;
+        remembered.on_purpose = false;
     }
 }
 
@@ -204,4 +219,33 @@ fn describe(tracker: &HeadTracker) -> String {
         bias.z,
         tracker.magnetometer_reads()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HardIron;
+    use glam::DVec3;
+
+    #[test]
+    fn a_field_measured_in_the_hands_is_not_used_again() {
+        let axes = [(1, 1.0), (0, 1.0), (2, -1.0)];
+        // What the Deck saved at 21:28:34 on 2026-12-26.
+        let deck = Remembered {
+            gyro_bias: Some(DVec3::new(0.858, 0.594, -0.766)),
+            hard_iron: Some(HardIron { axes, offset: DVec3::new(1.7747, 2.4543, -4.8498) }),
+            on_purpose: false,
+        };
+        let mut now = deck.clone();
+        still_good(&mut now, Some(axes));
+        assert_eq!(now.hard_iron, None);
+        assert_eq!(now.gyro_bias, deck.gyro_bias);
+        // Measured on purpose, or where wear may never find it, it is.
+        let mut measured = Remembered { on_purpose: true, ..deck.clone() };
+        still_good(&mut measured, Some(axes));
+        assert_eq!(measured.hard_iron, deck.hard_iron);
+        let mut unknown = deck.clone();
+        still_good(&mut unknown, None);
+        assert_eq!(unknown.hard_iron, deck.hard_iron);
+    }
 }
