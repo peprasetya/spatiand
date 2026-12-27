@@ -1061,7 +1061,7 @@ mod tests {
                 let _ = reply.send(answer(&what).to_string());
             }
         });
-        (Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() }, kept)
+        (Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None }, kept)
     }
 
     /// A page that answers a few methods, in a SpatiMesh window 3 titled "Shop".

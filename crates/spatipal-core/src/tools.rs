@@ -30,12 +30,22 @@ pub struct Room {
     /// **The pal whose turn it is** (`Settings::pal`), set by the mind for each turn: whose photos and
     /// folder a file tool reads, and what a reminder or a task set in it is kept as (2026-12-27).
     pub pal: String,
+    /// Whether the turn is stopped, set by the mind for each: nothing more is asked of the room for it
+    /// -- the rest of a long text was typed after a stop, by then into the room of the device the next
+    /// thing was asked from (2026-12-27).
+    pub stopped: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
 }
+
+/// What a tool of a turn that is stopped is answered in the room's place.
+const STOPPED: &str = "the buddy stopped this";
 
 impl Room {
     /// Asked of the buddy rather than of the room: answered when they answer, however long
     /// that is. Whoever carries the question ends it when it can no longer be answered there.
     pub fn ask_the_buddy(&self, what: Value) -> Value {
+        if self.is_stopped() {
+            return json!({"error": STOPPED});
+        }
         let (tx, rx) = channel();
         if self.ask.send((what.to_string(), tx)).is_err() {
             return json!({"error": "the window has gone"});
@@ -47,7 +57,14 @@ impl Room {
         }
     }
 
+    fn is_stopped(&self) -> bool {
+        self.stopped.as_ref().is_some_and(|stopped| stopped())
+    }
+
     pub fn ask(&self, what: Value) -> Value {
+        if self.is_stopped() {
+            return json!({"error": STOPPED});
+        }
         let (tx, rx) = channel();
         if self.ask.send((what.to_string(), tx)).is_err() {
             return json!({"error": "the window has gone"});
@@ -1236,7 +1253,7 @@ mod tests {
                 let _ = reply.send(answer(&what).to_string());
             }
         });
-        Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() }
+        Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None }
     }
 
     fn call(name: &str, arguments: Value) -> ToolCall {
@@ -1276,7 +1293,7 @@ mod tests {
         // The room gone, or not answering: a terminal, to be sure.
         let (ask, asked) = channel();
         drop(asked);
-        assert!(focused_is_terminal(&Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() }, Some(3)));
+        assert!(focused_is_terminal(&Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None }, Some(3)));
         let browser = room(|_| json!({"windows": [{"window": 3, "app": "spatimesh", "focused": true}]}));
         assert!(!focused_is_terminal(&browser, Some(3)));
         assert!(focused_is_terminal(&browser, Some(9)));
@@ -1621,7 +1638,7 @@ mod tests {
         // A room that says nothing: it may have done it.
         let (ask, asked) = channel::<(String, Sender<String>)>();
         std::thread::spawn(move || asked.into_iter().for_each(drop));
-        let silent = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() };
+        let silent = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None };
         let told = run(&call("press_keys", json!({"keys": "f5", "window": 3})), &silent);
         assert!(told.content.contains("may have been done all the same"), "{}", told.content);
     }

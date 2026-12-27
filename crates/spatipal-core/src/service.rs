@@ -874,7 +874,7 @@ impl Service {
         let state = Arc::new(Mutex::new(State { name: name.to_string(), holder: true, look: Some(look.clone()), ..Default::default() }));
         let (ask, asks) = channel::<(String, Sender<String>)>();
         let clock = state.lock().unwrap().clock.clone();
-        let room = Room { ask, wake: Arc::new(|| {}), clock, pal: String::new() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock, pal: String::new(), stopped: None };
         let (tell, told) = channel();
         let brain = Arc::new(Brain::start(room, Voice::new(Far(state.clone())), tell));
         let service = Service { state, brain, look };
@@ -3545,7 +3545,7 @@ mod tests {
         // Task 40 is the highest number there is: 41 was done, and is long gone from the list.
         store::change_reminders(|all| all.push(store::Reminder { id: 40, text: "post".into(), task: "Look for letters.".into(), due: store::now() + 90_000, ..Default::default() })).unwrap();
         let (ask, _asks) = channel();
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None };
         let call = spatiand_voice::chat::ToolCall { id: "1".into(), name: "do_later".into(), arguments: json!({"in_minutes": 90, "what": "Read me the news."}).to_string() };
         crate::tools::run(&call, &room);
         let new = store::reminders().into_iter().find(|r| r.task == "Read me the news.").expect("the task");
@@ -3560,7 +3560,7 @@ mod tests {
     fn a_weekday_reminder_set_for_a_weekend_day_begins_on_the_monday() {
         let _rig = Rig::start("host");
         let (ask, _asks) = channel();
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None };
         room.clock.set(crate::time::Zone::Offset(420));
         let zone = room.clock.zone();
         // The next Saturday, and the Tuesday after it, by the buddy's clock.
@@ -4068,7 +4068,7 @@ mod tests {
         let of = |id: u64, pal: &str, task: bool| store::Reminder { id, text: format!("title {id}"), task: if task { format!("do {id}") } else { String::new() }, last_run: 9, last_report: format!("report {id}"), due: store::now() + 9000, pal: Some(folder(pal)), ..Default::default() };
         store::change_reminders(|all| all.extend([of(1, "lister", true), of(2, "open", true), of(3, "open", false), of(4, "secret", true), of(5, "secret", false)])).unwrap();
         let (ask, _asks) = channel();
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: folder("lister") };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: folder("lister"), stopped: None };
         let list = crate::tools::run(&spatiand_voice::chat::ToolCall { id: "1".into(), name: "list_reminders".into(), arguments: "{}".into() }, &room).content;
         for (words, given) in [("title 1", true), ("do 1", true), ("report 1", true), ("title 2", true), ("do 2", false), ("report 2", false), ("title 3", true), ("title 4", false), ("do 4", false), ("report 4", false), ("title 5", false), ("open", true), ("secret", false)] {
             assert_eq!(list.contains(words), given, "{words}: {list}");

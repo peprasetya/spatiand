@@ -294,13 +294,15 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
             }
         };
         let number = turn.number;
-        // (Whose turn it is, for what its tools keep and read of the pal's own.)
-        let room = Room { pal: turn.settings.pal.trim().to_string(), ..room.clone() };
+
         // Stopped before it began: nothing of it is said or done.
         let stopped = {
             let stop = stop.clone();
             move || stop.load(Ordering::Relaxed) >= number
         };
+        // Whose turn it is, for what its tools keep and read of the pal's own; and that nothing more is
+        // asked of the room once it is stopped.
+        let room = Room { pal: turn.settings.pal.trim().to_string(), stopped: Some(Arc::new(stopped.clone())), ..room.clone() };
         if stopped() {
             continue;
         }
@@ -736,7 +738,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // (Not for the buddy's yes: what is left of what they asked is the small model's to go on with.)
     let decision = if turn.look || agreed.is_some() { None } else { decide(hemera, turn) };
     // With nobody in the room there is none to look at: not asked, and said so.
-    let away = Room { ask: channel().0, wake: Arc::new(|| {}), clock: room.clock.clone(), pal: room.pal.clone() };
+    let away = Room { ask: channel().0, wake: Arc::new(|| {}), clock: room.clock.clone(), pal: room.pal.clone(), stopped: None };
     let around = if turn.unattended { &away } else { room };
     let windows = around.ask(json!({"do": "windows"}));
     // What the buddy sees: the window looked at and the others in view -- with its picture, or
@@ -4001,7 +4003,7 @@ mod tests {
     #[test]
     fn with_no_hemera_a_message_is_answered_in_its_chat_with_why() {
         let (ask, asked) = channel();
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None };
         let (told_tx, told) = channel();
         let brain = Brain::start(room, Voice::silent(), told_tx);
         let turn = |text: &str| Turn {
@@ -5096,7 +5098,7 @@ pub(crate) mod turns {
 
     /// A room that answers nothing: the window has gone.
     fn no_room() -> Room {
-        Room { ask: channel().0, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() }
+        Room { ask: channel().0, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None }
     }
 
     /// A turn of no server, for what is made of it before anything is asked.
@@ -5231,7 +5233,7 @@ pub(crate) mod turns {
                 let _ = reply.send(answer.to_string());
             }
         });
-        (Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() }, done)
+        (Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None }, done)
     }
 
     /// A model that closes the terminal when asked to, asking first; and otherwise answers
@@ -5305,7 +5307,7 @@ pub(crate) mod turns {
                 let _ = reply.send(given.to_string());
             }
         });
-        (Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() }, asked)
+        (Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new(), stopped: None }, asked)
     }
 
     /// What the turn after the buddy's yes carries ([`agreed_line`]).
@@ -6630,5 +6632,32 @@ pub(crate) mod turns {
         assert_eq!(asked.iter().filter(|a| a["do"] == "close").count(), 1);
         let question = asked.iter().find(|a| a["do"] == "ask_buddy").unwrap()["with"]["question"].as_str().unwrap().to_string();
         assert_eq!(question, "Shall I read you the rest? (closing spatiquill (~))");
+    }
+
+    /// **Stop stops what a tool is in the middle of** (2026-12-27): a long text goes to the room in
+    /// pieces, and only between two tools was a stop looked at -- the rest of it was typed after the
+    /// stop, by then into the room of whichever device the next thing was asked from.
+    #[test]
+    fn a_text_being_typed_when_it_is_stopped_is_typed_no_further() {
+        let long = "word ".repeat(2000);
+        let (server, _) = scripted(vec![("Write it down", json!([["type_text", {"text": long, "window": 7}]]))]);
+        let stop: Arc<Mutex<Option<Arc<Brain>>>> = Arc::new(Mutex::new(None));
+        let (stopping, (stopped, was_stopped)) = (stop.clone(), channel());
+        let (room, asked) = noting_room(move |what| {
+            if what["do"] == "type" {
+                if let Some(brain) = stopping.lock().unwrap().take() {
+                    brain.stop();
+                    let _ = stopped.send(());
+                }
+            }
+            None
+        });
+        let (tell, _told) = channel();
+        let brain = Arc::new(Brain::start(room, Voice::silent(), tell));
+        *stop.lock().unwrap() = Some(brain.clone());
+        brain.ask(turn("Write it down.", &server)).unwrap();
+        was_stopped.recv_timeout(Duration::from_secs(10)).expect("nothing was typed");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(asked.lock().unwrap().iter().filter(|a| a["do"] == "type").count(), 1);
     }
 }
