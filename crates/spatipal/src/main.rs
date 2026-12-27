@@ -579,6 +579,15 @@ fn spoken_over(question: Option<&Question>, held_shown: bool) -> Over {
     }
 }
 
+/// **Whether what was said to it is being answered, for the ears** (`ears::Conversation::
+/// set_answering`: of talk without its name they then take only a hush): a turn asked aloud -- **but
+/// not while it waits on a question of its own asked aloud**. The turn goes on with what they say
+/// next, in their own words (2026-12-27: "What shall I call it?" was answered by a yes, a no or a
+/// choice only, and "the trip to Kyoto" was let go without a word).
+fn being_answered(answering: bool, turn_spoken: bool, question: Option<&Question>, aloud: bool) -> bool {
+    answering && turn_spoken && !(aloud && question.is_some_and(Question::of_turn))
+}
+
 /// What it asked that waits for an answer: the question shown -- a turn's, or one that waited
 /// and is not a report -- or the yes or the no to what waits for one (the bar). **What waits for
 /// a yes before a question that waited**, as the window shows them (`answers_question`); a
@@ -2941,7 +2950,8 @@ impl Pal {
             self.tend_awaiting();
             // The ears know whether something said to it is being answered (`ears::Conversation::
             // set_answering`): however its turn ended -- done, failed, cut, hushed -- by now.
-            self.conversation.set_answering(self.answering.is_some() && self.turn_spoken);
+            let aloud = self.awaited.is_some_and(|(_, aloud, _)| aloud);
+            self.conversation.set_answering(being_answered(self.answering.is_some(), self.turn_spoken, self.asking.shown.as_ref(), aloud));
             // A host told when this voice has said what it sent: what waits for it may be said.
             self.tell_spoken();
             // And the conversation of voices ends when its time is up with nothing going on
@@ -3615,6 +3625,23 @@ mod tests {
         let mut chats = fresh();
         assert_eq!(moved_out(&mut chats, &spatipal_core::topics::main_id(""), "plan my trip to Kyoto", None, false), None);
         assert!(chats.is_empty(), "{chats:?}");
+    }
+
+    /// **A question it asks aloud in a turn is answered in the buddy's own words** (2026-12-27):
+    /// the turn waits on them, but the ears were told that it was still being answered, and of what
+    /// was said without its name took only a yes, a no or a choice: "What shall I call it?" -- "the
+    /// trip to Kyoto" was let go.
+    #[test]
+    fn while_its_question_waits_it_is_not_being_answered() {
+        let asked = question("What shall I call it?", &[], of_host(1));
+        assert!(being_answered(true, true, None, false));
+        assert!(!being_answered(true, true, Some(&asked), true));
+        // Asked with its voice off, nobody has heard it: its name, as before. A question that
+        // waited is not the turn's. And what was typed is not followed without its name at all.
+        assert!(being_answered(true, true, Some(&asked), false));
+        let waited = question("While you were away I wanted to ask: tea?", &["Yes", "No"], Asker::Waited { id: 2, chat: "c".into(), kind: "question".into() });
+        assert!(being_answered(true, true, Some(&waited), true));
+        assert!(!being_answered(true, false, None, false) && !being_answered(false, true, None, false));
     }
 
     #[test]

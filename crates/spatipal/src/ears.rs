@@ -175,8 +175,8 @@ impl Conversation {
         }
     }
 
-    /// Whether what was said to it is being answered (the window says, as it changes): then,
-    /// until its answer is heard, talk without its name is not part of the conversation, and of
+    /// Whether what was said to it is being answered (the window says, as it changes; not while it
+    /// waits on a question it asked aloud, `being_answered`): then, until its answer is heard, talk without its name is not part of the conversation, and of
     /// it only a hush is taken. Asked "what's the weather" by name, it took a word to a colleague
     /// a second later as the follow-up, and that replaced the request (the review of 2026-12-22;
     /// the owner, 2026-12-21: "my words I say to my coleagues, writen in the chat").
