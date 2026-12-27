@@ -586,7 +586,9 @@ impl Sync {
         if differ.is_empty() && !left {
             return None;
         }
-        let whole = left || !peer.reads_changes;
+        // (And one that did not arrive and is not here at all, in no version, can only be shown to be missing.)
+        let missing = peer.unsettled.iter().any(|path| !files.iter().any(|f| f.path == *path));
+        let whole = left || missing || !peer.reads_changes;
         // What did not arrive goes with it (in a manifest, being all of it).
         let unsettled = std::mem::take(&mut peer.unsettled);
         let again: Vec<ConfigFile> = files.iter().filter(|f| unsettled.contains(&f.path) && !differ.iter().any(|d| d.path == f.path)).cloned().collect();
@@ -935,6 +937,11 @@ impl Sync {
         }
         if !again.is_empty() {
             let files: Vec<ConfigFile> = self.manifest().into_iter().filter(|f| again.contains(&f.path)).collect();
+            again.retain(|path| !files.iter().any(|f| f.path == *path));
+            // What is not here in any version there is nothing to say of: it is asked for.
+            if !again.is_empty() {
+                replies.push(ConfigSync::Want { paths: again.into_iter().collect() });
+            }
             if !files.is_empty() {
                 replies.push(ConfigSync::Changes { files });
             }
@@ -2589,6 +2596,34 @@ pub(crate) mod tests {
             for (path, text) in [("layouts/one.json", "new"), ("storage/remotes.conf", "new"), ("ai.json", "newest")] {
                 assert_eq!(text_of(dir, path).as_deref(), Some(text), "{end}: {path}");
             }
+        }
+    }
+
+    /// **A file that was never here and could not be written is asked for again with the next change**.
+    #[test]
+    fn a_new_file_that_could_not_be_written_is_asked_for_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (mut a, dir_a) = end("new-again-a");
+        let (mut b, dir_b) = end("new-again-b");
+        write_at(&dir_a, "ai.json", "{}", now_ms() - 60_000);
+        let mut x = At { sync: &mut a, link: Some(1), old: false };
+        let mut y = At { sync: &mut b, link: Some(1), old: false };
+        open(&mut x, &mut y);
+        for (n, at_b) in [(0, false), (1, true)] {
+            let apps = dir_b.join("apps");
+            mode(&apps, 0o500);
+            if std::fs::write(apps.join("probe"), b"").is_ok() {
+                eprintln!("(run as a user who writes where it may not: not tried)");
+                return;
+            }
+            write_at(&dir_a, &format!("new-{n}.json"), "new", now_ms() - 50_000);
+            tick(&mut x, &mut y);
+            mode(&apps, 0o700);
+            write_at(if at_b { &dir_b } else { &dir_a }, "ai.json", &format!("{{\"n\":{n}}}"), now_ms() - 40_000 + n);
+            tick(&mut x, &mut y);
+            tick(&mut x, &mut y);
+            assert_eq!(text_of(&dir_b, &format!("new-{n}.json")).as_deref(), Some("new"), "after the next change {}", if at_b { "there" } else { "here" });
         }
     }
 }
