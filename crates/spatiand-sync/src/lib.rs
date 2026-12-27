@@ -1145,6 +1145,7 @@ impl Sync {
         let theirs: BTreeMap<&str, &ConfigFile> = files.iter().map(|f| (f.path.as_str(), f)).collect();
         let mut want = Vec::new();
         let mut replies = Vec::new();
+        let mut later = false;
         for f in &files {
             if safe(&f.path).is_none() {
                 continue;
@@ -1154,12 +1155,16 @@ impl Sync {
                 Some(m) if m.deleted == f.deleted && (f.deleted || m.hash == f.hash) => {
                     if !f.deleted {
                         self.same_dated(&f.path, m.hash, dated_ms(m.modified_ms, m.hash), dated_ms(f.modified_ms, f.hash));
+                    } else if f.modified_ms > m.modified_ms {
+                        // (The later of two deletions: what is put back here is to be newer than both.)
+                        self.state.deleted.insert(f.path.clone(), f.modified_ms);
+                        later = true;
                     }
                     // (Not where it was told another last: it goes by that, once that has come. It is said to be this one again;
                     // and so is a later time of what it holds.)
                     let told = self.peers.get(&on).and_then(|peer| peer.said.as_ref()).and_then(|said| said.get(&f.path));
                     if told == Some(m) || f.modified_ms >= m.modified_ms && told.is_none_or(|told| (told.deleted, told.hash) == (m.deleted, m.hash)) {
-                        self.agreed.push(if f.deleted { m.clone() } else { ConfigFile { modified_ms: f.modified_ms.max(m.modified_ms), ..m.clone() } });
+                        self.agreed.push(ConfigFile { modified_ms: f.modified_ms.max(m.modified_ms), ..m.clone() });
                     }
                 }
                 // Newer there: a deletion is taken at once, a file asked for.
@@ -1194,6 +1199,9 @@ impl Sync {
                 }
                 None => want.push(f.path.clone()),
             }
+        }
+        if later {
+            self.save_state();
         }
         // What is here and not there at all.
         for (path, m) in mine.iter().filter(|_| whole) {

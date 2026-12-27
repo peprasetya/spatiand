@@ -977,6 +977,13 @@ fn a_file_saved_again_as_it_is_asked_for_arrives() {
     replay(&[(0, 1, false)], false, &[Write { at: 0, file: 3, what: Large, beside: false }, Talk { link: 0 }, Clock { at: 0, off: -86400000 }, Write { at: 0, file: 3, what: Empty, beside: true }, Look { link: 0, side: 0 }, Write { at: 0, file: 3, what: Same, beside: false }]);
 }
 
+/// **What is put back is newer than every deletion of it that is known**: deleted at two ends, it was dated after the one of the end where it
+/// was put back, and the other's, later, deleted it again.
+#[test]
+fn a_file_deleted_at_two_ends_and_put_back_at_one_is_kept() {
+    replay(&STAR, true, &[Write { at: 1, file: 4, what: New, beside: false }, Stop { at: 1 }, Delete { at: 1, file: 4 }, RenameFolder { at: 2, from: 0, to: 1 }, Start { at: 1 }, RenameFolder { at: 1, from: 1, to: 0 }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
