@@ -1577,6 +1577,12 @@ impl Service {
         let present = state.present();
         let id = Chat::of_task(task.id);
         let mut chat = Chat::load(&id).unwrap_or_else(|| Chat { id, title: format!("Task: {}", task.text), pal: settings.pal.clone(), ..Default::default() });
+        // (Tried again after it could not be done -- hemera out of reach, every quarter of an hour --,
+        // what it was to do is there already, with no answer: written each time, it pushed the record
+        // of what it had done out of the chat.)
+        if chat.said.last().is_some_and(|s| s.role == "user" && s.text == task.task) {
+            chat.said.pop();
+        }
         // What it did the times before, the last few: a task that repeats knows its last run.
         let history: Vec<Said> = chat.said.iter().rev().take(8).rev().cloned().collect();
         let often = if task.repeat.is_empty() { String::new() } else { format!(", which you do {}", task.repeat) };
@@ -3580,5 +3586,36 @@ mod tests {
         assert_eq!(waits, [("question".to_string(), "Shall I answer the bank?".to_string()), ("report".to_string(), "post: Two new letters.".to_string())]);
         let _ = store::change_waiting(|all| all.clear());
         Chat { id: Chat::of_task(12), ..Default::default() }.forget();
+    }
+
+    /// **A task tried again and again leaves its record as it was** (2026-12-27): with hemera out of
+    /// reach it is tried every quarter of an hour, and each time what it was to do was written into
+    /// its chat once more -- which keeps its last 40 lines: ten hours of that, and nothing it had
+    /// ever done was in it.
+    #[test]
+    fn a_task_that_cannot_be_done_is_written_in_its_chat_once_however_often_it_is_tried() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let said = |role: &str, text: &str| Said { role: role.into(), text: text.into(), at: 1_760_000_000, ..Default::default() };
+        let record = vec![said("user", "Look for new letters."), said("assistant", "Two new letters.")];
+        Chat { id: Chat::of_task(13), title: "Task: post".into(), said: record.clone(), ..Chat::new() }.save().unwrap();
+        // A hemera nobody answers at.
+        let nobody = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
+        let mut ai = AiSettings::default();
+        ai.hemera = nobody;
+        ai.models.everyday = "a-small-model".into();
+        service.state.lock().unwrap().last = Some((Settings::default(), ai, None, String::new()));
+        let task = store::Reminder { id: 13, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), ..Default::default() };
+        for _ in 0..3 {
+            service.do_task(task.clone());
+            let began = Instant::now();
+            while service.state.lock().unwrap().answering.is_some() {
+                assert!(began.elapsed() < Duration::from_secs(30), "the task's turn did not end");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let kept = Chat::load(&Chat::of_task(13)).unwrap();
+        assert_eq!(kept.said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Look for new letters.", "Two new letters.", "Look for new letters."]);
+        kept.forget();
     }
 }
