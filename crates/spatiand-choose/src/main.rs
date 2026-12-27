@@ -468,17 +468,22 @@ impl Chooser {
         // Each of the folder's things: its name, where it is, whether a folder, and its size
         // where the listing said it (a remote's; this machine's is read as it is shown).
         let mut entries: Vec<(String, Place, bool, Option<u64>)> = match &self.dir {
-            Place::Local(dir) => std::fs::read_dir(dir)
-                .map(|d| {
-                    d.flatten()
-                        .filter_map(|e| {
-                            let name = e.file_name().to_string_lossy().into_owned();
-                            let path = e.path();
-                            (!name.starts_with('.')).then(|| (name, Place::Local(path.clone()), path.is_dir(), None))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            Place::Local(dir) => match std::fs::read_dir(dir) {
+                Ok(listed) => listed
+                    .flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let path = e.path();
+                        (!name.starts_with('.')).then(|| (name, Place::Local(path.clone()), path.is_dir(), None))
+                    })
+                    .collect(),
+                // Not shown as a folder with nothing in it.
+                Err(e) => {
+                    rows.push(Row::new(format!("It could not be opened: {e}")));
+                    targets.push(Target::Nothing);
+                    Vec::new()
+                }
+            },
             Place::Remote(..) => match &self.listing.state {
                 Listed::Loading => {
                     waiting = true;
@@ -1397,6 +1402,27 @@ mod tests {
         assert_eq!(c.pressed(), Some(vec![dir.join("folder/c.txt")]));
         let mut c = chooser(Ask { name: "~$budget.xlsx".into(), ..ask(Mode::Save, &dir) });
         assert_eq!(c.enter(false), Some(vec![dir.join("~$budget.xlsx")]));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("shut");
+        let shut = dir.join("folder");
+        std::fs::write(shut.join("c.txt"), b"x").unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut c = chooser(ask(Mode::Open, &shut));
+        c.build();
+        let said = |c: &Chooser| c.rows.iter().any(|row| row.label.starts_with("It could not be opened"));
+        assert!(said(&c) || std::fs::read_dir(&shut).is_ok(), "{:?}", c.rows);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // One taken away while it was on show.
+        std::fs::remove_dir_all(&shut).unwrap();
+        c.build();
+        assert!(said(&c));
+        c.go(local(dir.clone()));
+        c.build();
+        assert!(!said(&c));
     }
 
     /// The folder a program asks to begin in, by whatever bytes it is called: the chooser ended
