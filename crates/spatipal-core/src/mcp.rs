@@ -1328,7 +1328,9 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
                     all.remove(&service);
                 }
             }
-            done(format!("That did not work: {service}: {why}."), None)
+            // (What changes something may have been changed: its word of that is what did not come.)
+            let maybe = if offered.reads { String::new() } else { format!(" {}.", crate::tools::MAYBE_DONE) };
+            done(format!("That did not work: {service}: {why}.{maybe}"), None)
         }
     })
 }
@@ -2230,5 +2232,28 @@ for line in sys.stdin:
 
     fn told_of(done: &Done) -> String {
         serde_json::from_str::<Value>(&done.content).ok().and_then(|v| v["says"].as_str().map(str::to_string)).unwrap_or_else(|| done.content.clone())
+    }
+
+    /// **A change that got no answer may have been made** (2026-12-27): a mail whose service took
+    /// longer than a minute to say so was told as not sent, and was sent again when the buddy asked
+    /// for it again. What only reads is told as before.
+    #[test]
+    fn a_change_a_service_did_not_answer_is_not_told_as_not_done() {
+        let _one = files();
+        let (at, _) = serving(|_, _, m| match m["method"].as_str() {
+            Some("tools/list") => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "send", "inputSchema": {"type": "object"}}, {"name": "look", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}]}})),
+            // Done, and no answer to the question.
+            Some("tools/call") => ("200 OK", json!([])),
+            _ => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})),
+        });
+        change(&Change::Add { line: format!("post {at}") }).unwrap();
+        refresh();
+        let sent = run(&call("svc_post_send", json!({})), true).unwrap();
+        assert!(sent.content.contains("may have been done all the same"), "{}", sent.content);
+        refresh();
+        let looked = run(&call("svc_post_look", json!({})), false).unwrap();
+        assert!(looked.content.starts_with("That did not work") && !looked.content.contains("may have"), "{}", looked.content);
+        change(&Change::Remove { name: "post".into() }).unwrap();
+        refresh();
     }
 }

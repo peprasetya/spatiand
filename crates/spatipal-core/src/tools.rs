@@ -52,10 +52,15 @@ impl Room {
         (self.wake)();
         match rx.recv_timeout(Duration::from_secs(15)) {
             Ok(answer) => serde_json::from_str(&answer).unwrap_or_else(|_| json!({"error": "the room's answer was not readable"})),
-            Err(_) => json!({"error": "the room did not answer"}),
+            // (Not that nothing was done: a link that stalled brings it there a moment later.)
+            Err(_) => json!({"error": format!("the room did not answer. {MAYBE_DONE}")}),
         }
     }
 }
+
+/// What a model is told of a thing asked for that got no answer in time (2026-12-27): told only
+/// that it did not work, it did it again -- keys pressed twice, a mail sent twice.
+pub(crate) const MAYBE_DONE: &str = "It may have been done all the same: do not do it again before you have looked whether it was, or say that you do not know";
 
 /// A pal's `appearance` for the small model: without `own_pose`, a pose made part by part, which a
 /// 4B wrote wrongly five times in eight (neohorse-1:4b, 2026-11-19: a pose by name put among its
@@ -721,11 +726,17 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             // The room's messages are small: long text goes in pieces.
             let mut last = json!({});
             let mut skipped = 0;
+            let mut typed = 0;
             for piece in pieces(&text, PIECE) {
                 last = room.ask(with_window(json!({"do": "type", "text": piece})));
-                if last.get("error").is_some() {
+                if let Some(why) = last.get("error").and_then(Value::as_str) {
+                    // **What was typed before it is said** (2026-12-27): all of it was typed again.
+                    if typed > 0 {
+                        return done(format!("That did not work: {why}. The first {typed} of its {} characters were typed: do not type those again.", text.chars().count()), Some("typed a part of it".into()));
+                    }
                     break;
                 }
+                typed += piece.chars().count();
                 skipped += last.get("skipped").and_then(Value::as_u64).unwrap_or(0);
             }
             // What the room could not type at all is said, to the model and the buddy.
@@ -1575,6 +1586,29 @@ mod tests {
         let held = run_guarded(&call("type_text", json!({"text": "hello", "window": 5})), &two, read).held.unwrap();
         assert!(run_held(&held, &two).held.is_none());
         assert_eq!(typed.lock().unwrap().len(), 5);
+    }
+
+    /// **What was typed before the typing stopped is said** (2026-12-27): a long text goes in pieces,
+    /// and one that failed after the first was "did not work" -- so all of it was typed again, after
+    /// the part that was there. Nor is a room that did not answer in time one that did nothing.
+    #[test]
+    fn a_text_typed_in_part_and_a_room_that_did_not_answer_are_not_told_as_nothing_done() {
+        let pieces = std::sync::atomic::AtomicUsize::new(0);
+        let failing = room(move |what| match what["do"].as_str() {
+            Some("type") if pieces.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0 => json!({"error": "that window has gone"}),
+            Some("windows") => json!({"windows": [{"window": 3, "app": "notes", "focused": true}]}),
+            _ => json!({"window": 3}),
+        });
+        let text = "a".repeat(PIECE + 500);
+        let told = run(&call("type_text", json!({"text": text, "window": 3})), &failing);
+        assert!(told.content.starts_with("That did not work: that window has gone") && told.content.contains(&format!("The first {PIECE} of its {} characters were typed: do not type those again", PIECE + 500)), "{}", told.content);
+        assert_eq!(told.did.as_deref(), Some("typed a part of it"));
+        // A room that says nothing: it may have done it.
+        let (ask, asked) = channel::<(String, Sender<String>)>();
+        std::thread::spawn(move || asked.into_iter().for_each(drop));
+        let silent = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
+        let told = run(&call("press_keys", json!({"keys": "f5", "window": 3})), &silent);
+        assert!(told.content.contains("may have been done all the same"), "{}", told.content);
     }
 }
 
