@@ -984,6 +984,12 @@ fn a_file_deleted_at_two_ends_and_put_back_at_one_is_kept() {
     replay(&STAR, true, &[Write { at: 1, file: 4, what: New, beside: false }, Stop { at: 1 }, Delete { at: 1, file: 4 }, RenameFolder { at: 2, from: 0, to: 1 }, Start { at: 1 }, RenameFolder { at: 1, from: 1, to: 0 }]);
 }
 
+/// **A folder renamed back is kept though what is in it was dated just after another version once**, as a password sealed again is.
+#[test]
+fn a_file_dated_by_the_sync_is_not_taken_for_one_dated_on_purpose() {
+    replay(&[(0, 1, true)], true, &[Write { at: 0, file: 4, what: New, beside: false }, Clock { at: 1, off: -86400000 }, RenameFolder { at: 0, from: 0, to: 1 }, Write { at: 1, file: 6, what: New, beside: false }, RenameFolder { at: 0, from: 1, to: 0 }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {

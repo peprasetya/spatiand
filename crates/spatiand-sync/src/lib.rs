@@ -327,7 +327,7 @@ const LONG_AGO: u64 = 60_000;
 fn made_since_with_an_older_time(file: &Path, at: u64, was: Option<u64>) -> bool {
     let Ok(meta) = std::fs::metadata(file) else { return false };
     let given = changed_ms(&meta);
-    if given > LONG_AGO && !was.is_some_and(|was| given > was && given <= was + 2) {
+    if given > LONG_AGO && was.is_none_or(|was| given != was + 1) {
         return false;
     }
     made_ms(&meta).is_some_and(|made| made > at) && !dated_by_the_clock(&meta)
