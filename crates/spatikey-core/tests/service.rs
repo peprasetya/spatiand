@@ -357,6 +357,30 @@ fn setup_gives_a_code_that_recovers_the_key() {
     open(&service, conn);
 }
 
+/// A vault that is arriving -- the synchroniser sends its entries before `vault.json` -- is not made
+/// over with a second one, which would take its place on every device.
+#[test]
+fn no_vault_is_made_over_one_still_arriving() {
+    let (mac, new) = (Place::new("sender"), Place::new("arriving"));
+    let (service, _guard, _key) = ready(&mac);
+    let conn = next_conn();
+    let session = open(&service, conn);
+    let id = put(&service, conn, &session, login("GitHub", "github.com", "paulus", "hunter2"));
+    std::fs::create_dir_all(new.shared().join("entries")).unwrap();
+    std::fs::copy(mac.entry_file(&id), new.entry_file(&id)).unwrap();
+    let (there, guard) = approver(&new);
+    assert_eq!(code(ask(&there, next_conn(), Request::Setup { name: String::new() })), Code::BadRequest);
+    assert_eq!(guard.enrolls.load(SeqCst), 0, "nobody was asked for a finger");
+    assert!(!new.shared().join("vault.json").exists());
+    // Arrived.
+    std::fs::copy(mac.shared().join("vault.json"), new.shared().join("vault.json")).unwrap();
+    assert_eq!(code(ask(&there, next_conn(), Request::Setup { name: String::new() })), Code::VaultExists);
+    // Folders with nothing in them are no vault's.
+    let empty = Place::new("empty");
+    std::fs::create_dir_all(empty.shared().join("entries")).unwrap();
+    answer::<SetupAnswer>(ask(&approver(&empty).0, next_conn(), Request::Setup { name: String::new() }));
+}
+
 #[test]
 fn a_wrong_key_does_not_open_the_vault() {
     let place = Place::new("wrongkey");

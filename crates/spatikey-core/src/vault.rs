@@ -174,6 +174,13 @@ impl Vault {
         shared.join("vault.json").is_file()
     }
 
+    /// Part of a vault is in `shared`, and not what says which it is: one made elsewhere that is
+    /// still on its way here. The synchroniser sends a folder's files by name, `vault.json` last.
+    pub fn arriving(shared: &Path) -> bool {
+        !Vault::exists(shared)
+            && (shared.join("recovery.json").is_file() || ["chain", "devices", "entries"].iter().any(|dir| !json_names(&shared.join(dir)).is_empty()))
+    }
+
     /// Make a new vault (refused if one is there). Returns it and its key.
     pub fn create(shared: &Path, local: &Path, by: &str) -> Result<(Vault, VaultKey), String> {
         let key = VaultKey::random();

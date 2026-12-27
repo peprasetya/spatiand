@@ -612,16 +612,26 @@ impl Service {
 
     fn setup(&self, guard: &dyn Guard, name: &str) -> Result<Value, Refusal> {
         let exists = || refuse(Code::VaultExists, "there already is a vault: open it, or set this Mac up from the recovery code");
-        if Vault::exists(&self.shared) {
-            return Err(exists());
-        }
+        // A second vault, made while the first is still arriving, is the newer `vault.json`, which
+        // takes the first one's place on every device: nothing there would open any more.
+        let none_yet = || {
+            if Vault::exists(&self.shared) {
+                return Err(exists());
+            }
+            if Vault::arriving(&self.shared) {
+                return Err(refuse(
+                    Code::BadRequest,
+                    "a vault made on another device is still on its way here: try again once this device has been linked with that one a moment longer",
+                ));
+            }
+            Ok(())
+        };
+        none_yet()?;
         if !guard.can_touch() {
             return Err(refuse(Code::TouchIdUnavailable, "Touch ID cannot be used on this Mac now"));
         }
         let _prompt = lock(&self.prompt);
-        if Vault::exists(&self.shared) {
-            return Err(exists());
-        }
+        none_yet()?;
         // Touch ID takes the key before anything is written: a cancelled panel leaves no vault.
         let key = VaultKey::random();
         let touch = self.with_card(&ByGuard(guard), "set SpatiKey up", || guard.enroll(&key), |touch| touch.as_ref().err())?;
