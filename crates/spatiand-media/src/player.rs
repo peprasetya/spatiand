@@ -1082,6 +1082,11 @@ impl Player {
         let (target, shown) = *shared.target.lock().unwrap();
         // Just after a seek the clocks still tell the old time: until something from after it
         // has been seen or heard, the film is where it was asked to go.
+        // And until the reader has made the move -- on a server, as long as a read takes -- the
+        // sound's clock still answers for the old place, by the old number.
+        if shared.moved.load(Ordering::Relaxed) != shared.asked.load(Ordering::Relaxed) {
+            return target;
+        }
         // Sound that has nowhere to go any more keeps no time: the wall does.
         let sound = shared.sound.as_ref().filter(|s| s.alive());
         if sound.is_some() {
@@ -3404,6 +3409,51 @@ mod tests {
         assert!(at > before + 1.0, "at {at:.2} s after a second and a half of the 5.1 track from {before:.2} s");
         player.set_audio(0);
         assert_eq!(channels(&player), Some(2));
+    }
+
+    /// A film moved is where it was moved to from the moment it is asked, not once its reader has
+    /// made the move: until then the sound's clock still told the old place. A key for ten seconds
+    /// on pressed three times went on by ten, a subtitle or sound track chosen just after a move
+    /// took the film back to where it was before it, and one closed then was kept at the old place.
+    #[test]
+    fn a_film_moved_is_there_at_once() {
+        let Some(film) = made(
+            "moved",
+            "film.mkv",
+            &["-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=40", "-f", "lavfi", "-i", "sine=frequency=440:duration=40", "-map", "0", "-map", "1", "-c:v", "mpeg4", "-c:a", "flac"],
+        ) else {
+            return;
+        };
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
+        let mut player = open(&film, Heard::Unpulled);
+        let sound = player.shared.sound.clone().expect("a voice");
+        let heard = |player: &mut Player, seconds: f64| {
+            let started = Instant::now();
+            while started.elapsed().as_secs_f64() < seconds {
+                sound.pull(0.01, Instant::now());
+                player.picture();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        heard(&mut player, 1.0);
+        let before = player.position();
+        assert!(before > 0.5, "at {before:.2} s after a second");
+        // The key pressed three times, faster than the reader moves.
+        for _ in 0..3 {
+            let at = player.position();
+            player.seek(at + 10.0);
+        }
+        let at = player.position();
+        assert!((at - before - 30.0).abs() < 0.2, "at {at:.2} s, three times ten seconds on from {before:.2} s");
+        heard(&mut player, 0.5);
+        // A track chosen just after a move.
+        player.seek(5.0);
+        player.set_audio(0);
+        let at = player.position();
+        assert!((at - 5.0).abs() < 0.2, "at {at:.2} s, moved to 5 s and its sound track chosen");
+        heard(&mut player, 0.5);
+        let at = player.position();
+        assert!((5.0..6.0).contains(&at), "at {at:.2} s half a second after the move to 5 s");
     }
 
     fn landed(target: f64) -> Landed {
