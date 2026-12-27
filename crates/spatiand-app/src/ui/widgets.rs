@@ -14,6 +14,62 @@ use spatiand_render::panel::keep_in_view;
 use super::{theme, Input, Painter, Rect, Texture};
 use crate::{Gl, Key};
 
+/// The pointer over a list's rows, a grid's or a shelf's tiles: what it is on is found again every
+/// time they are drawn, for they move under a pointer that rests -- the wheel turns them, others
+/// come in above them -- and a press is on what is under it now.
+#[derive(Debug, Default)]
+struct Under {
+    /// Where the pointer is, as last told.
+    at: Option<(f32, f32)>,
+    hover: Option<usize>,
+    /// What the button went down on: its index, and its name ([`name_mark`]).
+    pressed: Option<(usize, u64)>,
+    /// The name of each of those drawn, by its index.
+    names: Vec<(usize, u64)>,
+}
+
+/// A row's or a tile's name, as a number to know it by.
+fn name_mark(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Under {
+    /// `placed` drawn, each called what `name` says: what is under the pointer now, and whether
+    /// what is pressed is still the one of its index. If it is not it is not pressed any more: let
+    /// go of, the press would choose what has come in its place.
+    fn drawn<'a>(&mut self, placed: &[(usize, Rect)], hover: impl Fn(f32, f32) -> Option<usize>, name: impl Fn(usize) -> Option<&'a str>) {
+        self.names = placed.iter().filter_map(|&(index, _)| Some((index, name_mark(name(index)?)))).collect();
+        self.hover = self.at.and_then(|(x, y)| hover(x, y));
+        self.pressed = self.pressed.filter(|&(index, mark)| name(index).is_some_and(|n| name_mark(n) == mark));
+    }
+
+    fn moved(&mut self, at: (f32, f32), hover: Option<usize>) {
+        self.at = Some(at);
+        self.hover = hover;
+    }
+
+    fn left(&mut self) {
+        self.at = None;
+        self.hover = None;
+        self.pressed = None;
+    }
+
+    /// The button gone down: on this one, if it is on one.
+    fn press(&mut self) -> Option<usize> {
+        self.pressed = self.names.iter().find(|(index, _)| Some(*index) == self.hover).copied();
+        self.hover
+    }
+
+    /// The button let go of: what was pressed, if it is on it still.
+    fn released(&mut self) -> Option<usize> {
+        let (index, _) = self.pressed.take()?;
+        (self.hover == Some(index)).then_some(index)
+    }
+}
+
 // --- list ---
 
 /// One line of a list: the room's own row (`crates/spatiand/src/menu.rs`).
@@ -66,8 +122,7 @@ pub struct List {
     /// Where each row drawn last frame is, by its index.
     placed: Vec<(usize, Rect)>,
     headings: Vec<bool>,
-    hover: Option<usize>,
-    pressed: Option<usize>,
+    under: Under,
     /// Wheel movement not yet enough to move a row.
     wheel: f32,
     /// The pointer is somewhere in the list, on a row or not (a heading, the gap between two).
@@ -88,7 +143,7 @@ impl List {
 
     /// The row under the pointer, as last told.
     pub fn hovered(&self) -> Option<usize> {
-        self.hover
+        self.under.hover
     }
 
     /// Where a row was drawn last, if it was on show: for what is drawn beside it (a menu's
@@ -114,13 +169,15 @@ impl List {
         } else {
             self.first = keep_in_view(self.first, self.cursor, visible, rows.len());
         }
-        self.placed.clear();
         let scrolls = rows.len() > visible;
         let width = rect.w - if scrolls { theme::SCROLL_WIDTH + 12.0 } else { 0.0 };
-        for (slot, index) in (self.first..self.first + visible).enumerate() {
+        self.placed = (self.first..self.first + visible).enumerate().map(|(slot, index)| (index, Rect::new(rect.x, rect.y + slot as f32 * per_row, width, theme::ROW_HEIGHT))).collect();
+        let mut under = std::mem::take(&mut self.under);
+        under.drawn(&self.placed, |x, y| self.row_at(x, y), |index| rows.get(index).map(|row| row.label.as_str()));
+        self.under = under;
+        self.over = self.under.at.map_or(self.over, |(x, y)| rect.contains(x, y));
+        for &(index, at) in &self.placed {
             let row = &rows[index];
-            let at = Rect::new(rect.x, rect.y + slot as f32 * per_row, width, theme::ROW_HEIGHT);
-            self.placed.push((index, at));
             let text = Rect { x: at.x + theme::ROW_INSET, w: at.w - theme::ROW_INSET * 2.0, ..at };
             if row.heading {
                 // Sitting low in its row, so it reads as belonging to what is under it.
@@ -132,7 +189,7 @@ impl List {
             if selected {
                 let wash = if self.focused { theme::selected() } else { theme::selected_away() };
                 p.fill(gl, at, theme::ROW_RADIUS, wash);
-            } else if self.hover == Some(index) {
+            } else if self.under.hover == Some(index) {
                 p.fill(gl, at, theme::ROW_RADIUS, theme::hover());
             }
             let mut label = text;
@@ -207,30 +264,23 @@ impl List {
     pub fn input(&mut self, input: &Input) -> Option<usize> {
         match input {
             Input::Pointer { x, y } => {
-                self.hover = self.row_at(*x, *y);
+                self.under.moved((*x, *y), self.row_at(*x, *y));
                 self.over = self.area.contains(*x, *y);
             }
             Input::PointerLeft => {
-                self.hover = None;
-                self.pressed = None;
+                self.under.left();
                 self.over = false;
             }
             Input::Press { pressed: true, .. } => {
-                self.pressed = self.hover;
-                if let Some(row) = self.hover {
+                if let Some(row) = self.under.press() {
                     self.cursor = row;
                 }
             }
             // Chosen on letting go over the row that was pressed, like a button anywhere.
-            Input::Press { pressed: false, .. } => {
-                let pressed = self.pressed.take();
-                if pressed.is_some() && pressed == self.hover {
-                    return pressed;
-                }
-            }
+            Input::Press { pressed: false, .. } => return self.under.released(),
             // Anywhere in the list: over a heading or between two rows it turns as well (it
             // did not, which in a side list with headings was every few tries).
-            Input::Scroll { dy, .. } if self.over || self.hover.is_some() || self.focused => {
+            Input::Scroll { dy, .. } if self.over || self.under.hover.is_some() || self.focused => {
                 self.wheel += dy;
                 let per_row = theme::ROW_HEIGHT + theme::ROW_GAP;
                 let rows = (self.wheel / per_row).trunc();
@@ -266,6 +316,94 @@ impl List {
             _ => {}
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+    use crate::Modifiers;
+
+    pub(super) fn painter() -> Option<(Gl, Painter)> {
+        let made = Gl::new().ok().and_then(|gl| Painter::new(&gl).ok().map(|p| (gl, p)));
+        if made.is_none() {
+            eprintln!("no GL on this machine: not tried");
+        }
+        made
+    }
+
+    fn press(pressed: bool) -> Input {
+        Input::Press { pressed, modifiers: Modifiers::default() }
+    }
+
+    fn rows(from: usize, to: usize) -> Vec<Row> {
+        (from..to).map(|n| Row::new(format!("file {n}"))).collect()
+    }
+
+    const ALL: Rect = Rect::new(0.0, 0.0, 600.0, 400.0);
+
+    /// The wheel turned under a pointer that rests: the row pressed is the one there now. It was
+    /// the row that had been there, by now out of sight.
+    #[test]
+    fn a_press_after_the_wheel_is_on_the_row_there_now() {
+        let Some((gl, mut p)) = painter() else { return };
+        p.begin(&gl, (600, 400), 1.0, theme::ground());
+        let rows = rows(0, 100);
+        let mut list = List { roams: true, ..List::default() };
+        list.draw(&mut p, &gl, ALL, &rows);
+        list.input(&Input::Pointer { x: 100.0, y: 80.0 });
+        let at = list.hovered().unwrap();
+        list.input(&Input::Scroll { dx: 0.0, dy: (theme::ROW_HEIGHT + theme::ROW_GAP) * 20.0 });
+        list.draw(&mut p, &gl, ALL, &rows);
+        assert_eq!(list.row_under(100.0, 80.0), Some(at + 20));
+        list.input(&press(true));
+        assert_eq!(list.cursor, at + 20);
+        assert_eq!(list.input(&press(false)), Some(at + 20));
+
+        // A grid's tiles and a shelf's, the same.
+        let tiles: Vec<Tile> = (0..200).map(|n| Tile { title: format!("film {n}"), ..Tile::default() }).collect();
+        let mut grid = Grid::default();
+        grid.draw(&mut p, &gl, ALL, &tiles);
+        grid.input(&Input::Pointer { x: 100.0, y: 80.0 });
+        grid.input(&Input::Scroll { dx: 0.0, dy: 4000.0 });
+        grid.draw(&mut p, &gl, ALL, &tiles);
+        grid.input(&press(true));
+        let chosen = grid.input(&press(false)).unwrap();
+        assert!(grid.in_view().contains(&chosen), "{chosen} of {:?}", grid.in_view());
+        let mut strip = Strip::default();
+        strip.draw(&mut p, &gl, ALL, &tiles, 200.0);
+        strip.input(&Input::Pointer { x: 100.0, y: 80.0 });
+        strip.input(&Input::Scroll { dx: 0.0, dy: 2000.0 });
+        strip.draw(&mut p, &gl, ALL, &tiles, 200.0);
+        strip.input(&press(true));
+        let chosen = strip.input(&press(false)).unwrap();
+        assert!(strip.in_view().contains(&chosen), "{chosen} of {:?}", strip.in_view());
+    }
+
+    /// Rows that come in above a row being pressed: what is let go of is another row, and neither
+    /// is chosen.
+    #[test]
+    fn a_row_that_moved_from_under_a_press_is_not_the_one_that_came_there() {
+        let Some((gl, mut p)) = painter() else { return };
+        p.begin(&gl, (600, 400), 1.0, theme::ground());
+        let mut list = List::default();
+        list.draw(&mut p, &gl, ALL, &rows(3, 20));
+        list.input(&Input::Pointer { x: 100.0, y: 80.0 });
+        list.input(&press(true));
+        list.draw(&mut p, &gl, ALL, &rows(0, 20));
+        assert_eq!(list.input(&press(false)), None);
+        // What changes beside its name -- how far a copy has come -- lets it be.
+        list.input(&press(true));
+        let changed: Vec<Row> = rows(0, 20).into_iter().map(|row| Row { trailing: Some("40 %".into()), ..row }).collect();
+        list.draw(&mut p, &gl, ALL, &changed);
+        assert_eq!(list.input(&press(false)), list.row_under(100.0, 80.0));
+        let tiles = |from: usize| -> Vec<Tile> { (from..60).map(|n| Tile { title: format!("film {n}"), ..Tile::default() }).collect() };
+        let mut grid = Grid::default();
+        grid.draw(&mut p, &gl, ALL, &tiles(3));
+        grid.input(&Input::Pointer { x: 100.0, y: 80.0 });
+        grid.input(&press(true));
+        grid.draw(&mut p, &gl, ALL, &tiles(0));
+        assert_eq!(grid.input(&press(false)), None);
     }
 }
 
@@ -360,8 +498,7 @@ pub struct Grid {
     row_height: f32,
     total: usize,
     placed: Vec<(usize, Rect)>,
-    hover: Option<usize>,
-    pressed: Option<usize>,
+    under: Under,
 }
 
 const CAPTION: f32 = theme::ROW_EM * 0.72;
@@ -469,8 +606,7 @@ impl Grid {
         self.scroll = self.scroll.clamp(0.0, (content - rect.h).max(0.0));
 
         self.placed.clear();
-        p.clip(gl, rect);
-        for (index, tile) in tiles.iter().enumerate() {
+        for index in 0..tiles.len() {
             let (column, row) = (index % self.columns, index / self.columns);
             let cell = Rect::new(
                 rect.x + edge + column as f32 * (width + gap),
@@ -482,7 +618,13 @@ impl Grid {
                 continue;
             }
             self.placed.push((index, cell));
-            draw_tile(p, gl, cell, picture, tile, index == self.cursor, self.focused, self.hover == Some(index));
+        }
+        let mut under = std::mem::take(&mut self.under);
+        under.drawn(&self.placed, |x, y| self.tile_at(x, y), |index| tiles.get(index).map(|tile| tile.title.as_str()));
+        self.under = under;
+        p.clip(gl, rect);
+        for &(index, cell) in &self.placed {
+            draw_tile(p, gl, cell, picture, &tiles[index], index == self.cursor, self.focused, self.under.hover == Some(index));
         }
         p.unclip(gl);
         if content > rect.h {
@@ -520,24 +662,15 @@ impl Grid {
     pub fn input(&mut self, input: &Input) -> Option<usize> {
         let columns = self.columns.max(1) as isize;
         match input {
-            Input::Pointer { x, y } => self.hover = self.tile_at(*x, *y),
-            Input::PointerLeft => {
-                self.hover = None;
-                self.pressed = None;
-            }
+            Input::Pointer { x, y } => self.under.moved((*x, *y), self.tile_at(*x, *y)),
+            Input::PointerLeft => self.under.left(),
             Input::Press { pressed: true, .. } => {
-                self.pressed = self.hover;
-                if let Some(tile) = self.hover {
+                if let Some(tile) = self.under.press() {
                     self.cursor = tile;
                 }
             }
-            Input::Press { pressed: false, .. } => {
-                let pressed = self.pressed.take();
-                if pressed.is_some() && pressed == self.hover {
-                    return pressed;
-                }
-            }
-            Input::Scroll { dy, .. } if self.hover.is_some() || self.focused => {
+            Input::Press { pressed: false, .. } => return self.under.released(),
+            Input::Scroll { dy, .. } if self.under.hover.is_some() || self.focused => {
                 let rows = self.total.div_ceil(self.columns.max(1)) as f32;
                 let most = (rows * self.row_height - theme::TILE_GAP + 20.0 - self.area.h).max(0.0);
                 self.scroll = (self.scroll + dy).clamp(0.0, most);
@@ -590,8 +723,7 @@ pub struct Strip {
     area: Rect,
     total: usize,
     placed: Vec<(usize, Rect)>,
-    hover: Option<usize>,
-    pressed: Option<usize>,
+    under: Under,
 }
 
 impl Strip {
@@ -631,41 +763,42 @@ impl Strip {
         }
         self.scroll = self.scroll.clamp(0.0, (content - rect.w).max(0.0));
         self.placed.clear();
-        p.clip(gl, rect);
-        for (index, tile) in tiles.iter().enumerate() {
+        for index in 0..tiles.len() {
             let cell = Rect::new(rect.x + edge + index as f32 * step - self.scroll, rect.y + edge, width, picture + CAPTION_ROOM);
             if cell.right() < rect.x || cell.x > rect.right() {
                 continue;
             }
             self.placed.push((index, cell));
-            draw_tile(p, gl, cell, picture, tile, index == self.cursor, self.focused, self.hover == Some(index));
+        }
+        let mut under = std::mem::take(&mut self.under);
+        under.drawn(&self.placed, |x, y| self.tile_at(x, y), |index| tiles.get(index).map(|tile| tile.title.as_str()));
+        self.under = under;
+        p.clip(gl, rect);
+        for &(index, cell) in &self.placed {
+            draw_tile(p, gl, cell, picture, &tiles[index], index == self.cursor, self.focused, self.under.hover == Some(index));
         }
         p.unclip(gl);
+    }
+
+    fn tile_at(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.area.contains(x, y) {
+            return None;
+        }
+        self.placed.iter().find(|(_, rect)| rect.contains(x, y)).map(|(index, _)| *index)
     }
 
     /// Returns the tile chosen, if this chose one.
     pub fn input(&mut self, input: &Input) -> Option<usize> {
         match input {
-            Input::Pointer { x, y } => {
-                self.hover = self.area.contains(*x, *y).then(|| self.placed.iter().find(|(_, r)| r.contains(*x, *y)).map(|(i, _)| *i)).flatten()
-            }
-            Input::PointerLeft => {
-                self.hover = None;
-                self.pressed = None;
-            }
+            Input::Pointer { x, y } => self.under.moved((*x, *y), self.tile_at(*x, *y)),
+            Input::PointerLeft => self.under.left(),
             Input::Press { pressed: true, .. } => {
-                self.pressed = self.hover;
-                if let Some(tile) = self.hover {
+                if let Some(tile) = self.under.press() {
                     self.cursor = tile;
                 }
             }
-            Input::Press { pressed: false, .. } => {
-                let pressed = self.pressed.take();
-                if pressed.is_some() && pressed == self.hover {
-                    return pressed;
-                }
-            }
-            Input::Scroll { dx, dy } if self.hover.is_some() => {
+            Input::Press { pressed: false, .. } => return self.under.released(),
+            Input::Scroll { dx, dy } if self.under.hover.is_some() => {
                 // A wheel has one direction and a shelf has one too.
                 self.scroll = (self.scroll + dx + dy).max(0.0);
                 self.cursor = self.placed.iter().map(|(i, _)| *i).min().unwrap_or(self.cursor).max(self.cursor.min(self.placed.iter().map(|(i, _)| *i).max().unwrap_or(0)));
