@@ -692,7 +692,12 @@ impl Sound {
     /// stopping, a seek) are rung by [`Sound::clear`] and [`Sound::stop`], which come with them.
     pub(crate) fn offer_waiting(&self, block: &Block, mut given_up: impl FnMut() -> bool) {
         let bell = self.voice().bell.clone();
-        bell.wait_while(|| !self.offer(block) && !given_up());
+        // Asked first: the room a seek makes is not for a block of before it.
+        bell.wait_while(|| !given_up() && !self.offer(block));
+        // Given up on in the moment between that and the offer: all that waits is as old.
+        if given_up() {
+            *self.voice().waiting.lock().unwrap() = Waiting::default();
+        }
     }
 
     pub(crate) fn clear(&self) {
@@ -1004,6 +1009,27 @@ mod tests {
         bus.mix(&mut out, 4, Instant::now(), &mut Vec::new());
         // FL, FR, FC and LFE are the device's four, by the names the twelve give them.
         assert!(out.iter().all(|&v| (v - 0.5).abs() < 1e-6), "{:?}", &out[..8]);
+    }
+
+    /// A block waiting for room as the film is moved is let go of, and not put into the room the
+    /// move made: up to a tenth of a second of the old place was heard at the new one, at every
+    /// move of a film being heard, whose decoder always waits so.
+    #[test]
+    fn a_block_waiting_as_the_film_is_moved_is_not_heard_after_it() {
+        use std::sync::Arc;
+        let sound = Arc::new(Sound::unpulled(2));
+        let block = |serial| Block { samples: vec![0.1; 48_000], channels: 2, time: 0.0, serial };
+        assert!(sound.offer(&block(0)));
+        let moved = Arc::new(AtomicBool::new(false));
+        let (decoder, given_up) = (sound.clone(), moved.clone());
+        let waits = std::thread::spawn(move || decoder.offer_waiting(&block(0), || given_up.load(Ordering::SeqCst)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waits.is_finished(), "there was room for it");
+        // As the reader moves: the number first, then what waits is thrown away.
+        moved.store(true, Ordering::SeqCst);
+        sound.clear();
+        waits.join().unwrap();
+        assert!(sound.empty(), "a block of before the move waits to be heard after it");
     }
 
     /// An output's writer writes on the clock only while a voice has sound to give: not before
