@@ -1010,6 +1010,12 @@ fn a_file_left_empty_as_the_power_went_empties_no_other() {
     replay(&[(0, 1, false)], true, &[Write { at: 0, file: 5, what: New, beside: true }, Write { at: 1, file: 5, what: Same, beside: false }, Write { at: 0, file: 0, what: New, beside: false }, Kill { at: 0, emptied: Some(5) }]);
 }
 
+/// **Nor where the clock was behind as it was saved there last**: its own time is what is remembered of it, and not only the latest.
+#[test]
+fn a_file_left_empty_as_the_power_went_with_the_clock_behind_empties_no_other() {
+    replay(&[(0, 1, false)], true, &[Write { at: 1, file: 2, what: New, beside: false }, Clock { at: 0, off: -3600000 }, Write { at: 0, file: 2, what: Same, beside: true }, Kill { at: 0, emptied: Some(2) }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {

@@ -728,8 +728,8 @@ impl Sync {
         }
         let now = now_ms();
         let ahead = |(path, (_, at, h)): (&String, &(u64, u64, u64))| {
-            let at = latest(self.dated.get(path).copied(), *h, *at);
-            at > now && self.state.seen.get(path).is_none_or(|(_, was, then)| (*was, *then) != (*h, at))
+            let seen = (*at, *h, latest(self.dated.get(path).copied(), *h, *at));
+            seen.2 > now && self.state.seen.get(path) != Some(&seen)
         };
         if changed || self.hashes.iter().any(ahead) {
             self.save_state();
