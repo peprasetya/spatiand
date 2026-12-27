@@ -557,7 +557,8 @@ impl Sync {
     ///
     /// **Written here since the version that was here before, by a clock behind the one that that version is from**, it is
     /// the newer all the same, and dated so: by its own time it was the older, and the other end's copy of the
-    /// version before took its place -- what a person had written last was gone, with no word of it.
+    /// version before took its place -- what a person had written last was gone, with no word of it. So is one put over it, with
+    /// the time that it had elsewhere (but [`LONG_AGO`]).
     fn version_of(&mut self, path: &str, full: &Path, meta: &std::fs::Metadata) -> Option<(u64, u64)> {
         let modified = changed_ms(meta);
         let live = self.hashes.get(path).copied();
@@ -577,12 +578,10 @@ impl Sync {
         let modified = match before {
             Some((had, was)) => {
                 let at = latest(self.dated.remove(path), was, had);
-                // (Another put over it, with a time before its: `made_since_with_an_older_time` has which are not to be the newer.)
-                let put_over = modified < had && modified > LONG_AGO;
                 if h == was {
                     self.same_dated(path, h, modified, at);
                     modified
-                } else if (modified, h) < (at, was) && (live.is_some() || modified < at) && (put_over || dated_by_the_clock(meta)) {
+                } else if (modified, h) < (at, was) && (live.is_some() || modified < at) && modified > LONG_AGO {
                     date_after(full, at).unwrap_or(modified)
                 } else {
                     modified

@@ -957,6 +957,13 @@ fn what_is_done_while_no_program_runs_is_the_newer() {
     replay(&pair, true, &[Write { at: 0, file: 1, what: New, beside: false }, Write { at: 0, file: 3, what: New, beside: true }, Stop { at: 0 }, Rename { at: 0, from: 1, to: 3 }]);
 }
 
+/// **A file put over one that was saved again elsewhere since is the newer too**, though its own time is between the two.
+#[test]
+fn a_file_put_over_one_saved_again_elsewhere_is_kept() {
+    replay(&[(0, 1, false)], true, &[Write { at: 1, file: 4, what: New, beside: false }, Write { at: 1, file: 0, what: Empty, beside: true }, Write { at: 1, file: 4, what: Same, beside: false }, Rename { at: 0, from: 0, to: 4 }]);
+    replay(&STAR, true, &[Write { at: 0, file: 3, what: New, beside: true }, Write { at: 2, file: 6, what: New, beside: true }, Write { at: 1, file: 3, what: Same, beside: true }, Rename { at: 2, from: 6, to: 3 }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
