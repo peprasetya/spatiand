@@ -89,6 +89,11 @@ pub struct Board {
     /// The last thing announced to the hosts, so that hearing it back is an echo rather than a
     /// new copy. Without this one copy circulates for as long as anyone is watching.
     announced: Option<Held>,
+    /// How many copies were made here, and which of them was announced last. Two copies of text
+    /// offer the same forms, and one that its application is slow to hand over is read after the
+    /// next.
+    copies: u64,
+    announced_copy: u64,
     /// A copy made here that has not been announced yet.
     ///
     /// Announcing waits one turn, because the compositor calls the handler *before* it stores
@@ -115,8 +120,8 @@ pub struct Board {
 
 /// Something a reader thread finished.
 enum Note {
-    /// A copy made here is ready to be announced.
-    Copied(Held),
+    /// A copy made here is ready to be announced: which, and what it is.
+    Copied(u64, Held),
     /// An answer to a host's paste.
     Answer(Say),
 }
@@ -166,7 +171,27 @@ impl Board {
         });
         self.held = None;
         self.copier = None;
+        self.copies += 1;
         self.pending = Some(mime_types);
+    }
+
+    /// Copy number `copy` has been read: what to tell the hosts, unless it has been replaced since,
+    /// by a host's or by a newer one here.
+    fn read(&mut self, copy: u64, held: Held) -> Option<Say> {
+        if copy != self.copies || !self.copied_here_is(&held) {
+            return None;
+        }
+        self.announced = Some(held.clone());
+        self.announced_copy = copy;
+        Some(Say::Everyone {
+            except: None,
+            what: Wire::Offer { mime_types: held.mime_types, text: held.text, bytes: held.bytes },
+        })
+    }
+
+    /// What was announced, if it is the copy made here that is on the clipboard now.
+    fn announced_now(&self) -> Option<&Held> {
+        self.announced.as_ref().filter(|held| self.announced_copy == self.copies && self.copied_here_is(held))
     }
 
     /// The application that made the copy just told of.
@@ -187,7 +212,7 @@ impl Board {
             return None;
         }
         self.copier = None;
-        let was = self.announced.as_ref().filter(|held| matches!(self.owner, Some(Owner::Here(_))) && self.copied_here_is(held))?;
+        let was = self.announced_now().filter(|_| matches!(self.owner, Some(Owner::Here(_))))?;
         if was.mime_types.iter().any(|m| m.eq_ignore_ascii_case(clipboard::PASSWORD_HINT)) {
             return None;
         }
@@ -534,7 +559,7 @@ impl Board {
         let held = match self.owner.as_ref() {
             Some(Owner::Host(_) | Owner::Kept) => self.held.as_ref(),
             // One still being read is announced to everyone when it has been.
-            Some(_) => self.announced.as_ref().filter(|held| self.copied_here_is(held)),
+            Some(_) => self.announced_now(),
             None => None,
         };
         let Some(held) = held else { return Vec::new() };
@@ -556,27 +581,16 @@ impl Board {
         loop_handle: &smithay::reexports::calloop::LoopHandle<'static, crate::Runtime>,
     ) -> Vec<Say> {
         let mut out = Vec::new();
+        let mut read = Vec::new();
         if let Some((_, notes)) = &self.notes {
             while let Ok(note) = notes.try_recv() {
                 match note {
-                    Note::Copied(held) => {
-                        if !self.copied_here_is(&held) {
-                            continue;
-                        }
-                        self.announced = Some(held.clone());
-                        out.push(Say::Everyone {
-                            except: None,
-                            what: Wire::Offer {
-                                mime_types: held.mime_types,
-                                text: held.text,
-                                bytes: held.bytes,
-                            },
-                        });
-                    }
+                    Note::Copied(copy, held) => read.push((copy, held)),
                     Note::Answer(say) => out.push(say),
                 }
             }
         }
+        out.extend(read.into_iter().filter_map(|(copy, held)| self.read(copy, held)));
         out.extend(self.expire());
 
         if let Some(mime_types) = self.pending.take() {
@@ -589,6 +603,7 @@ impl Board {
             };
             if let Some((told, _)) = &self.notes {
                 let told = told.clone();
+                let copy = self.copies;
                 // The announcement waits for the text, on a thread, so that a paste on the far
                 // end is instant rather than a round trip that had already been made.
                 std::thread::Builder::new()
@@ -602,11 +617,10 @@ impl Board {
                             "clipboard: copied here as {}; telling the hosts",
                             mime_types.join(", ")
                         );
-                        let _ = told.send(Note::Copied(Held {
-                            mime_types,
-                            bytes: text.as_ref().map_or(0, |t| t.len() as u32),
-                            text,
-                        }));
+                        let _ = told.send(Note::Copied(
+                            copy,
+                            Held { mime_types, bytes: text.as_ref().map_or(0, |t| t.len() as u32), text },
+                        ));
                     })
                     .ok();
             }
@@ -1065,7 +1079,7 @@ mod tests {
         board.copied_here(held.mime_types.clone(), true, None);
         assert_eq!(board.came(&away(&["study"])), vec![], "not read yet: announced to all when it is");
         board.came(&away(&["study", "workshop"]));
-        board.announced = Some(held.clone());
+        board.read(1, held.clone());
         assert_eq!(board.came(&away(&["study"])), vec![offer("workshop", &held)]);
         assert_eq!(board.came(&away(&["study"])), vec![], "once");
         // What a host holds is offered to another that comes, and not to itself.
@@ -1077,6 +1091,21 @@ mod tests {
         board.came(&away(&["study"]));
         board.host_left("workshop");
         assert_eq!(board.came(&[]), vec![]);
+    }
+
+    #[test]
+    fn a_copy_that_was_slow_to_be_read_does_not_replace_the_one_after_it() {
+        let text = |text: &str| Held { mime_types: vec!["text/plain".into()], text: Some(text.into()), bytes: text.len() as u32 };
+        let mut board = Board::new();
+        // Text copied in an application that is busy, and text copied in another meanwhile.
+        board.copied_here(vec!["text/plain".into()], true, None);
+        board.copied_here(vec!["text/plain".into()], true, None);
+        assert!(board.read(2, text("the second")).is_some());
+        assert_eq!(board.read(1, text("the first")), None, "the hosts were told of the older one");
+        assert_eq!(board.announced_now(), Some(&text("the second")));
+        // And one not read yet is not taken for the one before it.
+        board.copied_here(vec!["text/plain".into()], true, None);
+        assert_eq!(board.announced_now(), None);
     }
 
     #[test]
