@@ -187,6 +187,9 @@ pub struct Sync {
     unsettled: Vec<String>,
     /// This one's number among this process's ([`Sync::scratch`]).
     slot: u32,
+    /// This end stands for one whose disk does not tell `Mira` from `mira`, as a Mac's.
+    #[cfg(test)]
+    ignores_case: bool,
 }
 
 /// **The one `Sync` of this program's settings**, on the usual folders, opened the first time it is
@@ -391,7 +394,7 @@ impl Sync {
             slots.insert(free);
             free
         };
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), dated: BTreeMap::new(), before, remembered: std::time::Instant::now(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot }
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), dated: BTreeMap::new(), before, remembered: std::time::Instant::now(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot, #[cfg(test)] ignores_case: false }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -424,6 +427,45 @@ impl Sync {
     /// The shared folder that it keeps.
     pub fn folder(&self) -> &Path {
         &self.shared
+    }
+
+    /// Where a file of the settings is on this disk.
+    fn place(&self, rel: &Path) -> PathBuf {
+        #[cfg(test)]
+        if self.ignores_case {
+            return rel.components().fold(self.shared.clone(), |dir, name| {
+                let same = |there: &std::ffi::OsString| there.to_string_lossy().eq_ignore_ascii_case(&name.as_os_str().to_string_lossy());
+                let there = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.file_name()).find(same);
+                dir.join(there.unwrap_or_else(|| name.as_os_str().to_os_string()))
+            });
+        }
+        self.shared.join(rel)
+    }
+
+    /// Whether this is there by this very name: a disk may take `Mira` for `mira` (a Mac's), and what is asked for by the one is the other's.
+    fn by_its_name(&self, rel: &Path) -> bool {
+        rel.ancestors().filter(|part| *part != Path::new("")).all(|part| {
+            // (A folder that cannot be listed is taken at its word.)
+            let there = std::fs::read_dir(self.place(part.parent().unwrap_or(part)));
+            there.map_or(true, |mut there| there.any(|entry| entry.is_ok_and(|entry| Some(entry.file_name().as_os_str()) == part.file_name())))
+        })
+    }
+
+    /// Where a file that comes is put, its folders made. One of them that is there by another name, `mira` for `Mira`, and has nothing of the
+    /// settings' in it any more is given this one: what was put in it was found by the old name, which had been deleted, and that undid it at every end.
+    fn make_place(&self, rel: &Path) -> PathBuf {
+        let folder = rel.parent().unwrap_or(rel);
+        let folders: Vec<&Path> = folder.ancestors().filter(|part| *part != Path::new("")).collect();
+        for named in folders.into_iter().rev().filter(|named| self.place(named).is_dir() && !self.by_its_name(named)) {
+            let within = named.parent().unwrap_or(named);
+            let same = |name: &std::ffi::OsString| Some(name.to_string_lossy().to_lowercase()) == named.file_name().map(|name| name.to_string_lossy().to_lowercase());
+            let other = std::fs::read_dir(self.place(within)).into_iter().flatten().flatten().map(|entry| entry.file_name()).find(same);
+            if let Some(other) = other.filter(|other| !self.state.known.iter().any(|path| Path::new(path).starts_with(within.join(other)))) {
+                let _ = std::fs::rename(self.place(within).join(other), self.place(within).join(named.file_name().unwrap_or_default()));
+            }
+        }
+        let _ = std::fs::create_dir_all(self.place(folder));
+        self.place(rel)
     }
 
     /// The usual folders.
@@ -615,7 +657,7 @@ impl Sync {
     /// watched, it is known when each went ([`watched::Watched::went`]), and the folder there now may be another, unchanged for
     /// longer. While no program was there to watch, the folder's time is all there is.
     fn gone_since(&self, path: &str) -> u64 {
-        let file = self.shared.join(path);
+        let file = self.place(Path::new(path));
         let folder = file.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.shared)).find_map(|folder| std::fs::metadata(folder).ok());
         let told = self.watched.as_ref().and_then(|watched| watched.went(Path::new(path)));
         told.unwrap_or_else(|| folder.map_or(u64::MAX, |meta| changed_ms(&meta))).min(now_ms())
@@ -657,7 +699,7 @@ impl Sync {
                 // **Here again since it was deleted, with the time that it had before**: a folder renamed and
                 // renamed back, a file taken out of the trash. It is newer than its deletion, and dated so: every other
                 // end remembers the deletion, and by the older time it was deleted here again.
-                let file = self.shared.join(back);
+                let file = self.place(Path::new(back));
                 if version.0 < at && !made_since_with_an_older_time(&file, at, self.was.get(back).copied()) {
                     if let Some(now) = date_after(&file, at) {
                         version.0 = now;
@@ -845,7 +887,7 @@ impl Sync {
         if let Some(at) = self.state.deleted.get(path) {
             return Some(ConfigSync::File { path: path.to_string(), modified_ms: *at, bytes: None });
         }
-        let full = self.shared.join(&rel);
+        let full = self.place(&rel);
         let meta = std::fs::metadata(&full).ok()?;
         // (Looked at as it is now, by the rule for what was written since: the time that it is sent with is the one it will be said with.)
         let (modified_ms, holds) = self.version_of(path, &full, &meta)?;
@@ -863,9 +905,9 @@ impl Sync {
     /// at or after `modified_ms`: kept, not overwritten by the other end's copy, which is older.
     /// (It is said by the whole manifest, which the other end answers with its copy.)
     fn kept_off_the_list(&self, rel: &Path, modified_ms: u64) -> bool {
-        std::fs::metadata(self.shared.join(rel))
+        std::fs::metadata(self.place(rel))
             .ok()
-            .filter(|meta| meta.is_file())
+            .filter(|meta| meta.is_file() && self.by_its_name(rel))
             .is_some_and(|meta| changed_ms(&meta) >= modified_ms)
     }
 
@@ -913,7 +955,7 @@ impl Sync {
         if total > LARGEST {
             return Vec::new();
         }
-        let full = self.shared.join(&rel);
+        let full = self.place(&rel);
         let its = (on, path.clone());
         let same = |c: &Arriving| (c.modified_ms, c.hash, c.total) == (modified_ms, hash, total);
         // A piece of this version already here (sent twice: asked for, and offered as well).
@@ -934,9 +976,7 @@ impl Sync {
             }
             // (Another version that was arriving on this link: its other end has this one now.)
             self.not_arriving(&its);
-            if let Some(parent) = full.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
+            let full = self.make_place(&rel);
             let at = self.scratch(&full, "part");
             if std::fs::write(&at, b"").is_err() {
                 self.unsettled.push(path);
@@ -1127,7 +1167,7 @@ impl Sync {
             ConfigSync::More { path, modified_ms, hash, offset } => {
                 // The next piece, of the version asked for, if it is still the one here.
                 let Some(rel) = safe(&path) else { return Vec::new() };
-                let full = self.shared.join(&rel);
+                let full = self.place(&rel);
                 let Ok(meta) = std::fs::metadata(&full) else { return Vec::new() };
                 let at = changed_ms(&meta);
                 if offset >= meta.len() || self.hash_of(&path, &full, meta.len(), at) != Some(hash) || self.said_of(&path, at, hash) != modified_ms {
@@ -1183,7 +1223,7 @@ impl Sync {
                     // (The other end has it empty, of the same moment. One built before `newer` had its rule for that takes
                     // the whole one only if it is later: it is dated so.)
                     if !m.deleted && !f.deleted && f.hash == hash(b"") && f.modified_ms == m.modified_ms {
-                        let _ = date_after(&self.shared.join(&f.path), m.modified_ms);
+                        let _ = date_after(&self.place(Path::new(&f.path)), m.modified_ms);
                     }
                     match self.file_message(&f.path) {
                         Some(message) => replies.push(message),
@@ -1234,10 +1274,7 @@ impl Sync {
                 if bytes.len() as u64 > LARGEST {
                     return Vec::new();
                 }
-                let full = self.shared.join(&rel);
-                if let Some(parent) = full.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
+                let full = self.make_place(&rel);
                 let scratch = self.scratch(&full, "new");
                 // (What is said of it here is to be what was said there.)
                 let (holds, its) = (incoming.hash, dated_ms(modified_ms, incoming.hash));
@@ -1334,7 +1371,7 @@ impl Sync {
                 continue;
             }
             let Some(rel) = safe(&k.path) else { continue };
-            let full = self.shared.join(rel);
+            let full = self.place(&rel);
             if full.exists() {
                 continue;
             }
@@ -1359,8 +1396,8 @@ impl Sync {
     /// in, is not remembered as deleted -- the next look would find it here again, for one that somebody put back.
     fn delete(&mut self, path: &str, at: u64) -> bool {
         if let Some(rel) = safe(path) {
-            let file = self.shared.join(rel);
-            if file.is_file() {
+            let file = self.place(&rel);
+            if file.is_file() && self.by_its_name(&rel) {
                 match self.to_bin(path, &file) {
                     Ok(()) => log::info!("settings: {path} was deleted at the other end; a copy is in the bin"),
                     Err(e) => {
@@ -3058,6 +3095,58 @@ pub(crate) mod tests {
         write_at(&dir, "beat.json", "ahead", now_ms() + 3_600_000);
         a.manifest();
         assert!(saved().unwrap() > now_ms());
+    }
+
+    /// **A name that differs only in its capitals is another name, also at an end whose disk does not tell the two apart**, a Mac's: a pal's
+    /// folder renamed from `mira` to `Mira` at one end is that at every one, and nobody goes on renaming it.
+    /// (Such a disk is stood for: [`Sync::place`]. None of the kind was at hand.)
+    #[test]
+    fn a_folder_renamed_in_its_capitals_alone_is_so_at_every_end() {
+        for (n, macs, at_mac) in [(0, [true, false], false), (1, [true, true], false), (2, [true, false], true), (3, [true, true], true)] {
+            let (mut host, dir_host) = end(&format!("capitals-host-{n}"));
+            let (mut a, dir_a) = end(&format!("capitals-a-{n}"));
+            let (mut b, dir_b) = end(&format!("capitals-b-{n}"));
+            (a.ignores_case, b.ignores_case) = (macs[0], macs[1]);
+            write_at(&dir_host, "ai.json", "{}", now_ms() - 60_000);
+            for file in ["pal.json", "notes/memory.md"] {
+                write_at(&dir_host, &format!("assistant/pals/mira/{file}"), file, now_ms() - 60_000);
+            }
+            for (end, link) in [(&mut a, 1), (&mut b, 2)] {
+                open(&mut At { sync: &mut host, link: Some(link), old: false }, &mut At { sync: end, link: Some(link), old: false });
+            }
+            let round = |host: &mut Sync, a: &mut Sync, b: &mut Sync| {
+                [(a, 1), (b, 2)].into_iter().fold(0, |bytes, (end, link)| {
+                    let (x, y) = tick(&mut At { sync: host, link: Some(link), old: false }, &mut At { sync: end, link: Some(link), old: false });
+                    bytes + x.bytes + y.bytes
+                })
+            };
+            round(&mut host, &mut a, &mut b);
+            let pals = if at_mac { &dir_a } else { &dir_host }.join("apps/assistant/pals");
+            std::fs::rename(pals.join("mira"), pals.join("Mira")).unwrap();
+            let said: Vec<usize> = (0..8).map(|_| round(&mut host, &mut a, &mut b)).collect();
+            for (end, dir) in [("host", &dir_host), ("a", &dir_a), ("b", &dir_b)] {
+                for file in ["pal.json", "notes/memory.md"] {
+                    let (new, old) = (text_of(dir, &format!("assistant/pals/Mira/{file}")), text_of(dir, &format!("assistant/pals/mira/{file}")));
+                    assert_eq!((new.as_deref(), old.as_deref()), (Some(file), None), "{n}, {end}: {file}");
+                }
+            }
+            assert_eq!(said[4..], [0; 4], "{n}: {said:?}");
+        }
+    }
+
+    /// **And the deletion of the one name is not that of the other**: a Mac that says what it has is told by a host of a deletion that it never
+    /// heard of, `anna`'s, and has `Anna`.
+    #[test]
+    fn a_deletion_of_a_name_in_other_capitals_takes_nothing() {
+        let (mut mac, dir_mac) = end("capitals-mac");
+        mac.ignores_case = true;
+        for (path, text) in [("assistant/pals/Anna/pal.json", "Anna"), ("ai.json", "{}")] {
+            write_at(&dir_mac, path, text, now_ms() - 60_000);
+        }
+        mac.hello_on(1);
+        mac.handle_on(1, ConfigSync::File { path: "assistant/pals/anna/pal.json".into(), modified_ms: now_ms() - 30_000, bytes: None });
+        assert_eq!(text_of(&dir_mac, "assistant/pals/Anna/pal.json").as_deref(), Some("Anna"));
+        assert!(mac.manifest().iter().any(|f| f.path == "assistant/pals/Anna/pal.json" && !f.deleted), "and is told to nobody as deleted");
     }
 
     /// **What was deleted and is copied back from somewhere, with the time that it has there, is there at every end**: a pal's
