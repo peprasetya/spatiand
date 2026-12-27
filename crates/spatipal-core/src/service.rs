@@ -883,6 +883,8 @@ impl Service {
         let Some(gone) = state.links.remove(&link) else { return };
         log::info!("pal: {} has gone", if gone.name.is_empty() { "a device" } else { &gone.name });
         let unanswered: Vec<u64> = state.asked.iter().filter(|(_, asked)| asked.link == link).map(|(id, _)| *id).collect();
+        // (A question among them waits for the buddy now: shown at once at a device that is there.)
+        let waits = unanswered.iter().any(|id| state.asked.get(id).is_some_and(|asked| asked.question.is_some()));
         for id in unanswered {
             match state.asked.remove(&id) {
                 // A question to the buddy, who has gone: it waits for them.
@@ -894,6 +896,9 @@ impl Service {
                 }
                 None => {}
             }
+        }
+        if waits {
+            state.tell_all(&Down::Waiting { items: store::waiting() }, None);
         }
         if state.active == Some(link) {
             state.active = None;
@@ -3698,5 +3703,35 @@ mod tests {
         service.heard(mac.link, yes(&there));
         turn(&mac);
         assert_eq!(*closed.lock().unwrap(), [2]);
+    }
+
+    /// **A question whose device went is shown at the one the buddy still has** (2026-12-27): it was
+    /// kept for them to come back to, and the other device, there all the time and given the answer,
+    /// was not told it waits.
+    #[test]
+    fn a_question_whose_device_went_is_shown_at_another_that_is_there() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let server = crate::brain::testing::stand_in_events(|body| {
+            if body.contains("The question waits for them") {
+                vec![(0, words("I left you a question."))]
+            } else {
+                let call = json!({"index": 0, "id": "q1", "function": {"name": "ask_buddy", "arguments": "{\"choices\": [\"A film\", \"Music\"], \"question\": \"A film or music?\"}"}});
+                vec![(0, json!({"choices": [{"delta": {"tool_calls": [call]}}]}))]
+            }
+        });
+        let mac = Device::attach(&service, "mac");
+        let deck = Device::attach(&service, "deck");
+        service.heard(deck.link, ask(1, &Chat::new(), "plan my evening", &server));
+        deck.until(|d| matches!(d, Down::Room { ask, .. } if ask.contains("ask_buddy")).then_some(()));
+        service.detach(deck.link);
+        let shown = mac.until(|d| match d {
+            Down::Waiting { items } => Some(items.iter().map(|w| w.text.clone()).collect::<Vec<_>>()),
+            _ => None,
+        });
+        assert_eq!(shown, ["A film or music?"]);
+        assert_eq!(mac.done(), "I left you a question.");
+        let _ = store::change_waiting(|all| all.clear());
     }
 }
