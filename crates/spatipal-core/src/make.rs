@@ -191,13 +191,14 @@ fn is_itself(from: &str) -> bool {
 
 /// hemera's models that make things, each with its kind: for the settings' choice.
 pub fn models(hemera: &Hemera) -> Vec<(Kind, String)> {
-    listed(hemera).into_iter().map(|(kind, id, _, _)| (kind, id)).collect()
+    listed(hemera).unwrap_or_default().into_iter().map(|(kind, id, _, _)| (kind, id)).collect()
 }
 
 /// The same, each with how many pictures it takes to work from (`hemera.parameters`: `image`,
-/// `image_2`, `image_3`) and whether a picture to end with (`end_image`).
-fn listed(hemera: &Hemera) -> Vec<(Kind, String, usize, bool)> {
-    let Ok(listed) = hemera.get_json("/v1/models") else { return Vec::new() };
+/// `image_2`, `image_3`) and whether a picture to end with (`end_image`). An error where hemera
+/// did not say.
+fn listed(hemera: &Hemera) -> Result<Vec<(Kind, String, usize, bool)>, String> {
+    let listed = hemera.get_json("/v1/models")?;
     let mut found = Vec::new();
     for m in listed.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
         let (Some(id), Some(kind)) = (m.get("id").and_then(Value::as_str), m.pointer("/hemera/kind").and_then(Value::as_str)) else { continue };
@@ -206,7 +207,7 @@ fn listed(hemera: &Hemera) -> Vec<(Kind, String, usize, bool)> {
             found.push((kind, id.to_string(), TAKEN.iter().take_while(|key| has(key)).count(), has("end_image")));
         }
     }
-    found
+    Ok(found)
 }
 
 /// What hemera calls the pictures a model works from, in their order.
@@ -223,15 +224,20 @@ fn model_for(hemera: &Hemera, kind: Kind, chosen: &str, pictures: usize, end: bo
         (n, false) => format!(" from {n} pictures"),
         (_, true) => " that ends with a picture given".to_string(),
     };
+    if chosen.trim() == "none" {
+        return Err(format!("making a {} is turned off in SpatiPal's settings", kind.said()));
+    }
+    // (Not reached, it is said so: "hemera has no model that makes a picture" sent the buddy, away
+    // from home, to its settings; 2026-12-27.)
+    let listed = listed(hemera)?;
     match chosen.trim() {
-        "none" => Err(format!("making a {} is turned off in SpatiPal's settings", kind.said())),
-        "" => listed(hemera).into_iter().find(|(k, _, takes, ends)| *k == kind && fits(*takes, *ends)).map(|(_, id, _, _)| id).ok_or_else(|| format!("hemera has no model that makes a {}{what}", kind.said())),
-        named => match listed(hemera).into_iter().find(|(k, id, _, _)| *k == kind && id == named) {
-            Some((_, _, takes, ends)) if !fits(takes, ends) => match listed(hemera).into_iter().find(|(k, _, takes, ends)| *k == kind && fits(*takes, *ends)) {
+        "" => listed.into_iter().find(|(k, _, takes, ends)| *k == kind && fits(*takes, *ends)).map(|(_, id, _, _)| id).ok_or_else(|| format!("hemera has no model that makes a {}{what}", kind.said())),
+        named => match listed.iter().find(|(k, id, _, _)| *k == kind && id == named) {
+            Some((_, _, takes, ends)) if !fits(*takes, *ends) => match listed.iter().find(|(k, _, takes, ends)| *k == kind && fits(*takes, *ends)) {
                 // The one chosen cannot, and another of hemera's can: that one, for this.
                 Some((_, other, _, _)) => {
                     log::info!("make: {named} makes no {}{what}: {other} for this one", kind.said());
-                    Ok(other)
+                    Ok(other.clone())
                 }
                 None => Err(format!("{named}, chosen for a {} in SpatiPal's settings, makes none{what}, and hemera has no model that does", kind.said())),
             },
@@ -895,5 +901,19 @@ mod tests {
         let gone = jobs(|_, _| Some((404, br#"{"error":"no such job"}"#.to_vec())));
         assert_eq!(wait(&gone, "/v1/videos/j1", &|_| {}).unwrap_err(), "no such job");
         assert!(content(&gone, "/v1/videos/j1").unwrap_err().contains("404"));
+    }
+
+    /// **A hemera that is not reached is said as that** (2026-12-27): "hemera has no model that
+    /// makes a picture" was what the buddy was told away from home, and sent them to its settings.
+    #[test]
+    fn a_hemera_that_is_not_reached_is_not_one_without_a_model() {
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let hemera = Hemera::new(&format!("http://{gone}"));
+        for chosen in ["", "a-model"] {
+            let why = model_for(&hemera, Kind::Picture, chosen, 1, false).unwrap_err();
+            assert!(why.contains("could not be reached"), "{why}");
+        }
+        let none = jobs(|_, _| Some((200, br#"{"data":[]}"#.to_vec())));
+        assert_eq!(model_for(&none, Kind::Video, "", 0, false).unwrap_err(), "hemera has no model that makes a video");
     }
 }
