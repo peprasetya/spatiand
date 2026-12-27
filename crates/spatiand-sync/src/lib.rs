@@ -255,8 +255,17 @@ struct Arriving {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    by_its_clock(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0))
 }
+
+/// A time that the system gave: it is the time. (In the tests that make histories each end has a clock of its own.)
+#[cfg(not(test))]
+fn by_its_clock(ms: u64) -> u64 {
+    ms
+}
+
+#[cfg(test)]
+use histories::clock::by_its_clock;
 
 /// FNV-1a: what is in a file, for telling two copies apart.
 fn hash(bytes: &[u8]) -> u64 {
@@ -270,7 +279,16 @@ fn hash(bytes: &[u8]) -> u64 {
 
 /// When it last changed, in milliseconds since 1970.
 fn changed_ms(meta: &std::fs::Metadata) -> u64 {
-    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
+    by_its_clock(meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0))
+}
+
+/// When it was made, where the disk says so.
+fn made_ms(meta: &std::fs::Metadata) -> Option<u64> {
+    #[cfg(test)]
+    if !histories::clock::says_when_made() {
+        return None;
+    }
+    meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| by_its_clock(d.as_millis() as u64))
 }
 
 /// Whether its time is the one that this machine's clock had as it was written, and not one that it was given (a copy
@@ -279,7 +297,7 @@ fn changed_ms(meta: &std::fs::Metadata) -> u64 {
 fn dated_by_the_clock(meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     let noted = meta.ctime().saturating_mul(1000).saturating_add(meta.ctime_nsec() / 1_000_000);
-    noted.abs_diff(changed_ms(meta) as i64) < 2_000
+    by_its_clock(noted.max(0) as u64).abs_diff(changed_ms(meta)) < 2_000
 }
 
 #[cfg(not(unix))]
@@ -298,8 +316,7 @@ fn made_since_with_an_older_time(file: &Path, at: u64, was: Option<u64>) -> bool
     if given > 60_000 && !was.is_some_and(|was| given > was && given <= was + 2) {
         return false;
     }
-    let made = meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
-    made.is_some_and(|made| made > at) && !dated_by_the_clock(&meta)
+    made_ms(&meta).is_some_and(|made| made > at) && !dated_by_the_clock(&meta)
 }
 
 /// **This file is dated just after `at`**, the time of the version that it is newer than. Its time then; `None` where it
@@ -741,7 +758,7 @@ impl Sync {
                     stack.push(rel_path);
                     continue;
                 }
-                let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                let modified = changed_ms(&meta);
                 if !meta.is_file() || meta.len() > LARGEST || modified < since_ms {
                     continue;
                 }
@@ -762,7 +779,7 @@ impl Sync {
         }
         let full = self.shared.join(&rel);
         let meta = std::fs::metadata(&full).ok()?;
-        let modified_ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let modified_ms = changed_ms(&meta);
         if meta.len() > PART {
             // Too large for one message: its first piece, the rest asked for one by one.
             let hash = self.hash_of(path, &full, meta.len(), modified_ms)?;
@@ -779,9 +796,7 @@ impl Sync {
         std::fs::metadata(self.shared.join(rel))
             .ok()
             .filter(|meta| meta.is_file())
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .is_some_and(|here| here.as_millis() as u64 >= modified_ms)
+            .is_some_and(|meta| changed_ms(&meta) >= modified_ms)
     }
 
     /// **Where a file arriving is written before it is put in its place**: beside it, under a name
@@ -1044,7 +1059,7 @@ impl Sync {
                 let Some(rel) = safe(&path) else { return Vec::new() };
                 let full = self.shared.join(&rel);
                 let Ok(meta) = std::fs::metadata(&full) else { return Vec::new() };
-                let at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                let at = changed_ms(&meta);
                 if at != modified_ms || offset >= meta.len() || self.hash_of(&path, &full, meta.len(), at) != Some(hash) {
                     return Vec::new();
                 }
@@ -1302,6 +1317,9 @@ fn newer(a: &ConfigFile, b: &ConfigFile) -> bool {
 fn said_ms(modified_ms: u64, holds: u64) -> u64 {
     modified_ms.saturating_sub(u64::from(holds == hash(b"")))
 }
+
+#[cfg(test)]
+mod histories;
 
 #[cfg(test)]
 pub(crate) mod tests {

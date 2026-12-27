@@ -1,0 +1,837 @@
+//! **Histories made up from seeds**: two or three ends, each with files written, deleted, renamed and put back, a clock that
+//! may be wrong, a program that is stopped and started, links that are cut in the middle of anything. Then all are
+//! linked and left until nobody says anything more, and it is asked whether they agree, are quiet, and have what was made last.
+//!
+//! Two passes over this code by reading found eighteen faults, each by thinking of one more case. This thinks of them.
+//!
+//! `SPATIAND_SYNC_HISTORIES=<how many>` makes more than the few hundred of an ordinary run, `SPATIAND_SYNC_SEED=<n>`
+//! begins at another seed, and `SPATIAND_SYNC_THREADS=<n>` shares them out among so many threads. One that fails is made
+//! shorter by leaving out steps, and is written as it can be kept: a list of steps for [`replay`].
+//!
+//! **Time is made up too** ([`clock`]): each step is at a moment of its own, days after the one before it if need be, and what the disk
+//! notes of a file -- changed, noted, made -- is read as what the clock of that end said then. No file's time is set for that:
+//! which times the system gave and which were given on purpose is told apart by the sync as ever.
+//!
+//! All the ends are this version's.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use spatiand_stream::ConfigSync;
+
+use super::tests::Dir;
+use super::*;
+
+pub(crate) mod clock {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// The system's times are after this one, made-up ones before.
+    const REAL: u64 = 1_500_000_000_000;
+
+    /// One end's clock: what it said from each real moment on. It stands still in between, so that a history is the same each time.
+    #[derive(Clone)]
+    pub(crate) struct Clock {
+        pub(crate) said: Rc<RefCell<Vec<(u64, u64)>>>,
+        /// Whether this end's disk says when a file was made.
+        pub(crate) says_when_made: bool,
+    }
+
+    thread_local! {
+        static NOW: RefCell<Option<Clock>> = const { RefCell::new(None) };
+    }
+
+    /// From here on this thread is at the end that has this clock.
+    pub(crate) fn enter(clock: Option<&Clock>) {
+        NOW.with(|now| *now.borrow_mut() = clock.cloned());
+    }
+
+    pub(crate) fn by_its_clock(ms: u64) -> u64 {
+        NOW.with(|now| match &*now.borrow() {
+            Some(clock) if ms >= REAL => {
+                let said = clock.said.borrow();
+                said[said.partition_point(|(from, _)| *from <= ms).max(1) - 1].1
+            }
+            _ => ms,
+        })
+    }
+
+    pub(crate) fn says_when_made() -> bool {
+        NOW.with(|now| now.borrow().as_ref().is_none_or(|clock| clock.says_when_made))
+    }
+}
+
+/// The files that come and go, by their number in a step. (The others here, [`KEPT`], nobody touches: with everything
+/// gone at once it would be taken for a folder that was lost.)
+const FILES: [&str; 7] = ["ai.json", "chats/b.json", "chats/c.json", "pals/her/pal.json", "pals/her/figure.glb", "pals/she/pal.json", "pals/she/figure.glb"];
+const FOLDERS: [&str; 3] = ["pals/her", "pals/she", "chats"];
+const KEPT: [&str; 2] = ["kept.json", "chats/kept.json"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    /// Something that no file had before.
+    New,
+    /// The same, more than one message holds.
+    Large,
+    /// What it has already.
+    Same,
+    Empty,
+}
+
+/// What happens next. `at` is an end; a file and a folder go by their number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// `beside`: written beside it and renamed over it, as most applications do.
+    Write { at: usize, file: usize, what: What, beside: bool },
+    Delete { at: usize, file: usize },
+    Rename { at: usize, from: usize, to: usize },
+    RenameFolder { at: usize, from: usize, to: usize },
+    DeleteFolder { at: usize, folder: usize },
+    /// Out of the trash, where nothing is in its place; or a copy of what is there, with the time that it had.
+    PutBack { at: usize, file: usize, copy: bool },
+    PutBackFolder { at: usize, folder: usize, copy: bool },
+    /// The clock of this end is so far off from now on.
+    Clock { at: usize, off: i64 },
+    /// So long goes by.
+    Pass { ms: u64 },
+    Stop { at: usize },
+    Start { at: usize },
+    Cut { link: usize },
+    Open { link: usize },
+    /// One end of a link looks at its folder and says what changed.
+    Look { link: usize, side: usize },
+    /// So many messages arrive, one from each end in turn.
+    Carry { link: usize, messages: usize },
+    /// Both look, and all that is said arrives.
+    Talk { link: usize },
+}
+use Step::*;
+use What::*;
+
+/// One history.
+#[derive(Debug, Clone)]
+struct History {
+    /// Between which ends there are links. One of a session's (the first end's program speaks first, and the second is a host)
+    /// or a side link, where both do.
+    links: Vec<(usize, usize, bool)>,
+    says_when_made: bool,
+    /// All are linked and in step after each step: then what is done last is the newest, whatever the clocks say.
+    in_turn: bool,
+    steps: Vec<Step>,
+}
+
+/// `SPATIAND_SYNC_SAY=1`: what is done and said is told, step by step.
+fn say(what: impl FnOnce() -> String) {
+    static SAYS: OnceLock<bool> = OnceLock::new();
+    if *SAYS.get_or_init(|| std::env::var_os("SPATIAND_SYNC_SAY").is_some()) {
+        let mut what = what();
+        what.truncate(900);
+        eprintln!("{what}");
+    }
+}
+
+struct End {
+    dir: Dir,
+    sync: Option<Sync>,
+    clock: clock::Clock,
+    off: i64,
+    watched: Option<Arc<watched::Watched>>,
+    /// What was here when the watch was last told: each path, and what tells one version from another.
+    seen: BTreeMap<PathBuf, u128>,
+}
+
+struct Wire {
+    ends: [usize; 2],
+    session: bool,
+    up: bool,
+    number: u64,
+    /// On their way to each.
+    to: [VecDeque<ConfigSync>; 2],
+}
+
+struct World {
+    ends: Vec<End>,
+    wires: Vec<Wire>,
+    /// The time that it is.
+    now: u64,
+    real: u64,
+    probe: PathBuf,
+    numbers: u64,
+    written: usize,
+    /// What was last done to each file, anywhere: what it holds since, or that it went.
+    last: BTreeMap<String, Option<Vec<u8>>>,
+    /// Files that somebody deleted or renamed, or wrote nothing into, once.
+    gone_once: BTreeSet<String>,
+    /// Who changed each file since all were in step last; and those that more than one did, by clocks that may be wrong: which
+    /// of the two is the last nobody can say. Or whose deletion was of a file that the sync there never saw.
+    by: BTreeMap<String, usize>,
+    unsaid: BTreeSet<String>,
+    wrong_clock: bool,
+}
+
+/// When histories begin.
+const BEGINS: u64 = 1_000_000_000_000;
+
+/// A large file on its way, or what is left of one.
+fn arriving(path: &Path) -> bool {
+    path.to_string_lossy().contains(".sync")
+}
+
+fn files_in(root: &Path) -> BTreeMap<PathBuf, u128> {
+    let mut all = BTreeMap::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        for entry in std::fs::read_dir(root.join(&rel)).into_iter().flatten().flatten() {
+            let (path, Ok(meta)) = (rel.join(entry.file_name()), entry.metadata()) else { continue };
+            if meta.is_dir() {
+                all.insert(path.clone(), 0);
+                stack.push(path);
+            } else {
+                all.insert(path, meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(1, |t| t.as_nanos()));
+            }
+        }
+    }
+    all
+}
+
+impl World {
+    fn new(history: &History, name: &str, root: &Path) -> World {
+        let count = history.links.iter().map(|(a, b, _)| a.max(b) + 1).max().unwrap();
+        let mut ends = Vec::new();
+        for n in 0..count {
+            let dir = Dir(root.join(format!("{name}-{n}")));
+            let _ = std::fs::remove_dir_all(&*dir);
+            for path in KEPT {
+                std::fs::create_dir_all(dir.join("apps").join(path).parent().unwrap()).unwrap();
+                std::fs::write(dir.join("apps").join(path), "kept").unwrap();
+                std::fs::File::options().write(true).open(dir.join("apps").join(path)).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_millis(BEGINS - 1_000_000)).unwrap();
+            }
+            std::fs::create_dir_all(dir.join("trash")).unwrap();
+            let clock = clock::Clock { said: Default::default(), says_when_made: history.says_when_made };
+            ends.push(End { dir, sync: None, clock, off: 0, watched: None, seen: BTreeMap::new() });
+        }
+        let wires = history.links.iter().map(|&(a, b, session)| Wire { ends: [a, b], session, up: false, number: 0, to: Default::default() }).collect();
+        let probe = ends[0].dir.join("probe");
+        let mut world = World { ends, wires, now: BEGINS, real: 0, probe, numbers: 0, written: 0, last: BTreeMap::new(), gone_once: BTreeSet::new(), by: BTreeMap::new(), unsaid: BTreeSet::new(), wrong_clock: false };
+        world.pass(1);
+        for at in 0..count {
+            world.start(at);
+        }
+        world.settle().expect("nothing but what everybody has");
+        world
+    }
+
+    /// It is `ms` later now, by every clock; and what the system notes from here on is of this moment.
+    fn pass(&mut self, ms: u64) {
+        self.now += ms;
+        let real = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        self.real = real.max(self.real) + 1;
+        // (The time that a disk notes is a little behind.)
+        loop {
+            std::fs::write(&self.probe, b"now").unwrap();
+            let noted = std::fs::metadata(&self.probe).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+            if noted >= self.real {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(300));
+        }
+        for end in &self.ends {
+            end.clock.said.borrow_mut().push((self.real, self.now.saturating_add_signed(end.off)));
+        }
+    }
+
+    /// At this end now, by its clock.
+    fn enter(&self, at: usize) {
+        clock::enter(Some(&self.ends[at].clock));
+    }
+
+    /// Its watch is told what has changed there, as the system tells it.
+    fn told(&mut self, at: usize) {
+        self.enter(at);
+        let end = &mut self.ends[at];
+        let root = end.dir.join("apps");
+        let now = files_in(&root);
+        if let Some(watched) = &end.watched {
+            let mut gone: Option<&PathBuf> = None;
+            for path in end.seen.keys().filter(|path| !now.contains_key(*path)) {
+                // (A folder renamed away is told of by its name alone.)
+                if !gone.is_some_and(|gone| path.starts_with(gone)) {
+                    watched.tell(&root, path);
+                    gone = Some(path);
+                }
+            }
+            for (path, version) in &now {
+                if end.seen.get(path) != Some(version) {
+                    watched.tell(&root, path);
+                }
+            }
+        }
+        end.seen = now;
+    }
+
+    fn start(&mut self, at: usize) {
+        if self.ends[at].sync.is_some() {
+            return;
+        }
+        self.enter(at);
+        let end = &mut self.ends[at];
+        let mut sync = Sync::open_with(end.dir.join("apps"), end.dir.join("local"), false);
+        end.seen = files_in(&end.dir.join("apps"));
+        let watched = Arc::new(watched::Watched::told_by_hand());
+        (sync.watch, sync.watched) = (true, Some(watched.clone()));
+        end.watched = Some(watched);
+        end.sync = Some(sync);
+    }
+
+    fn stop(&mut self, at: usize) {
+        for link in 0..self.wires.len() {
+            if self.wires[link].ends.contains(&at) {
+                self.cut(link);
+            }
+        }
+        self.ends[at].sync = None;
+        self.ends[at].watched = None;
+    }
+
+    fn cut(&mut self, link: usize) {
+        let wire = &mut self.wires[link];
+        if !wire.up {
+            return;
+        }
+        wire.up = false;
+        wire.to = Default::default();
+        let (ends, session, number) = (wire.ends, wire.session, wire.number);
+        for (side, at) in ends.into_iter().enumerate() {
+            self.enter(at);
+            let sync = self.ends[at].sync.as_mut().unwrap();
+            if session && side == 1 { sync.session_left() } else { sync.unlinked(number) }
+            self.told(at);
+        }
+    }
+
+    fn open(&mut self, link: usize) {
+        let ends = self.wires[link].ends;
+        if self.wires[link].up || ends.iter().any(|at| self.ends[*at].sync.is_none()) {
+            return;
+        }
+        self.numbers += 1;
+        self.wires[link].up = true;
+        self.wires[link].number = self.numbers;
+        for (side, at) in ends.into_iter().enumerate() {
+            // (A session's host answers.)
+            if self.wires[link].session && side == 1 {
+                continue;
+            }
+            self.enter(at);
+            let hello = self.ends[at].sync.as_mut().unwrap().hello_on(self.numbers);
+            self.wires[link].to[1 - side].push_back(hello);
+        }
+    }
+
+    fn look(&mut self, link: usize, side: usize) {
+        let wire = &self.wires[link];
+        if !wire.up {
+            return;
+        }
+        let (at, host, number) = (wire.ends[side], wire.session && side == 1, wire.number);
+        self.enter(at);
+        let sync = self.ends[at].sync.as_mut().unwrap();
+        let said = if host { sync.changed() } else { sync.changed_on(number) };
+        self.told(at);
+        self.wires[link].to[1 - side].extend(said);
+    }
+
+    /// The next message to this side arrives, if there is one.
+    fn arrives(&mut self, link: usize, side: usize) -> bool {
+        let wire = &mut self.wires[link];
+        let Some(message) = wire.to[side].pop_front() else { return false };
+        say(|| format!("    {} -> {}: {message:?}", wire.ends[1 - side], wire.ends[side]));
+        let (at, host, number) = (wire.ends[side], wire.session && side == 1, wire.number);
+        self.enter(at);
+        let sync = self.ends[at].sync.as_mut().unwrap();
+        let replies = if host { sync.handle(message) } else { sync.handle_on(number, message) };
+        self.told(at);
+        self.wires[link].to[1 - side].extend(replies);
+        true
+    }
+
+    fn carry(&mut self, link: usize, messages: usize) -> usize {
+        let mut carried = 0;
+        while carried < messages && (0..2).filter(|side| self.arrives(link, *side)).count() > 0 {
+            carried += 1;
+        }
+        carried
+    }
+
+    fn talk(&mut self, link: usize) {
+        self.look(link, 0);
+        self.look(link, 1);
+        self.carry(link, 300);
+    }
+
+    /// Everybody started and linked, until nobody says anything more. What is still said, if that has no end.
+    fn settle(&mut self) -> Result<(), String> {
+        for at in 0..self.ends.len() {
+            self.start(at);
+        }
+        self.pass(20);
+        (0..self.wires.len()).for_each(|link| self.open(link));
+        let mut last = String::new();
+        for _ in 0..12 {
+            self.pass(1_000);
+            let mut quiet = true;
+            for link in 0..self.wires.len() {
+                quiet &= self.carry(link, 300) == 0;
+                (0..2).for_each(|side| self.look(link, side));
+                if self.wires[link].to.iter().any(|to| !to.is_empty()) {
+                    last = format!("{:?}", self.wires[link].to);
+                }
+                quiet &= self.carry(link, 300) == 0;
+            }
+            if quiet {
+                self.by.clear();
+                return Ok(());
+            }
+        }
+        last.truncate(600);
+        Err(format!("never quiet: {last}"))
+    }
+
+    fn holds(&self, at: usize) -> BTreeMap<String, Vec<u8>> {
+        let root = self.ends[at].dir.join("apps");
+        files_in(&root).into_keys().filter(|path| root.join(path).is_file() && !arriving(path)).map(|path| (path.to_string_lossy().into_owned(), std::fs::read(root.join(&path)).unwrap())).collect()
+    }
+
+    /// `written`: as something new, at this moment; or deleted.
+    fn was_made(&mut self, at: usize, path: &str, written: bool) {
+        let now = std::fs::read(self.ends[at].dir.join("apps").join(path)).ok();
+        if now.as_ref().is_none_or(Vec::is_empty) {
+            self.gone_once.insert(path.to_string());
+        }
+        let known = || {
+            let state = std::fs::read(self.ends[at].dir.join("local/sync-state.json")).ok().and_then(|text| serde_json::from_slice::<State>(&text).ok()).unwrap_or_default();
+            state.known.contains(path)
+        };
+        // (What is renamed or put back has the time that it had, and yields to what was written elsewhere meanwhile.)
+        let raced = (self.wrong_clock || !written) && self.by.get(path).is_some_and(|by| *by != at);
+        if raced || now.is_none() && !known() {
+            self.unsaid.insert(path.to_string());
+        } else if !self.by.contains_key(path) || !self.wrong_clock && written {
+            self.unsaid.remove(path);
+        }
+        self.by.insert(path.to_string(), at);
+        self.last.insert(path.to_string(), now);
+    }
+
+    /// What is in this folder, by [`FILES`]' names.
+    fn of_folder(folder: &str) -> impl Iterator<Item = &'static str> + '_ {
+        FILES.into_iter().filter(move |file| file.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')))
+    }
+
+    /// One step. Whether there was anything to do.
+    fn step(&mut self, step: Step) -> bool {
+        self.pass(20);
+        say(|| format!("{} {step:?}", self.now - BEGINS));
+        let apps = |world: &World, at: usize| world.ends[at].dir.join("apps");
+        let trash = |world: &World, at: usize, path: &str| world.ends[at].dir.join("trash").join(path.replace('/', "~"));
+        match step {
+            Write { at, file, what, beside } => {
+                let (path, full) = (FILES[file], apps(self, at).join(FILES[file]));
+                self.written += 1;
+                let mut text = format!("{path} {:04}", self.written).into_bytes();
+                match what {
+                    New => {}
+                    Large => text.resize(PART as usize + 100, b'.'),
+                    Empty => text.clear(),
+                    Same => match std::fs::read(&full) {
+                        Ok(has) => text = has,
+                        Err(_) => return false,
+                    },
+                }
+                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                if beside {
+                    let scratch = full.with_file_name(".beside.new");
+                    std::fs::write(&scratch, &text).unwrap();
+                    std::fs::rename(&scratch, &full).unwrap();
+                } else {
+                    std::fs::write(&full, &text).unwrap();
+                }
+                self.was_made(at, path, true);
+                self.told(at);
+            }
+            Delete { at, file } => {
+                if std::fs::rename(apps(self, at).join(FILES[file]), trash(self, at, FILES[file])).is_err() {
+                    return false;
+                }
+                self.was_made(at, FILES[file], true);
+                self.told(at);
+            }
+            Rename { at, from, to } => {
+                let to_file = apps(self, at).join(FILES[to]);
+                if from == to || !apps(self, at).join(FILES[from]).is_file() {
+                    return false;
+                }
+                std::fs::create_dir_all(to_file.parent().unwrap()).unwrap();
+                std::fs::rename(apps(self, at).join(FILES[from]), to_file).unwrap();
+                self.was_made(at, FILES[from], true);
+                self.was_made(at, FILES[to], false);
+                self.told(at);
+            }
+            RenameFolder { at, from, to } => {
+                let (old, new) = (apps(self, at).join(FOLDERS[from]), apps(self, at).join(FOLDERS[to]));
+                let there: Vec<&str> = Self::of_folder(FOLDERS[from]).filter(|f| apps(self, at).join(f).is_file()).collect();
+                // (An empty folder left behind is no hindrance to a file manager.)
+                let _ = std::fs::remove_dir(&new);
+                if from == to || FOLDERS[from] == "chats" || FOLDERS[to] == "chats" || there.is_empty() || new.exists() {
+                    return false;
+                }
+                std::fs::rename(old, new).unwrap();
+                for file in there {
+                    self.was_made(at, file, true);
+                    self.was_made(at, &file.replace(FOLDERS[from], FOLDERS[to]), false);
+                }
+                self.told(at);
+            }
+            DeleteFolder { at, folder } => {
+                let there: Vec<&str> = Self::of_folder(FOLDERS[folder]).filter(|f| apps(self, at).join(f).is_file()).collect();
+                if FOLDERS[folder] == "chats" || there.is_empty() {
+                    return false;
+                }
+                let kept = trash(self, at, FOLDERS[folder]);
+                let _ = std::fs::remove_dir_all(&kept);
+                std::fs::rename(apps(self, at).join(FOLDERS[folder]), kept).unwrap();
+                there.into_iter().for_each(|file| self.was_made(at, file, true));
+                self.told(at);
+            }
+            PutBack { at, file, copy } => {
+                let (kept, full) = (trash(self, at, FILES[file]), apps(self, at).join(FILES[file]));
+                if full.exists() || !kept.exists() {
+                    return false;
+                }
+                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                self.back(at, &kept, &full, copy);
+                self.was_made(at, FILES[file], false);
+                self.told(at);
+            }
+            PutBackFolder { at, folder, copy } => {
+                let (kept, full) = (trash(self, at, FOLDERS[folder]), apps(self, at).join(FOLDERS[folder]));
+                let _ = std::fs::remove_dir(&full);
+                if full.exists() || !kept.exists() {
+                    return false;
+                }
+                if copy {
+                    std::fs::create_dir_all(&full).unwrap();
+                    for path in files_in(&kept).into_keys() {
+                        self.back(at, &kept.join(&path), &full.join(&path), true);
+                    }
+                } else {
+                    std::fs::rename(&kept, &full).unwrap();
+                }
+                Self::of_folder(FOLDERS[folder]).filter(|f| apps(self, at).join(f).is_file()).collect::<Vec<_>>().into_iter().for_each(|file| self.was_made(at, file, false));
+                self.told(at);
+            }
+            Clock { at, off } => {
+                self.ends[at].off = off;
+                self.wrong_clock |= off != 0;
+                self.pass(1);
+            }
+            Pass { ms } => self.pass(ms),
+            Stop { at } => {
+                if self.ends[at].sync.is_none() {
+                    return false;
+                }
+                self.stop(at);
+            }
+            Start { at } => {
+                if self.ends[at].sync.is_some() {
+                    return false;
+                }
+                self.start(at);
+            }
+            Cut { link } => {
+                if !self.wires[link].up {
+                    return false;
+                }
+                self.cut(link);
+            }
+            Open { link } => {
+                if self.wires[link].up {
+                    return false;
+                }
+                self.open(link);
+            }
+            Look { link, side } => self.look(link, side),
+            Carry { link, messages } => {
+                return self.carry(link, messages) > 0;
+            }
+            Talk { link } => self.talk(link),
+        }
+        true
+    }
+
+    fn back(&self, at: usize, kept: &Path, full: &Path, copy: bool) {
+        if !copy {
+            std::fs::rename(kept, full).unwrap();
+            return;
+        }
+        self.enter(at);
+        let then = changed_ms(&std::fs::metadata(kept).unwrap());
+        std::fs::copy(kept, full).unwrap();
+        std::fs::File::options().write(true).open(full).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_millis(then)).unwrap();
+    }
+
+    /// What is wrong with it now that all is settled, if anything is.
+    fn judge(&mut self, in_turn: bool) -> Result<(), String> {
+        let short = |text: Option<&Vec<u8>>| text.map_or("nothing".to_string(), |t| format!("{:?} ({} bytes)", String::from_utf8_lossy(&t[..t.len().min(24)]), t.len()));
+        let first = self.holds(0);
+        for at in 1..self.ends.len() {
+            let here = self.holds(at);
+            for path in first.keys().chain(here.keys()) {
+                if first.get(path) != here.get(path) {
+                    return Err(format!("differ: {path} is {} at 0 and {} at {at}", short(first.get(path)), short(here.get(path))));
+                }
+            }
+        }
+        let deleted = |world: &World, at: usize| world.ends[at].sync.as_ref().unwrap().state.deleted.keys().cloned().collect::<BTreeSet<_>>();
+        for at in 1..self.ends.len() {
+            let (zero, here) = (deleted(self, 0), deleted(self, at));
+            if zero != here {
+                return Err(format!("deletions differ: {:?} at 0 or {at} alone", zero.symmetric_difference(&here).collect::<Vec<_>>()));
+            }
+        }
+        for path in KEPT {
+            if !first.contains_key(path) {
+                return Err(format!("gone: {path}, which nobody touched"));
+            }
+        }
+        for (path, last) in &self.last {
+            if !self.unsaid.contains(path) && (in_turn || !self.wrong_clock) && first.get(path) != last.as_ref() {
+                return Err(format!("not the last: {path} is {} and was last {}", short(first.get(path)), short(last.as_ref())));
+            }
+            if !self.gone_once.contains(path) && !first.contains_key(path) {
+                return Err(format!("gone: {path}, which nobody deleted"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Make it, and say what came out wrong.
+fn make(history: &History, name: &str, root: &Path) -> Result<(), String> {
+    let mut world = World::new(history, name, root);
+    let made = (|| {
+        for step in &history.steps {
+            let done = world.step(*step);
+            if history.in_turn && done && !matches!(step, Stop { .. } | Cut { .. } | Clock { .. } | Pass { .. }) && world.ends.iter().all(|end| end.sync.is_some()) {
+                world.settle()?;
+                world.judge(true).map_err(|e| format!("{e} (after {step:?})"))?;
+            }
+        }
+        world.settle()?;
+        world.judge(history.in_turn)?;
+        // All stopped and started once more: nothing comes of that.
+        (0..world.ends.len()).for_each(|at| world.stop(at));
+        world.pass(60_000);
+        world.settle().map_err(|e| format!("once more: {e}"))?;
+        world.judge(history.in_turn).map_err(|e| format!("once more: {e}"))?;
+        // (A piece of a file whose folder went elsewhere meanwhile goes with it, and is left there.)
+        let moved = history.steps.iter().any(|step| matches!(step, RenameFolder { .. } | DeleteFolder { .. }));
+        for (at, end) in world.ends.iter().enumerate().filter(|_| !moved) {
+            let left: Vec<PathBuf> = files_in(&end.dir.join("apps")).into_keys().filter(|path| arriving(path)).collect();
+            if !left.is_empty() {
+                return Err(format!("left beside at {at}: {left:?}"));
+            }
+        }
+        Ok(())
+    })();
+    clock::enter(None);
+    made
+}
+
+/// The same numbers each time (splitmix64).
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.roll() % n as u64) as usize
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+
+    fn of<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.below(all.len())]
+    }
+}
+
+/// The history of this seed: by turns with all clocks right, with wrong ones, and in step all the while with wrong ones.
+fn of_seed(seed: u64) -> History {
+    let mut dice = Dice(seed.wrapping_mul(0x5851_f42d_4c95_7f2d));
+    let (wrong_clocks, in_turn) = [(false, false), (true, false), (true, true)][(seed % 3) as usize];
+    let links = match dice.below(4) {
+        0 => vec![(0, 1, dice.one_in(2))],
+        1 => vec![(0, 1, dice.one_in(2)), (2, 1, false)],
+        2 => vec![(0, 1, dice.one_in(2)), (2, 1, false), (0, 2, false)],
+        _ => vec![(0, 1, false)],
+    };
+    let ends = links.iter().map(|(a, b, _)| a.max(b) + 1).max().unwrap();
+    // Few files in one history, or nothing happens twice to one.
+    let files: Vec<usize> = (0..2 + dice.below(3)).map(|_| dice.below(FILES.len())).collect();
+    let large = dice.one_in(5);
+    let mut steps = Vec::new();
+    for _ in 0..6 + dice.below(if in_turn { 8 } else { 16 }) {
+        let (at, link, file) = (dice.below(ends), dice.below(links.len()), dice.of(&files));
+        steps.push(match dice.below(if in_turn { 66 } else { 100 }) {
+            0..=19 => {
+                let what = if large && dice.one_in(3) { Large } else { dice.of(&[New, New, New, New, Same, Empty]) };
+                Write { at, file, what, beside: dice.one_in(2) }
+            }
+            20..=29 => Delete { at, file },
+            30..=35 => Rename { at, from: file, to: if dice.one_in(2) { dice.of(&files) } else { dice.below(FILES.len()) } },
+            36..=39 => {
+                let from = dice.below(2);
+                RenameFolder { at, from, to: 1 - from }
+            }
+            40..=41 => DeleteFolder { at, folder: dice.below(2) },
+            42..=46 => PutBack { at, file, copy: dice.one_in(2) },
+            47..=49 => PutBackFolder { at, folder: dice.below(2), copy: dice.one_in(2) },
+            50..=53 if wrong_clocks => Clock { at, off: dice.of(&[0, 0, -86_400_000, -3_600_000, -1_500, 1_500, 3_600_000, 86_400_000]) },
+            50..=57 => Pass { ms: dice.of(&[1, 1_000, 10_000, 600_000, 7_200_000, 200_000_000]) },
+            58..=61 => Stop { at },
+            62..=65 => Start { at },
+            66..=68 => Cut { link },
+            69..=74 => Open { link },
+            75..=81 => Look { link, side: dice.below(2) },
+            82..=87 => Carry { link, messages: 1 + dice.below(4) },
+            _ => Talk { link },
+        });
+    }
+    History { links, says_when_made: !dice.one_in(6), in_turn, steps }
+}
+
+/// What kind of wrong it is: a shorter history is to go wrong in the same way.
+fn kind(wrong: &str) -> &str {
+    wrong.split(':').next().unwrap()
+}
+
+/// Shorter, step by step, while it still goes wrong like that.
+fn shorter(history: &History, wrong: &str, name: &str, root: &Path) -> (History, String) {
+    let (mut least, mut says) = (history.clone(), wrong.to_string());
+    let mut chunk = least.steps.len();
+    while chunk > 0 {
+        let mut from = 0;
+        let mut left_out = false;
+        while from < least.steps.len() {
+            let mut tried = least.clone();
+            tried.steps.drain(from..(from + chunk).min(least.steps.len()));
+            match make(&tried, name, root) {
+                Err(e) if kind(&e) == kind(wrong) => (least, says, left_out) = (tried, e, true),
+                _ => from += chunk,
+            }
+        }
+        if !left_out || chunk > 1 {
+            chunk /= 2;
+        }
+    }
+    // And with fewer ends, if that will do.
+    for links in [vec![(0, 1, false)], vec![(0, 1, false), (2, 1, false)]] {
+        let tried = History { links, ..least.clone() };
+        let uses = |n: usize| least.steps.iter().any(|s| matches!(*s, Write { at, .. } | Delete { at, .. } | Rename { at, .. } | RenameFolder { at, .. } | DeleteFolder { at, .. } | PutBack { at, .. } | PutBackFolder { at, .. } | Clock { at, .. } | Stop { at } | Start { at } if at >= n) || matches!(*s, Cut { link } | Open { link } | Look { link, .. } | Carry { link, .. } | Talk { link } if link + 1 >= n));
+        if tried.links.len() < least.links.len() && !uses(tried.links.len() + 1) {
+            if let Err(e) = make(&tried, name, root) {
+                if kind(&e) == kind(wrong) {
+                    return (tried, e);
+                }
+            }
+        }
+    }
+    (least, says)
+}
+
+/// A folder for these on a disk that keeps a file's time to the millisecond, and makes one in less: they make many small files.
+/// (`TMPDIR` may be on a share that does neither: one says the millisecond first, and only the second once it has asked its server.)
+fn root() -> Option<Dir> {
+    let ours = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    [ours, Some(std::env::temp_dir())].into_iter().flatten().find_map(|on| {
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let dir = Dir(on.join(format!("spatiand-sync-histories-{}-{}", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed))));
+        std::fs::create_dir_all(&*dir).ok()?;
+        let time = |n: u32| {
+            let file = dir.join(n.to_string());
+            std::fs::write(&file, b"x").ok()?;
+            std::fs::metadata(&file).ok()?.modified().ok()
+        };
+        let began = std::time::Instant::now();
+        let times: Vec<SystemTime> = (0..5)
+            .map_while(|n| {
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                time(n)
+            })
+            .collect();
+        let good = times.len() == 5 && times.windows(2).all(|t| t[0] < t[1]) && began.elapsed() < std::time::Duration::from_millis(100);
+        good.then_some(dir)
+    })
+}
+
+#[allow(dead_code)]
+/// A history kept, with side links: what went wrong with it, once.
+fn replay(links: &[(usize, usize, bool)], in_turn: bool, steps: &[Step]) {
+    let Some(root) = root() else {
+        eprintln!("(no disk here that keeps a file's time to the millisecond: not tried)");
+        return;
+    };
+    for says_when_made in [true, false] {
+        let history = History { links: links.to_vec(), says_when_made, in_turn, steps: steps.to_vec() };
+        if let Err(wrong) = make(&history, "kept", &root) {
+            panic!("{wrong} (a disk that says when a file was made: {says_when_made})");
+        }
+    }
+}
+
+/// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
+#[test]
+fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
+    let number = |name: &str, usual: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
+    let (many, first, threads) = (number("SPATIAND_SYNC_HISTORIES", 300), number("SPATIAND_SYNC_SEED", 1), number("SPATIAND_SYNC_THREADS", 4));
+    let Some(root) = root() else {
+        eprintln!("(no disk here that keeps a file's time to the millisecond: not tried)");
+        return;
+    };
+    let next = AtomicU64::new(first);
+    let wrong: Mutex<Vec<(u64, History, String)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let seed = next.fetch_add(1, Ordering::Relaxed);
+                if seed >= first + many {
+                    return;
+                }
+                let history = of_seed(seed);
+                let name = format!("h{seed}");
+                if let Err(e) = make(&history, &name, &root) {
+                    // (Shortened: the first few.)
+                    let few = wrong.lock().unwrap().len() < number("SPATIAND_SYNC_SHORTEN", 12) as usize;
+                    let (history, e) = if few { shorter(&history, &e, &name, &root) } else { (history, e) };
+                    wrong.lock().unwrap().push((seed, history, e));
+                }
+            });
+        }
+    });
+    let mut wrong = wrong.into_inner().unwrap();
+    wrong.sort_by_key(|(seed, ..)| *seed);
+    for (seed, history, e) in &wrong {
+        eprintln!("seed {seed}: {e}\n    links {:?}, says when made {}, in turn {}\n    {:?}", history.links, history.says_when_made, history.in_turn, history.steps);
+    }
+    assert!(wrong.is_empty(), "{} of {many} histories went wrong", wrong.len());
+}
+

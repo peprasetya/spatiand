@@ -72,10 +72,23 @@ impl Counts {
 /// A folder watched, and what has changed in it.
 pub(crate) struct Watched {
     counts: Arc<Counts>,
-    _watcher: notify::RecommendedWatcher,
+    /// (None in the tests that tell it themselves what changed.)
+    _watcher: Option<notify::RecommendedWatcher>,
 }
 
 impl Watched {
+    /// One that is told what changed by the test: `path`, in the folder at `root`.
+    #[cfg(test)]
+    pub(crate) fn told_by_hand() -> Watched {
+        Watched { counts: Arc::default(), _watcher: None }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tell(&self, root: &Path, rel: &Path) {
+        self.counts.went_or_came(&root.join(rel), rel);
+        self.counts.any.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// How many changes there have been anywhere in the folder: when it is what it was, nothing
     /// in the folder has changed since.
     pub(crate) fn changes(&self) -> u64 {
@@ -226,7 +239,7 @@ fn watch(folder: &Path) -> Option<Watched> {
     )
     .and_then(|mut watcher| watcher.watch(folder, notify::RecursiveMode::Recursive).map(|()| watcher));
     match watcher {
-        Ok(watcher) => Some(Watched { counts, _watcher: watcher }),
+        Ok(watcher) => Some(Watched { counts, _watcher: Some(watcher) }),
         Err(e) => {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| log::warn!("settings: {} cannot be watched ({e}): the roster is read every two seconds and the folder listed whenever a link asks, until it can be", folder.display()));
