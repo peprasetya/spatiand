@@ -1122,3 +1122,40 @@ measures the gyro's zero, takes the trim away; the anchor steers only while it s
 not say so past 10° of doubt; and readings from a head turning faster than 90°/s are left out. An error of
 ten or twenty degrees in one log line is mostly that: during turns up to a tenth of the readings in the
 recordings are so far off for a moment.
+
+### It ran past the mark, and a recentre did not end it — 2026-12-27
+
+Worn on the Deck for twenty minutes with the above, the room no longer drifted away: over the last seven
+minutes the anchor took out 14.7° and the buddy then faced 1.6° off forward. But he recentred seven times,
+and after two of them the view moved by 3.9° in 12 s and by 6.8° in 28 s. Eight minutes of it were recorded
+beside the room. What the gyro alone does there is 15.7° in 480 s, 2° a minute and steady: its zero is
+0.033°/s out. The numbers below are from replays, held against the heading that the whole recording gives
+when it is read forwards and back; nothing of it has been worn.
+
+**It took a step for a drift.** The integral half learned at 0.02 deg/s for each degree and second, so three
+degrees that came at once -- a better fit, a look to the side -- were 0.2°/s of "gyro drift" ten seconds later,
+while the half that puts the heading right may only crawl at 0.05°/s on a still head. The trim swung between
+nothing and 0.23°/s. It now learns twenty times slower, 0.001°/s in a second at most:
+
+| the view moves within 30 s, at most | before | now |
+|---|---|---|
+| the wear of 12-27 | 1.3° | 0.5° |
+| sitting, 12-26 | 6.6° | 3.4° |
+| six movements, 12-26 | 4.8° | 2.7° |
+| September | 3.1° | 1.7° |
+| one to four minutes of the others, then the wear of 12-27 (five such) | 1.7 to 6.5° | 0.7 to 2.5° |
+
+When the compass is lost the room turns less too, by what is left of the trim: 1.3° in the next 100 s of the
+12-27 recording and 1.2 to 3.8° in the others, where it was 1.6 to 8.0° -- often more than with no anchor at
+all. The price: a gyro whose zero is 0.2°/s out or more, six times what these are, goes 7° before it is
+caught instead of 3.
+
+**A recentre left it its old heading.** What it had still to put right, or all the room had turned while it
+was paused, was turned after the buddy had said what forward is. Now the error of the last five seconds is
+taken for none, and paused it learns anew where the field points.
+
+**What was not it.** A fit from hardly any turning (`coverage 0.001`) looked wrong in the log, with the own
+field going from 5.80 to 5.84 G within a minute. That is the first windows, in which he had looked round,
+falling out after twenty minutes. The recording by itself gives 5.85 G at that coverage and holds the room
+within 1°, and fits that move like that move the view by half a degree. Moving the reference along with
+each new fit was tried: better in one recording, worse in two.

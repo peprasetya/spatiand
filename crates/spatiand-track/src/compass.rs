@@ -795,6 +795,27 @@ mod tests {
         }
     }
 
+    /// A head that turns slowly for minutes is not a gyro that drifts: the compass turns with it.
+    #[test]
+    fn a_slow_turn_of_the_head_is_not_learned_as_drift() {
+        let yaw = |q: DQuat| q.to_euler(glam::EulerRot::ZYX).0.to_degrees();
+        for rate in [0.1, -0.1, 0.25] {
+            let mut head = his(0.0);
+            sit(&mut head, 4.0, 0.0);
+            let off = |h: &Head| yaw(h.tracker.orientation()) - yaw(h.q);
+            let (before, from, mut worst, mut trim) = (off(&head), head.t, 0.0f64, 0.0f64);
+            while head.t - from < 300.0 {
+                let t = head.t - from;
+                head.step([rate * t + 1.5 * (t * 0.11).sin(), 30.0 + 0.8 * (t * 0.07).sin(), 4.0], 25.0);
+                worst = worst.max((off(&head) - before).abs());
+                trim = trim.max(head.tracker.mag_trim().length());
+            }
+            println!("turning by {rate:+.2} deg/s: {trim:.3} deg/s learned, the view {worst:.1} deg out");
+            assert!(trim < 0.02, "{trim:.3} of {rate:.2} deg/s learned as drift");
+            assert!(worst < 2.0, "{worst:.1}");
+        }
+    }
+
     /// What was learned facing one way is not trusted the other: looking there turns nothing.
     #[test]
     fn looking_far_aside_after_sitting_still_does_not_swing_the_room() {
