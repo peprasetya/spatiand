@@ -817,6 +817,13 @@ fn a_deletion_said_and_undone_as_the_other_end_says_it_has_the_same_is_said_to_b
     replay(&[(0, 1, false), (2, 1, false)], true, &[Write { at: 2, file: 4, what: New, beside: true }, Stop { at: 1 }, Delete { at: 1, file: 4 }, Write { at: 0, file: 4, what: Same, beside: false }]);
 }
 
+/// **A file put over a newer one is what the file is now**: renamed over it, or a copy of it from a backup, as file managers make
+/// them, has an older time than the one that it replaces. The other end's copy of what it replaced came back within a second or two.
+#[test]
+fn a_file_put_over_a_newer_one_is_kept() {
+    replay(&[(0, 1, false)], true, &[Write { at: 1, file: 3, what: New, beside: true }, Write { at: 1, file: 1, what: New, beside: true }, Rename { at: 0, from: 3, to: 1 }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {

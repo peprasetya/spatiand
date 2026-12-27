@@ -305,6 +305,9 @@ fn dated_by_the_clock(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// A file dated before this, the first minute of 1970, yields to any other, and is no older one put back: SpatiMesh's first record.
+const LONG_AGO: u64 = 60_000;
+
 /// Whether this file was made after `at` and given a time before it, on purpose: a password sealed again under a new key, a
 /// millisecond after the one that it was (`was`: of the version that was deleted, if that is known), or a first record that
 /// yields to any other (SpatiMesh's, of 1970). It goes by the time given. A copy put back, from a backup or from what it was
@@ -313,7 +316,7 @@ fn dated_by_the_clock(_: &std::fs::Metadata) -> bool {
 fn made_since_with_an_older_time(file: &Path, at: u64, was: Option<u64>) -> bool {
     let Ok(meta) = std::fs::metadata(file) else { return false };
     let given = changed_ms(&meta);
-    if given > 60_000 && !was.is_some_and(|was| given > was && given <= was + 2) {
+    if given > LONG_AGO && !was.is_some_and(|was| given > was && given <= was + 2) {
         return false;
     }
     made_ms(&meta).is_some_and(|made| made > at) && !dated_by_the_clock(&meta)
@@ -522,12 +525,14 @@ impl Sync {
         let bytes = std::fs::read(full).ok()?;
         let h = hash(&bytes);
         let modified = match before {
-            Some((_, at, was)) => {
-                let at = latest(self.dated.remove(path), was, at);
+            Some((_, had, was)) => {
+                let at = latest(self.dated.remove(path), was, had);
+                // (Another put over it, with a time before its: `made_since_with_an_older_time` has which are not to be the newer.)
+                let put_over = modified < had && modified > LONG_AGO;
                 if h == was {
                     self.same_dated(path, h, modified, at);
                     modified
-                } else if (modified, h) < (at, was) && dated_by_the_clock(meta) {
+                } else if (modified, h) < (at, was) && (put_over || dated_by_the_clock(meta)) {
                     date_after(full, at).unwrap_or(modified)
                 } else {
                     modified
