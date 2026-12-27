@@ -148,16 +148,16 @@ fn stereo_of(name: &Name) -> Option<StereoLayout> {
     {
         return Some(StereoLayout::SideBySide);
     }
-    if name.any(&["hou", "htb", "fou", "3dv", "ou3d"])
-        || name.phrase(&["h.ou", "h.tb", "half.ou", "half.tb", "full.ou", "full.tb"])
+    if name.any(&["hou", "htb", "htab", "fou", "ftab", "3dv", "ou3d", "3dtab"])
+        || name.phrase(&["h.ou", "h.tb", "h.tab", "half.ou", "half.tb", "half.tab", "full.ou", "full.tb", "full.tab"])
         || name.any(&["overunder", "topbottom"])
         || name.phrase(&["over.under", "top.bottom"])
     {
         return Some(StereoLayout::OverUnder);
     }
-    // "ou", "tb" and "lr" are ordinary enough as words and initials that they only count
+    // "ou", "tb", "tab" and "lr" are ordinary enough as words and initials that they only count
     // once something else has already said this is a 3D or spatial file.
-    if name.spatial && name.any(&["ou", "tb"]) {
+    if name.spatial && name.any(&["ou", "tb", "tab"]) {
         return Some(StereoLayout::OverUnder);
     }
     if name.spatial && name.any(&["lr"]) {
@@ -179,11 +179,13 @@ fn projection_of(name: &Name) -> Option<Projection> {
 }
 
 fn packing_of(name: &Name) -> Option<Packing> {
-    if name.any(&["hsbs", "hou", "htb"])
+    if name.any(&["hsbs", "hou", "htb", "htab"])
         || name.phrase(&[
             "h.sbs",
             "h.ou",
             "h.tb",
+            "h.tab",
+            "half.tab",
             "half.sbs",
             "half.ou",
             "half.tb",
@@ -192,8 +194,8 @@ fn packing_of(name: &Name) -> Option<Packing> {
     {
         return Some(Packing::Half);
     }
-    if name.any(&["fsbs", "fou"])
-        || name.phrase(&["f.sbs", "full.sbs", "full.ou", "full.tb", "full.over.under"])
+    if name.any(&["fsbs", "fou", "ftab"])
+        || name.phrase(&["full.tab", "f.sbs", "full.sbs", "full.ou", "full.tb", "full.over.under"])
     {
         return Some(Packing::Full);
     }
@@ -350,6 +352,22 @@ mod tests {
         for name in ["beach360.mp4", "mono360_8k.mp4", "360x180.mp4", "surf_180x180_3dh.mp4", "Trip 360.mp4", "360TB.mp4", "Dive_VR360.mp4"] {
             assert_ne!(Projection::Flat, shape(name).projection, "{name}");
         }
+    }
+
+    /// "Top and bottom" as it is oftenest written on a release, and as Kodi knows it.
+    #[test]
+    fn tab_is_over_under() {
+        for (name, packing) in [
+            ("Avatar.3D.HTAB.mkv", Packing::Half),
+            ("Avatar.3D.H-TAB.1080p.mkv", Packing::Half),
+            ("Avatar 3D Half-TAB.mkv", Packing::Half),
+            ("Avatar.3D.Full-TAB.mkv", Packing::Full),
+            ("Avatar.3D.TAB.mkv", Packing::Auto),
+            ("Avatar.3DTAB.mkv", Packing::Auto),
+        ] {
+            assert_eq!((StereoLayout::OverUnder, packing), (shape(name).stereo, shape(name).packing), "{name}");
+        }
+        assert_eq!(StereoLayout::Mono, shape("Picking Up the Tab (2019).mkv").stereo);
     }
 
     #[test]
