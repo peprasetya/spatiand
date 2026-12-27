@@ -113,7 +113,9 @@ fn stamp(text: &str) -> Option<f64> {
     let text = text.trim().replace(',', ".");
     let mut parts = text.split(':');
     let (h, m, s) = (parts.next()?, parts.next()?, parts.next()?);
-    Some(h.trim().parse::<f64>().ok()? * 3600.0 + m.trim().parse::<f64>().ok()? * 60.0 + s.trim().parse::<f64>().ok()?)
+    let time = h.trim().parse::<f64>().ok()? * 3600.0 + m.trim().parse::<f64>().ok()? * 60.0 + s.trim().parse::<f64>().ok()?;
+    // Neither "inf" nor hours past any film's.
+    (time.abs() < 1e9).then_some(time)
 }
 
 /// A subtitle file's bytes as text, whatever it was saved as: UTF-8 (with its mark or without),
@@ -234,6 +236,19 @@ mod tests {
         assert_eq!(cues[0], Cue { start: 1.0, end: 3.5, words: Words::Text("Hello\nthere".into()) });
         assert_eq!(cues[1].start, 60.25);
         assert_eq!(cues[1].words, Words::Text("- Who?".into()));
+    }
+
+    /// A time that is none -- hours of twenty digits, "inf", "nan" -- is no cue: SpatiReel waits for
+    /// what the words on show do next, and a wait longer than a wait can be ended it.
+    #[test]
+    fn a_time_that_is_none_is_no_cue() {
+        let cues = srt("1\n00:00:01,000 --> 99999999999999999999:00:00,000\nfar\n\n2\n00:00:02,000 --> inf:00:00\nnever\n\n3\n00:00:03,000 --> 00:00:04,000\nhere\n\n4\nnan:00:00 --> 00:00:09,000\nnone\n");
+        for at in [0.0, 1.5, 2.5, 3.5, 4.5] {
+            if let Some(change) = change_after(&cues, at) {
+                assert!(std::time::Duration::try_from_secs_f64(change - at).is_ok(), "{change} after {at}");
+            }
+        }
+        assert_eq!(cues, [Cue { start: 3.0, end: 4.0, words: Words::Text("here".into()) }]);
     }
 
     #[test]
