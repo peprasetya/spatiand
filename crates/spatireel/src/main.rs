@@ -216,20 +216,24 @@ impl Reel {
         if ended.is_empty() {
             return;
         }
-        {
-            let mut store = self.store.lock().unwrap();
-            for (label, account) in &ended {
-                log::info!("{label}: the server says this session is over; it is let go of");
+        for (label, _) in &ended {
+            log::info!("{label}: the server says this session is over; it is let go of");
+        }
+        self.store.lock().unwrap().change(|store| {
+            for (_, account) in &ended {
                 if let Account::Vibrefy(account) = account {
                     store.vibrefy.retain(|kept| kept != account);
                     store.vibrefy_last = Some(account.address.clone());
                     store.vibrefy_lapsed = true;
                 }
             }
-            store.save();
-        }
+        });
         self.gather();
         self.go_home();
+        // Paired with again meanwhile, here or on a paired machine: nothing to ask for.
+        if self.lapsed().is_none() {
+            return;
+        }
         let mut names: Vec<&str> = ended.iter().map(|(label, _)| label.as_str()).collect();
         names.dedup();
         self.screen.trouble(format!("{}: the previous login has expired. Reconnect asks for a new code.", names.join(", ")));
@@ -430,27 +434,22 @@ impl Reel {
                 self.act(act);
             }
             Act::Dismiss => {
-                let mut store = self.store.lock().unwrap();
-                store.vibrefy_lapsed = false;
-                store.save();
-                drop(store);
+                self.store.lock().unwrap().change(|store| store.vibrefy_lapsed = false);
                 self.go_home();
             }
             Act::Forget(source) => {
                 if let Some(Entry { kind: Kind::Server(account), .. }) = self.sources.get(source) {
-                    {
-                        let mut store = self.store.lock().unwrap();
-                        match account {
-                            Account::Jellyfin(account) => store.jellyfin.retain(|kept| kept != account),
-                            Account::Vibrefy(account) => {
-                                store.vibrefy.retain(|kept| kept != account);
-                                // Removed on purpose: not offered back, but still the address
-                                // the form starts with.
-                                store.vibrefy_lapsed = false;
-                            }
+                    // By whose it is and where, not as it was when this one read it: signed in to
+                    // again elsewhere meanwhile, it is that one that is forgotten.
+                    self.store.lock().unwrap().change(|store| match account {
+                        Account::Jellyfin(account) => store.jellyfin.retain(|kept| !(kept.address == account.address && kept.user_id == account.user_id && kept.flavour == account.flavour)),
+                        Account::Vibrefy(account) => {
+                            store.vibrefy.retain(|kept| !(kept.address == account.address && kept.account == account.account));
+                            // Removed on purpose: not offered back, but still the address
+                            // the form starts with.
+                            store.vibrefy_lapsed = false;
                         }
-                        store.save();
-                    }
+                    });
                     self.gather();
                     self.go_home();
                 }
@@ -607,24 +606,20 @@ impl Reel {
                 }
                 Done::SignedIn(_, result) => match result {
                     Ok(account) => {
-                        {
-                            let mut store = self.store.lock().unwrap();
-                            match &account {
-                                Account::Jellyfin(account) => {
-                                    store.jellyfin.retain(|kept| !(kept.address == account.address && kept.user_id == account.user_id && kept.flavour == account.flavour));
-                                    store.jellyfin.push(account.clone());
-                                }
-                                Account::Vibrefy(account) => {
-                                    // The same account paired again is the one kept anew; another
-                                    // account on the same server is a source of its own.
-                                    store.vibrefy.retain(|kept| !(kept.address == account.address && kept.account == account.account));
-                                    store.vibrefy.push(account.clone());
-                                    store.vibrefy_last = Some(account.address.clone());
-                                    store.vibrefy_lapsed = false;
-                                }
+                        self.store.lock().unwrap().change(|store| match &account {
+                            Account::Jellyfin(account) => {
+                                store.jellyfin.retain(|kept| !(kept.address == account.address && kept.user_id == account.user_id && kept.flavour == account.flavour));
+                                store.jellyfin.push(account.clone());
                             }
-                            store.save();
-                        }
+                            Account::Vibrefy(account) => {
+                                // The same account paired again is the one kept anew; another
+                                // account on the same server is a source of its own.
+                                store.vibrefy.retain(|kept| !(kept.address == account.address && kept.account == account.account));
+                                store.vibrefy.push(account.clone());
+                                store.vibrefy_last = Some(account.address.clone());
+                                store.vibrefy_lapsed = false;
+                            }
+                        });
                         self.gather();
                         // Straight into what was just added, which is why it was added.
                         match self.sources.iter().position(|e| e.kind == Kind::Server(account.clone())) {
