@@ -30,7 +30,9 @@ pub struct Line {
 /// paragraph after the last space that fits -- the spaces a line ends with hang past its edge,
 /// as they do in any editor -- or, for a word wider than a line (an address), wherever it has to
 /// be. `width` is how far a run of characters goes; it is asked for whole words and single
-/// spaces, and for the pieces of a word too long.
+/// spaces, and for the pieces of a word too long -- of such a word, and of a script written
+/// without spaces, for no more at a time than about two lines' worth: asked for all of what was
+/// left at every line, a pasted key of 5000 letters stopped SpatiPal for ten seconds.
 pub fn wrap(text: &[char], room: f32, mut width: impl FnMut(&[char]) -> f32) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut from = 0;
@@ -44,18 +46,22 @@ pub fn wrap(text: &[char], room: f32, mut width: impl FnMut(&[char]) -> f32) -> 
             // A word, and the spaces after it.
             let word_end = (at..end).find(|&i| text[i].is_whitespace()).unwrap_or(end);
             let after = (word_end..end).find(|&i| !text[i].is_whitespace()).unwrap_or(end);
-            let w = width(&text[at..word_end]);
-            if used > 0.0 && used + w > room {
+            // None: wider than a line by itself.
+            let word = &text[at..word_end];
+            let w = (word.len() <= STEP || fitting(word, room, &mut width) == word.len()).then(|| width(word)).filter(|w| *w <= room);
+            if used > 0.0 && w.is_none_or(|w| used + w > room) {
                 lines.push(Line { from: start, to: at, hard: false });
                 start = at;
                 used = 0.0;
             }
-            if w > room && at < word_end {
-                // Wider than a line by itself: as much of it as fits, a line at a time.
+            if let Some(w) = w {
+                used += w;
+            } else {
+                // As much of it as fits, a line at a time.
                 let mut piece = at;
                 while piece < word_end {
                     let left = &text[piece..word_end];
-                    let fits = boundary_before(room - used, left.len(), |n| width(&left[..n])).max(1);
+                    let fits = fitting(left, room - used, &mut width).max(1);
                     if piece + fits >= word_end {
                         used += width(&left[..fits]);
                         piece = word_end;
@@ -66,8 +72,6 @@ pub fn wrap(text: &[char], room: f32, mut width: impl FnMut(&[char]) -> f32) -> 
                         used = 0.0;
                     }
                 }
-            } else {
-                used += w;
             }
             // Its spaces: they hang, but count towards where the next word starts.
             used += width(&text[word_end..after]);
@@ -79,6 +83,20 @@ pub fn wrap(text: &[char], room: f32, mut width: impl FnMut(&[char]) -> f32) -> 
         }
         from = end + 1;
     }
+}
+
+/// How many characters of a run are measured first, to find how many of it fit ([`fitting`]): most
+/// words whole.
+const STEP: usize = 32;
+
+/// How many of `run`'s characters fit in `room`: looked for from its beginning, twice as far each
+/// time, so that no more of a long one is measured than about twice what fits.
+fn fitting(run: &[char], room: f32, mut width: impl FnMut(&[char]) -> f32) -> usize {
+    let mut most = STEP.min(run.len());
+    while most < run.len() && width(&run[..most]) <= room {
+        most = (most * 2).min(run.len());
+    }
+    boundary_before(room, most, |n| width(&run[..n]))
 }
 
 /// The most of `count` characters that fit in `room`, `width(n)` being how far the first `n` go.
@@ -264,9 +282,9 @@ impl Area {
 
     /// The height the box wants, `width` wide: one line when empty, a line more for each line of
     /// its text up to [`Area::most_lines`]. For the application to lay out by, before it draws.
-    pub fn height(&mut self, p: &mut Painter, gl: &Gl, width: f32) -> f32 {
+    pub fn height(&mut self, p: &mut Painter, _: &Gl, width: f32) -> f32 {
         let em = self.em.unwrap_or(theme::ROW_EM);
-        let lines = self.lines(p, gl, width - theme::ROW_INSET * 2.0, em).len();
+        let lines = self.lines(p, width - theme::ROW_INSET * 2.0, em).len();
         let line_height = Self::line_height(em);
         Self::HEIGHT + (lines.clamp(1, self.most_lines.max(1)) - 1) as f32 * line_height
     }
@@ -277,7 +295,7 @@ impl Area {
     }
 
     /// The lines, cut for `room` at `em`: as they were, when neither they nor the text changed.
-    fn lines(&mut self, p: &mut Painter, gl: &Gl, room: f32, em: f32) -> Vec<Line> {
+    fn lines(&mut self, p: &mut Painter, room: f32, em: f32) -> Vec<Line> {
         if let Some((version, r, e, lines)) = &self.cut {
             if *version == self.version && *r == room && *e == em {
                 return lines.clone();
@@ -288,8 +306,6 @@ impl Area {
             self.widths_em = em;
         }
         let chars: Vec<char> = self.text.chars().collect();
-        let wide = 8192.0 / p.scale();
-        let stop = p.measure(gl, "||", em, wide).0;
         let widths = &mut self.widths;
         let lines = wrap(&chars, room.max(em), |run| {
             if run.is_empty() {
@@ -299,8 +315,7 @@ impl Area {
             if let Some(w) = widths.get(&word) {
                 return *w;
             }
-            // Between two bars, the bars taken off: a space has no ink to be measured by.
-            let w = p.measure(gl, &format!("|{word}|"), em, wide).0 - stop;
+            let w = p.run(&word, em);
             widths.insert(word, w);
             w
         });
@@ -327,12 +342,9 @@ impl Area {
         if count == 0 {
             p.label(gl, &self.hint, Rect { h: line_height, ..text }, em, theme::ink_hint(), 0.0);
         }
-        let lines = self.lines(p, gl, text.w, em);
+        let lines = self.lines(p, text.w, em);
         let shown = ((text.h / line_height + 0.01).floor() as usize).max(1);
-        let stop = p.measure(gl, "||", em, wide).0;
-        let run = |p: &mut Painter, part: &[char]| -> f32 {
-            if part.is_empty() { 0.0 } else { p.measure(gl, &format!("|{}|", part.iter().collect::<String>()), em, wide).0 - stop }
-        };
+        let run = |p: &mut Painter, part: &[char]| -> f32 { p.run(&part.iter().collect::<String>(), em) };
         // How far along its line the character boundary `at` is.
         let along = |p: &mut Painter, line: Line, at: usize| -> f32 { run(p, &chars[line.from..at.clamp(line.from, line.to)]) };
         // The wheel, before the caret is looked for: turned by hand, it stays turned.
@@ -702,6 +714,43 @@ mod tests {
         }
         assert_eq!(lines.last().unwrap().to, text.len());
         assert!(lines.iter().all(|l| text[l.from..l.to].iter().collect::<String>().trim_end().len() <= 13));
+    }
+
+    /// A key, a picture as text, a page of Japanese: no space in it. Cutting it into lines
+    /// measured all that was left of it at every line.
+    #[test]
+    fn a_long_text_without_a_space_is_measured_a_line_at_a_time() {
+        let text: Vec<char> = (0..20_000u32).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        let (mut measured, mut longest) = (0usize, 0usize);
+        let lines = wrap(&text, 500.0, |run| {
+            measured += run.len();
+            longest = longest.max(run.len());
+            tens(run)
+        });
+        assert_eq!(lines.len(), 400);
+        assert!(lines.iter().all(|l| l.to - l.from == 50));
+        assert!(longest <= 128, "{longest} characters measured at once");
+        assert!(measured <= text.len() * 20, "{measured} characters measured for {}", text.len());
+        // After a word, and before one.
+        let lines = wrap(&"see ".chars().chain(text[..120].iter().copied()).chain(" it".chars()).collect::<Vec<_>>(), 500.0, tens);
+        assert_eq!(lines.iter().map(|l| l.to - l.from).collect::<Vec<_>>(), [4, 50, 50, 23]);
+    }
+
+    /// Drawn: no picture is kept of what is only measured (18 GB of them for 20000 letters).
+    #[test]
+    fn a_long_text_pasted_makes_pictures_of_what_is_in_sight() {
+        let Some((gl, mut p)) = Gl::new().ok().and_then(|gl| Painter::new(&gl).ok().map(|p| (gl, p))) else {
+            eprintln!("no GL on this machine: not tried");
+            return;
+        };
+        let mut area = Area { focused: true, ..Area::default() };
+        area.insert(&"\u{65e5}\u{672c}\u{8a9e}abc".repeat(500));
+        let mut field = super::super::Field::default();
+        field.set(area.text.clone());
+        p.begin(&gl, (1100, 760), 1.0, theme::ground());
+        area.draw(&mut p, &gl, Rect::new(20.0, 20.0, 1000.0, 400.0));
+        field.draw(&mut p, &gl, Rect::new(20.0, 500.0, 1000.0, 62.0));
+        assert!(p.pictures() <= 16, "{} pictures", p.pictures());
     }
 
     #[test]

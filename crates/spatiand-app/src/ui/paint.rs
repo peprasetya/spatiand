@@ -125,6 +125,9 @@ pub struct Painter {
     at: [Option<glow::UniformLocation>; 13],
     text: TextRenderer,
     set: HashMap<TextKey, Set>,
+    /// How far runs of text go ([`Painter::run`]), in device pixels, and the frame each was last
+    /// asked for in.
+    runs: HashMap<TextKey, (f32, u64)>,
     frame: u64,
     view: (f32, f32),
     /// The picture's pixels to a logical one, across and down. The same, except where what
@@ -182,6 +185,7 @@ impl Painter {
                 at,
                 text: TextRenderer::new(),
                 set: HashMap::new(),
+                runs: HashMap::new(),
                 frame: 0,
                 view: (1.0, 1.0),
                 scale: (1.0, 1.0),
@@ -256,6 +260,7 @@ impl Painter {
                 unsafe { g.delete_texture(set.texture.raw) };
             }
         }
+        self.runs.retain(|_, (_, used)| *used + 600 >= frame);
     }
 
     /// Take GL back after something else drew with it mid-frame (a film, with a program of its
@@ -451,6 +456,21 @@ impl Painter {
         placed.into_iter().map(|(bytes, a, b)| (bytes, (a - first) / scale, (b - first) / scale)).collect()
     }
 
+    /// How far a run of `text` goes along a line at `em`, in logical pixels, the spaces at its ends
+    /// counted. Nothing is made a picture of, as [`Painter::measure`] does of all it measures: a
+    /// text cut into lines, and a caret put in one, ask for many runs that are never drawn.
+    pub fn run(&mut self, text: &str, em: f32) -> f32 {
+        let key = TextKey { text: text.to_string(), size: (em * self.scale.1 * 16.0).round() as u32, width: 0, left: false, face: self.face };
+        let frame = self.frame;
+        if let Some((wide, used)) = self.runs.get_mut(&key) {
+            *used = frame;
+            return *wide / self.scale.1;
+        }
+        let wide = self.text.advance(text, em * self.scale.1);
+        self.runs.insert(key, (wide, frame));
+        wide / self.scale.1
+    }
+
     /// How much room `text` takes at `em`, wrapped to `width`: (width, height) in logical pixels.
     pub fn measure(&mut self, gl: &Gl, text: &str, em: f32, width: f32) -> (f32, f32) {
         match self.set(gl, text, em, width) {
@@ -562,6 +582,12 @@ impl Painter {
                 None => g.disable(glow::SCISSOR_TEST),
             }
         }
+    }
+
+    /// How many pictures of text are kept.
+    #[cfg(test)]
+    pub(crate) fn pictures(&self) -> usize {
+        self.set.len()
     }
 
     /// Finish the picture: leave GL as a caller that draws its own things would expect it.

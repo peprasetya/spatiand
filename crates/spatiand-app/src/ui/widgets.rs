@@ -1559,15 +1559,8 @@ impl Field {
         // than a texture, and past that neither it nor the caret went any further.
         let shown: Vec<char> = if self.secret { vec!['\u{2022}'; self.text.chars().count()] } else { self.text.chars().collect() };
         let count = shown.len();
-        // A trailing space has no ink and so no width as far as the text setter is concerned:
-        // measured with something after it, and that something taken off again.
-        // Between two bars, and the two bars alone taken off: what is left is how far the text
-        // itself runs. (With one bar after it, the bar's own side bearing -- a quarter of an em
-        // in the room's face -- went with it, and the caret stood that far right of its place.)
-        let stop = p.measure(gl, "||", em, wide).0;
-        let run = |p: &mut Painter, part: &[char]| -> f32 {
-            if part.is_empty() { 0.0 } else { p.measure(gl, &format!("|{}|", part.iter().collect::<String>()), em, wide).0 - stop }
-        };
+        // How far a run of it goes, the spaces at its ends counted (they have no ink).
+        let run = |p: &mut Painter, part: &[char]| -> f32 { p.run(&part.iter().collect::<String>(), em) };
         // Where each piece starts, in characters and along the line; the last entry is the end.
         let starts = pieces(&shown);
         let mut at = Vec::with_capacity(starts.len());

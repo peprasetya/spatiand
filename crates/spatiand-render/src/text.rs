@@ -354,6 +354,43 @@ impl TextRenderer {
         out
     }
 
+    /// How far a run of `text` goes along a line of its script at `size_px`, in pixels: what stands
+    /// after it begins that much further on, so the spaces it begins and ends with count, which
+    /// have no ink to be measured by. The run is one line's. Shaped only, nothing painted: for
+    /// finding where lines are cut and where a caret stands, which asks for many runs that are
+    /// never drawn.
+    pub fn advance(&mut self, text: &str, size_px: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        // Between two bars, one at each end of it whichever way it reads.
+        let stand_ins = crate::symbols::stand_ins(text);
+        let line = format!("|{}|", stand_ins.as_ref().map_or(text, |(s, _)| s.as_str()));
+        let metrics = Metrics::new(size_px.max(1.0), size_px.max(1.0) * 1.4);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        let attrs = self.face.attrs();
+        {
+            let mut b = buffer.borrow_with(&mut self.font_system);
+            b.set_size(None, None);
+            b.set_text(&line, &attrs, Shaping::Advanced, Some(Align::Left));
+            b.shape_until_scroll(false);
+        }
+        let (mut first, mut last) = (None, None);
+        for glyph in buffer.layout_runs().flat_map(|run| run.glyphs.iter()) {
+            // (A mark over the bar -- a run that begins with one -- is the bar's too, and no wider.)
+            if glyph.start == 0 && glyph.w > 0.0 {
+                first.get_or_insert((glyph.x, glyph.w));
+            }
+            if glyph.start == line.len() - 1 {
+                last.get_or_insert(glyph.x);
+            }
+        }
+        match (first, last) {
+            (Some((from, bar)), Some(to)) => ((to - from).abs() - bar).max(0.0),
+            _ => 0.0,
+        }
+    }
+
     /// The machine's own coloured emoji font, by its family's name: Apple's on a Mac, Noto's on
     /// Linux and Android (there the one with bitmaps, the only one loaded: [`font_system`]).
     fn emoji_family(&mut self) -> Option<String> {
@@ -669,6 +706,21 @@ mod padded_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run is as wide shaped alone as it is painted, its spaces counted, whatever it is in.
+    #[test]
+    fn a_run_goes_as_far_shaped_as_painted() {
+        let mut t = TextRenderer::new();
+        assert_eq!(t.advance("", 36.0), 0.0);
+        for text in ["word", " two  spaces ", "AVAVA To", "Stra\u{df}e", "\u{645}\u{631}\u{62d}\u{628}\u{627}", "a \u{25b6} b"] {
+            let painted = |t: &mut TextRenderer, s: &str| t.render(s, 36.0, 4096, [255; 4]).width as f32;
+            let ink = painted(&mut t, &format!("|{text}|")) - painted(&mut t, "||");
+            let shaped = t.advance(text, 36.0);
+            assert!((ink - shaped).abs() <= 2.0, "{text:?}: {shaped} shaped, {ink} painted");
+        }
+        let (one, two) = (t.advance("word", 36.0), t.advance("word word", 36.0));
+        assert!((two - one * 2.0 - t.advance(" ", 36.0)).abs() < 1.0, "a space is as wide as it is between words");
+    }
 
     #[test]
     fn px_per_degree_matches_the_air() {
