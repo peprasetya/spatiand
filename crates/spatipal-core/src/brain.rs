@@ -363,6 +363,10 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                     // (What a held call failed with is told whole once in this turn: `crate::mcp`.)
                     crate::mcp::a_turn_begins();
                     for one in &h {
+                        // Stopped as it was being done: the rest is not (2026-12-27).
+                        if stopped() {
+                            break;
+                        }
                         let done = tools::run_held(one, &room);
                         log::info!("brain: the buddy agreed to {}: {}", one.what, done.content);
                         let line = format!("{}: {}", one.what, done.content);
@@ -386,6 +390,10 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                         }
                         did.extend(done.did);
                         calls.push(crate::store::Call { name: one.call.name.clone(), arguments: kept_arguments(&one.call.arguments), answer: kept_answer(&one.call.name, &done.content) });
+                    }
+                    if stopped() {
+                        log::info!("brain: turn {number} was stopped while what the buddy agreed to was done");
+                        continue;
                     }
                     let words = agreed_words(&failed, still_open, skipped, indonesian);
                     fallback = Some(Said { role: "assistant".into(), text: words, did: did.clone(), at: crate::store::now(), ..Default::default() });
@@ -6446,5 +6454,40 @@ pub(crate) mod turns {
         let waited = began.elapsed();
         assert!(waited >= ROUTER_WAITED - Duration::from_millis(200) && waited < ROUTER_WAITED + Duration::from_secs(3), "{waited:?}");
         assert!(!gate.pending() && !gate.moves());
+    }
+
+    /// **Stop, said while what the buddy agreed to is being done, stops the rest of it** (2026-12-27):
+    /// "close both" and yes, and "stop" as the first went: the second was closed all the same.
+    #[test]
+    fn stopped_while_it_does_what_was_agreed_to_the_rest_is_not_done() {
+        let (server, _) = scripted(vec![
+            ("Not done yet: closing", json!("Shall I close both?")),
+            ("Close both terminals", json!([["window", {"action": "close", "window": 7}], ["window", {"action": "close", "window": 8}]])),
+        ]);
+        let stop: Arc<Mutex<Option<Arc<Brain>>>> = Arc::new(Mutex::new(None));
+        let said_stop = Arc::new(AtomicBool::new(false));
+        let (stopping, saying) = (stop.clone(), said_stop.clone());
+        let (room, asked) = noting_room(move |what| {
+            // The buddy says stop as the first is being closed.
+            if what["do"] == "close" && !saying.load(Ordering::Relaxed) {
+                stopping.lock().unwrap().as_ref().unwrap().stop();
+                saying.store(true, Ordering::Relaxed);
+            }
+            None
+        });
+        let (tell, told) = channel();
+        let brain = Arc::new(Brain::start(room, Voice::silent(), tell));
+        *stop.lock().unwrap() = Some(brain.clone());
+        let first = brain.ask(turn("Close both terminals.", &server)).unwrap();
+        assert_eq!(held_and_done(&told, first).0.unwrap().len(), 2);
+        brain.ask(Turn { may_agree: true, ..turn("yes", &server) }).unwrap();
+        while !said_stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The next thing asked is answered, and nothing more was closed before it.
+        let next = brain.ask(turn("What time is it?", &server)).unwrap();
+        assert_eq!(held_and_done(&told, next).1, "Something else.");
+        let closed: Vec<u64> = asked.lock().unwrap().iter().filter(|a| a["do"] == "close").filter_map(|a| a["window"].as_u64()).collect();
+        assert_eq!(closed, [7]);
     }
 }
