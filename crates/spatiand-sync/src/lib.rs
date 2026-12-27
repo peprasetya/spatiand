@@ -13,6 +13,10 @@
 //! without sending it. A file taken from the other end is written with the other end's time,
 //! so that it is not then taken for a newer one here.
 //!
+//! **What is done here after a version is the newer one, whatever the clocks say** ([`date_after`]): a file
+//! written over, or deleted, by a machine whose clock is behind the one that the version came from is
+//! dated a moment after that version.
+//!
 //! **A deletion is remembered for good**, and said in every manifest: one that expired would let
 //! a machine away for longer bring the file back. So a link opens with the whole manifest, every
 //! deletion in it, and after that says only what changed ([`ConfigSync::Changes`]) to an end
@@ -134,6 +138,8 @@ pub struct Sync {
     /// and hashed again only when either differs. The folder is looked at every few seconds, and
     /// with figures in it that was tens of megabytes read and hashed each time.
     hashes: BTreeMap<String, (u64, u64, u64)>,
+    /// Files that the last looks did not find any more, and the time that each had: its deletion is after it.
+    went: BTreeMap<String, u64>,
     /// The folder watched for this process (`watched`), and what the last look found with the
     /// count of its changes then: looked at again only once something in it has changed. A link
     /// asks every second or three what has changed, and each time the whole folder was listed.
@@ -251,6 +257,34 @@ fn hash(bytes: &[u8]) -> u64 {
     h
 }
 
+/// When it last changed, in milliseconds since 1970.
+fn changed_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Whether its time is the one that this machine's clock had as it was written, and not one that it was given (a copy
+/// with the time of what it is a copy of, a backup put back): then the system noted its change at that same time.
+#[cfg(unix)]
+fn dated_by_the_clock(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let noted = meta.ctime().saturating_mul(1000).saturating_add(meta.ctime_nsec() / 1_000_000);
+    noted.abs_diff(changed_ms(meta) as i64) < 2_000
+}
+
+#[cfg(not(unix))]
+fn dated_by_the_clock(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// **This file is dated just after `at`**, the time of the version that it is newer than. Its time then; `None` where it
+/// could not be. (A disk that keeps whole seconds: a second after.)
+fn date_after(file: &Path, at: u64) -> Option<u64> {
+    [1, 1000].into_iter().find_map(|later| {
+        std::fs::File::open(file).ok()?.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(at.saturating_add(later))).ok()?;
+        Some(changed_ms(&std::fs::metadata(file).ok()?)).filter(|now| *now > at)
+    })
+}
+
 /// A path the other end names, as one under the folder: nothing absolute, nothing that climbs.
 fn safe(path: &str) -> Option<PathBuf> {
     let p = Path::new(path);
@@ -288,7 +322,7 @@ impl Sync {
             slots.insert(free);
             free
         };
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot }
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), went: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -386,29 +420,51 @@ impl Sync {
                 if meta.is_dir() {
                     stack.push(rel_path);
                 } else if meta.is_file() && meta.len() <= LARGEST {
-                    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
                     let key = text(&rel_path);
-                    if let Some(&(len, at, h)) = self.hashes.get(&key) {
-                        if len == meta.len() && at == modified {
-                            found.insert(key, (modified, h));
-                            continue;
+                    match self.version_of(&key, &self.shared.join(&rel_path), &meta) {
+                        Some(version) => {
+                            found.insert(key, version);
                         }
-                    }
-                    match std::fs::read(self.shared.join(&rel_path)) {
-                        Ok(bytes) => {
-                            let h = hash(&bytes);
-                            self.hashes.insert(key.clone(), (bytes.len() as u64, modified, h));
-                            found.insert(key, (modified, h));
-                        }
-                        Err(_) => unsure.push(text(&rel_path)),
+                        None => unsure.push(key),
                     }
                 } else if meta.is_file() {
                     unsure.push(text(&rel_path));
                 }
             }
         }
-        self.hashes.retain(|path, _| found.contains_key(path));
+        let went = &mut self.went;
+        self.hashes.retain(|path, (_, at, _)| {
+            let here = found.contains_key(path);
+            if !here {
+                went.insert(path.clone(), *at);
+            }
+            here
+        });
         (found, unsure)
+    }
+
+    /// The version of a file that is here: when it changed, and what it holds (by [`Sync::hashes`], where neither its
+    /// size nor its time differs). `None` if it cannot be read.
+    ///
+    /// **Written here since the version that was here before, by a clock behind the one that that version is from**, it is
+    /// the newer all the same, and dated so: by its own time it was the older, and the other end's copy of the
+    /// version before took its place -- what a person had written last was gone, with no word of it.
+    fn version_of(&mut self, path: &str, full: &Path, meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+        let modified = changed_ms(meta);
+        let before = self.hashes.get(path).copied();
+        if let Some((len, at, h)) = before {
+            if len == meta.len() && at == modified {
+                return Some((modified, h));
+            }
+        }
+        let bytes = std::fs::read(full).ok()?;
+        let h = hash(&bytes);
+        let modified = match before {
+            Some((_, at, was)) if h != was && (modified, h) < (at, was) && dated_by_the_clock(meta) => date_after(full, at).unwrap_or(modified),
+            _ => modified,
+        };
+        self.hashes.insert(path.to_string(), (bytes.len() as u64, modified, h));
+        Some((modified, h))
     }
 
     /// What is here, deletions included: noticing, first, what has gone since last looked.
@@ -433,10 +489,13 @@ impl Sync {
             changed = true;
         } else {
             for gone in gone {
-                self.state.deleted.insert(gone, now_ms());
+                // After the version that it was, whose time may be from a clock ahead of this one.
+                let at = self.went.get(&gone).map_or(0, |last| last.saturating_add(1));
+                self.state.deleted.insert(gone, now_ms().max(at));
                 changed = true;
             }
         }
+        self.went.retain(|path, _| self.state.known.contains(path) && !self.state.deleted.contains_key(path) && !found.contains_key(path));
         for back in found.keys() {
             if self.state.deleted.remove(back).is_some() {
                 changed = true;
@@ -772,8 +831,7 @@ impl Sync {
             return true;
         }
         let Some(meta) = std::fs::metadata(full).ok().filter(|meta| meta.is_file()) else { return false };
-        let at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
-        at > modified_ms || at == modified_ms && self.hash_of(path, full, meta.len(), at).is_none_or(|here| here >= hash)
+        self.version_of(path, full, &meta).is_none_or(|here| here >= (modified_ms, hash))
     }
 
     /// This one is not arriving any more, if it was.
@@ -2313,5 +2371,36 @@ pub(crate) mod tests {
         assert!(!mac_dir.join("escape").exists());
         assert_eq!(mac.manifest().len(), 0);
         let _ = std::fs::remove_dir_all(mac_dir);
+    }
+
+    fn text_of(dir: &Path, path: &str) -> Option<String> {
+        std::fs::read_to_string(dir.join("apps").join(path)).ok()
+    }
+
+    /// **What is changed here after a version from a machine whose clock is ahead is the newer version**.
+    #[test]
+    fn a_change_made_after_a_version_from_a_clock_ahead_is_kept() {
+        let (mut a, dir_a) = end("ahead-a");
+        let (mut b, dir_b) = end("ahead-b");
+        // B's clock is an hour ahead.
+        write_at(&dir_b, "assistant/chats/c.json", "one", now_ms() + 3_600_000);
+        let mut x = At { sync: &mut a, link: Some(1), old: false };
+        let mut y = At { sync: &mut b, link: Some(1), old: false };
+        open(&mut x, &mut y);
+        assert_eq!(text_of(&dir_a, "assistant/chats/c.json").as_deref(), Some("one"));
+        // The person goes on with it here, with the right time.
+        std::fs::write(dir_a.join("apps/assistant/chats/c.json"), "one, two").unwrap();
+        tick(&mut x, &mut y);
+        for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
+            assert_eq!(text_of(dir, "assistant/chats/c.json").as_deref(), Some("one, two"), "{end}: what was written last is lost");
+        }
+        let (by_a, by_b) = tick(&mut x, &mut y);
+        assert_eq!((by_a.bytes, by_b.bytes), (0, 0), "{by_a:?} {by_b:?}");
+        // And deleted here, it is.
+        std::fs::remove_file(dir_a.join("apps/assistant/chats/c.json")).unwrap();
+        tick(&mut x, &mut y);
+        for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
+            assert_eq!(text_of(dir, "assistant/chats/c.json"), None, "{end}: it came back");
+        }
     }
 }
