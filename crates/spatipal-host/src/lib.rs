@@ -86,10 +86,26 @@ impl Opening {
                     coming.remove(path);
                 }
             }
-            Told::Other => {}
+            // One that was asked for is another there now, and asked for again; or it has been deleted there, or is here
+            // already, and nothing more comes of it.
+            Told::Says(paths) => {
+                for path in paths.iter().filter(|path| !replies.iter().any(|r| matches!(r, ConfigSync::Want { paths } if paths.contains(path)))) {
+                    self.comes_no_more(path);
+                }
+            }
+            // (The rest of it is not asked for: another link has brought it.)
+            Told::Piece(path) if !replies.iter().any(|r| matches!(r, ConfigSync::More { path: more, .. } if more == path)) => self.comes_no_more(path),
+            Told::Piece(_) | Told::Other => {}
         }
         self.over = self.coming.as_ref().is_some_and(HashSet::is_empty);
         self.over.then_some(self.changed)
+    }
+
+    /// This one is not waited for any longer, if it was: what is here of it is what there is, and that may be another than was.
+    fn comes_no_more(&mut self, path: &String) {
+        if self.coming.as_mut().is_some_and(|coming| coming.remove(path)) {
+            self.changed = true;
+        }
     }
 }
 
@@ -101,6 +117,10 @@ enum Told {
     Nothing,
     /// The file is here whole, or its deletion.
     Came(String),
+    /// A piece of the file, and not its last.
+    Piece(String),
+    /// These files have changed there, or gone.
+    Says(Vec<String>),
     Other,
 }
 
@@ -111,6 +131,8 @@ impl Told {
             ConfigSync::Want { paths } if paths.is_empty() => Told::Nothing,
             ConfigSync::File { path, .. } => Told::Came(path.clone()),
             ConfigSync::Part { path, total, offset, bytes, .. } if offset + bytes.len() as u64 >= *total => Told::Came(path.clone()),
+            ConfigSync::Part { path, .. } => Told::Piece(path.clone()),
+            ConfigSync::Changes { files } => Told::Says(files.iter().map(|f| f.path.clone()).collect()),
             _ => Told::Other,
         }
     }
@@ -680,5 +702,56 @@ mod tests {
             host.minder.set_members(&[member]);
             until("the device to be linked again", || heard(&events, Duration::from_secs(1)).0.contains(&"sign-ins.json".into()));
         }
+    }
+
+    /// **The first exchange is over though a file asked for does not come**: the device has deleted it meanwhile, and says that;
+    /// or another link has brought it -- its session's, on which it is asked for as well -- and the rest of its pieces are not asked
+    /// for. What waited for the device's settings waited for that file until the buddy did something there.
+    #[test]
+    fn the_first_exchange_ends_though_a_file_asked_for_does_not_come() {
+        let folder = scratch("first-exchange");
+        let end = |name: &str| (Sync::open(folder.join(name).join("apps"), folder.join(name).join("local")), folder.join(name).join("apps"));
+        let ((mut host, _), (mut device, there)) = (end("host"), end("device"));
+        const SMALL: &str = "assistant/reminders.json";
+        const LARGE: &str = "assistant/pals/her/moves/dance.json";
+        for by_deletion in [true, false] {
+            let link = if by_deletion { 1 } else { 2 };
+            let file = there.join(if by_deletion { SMALL } else { LARGE });
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, vec![b'x'; if by_deletion { 10 } else { 1_200_000 }]).unwrap();
+            let mut opening = Opening::default();
+            let mut said = |host: &mut Sync, what: ConfigSync| {
+                let told = super::Told::of(&what);
+                let replies = host.handle_on(link, what);
+                (opening.said(&told, &replies), replies)
+            };
+            let (hosts, devices) = (host.hello_on(link), device.hello_on(link));
+            device.handle_on(link, hosts);
+            let (over, replies) = said(&mut host, devices);
+            let wants = replies.into_iter().find(|r| matches!(r, ConfigSync::Want { .. })).expect("asked for");
+            assert_eq!(over, None, "it is still to come");
+            let over = if by_deletion {
+                std::fs::remove_file(&file).unwrap();
+                assert!(device.handle_on(link, wants).is_empty(), "there is nothing to send");
+                until("the deletion to be said", || device.changed_on(link).is_some_and(|what| said(&mut host, what).0 == Some(true)));
+                Some(true)
+            } else {
+                let first = device.handle_on(link, wants).remove(0);
+                let (over, mut more) = said(&mut host, first);
+                assert_eq!((over, more.len()), (None, 1), "the next piece is asked for");
+                // All of it comes on another link before the next piece does here.
+                let (hosts, devices) = (host.hello_on(9), device.hello_on(9));
+                let mut to_device = host.handle_on(9, devices);
+                device.handle_on(9, hosts);
+                while !to_device.is_empty() {
+                    let to_host: Vec<ConfigSync> = to_device.drain(..).flat_map(|m| device.handle_on(9, m)).collect();
+                    to_device = to_host.into_iter().flat_map(|m| host.handle_on(9, m)).collect();
+                }
+                let second = device.handle_on(link, more.remove(0)).remove(0);
+                said(&mut host, second).0
+            };
+            assert_eq!(over, Some(true), "waited for still, by deletion: {by_deletion}");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
