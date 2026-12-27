@@ -247,7 +247,13 @@ pub fn parse_local(at: &str, now: u64, zone: Zone) -> Option<u64> {
         None => {
             let today = wall(now, zone);
             let t = moment(today.year as i32, today.month, today.day, hour, minute, zone)?;
-            Some(if t <= now { t + 86_400 } else { t })
+            if t > now {
+                return Some(t);
+            }
+            // Tomorrow, by tomorrow's clock: 24 hours on is an hour off where summer time begins or
+            // ends in between. (The day after a month's last is the next month's first, to both of
+            // `moment`'s ways.)
+            moment(today.year as i32, today.month, today.day + 1, hour, minute, zone)
         }
     }
 }
@@ -342,5 +348,33 @@ mod tests {
         assert_eq!(clock.zone(), Zone::Local);
         clock.set(Zone::Offset(own + 120));
         assert_eq!(clock.clone().zone(), Zone::Offset(own + 120));
+    }
+
+    /// This test again in a process of its own whose zone is `zone` -- true in that process: a
+    /// process has one zone, and the other tests are in this one.
+    fn in_zone(test: &str, zone: &str) -> bool {
+        if std::env::var_os("SPATIPAL_TEST_ZONE").is_some() {
+            return true;
+        }
+        let ran = std::process::Command::new(std::env::current_exe().unwrap()).args([&format!("time::tests::{test}"), "--exact"]).env("SPATIPAL_TEST_ZONE", "1").env("TZ", zone).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+        false
+    }
+
+    /// **"At 7" said the evening before the clock changes is 7 by the clock of the morning**
+    /// (2026-12-27): it was 24 hours after today's 7, which that night is 6 or 8.
+    #[test]
+    fn a_time_of_tomorrow_is_that_time_by_tomorrows_clock() {
+        if !in_zone("a_time_of_tomorrow_is_that_time_by_tomorrows_clock", "Europe/Amsterdam") {
+            return;
+        }
+        // Summer time began on 2026-03-29 there, and ended on 2026-10-25.
+        for (y, m, d) in [(2026, 3, 28), (2026, 10, 24)] {
+            let evening = here(y, m, d, 21, 40).unwrap();
+            assert_eq!(parse_local("07:00", evening, Zone::Local), here(y, m, d + 1, 7, 0), "{y}-{m}-{d}");
+        }
+        // The last of a month, and of the year.
+        assert_eq!(parse_local("07:00", here(2026, 12, 31, 21, 40).unwrap(), Zone::Local), here(2027, 1, 1, 7, 0));
+        assert_eq!(parse_local("07:00", 1_793_191_200, Zone::Offset(540)), Some(1_793_224_800));
     }
 }
