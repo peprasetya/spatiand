@@ -368,7 +368,8 @@ impl Roster {
         // A new key, and everything signed with it, so what the removed one signs is not. The removal is there before the
         // key is: whoever says the key to other machines finds then who is not to be told it ([`Roster::is_removed`]).
         let seed = Self::new_seed().ok_or("could not make a new key")?;
-        entry.removed_ms = now_ms();
+        // (After it was paired, whose time may be from a clock ahead of this one: an older removal does not count.)
+        entry.removed_ms = now_ms().max(entry.added_ms);
         self.write_removal(&seed, Removal { fp: entry.fp.clone(), removed_ms: entry.removed_ms, sig: String::new() });
         if let Err(e) = self.keep_key(&seed) {
             let _ = std::fs::remove_file(self.dir.join(format!("{}.removed", entry.fp)));
@@ -639,6 +640,20 @@ mod tests {
         drop(lists);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir_there);
+    }
+
+    /// A device paired by a machine whose clock is ahead of this one's can be removed here all the same.
+    #[test]
+    fn a_device_paired_by_a_clock_ahead_is_removed() {
+        let (r, dir) = roster("ahead");
+        r.note(A, "deck", "", true);
+        let seed = Roster::read_seed(&dir.join("apps/roster/user.key")).unwrap();
+        r.write(&seed, Entry { fp: B.into(), name: "lost phone".into(), added_ms: now_ms() + 3_600_000, ..Entry::default() });
+        r.remove("lost phone").unwrap();
+        assert!(r.all().iter().any(|e| e.fp == B && e.removed()), "still a member: {:?}", r.all());
+        assert!(Roster::is_removed(&dir.join("apps"), B));
+        r.pair(B, "lost phone", "");
+        assert!(r.all().iter().any(|e| e.fp == B && !e.removed()), "and paired again it is one");
     }
 
     #[test]
