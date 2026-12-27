@@ -349,6 +349,13 @@ impl State {
         }
     }
 
+    /// Whether an answer of the buddy's is being given with its device gone: the next to come, or that
+    /// the buddy is at, is given it. **Not a task's** (2026-12-27): it goes on quietly as it was begun,
+    /// its report said when it is done -- it was shown as an answer to the device that came.
+    fn answer_is_nobodys(&self) -> bool {
+        self.answering.as_ref().is_some_and(|a| a.task.is_none()) && self.turn_link().is_none()
+    }
+
     /// The answer being given goes to `link` from here on: it is given what there is of it.
     fn hand_answer_to(&mut self, link: u64) {
         let Some(a) = self.answering.as_mut() else { return };
@@ -968,7 +975,7 @@ impl Service {
                 // An answer whose device went away is this one's now; else it sees the chat --
                 // **if it is still there** (round 3 of the review of 2026-12-22): one deleted on
                 // a device came back to it, and was written there again.
-                if state.answering.is_some() && state.turn_link().is_none() {
+                if state.answer_is_nobodys() {
                     state.hand_answer_to(link);
                 } else if let Some(chat) = state.chat.clone().filter(|c| Chat::load(&c.id).is_some()) {
                     state.tell(link, Down::Chat(Box::new(chat)));
@@ -995,7 +1002,7 @@ impl Service {
                 if state.follow_the_buddy() {
                     let _ = self.look.send(());
                 }
-                if state.answering.is_some() && state.turn_link().is_none() {
+                if state.answer_is_nobodys() {
                     state.hand_answer_to(link);
                 }
             }
@@ -3733,5 +3740,36 @@ mod tests {
         assert_eq!(shown, ["A film or music?"]);
         assert_eq!(mac.done(), "I left you a question.");
         let _ = store::change_waiting(|all| all.clear());
+    }
+
+    /// **A task being done as a device comes stays quiet** (2026-12-27): begun with nobody there, it
+    /// was handed to the device that came as an answer of the buddy's -- its window went to the
+    /// task's chat, "answering", and a Stop pressed there did nothing.
+    #[test]
+    fn a_task_done_as_a_device_comes_is_not_shown_as_its_answer() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let server = stand_in(|_| vec![(0, "Two new ".into()), (1500, "letters.".into())]);
+        let mut ai = AiSettings::default();
+        ai.hemera = server;
+        ai.models.everyday = "a-small-model".into();
+        ai.models.larger = String::new();
+        service.state.lock().unwrap().last = Some((Settings::default(), ai, None, String::new()));
+        store::change_reminders(|all| all.push(store::Reminder { id: 22, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), ..Default::default() })).unwrap();
+        let began = Instant::now();
+        while service.state.lock().unwrap().answering.is_none() {
+            assert!(began.elapsed() < Duration::from_secs(5), "the task was not begun");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let deck = Device::attach(&service, "deck");
+        let line = deck.until(|d| match d {
+            Down::Notice { line } => Some(line.clone()),
+            Down::Chat(c) if c.is_task() => panic!("the task's chat was shown as the conversation"),
+            Down::Answering { .. } | Down::Told { .. } => panic!("the task was shown as an answer: {d:?}"),
+            _ => None,
+        });
+        assert_eq!(line, "post: Two new letters.");
+        Chat { id: Chat::of_task(22), ..Default::default() }.forget();
     }
 }
