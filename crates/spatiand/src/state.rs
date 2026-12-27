@@ -1822,13 +1822,18 @@ impl Spatiand {
         positioner: &PositionerState,
     ) -> smithay::utils::Rectangle<i32, Logical> {
         let kind = PopupKind::Xdg(popup.clone());
+        // As large as it is, not as it was last offered: a window that chose a size of its own is
+        // told that one only with its next configure, and until its focus next moved its menus
+        // were kept within the room's first offer -- past a smaller window's edge, or slid away
+        // from what was pressed in a larger one.
         let window = smithay::desktop::find_popup_root_surface(&kind).ok().and_then(|root| {
-            self.xdg_shell_state
-                .toplevel_surfaces()
-                .iter()
-                .find(|toplevel| *toplevel.wl_surface() == root)
-                .and_then(|toplevel| toplevel.current_state().size)
-                .filter(|size| size.w > 0 && size.h > 0)
+            self.space
+                .elements()
+                .find(|window| window.toplevel().is_some_and(|toplevel| *toplevel.wl_surface() == root))
+                .and_then(|window| {
+                    let is = Some(window.geometry().size).filter(|size| size.w > 0 && size.h > 0);
+                    is.or_else(|| window.toplevel()?.current_state().size.filter(|size| size.w > 0 && size.h > 0))
+                })
         });
         match window {
             Some(window) => {
@@ -3812,5 +3817,34 @@ mod client_tests {
             let surface = window.toplevel().unwrap().wl_surface().clone();
             let _ = smithay::desktop::PopupManager::popups_for_surface(&surface).count();
         });
+    }
+
+    #[test]
+    fn a_menu_is_kept_in_the_window_as_large_as_it_is_not_as_it_was_offered() {
+        // Drawn at 600x400 where 1280x800 was offered: a menu asked for at its right edge.
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, xdg, _toplevel) = client.toplevel(6);
+        turn(&mut room, &mut client);
+        surface.commit();
+        turn(&mut room, &mut client);
+        client.draw_sized(&surface, 600, 400);
+        turn(&mut room, &mut client);
+        let (popup, _x, _p) = menu(&client, &xdg, (590, 200), (200, 100));
+        popup.commit();
+        turn(&mut room, &mut client);
+        let (x, y, w, h) = *client.seen.menus.last().expect("the menu was configured");
+        assert!(x >= 0 && x + w <= 600 && y >= 0 && y + h <= 400, "outside its 600x400 window: {:?}", (x, y, w, h));
+        // And one of a window larger than the offer opens where it was asked, not slid back.
+        let (surface, xdg, _toplevel) = client.toplevel(6);
+        turn(&mut room, &mut client);
+        surface.commit();
+        turn(&mut room, &mut client);
+        client.draw_sized(&surface, 1900, 1000);
+        turn(&mut room, &mut client);
+        let (popup, _x, _p) = menu(&client, &xdg, (1500, 850), (200, 100));
+        popup.commit();
+        turn(&mut room, &mut client);
+        assert_eq!(client.seen.menus.last(), Some(&(1501, 851, 200, 100)), "there is room for it in its 1900x1000 window");
     }
 }
