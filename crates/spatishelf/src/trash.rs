@@ -135,7 +135,12 @@ impl Can {
                 Err(e) => return Err(e),
             }
         };
-        let moved = if copy { copy_then_remove(path, || target.clone()).map(|_| ()) } else { std::fs::rename(path, &target) };
+        let mut moved = if copy { Err(io::Error::from_raw_os_error(libc::EXDEV)) } else { std::fs::rename(path, &target) };
+        // Copied to another disk's -- or what the system takes for one, though its number is the
+        // same (a folder mounted a second time, a part of a disk of its own).
+        if moved.as_ref().is_err_and(|e| e.raw_os_error() == Some(libc::EXDEV)) {
+            moved = copy_then_remove(path, || target.clone()).map(|_| ());
+        }
         if let Err(e) = moved {
             // Its info file goes only with nothing in the trash by it: a folder taken partly off
             // its disk is kept whole in the trash, where it came from known.
@@ -558,7 +563,7 @@ pub fn android_volume(path: &Path) -> Option<PathBuf> {
 }
 
 /// Every trash there is on this machine: the home one and each disk's (Linux), each volume's
-/// (Android).
+/// (Android). Not a network disk's ([`every_can`]): the window's own thread asks this.
 pub fn cans() -> Vec<Can> {
     let mut out = Vec::new();
     if cfg!(target_os = "android") {
@@ -573,17 +578,9 @@ pub fn cans() -> Vec<Can> {
         return out;
     }
     out.extend(home_can());
-    // Each disk's, where one has been made. Network disks are left alone: a look at one that
-    // has gone away can hang.
-    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    for (top, kind) in mount_points(&mounts) {
-        if top == Path::new("/") || NOT_DISKS.contains(&kind.as_str()) || kind.starts_with("fuse.") && kind != "fuse.ntfs-3g" && kind != "fuseblk" {
-            continue;
-        }
-        if top.starts_with("/proc") || top.starts_with("/sys") || top.starts_with("/dev") {
-            continue;
-        }
-        for can in [Can { root: top.join(".Trash").join(uid().to_string()), top: Some(top.clone()) }, Can { root: top.join(format!(".Trash-{}", uid())), top: Some(top.clone()) }] {
+    // Each disk's, where one has been made.
+    for (top, _) in tops(&mounts()).into_iter().filter(|(_, far)| !far) {
+        for can in cans_at(&top) {
             if can.root.is_dir() && !out.contains(&can) {
                 out.push(can);
             }
@@ -592,10 +589,58 @@ pub fn cans() -> Vec<Can> {
     out
 }
 
-/// What is not a disk of files, among the mounts: the kernel's own, and the network's.
+/// Where a disk's trash may be: the administrator's `.Trash`, or this user's own.
+fn cans_at(top: &Path) -> [Can; 2] {
+    [top.join(".Trash").join(uid().to_string()), top.join(format!(".Trash-{}", uid()))].map(|root| Can { root, top: Some(top.to_path_buf()) })
+}
+
+/// Every trash, the network disks' too: what is put in the trash there goes into that disk's own
+/// ([`can_for`]), and it was in no list, never emptied and not to be put back. Each is given a
+/// second to answer, on a thread of its own: a look at a disk that has gone away can hang.
+fn every_can() -> Vec<Can> {
+    let mut out = cans();
+    if cfg!(target_os = "android") {
+        return out;
+    }
+    let (tell, told) = std::sync::mpsc::channel();
+    for (top, _) in tops(&mounts()).into_iter().filter(|(_, far)| *far) {
+        let tell = tell.clone();
+        std::thread::spawn(move || tell.send(cans_at(&top).into_iter().filter(|c| c.root.is_dir()).collect::<Vec<_>>()));
+    }
+    drop(tell);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while let Ok(found) = told.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+        for can in found {
+            if !out.contains(&can) {
+                out.push(can);
+            }
+        }
+    }
+    out
+}
+
+fn mounts() -> String {
+    std::fs::read_to_string("/proc/self/mounts").unwrap_or_default()
+}
+
+/// The disks of files among a `/proc/self/mounts`, by their tops, and whether each is over the
+/// network (or a program's, which may not answer either): those whose own trash is looked in,
+/// and so those alone whose own trash anything is put in.
+fn tops(mounts: &str) -> Vec<(PathBuf, bool)> {
+    let system = |top: &Path| top == Path::new("/") || ["/proc", "/sys", "/dev"].iter().any(|s| top.starts_with(s));
+    mount_points(mounts)
+        .into_iter()
+        .filter(|(top, kind)| !system(top) && !NOT_DISKS.contains(&kind.as_str()))
+        .map(|(top, kind)| (top, NETWORK.contains(&kind.as_str()) || kind.starts_with("fuse.") && kind != "fuse.ntfs-3g"))
+        .collect()
+}
+
+/// What is not a disk of files, among the mounts: the kernel's own.
 const NOT_DISKS: &[&str] = &[
-    "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup", "cgroup2", "securityfs", "debugfs", "tracefs", "pstore", "bpf", "mqueue", "hugetlbfs", "configfs", "fusectl", "autofs", "binfmt_misc", "nsfs", "efivarfs", "ramfs", "rpc_pipefs", "nfs", "nfs4", "cifs", "smb3", "9p", "overlay", "squashfs", "selinuxfs",
+    "proc", "sysfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "securityfs", "debugfs", "tracefs", "pstore", "bpf", "mqueue", "hugetlbfs", "configfs", "fusectl", "autofs", "binfmt_misc", "nsfs", "efivarfs", "ramfs", "rpc_pipefs", "overlay", "squashfs", "selinuxfs",
 ];
+
+const NETWORK: &[&str] = &["nfs", "nfs4", "cifs", "smb3", "9p"];
 
 /// The mount points of a `/proc/self/mounts`, with their kinds (spaces in a path written
 /// `\040`).
@@ -632,7 +677,10 @@ fn can_for(path: &Path) -> Result<(Can, bool), String> {
     if here.is_some() && here == device(&probe) {
         return Ok((home, false));
     }
-    if let Some(top) = top_of(path) {
+    // Only one that is looked in: anywhere else -- a part of a disk with a number of its own -- what
+    // was put in the trash was in no trash that is shown.
+    let looked_in = tops(&mounts());
+    if let Some(top) = top_of(path).filter(|top| looked_in.iter().any(|(t, _)| t == top)) {
         let can = top_can(&top, false);
         if can.make().is_ok() {
             return Ok((can, false));
@@ -746,7 +794,7 @@ pub fn list() -> Result<Vec<Entry>, String> {
         return mac::list();
     }
     #[allow(unreachable_code)]
-    Ok(cans().iter().flat_map(Can::list).collect())
+    Ok(every_can().iter().flat_map(Can::list).collect())
 }
 
 /// The folders whose changes change what the trash holds: to watch.
@@ -757,7 +805,7 @@ pub fn folders() -> Vec<PathBuf> {
     }
     #[allow(unreachable_code)]
     {
-        let mut out: Vec<PathBuf> = cans().iter().flat_map(|c| [c.files(), c.info()]).collect();
+        let mut out: Vec<PathBuf> = every_can().iter().flat_map(|c| [c.files(), c.info()]).collect();
         // The home trash before anything has been put in it: its folders are made now, so
         // that the first thing put in it from anywhere is seen.
         if let Some(home) = home_can() {
@@ -812,7 +860,7 @@ pub fn empty() -> Result<(), String> {
         return mac::empty();
     }
     #[allow(unreachable_code)]
-    cans().iter().try_for_each(Can::empty).map_err(|e| e.to_string())
+    every_can().iter().try_for_each(Can::empty).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -987,6 +1035,12 @@ mod tests {
     fn mounts_and_android_volumes() {
         let mounts = "/dev/nvme0n1p2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sda1 /run/media/me/My\\040Disk exfat rw 0 0\n";
         assert_eq!(mount_points(mounts)[2], (PathBuf::from("/run/media/me/My Disk"), "exfat".to_string()));
+        // Looked in for a trash, and put into: this machine's disks at once, the network's with
+        // care, one in memory too; the kernel's own and the system's never.
+        let more = format!("{mounts}nas:/data /home/me/data nfs4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\nme@pc: /home/me/pc fuse.sshfs rw 0 0\n/dev/sdb1 /mnt/old fuseblk rw 0 0\n/dev/loop1 /snap/core/1 squashfs ro 0 0\ntmpfs /dev/shm tmpfs rw 0 0\n");
+        let said: Vec<(String, bool)> = tops(&more).into_iter().map(|(t, far)| (t.to_string_lossy().into_owned(), far)).collect();
+        let want = [("/run/media/me/My Disk", false), ("/home/me/data", true), ("/tmp", false), ("/home/me/pc", true), ("/mnt/old", false)];
+        assert_eq!(said, want.map(|(t, far)| (t.to_string(), far)));
         assert_eq!(android_volume(Path::new("/storage/emulated/0/DCIM/a.jpg")), Some(PathBuf::from("/storage/emulated/0")));
         assert_eq!(android_volume(Path::new("/storage/1A2B-3C4D/Music")), Some(PathBuf::from("/storage/1A2B-3C4D")));
         assert_eq!(android_volume(Path::new("/data/local/tmp/x")), None);
