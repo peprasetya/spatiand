@@ -91,6 +91,8 @@ pub struct Board {
     /// Announcing waits one turn, because the compositor calls the handler *before* it stores
     /// the new selection: reading the seat on the spot hands back the previous clipboard.
     pending: Option<Vec<String>>,
+    /// The hosts not connected when last asked, to notice one that has come ([`Board::came`]).
+    away: Vec<String>,
     waiting: Vec<Waiting>,
     /// Pastes on other hosts waiting for the same thing.
     asked: Vec<Asked>,
@@ -471,6 +473,31 @@ impl Board {
         owned
     }
 
+    /// Told each turn who is not connected: what to say to a host that was not and now is, which is
+    /// what the clipboard holds already.
+    ///
+    /// A copy is announced once, to the hosts there at the time, and what is said to one that is
+    /// not connected goes nowhere. An application started on a computer is what connects to it,
+    /// so what had been copied for it here was not there to be pasted: it gave what that computer
+    /// had held before, or nothing. The same after a link that had dropped.
+    pub fn came(&mut self, offline: &[String]) -> Vec<Say> {
+        let was = std::mem::replace(&mut self.away, offline.to_vec());
+        let held = match self.owner.as_ref() {
+            Some(Owner::Host(_)) => self.held.as_ref(),
+            // One still being read is announced to everyone when it has been.
+            Some(_) => self.announced.as_ref().filter(|held| self.copied_here_is(held)),
+            None => None,
+        };
+        let Some(held) = held else { return Vec::new() };
+        was.into_iter()
+            .filter(|host| !offline.contains(host) && self.owner != Some(Owner::Host(host.clone())))
+            .map(|host| Say::Just {
+                host,
+                what: Wire::Offer { mime_types: held.mime_types.clone(), text: held.text.clone(), bytes: held.bytes },
+            })
+            .collect()
+    }
+
     /// Once a turn: collect what the reader threads finished, start announcing any copy made
     /// here, and give up on pastes nobody answered.
     pub fn pump(
@@ -622,7 +649,10 @@ pub fn exchange(remotes: &mut crate::remote::Remotes, state: &mut Spatiand) {
             }
         }
     }
-    for host in remotes.offline() {
+    let offline = remotes.offline();
+    let came = state.clipboard.came(&offline);
+    state.clipboard_out.extend(came);
+    for host in offline {
         if state.clipboard.host_left(&host) {
             // Its copy went with it, and the windows here are no longer offered it: a paste
             // entry that is there and gives nothing is worse than one that is not there.
@@ -956,6 +986,34 @@ mod tests {
         assert!(board.held.is_some());
         assert!(!board.host_left("elsewhere"));
         assert!(board.host_left("workshop"));
+    }
+
+    #[test]
+    fn a_host_that_connects_after_a_copy_is_told_of_it() {
+        let away = |hosts: &[&str]| hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>();
+        let held = Held { mime_types: vec!["text/plain".into()], text: Some("hello".into()), bytes: 5 };
+        let offer = |host: &str, held: &Held| Say::Just {
+            host: host.into(),
+            what: Wire::Offer { mime_types: held.mime_types.clone(), text: held.text.clone(), bytes: held.bytes },
+        };
+        // Copied here with neither host connected; an application started on one connects to it.
+        let mut board = Board::new();
+        assert_eq!(board.came(&away(&["study", "workshop"])), vec![]);
+        board.copied_here(held.mime_types.clone(), true, None);
+        assert_eq!(board.came(&away(&["study"])), vec![], "not read yet: announced to all when it is");
+        board.came(&away(&["study", "workshop"]));
+        board.announced = Some(held.clone());
+        assert_eq!(board.came(&away(&["study"])), vec![offer("workshop", &held)]);
+        assert_eq!(board.came(&away(&["study"])), vec![], "once");
+        // What a host holds is offered to another that comes, and not to itself.
+        let mut board = from_a_host("hello");
+        let theirs = board.held.clone().unwrap();
+        board.came(&away(&["study", "workshop"]));
+        assert_eq!(board.came(&[]), vec![offer("study", &theirs)]);
+        // Nothing on the clipboard, or no longer: nothing to say.
+        board.came(&away(&["study"]));
+        board.host_left("workshop");
+        assert_eq!(board.came(&[]), vec![]);
     }
 
     #[test]
