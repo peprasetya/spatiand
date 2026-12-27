@@ -1644,8 +1644,10 @@ impl Service {
                 Err(why) => log::warn!("tasks: {why}"),
             }
             // A task put off (one that could not be done, or another host's) is looked at again
-            // when its claim is old.
-            let later = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && store::due_where(r, zone) <= now && !r.claimed_by.is_empty()).map(|r| r.claimed_at + 901).min();
+            // when its claim is old. (Old already and not taken above, it waits for what is told: somebody
+            // in the room, the end of the turn -- its own, if that is what takes so long. Its time to
+            // look again was past, and it was looked at without a pause, 2026-12-27.)
+            let later = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && store::due_where(r, zone) <= now && !r.claimed_by.is_empty()).map(|r| r.claimed_at + 901).filter(|at| *at > now).min();
             if !present {
                 // With nobody to say a reminder to, only the tasks are waited for by the clock.
                 let coming = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty()).map(|r| store::due_where(r, zone)).filter(|due| *due > now).min();
@@ -3403,5 +3405,36 @@ mod tests {
         assert_eq!(set("set_reminder", &date(saturday + 3 * 86_400), "weekdays"), format!("Tuesday {} 07:00", date(saturday + 3 * 86_400)));
         assert_eq!(set("set_reminder", &date(saturday), "daily"), format!("Saturday {} 07:00", date(saturday)));
         assert_eq!(set("set_reminder", &date(saturday), ""), format!("Saturday {} 07:00", date(saturday)));
+    }
+
+    /// **A task taken long ago that cannot be done now is not looked at over and over**
+    /// (2026-12-27): one that needs the room, taken by a host that then went, was "to be looked at
+    /// again" at a time that had passed -- with nobody in the room, the session's thread that waits
+    /// for the reminders read the file again and again without a pause, until somebody came. As it
+    /// did while a task ran for more than a quarter of an hour.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_task_whose_claim_is_old_and_that_needs_the_room_is_waited_for_and_not_looked_at_over_and_over() {
+        // How often the sessions' reminder threads have gone to wait (or for the disk), all of them.
+        let waits = || -> u64 {
+            std::fs::read_dir("/proc/self/task").unwrap().flatten().filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == "pal-reminders")).filter_map(|t| std::fs::read_to_string(t.path().join("status")).ok()).filter_map(|s| s.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:").and_then(|n| n.trim().parse::<u64>().ok()))).sum()
+        };
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let left = |state: &str| store::Reminder { id: 9, text: "windows".into(), task: "Close the windows.".into(), due: store::now() - 2000, state: state.into(), claimed_by: "another".into(), claimed_at: store::now() - 1000, ..Default::default() };
+        store::change_reminders(|all| all.push(left("needs room"))).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        let before = waits();
+        std::thread::sleep(Duration::from_millis(1500));
+        let looked = waits() - before;
+        assert!(looked < 20, "gone to wait {looked} times in a second and a half");
+        // Somebody comes: it is taken at once.
+        let _deck = Device::attach(&service, "deck");
+        let began = Instant::now();
+        while store::reminders().iter().any(|r| r.claimed_by == "another") && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(store::reminders().iter().all(|r| r.claimed_by == "host"), "{:?}", store::reminders());
+        store::change_reminders(|all| all.clear()).unwrap();
     }
 }
