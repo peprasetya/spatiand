@@ -104,15 +104,23 @@ impl Store {
 
     fn save_to(&self, path: &Path) {
         let written = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| {
+            use std::io::Write;
             let text = serde_json::to_string_pretty(self).unwrap_or_default();
             // Whole or not at all: a file half written is a list of servers lost.
             let scratch = path.with_extension("json.new");
-            std::fs::write(&scratch, text)?;
+            // Nobody else's to read from before there is anything in it.
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&scratch)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o600));
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
             }
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
             std::fs::rename(&scratch, path)
         });
         if let Err(e) = written {
@@ -175,6 +183,34 @@ mod tests {
         store.change_at(&path, |store| store.jellyfin.push(signed_in("http://b", "2")));
         assert_eq!(servers(&path), ["http://b"]);
         assert_eq!(std::fs::read_to_string(aside(&path)).unwrap(), damaged);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The tokens in it are for nobody else of the machine to read, not for a moment: the file
+    /// beside it was written first and closed to others after.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_kept_is_never_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let path = kept("others");
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let (scratch, ended) = (path.with_extension("json.new"), done.clone());
+        let looks = std::thread::spawn(move || {
+            let mut seen = 0;
+            while !ended.load(Ordering::Relaxed) {
+                seen += std::fs::metadata(&scratch).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) as u32;
+            }
+            seen
+        });
+        let mut store = Store::default();
+        store.jellyfin.extend((0..200).map(|n| signed_in(&format!("http://{n}"), "T0K")));
+        for _ in 0..300 {
+            store.save_to(&path);
+        }
+        done.store(true, Ordering::Relaxed);
+        assert_eq!(looks.join().unwrap(), 0, "times it was seen open to others");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
