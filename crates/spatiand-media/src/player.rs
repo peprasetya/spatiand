@@ -834,6 +834,13 @@ impl Player {
                     }
                 }
             }
+            // For a streaming playlist, a connection for each part and not one kept for them all: a
+            // part that cannot be had, the last or the network lost, otherwise ends the program in
+            // FFmpeg 9.1 (`av_assert0(v->input)`, hls.c: `input_read_done` left set with no input).
+            // A workaround, which costs a connection every few seconds; properly it is put right
+            // there, a patch in third_party/ffmpeg/patches. Nothing but its playlists' reader knows
+            // the word, and it is no matter to the others.
+            ffi::av_dict_set(&mut told, c"http_persistent".as_ptr(), c"0".as_ptr(), 0);
             let opened = ffi::avformat_open_input(&mut format, name.as_ptr(), ptr::null(), &mut told);
             ffi::av_dict_free(&mut told);
             let why = |code: c_int| if code == ffi::AVERROR_EXIT { format!("no answer in {} s", OPENING.as_secs()) } else { error_text(code) };
@@ -2743,7 +2750,7 @@ impl Player {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A film in AV1 is given FFmpeg's own decoder, which decodes on the hardware alone, and
@@ -3454,6 +3461,73 @@ mod tests {
         heard(&mut player, 0.5);
         let at = player.position();
         assert!((5.0..6.0).contains(&at), "at {at:.2} s half a second after the move to 5 s");
+    }
+
+    /// A web server on this machine for a streaming playlist, `list.m3u8` in any folder, of one
+    /// part of a second and one that is gone; its port. The parts' addresses carry a key.
+    pub(crate) fn playlist_server() -> Option<u16> {
+        use std::io::{Read, Write};
+        // A folder for each asking: two tests ask, at once.
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let test = format!("playlist-{}", ASKED.fetch_add(1, Ordering::Relaxed));
+        let film = made(&test, "a.ts", &["-f", "lavfi", "-i", "testsrc2=s=64x36:r=25:d=1", "-c:v", "mpeg2video"])?;
+        let _gone = Gone(film.parent().unwrap().to_path_buf());
+        let part = Arc::new(std::fs::read(&film).unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (Ok(mut stream), part) = (stream, part.clone()) else { continue };
+                std::thread::spawn(move || {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if stream.read(&mut byte).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8_lossy(&head).to_string();
+                    let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n/stream/6E3A9F1C/a.ts?api_key=K3Y\n#EXTINF:1,\n/stream/6E3A9F1C/gone.ts?api_key=K3Y\n#EXT-X-ENDLIST\n";
+                    let (status, kind, body) = match head.split_whitespace().nth(1).unwrap_or("") {
+                        path if path.contains("list.m3u8") => ("200 OK", "application/vnd.apple.mpegurl", list.as_bytes()),
+                        path if path.contains("/a.ts") => ("200 OK", "video/mp2t", &part[..]),
+                        _ => ("404 Not Found", "text/plain", &b""[..]),
+                    };
+                    let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes());
+                    let _ = stream.write_all(body);
+                });
+            }
+        });
+        Some(port)
+    }
+
+    /// This test of this program's, `name`, run again in a process of its own with `variable`
+    /// set to `value`: how it ended, and all it wrote.
+    pub(crate) fn alone(name: &str, variable: &str, value: &str) -> (bool, String) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--test-threads=1", "--nocapture"]).env(variable, value).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+
+    /// Plays the playlist at `address` to its end, or for three seconds.
+    pub(crate) fn play_playlist(address: &str) {
+        let mut player = Player::open(address).expect("the playlist opens");
+        let (_, ended) = play_for(&mut player, 3.0);
+        assert!(ended.is_some(), "not ended at {:.2} s", player.position());
+    }
+
+    /// A streaming playlist whose last part cannot be had -- gone from its server, or the network
+    /// lost -- ends there. FFmpeg 9.1 ended the program (`av_assert0(v->input)` in its hls.c) where
+    /// one connection is kept for all the parts. In a process of its own, which that would end.
+    #[test]
+    fn a_playlist_whose_last_part_is_gone_ends_and_not_the_program() {
+        const ALONE: &str = "SPATIAND_TEST_PLAYLIST";
+        if let Ok(address) = std::env::var(ALONE) {
+            return play_playlist(&address);
+        }
+        let Some(port) = playlist_server() else { return };
+        let (ended, said) = alone("player::tests::a_playlist_whose_last_part_is_gone_ends_and_not_the_program", ALONE, &format!("http://127.0.0.1:{port}/list.m3u8"));
+        assert!(ended, "{said}");
     }
 
     fn landed(target: f64) -> Landed {
