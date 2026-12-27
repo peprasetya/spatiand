@@ -281,6 +281,15 @@ fn dated_by_the_clock(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Whether this file was made after `at` and given a time before it, on purpose: a password sealed again under a new key as
+/// the one that it was, a first record that yields to any other (SpatiMesh's), a backup put back. It goes by the time
+/// given. (Where the disk does not say when a file was made, it is not known to be one.)
+fn made_since_with_an_older_time(file: &Path, at: u64) -> bool {
+    let Ok(meta) = std::fs::metadata(file) else { return false };
+    let made = meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+    made.is_some_and(|made| made > at) && !dated_by_the_clock(&meta)
+}
+
 /// **This file is dated just after `at`**, the time of the version that it is newer than. Its time then; `None` where it
 /// could not be. (A disk that keeps whole seconds: a second after.)
 fn date_after(file: &Path, at: u64) -> Option<u64> {
@@ -526,8 +535,9 @@ impl Sync {
                 // **Here again since it was deleted, with the time that it had before**: a folder renamed and
                 // renamed back, a file taken out of the trash. It is newer than its deletion, and dated so: every other
                 // end remembers the deletion, and by the older time it was deleted here again.
-                if version.0 < at {
-                    if let Some(now) = date_after(&self.shared.join(back), at) {
+                let file = self.shared.join(back);
+                if version.0 < at && !made_since_with_an_older_time(&file, at) {
+                    if let Some(now) = date_after(&file, at) {
                         version.0 = now;
                         if let Some(known) = self.hashes.get_mut(back) {
                             known.1 = now;
@@ -2676,5 +2686,30 @@ pub(crate) mod tests {
         for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
             assert_eq!(text_of(dir, "assistant/chats/c.json").as_deref(), Some("one, two"), "{end}: the later change is lost");
         }
+    }
+
+    /// **What is made anew with a time before its deletion, on purpose, goes by that time**, as one renamed back does not.
+    #[test]
+    fn a_file_made_again_with_an_older_time_goes_by_it() {
+        let (mut a, dir_a) = end("made-older-a");
+        let (mut b, dir_b) = end("made-older-b");
+        write_at(&dir_a, "spatikey/entry.json", "sealed", now_ms() - 60_000);
+        if std::fs::metadata(dir_a.join("apps/spatikey/entry.json")).unwrap().created().is_err() {
+            eprintln!("(a disk that does not say when a file was made: not tried)");
+            return;
+        }
+        converse(&mut a, &mut b);
+        std::fs::remove_file(dir_b.join("apps/spatikey/entry.json")).unwrap();
+        converse(&mut a, &mut b);
+        // Sealed again here, by one who had read it before the deletion came.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_at(&dir_a, "spatikey/entry.json", "sealed anew", now_ms() - 59_000);
+        converse(&mut a, &mut b);
+        assert_eq!((text_of(&dir_a, "spatikey/entry.json"), text_of(&dir_b, "spatikey/entry.json")), (None, None), "what was deleted came back");
+        // And one made again now is one.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir_a.join("apps/spatikey/entry.json"), "another").unwrap();
+        converse(&mut a, &mut b);
+        assert_eq!(text_of(&dir_b, "spatikey/entry.json").as_deref(), Some("another"));
     }
 }
