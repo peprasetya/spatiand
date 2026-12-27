@@ -156,6 +156,31 @@ fn ask(room: &Room, window: Option<u64>, method: &str, params: Value) -> Result<
     }
 }
 
+/// **The page asked is the one the window shows** (2026-12-27): with the wide access the room's way
+/// to a window's page stays with the tab it was opened on, for a minute and a half after it was last
+/// asked, and "what does this page say?" of a tab brought up since read the one before it again --
+/// or pressed in it. So the page is asked first whether it is on show, and where it says it is not
+/// the way is let go of: the next question opens one, to the tab that is. (With the narrow access
+/// SpatiMesh ends such a way itself, which is where this belongs for both: its `page.cc`. A window
+/// put away has all its pages hidden: its way is opened anew each time.) An error only for a page
+/// that does not answer at all, which is not to be waited for twice.
+fn on_show(room: &Room, window: Option<u64>) -> Result<(), String> {
+    match ask(room, window, "Runtime.evaluate", json!({"expression": "document.visibilityState", "returnByValue": true})) {
+        Ok(answer) if answer.pointer("/result/value").and_then(Value::as_str) == Some("hidden") => {
+            let mut close = json!({"do": "page_close"});
+            if let Some(w) = window {
+                close["window"] = json!(w);
+            }
+            room.ask(close);
+            log::info!("page: another tab is shown in the window than the one last worked with: that one from here");
+            Ok(())
+        }
+        Err(why) if why.contains("did not answer") => Err(why),
+        // (No script answered, where a field of the page holds a secret: SpatiMesh looks itself.)
+        _ => Ok(()),
+    }
+}
+
 fn failed(why: &str) -> Done {
     done(format!("That did not work: {why}"), None)
 }
@@ -681,6 +706,7 @@ return JSON.stringify({x:x,y:y,iw:w.innerWidth,ih:w.innerHeight})}";
 /// the shadow it draws round its window, 1312 by 842 for a window 1280 by 800, and a ring
 /// placed by that sat eight pixels under a button (2026-12-20).
 pub(crate) fn where_is(room: &Room, window: Option<u64>, element: &str, window_size: (f64, f64)) -> Result<(f64, f64), String> {
+    on_show(room, window)?;
     let object = element_of(room, window, element)?;
     let _ = ask(room, window, "DOM.scrollIntoViewIfNeeded", json!({"objectId": object}));
     let said = call_on(room, window, &object, IN_WINDOW, json!([]))?;
@@ -1024,6 +1050,14 @@ fn page_command(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value,
 /// Do a page tool. `window` is the one the call is about, resolved; `agreed` when the buddy has
 /// said yes to it.
 pub fn run(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value, agreed: bool, guard: Guard) -> Done {
+    // (What the buddy has agreed to is for the page they were asked about: not looked for anew. A tab
+    // opened in a new place, and the browser's tabs, are no window's page.)
+    let a_page = call.name != "browser_tabs" && !(call.name == "open_page" && !matches!(args.get("where").and_then(Value::as_str).map(str::trim), Some("here" | "reload" | "back" | "forward")));
+    if a_page && !agreed {
+        if let Err(why) = on_show(room, window) {
+            return failed(&why);
+        }
+    }
     match call.name.as_str() {
         "read_page" => read_page(room, window, args),
         "find_elements" => read(room, window, args, true),
@@ -1055,7 +1089,7 @@ mod tests {
         std::thread::spawn(move || {
             for (what, reply) in asked {
                 let what: Value = serde_json::from_str(&what).unwrap();
-                if !matches!(what["do"].as_str(), Some("target") | Some("windows")) {
+                if !matches!(what["do"].as_str(), Some("target") | Some("windows")) && what["params"]["expression"] != "document.visibilityState" {
                     k.lock().unwrap().push(what.clone());
                 }
                 let _ = reply.send(answer(&what).to_string());
@@ -1381,5 +1415,51 @@ mod tests {
         // A window that does not say its size is all page; out of view is said.
         assert_eq!(in_window((100.0, 100.0), (400.0, 200.0), (0.0, 0.0)).unwrap(), (0.25, 0.5));
         assert!(in_window((100.0, 900.0), (1000.0, 700.0), (1000.0, 800.0)).is_err());
+    }
+
+    /// Two tabs of one window, 3, as the room and SpatiMesh have them with the wide access: a way
+    /// is opened to the tab on show, and stays with that tab until it is closed. The one on show,
+    /// and what was asked, each with the tab it reached.
+    #[allow(clippy::type_complexity)]
+    fn two_tabs() -> (Room, Arc<Mutex<usize>>, Arc<Mutex<Vec<(usize, String)>>>) {
+        let (shown, reached) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (s, r) = (shown.clone(), reached.clone());
+        let way = Mutex::new(None);
+        let (page, _) = room(move |what| {
+            let shown = *s.lock().unwrap();
+            match what["do"].as_str() {
+                Some("target") => json!({"window": 3}),
+                Some("windows") => json!({"windows": [{"window": 3, "app": "spatimesh-chromium", "title": (["Shop", "Bank"][shown]), "focused": true}]}),
+                Some("page_close") => json!({"done": "page_close", "window": 3, "was_open": way.lock().unwrap().take().is_some()}),
+                Some("page") => {
+                    let tab = *way.lock().unwrap().get_or_insert(shown);
+                    let method = what["method"].as_str().unwrap_or_default();
+                    r.lock().unwrap().push((tab, method.to_string()));
+                    match method {
+                        "Runtime.evaluate" if what["params"]["expression"] == "document.visibilityState" => json!({"result": {"result": {"type": "string", "value": if tab == shown { "visible" } else { "hidden" }}}}),
+                        "Runtime.evaluate" => json!({"result": {"result": {"type": "string", "value": (["ran in the shop", "ran in the bank"][tab])}}}),
+                        "DOM.getDocument" => json!({"result": {"root": {"nodeId": 1, "backendNodeId": 10 + tab, "documentURL": (["https://shop.example/order?id=7", "https://bank.example/pay"][tab])}}}),
+                        "Accessibility.getFullAXTree" => json!({"result": {"nodes": [{"ignored": false, "role": {"value": "StaticText"}, "name": {"value": (["Red shoes", "Your account"][tab])}, "backendDOMNodeId": 5}]}}),
+                        _ => json!({"result": {}}),
+                    }
+                }
+                _ => json!({}),
+            }
+        });
+        (page, shown, reached)
+    }
+
+    /// **The page read is the one on show** (2026-12-27): with the buddy's own models a way to a
+    /// window's page stays with the tab it was opened on, a minute and a half after its last use.
+    /// "What does this page say?", another tab brought up, "And this one?" -- and the first was read
+    /// again, and pressed in.
+    #[test]
+    fn another_tab_brought_up_is_the_page_read_next() {
+        let (page, shown, _) = two_tabs();
+        let says = |page: &Room| serde_json::from_str::<Value>(&run_now(&call("read_page", json!({})), page, Guard::default()).content).unwrap()["says"].as_str().unwrap_or_default().to_string();
+        assert_eq!(says(&page), "Red shoes");
+        *shown.lock().unwrap() = 1;
+        assert_eq!(says(&page), "Your account");
+        assert_eq!(says(&page), "Your account");
     }
 }

@@ -5508,7 +5508,9 @@ def main():
               bool(agreed) and 'submitting the form in spatimesh-chromium (Sign up - Example), filled in with "Paulus", "p@example.test", "true"' in agreed[0])
         check(f"page: nothing was filled before the yes ({before_yes[:6]})", "Runtime.callFunctionOn" in before_yes and marks.get("signup") is not None
               and "the buddy agreed to submitting the form" in r["pal"])
-        check("page: the script was not run on a no", "Runtime.evaluate" not in methods(log) and "All right, I won't." in answers("page"))
+        # (Whether the page is the one on show is asked before each tool: no script of the model's.)
+        scripts = [m["params"].get("expression") for m in log if m.get("method") == "Runtime.evaluate"]
+        check("page: the script was not run on a no", set(scripts) == {"document.visibilityState"} and "All right, I won't." in answers("page"))
         navigated = [m["params"].get("url") for m in log if m.get("method") == "Page.navigate"]
         check(f"page: on 'ok' the page went to the address ({navigated})", navigated == ["https://example.com/welcome"])
         opened = page_log("page", "-opened")
@@ -5546,7 +5548,7 @@ def main():
         check(f"narrow: cookies are refused by the room, and the page is never asked ({said[1][:140]!r})",
               said[1].startswith("That did not work: Network.getCookies is not among") and "Network.getCookies" not in methods(log))
         check(f"narrow: the browser's tabs are refused the same way ({said[2][:80]!r})", said[2].startswith("That did not work: Target.getTargets is not among") and "Target.getTargets" not in methods(log))
-        check(f"narrow: the storage's fixed reading is asked of the page, whose limits are its own ({said[3][:80]!r})", "Runtime.evaluate" in methods(log))
+        check(f"narrow: the storage's fixed reading is asked of the page, whose limits are its own ({said[3][:80]!r})", any(m.get("method") == "Runtime.evaluate" and "localStorage" in m["params"].get("expression", "") for m in log))
         check(f"narrow: a page that refuses says why, in its words ({said[4][:120]!r})", said[4] == "That did not work: that is one of the pages of the browser itself: the assistant is not given it")
         check(f"narrow: a page that never answers is said not to have answered ({said[5][:80]!r})", said[5] == "That did not work: the page did not answer in time")
         locked = [a for a in said if "asks for a profile's PIN or password" in a]
