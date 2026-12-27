@@ -143,6 +143,10 @@ pub struct Sync {
     /// and hashed again only when either differs. The folder is looked at every few seconds, and
     /// with figures in it that was tens of megabytes read and hashed each time.
     hashes: BTreeMap<String, (u64, u64, u64)>,
+    /// **The latest time that what a file holds was dated**, by its hash, where the file here has an earlier one: the same was
+    /// written once more, by a clock that is ahead (the other end's says so) or here by one behind it. What is changed after
+    /// that is newer than it all the same ([`Sync::version_of`]).
+    dated: BTreeMap<String, (u64, u64)>,
     /// Files that the last looks did not find any more, and the time that each had: its deletion is after it.
     went: BTreeMap<String, u64>,
     /// The folder watched for this process (`watched`), and what the last look found with the
@@ -299,6 +303,11 @@ fn date_after(file: &Path, at: u64) -> Option<u64> {
     })
 }
 
+/// The later of `at` and the time that this (what a file holds, by its hash, was once dated: [`Sync::dated`]) says of `hash`.
+fn latest(dated: Option<(u64, u64)>, hash: u64, at: u64) -> u64 {
+    dated.filter(|(h, _)| *h == hash).map_or(at, |(_, then)| then.max(at))
+}
+
 /// A path the other end names, as one under the folder: nothing absolute, nothing that climbs.
 fn safe(path: &str) -> Option<PathBuf> {
     let p = Path::new(path);
@@ -336,7 +345,7 @@ impl Sync {
             slots.insert(free);
             free
         };
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), went: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot }
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), dated: BTreeMap::new(), went: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -453,11 +462,11 @@ impl Sync {
                 }
             }
         }
-        let went = &mut self.went;
-        self.hashes.retain(|path, (_, at, _)| {
+        let (went, dated) = (&mut self.went, &mut self.dated);
+        self.hashes.retain(|path, (_, at, h)| {
             let here = found.contains_key(path);
             if !here {
-                went.insert(path.clone(), *at);
+                went.insert(path.clone(), latest(dated.remove(path), *h, *at));
             }
             here
         });
@@ -481,11 +490,29 @@ impl Sync {
         let bytes = std::fs::read(full).ok()?;
         let h = hash(&bytes);
         let modified = match before {
-            Some((_, at, was)) if h != was && (modified, h) < (at, was) && dated_by_the_clock(meta) => date_after(full, at).unwrap_or(modified),
-            _ => modified,
+            Some((_, at, was)) => {
+                let at = latest(self.dated.remove(path), was, at);
+                if h == was {
+                    self.same_dated(path, h, modified, at);
+                    modified
+                } else if (modified, h) < (at, was) && dated_by_the_clock(meta) {
+                    date_after(full, at).unwrap_or(modified)
+                } else {
+                    modified
+                }
+            }
+            None => modified,
         };
         self.hashes.insert(path.to_string(), (bytes.len() as u64, modified, h));
         Some((modified, h))
+    }
+
+    /// What this file holds, here with the time `here`, was dated `at` as well: kept if it is the later ([`Sync::dated`]).
+    fn same_dated(&mut self, path: &str, hash: u64, here: u64, at: u64) {
+        let at = latest(self.dated.get(path).copied(), hash, at);
+        if at > here {
+            self.dated.insert(path.to_string(), (hash, at));
+        }
     }
 
     /// **When a file that is gone went, at the latest**: when the folder that it was in last changed -- the nearest that is
@@ -1020,7 +1047,12 @@ impl Sync {
             }
             match mine.get(&f.path) {
                 // The same: nothing to do.
-                Some(m) if m.deleted == f.deleted && (f.deleted || m.hash == f.hash) => self.agreed.push(m.clone()),
+                Some(m) if m.deleted == f.deleted && (f.deleted || m.hash == f.hash) => {
+                    if !f.deleted {
+                        self.same_dated(&f.path, m.hash, m.modified_ms, f.modified_ms);
+                    }
+                    self.agreed.push(m.clone());
+                }
                 // Newer there: a deletion is taken at once, a file asked for.
                 Some(m) if newer(f, m) => {
                     if f.deleted {
@@ -2728,6 +2760,40 @@ pub(crate) mod tests {
             converse(&mut a, &mut b);
             for (end, dir) in [("the whole", &dir_a), ("the emptied", &dir_b)] {
                 assert!(std::fs::read(dir.join("apps/figure.glb")).unwrap() == whole, "{end} one, {seed}");
+            }
+        }
+    }
+
+    /// **And so it is after the same was written once more** by a machine whose clock is ahead, or by one behind it: what is in
+    /// the file is what that version holds, and by its time here alone a change after it was the older.
+    #[test]
+    fn a_change_after_the_same_was_written_again_by_a_clock_ahead_is_kept() {
+        for (n, again_there, deleted) in [(0, false, false), (1, true, false), (2, false, true), (3, true, true)] {
+            let (mut a, dir_a) = end(&format!("again-a{n}"));
+            let (mut b, dir_b) = end(&format!("again-b{n}"));
+            let chat = "assistant/chats/c.json";
+            // B's clock is an hour ahead.
+            write_at(&dir_b, chat, "one", if again_there { now_ms() - 60_000 } else { now_ms() + 3_600_000 });
+            let mut x = At { sync: &mut a, link: Some(1), old: false };
+            let mut y = At { sync: &mut b, link: Some(1), old: false };
+            open(&mut x, &mut y);
+            // An application saves what it has, though nothing in it is another: there, or here.
+            if again_there {
+                write_at(&dir_b, chat, "one", now_ms() + 3_600_000);
+            } else {
+                std::fs::write(dir_a.join("apps").join(chat), "one").unwrap();
+            }
+            tick(&mut x, &mut y);
+            // And then the person goes on with it here, or deletes it.
+            let last = if deleted { None } else { Some("one, two") };
+            match last {
+                Some(text) => std::fs::write(dir_a.join("apps").join(chat), text).unwrap(),
+                None => std::fs::remove_file(dir_a.join("apps").join(chat)).unwrap(),
+            }
+            tick(&mut x, &mut y);
+            tick(&mut x, &mut y);
+            for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
+                assert_eq!(text_of(dir, chat).as_deref(), last, "{n}, {end}: what was done last is lost");
             }
         }
     }
