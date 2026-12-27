@@ -479,6 +479,15 @@ impl Sync {
         Some((modified, h))
     }
 
+    /// **When a file that is gone went, at the latest**: when the folder that it was in last changed -- the nearest that is
+    /// still there --, and not when that is noticed, which is when a link next opens. A chat deleted on a phone with
+    /// no link, and gone on with on a Deck an hour later, was deleted there too once the phone was back.
+    fn gone_since(&self, path: &str) -> u64 {
+        let file = self.shared.join(path);
+        let folder = file.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.shared)).find_map(|folder| std::fs::metadata(folder).ok());
+        folder.map_or(u64::MAX, |meta| changed_ms(&meta)).min(now_ms())
+    }
+
     /// What is here, deletions included: noticing, first, what has gone since last looked.
     pub fn manifest(&mut self) -> Vec<ConfigFile> {
         let (mut found, unsure) = self.scan();
@@ -505,8 +514,8 @@ impl Sync {
         } else {
             for gone in gone {
                 // After the version that it was, whose time may be from a clock ahead of this one.
-                let at = self.went.get(&gone).map_or(0, |last| last.saturating_add(1));
-                self.state.deleted.insert(gone, now_ms().max(at));
+                let at = self.went.get(&gone).map_or(0, |last| last.saturating_add(1)).max(self.gone_since(&gone));
+                self.state.deleted.insert(gone, at);
                 changed = true;
             }
         }
@@ -2649,6 +2658,23 @@ pub(crate) mod tests {
             for (end, dir) in [("the whole", &dir_a), ("the emptied", &dir_b)] {
                 assert_eq!(text_of(dir, "storage/remotes.conf").as_deref(), Some(text), "{end} one");
             }
+        }
+    }
+
+    /// **A deletion is as old as it is, not as when it was noticed**.
+    #[test]
+    fn a_file_deleted_before_it_was_changed_elsewhere_is_kept() {
+        let (mut a, dir_a) = end("noticed-a");
+        let (mut b, dir_b) = end("noticed-b");
+        write_at(&dir_a, "assistant/chats/c.json", "one", now_ms() - 600_000);
+        converse(&mut a, &mut b);
+        // Deleted here with no link, and no program running; five minutes later it is changed there.
+        std::fs::remove_file(dir_a.join("apps/assistant/chats/c.json")).unwrap();
+        std::fs::File::open(dir_a.join("apps/assistant/chats")).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_millis(now_ms() - 500_000)).unwrap();
+        write_at(&dir_b, "assistant/chats/c.json", "one, two", now_ms() - 200_000);
+        converse(&mut a, &mut b);
+        for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
+            assert_eq!(text_of(dir, "assistant/chats/c.json").as_deref(), Some("one, two"), "{end}: the later change is lost");
         }
     }
 }
