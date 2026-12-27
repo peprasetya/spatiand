@@ -852,6 +852,18 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                     if !r.repeat.is_empty() {
                         one["repeat"] = json!(r.repeat);
                     }
+                    // **Another pal's** (2026-12-27): what that one was told to do and reported is not
+                    // this one's to read, nor a private one's words at all. It is there, to be cancelled.
+                    if let Some(pal) = r.pal.as_ref().filter(|pal| pal.trim() != room.pal.trim()) {
+                        let whose = if crate::pack::is_private(pal) {
+                            one["text"] = json!("(private)");
+                            "a private one".to_string()
+                        } else {
+                            crate::pack::name_of(pal)
+                        };
+                        one["with"] = json!(format!("another pal, {whose}: the buddy can ask there for more of it"));
+                        return one;
+                    }
                     if !r.task.is_empty() {
                         one["do"] = json!(r.task);
                         if r.state == "needs room" {

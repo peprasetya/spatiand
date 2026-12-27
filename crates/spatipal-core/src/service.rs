@@ -4026,4 +4026,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(crate::pack::dir_of(&mira));
         hers.forget();
     }
+
+    /// **What another pal was told to do, and reported, is not this one's to read** (2026-12-27):
+    /// `list_reminders` gave every pal the whole list, a private pal's tasks and their reports in it.
+    #[test]
+    fn the_list_of_reminders_gives_a_pal_no_other_pals_tasks_words() {
+        let _rig = Rig::start("host");
+        let folder = |name: &str| format!("made-up-{name}-{}", std::process::id());
+        for (name, private) in [("lister", false), ("open", false), ("secret", true)] {
+            std::fs::create_dir_all(crate::pack::dir_of(&folder(name))).unwrap();
+            std::fs::write(crate::pack::dir_of(&folder(name)).join("pal.json"), json!({"name": name, "private": private}).to_string()).unwrap();
+        }
+        let of = |id: u64, pal: &str, task: bool| store::Reminder { id, text: format!("title {id}"), task: if task { format!("do {id}") } else { String::new() }, last_run: 9, last_report: format!("report {id}"), due: store::now() + 9000, pal: Some(folder(pal)), ..Default::default() };
+        store::change_reminders(|all| all.extend([of(1, "lister", true), of(2, "open", true), of(3, "open", false), of(4, "secret", true), of(5, "secret", false)])).unwrap();
+        let (ask, _asks) = channel();
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: folder("lister") };
+        let list = crate::tools::run(&spatiand_voice::chat::ToolCall { id: "1".into(), name: "list_reminders".into(), arguments: "{}".into() }, &room).content;
+        for (words, given) in [("title 1", true), ("do 1", true), ("report 1", true), ("title 2", true), ("do 2", false), ("report 2", false), ("title 3", true), ("title 4", false), ("do 4", false), ("report 4", false), ("title 5", false), ("open", true), ("secret", false)] {
+            assert_eq!(list.contains(words), given, "{words}: {list}");
+        }
+        // Each is in it all the same, to be told of and cancelled by its number.
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&list).unwrap()["reminders"].as_array().unwrap().len(), 5);
+        store::change_reminders(|all| all.clear()).unwrap();
+        for name in ["lister", "open", "secret"] {
+            let _ = std::fs::remove_dir_all(crate::pack::dir_of(&folder(name)));
+        }
+    }
 }
