@@ -349,6 +349,20 @@ fn copy_then_remove(from: &Path, to: impl Fn() -> PathBuf) -> io::Result<PathBuf
     Ok(to)
 }
 
+/// `to`, just copied from a file or a folder that is as `was` says: given when that was last
+/// changed -- a photograph's date, what a folder is put in order by -- and, a folder, who may open
+/// it (its owner always, or one off a read-only disk could not be moved again). A disk that keeps
+/// neither has it as it is. (A Mac's own copy of a file keeps its date by itself.)
+pub fn as_it_was(was: &std::fs::Metadata, to: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if was.is_dir() {
+        let _ = std::fs::set_permissions(to, std::fs::Permissions::from_mode(was.permissions().mode() & 0o777 | 0o700));
+    }
+    if let Ok(when) = was.modified() {
+        let _ = std::fs::File::open(to).and_then(|to| to.set_modified(when));
+    }
+}
+
 fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     going()?;
     let meta = from.symlink_metadata()?;
@@ -360,9 +374,10 @@ fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
             let entry = entry?;
             copy_all(&entry.path(), &to.join(entry.file_name()))?;
         }
+        as_it_was(&meta, to);
         Ok(())
     } else if meta.is_file() {
-        std::fs::copy(from, to).map(|_| ())
+        std::fs::copy(from, to).map(|_| as_it_was(&meta, to))
     } else {
         // A pipe, a socket, a device: copying a pipe waits for ever.
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("{} is not a file or a folder, and is not copied", from.display())))

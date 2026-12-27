@@ -331,6 +331,7 @@ fn copy_local(from: &Path, to: &Path, done: &mut u64, total: u64, report: &mut d
             let entry = entry?;
             copy_local(&entry.path(), &to.join(entry.file_name()), done, total, report)?;
         }
+        crate::trash::as_it_was(&meta, to);
         return Ok(());
     }
     if !kind.is_file() {
@@ -355,6 +356,7 @@ fn copy_local(from: &Path, to: &Path, done: &mut u64, total: u64, report: &mut d
             copy.join().unwrap_or_else(|_| Err(io::Error::other("the copy stopped")))
         })?;
     }
+    crate::trash::as_it_was(&meta, to);
     *done += meta.len();
     Ok(())
 }
@@ -957,6 +959,31 @@ mod tests {
         assert!(run_op(Op::Copy { from: vec![place_at(&dir.join("Trip"))], to: place_at(&dir.join("dst")) }, &kept, &mut |_, _, _| {}).is_err());
         assert_eq!(names_in(&dir.join("dst")), ["film.mkv"], "no half folder by its name");
         assert!(dir.join("Trip/a.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_keeps_when_a_thing_was_changed_and_who_may_open_a_folder() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = scratch("times");
+        std::fs::create_dir_all(dir.join("Private/2019")).unwrap();
+        std::fs::create_dir_all(dir.join("dst")).unwrap();
+        std::fs::write(dir.join("Private/2019/a.jpg"), b"a").unwrap();
+        let then = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_550_000_000);
+        for p in ["Private/2019/a.jpg", "Private/2019"] {
+            std::fs::File::open(dir.join(p)).unwrap().set_modified(then).unwrap();
+        }
+        std::fs::set_permissions(dir.join("Private"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        run_op(Op::Copy { from: vec![place_at(&dir.join("Private"))], to: place_at(&dir.join("dst")) }, &Mutex::new(None), &mut |_, _, _| {}).unwrap();
+        let meta = |p: &str| dir.join("dst").join(p).metadata().unwrap();
+        assert_eq!(meta("Private/2019/a.jpg").mtime(), 1_550_000_000, "the photograph's date");
+        assert_eq!(meta("Private/2019").mtime(), 1_550_000_000, "the folder's");
+        assert_eq!(meta("Private").mode() & 0o777, 0o700, "no one else's to open");
+        // Into the trash of another disk, and back from it, too.
+        let can = crate::trash::Can { root: dir.join("Trash"), top: None };
+        let put = can.put(&dir.join("dst/Private"), "2026-11-15T09:08:07", true).unwrap();
+        assert_eq!(put.join("2019/a.jpg").metadata().unwrap().mtime(), 1_550_000_000);
+        assert_eq!(put.metadata().unwrap().mode() & 0o777, 0o700);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
