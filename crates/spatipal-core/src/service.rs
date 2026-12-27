@@ -3324,4 +3324,30 @@ mod tests {
         let heard = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(said) } if said.text.is_empty()));
         assert!(quieted(&heard), "{heard:?}");
     }
+
+    /// **A chat's file that does not read is not written over** (2026-12-27): the everyday chat's
+    /// edited by hand, a comma too many in it, was taken for none -- a new one was begun under the
+    /// same id, and its first question went over all that had been said. It is set aside, beside.
+    #[test]
+    fn a_chat_whose_file_does_not_read_is_set_aside_and_not_written_over() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = stand_in(|_| vec![(0, "Hello.".into())]);
+        let id = crate::topics::main_id("unread");
+        let chats = store::folder().join("chats");
+        let file = chats.join(format!("{id}.json"));
+        let words = format!("{{\"id\": \"{id}\", \"pal\": \"unread\", \"said\": [{{\"role\": \"user\", \"text\": \"where I put the spare key\",}}]}}");
+        std::fs::write(&file, &words).unwrap();
+        let deck = Device::attach(&service, "deck");
+        service.heard(deck.link, ask(1, &Chat { id: id.clone(), pal: "unread".into(), title: "Everyday".into(), ..Chat::new() }, "hello there my friend", &server));
+        assert_eq!(deck.done(), "Hello.");
+        assert_eq!(Chat::load(&id).unwrap().said.len(), 2);
+        let aside = std::fs::read_dir(&chats).unwrap().flatten().filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t == words)).count();
+        assert_eq!(aside, 1, "what was in the chat's file is gone");
+        // (Set aside, it is no chat of the list's; and a chat that reads is written over as ever.)
+        assert_eq!(store::chats_with("unread").len(), 1);
+        for e in std::fs::read_dir(&chats).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(&id)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }

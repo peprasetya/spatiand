@@ -405,9 +405,29 @@ impl Chat {
         is_name(id).then(|| folder().join("chats").join(format!("{id}.json")))
     }
 
+    /// The chat written into its file, whole. **A file there that does not read is set aside first**
+    /// ([`Chat::set_aside`]), never written over: to whoever read it there was no such chat, and
+    /// what it holds is not in this one.
     pub fn save(&self) -> Result<(), String> {
         let path = Chat::path(&self.id).ok_or_else(|| format!("{} is no chat's id: not kept", named(&self.id)))?;
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) && Chat::load(&self.id).is_none() {
+            Chat::set_aside(&self.id, &path)?;
+        }
         write(&path, &serde_json::to_string(self).map_err(|e| e.to_string())?)
+    }
+
+    /// The file of the chat `id`, which does not read (edited by hand, 2026-12-27: the everyday
+    /// chat's was then begun anew over it), given a name beside the chats that is none of theirs:
+    /// `unread-<when>.<id>`, for the buddy to mend and name `<id>.json` again.
+    fn set_aside(id: &str, path: &Path) -> Result<(), String> {
+        let mut end = id.len().min(NAME_MOST - 40);
+        while !id.is_char_boundary(end) {
+            end -= 1;
+        }
+        let aside = path.with_file_name(format!("unread-{}.{}", now(), &id[..end]));
+        std::fs::rename(path, &aside).map_err(|e| format!("{} does not read, and could not be set aside: {e}", path.display()))?;
+        log::warn!("a chat's file does not read: set aside as {}, and the chat begun anew", aside.display());
+        Ok(())
     }
 
     /// The chat as its file has it now: another machine may have gone on in it. Only the chat the
