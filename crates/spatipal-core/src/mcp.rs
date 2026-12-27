@@ -1163,8 +1163,13 @@ fn without_files(text: &str, coded: bool, keep: &mut dyn FnMut(Given) -> String)
                         continue;
                     };
                     let key = key.to_lowercase();
-                    let holds = ["content", "data", "blob", "base64", "bytes", "raw", "file"].iter().any(|n| key.contains(n));
-                    let least = match (holds, coded) {
+                    const HOLDS: [&str; 7] = ["content", "data", "blob", "base64", "bytes", "raw", "file"];
+                    let holds = HOLDS.iter().any(|n| key.contains(n));
+                    // (However short, only in a field that is called that, not in one that says
+                    // something of a file: Drive's `fileSize` "8402" and `fileExtension` "pdf" are
+                    // base64 as well, and were kept as files; 2026-12-27.)
+                    let called = HOLDS.iter().any(|n| key.ends_with(n)) || key.ends_with("contents");
+                    let least = match (holds, coded && called) {
                         (true, true) => 1,
                         (true, false) => SHORT,
                         (false, _) => LONG,
@@ -2824,5 +2829,31 @@ for line in sys.stdin:
         let list = json!({"notify": true, "items": [{"title": "Lunch, and what we said of the garden and the roof", "attendees": ["andi@example.org"]}, {"title": "Supper", "attendees": ["budi@example.org"]}]});
         let shown = with_what(&list);
         assert!(shown.contains("andi@example.org") && shown.contains("budi@example.org"), "{shown}");
+    }
+
+    /// **What a tool that takes base64 says of a file is no file** (2026-12-27): Drive's
+    /// `create_file` says in its words how a file is sent in base64, and answers with the file's
+    /// size and extension -- "8402" and "pdf", which are base64 too: two files of rubbish were put
+    /// among the buddy's downloads with every file sent there, named as it, and the model was told
+    /// of them.
+    #[test]
+    fn a_files_size_and_extension_are_not_kept_as_files() {
+        let answer = json!({"id": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE", "title": "plan.pdf", "mimeType": "application/pdf", "fileExtension": "pdf", "fileSize": "8402", "fileId": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE", "contentHints": "none", "parentId": "0AAbbCC"}).to_string();
+        let mut kept = Vec::new();
+        let told = said(&json!({"content": [{"type": "text", "text": answer}]}), true, &mut |given| {
+            kept.push(given.bytes);
+            "(a file)".into()
+        });
+        assert!(kept.is_empty(), "{told}");
+        assert_eq!(told, answer);
+        // The contents, however short, are.
+        for field in ["content", "data", "base64Content", "fileContents", "contentBytes", "data_base64"] {
+            let mut kept = Vec::new();
+            said(&json!({"content": [{"type": "text", "text": json!({"title": "a.txt", field: "aGk="}).to_string()}]}), true, &mut |given| {
+                kept.push(given.bytes);
+                "(a file)".into()
+            });
+            assert_eq!(kept, [b"hi".to_vec()], "{field}");
+        }
     }
 }
