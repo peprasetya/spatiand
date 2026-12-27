@@ -143,6 +143,8 @@ struct Answering {
     /// A scheduled task being done, not a turn the buddy asked: its number and what it is
     /// called.
     task: Option<(u64, String)>,
+    /// When it began, in seconds since 1970: a question to the buddy put since is this turn's.
+    began: u64,
     /// What the task has to do needs a device in the room, and none is there.
     needs_room: bool,
     /// Which chat it belongs in is being decided beside it (`link::Ask::route`, `brain::Routing`).
@@ -1152,7 +1154,7 @@ impl Service {
                         }
                         state.lately_asked = Some(LatelyAsked { words, link, at: Instant::now(), chat: chat.id.clone() });
                         let unsaved = routing.is_some();
-                        state.answering = Some(Answering { turn, link, tag, chat, text: String::new(), thinking: String::new(), did: Vec::new(), model: String::new(), handed_over: false, task: None, needs_room: false, routing: routing.clone(), unsaved });
+                        state.answering = Some(Answering { turn, link, tag, chat, text: String::new(), thinking: String::new(), did: Vec::new(), model: String::new(), handed_over: false, task: None, began: store::now(), needs_room: false, routing: routing.clone(), unsaved });
                         if let (Some(gate), Some(before), Some((pal, ai))) = (routing, before, router) {
                             drop(state);
                             self.route_beside(turn, gate, text, before, pal, ai);
@@ -1516,7 +1518,8 @@ impl Service {
                         match a.task {
                             Some((id, title)) => {
                                 State::keep_task(a.chat.clone(), said.clone());
-                                let asked = store::waiting().iter().any(|w| w.task == Some(id) && w.kind == "question");
+                                // (A question of a run before that nobody has answered is not this one's.)
+                                let asked = store::waiting().iter().any(|w| w.task == Some(id) && w.kind == "question" && w.at >= a.began);
                                 if let Err(why) = store::task_ran(id, store::now(), &said.text, a.needs_room, asked, state.clock.zone()) {
                                     log::warn!("pal: task {id}: {why}");
                                 }
@@ -1608,6 +1611,7 @@ impl Service {
                     model: String::new(),
                     handed_over: false,
                     task: Some((task.id, task.text.clone())),
+                    began: store::now(),
                     needs_room: false,
                     routing: None,
                     unsaved: false,
@@ -3548,5 +3552,33 @@ mod tests {
         service.detach(deck.link);
         assert!(store::waiting().is_empty(), "{:?}", store::waiting());
         let _ = store::change_waiting(|all| all.clear());
+    }
+
+    /// **A task's report is given though an older question of it still waits** (2026-12-27): a daily
+    /// task that asked the buddy something on a day they were out, and was not answered, was taken
+    /// to have asked again on every day after -- what it did and found then was never said or kept.
+    #[test]
+    fn a_tasks_report_is_given_though_a_question_of_an_earlier_run_still_waits() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let server = stand_in(|body| if body.contains("A scheduled task") { vec![(0, "Two new letters.".into())] } else { vec![(0, "Hello.".into())] });
+        let deck = Device::attach(&service, "deck");
+        service.heard(deck.link, ask(1, &Chat::new(), "hello there my friend", &server));
+        assert_eq!(deck.done(), "Hello.");
+        service.detach(deck.link);
+        let asked = store::Waiting { kind: "question".into(), text: "Shall I answer the bank?".into(), task: Some(12), chat: Chat::of_task(12), ..Default::default() };
+        store::wait_for_buddy(asked).unwrap();
+        store::change_waiting(|all| all[0].at -= 86_400).unwrap();
+        store::change_reminders(|all| all.push(store::Reminder { id: 12, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), repeat: "daily".into(), state: "asked".into(), ..Default::default() })).unwrap();
+        let began = Instant::now();
+        while store::reminders().iter().any(|r| r.last_run == 0) && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let waits: Vec<_> = store::waiting().into_iter().map(|w| (w.kind, w.text)).collect();
+        assert_eq!(waits, [("question".to_string(), "Shall I answer the bank?".to_string()), ("report".to_string(), "post: Two new letters.".to_string())]);
+        let _ = store::change_waiting(|all| all.clear());
+        Chat { id: Chat::of_task(12), ..Default::default() }.forget();
     }
 }
