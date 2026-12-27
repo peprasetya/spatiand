@@ -606,7 +606,7 @@ unsafe extern "C" fn seek(opaque: *mut c_void, offset: i64, whence: c_int) -> i6
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -622,7 +622,7 @@ mod tests {
 
     /// A film server on 127.0.0.1 that answers a `Range` with its part (206) when `parts`, and
     /// with the whole otherwise; its address, and the requests it saw.
-    fn film_server(film: Arc<Vec<u8>>, parts: bool) -> (String, Arc<Mutex<Vec<String>>>) {
+    pub(crate) fn film_server(film: Arc<Vec<u8>>, parts: bool) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/stream/S/Films/a.mkv", listener.local_addr().unwrap());

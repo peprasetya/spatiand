@@ -1777,6 +1777,34 @@ impl Landed {
     }
 }
 
+/// Whether what is opened can only be read on: a stream with no way back (a server that sends a
+/// film whole, a broadcast), and not a playlist, whose parts are had each by itself.
+unsafe fn only_on(format: *const ffi::AVFormatContext) -> bool {
+    let pb = (*format).pb;
+    let playlist = !(*format).iformat.is_null() && matches!(CStr::from_ptr((*(*format).iformat).name).to_bytes(), b"hls" | b"dash");
+    !pb.is_null() && (*pb).seekable == 0 && !playlist
+}
+
+/// Whether `seconds` of such a stream is still to come, read to `read_to` as it is: its key frame
+/// further on than the reader is, by the file's index (MP4's), or, of a Matroska file, whose
+/// index is what has been read, past all of that. FFmpeg, asked for any other place, reads the
+/// rest of it away looking.
+unsafe fn still_to_come(format: *mut ffi::AVFormatContext, stream: Option<usize>, start: f64, seconds: f64, read_to: f64) -> bool {
+    let index = match stream {
+        Some(index) => index as c_int,
+        None => ffi::av_find_default_stream_index(format),
+    };
+    if index < 0 {
+        return false;
+    }
+    let stream = *(*format).streams.add(index as usize);
+    let base = (*stream).time_base;
+    let stamp = ((seconds + start) * base.den as f64 / base.num.max(1) as f64) as i64;
+    let entry = ffi::avformat_index_get_entry_from_timestamp(stream, stamp, ffi::AVSEEK_FLAG_BACKWARD as c_int);
+    let matroska = !(*format).iformat.is_null() && CStr::from_ptr((*(*format).iformat).name).to_bytes().starts_with(b"matroska");
+    seconds > read_to && !entry.is_null() && (matroska || (*entry).pos > ffi::avio_seek((*format).pb, 0, libc::SEEK_CUR))
+}
+
 /// The reader: the file's packets, sorted into the two queues, and seeks.
 fn read(source: Arc<Source>, shared: Arc<Shared>) {
     let Source { format, video_stream, start, .. } = *source;
@@ -1789,6 +1817,8 @@ fn read(source: Arc<Source>, shared: Arc<Shared>) {
         let mut waiting: Option<f64> = None;
         // A seek by time just made, until it is seen where it landed: see `Landing`.
         let mut landing: Option<Landed> = None;
+        // The film's time of the last packet read.
+        let mut read_to = 0.0;
         let flags = if (*format).iformat.is_null() { 0 } else { (*(*format).iformat).flags };
         while !shared.stop.load(Ordering::Relaxed) {
             let (asked, number) = {
@@ -1803,6 +1833,10 @@ fn read(source: Arc<Source>, shared: Arc<Shared>) {
                     // reads the whole file looking for the time, finds none, and leaves the
                     // reader at its end.
                     None if first_picture && video_stream.is_some() && !shared.read_out.load(Ordering::Relaxed) => waiting = Some(seconds),
+                    None if only_on(format) && !still_to_come(format, video_stream, start, seconds, read_to) => {
+                        log::warn!("the stream can only be read on, and {seconds:.1} s is not further on in it: it plays on where it is");
+                        stay(&shared);
+                    }
                     None => {
                         let to = ((seconds + start) * ffi::AV_TIME_BASE as f64) as i64;
                         let pb = (*format).pb;
@@ -1829,7 +1863,7 @@ fn read(source: Arc<Source>, shared: Arc<Shared>) {
                             landing = None;
                         } else {
                             start_afresh(&shared, video_stream.is_some());
-                            landing = video_stream.is_some().then_some(Landed { target: seconds.max(0.0), back: 1.0, passed: 0 });
+                            landing = (video_stream.is_some() && !only_on(format)).then_some(Landed { target: seconds.max(0.0), back: 1.0, passed: 0 });
                         }
                     }
                     Some(film) => match film.index.seek(seconds) {
@@ -1940,6 +1974,9 @@ fn read(source: Arc<Source>, shared: Arc<Shared>) {
             let stream = (*packet).stream_index as usize;
             let base = (**(*format).streams.add(stream)).time_base;
             let unit = base.num as f64 / base.den.max(1) as f64;
+            if (*packet).dts != ffi::AV_NOPTS_VALUE {
+                read_to = (*packet).dts as f64 * unit - start;
+            }
             if let (Some(landed), true, true) = (landing.as_mut(), Some(stream) == video_stream, counted.is_none()) {
                 let stamp = if (*packet).pts != ffi::AV_NOPTS_VALUE { (*packet).pts } else { (*packet).dts };
                 let key = (*packet).flags & ffi::AV_PKT_FLAG_KEY as c_int != 0;
@@ -3462,6 +3499,30 @@ pub(crate) mod tests {
         heard(&mut player, 0.5);
         let at = player.position();
         assert!((5.0..6.0).contains(&at), "at {at:.2} s half a second after the move to 5 s");
+    }
+
+    /// A film from a server that sends it only whole, from its beginning (no `Range`): asked for a
+    /// place already read past, it plays on where it is. What was left of it was read away
+    /// looking for the place, and it was over: closed, its server told it had been watched to its
+    /// end, its place gone. A place still to come is read on to, where the file says where it is.
+    #[test]
+    fn a_film_that_can_only_be_read_on_is_not_over_when_asked_to_go_back() {
+        let film = ["-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=20", "-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:v", "mpeg4", "-q:v", "1", "-g", "50", "-c:a", "aac"];
+        for (name, more, ahead) in [("back.ts", &[][..], false), ("back.mkv", &[][..], true), ("back.mp4", &["-movflags", "+faststart"][..], true)] {
+            let Some(film) = made("back", name, &[&film[..], more].concat()) else { return };
+            let _gone = Gone(film.parent().unwrap().to_path_buf());
+            let (address, _) = crate::fetch::tests::film_server(Arc::new(std::fs::read(&film).unwrap()), false);
+            let mut player = Player::open_named(CString::new(address.as_str()).unwrap(), &address, &[], Heard::Nowhere).unwrap();
+            play_for(&mut player, 1.5);
+            player.seek(0.5);
+            let (at, ended) = play_for(&mut player, 1.5);
+            assert!(ended.is_none(), "{name}: over at {at:.2} s, asked back to 0.5 s: {:?}", player.failed());
+            assert!((1.5..4.5).contains(&at), "{name}: at {at:.2} s, three seconds after it began and asked back to 0.5 s");
+            player.seek(12.0);
+            let (at, ended) = play_for(&mut player, 1.5);
+            assert!(ended.is_none(), "{name}: over at {at:.2} s, asked on to 12 s: {:?}", player.failed());
+            assert_eq!(at > 12.0, ahead, "{name}: at {at:.2} s, asked on to 12 s");
+        }
     }
 
     /// A web server on this machine for a streaming playlist, `list.m3u8` in any folder, of one
