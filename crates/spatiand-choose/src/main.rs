@@ -526,6 +526,15 @@ impl Chooser {
         self.targets = targets;
     }
 
+    /// The lines made again if they are not those of what is typed and where this is: before one of
+    /// them is taken for the one meant, and not only when the window is next drawn -- a word and
+    /// Enter may both have come since it was.
+    fn read_anew(&mut self) {
+        if self.stale {
+            self.build();
+        }
+    }
+
     fn go(&mut self, dir: Place) {
         self.dir = dir;
         if self.ask.mode != Mode::Save {
@@ -619,6 +628,7 @@ impl Chooser {
 
     /// The chooser's own button.
     fn ok(&mut self) -> Option<Vec<PathBuf>> {
+        self.read_anew();
         match self.ask.mode {
             Mode::Folder => self.finish(vec![self.dir.clone()], true),
             Mode::Save => {
@@ -662,6 +672,7 @@ impl Chooser {
     /// Enter: a path typed is gone to (or, a file, chosen); otherwise the line at the cursor, or
     /// for saving the name typed.
     fn enter(&mut self, control: bool) -> Option<Vec<PathBuf>> {
+        self.read_anew();
         let typed = self.field.text.trim().to_string();
         if typed.starts_with('/') || typed.starts_with('~') {
             let path = match typed.strip_prefix('~') {
@@ -1316,6 +1327,25 @@ mod tests {
         c.to_folder = true;
         c.build();
         assert_eq!(c.enter(false), Some(vec![dir.join("b.txt")]));
+    }
+
+    /// Words and Enter in one go -- dictated, or typed while the folder was being read --, before the
+    /// window was drawn: what they find is taken, not the line that was first before them.
+    #[test]
+    fn enter_straight_after_the_words_takes_what_they_find() {
+        let dir = scratch("quick");
+        let mut c = chooser(Ask { accept: Vec::new(), ..ask(Mode::Open, &dir) });
+        c.build();
+        c.list.cursor = c.targets.iter().position(|t| *t == Target::File(local(dir.join("a.png")))).unwrap();
+        // As the window's loop has it for each key typed.
+        c.field.set("b.t".to_string());
+        c.stale = true;
+        c.to_folder = true;
+        assert_eq!(c.enter(false), Some(vec![dir.join("b.txt")]));
+        let mut c = chooser(Ask { accept: Vec::new(), ..ask(Mode::Open, &dir) });
+        c.build();
+        c.go(local(dir.join("folder")));
+        assert_eq!(c.ok(), None, "nothing is in it");
     }
 
     /// The folder a program asks to begin in, by whatever bytes it is called: the chooser ended
