@@ -447,6 +447,11 @@ impl State {
     /// Something has begun to wait for a voice: [`Service::remind`] looks at when it is due
     /// ([`State::voice_due`]).
     fn voices_waited_for(&self) {
+        self.look_again();
+    }
+
+    /// [`Service::remind`] looks at what is due again.
+    fn look_again(&self) {
         if let Some(look) = &self.look {
             let _ = look.send(());
         }
@@ -593,6 +598,8 @@ impl State {
         }
         self.keep_question();
         if let Some(a) = self.answering.take() {
+            // (A task due meanwhile waited for its end, and nothing else tells of this one.)
+            self.look_again();
             let task = a.task.clone();
             let (link, tag) = (a.link, a.tag);
             let said = Said { role: "assistant".into(), text: a.text, thinking: a.thinking, did: a.did, calls: Vec::new(), model: if a.handed_over { a.model } else { String::new() }, at: store::now() };
@@ -622,6 +629,7 @@ impl State {
     fn drop_turn(&mut self, by: Option<u64>) {
         self.let_questions_go();
         if let Some(a) = self.answering.take() {
+            self.look_again();
             if let Some(routing) = &a.routing {
                 routing.stays();
             }
@@ -3436,5 +3444,29 @@ mod tests {
         }
         assert!(store::reminders().iter().all(|r| r.claimed_by == "host"), "{:?}", store::reminders());
         store::change_reminders(|all| all.clear()).unwrap();
+    }
+
+    /// **A task due while an answer was given is done when that answer is stopped** (2026-12-27): it
+    /// waits for the answer's end, which was looked at when the mind told of it -- a Stop, or the
+    /// answer's chat deleted, ends it without that, and the task waited for the next thing to happen.
+    #[test]
+    fn a_task_that_waited_for_an_answer_is_done_when_that_answer_is_stopped_or_its_chat_deleted() {
+        for deleted in [false, true] {
+            let rig = Rig::start("host");
+            let service = rig.service.clone();
+            let _ = store::change_waiting(|all| all.clear());
+            let server = stand_in(|body| if body.contains("A scheduled task") { vec![(0, "Two new letters.".into())] } else { vec![(0, "Once ".into()), (8000, "upon a time.".into())] });
+            let deck = Device::attach(&service, "deck");
+            let chat = Chat::new();
+            service.heard(deck.link, ask(1, &chat, "tell me a long story please", &server));
+            deck.until(|d| matches!(d, Down::Told { told: Told::Text(_), .. }).then_some(()));
+            store::change_reminders(|all| all.push(store::Reminder { id: 6, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), ..Default::default() })).unwrap();
+            // (Its file's change is looked at while the story is told: it is not begun over it.)
+            std::thread::sleep(Duration::from_millis(1000));
+            assert!(store::reminders().iter().all(|r| r.claimed_by.is_empty() && !r.done));
+            service.heard(deck.link, if deleted { Up::Forget { id: chat.id.clone() } } else { Up::Stop });
+            let line = deck.notice_within(Duration::from_secs(4));
+            assert_eq!(line.as_deref(), Some("post: Two new letters."), "deleted {deleted}: {:?}", store::reminders());
+        }
     }
 }
