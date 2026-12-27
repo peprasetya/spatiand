@@ -106,6 +106,10 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
         #[cfg(unix)]
         file.set_permissions(<std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600))?;
         file.write_all(text.as_bytes())?;
+        // On the disk before it has its name (as `spatiand-sync` has the files it takes): with the
+        // power gone a moment later, the name was there and nothing in it. And a disk that is full
+        // may say so only now, not as it is written.
+        file.sync_all()?;
         drop(file);
         std::fs::rename(&partial, path)
     })();
@@ -304,6 +308,9 @@ fn read_fields(path: &Path) -> Result<Option<serde_json::Map<String, serde_json:
             return Err(format!("The settings in {} could not be read.", name_of(path)));
         }
     };
+    if blank(&bytes) {
+        return Ok(None);
+    }
     match serde_json::from_slice::<serde_json::Value>(&bytes) {
         Ok(serde_json::Value::Object(fields)) => Ok(Some(fields)),
         other => {
@@ -311,6 +318,12 @@ fn read_fields(path: &Path) -> Result<Option<serde_json::Map<String, serde_json:
             Err(format!("The settings in {} could not be read.", name_of(path)))
         }
     }
+}
+
+/// Whether there is nothing in a file: what a machine whose power went a moment after an older build's
+/// write may leave ([`write`]). There is nothing in it to be kept from being written over.
+fn blank(bytes: &[u8]) -> bool {
+    bytes.iter().all(|b| b.is_ascii_whitespace() || *b == 0)
 }
 
 fn name_of(path: &Path) -> String {
@@ -914,11 +927,7 @@ pub fn reminders() -> Vec<Reminder> {
 /// The reminders' file, read: none when there is no file yet, and an error -- **not** none --
 /// when there is one that cannot be read, so that it is not saved over with what is left of it.
 fn read_reminders(path: &Path) -> Result<Vec<Reminder>, String> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} is not readable ({e}): left as it is", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    read_list(path)
 }
 
 /// **Something that waits for the buddy** (`waiting.json`): a question the pal asked while they
@@ -978,6 +987,7 @@ pub fn wait_for_buddy(mut item: Waiting) -> Result<u64, String> {
 /// be read, so that it is not saved over.
 fn read_list<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>, String> {
     match std::fs::read(path) {
+        Ok(bytes) if blank(&bytes) => Ok(Vec::new()),
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} is not readable ({e}): left as it is", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("{}: {e}", path.display())),
@@ -1496,6 +1506,27 @@ mod tests {
         assert!(forgotten_at(&dir, &Chat { id: "chat-6".into(), said: vec![first(111)], ..Default::default() }));
         assert!(!forgotten_at(&dir, &Chat { id: "chat-6".into(), said: vec![first(103)], ..Default::default() }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A file with nothing in it is no file** (2026-12-27): what a machine whose power went a
+    /// moment after a write may leave -- and with one, no reminder could be set or said any more,
+    /// and no setting changed, until somebody deleted it.
+    #[test]
+    fn a_file_with_nothing_in_it_is_taken_for_none() {
+        let dir = scratch("blank");
+        let path = dir.join("reminders.json");
+        std::fs::write(&path, "").unwrap();
+        change_reminders_at(&path, |all| all.push(Reminder { id: 1, text: "call".into(), due: u64::MAX, ..Default::default() })).unwrap();
+        assert_eq!(read_reminders(&path).unwrap().len(), 1);
+        std::fs::write(dir.join("waiting.json"), "\n").unwrap();
+        assert_eq!(read_list::<Waiting>(&dir.join("waiting.json")), Ok(Vec::new()));
+        let path = dir.join("assistant.json");
+        std::fs::write(&path, "").unwrap();
+        let (held, wrong) = Settings::read_at(&path);
+        assert_eq!((held.clone(), wrong), (Settings::default(), None));
+        assert!(!Settings::keep_at(&path, &held, &Settings { spoken: false, ..held.clone() }).unwrap().spoken);
+        assert!(!Settings::read_at(&path).0.spoken);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

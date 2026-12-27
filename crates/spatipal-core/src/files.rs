@@ -338,6 +338,8 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
             // (Where rights are kept: the phone's shared storage has none.)
             let _ = file.set_permissions(rights);
         }
+        // (On the disk before it has its name, as `crate::store::write`.)
+        file.sync_all()?;
         drop(file);
         std::fs::rename(&partial, path)
     };
