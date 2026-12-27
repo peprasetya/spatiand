@@ -845,6 +845,15 @@ fn a_folder_made_anew_leaves_what_went_with_the_last_as_old_as_it_is() {
     replay(&[(0, 1, true)], false, &[Write { at: 0, file: 3, what: New, beside: false }, Talk { link: 0 }, DeleteFolder { at: 1, folder: 0 }, Write { at: 0, file: 3, what: New, beside: false }, Write { at: 1, file: 4, what: New, beside: true }]);
 }
 
+/// **The latest time that something was saved goes on to who is not linked with whom it was saved by**: a host had heard that the same was
+/// saved once more, later, and told nobody, its own file being as it was. What was then written at the third end by a clock behind
+/// was dated after the time that it knew of, and was the older of the two.
+#[test]
+fn the_same_saved_again_is_as_late_at_the_third_end() {
+    replay(&STAR, true, &[Write { at: 1, file: 4, what: New, beside: false }, Write { at: 0, file: 4, what: Same, beside: true }, Clock { at: 2, off: -86400000 }, Write { at: 2, file: 4, what: New, beside: false }]);
+    replay(&STAR, true, &[Write { at: 1, file: 0, what: Empty, beside: false }, Clock { at: 2, off: 3600000 }, Write { at: 2, file: 0, what: Same, beside: true }, Write { at: 0, file: 0, what: New, beside: true }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {

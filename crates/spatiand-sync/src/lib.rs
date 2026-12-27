@@ -145,7 +145,7 @@ pub struct Sync {
     hashes: BTreeMap<String, (u64, u64, u64)>,
     /// **The latest time that what a file holds was dated**, by its hash, where the file here has an earlier one: the same was
     /// written once more, by a clock that is ahead (the other end's says so) or here by one behind it. What is changed after
-    /// that is newer than it all the same ([`Sync::version_of`]).
+    /// that is newer than it all the same ([`Sync::version_of`]), here and at every end: it is said with this time ([`Sync::said_of`]).
     dated: BTreeMap<String, (u64, u64)>,
     /// Files that the last looks did not find any more, and the time that each had: its deletion is after it.
     went: BTreeMap<String, u64>,
@@ -552,6 +552,11 @@ impl Sync {
         }
     }
 
+    /// The time that a file here is said to have, which holds this and is itself dated so.
+    fn said_of(&self, path: &str, modified_ms: u64, hash: u64) -> u64 {
+        said_ms(latest(self.dated.get(path).copied(), hash, modified_ms), hash)
+    }
+
     /// **When a file that is gone went, at the latest**: when the folder that it was in last changed -- the nearest that is
     /// still there --, and not when that is noticed, which is when a link next opens. A chat deleted on a phone with
     /// no link, and gone on with on a Deck an hour later, was deleted there too once the phone was back.
@@ -634,7 +639,7 @@ impl Sync {
         if changed {
             self.save_state();
         }
-        let mut files: Vec<ConfigFile> = found.into_iter().map(|(path, (modified_ms, hash))| ConfigFile { path, modified_ms: said_ms(modified_ms, hash), hash, deleted: false }).collect();
+        let mut files: Vec<ConfigFile> = found.into_iter().map(|(path, (modified_ms, hash))| ConfigFile { modified_ms: self.said_of(&path, modified_ms, hash), path, hash, deleted: false }).collect();
         files.extend(self.state.deleted.iter().map(|(path, at)| ConfigFile { path: path.clone(), modified_ms: *at, hash: 0, deleted: true }));
         files
     }
@@ -788,10 +793,10 @@ impl Sync {
         if meta.len() > PART {
             // Too large for one message: its first piece, the rest asked for one by one.
             let hash = self.hash_of(path, &full, meta.len(), modified_ms)?;
-            return self.part_message(path, &full, modified_ms, hash, meta.len(), 0);
+            return self.part_message(path, &full, self.said_of(path, modified_ms, hash), hash, meta.len(), 0);
         }
         let bytes = std::fs::read(&full).ok()?;
-        Some(ConfigSync::File { path: path.to_string(), modified_ms: said_ms(modified_ms, hash(&bytes)), bytes: Some(bytes) })
+        Some(ConfigSync::File { path: path.to_string(), modified_ms: self.said_of(path, modified_ms, hash(&bytes)), bytes: Some(bytes) })
     }
 
     /// **A file here that is not on the list** -- too large to send, or not readable -- and changed
@@ -949,9 +954,9 @@ impl Sync {
             return true;
         }
         let Some(meta) = std::fs::metadata(full).ok().filter(|meta| meta.is_file()) else { return false };
-        let file = |(modified_ms, hash)| ConfigFile { path: String::new(), modified_ms, hash, deleted: false };
+        let file = |modified_ms, hash| ConfigFile { path: String::new(), modified_ms, hash, deleted: false };
         // (By the rule that it was asked for by: `newer`.)
-        self.version_of(path, full, &meta).is_none_or(|here| !newer(&file((modified_ms, hash)), &file(here)))
+        self.version_of(path, full, &meta).is_none_or(|(at, holds)| !newer(&file(modified_ms, hash), &file(self.said_of(path, at, holds), holds)))
     }
 
     /// This one is not arriving any more, if it was.
@@ -1065,7 +1070,7 @@ impl Sync {
                 let full = self.shared.join(&rel);
                 let Ok(meta) = std::fs::metadata(&full) else { return Vec::new() };
                 let at = changed_ms(&meta);
-                if at != modified_ms || offset >= meta.len() || self.hash_of(&path, &full, meta.len(), at) != Some(hash) {
+                if offset >= meta.len() || self.hash_of(&path, &full, meta.len(), at) != Some(hash) || self.said_of(&path, at, hash) != modified_ms {
                     return Vec::new();
                 }
                 self.part_message(&path, &full, modified_ms, hash, meta.len(), offset).into_iter().collect()
@@ -1089,12 +1094,13 @@ impl Sync {
                 // The same: nothing to do.
                 Some(m) if m.deleted == f.deleted && (f.deleted || m.hash == f.hash) => {
                     if !f.deleted {
-                        self.same_dated(&f.path, m.hash, m.modified_ms, f.modified_ms);
+                        self.same_dated(&f.path, m.hash, dated_ms(m.modified_ms, m.hash), dated_ms(f.modified_ms, f.hash));
                     }
-                    // (Not where it was told another last: it goes by that, once that has come. It is said to be this one again.)
+                    // (Not where it was told another last: it goes by that, once that has come. It is said to be this one again;
+                    // and so is a later time of what it holds.)
                     let told = self.peers.get(&on).and_then(|peer| peer.said.as_ref()).and_then(|said| said.get(&f.path));
-                    if told.is_none_or(|told| (told.deleted, told.hash) == (m.deleted, m.hash)) {
-                        self.agreed.push(m.clone());
+                    if told == Some(m) || f.modified_ms >= m.modified_ms && told.is_none_or(|told| (told.deleted, told.hash) == (m.deleted, m.hash)) {
+                        self.agreed.push(if f.deleted { m.clone() } else { ConfigFile { modified_ms: f.modified_ms.max(m.modified_ms), ..m.clone() } });
                     }
                 }
                 // Newer there: a deletion is taken at once, a file asked for.
@@ -1165,8 +1171,8 @@ impl Sync {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 let scratch = self.scratch(&full, "new");
-                // (An empty one is said a millisecond older than it is ([`said_ms`]): what is said of it here is to be what was said there.)
-                let (holds, its) = (incoming.hash, modified_ms.saturating_add(u64::from(bytes.is_empty())));
+                // (What is said of it here is to be what was said there.)
+                let (holds, its) = (incoming.hash, dated_ms(modified_ms, incoming.hash));
                 let written = std::fs::write(&scratch, &bytes).and_then(|_| {
                     #[cfg(unix)]
                     {
@@ -1327,6 +1333,11 @@ fn newer(a: &ConfigFile, b: &ConfigFile) -> bool {
 /// its rule for those goes by the hash, by which the empty one of the same moment took the place of the whole one there, too.
 fn said_ms(modified_ms: u64, holds: u64) -> u64 {
     modified_ms.saturating_sub(u64::from(holds == hash(b"")))
+}
+
+/// The time of a file that is said to have this one: what [`said_ms`] was told.
+fn dated_ms(said_ms: u64, holds: u64) -> u64 {
+    said_ms.saturating_add(u64::from(holds == hash(b"")))
 }
 
 #[cfg(test)]
