@@ -424,6 +424,14 @@ fn transfer(item: &Place, into: &Place, moving: bool, storage: &Mutex<Option<Sto
     if item == into || item.holds(into) {
         return Err(format!("{name} cannot go inside itself"));
     }
+    // No remote keeps a link. Moved there, a link to a folder took all that was in that folder with
+    // it and left it empty, the link still here: what it leads to is copied, never moved.
+    let real = item.path().filter(|p| p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()));
+    if real.is_some() && moving {
+        return Err(format!("{name} is a link, which a remote cannot keep: copy it there, and what it leads to is copied"));
+    }
+    let real = real.map(|p| p.canonicalize().map(|p| Place::Local(proto::text_of(p.as_os_str())))).transpose().map_err(|_| format!("{name} is a link that leads nowhere"))?;
+    let item = real.as_ref().unwrap_or(item);
     let storage = storage_or(storage)?;
     let dir = is_dir(item, &storage);
     let what = format!("{} {name}", if moving { "Moving" } else { "Copying" });
@@ -1024,6 +1032,20 @@ mod tests {
         // Moved to the folder it is in, by that other way: it stays as it is, its name too.
         run_op(Op::Move { from: vec![place_at(&dir.join("Photos/a.jpg"))], to: place_at(&dir.join("sdcard/Photos")) }, &kept, &mut |_, _, _| {}).unwrap();
         assert_eq!(names_in(&dir.join("Photos")), ["2024", "a.jpg"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_is_never_moved_to_a_remote() {
+        let dir = scratch("link-away");
+        std::fs::create_dir_all(dir.join("Photos")).unwrap();
+        std::os::unix::fs::symlink(dir.join("Photos"), dir.join("Link")).unwrap();
+        let mut quiet = |_: u64, _: u64, _: &str| {};
+        let cloud = Place::Remote("Cloud".into(), String::new());
+        // (Refused before the storage service is asked: there is none here.)
+        let refused = transfer(&place_at(&dir.join("Link")), &cloud, true, &Mutex::new(None), &mut quiet).unwrap_err();
+        assert!(refused.starts_with("Link is a link"), "{refused}");
+        assert!(transfer(&Place::Remote("Cloud".into(), "P".into()), &Place::Remote("Cloud".into(), "P/2024".into()), false, &Mutex::new(None), &mut quiet).unwrap_err().contains("inside itself"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
