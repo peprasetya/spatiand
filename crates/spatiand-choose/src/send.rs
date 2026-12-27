@@ -233,6 +233,21 @@ pub fn wait_seeing(folder: &Path, name: &str, rules: &Rules, seen: &Seen, asker:
     }
 }
 
+/// `path` in the remote, or where something is there, the first of `name 2.html`, `name 3.html`...
+/// where nothing is, as SpatiShelf calls a copy.
+fn not_taken(remotes: &dyn Remotes, remote: &str, path: String) -> Result<String, String> {
+    let (folder, name) = path.rsplit_once('/').map_or(("", path.as_str()), |(folder, name)| (folder, name));
+    let (stem, ending) = name.rfind('.').filter(|&at| at > 0).map_or((name, ""), |at| name.split_at(at));
+    for n in 1..1000 {
+        let called = if n == 1 { name.to_string() } else { format!("{stem} {n}{ending}") };
+        let called = if folder.is_empty() { called } else { format!("{folder}/{called}") };
+        if remotes.look(remote, &called)?.is_none() {
+            return Ok(called);
+        }
+    }
+    Err(format!("{name} is there already, and so are its copies"))
+}
+
 /// Everything in the folder moved to the remote: the file of its name to `to`, anything else the
 /// program wrote with it (a page's `_files`) beside it there, under its own name. `keep`: copied,
 /// and kept here.
@@ -259,6 +274,10 @@ fn put_all(remotes: &dyn Remotes, folder: &Path, name: &str, to: &Place, keep: b
             continue;
         }
         let is_folder = entry.path().symlink_metadata().is_ok_and(|m| m.is_dir());
+        // A file under a name of the program's own: whether one is there by it nobody was asked, so
+        // it is put beside that one. (A page's `_files` go into the folder of their name: the page
+        // names them by it.)
+        let target = if own == name || keep || is_folder { target } else { not_taken(remotes, remote, target)? };
         remotes.put(&entry.path(), is_folder, remote, &target, keep)?;
     }
     Ok(())
@@ -642,6 +661,18 @@ mod tests {
         send(&remote, &outbox, "page", &Place::remote("Fake", "Docs/page"), &[], false).unwrap();
         assert_eq!(std::fs::read(dir.join("remote/Docs/page.html")).unwrap(), b"<html>");
         assert_eq!(std::fs::read(dir.join("remote/Docs/page_files/a.png")).unwrap(), b"png");
+        // The buddy was asked of the name chosen, "page", and not of the program's own: one that is
+        // there by it is not written over.
+        std::fs::write(outbox.join("page.html"), b"<html>another").unwrap();
+        send(&remote, &outbox, "page", &Place::remote("Fake", "Docs/page"), &[], false).unwrap();
+        assert_eq!(std::fs::read(dir.join("remote/Docs/page.html")).unwrap(), b"<html>");
+        assert_eq!(std::fs::read(dir.join("remote/Docs/page 2.html")).unwrap(), b"<html>another");
+        // By the name chosen, it is: they were asked, and said Replace.
+        for text in [&b"one"[..], b"two"] {
+            std::fs::write(outbox.join("page"), text).unwrap();
+            send(&remote, &outbox, "page", &Place::remote("Fake", "Docs/page"), &[], false).unwrap();
+            assert_eq!(std::fs::read(dir.join("remote/Docs/page")).unwrap(), text);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
