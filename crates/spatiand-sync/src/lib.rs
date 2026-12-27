@@ -882,7 +882,9 @@ impl Sync {
             return true;
         }
         let Some(meta) = std::fs::metadata(full).ok().filter(|meta| meta.is_file()) else { return false };
-        self.version_of(path, full, &meta).is_none_or(|here| here >= (modified_ms, hash))
+        let file = |(modified_ms, hash)| ConfigFile { path: String::new(), modified_ms, hash, deleted: false };
+        // (By the rule that it was asked for by: `newer`.)
+        self.version_of(path, full, &meta).is_none_or(|here| !newer(&file((modified_ms, hash)), &file(here)))
     }
 
     /// This one is not arriving any more, if it was.
@@ -2711,5 +2713,22 @@ pub(crate) mod tests {
         std::fs::write(dir_a.join("apps/spatikey/entry.json"), "another").unwrap();
         converse(&mut a, &mut b);
         assert_eq!(text_of(&dir_b, "spatikey/entry.json").as_deref(), Some("another"));
+    }
+
+    /// **A large file whose place an empty one of the same moment has arrives too**: piece by piece it was asked whether it is
+    /// here already, by the time and the hash alone, and by those the empty one was the newer four times in five.
+    #[test]
+    fn a_large_file_left_empty_with_the_time_of_the_whole_one_arrives() {
+        for seed in 0..6 {
+            let (mut a, dir_a) = end("emptied-large-a");
+            let (mut b, dir_b) = end("emptied-large-b");
+            let at = now_ms() - 60_000;
+            let whole = figure(&dir_a, seed, at);
+            write_at(&dir_b, "figure.glb", "", at);
+            converse(&mut a, &mut b);
+            for (end, dir) in [("the whole", &dir_a), ("the emptied", &dir_b)] {
+                assert!(std::fs::read(dir.join("apps/figure.glb")).unwrap() == whole, "{end} one, {seed}");
+            }
+        }
     }
 }
