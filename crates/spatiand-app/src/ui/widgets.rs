@@ -1551,6 +1551,51 @@ pub fn word_at(text: &str, at: usize) -> (usize, usize) {
     (from, to)
 }
 
+/// The byte the character boundary `at` of `text` is at.
+fn byte_of(text: &str, at: usize) -> usize {
+    text.char_indices().nth(at).map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Where the caret goes from `at` to be one step before it, in characters: over the whole of what
+/// a reader takes for one -- a letter with its accents, a flag, a family joined of three emoji.
+pub fn step_before(text: &str, at: usize) -> usize {
+    let byte = byte_of(text, at);
+    match unicode_segmentation::GraphemeCursor::new(byte, text.len(), true).prev_boundary(text, 0) {
+        Ok(Some(to)) => at.min(text.chars().count()) - text[to..byte].chars().count(),
+        _ => 0,
+    }
+}
+
+/// One step after `at`: see [`step_before`].
+pub fn step_after(text: &str, at: usize) -> usize {
+    let byte = byte_of(text, at);
+    match unicode_segmentation::GraphemeCursor::new(byte, text.len(), true).next_boundary(text, 0) {
+        Ok(Some(to)) => at + text[byte..to].chars().count(),
+        _ => at.min(text.chars().count()),
+    }
+}
+
+/// `at`, or, inside what is one to a reader, the nearer end of it: where a press puts the caret.
+pub fn settled(text: &str, at: usize) -> usize {
+    let byte = byte_of(text, at);
+    if unicode_segmentation::GraphemeCursor::new(byte, text.len(), true).is_boundary(text, 0).unwrap_or(true) {
+        return at;
+    }
+    let (before, after) = (step_before(text, at), step_after(text, at));
+    if at - before <= after - at { before } else { after }
+}
+
+/// What Backspace takes out before `at`, in characters: an emoji whole, as it was typed; else the
+/// last character, so that an accent, or a vowel's mark, typed wrong is typed again without its
+/// letter.
+pub fn backspaced(text: &str, at: usize) -> usize {
+    let from = step_before(text, at);
+    let one = &text[byte_of(text, from)..byte_of(text, at)];
+    let joined = one.chars().any(|c| matches!(c, '\u{200d}' | '\u{20e3}' | '\u{fe0f}' | '\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e007f}'));
+    let emoji = joined && !one.starts_with(char::is_alphabetic);
+    if emoji { from } else { at.saturating_sub(1) }
+}
+
 /// The character boundary nearest `x` along a line of `count` characters whose boundaries are
 /// at `width(i)` (the width of the first `i` characters, which grows with `i`): found by
 /// halving, so a long line costs a few measurements, not one a character.
@@ -1762,7 +1807,7 @@ impl Field {
     }
 
     fn byte_at(&self, chars: usize) -> usize {
-        self.text.char_indices().nth(chars).map_or(self.text.len(), |(at, _)| at)
+        byte_of(&self.text, chars)
     }
 
     /// The pointer's doing put at its character: the text starts at `left` and its first `i`
@@ -1791,7 +1836,7 @@ impl Field {
     /// A press or a drag put at the character boundary `at`.
     fn point(&mut self, aim: Aim, at: usize) {
         let length = self.text.chars().count();
-        let at = at.min(length);
+        let at = settled(&self.text, at.min(length));
         match aim {
             Aim::Press { extend: true, .. } => {
                 // Shift: from the far end of what was chosen (or from the caret) to here.
@@ -1952,18 +1997,18 @@ impl Field {
         }
         match key {
             Key::Enter => return Some(Typed::Entered),
-            Key::Left => self.caret = self.caret.saturating_sub(1),
-            Key::Right => self.caret = (self.caret + 1).min(length),
+            Key::Left => self.caret = step_before(&self.text, self.caret),
+            Key::Right => self.caret = step_after(&self.text, self.caret),
             Key::Home => self.caret = 0,
             Key::End => self.caret = length,
             Key::Backspace if self.caret > 0 => {
-                let (from, to) = (self.byte_at(self.caret - 1), self.byte_at(self.caret));
-                self.text.replace_range(from..to, "");
-                self.caret -= 1;
+                let from = backspaced(&self.text, self.caret);
+                self.text.replace_range(self.byte_at(from)..self.byte_at(self.caret), "");
+                self.caret = from;
                 return Some(Typed::Changed);
             }
             Key::Delete if self.caret < length => {
-                let (from, to) = (self.byte_at(self.caret), self.byte_at(self.caret + 1));
+                let (from, to) = (self.byte_at(self.caret), self.byte_at(step_after(&self.text, self.caret)));
                 self.text.replace_range(from..to, "");
                 return Some(Typed::Changed);
             }
@@ -2561,6 +2606,51 @@ mod field_tests {
         assert_eq!(word_at("my  film_2.mkv", 6), (4, 10), "an underscore is part of a word");
         assert_eq!(word_at("", 0), (0, 0));
         assert_eq!(word_at("café crème", 2), (0, 4), "in characters");
+    }
+
+    /// The room's keyboard types emoji: one of several characters -- a flag, a family, a thumb with
+    /// its skin tone -- is one to the caret and to Backspace. A flag lost its second half, and
+    /// was a letter in a box.
+    #[test]
+    fn an_emoji_of_several_characters_is_one() {
+        let key = |key: Key| Input::Key { key, text: None, modifiers: Modifiers::default(), letter: None };
+        let flag = "\u{1F1EE}\u{1F1E9}";
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        for one in [flag, family, "\u{1F44D}\u{1F3FD}", "\u{2764}\u{FE0F}", "1\u{FE0F}\u{20E3}"] {
+            let count = one.chars().count();
+            let mut f = field(&format!("a{one}{one}b"));
+            f.input(&key(Key::Left));
+            f.input(&key(Key::Left));
+            assert_eq!(f.caret, 1 + count, "over all of {one}");
+            f.input(&key(Key::Right));
+            assert_eq!(f.caret, 1 + count * 2);
+            assert_eq!(f.input(&key(Key::Backspace)), Some(Typed::Changed));
+            assert_eq!(f.text, format!("a{one}b"));
+            f.input(&key(Key::Home));
+            f.input(&key(Key::Right));
+            assert_eq!(f.input(&key(Key::Delete)), Some(Typed::Changed));
+            assert_eq!(f.text, "ab");
+            // Pressed in the middle of it: beside it.
+            let mut f = field(&format!("a{one}b"));
+            for x in 0..count {
+                press(&mut f, 14.0 + 10.0 * x as f32, false);
+                release(&mut f);
+                assert!(f.caret <= 1 || f.caret == 1 + count, "at {} in {one}", f.caret);
+            }
+        }
+        // A letter with its accent apart (a Mac's file names): one to go over, and Delete takes
+        // the letter with it; Backspace takes the accent off, as everywhere.
+        let mut f = field("cafe\u{301}s");
+        f.input(&key(Key::Left));
+        f.input(&key(Key::Left));
+        assert_eq!(f.caret, 3);
+        f.input(&key(Key::Right));
+        assert_eq!(f.input(&key(Key::Backspace)), Some(Typed::Changed));
+        assert_eq!(f.text, "cafes");
+        let mut f = field("cafe\u{301}s");
+        f.caret = 3;
+        f.input(&key(Key::Delete));
+        assert_eq!(f.text, "cafs");
     }
 
     #[test]

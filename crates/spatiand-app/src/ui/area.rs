@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use super::widgets::{boundary_at, word_at, Typed, DOUBLE_CLICK, DOUBLE_CLICK_SLOP};
+use super::widgets::{backspaced, boundary_at, settled, step_after, step_before, word_at, Typed, DOUBLE_CLICK, DOUBLE_CLICK_SLOP};
 use super::{theme, Input, Painter, Rect};
 use crate::{Gl, Key};
 
@@ -361,7 +361,7 @@ impl Area {
                     let at = line.from + boundary_at(x - text.x, line.to - line.from, |n| run(p, &chars[line.from..line.from + n]));
                     // At the end of a wrapped line the boundary is the next line's start, where
                     // the caret would be drawn: one character back keeps it on the line pressed.
-                    let at = if !line.hard && at == line.to && at > line.from && row + 1 < lines.len() { at - 1 } else { at };
+                    let at = if !line.hard && at == line.to && at > line.from && row + 1 < lines.len() { step_before(&self.text, at).max(line.from) } else { at };
                     self.point(aim, at);
                     self.goal = None;
                 }
@@ -380,13 +380,14 @@ impl Area {
                     } else {
                         let line = lines[to as usize];
                         let at = line.from + boundary_at(x, line.to - line.from, |n| run(p, &chars[line.from..line.from + n]));
-                        if !line.hard && at == line.to && at > line.from && (to as usize) + 1 < lines.len() { at - 1 } else { at }
+                        if !line.hard && at == line.to && at > line.from && (to as usize) + 1 < lines.len() { step_before(&self.text, at).max(line.from) } else { at }
                     };
                     if extend {
                         self.anchor.get_or_insert(self.caret);
                     } else {
                         self.anchor = None;
                     }
+                    let at = settled(&self.text, at);
                     self.caret = at;
                     if self.anchor == Some(at) {
                         self.anchor = None;
@@ -452,7 +453,7 @@ impl Area {
     /// A press or a drag put at the character boundary `at`.
     fn point(&mut self, aim: Aim, at: usize) {
         let length = self.text.chars().count();
-        let at = at.min(length);
+        let at = settled(&self.text, at.min(length));
         match aim {
             Aim::Press { extend: true, .. } => {
                 let anchor = match self.selection() {
@@ -548,7 +549,7 @@ impl Area {
                 let row = line_of(lines, self.caret);
                 let line = lines[row];
                 // A wrapped line's end is the next one's start: the last place still on it.
-                let end = if !line.hard && row + 1 < lines.len() && line.to > line.from { line.to - 1 } else { line.to };
+                let end = if !line.hard && row + 1 < lines.len() && line.to > line.from { step_before(&self.text, line.to).max(line.from) } else { line.to };
                 (line.from, end)
             }
             _ => self.paragraph_at(self.caret),
@@ -638,20 +639,20 @@ impl Area {
                 return Some(Typed::Changed);
             }
             Key::Enter => return Some(Typed::Entered),
-            Key::Left => self.caret = self.caret.saturating_sub(1),
-            Key::Right => self.caret = (self.caret + 1).min(length),
+            Key::Left => self.caret = step_before(&self.text, self.caret),
+            Key::Right => self.caret = step_after(&self.text, self.caret),
             // The line's ends; with Control (Command), the text's.
             Key::Home => self.caret = if command { 0 } else { self.line_ends().0 },
             Key::End => self.caret = if command { length } else { self.line_ends().1 },
             Key::Backspace if self.caret > 0 => {
-                let (from, to) = (self.byte_at(self.caret - 1), self.byte_at(self.caret));
-                self.text.replace_range(from..to, "");
-                self.caret -= 1;
+                let from = backspaced(&self.text, self.caret);
+                self.text.replace_range(self.byte_at(from)..self.byte_at(self.caret), "");
+                self.caret = from;
                 self.changed();
                 return Some(Typed::Changed);
             }
             Key::Delete if self.caret < length => {
-                let (from, to) = (self.byte_at(self.caret), self.byte_at(self.caret + 1));
+                let (from, to) = (self.byte_at(self.caret), self.byte_at(step_after(&self.text, self.caret)));
                 self.text.replace_range(from..to, "");
                 self.changed();
                 return Some(Typed::Changed);
@@ -807,6 +808,18 @@ mod tests {
         assert_eq!(area.text, "a\nb");
         area.insert("!");
         assert_eq!(area.text, "a\nb!");
+    }
+
+    #[test]
+    fn an_emoji_of_several_characters_is_one() {
+        let flag = "\u{1F1EE}\u{1F1E9}";
+        let mut area = Area { focused: true, ..Area::default() };
+        area.set(format!("a{flag}{flag}"));
+        area.input(&key(Key::Left, None, false));
+        assert_eq!(area.caret, 3);
+        assert_eq!(area.input(&key(Key::Backspace, None, false)), Some(Typed::Changed));
+        assert_eq!(area.input(&key(Key::Delete, None, false)), Some(Typed::Changed));
+        assert_eq!(area.text, "a");
     }
 
     #[test]
