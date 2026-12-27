@@ -527,7 +527,8 @@ when one is remembered, "Forget X for .jpg files". Several chosen are all opened
 - **A remote's file**: to an application that takes addresses (Linux's `%u`/`%U`) its WebDAV
   address; to any other, and always on the Mac and Android, it is fetched first into
   `~/.cache/spatishelf/opened/<remote>/...` (a job of the tab's, with its progress) and that file is
-  opened.
+  opened. For reading only (0400, since 2026-12-28): changed there it went nowhere, and was fetched
+  over at the next opening.
 
 **Also fixed on the way**: dates were written in Greenwich's hours ("Today 09:52" for a file made at
 16:52 in Jakarta) -- now this machine's; a remote's dates written with their zone (a local disk's,

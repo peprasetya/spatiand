@@ -498,6 +498,15 @@ fn each(items: &[Place], mut act: impl FnMut(&Place) -> Result<(), String>) -> R
     }
 }
 
+/// A remote's file fetched for an application to open, for reading only, and by nobody else: what
+/// was changed in it and saved went nowhere -- it is no longer the remote's file -- and was written
+/// over, without a word, when the file was next opened. The application now says that it cannot be
+/// written, and saves it where the buddy says.
+fn only_to_read(file: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o400));
+}
+
 fn run_op(op: Op, storage: &Mutex<Option<Storage>>, report: &mut dyn FnMut(u64, u64, &str)) -> Result<(), String> {
     match op {
         Op::Copy { from, to } => each(&from, |item| transfer(item, &to, false, storage, report)),
@@ -531,7 +540,9 @@ fn run_op(op: Op, storage: &Mutex<Option<Storage>>, report: &mut dyn FnMut(u64, 
             std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
             let storage = storage_or(storage)?;
             let (fs, name) = fs_and_name(&item);
-            rclone_job(&storage, "operations/copyfile", json!({"srcFs": fs, "srcRemote": name, "dstFs": into, "dstRemote": name}), &format!("Fetching {name}"), report)
+            rclone_job(&storage, "operations/copyfile", json!({"srcFs": fs, "srcRemote": name, "dstFs": into, "dstRemote": name}), &format!("Fetching {name}"), report)?;
+            only_to_read(&Path::new(&into).join(&name));
+            Ok(())
         }
         Op::Rename { item, name } => {
             if name.contains('/') || name.trim().is_empty() {
