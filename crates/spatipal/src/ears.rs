@@ -265,8 +265,13 @@ impl Conversation {
     }
 
     /// Whether everything said is heard as said to it, name or not: the microphone's button.
+    /// **Pressed off, its name is needed**, whatever was said while it was on (2026-12-27: with its
+    /// name among it, the follow-up's eight seconds were still running, and a word to a colleague
+    /// just after the press was asked of it). Off as it was, a conversation goes on.
     pub fn hear_all(&self, all: bool) {
-        self.all.store(all, Ordering::Relaxed);
+        if self.all.swap(all, Ordering::Relaxed) && !all {
+            self.by_voice.store(false, Ordering::Relaxed);
+        }
     }
 
     /// Whether talk without its name may be for it: a conversation begun by its name, or
@@ -2403,6 +2408,26 @@ mod tests {
         assert_eq!(over("No, Spati."), [Heard::LetGo]);
         // (The window asks again for a few words that are all its own: an echo is no answer.)
         assert!(all_said("Music.", "A film, or Music?") && !all_said("Yes.", "Shall I close it?"));
+    }
+
+    /// **The microphone's button pressed off, its name is needed** (2026-12-27): with its name said
+    /// some time while it was on, the eight seconds after went on being the conversation's, and a
+    /// word to a colleague just after the press was asked of it.
+    #[test]
+    fn the_button_pressed_off_ends_the_conversation() {
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let c = Conversation::new();
+        c.hear_all(true);
+        c.named();
+        c.touch();
+        c.hear_all(false);
+        assert_eq!(taken("yeah I will send it to you later", "Spati", c.open_until(&voice).is_some(), c.hears_all()), None);
+        assert!(!c.by_voice() && !c.open(&voice));
+        // Off as it was -- the settings read again --, a conversation goes on.
+        c.named();
+        c.hear_all(false);
+        assert!(c.by_voice() && c.open(&voice));
     }
 
     /// What the speech engine writes of recordings, cut as the ears cut a microphone, given the
