@@ -320,7 +320,15 @@ fn keep_signed_in(name: &str, oauth: crate::sign_in::OAuth) -> Result<String, St
 /// it comes, among the sign-ins as they are then** (2026-12-27): a service may take twenty seconds
 /// to answer, and what the buddy signed in to, or forgot, in that time was undone.
 fn renew_due() {
-    let due: Vec<(String, crate::sign_in::OAuth)> = sign_ins().into_iter().filter_map(|(name, s)| Some((name, s.oauth.filter(|o| o.due())?))).collect();
+    renew(|_, oauth| oauth.due());
+}
+
+/// The sign-ins `which` names renewed, one at a time in this program: the token a sign-in is
+/// renewed with is good once with many services, and asked with twice the sign-in would be over.
+fn renew(which: impl Fn(&str, &crate::sign_in::OAuth) -> bool) {
+    static RENEWING: Mutex<()> = Mutex::new(());
+    let _renewing = RENEWING.lock().unwrap_or_else(|e| e.into_inner());
+    let due: Vec<(String, crate::sign_in::OAuth)> = sign_ins().into_iter().filter_map(|(name, s)| Some((name.clone(), s.oauth.filter(|o| which(&name, o))?))).collect();
     for (name, old) in due {
         let renewed = crate::sign_in::renewed(&old);
         let kept = change_sign_ins(|kept| {
@@ -625,6 +633,13 @@ impl Open {
                 }
             }
             Way::Address { .. } => self.post(&message, Some(id), wait),
+        }
+    }
+
+    /// What an address is sent from now on: this sign-in.
+    fn sign_in_as(&mut self, sign_in: &SignIn) {
+        if let Way::Address { headers, .. } = &mut self.way {
+            *headers = sign_in.sent();
         }
     }
 
@@ -1381,6 +1396,34 @@ fn whom(name: &str, value: &Value) -> bool {
     }
 }
 
+/// **A tool called, signed in as this host is now** (2026-12-27): a token that has run out is
+/// renewed first. That was done on a thread of its own as the turn began, and a call that came
+/// before it was refused -- the first of every hour -- and the service said to want a sign-in. One
+/// refused (401) though it had time left, or never said how long, is renewed then, and the call
+/// asked once more: refused so, it was not done.
+fn called(of: &Opened, params: &Value) -> Result<Value, Failed> {
+    let mut conn = of.conn.lock().unwrap();
+    let service = &of.of.0;
+    if service.address.is_empty() {
+        return conn.ask("tools/call", params.clone(), WAIT);
+    }
+    let mut now = of_service(&sign_ins(), service);
+    if now.oauth.as_ref().is_some_and(|o| o.due()) {
+        renew_due();
+        now = of_service(&sign_ins(), service);
+    }
+    conn.sign_in_as(&now);
+    let answer = conn.ask("tools/call", params.clone(), WAIT);
+    let Some(refused) = now.oauth.filter(|o| matches!(answer, Err(Failed::NotTaken(401, _))) && o.renewable()) else { return answer };
+    renew(|name, o| name == service.name && o.access == refused.access && o.renewable());
+    let now = of_service(&sign_ins(), service);
+    if now.oauth.as_ref().is_none_or(|o| o.access == refused.access || o.over()) {
+        return answer;
+    }
+    conn.sign_in_as(&now);
+    conn.ask("tools/call", params.clone(), WAIT)
+}
+
 /// Do a service's tool for a model. None if `call` is not one. `agreed`: the buddy's yes.
 pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
     if !is(&call.name) {
@@ -1424,7 +1467,7 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
     if let Err(why) = crate::attach::filled(&mut arguments, &offered.files, room, &service) {
         return Some(done(format!("That did not work: {}.", why.trim_end_matches('.')), None));
     }
-    let answer = of.conn.lock().unwrap().ask("tools/call", json!({"name": offered.name, "arguments": arguments}), WAIT);
+    let answer = called(&of, &json!({"name": offered.name, "arguments": arguments}));
     Some(match answer {
         Ok(result) => {
             let text = said(&result, offered.about.to_lowercase().contains("base64"), &mut |given| kept_file(given, &offered.name, room));
@@ -2598,6 +2641,48 @@ for line in sys.stdin:
         refresh();
         assert!(!stale());
         change(&Change::Remove { name: "late".into() }).unwrap();
+        refresh();
+    }
+
+    /// **A token that has run out is renewed before the call it is for** (2026-12-27): it was
+    /// renewed on a thread of its own as the turn began, and a call that came first -- "any new
+    /// mail?", an hour after the last one -- was refused, and the buddy told that the service wants
+    /// a sign-in. One the service ends before its time, or gives with no time at all, is renewed
+    /// when it is refused; once, and with one refused there is nothing done twice.
+    #[test]
+    fn a_token_that_has_run_out_is_renewed_for_the_call() {
+        let _one = files();
+        let good = Arc::new(Mutex::new("made-up-1".to_string()));
+        let (now_good, renewed) = (good.clone(), Arc::new(Mutex::new(0)));
+        let count = renewed.clone();
+        let (at, _) = serving(move |path, sign_in, m| {
+            if path == "/token" {
+                *count.lock().unwrap() += 1;
+                let next = format!("made-up-{}", *count.lock().unwrap() + 1);
+                *now_good.lock().unwrap() = next.clone();
+                return ("200 OK", json!({"access_token": next, "expires_in": 3600}));
+            }
+            match m["method"].as_str() {
+                Some("tools/call") if sign_in == format!("Bearer {}", now_good.lock().unwrap()) => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "no new mail"}]}})),
+                Some("tools/call") => ("401 Unauthorized", json!({})),
+                _ => usual(m, json!([a_tool("look", true)])),
+            }
+        });
+        change(&Change::Add { line: format!("mail {at}") }).unwrap();
+        let token_at = at.replace("/mcp/v1", "/token");
+        keep_signed_in("mail", a_sign_in(&token_at, "made-up-1", now() + 3600)).unwrap();
+        refresh();
+        // An hour on, with nothing asked meanwhile.
+        change_oauth("mail", |o| o.expires = now() - 5);
+        *good.lock().unwrap() = "ended".into();
+        assert_eq!(told_of(&run(&call("svc_mail_look", json!({})), false).unwrap()), "no new mail");
+        assert_eq!(*renewed.lock().unwrap(), 1);
+        // Good by its time, and refused.
+        *good.lock().unwrap() = "ended".into();
+        assert_eq!(told_of(&run(&call("svc_mail_look", json!({})), false).unwrap()), "no new mail");
+        assert_eq!(*renewed.lock().unwrap(), 2);
+        assert_eq!(sign_ins()["mail"].oauth.as_ref().unwrap().access, "made-up-3");
+        change(&Change::Remove { name: "mail".into() }).unwrap();
         refresh();
     }
 }

@@ -89,7 +89,7 @@ pub struct OAuth {
 
 impl OAuth {
     /// Whether it can be renewed: a refresh token the service has not refused, not run out.
-    fn renewable(&self) -> bool {
+    pub(crate) fn renewable(&self) -> bool {
         !self.ended && !self.refresh.is_empty() && (self.refresh_ends == 0 || self.refresh_ends > now())
     }
 
