@@ -125,6 +125,9 @@ pub(crate) struct Wire {
     next_window: u32,
     pub(crate) events: Vec<Event>,
     pub(crate) keyboard: Keyboard,
+    /// The seat's pointer and keyboard, while it has them.
+    seat_pointer: Option<wl_pointer::WlPointer>,
+    seat_keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer_on: Option<WindowId>,
     keyboard_on: Option<WindowId>,
     /// Buffers of a GPU's pictures the compositor has finished with: (window, key).
@@ -337,6 +340,11 @@ impl Wire {
                 .map_err(|e| format!("could not speak to Spatiand: {e}"))?,
             None => Connection::connect_to_env().map_err(|e| format!("Spatiand is not running here: {e}"))?,
         };
+        Wire::over(connection)
+    }
+
+    /// The same, over a connection there is.
+    fn over(connection: Connection) -> Result<(Wire, EventQueue<Wire>), String> {
         never_waits(&connection);
         let (globals, queue): (GlobalList, EventQueue<Wire>) =
             registry_queue_init(&connection).map_err(|e| format!("could not read Spatiand's globals: {e}"))?;
@@ -398,6 +406,8 @@ impl Wire {
             next_window: 1,
             events: Vec::new(),
             keyboard: Keyboard::default(),
+            seat_pointer: None,
+            seat_keyboard: None,
             pointer_on: None,
             keyboard_on: None,
             released: Vec::new(),
@@ -1640,12 +1650,40 @@ ignore! {
 impl Dispatch<wl_seat::WlSeat, ()> for Wire {
     fn event(state: &mut Self, seat: &wl_seat::WlSeat, event: wl_seat::Event, _: &(), _: &Connection, handle: &QueueHandle<Self>) {
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(capabilities) } = event {
-            if capabilities.contains(wl_seat::Capability::Pointer) {
-                let pointer = seat.get_pointer(handle, ());
-                state.cursor_shape = state.cursor_shapes.as_ref().map(|shapes| shapes.get_pointer(&pointer, handle, ()));
+            // Said again whenever some of it comes or goes (a desktop's, with a keyboard or a mouse
+            // connected): what is there already is not asked for a second time, which would say
+            // every key and press twice.
+            match (capabilities.contains(wl_seat::Capability::Pointer), state.seat_pointer.is_some()) {
+                (true, false) => {
+                    let pointer = seat.get_pointer(handle, ());
+                    state.cursor_shape = state.cursor_shapes.as_ref().map(|shapes| shapes.get_pointer(&pointer, handle, ()));
+                    state.seat_pointer = Some(pointer);
+                }
+                (false, true) => {
+                    if let Some(shape) = state.cursor_shape.take() {
+                        shape.destroy();
+                    }
+                    if let Some(pointer) = state.seat_pointer.take() {
+                        pointer.release();
+                    }
+                    if let Some(window) = state.pointer_on.take() {
+                        state.events.push(Event::PointerLeft { window });
+                    }
+                }
+                _ => {}
             }
-            if capabilities.contains(wl_seat::Capability::Keyboard) {
-                seat.get_keyboard(handle, ());
+            match (capabilities.contains(wl_seat::Capability::Keyboard), state.seat_keyboard.is_some()) {
+                (true, false) => state.seat_keyboard = Some(seat.get_keyboard(handle, ())),
+                (false, true) => {
+                    if let Some(keyboard) = state.seat_keyboard.take() {
+                        keyboard.release();
+                    }
+                    state.keyboard.let_go();
+                    if let Some(window) = state.keyboard_on.take() {
+                        state.events.push(Event::Focus { window, focused: false });
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -1987,5 +2025,163 @@ mod flush_tests {
             }
         }
         assert_eq!(got, asked * 12);
+    }
+}
+
+/// A room made up of its end of the socket: what a compositor may say, said to a real [`Wire`].
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    /// What is told of the application's objects: each one's number and what it is, in the order
+    /// made, and whether it has been let go of.
+    #[derive(Default)]
+    struct Told {
+        objects: Vec<(u32, String, bool)>,
+    }
+
+    struct Room {
+        socket: UnixStream,
+        told: Arc<Mutex<Told>>,
+    }
+
+    const GLOBALS: [(&str, u32); 5] = [("wl_compositor", 6), ("xdg_wm_base", 6), ("wl_shm", 2), ("wl_seat", 9), ("wl_data_device_manager", 3)];
+
+    fn word(bytes: &[u8], at: usize) -> u32 {
+        u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    fn text(s: &str) -> Vec<u8> {
+        let mut out = (s.len() as u32 + 1).to_ne_bytes().to_vec();
+        out.extend_from_slice(s.as_bytes());
+        out.resize(4 + (s.len() + 1).next_multiple_of(4), 0);
+        out
+    }
+
+    fn say(mut socket: &UnixStream, object: u32, event: u32, arguments: &[u8]) {
+        let mut message = object.to_ne_bytes().to_vec();
+        message.extend_from_slice(&(((8 + arguments.len() as u32) << 16) | event).to_ne_bytes());
+        message.extend_from_slice(arguments);
+        socket.write_all(&message).unwrap();
+    }
+
+    fn words(of: &[u32]) -> Vec<u8> {
+        of.iter().flat_map(|w| w.to_ne_bytes()).collect()
+    }
+
+    impl Room {
+        /// A room, and an application's wire to it.
+        fn with_wire() -> (Room, Wire, EventQueue<Wire>) {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let told = Arc::new(Mutex::new(Told::default()));
+            let (socket, heard) = (ours.try_clone().unwrap(), told.clone());
+            std::thread::spawn(move || serve(socket, heard));
+            let (mut wire, mut queue) = Wire::over(Connection::from_socket(theirs).unwrap()).unwrap();
+            queue.roundtrip(&mut wire).unwrap();
+            (Room { socket: ours, told }, wire, queue)
+        }
+
+        /// The application's objects of one kind not let go of.
+        fn objects(&self, kind: &str) -> Vec<u32> {
+            self.told.lock().unwrap().objects.iter().filter(|(_, k, gone)| k == kind && !gone).map(|(id, ..)| *id).collect()
+        }
+
+        fn capabilities(&self, which: u32) {
+            say(&self.socket, self.objects("wl_seat")[0], 0, &words(&[which]));
+        }
+    }
+
+    /// The requests read, and the few answered that connecting asks.
+    fn serve(mut socket: UnixStream, told: Arc<Mutex<Told>>) {
+        let mut held = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while let Ok(n @ 1..) = socket.read(&mut buffer) {
+            held.extend_from_slice(&buffer[..n]);
+            while held.len() >= 8 && held.len() >= (word(&held, 4) >> 16) as usize {
+                let (object, head) = (word(&held, 0), word(&held, 4));
+                let request: Vec<u8> = held.drain(..(head >> 16) as usize).skip(8).collect();
+                let mut told = told.lock().unwrap();
+                let kind = told.objects.iter().rev().find(|(id, ..)| *id == object).map(|(_, kind, _)| kind.clone()).unwrap_or_default();
+                let mut made = |id: u32, kind: &str| told.objects.push((id, kind.to_string(), false));
+                match (kind.as_str(), head & 0xffff) {
+                    // The display's: sync, and the registry.
+                    ("", 0) if object == 1 => {
+                        say(&socket, word(&request, 0), 0, &words(&[0]));
+                        say(&socket, 1, 1, &request[..4]);
+                    }
+                    ("", 1) if object == 1 => {
+                        made(word(&request, 0), "wl_registry");
+                        for (name, (interface, version)) in GLOBALS.iter().enumerate() {
+                            let mut global = (name as u32).to_ne_bytes().to_vec();
+                            global.extend(text(interface));
+                            global.extend(version.to_ne_bytes());
+                            say(&socket, word(&request, 0), 0, &global);
+                        }
+                    }
+                    ("wl_registry", 0) => made(word(&request, request.len() - 4), GLOBALS[word(&request, 0) as usize].0),
+                    ("wl_seat", 0) => made(word(&request, 0), "wl_pointer"),
+                    ("wl_seat", 1) => made(word(&request, 0), "wl_keyboard"),
+                    ("wl_pointer" | "wl_keyboard", n) if (kind == "wl_pointer") == (n == 1) => {
+                        told.objects.iter_mut().filter(|(id, ..)| *id == object).for_each(|o| o.2 = true);
+                    }
+                    ("wl_compositor", 0) => made(word(&request, 0), "wl_surface"),
+                    ("xdg_wm_base", 2) => made(word(&request, 0), "xdg_surface"),
+                    ("xdg_surface", 1) => made(word(&request, 0), "xdg_toplevel"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// What the wire has heard once it has heard all that was said.
+    fn heard(wire: &mut Wire, queue: &mut EventQueue<Wire>) -> Vec<Event> {
+        queue.roundtrip(wire).unwrap();
+        queue.roundtrip(wire).unwrap();
+        std::mem::take(&mut wire.events)
+    }
+
+    /// A seat says what it has again when some of it goes or comes -- a keyboard or a mouse
+    /// connected, on a desktop an application was started on --: one keyboard and one pointer all
+    /// the same. Another was made each time, and every letter came twice, every press too.
+    #[test]
+    fn a_seat_that_says_again_what_it_has_is_one_keyboard_and_one_pointer() {
+        let (room, mut wire, mut queue) = Room::with_wire();
+        room.capabilities(3);
+        let window = wire.open("test", "test");
+        heard(&mut wire, &mut queue);
+        let surface = room.objects("wl_surface")[0];
+        let press = |wire: &mut Wire, queue: &mut EventQueue<Wire>| {
+            for id in room.objects("wl_keyboard") {
+                say(&room.socket, id, 1, &words(&[1, surface, 0]));
+                say(&room.socket, id, 3, &words(&[2, 0, 30, 1]));
+            }
+            for id in room.objects("wl_pointer") {
+                say(&room.socket, id, 0, &words(&[3, surface, 0, 0]));
+                say(&room.socket, id, 3, &words(&[4, 0, 0x110, 1]));
+            }
+            let events = heard(wire, queue);
+            let count = |of: fn(&Event) -> bool| events.iter().filter(|e| e.window() == Some(window) && of(e)).count();
+            (count(|e| matches!(e, Event::Key { .. })), count(|e| matches!(e, Event::Button { .. })))
+        };
+        assert_eq!(press(&mut wire, &mut queue), (1, 1));
+        // A touch screen comes: said again, with it.
+        room.capabilities(7);
+        heard(&mut wire, &mut queue);
+        assert_eq!((room.objects("wl_keyboard").len(), room.objects("wl_pointer").len()), (1, 1));
+        assert_eq!(press(&mut wire, &mut queue), (1, 1));
+        // The keyboard goes, a key held on it: let go of, and it is not repeated for ever.
+        assert!(wire.next_repeat().is_some());
+        room.capabilities(1);
+        let events = heard(&mut wire, &mut queue);
+        assert!(room.objects("wl_keyboard").is_empty(), "let go of");
+        assert!(events.contains(&Event::Focus { window, focused: false }), "{events:?}");
+        assert!(wire.next_repeat().is_none());
+        assert_eq!(press(&mut wire, &mut queue), (0, 1));
+        // And back.
+        room.capabilities(3);
+        heard(&mut wire, &mut queue);
+        assert_eq!(press(&mut wire, &mut queue), (1, 1));
     }
 }
