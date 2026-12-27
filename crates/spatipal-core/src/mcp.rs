@@ -636,6 +636,38 @@ impl Open {
         }
     }
 
+    /// Greeted, as a service is before anything else is asked of it: at an address, in a new
+    /// session.
+    fn greet(&mut self) -> Result<(), Failed> {
+        if let Way::Address { session, version, .. } = &mut self.way {
+            (*session, *version) = (None, None);
+        }
+        let greeted = self.ask("initialize", json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "SpatiPal", "version": env!("CARGO_PKG_VERSION")}}), START)?;
+        if let Way::Address { version, .. } = &mut self.way {
+            *version = Some(greeted.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL).to_string());
+        }
+        Ok(self.tell("notifications/initialized")?)
+    }
+
+    /// A tool called. **A service that has forgotten the session is greeted again and asked once
+    /// more** (2026-12-27): started again, or left alone for long, it answers a question of the old
+    /// one 404 -- 400, some -- and has not begun on it.
+    fn call(&mut self, params: &Value) -> Result<Value, Failed> {
+        let in_a_session = matches!(&self.way, Way::Address { session: Some(_), .. });
+        match self.ask("tools/call", params.clone(), WAIT) {
+            Err(Failed::NotTaken(400 | 404, why)) if in_a_session => {
+                log::info!("services: {} has forgotten the session: greeted again", self.of.0.name);
+                self.greet()?;
+                self.ask("tools/call", params.clone(), WAIT).map_err(|failed| match failed {
+                    // (Nor in a new one: it is the call that it will not have, and it is there.)
+                    Failed::NotTaken(400, _) => Failed::Status(why),
+                    failed => failed,
+                })
+            }
+            answer => answer,
+        }
+    }
+
     /// What an address is sent from now on: this sign-in.
     fn sign_in_as(&mut self, sign_in: &SignIn) {
         if let Way::Address { headers, .. } = &mut self.way {
@@ -676,7 +708,8 @@ impl Open {
                     None => "it wants a sign-in, or the one it has is not taken".into(),
                 }))
             }
-            // (Also what a session the service has ended is answered: opened again, it has a new one.)
+            // (Also what a session the service has ended is answered, as a 400 is: [`Open::call`].)
+            400 if session.is_some() => return Err(Failed::NotTaken(status, format!("it answered {status}"))),
             404 => return Err(Failed::NotTaken(status, "nothing answers at its address".into())),
             // It points elsewhere: not followed (`post_to`), and the buddy is told where.
             300..=399 => return Err(Failed::Status(format!("it answered {status}{}", header("location").map(|to| format!(": it says it is at {} now", one_line(&to, 160))).unwrap_or_default()))),
@@ -775,11 +808,7 @@ fn open(service: &Service, sign_in: &SignIn) -> Result<Open, String> {
         Way::Address { url: service.address.clone(), headers: sign_in.sent(), session: None, version: None }
     };
     let mut open = Open { of: (service.clone(), sign_in.clone()), way, next: 0, tools: Vec::new() };
-    let greeted = open.ask("initialize", json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "SpatiPal", "version": env!("CARGO_PKG_VERSION")}}), START).map_err(Failed::why)?;
-    if let Way::Address { version, .. } = &mut open.way {
-        *version = Some(greeted.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL).to_string());
-    }
-    open.tell("notifications/initialized")?;
+    open.greet().map_err(Failed::why)?;
     let mut cursor: Option<String> = None;
     let mut seen = std::collections::HashSet::new();
     loop {
@@ -1405,7 +1434,7 @@ fn called(of: &Opened, params: &Value) -> Result<Value, Failed> {
     let mut conn = of.conn.lock().unwrap();
     let service = &of.of.0;
     if service.address.is_empty() {
-        return conn.ask("tools/call", params.clone(), WAIT);
+        return conn.call(params);
     }
     let mut now = of_service(&sign_ins(), service);
     if now.oauth.as_ref().is_some_and(|o| o.due()) {
@@ -1413,7 +1442,7 @@ fn called(of: &Opened, params: &Value) -> Result<Value, Failed> {
         now = of_service(&sign_ins(), service);
     }
     conn.sign_in_as(&now);
-    let answer = conn.ask("tools/call", params.clone(), WAIT);
+    let answer = conn.call(params);
     let Some(refused) = now.oauth.filter(|o| matches!(answer, Err(Failed::NotTaken(401, _))) && o.renewable()) else { return answer };
     renew(|name, o| name == service.name && o.access == refused.access && o.renewable());
     let now = of_service(&sign_ins(), service);
@@ -1421,7 +1450,7 @@ fn called(of: &Opened, params: &Value) -> Result<Value, Failed> {
         return answer;
     }
     conn.sign_in_as(&now);
-    conn.ask("tools/call", params.clone(), WAIT)
+    conn.call(params)
 }
 
 /// Do a service's tool for a model. None if `call` is not one. `agreed`: the buddy's yes.
@@ -2684,5 +2713,66 @@ for line in sys.stdin:
         assert_eq!(sign_ins()["mail"].oauth.as_ref().unwrap().access, "made-up-3");
         change(&Change::Remove { name: "mail".into() }).unwrap();
         refresh();
+    }
+
+    /// **A service that has forgotten the session is greeted again, and asked again** (2026-12-27):
+    /// started again, or left alone for long, it answers a call of the old session 404 (or 400, as
+    /// some do) -- and the buddy was told that nothing answers at its address, or, for a 400, was
+    /// refused every call until the host was started again. Such a call was not done: asked once
+    /// more, nothing is done twice.
+    #[test]
+    fn a_service_that_was_started_again_is_greeted_again() {
+        let _one = files();
+        for status in ["404 Not Found", "400 Bad Request"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let life = Arc::new(Mutex::new(1));
+            let (now_life, done) = (life.clone(), Arc::new(Mutex::new(0)));
+            let kept = done.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut length, mut session) = (0, String::new());
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                        let lower = line.to_ascii_lowercase();
+                        if let Some(said) = lower.strip_prefix("content-length:") {
+                            length = said.trim().parse().unwrap_or(0);
+                        } else if let Some(said) = lower.strip_prefix("mcp-session-id:") {
+                            session = said.trim().to_string();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    let _ = reader.read_exact(&mut body);
+                    let m: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let mine = format!("s{}", now_life.lock().unwrap());
+                    let answer = if m["method"] == "initialize" {
+                        http("200 OK", &json!({"jsonrpc": "2.0", "id": m["id"], "result": {}}).to_string()).replacen("\r\n", &format!("\r\nMcp-Session-Id: {mine}\r\n"), 1)
+                    } else if session != mine {
+                        http(status, "{}")
+                    } else if m["method"] == "tools/call" {
+                        *kept.lock().unwrap() += 1;
+                        http("200 OK", &json!({"jsonrpc": "2.0", "id": m["id"], "result": {"content": [{"type": "text", "text": "kept"}]}}).to_string())
+                    } else {
+                        http("200 OK", &usual(&m, json!([a_tool("add", false)])).1.to_string())
+                    };
+                    let _ = stream.write_all(answer.as_bytes());
+                }
+            });
+            change(&Change::Add { line: format!("notes {at}") }).unwrap();
+            refresh();
+            assert_eq!(told_of(&run(&call("svc_notes_add", json!({})), true).unwrap()), "kept");
+            // Started again: the old session is nobody's.
+            *life.lock().unwrap() = 2;
+            assert_eq!(told_of(&run(&call("svc_notes_add", json!({})), true).unwrap()), "kept", "{status}");
+            assert_eq!(*done.lock().unwrap(), 2);
+            assert!(!stale());
+            change(&Change::Remove { name: "notes".into() }).unwrap();
+            refresh();
+        }
     }
 }
