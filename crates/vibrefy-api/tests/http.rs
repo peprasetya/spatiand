@@ -168,6 +168,31 @@ fn artwork_is_known_by_its_content_type() {
     assert_eq!(None, client.image(&client.thumb_url("c.mp4")).unwrap());
 }
 
+/// Artwork that does not end -- a server broken, or another's in its place -- is read no further
+/// than any picture goes: it was held until this machine's memory was full.
+#[test]
+fn artwork_without_an_end_is_not_read_for_ever() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nConnection: close\r\n\r\n");
+            // Of what would go on for ever, a hundred megabytes.
+            let piece = vec![0xffu8; 1 << 20];
+            for _ in 0..100 {
+                if stream.write_all(&piece).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let client = VibrefyClient::new(&address);
+    let held = client.image(&client.thumb_url("a.mp4")).ok().flatten().map_or(0, |picture| picture.len());
+    assert!(held <= 16 << 20, "{held} bytes of it held");
+}
+
 /// The session-in-the-path lists: a status is "nothing", an empty body a session gone.
 #[test]
 fn the_side_lists_answer_nothing_for_a_status() {

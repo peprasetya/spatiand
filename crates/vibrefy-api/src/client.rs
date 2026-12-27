@@ -130,6 +130,10 @@ pub type Result<T> = std::result::Result<T, ApiError>;
 /// does ureq 3's `read_to_string`; said here so that it is not left to either.
 const TEXT_LIMIT: u64 = 10 * 1024 * 1024;
 
+/// The most of a picture that is read: the server's are 320 pixels wide. The other sources'
+/// pictures (`spatireel`) are held to the same.
+const IMAGE_LIMIT: u64 = 8 * 1024 * 1024;
+
 /// The one thing about this client that reaches the server's user interface: `PairBean`
 /// reads the agent to name the device on the approval screen, and special-cases these
 /// words into "Steam Deck".
@@ -487,10 +491,11 @@ impl VibrefyClient {
             return Err(ApiError::NotAuthenticated);
         }
         let mut bytes = Vec::new();
-        // No limit, as ureq 2's `into_reader` had none.
+        // What is past the limit is left: no picture is as large, and one cut short shows as none.
         response
             .into_body()
             .into_reader()
+            .take(IMAGE_LIMIT)
             .read_to_end(&mut bytes)
             .map_err(|_| ApiError::Unreadable(shown(url)))?;
         Ok(Some(bytes))
