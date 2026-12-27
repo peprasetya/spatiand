@@ -149,6 +149,8 @@ pub struct Sync {
     dated: BTreeMap<String, (u64, u64)>,
     /// Files that the last looks did not find any more, and the time that each had: its deletion is after it.
     went: BTreeMap<String, u64>,
+    /// The time that each had which is deleted, by its file: for one that is there again ([`made_since_with_an_older_time`]).
+    was: BTreeMap<String, u64>,
     /// The folder watched for this process (`watched`), and what the last look found with the
     /// count of its changes then: looked at again only once something in it has changed. A link
     /// asks every second or three what has changed, and each time the whole folder was listed.
@@ -285,11 +287,17 @@ fn dated_by_the_clock(_: &std::fs::Metadata) -> bool {
     false
 }
 
-/// Whether this file was made after `at` and given a time before it, on purpose: a password sealed again under a new key as
-/// the one that it was, a first record that yields to any other (SpatiMesh's), a backup put back. It goes by the time
-/// given. (Where the disk does not say when a file was made, it is not known to be one.)
-fn made_since_with_an_older_time(file: &Path, at: u64) -> bool {
+/// Whether this file was made after `at` and given a time before it, on purpose: a password sealed again under a new key, a
+/// millisecond after the one that it was (`was`: of the version that was deleted, if that is known), or a first record that
+/// yields to any other (SpatiMesh's, of 1970). It goes by the time given. A copy put back, from a backup or from what it was
+/// installed from, has the time of what it is a copy of, and is no such one. (Where the disk does not say when a file was
+/// made, it is not known to be one.)
+fn made_since_with_an_older_time(file: &Path, at: u64, was: Option<u64>) -> bool {
     let Ok(meta) = std::fs::metadata(file) else { return false };
+    let given = changed_ms(&meta);
+    if given > 60_000 && !was.is_some_and(|was| given > was && given <= was + 2) {
+        return false;
+    }
     let made = meta.created().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
     made.is_some_and(|made| made > at) && !dated_by_the_clock(&meta)
 }
@@ -346,7 +354,7 @@ impl Sync {
             slots.insert(free);
             free
         };
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), dated: BTreeMap::new(), went: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot }
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), dated: BTreeMap::new(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -468,10 +476,11 @@ impl Sync {
                 }
             }
         }
-        let (went, dated) = (&mut self.went, &mut self.dated);
+        let (went, dated, was) = (&mut self.went, &mut self.dated, &mut self.was);
         self.hashes.retain(|path, (_, at, h)| {
             let here = found.contains_key(path);
             if !here {
+                was.insert(path.clone(), *at);
                 went.insert(path.clone(), latest(dated.remove(path), *h, *at));
             }
             here
@@ -574,7 +583,7 @@ impl Sync {
                 // renamed back, a file taken out of the trash. It is newer than its deletion, and dated so: every other
                 // end remembers the deletion, and by the older time it was deleted here again.
                 let file = self.shared.join(back);
-                if version.0 < at && !made_since_with_an_older_time(&file, at) {
+                if version.0 < at && !made_since_with_an_older_time(&file, at, self.was.get(back).copied()) {
                     if let Some(now) = date_after(&file, at) {
                         version.0 = now;
                         if let Some(known) = self.hashes.get_mut(back) {
@@ -1262,6 +1271,9 @@ impl Sync {
                         }
                     }
                 }
+            }
+            if let Some((_, was, _)) = self.hashes.get(path) {
+                self.was.insert(path.to_string(), *was);
             }
             self.state.known.remove(path);
             self.state.deleted.insert(path.to_string(), at);
@@ -2751,7 +2763,8 @@ pub(crate) mod tests {
     fn a_file_made_again_with_an_older_time_goes_by_it() {
         let (mut a, dir_a) = end("made-older-a");
         let (mut b, dir_b) = end("made-older-b");
-        write_at(&dir_a, "spatikey/entry.json", "sealed", now_ms() - 60_000);
+        let was = now_ms() - 60_000;
+        write_at(&dir_a, "spatikey/entry.json", "sealed", was);
         if std::fs::metadata(dir_a.join("apps/spatikey/entry.json")).unwrap().created().is_err() {
             eprintln!("(a disk that does not say when a file was made: not tried)");
             return;
@@ -2759,9 +2772,9 @@ pub(crate) mod tests {
         converse(&mut a, &mut b);
         std::fs::remove_file(dir_b.join("apps/spatikey/entry.json")).unwrap();
         converse(&mut a, &mut b);
-        // Sealed again here, by one who had read it before the deletion came.
+        // Sealed again here, by one who had read it before the deletion came: as the one it was, a millisecond after.
         std::thread::sleep(std::time::Duration::from_millis(20));
-        write_at(&dir_a, "spatikey/entry.json", "sealed anew", now_ms() - 59_000);
+        write_at(&dir_a, "spatikey/entry.json", "sealed anew", was + 1);
         converse(&mut a, &mut b);
         assert_eq!((text_of(&dir_a, "spatikey/entry.json"), text_of(&dir_b, "spatikey/entry.json")), (None, None), "what was deleted came back");
         // And one made again now is one.
@@ -2880,5 +2893,40 @@ pub(crate) mod tests {
         std::fs::write(dir.join("apps/notes.md"), "").unwrap();
         let now = c.manifest()[0].clone();
         assert!(before(&now, &then) && newer(&now, &then), "{then:?} {now:?}");
+    }
+
+    /// **What was deleted and is copied back from somewhere, with the time that it has there, is there at every end**: a pal's
+    /// folder from a backup, or from what it was installed from, by a file manager. A copy is made after the deletion, as what is
+    /// sealed again is; that one is dated just after the version that it was.
+    #[test]
+    fn what_is_copied_back_with_its_old_time_is_kept() {
+        let (mut a, dir_a) = end("copied-back-a");
+        let (mut b, dir_b) = end("copied-back-b");
+        let (pal, seen) = ("assistant/pals/her/pal.json", "assistant/pals/her/figure.glb");
+        write_at(&dir_a, pal, "her, as the person has changed her", now_ms() - 60_000);
+        let made = now_ms() - 90_000;
+        write_at(&dir_a, seen, "figure", made);
+        write_at(&dir_a, "ai.json", "{}", now_ms() - 60_000);
+        if std::fs::metadata(dir_a.join("apps").join(pal)).unwrap().created().is_err() {
+            eprintln!("(a disk that does not say when a file was made: not tried)");
+            return;
+        }
+        converse(&mut a, &mut b);
+        for (n, by_there, restarted) in [(0, false, false), (1, true, false), (2, false, true)] {
+            std::fs::remove_dir_all(if by_there { &dir_b } else { &dir_a }.join("apps/assistant/pals/her")).unwrap();
+            converse(&mut a, &mut b);
+            assert_eq!((text_of(&dir_a, pal), text_of(&dir_b, pal)), (None, None), "{n}");
+            if restarted {
+                drop(a);
+                a = Sync::open_with(dir_a.join("apps"), dir_a.join("local"), false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            write_at(&dir_a, pal, "her", now_ms() - 3_600_000);
+            write_at(&dir_a, seen, "figure", made);
+            converse(&mut a, &mut b);
+            for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
+                assert_eq!((text_of(dir, pal).as_deref(), text_of(dir, seen).as_deref()), (Some("her"), Some("figure")), "{n}, {end}: gone again");
+            }
+        }
     }
 }
