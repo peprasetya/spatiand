@@ -611,13 +611,13 @@ impl Sync {
     /// no link, and gone on with on a Deck an hour later, was deleted there too once the phone was back.
     ///
     /// The folder's time is that of its *last* change, which a chat begun there afterwards is as well: where the folder is
-    /// watched, it is known when each went ([`watched::Watched::went`]). While no program was there to watch, the folder's
-    /// time is all there is.
+    /// watched, it is known when each went ([`watched::Watched::went`]), and the folder there now may be another, unchanged for
+    /// longer. While no program was there to watch, the folder's time is all there is.
     fn gone_since(&self, path: &str) -> u64 {
         let file = self.shared.join(path);
         let folder = file.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.shared)).find_map(|folder| std::fs::metadata(folder).ok());
         let told = self.watched.as_ref().and_then(|watched| watched.went(Path::new(path)));
-        folder.map_or(u64::MAX, |meta| changed_ms(&meta)).min(now_ms()).min(told.unwrap_or(u64::MAX))
+        told.unwrap_or_else(|| folder.map_or(u64::MAX, |meta| changed_ms(&meta))).min(now_ms())
     }
 
     /// What is here, deletions included: noticing, first, what has gone since last looked.

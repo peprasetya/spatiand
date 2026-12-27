@@ -964,6 +964,12 @@ fn a_file_put_over_one_saved_again_elsewhere_is_kept() {
     replay(&STAR, true, &[Write { at: 0, file: 3, what: New, beside: true }, Write { at: 2, file: 6, what: New, beside: true }, Write { at: 1, file: 3, what: Same, beside: true }, Rename { at: 2, from: 6, to: 3 }]);
 }
 
+/// **A deletion that the watch was told of is as late as that**, also where the folder has given its place to one that has not changed for longer.
+#[test]
+fn a_file_deleted_before_an_older_folder_took_the_place_of_its_own_stays_deleted() {
+    replay(&[(0, 1, false), (2, 1, false)], false, &[Write { at: 1, file: 6, what: Empty, beside: false }, Write { at: 1, file: 3, what: Empty, beside: false }, Talk { link: 0 }, Write { at: 2, file: 3, what: New, beside: true }, Delete { at: 1, file: 3 }, RenameFolder { at: 1, from: 1, to: 0 }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
