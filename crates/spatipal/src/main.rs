@@ -1133,9 +1133,9 @@ impl Pal {
     /// What waited for the buddy on the host, the oldest first, when nothing else is asked or
     /// being answered -- nor what waits for a yes, which is theirs to answer first, nor while
     /// it is away (dismissed, it opened its window for it). (A request being sorted is being
-    /// answered: `link::Ask::route`.)
+    /// answered: `link::Ask::route`.) Nor over another device's voice: it is said once that is done.
     fn next_waiting(&mut self) {
-        let free = self.answering.is_none() && self.answers.is_none() && !self.held_shown() && !self.away;
+        let free = self.answering.is_none() && self.answers.is_none() && !self.held_shown() && !self.away && !self.elsewhere;
         if let Some(next) = self.asking.next(free) {
             self.show_question(next);
         }

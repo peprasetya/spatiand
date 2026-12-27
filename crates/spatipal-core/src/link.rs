@@ -226,9 +226,10 @@ pub enum Down {
     /// says aloud (said aloud and put on the room's card as a reminder, "Undone: wrote ..." was
     /// a reminder of nothing, the review of 2026-12-22).
     Reply { line: String },
-    /// What waits for the buddy, all of it, oldest first: said when a device comes and when it
-    /// changes. A question is answered by asking with [`Ask::answers`]; anything else by
-    /// [`Up::Seen`].
+    /// What waits for the buddy, all of it, oldest first: told to the device they are at, when they
+    /// come to it and when it changes -- and nothing, to one that was told, when it has changed since
+    /// and they are elsewhere (each device says the first of it). A question is answered by asking
+    /// with [`Ask::answers`]; anything else by [`Up::Seen`].
     Waiting { items: Vec<crate::store::Waiting> },
     /// The buddy's services as this host has them: which answer, with how many tools, and
     /// which it is signed in to.

@@ -77,6 +77,8 @@ struct Link {
     /// each with its number among [`Link::says`]: a device that goes with one has not given it
     /// ([`State::give_again`]). Only of a device that tells what it has said.
     unsaid: Vec<(u64, String)>,
+    /// Told what waits for the buddy ([`State::tell_waiting`]).
+    knows_waiting: bool,
 }
 
 /// How long a device that is out of reach is still on its link (`spatiand_stream`'s
@@ -312,6 +314,33 @@ impl State {
             .filter(|l| self.links.contains_key(l))
             .or_else(|| self.links.iter().find(|(_, l)| l.glasses).map(|(id, _)| *id))
             .or_else(|| self.links.keys().next().copied())
+    }
+
+    /// **What waits for the buddy has changed: told where they are** (2026-12-27), and gone from the
+    /// others. Each device says the first of what it is told waits, so told to all of them it was said by
+    /// each, one over the other, and the next one by those in the other rooms.
+    fn tell_waiting(&mut self) {
+        let at = self.present();
+        for (_, l) in self.links.iter_mut().filter(|(id, l)| Some(**id) != at && l.knows_waiting) {
+            l.knows_waiting = false;
+            (l.send)(Down::Waiting { items: Vec::new() });
+        }
+        if let Some(l) = at.and_then(|at| self.links.get_mut(&at)) {
+            l.knows_waiting = true;
+            (l.send)(Down::Waiting { items: store::waiting() });
+        }
+    }
+
+    /// The buddy is at a device that has not been told what waits for them: told now, if anything does.
+    /// (One that was keeps it as they go from one to another, and says it once.)
+    fn waiting_where_they_are(&mut self) {
+        let Some(l) = self.present().filter(|_| self.holder).and_then(|at| self.links.get_mut(&at)).filter(|l| !l.knows_waiting) else { return };
+        let items = store::waiting();
+        if !items.is_empty() {
+            log::info!("pal: {} thing(s) waited for the buddy", items.len());
+            l.knows_waiting = true;
+            (l.send)(Down::Waiting { items });
+        }
     }
 
     /// A device with glasses on, other than `but`.
@@ -881,7 +910,7 @@ impl Service {
         let mut state = self.state.lock().unwrap();
         state.last_link += 1;
         let id = state.last_link;
-        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None, says: 0, spoken: 0, voice_until: None, told_elsewhere: false, unsaid: Vec::new() });
+        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None, says: 0, spoken: 0, voice_until: None, told_elsewhere: false, unsaid: Vec::new(), knows_waiting: false });
         id
     }
 
@@ -906,11 +935,11 @@ impl Service {
                 None => {}
             }
         }
-        if waits {
-            state.tell_all(&Down::Waiting { items: store::waiting() }, None);
-        }
         if state.active == Some(link) {
             state.active = None;
+        }
+        if waits {
+            state.tell_waiting();
         }
         // What of its turn waited for another's voice is nobody's now -- but a reminder among it --;
         // a voice it waited for is done.
@@ -982,14 +1011,10 @@ impl Service {
                 } else if let Some(chat) = state.chat.clone().filter(|c| Chat::load(&c.id).is_some()) {
                     state.tell(link, Down::Chat(Box::new(chat)));
                 }
-                // What waited for the buddy while they were out of the room.
-                if state.holder {
-                    let items = store::waiting();
-                    if !items.is_empty() {
-                        log::info!("pal: {} thing(s) waited for the buddy", items.len());
-                        state.tell(link, Down::Waiting { items });
-                    }
-                }
+                // What waited for the buddy while they were out of the room -- after whether another
+                // device is saying something, which its voice waits for.
+                state.tell_elsewhere();
+                state.waiting_where_they_are();
                 // And what was made for them meanwhile, by this machine.
                 state.offer_made(link);
                 drop(state);
@@ -1007,6 +1032,7 @@ impl Service {
                 if state.answer_is_nobodys() {
                     state.hand_answer_to(link);
                 }
+                state.waiting_where_they_are();
             }
             Up::Ask(ask) => {
                 let Ask { tag, mut chat, look, settings, ai, appearance, looks, ended_ms, may_agree, answers, own, route, utc_offset } = *ask;
@@ -1146,7 +1172,9 @@ impl Service {
                             chat.said.push(Said { role: "assistant".into(), text: asked.text, at: asked.at, ..Default::default() });
                         }
                     }
-                    state.tell_all(&Down::Waiting { items: store::waiting() }, None);
+                    state.tell_waiting();
+                } else {
+                    state.waiting_where_they_are();
                 }
                 // The everyday chat is not a subject gone on with: the model is given what was
                 // said in it lately ("Go on in the last chat"'s hours), and not what is older --
@@ -1302,7 +1330,7 @@ impl Service {
             Up::Bye => {}
             Up::Seen { id } => {
                 let _ = store::change_waiting(|all| all.retain(|w| w.id != id));
-                state.tell_all(&Down::Waiting { items: store::waiting() }, None);
+                state.tell_waiting();
             }
             Up::Services => {
                 state.tell(link, Down::Services { shown: crate::mcp::shown() });
@@ -1499,7 +1527,7 @@ impl Service {
                 None if question.is_some() => {
                     let _ = answer.send(wait_with(question.unwrap_or_default()).to_string());
                     // A device that is there, though the turn is not its own, is shown it.
-                    state.tell_all(&Down::Waiting { items: store::waiting() }, None);
+                    state.tell_waiting();
                 }
                 // A task that needs the room, with nobody in it: it is put off until somebody is.
                 None if state.answering.as_ref().is_some_and(|a| a.task.is_some()) => {
@@ -4051,5 +4079,64 @@ mod tests {
         for name in ["lister", "open", "secret"] {
             let _ = std::fs::remove_dir_all(crate::pack::dir_of(&folder(name)));
         }
+    }
+
+    /// **What waited for the buddy is said where they are, once** (2026-12-27): every device was told
+    /// all that waits as it linked and as it changed, and each says the first of it aloud -- the phone
+    /// and the Mac one over the other in the morning, and with the first answered at the desk, the next
+    /// was said by the one in the other room. And one that links while another is saying an answer is
+    /// told so before it is told what waits.
+    #[test]
+    fn what_waits_is_told_to_the_device_the_buddy_is_at() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        for text in ["A film or music?", "Shall I answer the bank?"] {
+            store::wait_for_buddy(store::Waiting { kind: "question".into(), text: text.into(), ..Default::default() }).unwrap();
+        }
+        // What a device was last told waits, and whether that was after it was told another speaks.
+        let told = |device: &Device| -> Option<(Vec<String>, bool)> {
+            std::thread::sleep(Duration::from_millis(100));
+            let (mut last, mut elsewhere) = (None, false);
+            for d in device.got.try_iter() {
+                match d {
+                    Down::Elsewhere { saying } => elsewhere = saying,
+                    Down::Waiting { items } => last = Some((items.iter().map(|w| w.text.clone()).collect(), elsewhere)),
+                    _ => {}
+                }
+            }
+            last
+        };
+        let both = vec!["A film or music?".to_string(), "Shall I answer the bank?".to_string()];
+        let phone = Device::attach_with(&service, "phone", false);
+        assert_eq!(told(&phone), Some((both.clone(), false)));
+        // The Mac links after it: the buddy is at the phone.
+        let mac = Device::attach_with(&service, "mac", false);
+        assert_eq!(told(&mac), None, "said at two devices at once");
+        // They go to it: shown there now, and once.
+        for _ in 0..2 {
+            service.heard(mac.link, Up::Here { glasses: false, utc_offset: None });
+            service.heard(phone.link, Up::Here { glasses: false, utc_offset: None });
+        }
+        service.heard(mac.link, Up::Here { glasses: false, utc_offset: None });
+        assert_eq!((told(&mac), told(&phone)), (Some((both, false)), None));
+        // Read at the Mac: the next is said there, and by the phone only once they are there.
+        let first = store::waiting()[0].id;
+        service.heard(mac.link, Up::Seen { id: first });
+        let next = vec!["Shall I answer the bank?".to_string()];
+        assert_eq!((told(&mac), told(&phone)), (Some((next.clone(), false)), Some((vec![], false))));
+        service.heard(phone.link, Up::Here { glasses: false, utc_offset: None });
+        assert_eq!(told(&phone), Some((next.clone(), false)));
+        // The glasses put on, a Deck links while the phone still says its story.
+        for gone in [mac.link, phone.link] {
+            service.detach(gone);
+        }
+        let server = stand_in(|_| vec![(0, "Once upon a time there was a small robot who lived by the sea.".into())]);
+        let phone = Device::attach_can(&service, "phone", false, crate::link::DEVICE_CAN.iter().map(|c| c.to_string()).collect());
+        service.heard(phone.link, ask(1, &Chat::new(), "tell me a story please", &server));
+        phone.done();
+        let deck = Device::attach_telling(&service, "deck");
+        assert_eq!(told(&deck), Some((next, true)), "not told that the phone is speaking");
+        let _ = store::change_waiting(|all| all.clear());
     }
 }
