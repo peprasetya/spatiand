@@ -96,6 +96,12 @@ enum Step {
     /// So long goes by.
     Pass { ms: u64 },
     Stop { at: usize },
+    /// It ends without a word, as the power goes; and this file, if it was written lately, has its name and its time and nothing in it.
+    Kill { at: usize, emptied: Option<usize> },
+    /// What other ends deleted is had back here, all of it.
+    Restore { at: usize },
+    /// This folder may not be written in until all is settled.
+    Shut { at: usize, folder: usize },
     Start { at: usize },
     Cut { link: usize },
     Open { link: usize },
@@ -118,6 +124,8 @@ struct History {
     says_when_made: bool,
     /// All are linked and in step after each step: then what is done last is the newest, whatever the clocks say.
     in_turn: bool,
+    /// All that happens is a millisecond apart: what is last is not asked then, as with wrong clocks.
+    at_once: bool,
     steps: Vec<Step>,
 }
 
@@ -137,6 +145,9 @@ struct End {
     clock: clock::Clock,
     off: i64,
     watched: Option<Arc<watched::Watched>>,
+    /// The folders that it may not write in, and whether it was killed since all was settled.
+    shut: BTreeSet<usize>,
+    killed: bool,
     /// What was here when the watch was last told: each path, and what tells one version from another.
     seen: BTreeMap<PathBuf, u128>,
 }
@@ -173,10 +184,18 @@ struct World {
     wrong_clock: bool,
     /// Whether a program is ever stopped in it.
     stops: bool,
+    apart: u64,
+    /// More was said on a link than a few files can want.
+    endless: Option<String>,
 }
 
 /// When histories begin.
 const BEGINS: u64 = 1_000_000_000_000;
+
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
 
 /// A large file on its way, or what is left of one.
 fn arriving(path: &Path) -> bool {
@@ -214,11 +233,11 @@ impl World {
             }
             std::fs::create_dir_all(dir.join("trash")).unwrap();
             let clock = clock::Clock { said: Default::default(), says_when_made: history.says_when_made };
-            ends.push(End { dir, sync: None, clock, off: 0, watched: None, seen: BTreeMap::new() });
+            ends.push(End { dir, sync: None, clock, off: 0, watched: None, shut: BTreeSet::new(), killed: false, seen: BTreeMap::new() });
         }
         let wires = history.links.iter().map(|&(a, b, session)| Wire { ends: [a, b], session, up: false, number: 0, to: Default::default() }).collect();
         let probe = ends[0].dir.join("probe");
-        let mut world = World { ends, wires, now: BEGINS, real: 0, probe, numbers: 0, written: 0, last: BTreeMap::new(), gone_once: BTreeSet::new(), by: BTreeMap::new(), unsaid: BTreeSet::new(), unseen: Vec::new(), wrong_clock: false, stops: history.steps.iter().any(|step| matches!(step, Stop { .. })) };
+        let mut world = World { ends, wires, now: BEGINS, real: 0, probe, numbers: 0, written: 0, last: BTreeMap::new(), gone_once: BTreeSet::new(), by: BTreeMap::new(), unsaid: BTreeSet::new(), unseen: Vec::new(), wrong_clock: history.at_once || history.steps.iter().any(|step| matches!(step, Clock { off, .. } if *off != 0)), stops: history.steps.iter().any(|step| matches!(step, Stop { .. } | Kill { .. })), apart: if history.at_once { 1 } else { 20 }, endless: None };
         world.pass(1);
         for at in 0..count {
             world.start(at);
@@ -300,6 +319,11 @@ impl World {
     }
 
     fn cut(&mut self, link: usize) {
+        self.cut_but(link, None);
+    }
+
+    /// The link ends; `killed` has no time to hear of it.
+    fn cut_but(&mut self, link: usize, killed: Option<usize>) {
         let wire = &mut self.wires[link];
         if !wire.up {
             return;
@@ -307,10 +331,10 @@ impl World {
         wire.up = false;
         wire.to = Default::default();
         let (ends, session, number) = (wire.ends, wire.session, wire.number);
-        for (side, at) in ends.into_iter().enumerate() {
+        for (side, at) in ends.into_iter().enumerate().filter(|(_, at)| Some(*at) != killed) {
             self.enter(at);
             let sync = self.ends[at].sync.as_mut().unwrap();
-            if session && side == 1 { sync.session_left() } else { sync.unlinked(number) }
+            if session && side == 1 && number % 2 == 0 { sync.session_left() } else { sync.unlinked(number) }
             self.told(at);
         }
     }
@@ -325,10 +349,14 @@ impl World {
         self.wires[link].number = self.numbers;
         for (side, at) in ends.into_iter().enumerate() {
             // (A session's host answers.)
+            self.enter(at);
             if self.wires[link].session && side == 1 {
+                // (A Mac's knows the link by a number, a Linux machine's is the one that has none.)
+                if self.numbers % 2 == 1 {
+                    self.ends[at].sync.as_mut().unwrap().linked(self.numbers);
+                }
                 continue;
             }
-            self.enter(at);
             let hello = self.ends[at].sync.as_mut().unwrap().hello_on(self.numbers);
             self.wires[link].to[1 - side].push_back(hello);
         }
@@ -339,7 +367,7 @@ impl World {
         if !wire.up {
             return;
         }
-        let (at, host, number) = (wire.ends[side], wire.session && side == 1, wire.number);
+        let (at, host, number) = (wire.ends[side], wire.session && side == 1 && wire.number % 2 == 0, wire.number);
         self.enter(at);
         let sync = self.ends[at].sync.as_mut().unwrap();
         let said = if host { sync.changed() } else { sync.changed_on(number) };
@@ -352,7 +380,7 @@ impl World {
         let wire = &mut self.wires[link];
         let Some(message) = wire.to[side].pop_front() else { return false };
         say(|| format!("    {} -> {}: {message:?}", wire.ends[1 - side], wire.ends[side]));
-        let (at, host, number) = (wire.ends[side], wire.session && side == 1, wire.number);
+        let (at, host, number) = (wire.ends[side], wire.session && side == 1 && wire.number % 2 == 0, wire.number);
         self.enter(at);
         let sync = self.ends[at].sync.as_mut().unwrap();
         let replies = if host { sync.handle(message) } else { sync.handle_on(number, message) };
@@ -366,6 +394,9 @@ impl World {
         while carried < messages && (0..2).filter(|side| self.arrives(link, *side)).count() > 0 {
             carried += 1;
         }
+        if carried == 300 {
+            self.endless = Some(format!("without end: {:?}", self.wires[link].to));
+        }
         carried
     }
 
@@ -377,6 +408,15 @@ impl World {
 
     /// Everybody started and linked, until nobody says anything more. What is still said, if that has no end.
     fn settle(&mut self) -> Result<(), String> {
+        for at in 0..self.ends.len() {
+            let shut = std::mem::take(&mut self.ends[at].shut);
+            // What could not be written is tried again on the next link.
+            for link in (0..self.wires.len()).filter(|link| !shut.is_empty() && self.wires[*link].ends.contains(&at)).collect::<Vec<_>>() {
+                self.cut(link);
+            }
+            shut.iter().for_each(|folder| mode(&self.ends[at].dir.join("apps").join(FOLDERS[*folder]), 0o700));
+            self.ends[at].killed = false;
+        }
         for at in 0..self.ends.len() {
             self.start(at);
         }
@@ -393,6 +433,10 @@ impl World {
                     last = format!("{:?}", self.wires[link].to);
                 }
                 quiet &= self.carry(link, 300) == 0;
+            }
+            if let Some(mut wrong) = self.endless.take() {
+                wrong.truncate(600);
+                return Err(wrong);
             }
             if quiet {
                 self.by.clear();
@@ -428,7 +472,8 @@ impl World {
             self.unseen[at].remove(path);
         }
         let unseen = now.is_some() && (0..self.ends.len()).any(|other| other != at && self.unseen[other].contains(path));
-        if raced || unseen && self.stops || now.is_none() && !known() {
+        // (What a program that was killed had seen last may be a while ago.)
+        if raced || self.ends[at].killed && self.ends[at].sync.is_none() || unseen && self.stops || now.is_none() && !known() {
             self.unsaid.insert(path.to_string());
         } else if !self.by.contains_key(path) || !self.wrong_clock && written {
             self.unsaid.remove(path);
@@ -444,7 +489,11 @@ impl World {
 
     /// One step. Whether there was anything to do.
     fn step(&mut self, step: Step) -> bool {
-        self.pass(20);
+        self.pass(self.apart);
+        // (Whoever would change something at an end with a folder shut finds it so.)
+        if matches!(step, Write { at, .. } | Delete { at, .. } | Rename { at, .. } | RenameFolder { at, .. } | DeleteFolder { at, .. } | PutBack { at, .. } | PutBackFolder { at, .. } | Restore { at } | Kill { at, .. } if !self.ends[at].shut.is_empty()) {
+            return false;
+        }
         say(|| format!("{} {step:?}", self.now - BEGINS));
         let apps = |world: &World, at: usize| world.ends[at].dir.join("apps");
         let trash = |world: &World, at: usize, path: &str| world.ends[at].dir.join("trash").join(path.replace('/', "~"));
@@ -546,7 +595,6 @@ impl World {
             }
             Clock { at, off } => {
                 self.ends[at].off = off;
-                self.wrong_clock |= off != 0;
                 self.pass(1);
             }
             Pass { ms } => self.pass(ms),
@@ -555,6 +603,43 @@ impl World {
                     return false;
                 }
                 self.stop(at);
+            }
+            Kill { at, emptied } => {
+                if self.ends[at].sync.is_none() {
+                    return false;
+                }
+                for link in (0..self.wires.len()).filter(|link| self.wires[*link].ends.contains(&at)).collect::<Vec<_>>() {
+                    self.cut_but(link, Some(at));
+                }
+                (self.ends[at].sync, self.ends[at].watched, self.ends[at].killed) = (None, None, true);
+                // (One that others have too: nobody can have back what was here alone.)
+                let file = emptied.map(|file| FILES[file]).filter(|file| !self.by.contains_key(*file) && self.ends.iter().all(|end| std::fs::read(end.dir.join("apps").join(file)).ok().is_some_and(|holds| self.last.get(*file) == Some(&Some(holds)))));
+                if let Some(file) = file {
+                    let full = apps(self, at).join(file);
+                    let then = std::fs::metadata(&full).unwrap().modified().unwrap();
+                    std::fs::write(&full, b"").unwrap();
+                    std::fs::File::options().write(true).open(&full).unwrap().set_modified(then).unwrap();
+                }
+            }
+            Restore { at } => {
+                let before = self.holds(at);
+                self.enter(at);
+                let Some(sync) = self.ends[at].sync.as_mut() else { return false };
+                if sync.restore(0, "") == 0 {
+                    return false;
+                }
+                for file in self.holds(at).into_keys().filter(|file| !before.contains_key(file)) {
+                    self.was_made(at, &file, false);
+                }
+                self.told(at);
+            }
+            Shut { at, folder } => {
+                let folder_there = apps(self, at).join(FOLDERS[folder]);
+                if !folder_there.is_dir() {
+                    return false;
+                }
+                mode(&folder_there, 0o500);
+                self.ends[at].shut.insert(folder);
             }
             Start { at } => {
                 if self.ends[at].sync.is_some() {
@@ -636,7 +721,7 @@ fn make(history: &History, name: &str, root: &Path) -> Result<(), String> {
     let made = (|| {
         for step in &history.steps {
             let done = world.step(*step);
-            if history.in_turn && done && !matches!(step, Stop { .. } | Cut { .. } | Clock { .. } | Pass { .. }) && world.ends.iter().all(|end| end.sync.is_some()) {
+            if history.in_turn && done && !matches!(step, Stop { .. } | Shut { .. } | Cut { .. } | Clock { .. } | Pass { .. }) && world.ends.iter().all(|end| end.sync.is_some()) {
                 world.settle()?;
                 world.judge(true).map_err(|e| format!("{e} (after {step:?})"))?;
             }
@@ -649,7 +734,8 @@ fn make(history: &History, name: &str, root: &Path) -> Result<(), String> {
         world.settle().map_err(|e| format!("once more: {e}"))?;
         world.judge(history.in_turn).map_err(|e| format!("once more: {e}"))?;
         // (A piece of a file whose folder went elsewhere meanwhile goes with it, and is left there.)
-        let moved = history.steps.iter().any(|step| matches!(step, RenameFolder { .. } | DeleteFolder { .. }));
+        // (And what was on its way as the program was killed is written over once it comes again, if it does.)
+        let moved = history.steps.iter().any(|step| matches!(step, RenameFolder { .. } | DeleteFolder { .. } | Kill { .. }));
         for (at, end) in world.ends.iter().enumerate().filter(|_| !moved) {
             let left: Vec<PathBuf> = files_in(&end.dir.join("apps")).into_keys().filter(|path| arriving(path)).collect();
             if !left.is_empty() {
@@ -659,6 +745,9 @@ fn make(history: &History, name: &str, root: &Path) -> Result<(), String> {
         Ok(())
     })();
     clock::enter(None);
+    for end in &world.ends {
+        FOLDERS.iter().for_each(|folder| mode(&end.dir.join("apps").join(folder), 0o700));
+    }
     made
 }
 
@@ -691,6 +780,7 @@ impl Dice {
 fn of_seed(seed: u64) -> History {
     let mut dice = Dice(seed.wrapping_mul(0x5851_f42d_4c95_7f2d));
     let (wrong_clocks, in_turn) = [(false, false), (true, false), (true, true)][(seed % 3) as usize];
+    let at_once = !in_turn && dice.one_in(8);
     let links = match dice.below(4) {
         0 => vec![(0, 1, dice.one_in(2))],
         1 => vec![(0, 1, dice.one_in(2)), (2, 1, false)],
@@ -720,7 +810,10 @@ fn of_seed(seed: u64) -> History {
             47..=49 => PutBackFolder { at, folder: dice.below(2), copy: dice.one_in(2) },
             50..=53 if wrong_clocks => Clock { at, off: dice.of(&[0, 0, -86_400_000, -3_600_000, -1_500, 1_500, 3_600_000, 86_400_000]) },
             50..=57 => Pass { ms: dice.of(&[1, 1_000, 10_000, 600_000, 7_200_000, 200_000_000]) },
-            58..=61 => Stop { at },
+            58 => Kill { at, emptied: if dice.one_in(2) { Some(file) } else { None } },
+            59..=60 => Stop { at },
+            61 if dice.one_in(2) => Restore { at },
+            61 => Shut { at, folder: dice.below(3) },
             62..=65 => Start { at },
             66..=68 => Cut { link },
             69..=74 => Open { link },
@@ -729,7 +822,7 @@ fn of_seed(seed: u64) -> History {
             _ => Talk { link },
         });
     }
-    History { links, says_when_made: !dice.one_in(6), in_turn, steps }
+    History { links, says_when_made: !dice.one_in(6), in_turn, at_once, steps }
 }
 
 /// What kind of wrong it is: a shorter history is to go wrong in the same way.
@@ -759,7 +852,7 @@ fn shorter(history: &History, wrong: &str, name: &str, root: &Path) -> (History,
     // And with fewer ends, if that will do.
     for links in [vec![(0, 1, false)], vec![(0, 1, false), (2, 1, false)]] {
         let tried = History { links, ..least.clone() };
-        let uses = |n: usize| least.steps.iter().any(|s| matches!(*s, Write { at, .. } | Delete { at, .. } | Rename { at, .. } | RenameFolder { at, .. } | DeleteFolder { at, .. } | PutBack { at, .. } | PutBackFolder { at, .. } | Clock { at, .. } | Stop { at } | Start { at } if at >= n) || matches!(*s, Cut { link } | Open { link } | Look { link, .. } | Carry { link, .. } | Talk { link } if link + 1 >= n));
+        let uses = |n: usize| least.steps.iter().any(|s| matches!(*s, Write { at, .. } | Delete { at, .. } | Rename { at, .. } | RenameFolder { at, .. } | DeleteFolder { at, .. } | PutBack { at, .. } | PutBackFolder { at, .. } | Clock { at, .. } | Kill { at, .. } | Restore { at } | Shut { at, .. } | Stop { at } | Start { at } if at >= n) || matches!(*s, Cut { link } | Open { link } | Look { link, .. } | Carry { link, .. } | Talk { link } if link + 1 >= n));
         if tried.links.len() < least.links.len() && !uses(tried.links.len() + 1) {
             if let Err(e) = make(&tried, name, root) {
                 if kind(&e) == kind(wrong) {
@@ -803,7 +896,7 @@ fn replay(links: &[(usize, usize, bool)], in_turn: bool, steps: &[Step]) {
         return;
     };
     for says_when_made in [true, false] {
-        let history = History { links: links.to_vec(), says_when_made, in_turn, steps: steps.to_vec() };
+        let history = History { links: links.to_vec(), says_when_made, in_turn, at_once: false, steps: steps.to_vec() };
         if let Err(wrong) = make(&history, "kept", &root) {
             panic!("{wrong} (a disk that says when a file was made: {says_when_made})");
         }
@@ -896,7 +989,7 @@ fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
     let mut wrong = wrong.into_inner().unwrap();
     wrong.sort_by_key(|(seed, ..)| *seed);
     for (seed, history, e) in &wrong {
-        eprintln!("seed {seed}: {e}\n    links {:?}, says when made {}, in turn {}\n    {:?}", history.links, history.says_when_made, history.in_turn, history.steps);
+        eprintln!("seed {seed}: {e}\n    links {:?}, says when made {}, in turn {}, at once {}\n    {:?}", history.links, history.says_when_made, history.in_turn, history.at_once, history.steps);
     }
     assert!(wrong.is_empty(), "{} of {many} histories went wrong", wrong.len());
 }
