@@ -681,11 +681,15 @@ fn no_more_remakes(text: &str) -> String {
 }
 
 /// An `ask_buddy` call with Yes and No for its choices -- Ya and Tidak for a question in
-/// Indonesian. `None` for a call that cannot be read: it is answered as it is.
-fn yes_or_no(call: &spatiand_voice::chat::ToolCall) -> Option<spatiand_voice::chat::ToolCall> {
+/// Indonesian -- and what waits for it (`waits`) after its question, unless that is in it. `None`
+/// for a call that cannot be read: it is answered as it is.
+fn yes_or_no(call: &spatiand_voice::chat::ToolCall, waits: &str) -> Option<spatiand_voice::chat::ToolCall> {
     let mut args: Value = serde_json::from_str::<Value>(&call.arguments).ok().filter(Value::is_object)?;
-    let question = args.get("question").and_then(Value::as_str).unwrap_or_default();
-    args["choices"] = if asked_in_indonesian(question) { json!(["Ya", "Tidak"]) } else { json!(["Yes", "No"]) };
+    let question = args.get("question").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    args["choices"] = if asked_in_indonesian(&question) { json!(["Ya", "Tidak"]) } else { json!(["Yes", "No"]) };
+    if !question.is_empty() && !question.to_lowercase().contains(&waits.to_lowercase()) {
+        args["question"] = json!(format!("{question} ({waits})"));
+    }
     Some(spatiand_voice::chat::ToolCall { id: call.id.clone(), name: call.name.clone(), arguments: args.to_string() })
 }
 
@@ -1183,7 +1187,9 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             // no**: its choices are Yes and No (Ya and Tidak, asked in Indonesian), whatever the
             // model gave -- an answer of its own choices ("Keep it open") was neither, and what
             // waited stayed held (the review of 2026-12-22).
-            let yes_or_no = (call.name == "ask_buddy" && !held.is_empty()).then(|| yes_or_no(call)).flatten();
+            // **And it says what a yes to it does**, in the words it is held by (2026-12-27): the
+            // question said only what the model wrote -- about something else, or not all of it.
+            let yes_or_no = (call.name == "ask_buddy" && !held.is_empty()).then(|| yes_or_no(call, &named_held(held))).flatten();
             let call = yes_or_no.as_ref().unwrap_or(call);
             let done = if again && crate::make::is(&call.name) {
                 // The picture made again, made once more: not (`remade`).
@@ -1586,6 +1592,11 @@ fn with_unseen(note: String, seen: &Value, wanted: bool) -> String {
     let what = seen.pointer("/looking_at/window").and_then(Value::as_u64).map_or("what the buddy sees".to_string(), |w| format!("window {w}"));
     log::info!("brain: no picture of {what} at the turn's start: {why}");
     format!("{note}\n[You were given no picture of {what}: {why}. Asked about what they see, say you cannot see it, and why.]")
+}
+
+/// What is held, in the words the buddy is shown it by.
+fn named_held(held: &[Held]) -> String {
+    held.iter().map(|h| h.what.as_str()).collect::<Vec<_>>().join("; ")
 }
 
 /// What is held, in words, for the log.
@@ -5380,9 +5391,9 @@ pub(crate) mod turns {
         }
         // Asked in Indonesian: Ya and Tidak.
         let call = |q: &str| spatiand_voice::chat::ToolCall { id: "c".into(), name: "ask_buddy".into(), arguments: json!({"question": q}).to_string() };
-        assert_eq!(serde_json::from_str::<Value>(&yes_or_no(&call("Boleh saya tutup SpatiQuill?")).unwrap().arguments).unwrap()["choices"], json!(["Ya", "Tidak"]));
-        assert_eq!(serde_json::from_str::<Value>(&yes_or_no(&call("Apakah saya tekan Enter sekarang?")).unwrap().arguments).unwrap()["choices"], json!(["Ya", "Tidak"]));
-        assert_eq!(serde_json::from_str::<Value>(&yes_or_no(&call("Shall I press Enter?")).unwrap().arguments).unwrap()["choices"], json!(["Yes", "No"]));
+        assert_eq!(serde_json::from_str::<Value>(&yes_or_no(&call("Boleh saya tutup SpatiQuill?"), "closing it").unwrap().arguments).unwrap()["choices"], json!(["Ya", "Tidak"]));
+        assert_eq!(serde_json::from_str::<Value>(&yes_or_no(&call("Apakah saya tekan Enter sekarang?"), "closing it").unwrap().arguments).unwrap()["choices"], json!(["Ya", "Tidak"]));
+        assert_eq!(serde_json::from_str::<Value>(&yes_or_no(&call("Shall I press Enter?"), "closing it").unwrap().arguments).unwrap()["choices"], json!(["Yes", "No"]));
     }
 
     #[test]
@@ -6591,5 +6602,27 @@ pub(crate) mod turns {
         });
         assert_eq!(ends(&server), Err(NO_WORDS.to_string()));
         assert_eq!(asked.load(Ordering::Relaxed), 1);
+    }
+
+    /// **What waits for a yes is in the question whose yes does it** (2026-12-27): the buddy's answer
+    /// to a question the model puts while something waits does what waits -- and the question said only
+    /// what the model wrote: "Shall I read you the rest?", a yes, and a command was typed into the
+    /// terminal that nobody had been shown.
+    #[test]
+    fn a_question_put_while_something_waits_says_what_a_yes_to_it_does() {
+        let (server, _) = scripted(vec![
+            ("The buddy answered", json!("All right.")),
+            ("Not done yet: closing", json!([["ask_buddy", {"question": "Shall I read you the rest?"}]])),
+            ("Close the terminal", json!([["window", {"action": "close"}]])),
+        ]);
+        let (room, asked) = noting_room(|what| (what["do"] == "ask_buddy").then(|| json!({"answer": "Yes"})));
+        let (tell, told) = channel();
+        let brain = Brain::start(room, Voice::silent(), tell);
+        let first = brain.ask(turn("Close the terminal.", &server)).unwrap();
+        held_and_done(&told, first);
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.iter().filter(|a| a["do"] == "close").count(), 1);
+        let question = asked.iter().find(|a| a["do"] == "ask_buddy").unwrap()["with"]["question"].as_str().unwrap().to_string();
+        assert_eq!(question, "Shall I read you the rest? (closing spatiquill (~))");
     }
 }
