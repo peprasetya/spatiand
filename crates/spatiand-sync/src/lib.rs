@@ -846,14 +846,16 @@ impl Sync {
         }
         let full = self.shared.join(&rel);
         let meta = std::fs::metadata(&full).ok()?;
-        let modified_ms = changed_ms(&meta);
+        // (Looked at as it is now, by the rule for what was written since: the time that it is sent with is the one it will be said with.)
+        let (modified_ms, holds) = self.version_of(path, &full, &meta)?;
+        let said = self.said_of(path, modified_ms, holds);
         if meta.len() > PART {
             // Too large for one message: its first piece, the rest asked for one by one.
-            let hash = self.hash_of(path, &full, meta.len(), modified_ms)?;
-            return self.part_message(path, &full, self.said_of(path, modified_ms, hash), hash, meta.len(), 0);
+            return self.part_message(path, &full, said, holds, meta.len(), 0);
         }
         let bytes = std::fs::read(&full).ok()?;
-        Some(ConfigSync::File { path: path.to_string(), modified_ms: self.said_of(path, modified_ms, hash(&bytes)), bytes: Some(bytes) })
+        // (Another by now: said once it is looked at.)
+        (hash(&bytes) == holds).then(|| ConfigSync::File { path: path.to_string(), modified_ms: said, bytes: Some(bytes) })
     }
 
     /// **A file here that is not on the list** -- too large to send, or not readable -- and changed

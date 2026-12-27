@@ -970,6 +970,13 @@ fn a_file_deleted_before_an_older_folder_took_the_place_of_its_own_stays_deleted
     replay(&[(0, 1, false), (2, 1, false)], false, &[Write { at: 1, file: 6, what: Empty, beside: false }, Write { at: 1, file: 3, what: Empty, beside: false }, Talk { link: 0 }, Write { at: 2, file: 3, what: New, beside: true }, Delete { at: 1, file: 3 }, RenameFolder { at: 1, from: 1, to: 0 }]);
 }
 
+/// **A file asked for before this end has looked at it again is sent as it will be said**: emptied by a clock behind, said, and saved once more
+/// as the other end asked for it. It was sent with the time of that clock, refused there, and nothing was said of it any more.
+#[test]
+fn a_file_saved_again_as_it_is_asked_for_arrives() {
+    replay(&[(0, 1, false)], false, &[Write { at: 0, file: 3, what: Large, beside: false }, Talk { link: 0 }, Clock { at: 0, off: -86400000 }, Write { at: 0, file: 3, what: Empty, beside: true }, Look { link: 0, side: 0 }, Write { at: 0, file: 3, what: Same, beside: false }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
