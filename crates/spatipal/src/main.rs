@@ -1886,7 +1886,9 @@ impl Pal {
                 self.dirty = true;
             }
             Heard::Called => {
-                // Its name heard here: the buddy is here.
+                // Its name heard here: the buddy is here. (What it said before is no part of what
+                // they say next, which is not said over it: `interrupted`.)
+                self.interrupted = None;
                 self.here_now();
                 let _ = self.app.room_ask(&json!({"do": "avatar", "wave": true}).to_string(), channel().0);
                 // Its name alone: it answers, and listens for what comes next without it --
@@ -3360,11 +3362,13 @@ mod tests {
         // (the review of 2026-12-22). What names none is cut down as before.
         assert_eq!(over("a film please", asked), Overheard::Words("a film please".into()));
         assert_eq!(over("music please", asked), Overheard::Words("music please".into()));
-        assert_eq!(over("or some cake please", asked), Overheard::Words("cake please".into()));
+        assert_eq!(over("or some music tonight, or cake please", asked), Overheard::Words("or cake please".into()));
+        assert_eq!(over("or some cake please", asked), Overheard::Words("or some cake please".into()));
         // All its own words: never an answer -- it asks for one again.
         assert_eq!(over("A film", asked), Overheard::Again("Sorry, which one?"));
-        // Nothing waiting for an answer: as it was.
-        assert_eq!(over("a film please", None), Overheard::Words("please".into()));
+        // Nothing waiting for an answer: two words of its own and more is the buddy's, those two
+        // alone are nothing.
+        assert_eq!(over("a film please", None), Overheard::Words("a film please".into()));
         assert_eq!(over("A film", None), Overheard::Nothing);
         // A yes-or-no question, and the bar: yes or no; a question in words: again.
         let shall = question("Shall I close it?", &["Yes", "No"], of_host(2));

@@ -1203,8 +1203,8 @@ pub fn is_hush(text: &str, name: &str) -> bool {
 /// letters or more, at least three of them) are words it said in the last half minute -- and it
 /// was its own voice: `None`. Else its own words at the start are taken off: as many as are, in
 /// that order, words it said one after another (the end of its sentence, heard before the
-/// buddy's) -- not every word it happened to say somewhere ("Is that the only one?" is the
-/// buddy's, though it said "is", "that" and "one"). A safeguard behind the canceller and the
+/// buddy's), three of them or a sentence's end -- not every word it happened to say somewhere
+/// ("Is that the only one?" is the buddy's, though it said "is", "that" and "one"). A safeguard behind the canceller and the
 /// gate; Whisper does not write its words as they were said ("that's" for "that"), so it goes by
 /// words, not by the sentence.
 pub fn not_its_own(text: &str, lately_said: &str) -> Option<String> {
@@ -1218,10 +1218,14 @@ pub fn not_its_own(text: &str, lately_said: &str) -> Option<String> {
         return None;
     }
     // Its own words at the start: the longest run of them that it said one after another, if
-    // more than one.
+    // more than two -- **or two that end as a sentence or a part of one does** ("in spring. What
+    // is ..."), or are all there is. Any two were taken off until 2026-12-27, and two common words
+    // are said some time in half a minute: "I don't want that one", after "I don't know if ...",
+    // was asked as "want that one".
     let heard: Vec<String> = words.iter().map(|w| plain(w)).collect();
     let run = (0..in_order.len()).map(|from| in_order[from..].iter().zip(&heard).take_while(|(a, b)| a == b).count()).max().unwrap_or(0);
-    let cut = if run >= 2 { run } else { 0 };
+    let ends = |at: usize| words[at].ends_with(|c: char| matches!(c, '.' | '!' | '?' | ',' | ';' | ':' | '-' | '\u{2026}'));
+    let cut = if run >= 3 || run == 2 && (ends(1) || words.len() == 2) { run } else { 0 };
     let rest = words[cut..].join(" ");
     let rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string();
     if rest.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
@@ -2472,6 +2476,18 @@ mod tests {
         std::thread::sleep(Duration::from_millis(700));
         conversation.hear_all(true);
         assert!(matches!(say("and tomorrow?", since).as_slice(), [Heard::Asked { .. }]));
+    }
+
+    /// **The buddy's own first words are not taken for the end of its sentence** (2026-12-27): any
+    /// two words it had said one after another in the last half minute were taken off the start of
+    /// what was said over it, and "I don't want that one" went as "want that one".
+    #[test]
+    fn two_common_words_at_the_start_are_the_buddys() {
+        assert_eq!(not_its_own("I don't want that one", "I don't know if it is open. Shall I look?").as_deref(), Some("I don't want that one"));
+        assert_eq!(not_its_own("Can you open the browser?", "I could, or can you do it?").as_deref(), Some("Can you open the browser?"));
+        // The end of its sentence, as Whisper ends one, or three words of it and more: its own.
+        assert_eq!(not_its_own("in spring. What is the capital of France?", "Paris is lovely in spring.").as_deref(), Some("What is the capital of France?"));
+        assert_eq!(not_its_own("is lovely in spring what is the capital of France?", "Paris is lovely in spring.").as_deref(), Some("what is the capital of France?"));
     }
 
     /// What the speech engine writes of recordings, cut as the ears cut a microphone, given the
