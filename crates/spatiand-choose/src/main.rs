@@ -82,6 +82,16 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
 }
 
+/// A path of this machine typed: from the top (`/...`) or from home (`~`, `~/...`). `~$plan.docx` is
+/// a name.
+fn path_typed(typed: &str) -> Option<PathBuf> {
+    match typed.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => Some(home().join(rest.trim_start_matches('/'))),
+        Some(_) => None,
+        None => typed.starts_with('/').then(|| PathBuf::from(typed)),
+    }
+}
+
 fn ask_from_args(args: &[OsString], base: &Path) -> Result<Ask, String> {
     let mut ask = Ask { mode: Mode::Open, title: String::new(), dir: Place::Local(home()), name: String::new(), accept: Vec::new(), null: false };
     let mut dir = None;
@@ -383,7 +393,7 @@ impl Chooser {
     /// to save under).
     fn filter(&self) -> String {
         let typed = &self.field.text;
-        if self.ask.mode == Mode::Save || typed.starts_with('/') || typed.starts_with('~') || self.typed_remote(typed.trim()).is_some() {
+        if self.ask.mode == Mode::Save || path_typed(typed).is_some() || self.typed_remote(typed.trim()).is_some() {
             String::new()
         } else {
             typed.to_lowercase()
@@ -669,16 +679,23 @@ impl Chooser {
         }
     }
 
+    /// The chooser's own button pressed: with a path typed, what Enter does with it -- it chose the
+    /// file the cursor was on, or the folder on show, whatever the path was. What is marked is
+    /// chosen all the same: the button says how many.
+    fn pressed(&mut self) -> Option<Vec<PathBuf>> {
+        let typed = self.field.text.trim().to_string();
+        if self.chosen.is_empty() && (path_typed(&typed).is_some() || self.typed_remote(&typed).is_some()) {
+            return self.enter(true);
+        }
+        self.ok()
+    }
+
     /// Enter: a path typed is gone to (or, a file, chosen); otherwise the line at the cursor, or
     /// for saving the name typed.
     fn enter(&mut self, control: bool) -> Option<Vec<PathBuf>> {
         self.read_anew();
         let typed = self.field.text.trim().to_string();
-        if typed.starts_with('/') || typed.starts_with('~') {
-            let path = match typed.strip_prefix('~') {
-                Some(rest) => home().join(rest.trim_start_matches('/')),
-                None => PathBuf::from(&typed),
-            };
+        if let Some(path) = path_typed(&typed) {
             if path.is_dir() {
                 self.go(Place::Local(path));
                 if self.ask.mode == Mode::Save {
@@ -1147,7 +1164,7 @@ fn run(ask: Ask, base: PathBuf) -> Result<Option<Vec<PathBuf>>, String> {
                     let ok = chooser.ok.input(&input);
                     let cancel = chooser.cancel.input(&input);
                     if ok {
-                        chooser.ok()
+                        chooser.pressed()
                     } else if cancel {
                         return Ok(None);
                     } else if chooser.ok.contains(hover.0, hover.1) || chooser.cancel.contains(hover.0, hover.1) {
@@ -1346,6 +1363,40 @@ mod tests {
         c.build();
         c.go(local(dir.join("folder")));
         assert_eq!(c.ok(), None, "nothing is in it");
+    }
+
+    /// A path typed, and the button pressed rather than Enter: that path, and not the file the
+    /// cursor happened to be on, nor the folder on show.
+    #[test]
+    fn a_path_typed_is_what_the_button_chooses_too() {
+        let dir = scratch("button");
+        std::fs::write(dir.join("folder/c.txt"), b"x").unwrap();
+        let typed = format!("{}/folder/c.txt", dir.display());
+        let mut c = chooser(Ask { accept: Vec::new(), ..ask(Mode::Open, &dir) });
+        c.build();
+        c.list.cursor = c.targets.iter().position(|t| *t == Target::File(local(dir.join("a.png")))).unwrap();
+        c.field.set(typed.clone());
+        assert_eq!(c.pressed(), Some(vec![dir.join("folder/c.txt")]));
+        c.field.set(format!("{}/nothing", dir.display()));
+        assert_eq!(c.pressed(), None);
+        assert!(c.said.as_deref().unwrap().starts_with("Nothing is at"));
+        // A folder's path, choosing a folder: gone to, and then it is the one.
+        let mut c = chooser(ask(Mode::Folder, &dir));
+        c.field.set(format!("{}/folder", dir.display()));
+        assert_eq!(c.pressed(), None);
+        assert_eq!(c.pressed(), Some(vec![dir.join("folder")]));
+        // Several marked are what the button says it chooses.
+        let mut c = chooser(Ask { accept: Vec::new(), ..ask(Mode::OpenMultiple, &dir) });
+        c.target(Target::File(local(dir.join("a.png"))));
+        c.field.set(typed);
+        assert_eq!(c.pressed(), Some(vec![dir.join("a.png")]));
+        // Saving: as Enter does; and a name that begins with ~ is a name.
+        let mut c = chooser(ask(Mode::Save, &dir));
+        c.field.set(format!("{}/folder/c.txt", dir.display()));
+        assert_eq!(c.pressed(), None, "there already: told first");
+        assert_eq!(c.pressed(), Some(vec![dir.join("folder/c.txt")]));
+        let mut c = chooser(Ask { name: "~$budget.xlsx".into(), ..ask(Mode::Save, &dir) });
+        assert_eq!(c.enter(false), Some(vec![dir.join("~$budget.xlsx")]));
     }
 
     /// The folder a program asks to begin in, by whatever bytes it is called: the chooser ended
