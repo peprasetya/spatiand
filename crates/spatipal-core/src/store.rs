@@ -396,6 +396,17 @@ impl Chat {
         format!("task-{task}")
     }
 
+    /// **The chat the task `task` is done in as the pal `pal`**: its own ([`Chat::of_task`]), if there is
+    /// none yet or it is that pal's; and one beside it where another pal did it before -- an older host,
+    /// which did a task as the pal last talked with: what was said there is not this one's (2026-12-27).
+    pub fn to_do_task(task: u64, pal: &str, title: String) -> Chat {
+        let own = Chat::of_task(task);
+        let beside = format!("{own}-{}", if pal.trim().is_empty() { crate::pack::BUILT_IN_FOLDER } else { pal.trim() });
+        let kept = Chat::load(&own);
+        let id = if kept.as_ref().is_some_and(|c| c.pal.trim() != pal.trim()) && is_name(&beside) { beside } else { own };
+        kept.filter(|c| c.id == id).or_else(|| Chat::load(&id)).filter(|c| c.pal.trim() == pal.trim()).unwrap_or(Chat { id, title, pal: pal.trim().to_string(), ..Default::default() })
+    }
+
     /// Whether this is a task's chat: listed, as the record of what the task did, and never
     /// the one a new turn of the buddy's goes on in by itself.
     pub fn is_task(&self) -> bool {
@@ -753,6 +764,12 @@ pub struct Reminder {
     /// build before this, or of one that is not by the day: then `due` is the moment, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<i32>,
+    /// **The pal it was set with** (`Settings::pal`; empty, the built-in one): a task is that pal's to
+    /// do (2026-12-27). None from a build before this -- which reads the list without it and writes it
+    /// anew so: then the chat the task was done in before says whose it is, and with none it is done
+    /// as before, by the pal last talked with (`service::Service::do_task`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pal: Option<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -1006,7 +1023,13 @@ pub fn take_due(now: u64, zone: crate::time::Zone) -> Result<(Vec<String>, Optio
             let at = due_where(r, zone);
             // Long overdue -- the room was off -- is still said, as late.
             let late = now - at > 600;
-            due.push(if late { format!("A reminder I could not give earlier: {}", r.text) } else { format!("Reminder: {}", r.text) });
+            let line = if late { format!("A reminder I could not give earlier: {}", r.text) } else { format!("Reminder: {}", r.text) };
+            // (Its words are in the log unless it was set with a private pal -- or, not known, with one now.)
+            match r.pal.as_deref().map_or_else(private, crate::pack::is_private) {
+                true => log::info!("a reminder is said ({} characters, private)", line.chars().count()),
+                false => log::info!("{line:?}"),
+            }
+            due.push(line);
             // One that repeats is due at its next time; missed times are not said one by one.
             come_again(r, at, now, zone);
         }

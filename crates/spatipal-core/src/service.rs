@@ -134,6 +134,8 @@ struct Answering {
     /// The device it is told to, and its number for it.
     link: u64,
     tag: u64,
+    /// The pal whose turn it is (`Settings::pal`).
+    pal: String,
     chat: Chat,
     text: String,
     thinking: String,
@@ -200,11 +202,11 @@ struct State {
     /// of 2026-12-22: two devices that heard the name at once each asked, the second cut the
     /// first's turn, and the first stayed "answering" for good).
     lately_asked: Option<LatelyAsked>,
-    /// **The device that was shown what waits for a yes** ([`Told::Held`]), by its name: a link that
-    /// comes back is the same device. Only a yes there is one to it (`link::Ask::may_agree`): each
+    /// **The device that was shown what waits for a yes** ([`Told::Held`]), by its name -- a link that
+    /// comes back is the same device --, and the pal that asks. Only a yes there, to that pal, is one to it (`link::Ask::may_agree`): each
     /// device shows what it was told until its next request, and the mind holds one turn's at a time
     /// -- a yes to what the deck still showed closed what the Mac had asked about since (2026-12-27).
-    held_at: Option<String>,
+    held_at: Option<(String, String)>,
     /// **The buddy's clock** (`crate::time`): the offset the device the buddy is at said last
     /// ([`State::follow_the_buddy`]); this host's zone while none has. The mind runs with it
     /// (`tools::Room::clock`), and the reminders are said by it.
@@ -798,7 +800,7 @@ impl Service {
             return json!({"error": "no hemera is set to make it with"});
         }
         let mut with = with.clone();
-        with["own"] = json!(crate::pack::dir_of(&settings.pal).to_string_lossy());
+        with["own"] = json!(crate::make::own_of(&with, &settings.pal).to_string_lossy());
         let asked = match crate::make::asked(&with, [settings.picture_model.as_str(), settings.video_model.as_str(), settings.object_model.as_str()]) {
             Ok(asked) => asked.on_the_host(),
             Err(why) => return json!({"error": why}),
@@ -843,7 +845,7 @@ impl Service {
         let state = Arc::new(Mutex::new(State { name: name.to_string(), holder: true, look: Some(look.clone()), ..Default::default() }));
         let (ask, asks) = channel::<(String, Sender<String>)>();
         let clock = state.lock().unwrap().clock.clone();
-        let room = Room { ask, wake: Arc::new(|| {}), clock };
+        let room = Room { ask, wake: Arc::new(|| {}), clock, pal: String::new() };
         let (tell, told) = channel();
         let brain = Arc::new(Brain::start(room, Voice::new(Far(state.clone())), tell));
         let service = Service { state, brain, look };
@@ -1064,7 +1066,7 @@ impl Service {
                 }
                 // A private pal's words stay out of this host's log, as they do out of its device's.
                 store::set_private(crate::pack::is_private(&settings.pal));
-                let may_agree = may_agree && state.held_at.as_ref() == Some(&from);
+                let may_agree = may_agree && state.held_at.as_ref().is_some_and(|(at, pal)| *at == from && *pal == settings.pal);
                 state.last = Some((settings.clone(), ai.clone(), appearance.clone(), looks.clone()));
                 // Where the buddy is: where they asked, before and whatever the router says of
                 // the request -- what falls due while it is sorted goes there -- and their clock
@@ -1165,6 +1167,7 @@ impl Service {
                     state.held = Some(Held { link, chat: chat.id.clone(), downs: Vec::new(), behind: behind.clone(), waited: behind, hush_after: !own });
                     state.voices_waited_for();
                 }
+                let pal = settings.pal.clone();
                 let turn = Turn { number: 0, chat: chat.id.clone(), text: text.clone(), history, look, settings, ai, appearance, looks, ended, may_agree, unattended: false, own, route: routing.clone() };
                 match self.brain.ask(turn) {
                     Some(turn) => {
@@ -1174,7 +1177,7 @@ impl Service {
                         }
                         state.lately_asked = Some(LatelyAsked { words, link, at: Instant::now(), chat: chat.id.clone() });
                         let unsaved = routing.is_some();
-                        state.answering = Some(Answering { turn, link, tag, chat, text: String::new(), thinking: String::new(), did: Vec::new(), model: String::new(), handed_over: false, task: None, began: store::now(), needs_room: false, routing: routing.clone(), unsaved });
+                        state.answering = Some(Answering { turn, link, tag, pal, chat, text: String::new(), thinking: String::new(), did: Vec::new(), model: String::new(), handed_over: false, task: None, began: store::now(), needs_room: false, routing: routing.clone(), unsaved });
                         if let (Some(gate), Some(before), Some((pal, ai))) = (routing, before, router) {
                             drop(state);
                             self.route_beside(turn, gate, text, before, pal, ai);
@@ -1507,8 +1510,8 @@ impl Service {
             let Some(a) = state.answering.as_mut().filter(|a| a.turn == turn) else { continue };
             let tag = a.tag;
             if let Told::Held(_) = &told {
-                let shown = a.link;
-                state.held_at = state.links.get(&shown).map(|l| l.name.clone());
+                let (shown, pal) = (a.link, a.pal.clone());
+                state.held_at = state.links.get(&shown).map(|l| (l.name.clone(), pal));
             }
             let Some(a) = state.answering.as_mut() else { continue };
             match &told {
@@ -1590,14 +1593,49 @@ impl Service {
         }
     }
 
-    /// Do a scheduled task: a turn of the mind's own, in the task's own chat, with the pal's
-    /// settings as the buddy last asked with them. With a device in the room it is done there
-    /// as any turn is; with none, nothing of the room is looked at, and what needs the room
-    /// puts the task off until somebody is in it.
+    /// Do a scheduled task: a turn of the mind's own, in the task's own chat. With a device in the
+    /// room it is done there as any turn is; with none, nothing of the room is looked at, and what
+    /// needs the room puts the task off until somebody is in it.
+    ///
+    /// **As the pal it was set with** (2026-12-27: it was done as the pal last talked with, told what
+    /// another had been told, in the first one's chat and with its history): with the settings the
+    /// buddy last asked that pal with, if it was the last, else as they are kept (`pack::as_kept`). A
+    /// task that does not say whose it is -- an older end wrote the list anew -- is the pal's in whose
+    /// chat it was done before; and never done yet, it is done as before, by the pal last talked with.
     fn do_task(&self, task: store::Reminder) {
+        let last = self.state.lock().unwrap().last.clone();
+        let whose = task.pal.clone().or_else(|| Chat::load(&Chat::of_task(task.id)).map(|c| c.pal));
+        let whose = whose.or_else(|| last.is_none().then(|| store::Settings::read().0.pal));
+        let kept = match (whose, last) {
+            (None, Some(last)) => Ok(Some(last)),
+            (Some(pal), Some(last)) if last.0.pal.trim() == pal.trim() => Ok(Some(last)),
+            (pal, _) => crate::pack::as_kept(&pal.unwrap_or_default()).map(|kept| kept.map(|(settings, ai)| (settings, ai, None, String::new()))),
+        };
+        let (settings, ai, appearance, looks) = match kept {
+            Ok(Some(kept)) => kept,
+            // (Its files half here, by the settings' link: looked at again as below.)
+            Err(why) => {
+                log::warn!("pal: task {} is due, and its pal could not be read: put off: {why}", task.id);
+                return;
+            }
+            // Its pal is gone: nobody else's to do, and said.
+            Ok(None) => {
+                log::warn!("pal: task {} is due, and its pal is no more: not done", task.id);
+                let why = "not done: the pal it was set with is not installed any more. Set it again with another, or cancel it.";
+                let mut state = self.state.lock().unwrap();
+                if let Err(e) = store::task_ran(task.id, store::now(), why, false, false, state.clock.zone()) {
+                    log::warn!("pal: task {}: {e}", task.id);
+                }
+                state.give(format!("{}: {why}", task.text));
+                return;
+            }
+        };
         let mut state = self.state.lock().unwrap();
-        let (settings, ai, appearance, looks) =
-            state.last.clone().unwrap_or_else(|| (store::Settings::read().0, spatiand_ai::AiSettings::load(&store::shared()), None, String::new()));
+        if state.answering.is_some() {
+            // (Asked meanwhile: the task waits for that to end.)
+            store::task_let_go(task.id);
+            return;
+        }
         // With no model to ask it is not done, and not marked done: it stays taken, and is
         // looked at again when that is old.
         if ai.hemera.trim().is_empty() {
@@ -1605,8 +1643,7 @@ impl Service {
             return;
         }
         let present = state.present();
-        let id = Chat::of_task(task.id);
-        let mut chat = Chat::load(&id).unwrap_or_else(|| Chat { id, title: format!("Task: {}", task.text), pal: settings.pal.clone(), ..Default::default() });
+        let mut chat = Chat::to_do_task(task.id, &settings.pal, format!("Task: {}", task.text));
         // (Tried again after it could not be done -- hemera out of reach, every quarter of an hour --,
         // what it was to do is there already, with no answer: written each time, it pushed the record
         // of what it had done out of the chat.)
@@ -1637,6 +1674,8 @@ impl Service {
             log::warn!("the task's chat could not be kept: {e}");
         }
         log::info!("pal: task {} is due: doing it{}", task.id, if present.is_some() { "" } else { " with nobody in the room" });
+        let settings_pal = settings.pal.clone();
+        store::set_private(crate::pack::is_private(&settings_pal));
         let turn = Turn { number: 0, chat: chat.id.clone(), text, history, look: false, settings, ai, appearance, looks, ended: None, may_agree: false, unattended: present.is_none(), own: false, route: None };
         match self.brain.ask(turn) {
             Some(turn) => {
@@ -1644,6 +1683,7 @@ impl Service {
                     turn,
                     link: present.unwrap_or(0),
                     tag: (1 << 50) + store::now(),
+                    pal: settings_pal,
                     chat,
                     text: String::new(),
                     thinking: String::new(),
@@ -1772,8 +1812,6 @@ impl Service {
             // (Marked said by now: with the device gone in this moment they are kept for the buddy.)
             let mut state = self.state.lock().unwrap();
             for line in due {
-                // (Without its words: which pal's it was is not in the line.)
-                log::info!("pal: a reminder is said ({} characters)", line.chars().count());
                 state.give(line);
             }
         }
@@ -3465,7 +3503,7 @@ mod tests {
         // Task 40 is the highest number there is: 41 was done, and is long gone from the list.
         store::change_reminders(|all| all.push(store::Reminder { id: 40, text: "post".into(), task: "Look for letters.".into(), due: store::now() + 90_000, ..Default::default() })).unwrap();
         let (ask, _asks) = channel();
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         let call = spatiand_voice::chat::ToolCall { id: "1".into(), name: "do_later".into(), arguments: json!({"in_minutes": 90, "what": "Read me the news."}).to_string() };
         crate::tools::run(&call, &room);
         let new = store::reminders().into_iter().find(|r| r.task == "Read me the news.").expect("the task");
@@ -3480,7 +3518,7 @@ mod tests {
     fn a_weekday_reminder_set_for_a_weekend_day_begins_on_the_monday() {
         let _rig = Rig::start("host");
         let (ask, _asks) = channel();
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         room.clock.set(crate::time::Zone::Offset(420));
         let zone = room.clock.zone();
         // The next Saturday, and the Tuesday after it, by the buddy's clock.
@@ -3846,5 +3884,92 @@ mod tests {
         }
         store::set_private(false);
         let _ = std::fs::remove_dir_all(crate::pack::dir_of(&own));
+    }
+
+    /// **A task is done as the pal it was set with** (2026-12-27): `Reminder` did not say which, and it
+    /// ran as the pal last talked with -- told what the other was told, in the first one's chat and
+    /// with that one's history.
+    #[test]
+    fn a_task_is_done_as_the_pal_it_was_set_with_in_that_pals_chat() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let made = |name: &str| {
+            let folder = format!("made-up-{name}-{}", std::process::id());
+            let dir = crate::pack::dir_of(&folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("pal.json"), json!({"name": name, "persona": format!("You are {name}, who knows the secret of {name}."), "model": format!("model-of-{name}")}).to_string()).unwrap();
+            folder
+        };
+        let (mira, juno) = (made("Mira"), made("Juno"));
+        let (server, heard) = stand_in_replies(|body| {
+            let last = last_said(body);
+            if last.contains("look for letters every day") {
+                let call = json!({"index": 0, "id": "t1", "function": {"name": "do_later", "arguments": "{\"in_minutes\": 90, \"repeat\": \"daily\", \"what\": \"Look for new letters.\"}"}});
+                Reply::Events(vec![(0, json!({"choices": [{"delta": {"tool_calls": [call]}}]}))])
+            } else if last.contains("A scheduled task") {
+                Reply::Events(vec![(0, words("Two new letters."))])
+            } else {
+                Reply::Events(vec![(0, words("Fine."))])
+            }
+        });
+        // The room's AI settings, as every machine has them: what a pal not talked with now goes by.
+        let mut room = AiSettings::default();
+        room.hemera = server.clone();
+        room.models.everyday = "a-small-model".into();
+        std::fs::write(store::shared().join("ai.json"), serde_json::to_string(&json!({"hemera": server, "models": {"everyday": "a-small-model", "larger": ""}})).unwrap()).unwrap();
+        let deck = Device::attach(&service, "deck");
+        let ask_as = |tag: u64, pal: &str, name: &str, text: &str| {
+            let Up::Ask(mut asked) = ask(tag, &Chat { pal: pal.into(), ..Chat::new() }, text, &server) else { unreachable!() };
+            asked.settings = crate::pack::Pack::load(pal).unwrap().over(&Settings { pal: pal.into(), ..Settings::default() });
+            assert_eq!(asked.settings.name, name);
+            Up::Ask(asked)
+        };
+        service.heard(deck.link, ask_as(1, &mira, "Mira", "look for letters every day"));
+        assert_eq!(deck.done(), "Fine.");
+        let task = store::reminders().into_iter().find(|r| !r.task.is_empty()).expect("the task");
+        assert_eq!(task.pal.as_deref(), Some(mira.as_str()));
+        // The other pal is talked with, and then it is time.
+        service.heard(deck.link, ask_as(2, &juno, "Juno", "how are you today my friend"));
+        assert_eq!(deck.done(), "Fine.");
+        let run = |id: u64| {
+            store::change_reminders(|all| all.iter_mut().filter(|r| r.id == id).for_each(|r| r.due = store::now())).unwrap();
+            let line = deck.until(|d| match d {
+                Down::Notice { line } => Some(line.clone()),
+                _ => None,
+            });
+            assert_eq!(line, "Look for new letters: Two new letters.");
+            heard.lock().unwrap().iter().rev().map(|h| h.body.clone()).find(|b| last_said(b).contains("A scheduled task")).unwrap()
+        };
+        let body = run(task.id);
+        assert!(body.contains("secret of Mira") && !body.contains("Juno"), "{body}");
+        assert!(body.contains("\"model\":\"model-of-Mira\""), "its own model");
+        let chat = Chat::load(&Chat::of_task(task.id)).unwrap();
+        assert_eq!((chat.pal.as_str(), chat.said.len()), (mira.as_str(), 2));
+        // An older end wrote the list anew, and dropped whose it is: its chat says so still.
+        store::change_reminders(|all| all[0].pal = None).unwrap();
+        let body = run(task.id);
+        assert!(body.contains("secret of Mira") && !body.contains("Juno"), "{body}");
+        // Neither says: as before, the pal last talked with -- and the chat is that one's.
+        store::change_reminders(|all| all.push(store::Reminder { id: 90, text: "Look for new letters".into(), task: "Look for new letters.".into(), due: store::now() + 9000, ..Default::default() })).unwrap();
+        let body = run(90);
+        assert!(body.contains("secret of Juno") && !body.contains("Mira"), "{body}");
+        assert_eq!(Chat::load(&Chat::of_task(90)).unwrap().pal, juno);
+        // Its pal gone from the pals: not done as another, and said.
+        let _ = std::fs::remove_dir_all(crate::pack::dir_of(&mira));
+        let asked = heard.lock().unwrap().len();
+        store::change_reminders(|all| all.iter_mut().filter(|r| r.id == task.id).for_each(|r| r.due = store::now())).unwrap();
+        let line = deck.until(|d| match d {
+            Down::Notice { line } => Some(line.clone()),
+            _ => None,
+        });
+        assert!(line.starts_with("Look for new letters: not done"), "{line}");
+        assert_eq!(heard.lock().unwrap().len(), asked, "asked of a model all the same");
+        assert!(store::reminders().iter().find(|r| r.id == task.id).is_some_and(|r| r.due > store::now() && r.claimed_by.is_empty()));
+        let _ = std::fs::remove_dir_all(crate::pack::dir_of(&juno));
+        let _ = std::fs::remove_file(store::shared().join("ai.json"));
+        for id in [task.id, 90] {
+            Chat { id: Chat::of_task(id), ..Default::default() }.forget();
+        }
     }
 }

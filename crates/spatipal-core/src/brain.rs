@@ -294,6 +294,8 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
             }
         };
         let number = turn.number;
+        // (Whose turn it is, for what its tools keep and read of the pal's own.)
+        let room = Room { pal: turn.settings.pal.trim().to_string(), ..room.clone() };
         // Stopped before it began: nothing of it is said or done.
         let stopped = {
             let stop = stop.clone();
@@ -734,7 +736,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // (Not for the buddy's yes: what is left of what they asked is the small model's to go on with.)
     let decision = if turn.look || agreed.is_some() { None } else { decide(hemera, turn) };
     // With nobody in the room there is none to look at: not asked, and said so.
-    let away = Room { ask: channel().0, wake: Arc::new(|| {}), clock: room.clock.clone() };
+    let away = Room { ask: channel().0, wake: Arc::new(|| {}), clock: room.clock.clone(), pal: room.pal.clone() };
     let around = if turn.unattended { &away } else { room };
     let windows = around.ask(json!({"do": "windows"}));
     // What the buddy sees: the window looked at and the others in view -- with its picture, or
@@ -3999,7 +4001,7 @@ mod tests {
     #[test]
     fn with_no_hemera_a_message_is_answered_in_its_chat_with_why() {
         let (ask, asked) = channel();
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         let (told_tx, told) = channel();
         let brain = Brain::start(room, Voice::silent(), told_tx);
         let turn = |text: &str| Turn {
@@ -5094,7 +5096,7 @@ pub(crate) mod turns {
 
     /// A room that answers nothing: the window has gone.
     fn no_room() -> Room {
-        Room { ask: channel().0, wake: Arc::new(|| {}), clock: Default::default() }
+        Room { ask: channel().0, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() }
     }
 
     /// A turn of no server, for what is made of it before anything is asked.
@@ -5229,7 +5231,7 @@ pub(crate) mod turns {
                 let _ = reply.send(answer.to_string());
             }
         });
-        (Room { ask, wake: Arc::new(|| {}), clock: Default::default() }, done)
+        (Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() }, done)
     }
 
     /// A model that closes the terminal when asked to, asking first; and otherwise answers
@@ -5303,7 +5305,7 @@ pub(crate) mod turns {
                 let _ = reply.send(given.to_string());
             }
         });
-        (Room { ask, wake: Arc::new(|| {}), clock: Default::default() }, asked)
+        (Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() }, asked)
     }
 
     /// What the turn after the buddy's yes carries ([`agreed_line`]).

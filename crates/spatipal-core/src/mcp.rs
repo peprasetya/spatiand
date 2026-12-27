@@ -1573,7 +1573,7 @@ for line in sys.stdin:
 
     /// A call done with nobody in the room.
     fn run(call: &ToolCall, agreed: bool) -> Option<Done> {
-        super::run(call, &Room { ask: channel().0, wake: Arc::new(|| {}), clock: Default::default() }, agreed)
+        super::run(call, &Room { ask: channel().0, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() }, agreed)
     }
 
     #[test]
@@ -2029,7 +2029,7 @@ for line in sys.stdin:
                 let _ = reply.send(if asked["do"] == "file" { crate::files::here_at(&asked["with"], &device) } else { json!({}) }.to_string());
             }
         });
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         // With a file: held, the path shown, nothing sent.
         let waits = super::run(&call("svc_scan_read_text", json!({"picture": "~/Pictures/note.png"})), &room, false).unwrap().held.expect("a file sent out is asked for");
         assert!(waits.what.contains("~/Pictures/note.png"), "{}", waits.what);
@@ -2190,7 +2190,7 @@ for line in sys.stdin:
                 let _ = reply.send(if asked["do"] == "file" { crate::files::here_at(&asked["with"], &device) } else { json!({}) }.to_string());
             }
         });
-        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         // Offered: its words say how, its attachments are offered by name and take a path.
         let tool = offered().into_iter().find(|t| t["function"]["name"] == "svc_gmail_send_message").unwrap();
         assert!(tool["function"]["description"].as_str().unwrap().ends_with("To send a file, give its path in attachments[].content (25 MB at most): SpatiPal reads and sends it."), "{tool}");

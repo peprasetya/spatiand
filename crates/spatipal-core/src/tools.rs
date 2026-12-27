@@ -27,6 +27,9 @@ pub struct Room {
     /// what the hour is told by, and reminders set and said by. The session's (`crate::service`);
     /// this machine's own zone in a room that is not a session's.
     pub clock: crate::time::Clock,
+    /// **The pal whose turn it is** (`Settings::pal`), set by the mind for each turn: whose photos and
+    /// folder a file tool reads, and what a reminder or a task set in it is kept as (2026-12-27).
+    pub pal: String,
 }
 
 impl Room {
@@ -823,7 +826,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                     let added = store::change_reminders(|all| {
                         let id = store::next_number(all);
                         let offset = store::by_the_day(&repeat).then(|| crate::time::offset_at(due, zone));
-                        all.push(Reminder { id, text: text.clone(), due, repeat: repeat.clone(), task: task.clone(), offset, ..Default::default() });
+                        all.push(Reminder { id, text: text.clone(), due, repeat: repeat.clone(), task: task.clone(), offset, pal: Some(room.pal.clone()), ..Default::default() });
                         id
                     });
                     let what = if task.is_empty() { "Reminder" } else { "Task" };
@@ -1221,7 +1224,7 @@ mod tests {
                 let _ = reply.send(answer(&what).to_string());
             }
         });
-        Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() }
+        Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() }
     }
 
     fn call(name: &str, arguments: Value) -> ToolCall {
@@ -1261,7 +1264,7 @@ mod tests {
         // The room gone, or not answering: a terminal, to be sure.
         let (ask, asked) = channel();
         drop(asked);
-        assert!(focused_is_terminal(&Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() }, Some(3)));
+        assert!(focused_is_terminal(&Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() }, Some(3)));
         let browser = room(|_| json!({"windows": [{"window": 3, "app": "spatimesh", "focused": true}]}));
         assert!(!focused_is_terminal(&browser, Some(3)));
         assert!(focused_is_terminal(&browser, Some(9)));
@@ -1606,7 +1609,7 @@ mod tests {
         // A room that says nothing: it may have done it.
         let (ask, asked) = channel::<(String, Sender<String>)>();
         std::thread::spawn(move || asked.into_iter().for_each(drop));
-        let silent = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
+        let silent = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         let told = run(&call("press_keys", json!({"keys": "f5", "window": 3})), &silent);
         assert!(told.content.contains("may have been done all the same"), "{}", told.content);
     }

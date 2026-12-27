@@ -137,6 +137,13 @@ pub fn is(name: &str) -> bool {
     matches!(name, "make_picture" | "make_video" | "make_object")
 }
 
+/// The folder whose photos a thing asked for is made from (`with`, as [`run`] gives it): that of the
+/// pal whose turn it is, which need not be the pal open where it is made; `open`, that one, as an older
+/// host says none.
+pub fn own_of(with: &Value, open: &str) -> PathBuf {
+    crate::pack::dir_of(with.get("pal").and_then(Value::as_str).filter(|pal| crate::pack::is_folder(pal)).unwrap_or(open))
+}
+
 /// Do one of them for a model: the device the buddy is at is asked to begin.
 pub fn run(call: &ToolCall, room: &Room) -> Done {
     let Some(kind) = Kind::of(&call.name) else { return done(format!("There is no tool {:?}.", call.name), None) };
@@ -146,7 +153,7 @@ pub fn run(call: &ToolCall, room: &Room) -> Done {
     if text("prompt").is_empty() && (kind != Kind::Object || from.is_empty()) {
         return done("That did not work: say what to make, in `prompt`.".to_string(), None);
     }
-    let mut with = json!({"kind": kind.name(), "prompt": text("prompt"), "shape": text("shape"), "from": from, "end": text("end"), "seconds": args.get("seconds").and_then(Value::as_u64)});
+    let mut with = json!({"pal": room.pal, "kind": kind.name(), "prompt": text("prompt"), "shape": text("shape"), "from": from, "end": text("end"), "seconds": args.get("seconds").and_then(Value::as_u64)});
     // From itself: the room's picture of its figure from the front, as it looks now.
     if from.iter().any(|from| is_itself(from)) || is_itself(&text("end")) {
         let seen = room.ask(json!({"do": "self"}));

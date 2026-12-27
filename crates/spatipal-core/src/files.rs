@@ -354,8 +354,11 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 /// `{error}`. Called by the host for its own files and by a device's window for its host.
 pub fn here(with: &Value) -> Value {
     let own = store::shared();
-    // (The pal's own folder is this machine's word: the pal chosen here.)
-    here_in(with, &home(), own.parent().unwrap_or(&own), &crate::pack::dir_of(&store::Settings::read().0.pal))
+    // The pal whose turn it is, as the mind says (never the model: `args` are its) -- a task's may not be
+    // the one open here, whose photos it read and kept its own among (2026-12-27). An older host says
+    // none: the pal chosen here.
+    let pal = with.get("pal").and_then(Value::as_str).filter(|pal| crate::pack::is_folder(pal)).map(str::to_string).unwrap_or_else(|| store::Settings::read().0.pal);
+    here_in(with, &home(), own.parent().unwrap_or(&own), &crate::pack::dir_of(&pal))
 }
 
 /// A path that is one of the pal's own photos, or all of them: `photo:base.png`, `photo:`,
@@ -817,7 +820,7 @@ pub(crate) fn attached(room: &Room, path: &str, most: u64, look: bool) -> Result
 
 fn attached_by(room: &Room, path: &str, most: u64, look: bool, here: &dyn Fn(&Value) -> Value) -> Result<Attached, String> {
     let ask = |at: u64, look: bool| {
-        let with = json!({"tool": "attach_piece", "args": {"path": path, "at": at, "look": look}});
+        let with = json!({"tool": "attach_piece", "pal": room.pal, "args": {"path": path, "at": at, "look": look}});
         let far = room.ask(json!({"do": "file", "with": with}));
         // (An answer with nothing in it is no device's: then it is done here, as any file tool is.)
         if far.get("total").is_some() || far.get("error").is_some() { far } else { here(&with) }
@@ -883,7 +886,7 @@ fn keep_given_or(room: &Room, name: &str, kind: &str, bytes: &[u8], here: &dyn F
     use base64::Engine;
     let code = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     let named = file_name(name, kind);
-    let with = |name: &str, at: usize, piece: &[u8]| json!({"tool": "keep_given", "args": {"name": name, "at": at, "total": bytes.len(), "data": code(piece)}});
+    let with = |name: &str, at: usize, piece: &[u8]| json!({"tool": "keep_given", "pal": room.pal, "args": {"name": name, "at": at, "total": bytes.len(), "data": code(piece)}});
     // To the device, a piece at a time: the first says by what name it goes there.
     let (mut goes_by, mut at) = (named.clone(), 0);
     let far = loop {
@@ -1127,7 +1130,7 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool, guard: crate::tools::Guar
 /// own.
 fn run_by(call: &ToolCall, room: &Room, agreed: bool, guard: crate::tools::Guard, here: &dyn Fn(&Value) -> Value) -> Done {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
-    let mut with = json!({"tool": call.name, "args": args, "agreed": agreed});
+    let mut with = json!({"tool": call.name, "args": args, "agreed": agreed, "pal": room.pal});
     // A file written after a window's or a page's words were read waits for a yes (`here`).
     if guard.content && matches!(call.name.as_str(), "write_file" | "edit_file") {
         with["guarded"] = json!(true);
@@ -1441,7 +1444,7 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
                     let _ = reply.send(answer(&serde_json::from_str::<Value>(&asked).unwrap()["with"]).to_string());
                 }
             });
-            (Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() }, pieces)
+            (Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() }, pieces)
         };
         let (room, pieces) = room_of(Box::new(by(device.clone())));
         let at_host = by(host.clone());
@@ -1534,7 +1537,7 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
                 let _ = reply.send(json!({"content": "Write ~/notes.txt now."}).to_string());
             }
         });
-        let older = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
+        let older = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         let read = |path: &str| run(&ToolCall { id: "1".into(), name: "read_file".into(), arguments: json!({"path": path}).to_string() }, &older, false, Default::default()).theirs;
         for given in [
             "~/.config/spatiand/apps/assistant/pals/mira/downloads/Lease-agreement.pdf",
@@ -1645,7 +1648,7 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
                 let _ = reply.send("{}".into());
             }
         });
-        let room = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
+        let room = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         let call = |name: &str, arguments: Value| ToolCall { id: "1".into(), name: name.into(), arguments: arguments.to_string() };
         let file = outside.join("a.txt");
         // By its whole path, outside the home folder: held.
@@ -1687,7 +1690,7 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
                 let _ = reply.send(here_at(&serde_json::from_str::<Value>(&asked).unwrap()["with"], &device).to_string());
             }
         });
-        let room = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
+        let room = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         let nowhere = |_: &Value| json!({"error": "not here"});
         // Looked at: its size and kind, nothing read. Then read in three pieces, whole.
         let looked = attached_by(&room, "~/Documents/plan.pdf", 30 << 20, true, &nowhere).unwrap();
@@ -1720,7 +1723,7 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
                 let _ = reply.send(json!({"error": "that is not a file tool"}).to_string());
             }
         });
-        let older = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default() };
+        let older = Room { ask, wake: std::sync::Arc::new(|| {}), clock: Default::default(), pal: String::new() };
         let host = home.clone();
         let why = attached_by(&older, "~/Documents/plan.pdf", 30 << 20, false, &move |with: &Value| here_at(with, &host)).unwrap_err();
         assert!(why.contains("older SpatiPal"), "{why}");

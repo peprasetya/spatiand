@@ -222,6 +222,22 @@ fn folders_in(root: &Path) -> Vec<String> {
     all
 }
 
+/// **The pal `pal` as it is kept**: the settings and the AI settings as it has them, for a turn of its
+/// own that no window asks (a scheduled task). `None` where there is no such pal; an error where its
+/// files do not read.
+pub fn as_kept(pal: &str) -> Result<Option<(Settings, AiSettings)>, String> {
+    let saved = Settings { pal: pal.trim().to_string(), ..Settings::read().0 };
+    let ai = AiSettings::load(&crate::store::shared());
+    if saved.pal.is_empty() {
+        return Ok(Some((saved, ai)));
+    }
+    if !is_folder(&saved.pal) || !dir_of(&saved.pal).join("pal.json").is_file() {
+        return Ok(None);
+    }
+    let pack = Pack::load(&saved.pal)?;
+    Ok(Some((pack.over(&saved), pack.ai_over(&ai))))
+}
+
 /// Whether what is said to the pal chosen as `pal` is kept out of the log ([`About::private`]): the
 /// built-in one's is not; one whose `pal.json` cannot be read is taken to be private.
 pub fn is_private(pal: &str) -> bool {
