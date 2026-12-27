@@ -1398,9 +1398,7 @@ impl Pal {
             }
         }
         to_top(&mut self.chats, &chat.id);
-        if self.answering.as_ref().is_none_or(|a| a.chat == chat.id) {
-            self.current = Some(chat.id);
-        }
+        self.current = open_after(self.current.as_deref(), self.answering.as_ref().map(|a| a.chat.as_str()), &chat.id);
         self.dirty = true;
     }
 
@@ -3042,6 +3040,19 @@ impl Pal {
     }
 }
 
+/// The chat open (`open`) once a host has shown the chat `chat`, the window answering in `answering`
+/// or in none: that one, where nothing is answered here -- the conversation is the same on
+/// whichever device. **Not in place of one the buddy opened while it answered** (2026-12-27): its
+/// own chat came back as the answer ended, the window went to it, and what they had begun to type
+/// in a new chat was asked in the old one.
+fn open_after(open: Option<&str>, answering: Option<&str>, chat: &str) -> Option<String> {
+    match (open, answering) {
+        (Some(open), Some(_)) => Some(open.to_string()),
+        (None, Some(answering)) if answering != chat => None,
+        _ => Some(chat.to_string()),
+    }
+}
+
 /// Which of `chats` a turn goes on in (`Pal::chat_for_turn`), if any: `None` for a new one.
 fn chat_to_go_on(chats: &[Chat], open: Option<usize>, spoken: Option<bool>, continue_hours: u32, now: u64) -> Option<usize> {
     let hours = continue_hours as u64 * 3600;
@@ -3695,6 +3706,20 @@ mod tests {
         assert!(here.older_than(&whole) && !whole.older_than(&here));
         // And over the question alone, which is all a host that stopped has.
         assert!(asked.older_than(&here));
+    }
+
+    /// **The chat the buddy opened while it answers stays open** (2026-12-27): as the answer ended
+    /// the window went back to the chat it was asked in, and what was typed in the other -- "+" --
+    /// was asked there.
+    #[test]
+    fn the_chat_opened_while_it_answers_stays_open() {
+        assert_eq!(open_after(Some("new"), Some("a"), "a").as_deref(), Some("new"));
+        assert_eq!(open_after(Some("a"), Some("a"), "a").as_deref(), Some("a"));
+        assert_eq!(open_after(None, Some("a"), "a").as_deref(), Some("a"));
+        // One asked in from another device, nothing being answered here: shown, as before; and not
+        // while an answer is given here in another.
+        assert_eq!(open_after(Some("b"), None, "a").as_deref(), Some("a"));
+        assert_eq!(open_after(Some("b"), Some("b"), "a").as_deref(), Some("b"));
     }
 
     #[test]
