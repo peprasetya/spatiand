@@ -162,23 +162,22 @@ fn sync_folder(path: &Path) {
     }
 }
 
+/// Write `bytes` as the file `p` in the remote `r` -- `path`, whole: beside it under another name,
+/// then moved to its own if `may` still says so. A write that failed part way may have left what
+/// it wrote: taken away, as after a move that failed.
+fn write_remote(storage: &Storage, r: &str, p: &str, path: &Path, bytes: &[u8], may: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let part = remote(&beside(path)).map(|(_, p)| p).ok_or("not a remote's")?;
+    storage.write(r, &part, bytes).and_then(|()| may()).and_then(|()| storage.rename(r, &part, p)).inspect_err(|_| {
+        let _ = storage.delete(r, &part);
+    })
+}
+
 /// Write `bytes` over the file at `path`, whole or not at all: into a new file in the same
 /// folder, which is then renamed over it -- with its permissions. A remote's, through the storage
 /// service: written beside it under another name, then moved over it.
 pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     match remote(path) {
-        Some((r, p)) => {
-            let storage = storage()?;
-            let part = remote(&beside(path)).map(|(_, p)| p).ok_or("not a remote's")?;
-            // (A write that failed part way may have left what it wrote: taken away, as after
-            // a move that failed.)
-            storage.write(&r, &part, bytes).inspect_err(|_| {
-                let _ = storage.delete(&r, &part);
-            })?;
-            storage.rename(&r, &part, &p).inspect_err(|_| {
-                let _ = storage.delete(&r, &part);
-            })
-        }
+        Some((r, p)) => write_remote(storage()?, &r, &p, path, bytes, || Ok(())),
         None => {
             // A link is written through, to the file it names: the new file is made beside
             // that one and takes its place, the link left a link. (Renamed over the link's own
@@ -222,11 +221,11 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let taken = || format!("{} is there already", name(path));
     match remote(path) {
         Some((r, p)) => {
+            // (Written by its own name, a copy cut off part way was half a picture by that name.)
             let storage = storage()?;
-            if storage.exists(&r, &p)? {
-                return Err(taken());
-            }
-            storage.write(&r, &p, bytes)
+            let free = || if storage.exists(&r, &p)? { Err(taken()) } else { Ok(()) };
+            free()?;
+            write_remote(storage, &r, &p, path, bytes, free)
         }
         None => {
             let part = write_beside(path, bytes, None)?;
