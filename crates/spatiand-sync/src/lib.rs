@@ -376,6 +376,11 @@ impl Sync {
         held
     }
 
+    /// The shared folder that it keeps.
+    pub fn folder(&self) -> &Path {
+        &self.shared
+    }
+
     /// The usual folders.
     pub fn open_default() -> Sync {
         let (shared, local) = default_folders();

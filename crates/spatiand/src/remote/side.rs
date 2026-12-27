@@ -192,7 +192,7 @@ impl SideLinks {
                 Event::Linked { link, who, name, host: true, .. } => {
                     log::info!("side: linked with {name} ({})", who.short());
                     let sides = self.sides.clone();
-                    let settings = Exchange::start(self.settings.clone(), move |what| sides.say(link, Side::Sync(what)));
+                    let settings = Exchange::start(self.settings.clone(), who, move |what| sides.say(link, Side::Sync(what)));
                     self.links.insert(link, Linked { who, name: name.clone(), settings, sent: Default::default() });
                     self.list();
                     crate::assist::tell(linked_with(&who, &name));
@@ -333,6 +333,54 @@ mod tests {
         // And the link gone, its account is let go of.
         drop(at_host);
         passes(&mut side, &mut |side| side.links.is_empty());
+        drop(side);
+        let _ = std::fs::remove_dir_all(&place);
+    }
+
+    /// **A host taken off the owner's list is told nothing more on the link that is still up**, and nothing it says is taken: the
+    /// list is on the disk, with its new key, before the room has let go of the host.
+    #[test]
+    fn a_host_that_is_removed_is_told_nothing_more() {
+        let place = std::env::temp_dir().join(format!("spatiand-side-removed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&place);
+        let (apps, local) = (place.join("apps"), place.join("local"));
+        let settings = Arc::new(Mutex::new(Sync::open(apps.clone(), local.clone())));
+        let (host, device) = (Identity::new().unwrap(), Identity::new().unwrap());
+        let roster = spatiand_sync::roster::Roster::open(&apps, &local);
+        roster.note(&device.fingerprint().to_string(), "phone", "", true);
+        roster.note(&host.fingerprint().to_string(), "lost laptop", "somewhere", true);
+        let gate = Arc::new(Gate::new(vec![device.fingerprint()]));
+        let (at_host, at_hosts) = Sides::start(&host, "host", Some(("127.0.0.1:0".parse().unwrap(), gate)), || {}).unwrap();
+        let (sides, events) = Sides::start(&device, "phone", None, || {}).unwrap();
+        let mut side = SideLinks::on(sides, events, settings);
+        side.sides.dial(host.fingerprint(), &format!("127.0.0.1:{}", at_host.listening.unwrap().port() - 1));
+        // What the host hears of the settings in this time, each message once.
+        let mut link_at_host = None;
+        let mut heard = |side: &mut SideLinks, time: Duration| {
+            let (begun, mut said) = (Instant::now(), Vec::new());
+            while begun.elapsed() < time {
+                side.tend();
+                match at_hosts.try_recv() {
+                    Ok(Event::Linked { link, .. }) => link_at_host = Some(link),
+                    Ok(Event::Said { said: Side::Sync(what), .. }) => said.push(what),
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            (link_at_host, said)
+        };
+        let (link, said) = heard(&mut side, Duration::from_secs(2));
+        assert!(matches!(said[..], [ConfigSync::Manifest { .. }]), "{said:?}");
+        let link = link.unwrap();
+        at_host.say(link, Side::Sync(ConfigSync::Manifest { files: Vec::new(), reads_changes: true }));
+        assert!(heard(&mut side, Duration::from_secs(1)).1.iter().any(|m| matches!(m, ConfigSync::File { path, .. } if path == "roster/user.key")), "a host of the owner's has the key");
+        // Taken off the list, and the links looked at before the room has heard of it.
+        roster.remove("lost laptop").unwrap();
+        side.settings_said = Instant::now() - SETTINGS_EVERY;
+        at_host.say(link, Side::Sync(ConfigSync::Want { paths: vec!["roster/user.key".into()] }));
+        at_host.say(link, Side::Sync(ConfigSync::File { path: "ai.json".into(), modified_ms: now_ms(), bytes: Some(b"{}".to_vec()) }));
+        let said = heard(&mut side, Duration::from_secs(1)).1;
+        assert!(said.is_empty(), "it was told {said:?}");
+        assert!(!apps.join("ai.json").exists(), "what it said was taken");
         drop(side);
         let _ = std::fs::remove_dir_all(&place);
     }

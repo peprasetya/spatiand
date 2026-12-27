@@ -468,7 +468,7 @@ async fn serve(
         // Spatiand's applications' settings, the same here and there: what this machine has,
         // said at once; a host that knows of it answers, one that does not ignores it. The room's one
         // list of them, which the side links have too ([`super::side`]), and not on this thread.
-        let settings = super::settings::Exchange::start(spatiand_sync::shared(), {
+        let settings = super::settings::Exchange::start(spatiand_sync::shared(), config.fingerprint, {
             let out = out.clone();
             move |what| say(&out, ClientMessage::ConfigSync(what))
         });

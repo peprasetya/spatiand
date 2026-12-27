@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
-use spatiand_stream::ConfigSync;
+use spatiand_stream::{ConfigSync, Fingerprint};
+use spatiand_sync::roster::Roster;
 use spatiand_sync::{Link, Sync};
 
 enum Job {
@@ -31,21 +32,32 @@ pub struct Exchange {
 }
 
 impl Exchange {
-    /// Say what is here, and go on from there; `say` sends it to the other end.
-    pub fn start(of: Arc<Mutex<Sync>>, say: impl Fn(ConfigSync) + Send + 'static) -> Exchange {
+    /// Say what is here, and go on from there; `say` sends it to the other end, the host `who`.
+    ///
+    /// **Nothing is said to a host that is off the owner's list, nor taken from it**: the list on the disk is asked, as a
+    /// host asks it (`spatipal_host`). It comes with its new key by another host's link, and the room lets go of the removed one
+    /// only when it has heard of that -- a moment in which a look at the settings offered it the key, and gave it.
+    pub fn start(of: Arc<Mutex<Sync>>, who: Fingerprint, say: impl Fn(ConfigSync) + Send + 'static) -> Exchange {
         let (jobs, given) = channel();
         let looks = Arc::new(AtomicBool::new(false));
         let asked = looks.clone();
         let run = move || {
             let link = Link::new(of.clone());
-            say(link.hello());
+            let (folder, who) = (of.lock().unwrap_or_else(|e| e.into_inner()).folder().to_path_buf(), who.to_string());
+            let removed = || Roster::is_removed(&folder, &who);
+            if !removed() {
+                say(link.hello());
+            }
             for job in given {
+                if matches!(job, Job::Look) {
+                    asked.store(false, Ordering::Release);
+                }
+                if removed() {
+                    continue;
+                }
                 match job {
                     Job::Said(what) => link.handle(what).into_iter().for_each(&say),
-                    Job::Look => {
-                        asked.store(false, Ordering::Release);
-                        link.changed().into_iter().for_each(&say);
-                    }
+                    Job::Look => link.changed().into_iter().for_each(&say),
                     Job::Then(what) => what(&of),
                 }
             }
