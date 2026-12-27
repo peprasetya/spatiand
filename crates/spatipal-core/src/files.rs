@@ -312,13 +312,36 @@ fn shown_by(path: &Path) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// Write `text` whole, by way of a file beside it, so that a file is never half written.
+/// Write `text` whole, by way of a file beside it, so that a file is never half written. **One
+/// written over keeps who may read, write and run it, and a link the file it leads to** (2026-12-27: a
+/// script changed ran no more, a file of the buddy's alone was anyone's to read, and a link became
+/// a file of its own).
 fn write(path: &Path, text: &str) -> Result<(), String> {
+    // (A link to nothing is written over itself: where it leads was not looked at, [`real`].)
+    let over = std::fs::canonicalize(path).ok().filter(|p| p.is_file());
+    let path = over.as_deref().unwrap_or(path);
+    let rights = over.as_deref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.permissions());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let partial = path.with_file_name(format!(".{}.part", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-    std::fs::write(&partial, text).and_then(|_| std::fs::rename(&partial, path)).map_err(|e| {
+    let written = || {
+        // (Never more open than the one it takes the place of, not for a moment.)
+        let _ = std::fs::remove_file(&partial);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, if rights.is_some() { 0o600 } else { 0o666 });
+        let mut file = options.open(&partial)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        if let Some(rights) = rights {
+            // (Where rights are kept: the phone's shared storage has none.)
+            let _ = file.set_permissions(rights);
+        }
+        drop(file);
+        std::fs::rename(&partial, path)
+    };
+    written().map_err(|e: std::io::Error| {
         let _ = std::fs::remove_file(&partial);
         format!("{}: {e}", path.display())
     })
@@ -1681,6 +1704,37 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         let host = home.clone();
         let why = attached_by(&older, "~/Documents/plan.pdf", 30 << 20, false, &move |with: &Value| here_at(with, &host)).unwrap_err();
         assert!(why.contains("older SpatiPal"), "{why}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **A file written over keeps who may read and run it, and a link stays a link** (2026-12-27):
+    /// written beside and put in its place, the new one had the usual rights -- a script changed ran
+    /// no more, a file that was the buddy's alone could be read by anyone on the machine -- and a
+    /// link to a file elsewhere in the home folder became a file of its own, the one it led to as it
+    /// was.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_written_over_keeps_its_rights_and_a_link_stays_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home_of("rights");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for (name, rights) in [("backup.sh", 0o755), ("diary.txt", 0o600)] {
+            std::fs::write(home.join(name), "one two\n").unwrap();
+            std::fs::set_permissions(home.join(name), std::fs::Permissions::from_mode(rights)).unwrap();
+            assert!(ask(&home, "edit_file", json!({"path": name, "old": "one", "new": "1"}), false)["did"].is_string());
+            assert_eq!((mode(&home.join(name)), std::fs::read_to_string(home.join(name)).unwrap().as_str()), (rights, "1 two\n"), "{name}");
+            assert!(ask(&home, "write_file", json!({"path": name, "text": "new"}), false)["did"].is_string());
+            assert_eq!(mode(&home.join(name)), rights, "{name}");
+        }
+        std::fs::create_dir_all(home.join("Dropbox")).unwrap();
+        std::fs::write(home.join("Dropbox/todo.md"), "Buy tea.\n").unwrap();
+        std::os::unix::fs::symlink(home.join("Dropbox/todo.md"), home.join("todo.md")).unwrap();
+        assert!(ask(&home, "edit_file", json!({"path": "todo.md", "old": "tea", "new": "milk"}), false)["did"].is_string());
+        assert_eq!(std::fs::read_to_string(home.join("Dropbox/todo.md")).unwrap(), "Buy milk.\n");
+        assert!(std::fs::symlink_metadata(home.join("todo.md")).unwrap().file_type().is_symlink());
+        // No part is left beside any of them.
+        let left: Vec<String> = [home.clone(), home.join("Dropbox")].iter().flat_map(|d| std::fs::read_dir(d).unwrap().flatten()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".part")).collect();
+        assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
