@@ -415,12 +415,23 @@ fn photos(name: &str, args: &Value, home: &Path, own: &Path, pal: &Path, agreed:
         if !older.is_empty() && !agreed {
             return json!({"held": format!("keeping {shown} as your photo {stem}, in place of the one of that name")});
         }
-        let kept = std::fs::create_dir_all(&folder).and_then(|()| std::fs::read(&from)).and_then(|bytes| {
-            for n in &older {
+        // (The old one goes once the new one is there, whole: deleted first, a full disk left neither.)
+        let new = format!("{stem}.{ext}");
+        let partial = folder.join(format!(".{new}.part"));
+        let kept = std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::read(&from))
+            .and_then(|bytes| std::fs::write(&partial, bytes))
+            .and_then(|()| std::fs::File::open(&partial)?.sync_all())
+            .and_then(|()| std::fs::rename(&partial, folder.join(&new)));
+        match kept {
+            // (Nor the new one by the old one's name, where "Base.png" is "base.png": [`FOLDED`].)
+            Ok(()) => older.iter().filter(|n| **n != new && !(FOLDED && n.eq_ignore_ascii_case(&new))).for_each(|n| {
                 let _ = std::fs::remove_file(folder.join(n));
+            }),
+            Err(_) => {
+                let _ = std::fs::remove_file(&partial);
             }
-            std::fs::write(folder.join(format!("{stem}.{ext}")), bytes)
-        });
+        }
         return match kept {
             Ok(()) => json!({"content": format!("Kept as your own photo: photo:{stem}.{ext}. A picture of yourself is made from it by that name."), "did": format!("kept a photo of itself: {stem}")}),
             Err(e) => json!({"error": format!("it could not be kept: {e}")}),
@@ -1735,6 +1746,22 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         // No part is left beside any of them.
         let left: Vec<String> = [home.clone(), home.join("Dropbox")].iter().flat_map(|d| std::fs::read_dir(d).unwrap().flatten()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".part")).collect();
         assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **The old photo goes when the new one is there** (2026-12-27): it was deleted first, and with
+    /// the disk full -- here, with something in the new one's place -- the buddy had neither.
+    #[test]
+    fn a_photo_that_cannot_be_kept_leaves_the_one_of_its_name() {
+        let home = home_of("photo-full");
+        let photos = home.join(".config/spatiand/apps/assistant/pals/mira/photos");
+        std::fs::create_dir_all(photos.join("base.png")).unwrap();
+        std::fs::write(photos.join("base.png/in-the-way"), b"x").unwrap();
+        std::fs::write(photos.join("base.jpg"), b"\xff\xd8-the-old-one").unwrap();
+        std::fs::write(home.join("new.png"), b"\x89PNG-new").unwrap();
+        let answer = ask(&home, "keep_photo", json!({"name": "base", "path": "new.png"}), true);
+        assert!(answer["error"].is_string(), "{answer}");
+        assert_eq!(std::fs::read(photos.join("base.jpg")).ok().as_deref(), Some(&b"\xff\xd8-the-old-one"[..]), "the old photo is gone");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
