@@ -3902,6 +3902,44 @@ mod tests {
         Chat { id: Chat::of_task(22), ..Default::default() }.forget();
     }
 
+    /// **A task goes by the settings that came, not by how the buddy last asked here** (2026-12-27):
+    /// the model was changed on the device while it was apart from this host, its settings came as
+    /// it linked -- and the task that waited was asked of the model from before, which a host that
+    /// had not been started since still had from their last request.
+    #[test]
+    fn a_task_goes_by_the_settings_that_came_not_by_how_the_buddy_last_asked() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let model = |name: &'static str| {
+            let asked = asked.clone();
+            let mut ai = AiSettings::default();
+            ai.hemera = stand_in(move |_| {
+                asked.lock().unwrap().push(name);
+                vec![(0, "Done.".into())]
+            });
+            ai.models.everyday = "a-small-model".into();
+            ai.models.larger = String::new();
+            ai
+        };
+        let (before, since) = (model("before"), model("since"));
+        // As they last asked here; and what the device brought, kept and said to have come.
+        service.state.lock().unwrap().last = Some((Settings::default(), before, None, String::new()));
+        since.save(&store::shared()).unwrap();
+        service.settings_are_here(0, true);
+        service.do_task(store::Reminder { id: 23, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), ..Default::default() });
+        let began = Instant::now();
+        while service.state.lock().unwrap().answering.is_some() {
+            assert!(began.elapsed() < Duration::from_secs(30), "the task's turn did not end");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let asked = asked.lock().unwrap().clone();
+        let _ = std::fs::remove_file(store::shared().join("ai.json"));
+        Chat { id: Chat::of_task(23), ..Default::default() }.forget();
+        assert!(!asked.is_empty() && asked.iter().all(|of| *of == "since"), "asked of {asked:?}");
+    }
+
     /// **A task that broke off is not begun as if nothing of it had been done** (2026-12-27): hemera
     /// gone after it had done half -- a letter sent, a reminder set --, it was tried again a quarter
     /// of an hour later with no word of that, and did it all a second time.

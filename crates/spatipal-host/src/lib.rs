@@ -392,8 +392,14 @@ impl Minder {
         let attached = if attach {
             let minder = self.clone();
             let number = self.service.attach(move |down| minder.tell(link, down));
-            if self.state.lock().unwrap().devices.get(&link).is_some_and(|d| !d.opening.over) {
+            // (Its settings may all be here before it says hello -- the room links first, its SpatiPal
+            // after: then how the buddy last asked is from before them all the same, and that some
+            // came was told to nobody.)
+            let (to_come, came) = self.state.lock().unwrap().devices.get_mut(&link).map_or((false, false), |d| (!d.opening.over, d.opening.over && std::mem::take(&mut d.opening.changed)));
+            if to_come {
                 self.service.settings_to_come(number);
+            } else if came {
+                self.service.settings_are_here(number, true);
             }
             let mut state = self.state.lock().unwrap();
             match state.devices.get_mut(&link) {
