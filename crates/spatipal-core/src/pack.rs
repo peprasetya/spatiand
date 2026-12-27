@@ -238,6 +238,16 @@ pub fn as_kept(pal: &str) -> Result<Option<(Settings, AiSettings)>, String> {
     Ok(Some((pack.over(&saved), pack.ai_over(&ai))))
 }
 
+/// What the pal chosen as `pal` is called, for the buddy to be told of it: its folder's name where
+/// its files do not say.
+pub fn name_of(pal: &str) -> String {
+    let pal = pal.trim();
+    if pal.is_empty() {
+        return Settings::read().0.name;
+    }
+    std::fs::read(dir_of(pal).join("pal.json")).ok().and_then(|b| serde_json::from_slice::<About>(&b).ok()).map(|about| about.name.trim().to_string()).filter(|name| !name.is_empty()).unwrap_or_else(|| pal.to_string())
+}
+
 /// Whether what is said to the pal chosen as `pal` is kept out of the log ([`About::private`]): the
 /// built-in one's is not; one whose `pal.json` cannot be read is taken to be private.
 pub fn is_private(pal: &str) -> bool {

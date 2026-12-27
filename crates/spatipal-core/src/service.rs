@@ -1059,6 +1059,20 @@ impl Service {
                     }
                     return;
                 }
+                // **The answer to what another pal asked is not this one's** (2026-12-27): its question went
+                // into this one's chat as its own words, and to its model. Nothing is asked, the buddy is told
+                // whose it is, and it waits on -- shown again, for when that pal is open.
+                if let Some(id) = answers {
+                    let whose = store::waiting().into_iter().find(|w| w.id == id).and_then(|w| state.kept(&w.chat)).map(|c| c.pal).filter(|pal| pal.trim() != settings.pal.trim());
+                    if let Some(whose) = whose {
+                        log::info!("pal: an answer from {from} to a question of another pal's: not asked, and it waits on");
+                        let name = crate::pack::name_of(&whose);
+                        state.release(link, tag);
+                        state.reply(link, format!("{name} asked that: answer it with {name} chosen in SpatiPal's settings."));
+                        state.tell(link, Down::Waiting { items: store::waiting() });
+                        return;
+                    }
+                }
                 // The services' setup changed on another host since: this turn has what is
                 // open, the next what is opened now.
                 if !cfg!(test) && crate::mcp::stale() {
@@ -3971,5 +3985,45 @@ mod tests {
         for id in [task.id, 90] {
             Chat { id: Chat::of_task(id), ..Default::default() }.forget();
         }
+    }
+
+    /// **What one pal asked is not answered to another** (2026-12-27): a question of Mira's that had
+    /// waited, answered while Juno was open, went into Juno's chat as her own words, and to her model.
+    #[test]
+    fn the_answer_to_a_question_of_another_pals_is_not_given_to_this_one() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let (server, heard) = stand_in_replies(|_| Reply::Events(vec![(0, words("Fine."))]));
+        let mira = format!("made-up-asker-{}", std::process::id());
+        std::fs::create_dir_all(crate::pack::dir_of(&mira)).unwrap();
+        std::fs::write(crate::pack::dir_of(&mira).join("pal.json"), "{\"name\": \"Mira\"}").unwrap();
+        let hers = Chat { pal: mira.clone(), ..Chat::new() };
+        hers.save().unwrap();
+        let id = store::wait_for_buddy(store::Waiting { kind: "question".into(), text: "Shall I answer the bank?".into(), chat: hers.id.clone(), ..Default::default() }).unwrap();
+        let deck = Device::attach(&service, "deck");
+        let answer = |pal: &str, chat: &Chat| {
+            let Up::Ask(mut asked) = ask(4, chat, "yes, tell them", &server) else { unreachable!() };
+            asked.settings.pal = pal.into();
+            asked.answers = Some(id);
+            Up::Ask(asked)
+        };
+        let his = Chat::new();
+        service.heard(deck.link, answer("", &his));
+        // Nothing asked; told whose it is, and it waits on.
+        assert_eq!(deck.done(), "");
+        let line = deck.until(|d| match d {
+            Down::Reply { line } => Some(line.clone()),
+            _ => None,
+        });
+        assert!(line.contains("Mira"), "{line}");
+        assert!(heard.lock().unwrap().iter().all(|h| h.body.is_empty()) && Chat::load(&his.id).is_none());
+        assert_eq!(store::waiting().len(), 1);
+        // With her, it is answered.
+        service.heard(deck.link, answer(&mira, &hers));
+        assert_eq!(deck.done(), "Fine.");
+        assert!(heard.lock().unwrap().iter().any(|h| h.body.contains("Shall I answer the bank?")) && store::waiting().is_empty());
+        let _ = std::fs::remove_dir_all(crate::pack::dir_of(&mira));
+        hers.forget();
     }
 }
