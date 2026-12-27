@@ -518,10 +518,15 @@ impl Sync {
     /// **When a file that is gone went, at the latest**: when the folder that it was in last changed -- the nearest that is
     /// still there --, and not when that is noticed, which is when a link next opens. A chat deleted on a phone with
     /// no link, and gone on with on a Deck an hour later, was deleted there too once the phone was back.
+    ///
+    /// The folder's time is that of its *last* change, which a chat begun there afterwards is as well: where the folder is
+    /// watched, it is known when each went ([`watched::Watched::went`]). While no program was there to watch, the folder's
+    /// time is all there is.
     fn gone_since(&self, path: &str) -> u64 {
         let file = self.shared.join(path);
         let folder = file.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.shared)).find_map(|folder| std::fs::metadata(folder).ok());
-        folder.map_or(u64::MAX, |meta| changed_ms(&meta)).min(now_ms())
+        let told = self.watched.as_ref().and_then(|watched| watched.went(Path::new(path)));
+        folder.map_or(u64::MAX, |meta| changed_ms(&meta)).min(now_ms()).min(told.unwrap_or(u64::MAX))
     }
 
     /// What is here, deletions included: noticing, first, what has gone since last looked.
@@ -2794,6 +2799,38 @@ pub(crate) mod tests {
             tick(&mut x, &mut y);
             for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
                 assert_eq!(text_of(dir, chat).as_deref(), last, "{n}, {end}: what was done last is lost");
+            }
+        }
+    }
+
+    /// **A deletion is as old as it is, though something else in its folder was changed after it**: the time of the folder is
+    /// that of its last change, and a chat deleted with no link, before another was begun, was deleted that late.
+    #[test]
+    fn a_file_deleted_before_its_folder_changed_again_is_kept_as_it_was_changed_elsewhere() {
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(400));
+        for whole_folder in [false, true] {
+            let name = format!("folder-later-{whole_folder}");
+            let dir_a = Dir::fresh("spatiand-sync", &format!("{name}-a"));
+            let mut a = Sync::open_with(dir_a.join("apps"), dir_a.join("local"), true);
+            let (mut b, dir_b) = end(&format!("{name}-b"));
+            let (gone, also) = ("assistant/pals/her/chat.json", "assistant/pals/her/also.json");
+            for path in [gone, also, "ai.json", "spatireel.json"] {
+                write_at(&dir_a, path, "one", now_ms() - 60_000);
+            }
+            converse(&mut a, &mut b);
+            pause();
+            // With no link: deleted here, gone on with there, and then something else is made here beside it.
+            let pals = dir_a.join("apps/assistant/pals");
+            if whole_folder { std::fs::rename(pals.join("her"), dir_a.join("away")).unwrap() } else { std::fs::remove_file(dir_a.join("apps").join(gone)).unwrap() }
+            pause();
+            write_at(&dir_b, gone, "one, two", now_ms());
+            pause();
+            std::fs::write(if whole_folder { pals.join("new.json") } else { pals.join("her/new.json") }, "new").unwrap();
+            pause();
+            converse(&mut a, &mut b);
+            for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
+                assert_eq!(text_of(dir, gone).as_deref(), Some("one, two"), "{end}: the later change is lost");
+                assert_eq!(text_of(dir, also).as_deref(), if whole_folder { None } else { Some("one") }, "{end}");
             }
         }
     }

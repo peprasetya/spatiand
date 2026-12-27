@@ -17,6 +17,7 @@
 //! file opened or read. A watch that has lost track -- events lost, the folder itself removed or
 //! moved away -- says so ([`Watched::lost`]) and is made again by the next to ask.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -35,6 +36,8 @@ struct Counts {
     /// Changes in the roster's folder (`roster/`), or of it, counted; told to those waiting.
     roster: Mutex<u64>,
     roster_changed: Condvar,
+    /// What went while it was watched, by its path in the folder, and when it was told of that.
+    went: Mutex<BTreeMap<PathBuf, u64>>,
     /// Nothing more is told by this watch.
     lost: AtomicBool,
 }
@@ -43,6 +46,20 @@ impl Counts {
     fn roster_changed(&self) {
         *self.roster.lock().unwrap() += 1;
         self.roster_changed.notify_all();
+    }
+
+    /// Something was told of `path` (`rel` in the folder): it is gone now, or is there.
+    fn went_or_came(&self, path: &Path, rel: &Path) {
+        if rel.file_name().is_some_and(|name| crate::ignored(&name.to_string_lossy())) {
+            return;
+        }
+        let gone = std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let mut went = self.went.lock().unwrap();
+        if gone {
+            went.insert(rel.to_path_buf(), crate::now_ms());
+        } else {
+            went.remove(rel);
+        }
     }
 
     fn lose(&self) {
@@ -63,6 +80,12 @@ impl Watched {
     /// in the folder has changed since.
     pub(crate) fn changes(&self) -> u64 {
         self.counts.any.load(Ordering::SeqCst)
+    }
+
+    /// When this file went, or the folder that it was in, if that was while it was watched.
+    pub(crate) fn went(&self, path: &Path) -> Option<u64> {
+        let went = self.counts.went.lock().unwrap();
+        path.ancestors().find_map(|gone| went.get(gone).copied())
     }
 
     /// How many changes there have been in the roster's folder.
@@ -161,6 +184,7 @@ fn watch(folder: &Path) -> Option<Watched> {
             // The watch saying it lost track of what changed ("rescan": events dropped; FSEvents
             // names an ancestor of the folder, inotify nothing): everything is looked at again.
             Ok(event) if event.need_rescan() || event.paths.is_empty() => {
+                told.went.lock().unwrap().clear();
                 told.any.fetch_add(1, Ordering::SeqCst);
                 told.roster_changed();
                 tell(&of, None);
@@ -172,6 +196,14 @@ fn watch(folder: &Path) -> Option<Watched> {
                     told.lose();
                     tell(&of, None);
                     return;
+                }
+                // (Before it is counted: whoever looks because of the count finds when it went.)
+                if !matches!(event.kind, notify::EventKind::Access(_)) {
+                    for path in &event.paths {
+                        if let Some(rel) = roots.iter().find_map(|root| path.strip_prefix(root).ok()) {
+                            told.went_or_came(path, rel);
+                        }
+                    }
                 }
                 told.any.fetch_add(1, Ordering::SeqCst);
                 if event.paths.iter().any(|p| rosters.iter().any(|r| p.starts_with(r))) {
