@@ -1103,7 +1103,9 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             // done and nothing held -- the turn ended in silence, and the buddy waited for an answer
             // that was over. Asked once more -- not where it thought until its words ran out, which it
             // would do again -- and then said. (A task and the window's own turns may have nothing to say.)
-            if said.text.trim().is_empty() && said.did.is_empty() && held.is_empty() && !own_turn(turn) {
+            // After the buddy's yes, what was done on it is the turn's, and "Done." is then said for it.
+            let did_nothing = said.did.len() == agreed.map_or(0, |a| a.did.len());
+            if said.text.trim().is_empty() && did_nothing && held.is_empty() && !own_turn(turn) {
                 if !asked_again && !bare && answer.finish != "length" {
                     log::info!("brain: {model} wrote nothing: asked once more");
                     asked_again = true;
@@ -6688,5 +6690,22 @@ pub(crate) mod turns {
             assert_eq!(until_done(&told).1, format!("{words}...\n\n{more}"));
             assert!(voice.lately_said().ends_with(more), "{}", voice.lately_said());
         }
+    }
+
+    /// **After a yes, an answer of nothing is "Done."** (2026-12-27), as it is with no model to go on:
+    /// what was agreed to was done, and nobody said so.
+    #[test]
+    fn after_a_yes_a_model_that_writes_nothing_leaves_what_was_done_said() {
+        let (server, _) = scripted(vec![(AGREED_HERE, json!([])), ("Not done yet: closing", json!("Shall I close it?")), ("Close the terminal", json!([["window", {"action": "close"}]]))]);
+        let (room, asked) = noting_room(|_| None);
+        let (tell, told) = channel();
+        let voice = Voice::noted();
+        let brain = Brain::start(room, voice.clone(), tell);
+        let first = brain.ask(turn("Close the terminal.", &server)).unwrap();
+        assert!(held_and_done(&told, first).0.is_some());
+        let yes = brain.ask(Turn { may_agree: true, ..turn("yes", &server) }).unwrap();
+        assert_eq!(held_and_done(&told, yes).1, "Done.");
+        assert!(voice.lately_said().ends_with("Done."));
+        assert_eq!(asked.lock().unwrap().iter().filter(|a| a["do"] == "close").count(), 1);
     }
 }
