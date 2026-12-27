@@ -171,14 +171,7 @@ fn serve_one(mut stream: UnixStream, service: Arc<Service>) {
             }
             Err(refusal) => refusal,
         };
-        let json = match serde_json::to_vec(&reply) {
-            Ok(json) => Zeroizing::new(json),
-            Err(e) => {
-                let failed = Reply::err(reply.id, Refusal::new(Code::Failed, format!("could not write the answer: {e}")));
-                Zeroizing::new(serde_json::to_vec(&failed).unwrap_or_default())
-            }
-        };
-        if wire::write_frame(&mut stream, &json).is_err() {
+        if wire::write_frame(&mut stream, &reply.to_json()).is_err() {
             break;
         }
     }

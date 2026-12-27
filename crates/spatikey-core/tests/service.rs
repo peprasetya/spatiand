@@ -1140,6 +1140,26 @@ fn the_socket_answers_this_user_and_names_the_program() {
 
 // ---- what needs site, totp and webauthn ----
 
+/// An answer larger than a message may be -- the list of a vault of some two thousand entries -- is
+/// refused in words, on a connection that goes on; it was a connection that ended, and a second
+/// finger asked for as SpatiKey's window tried again.
+#[test]
+fn an_answer_too_large_to_send_is_said() {
+    let place = Place::new("large");
+    let (service, _guard, key) = ready(&place);
+    let vault = Vault::open(&place.shared(), &place.local()).unwrap();
+    for n in 0..12 {
+        vault.write(&key, &mut login(&"x".repeat(50_000), "example.com", &format!("somebody{n}"), "pw"), SHORT).unwrap();
+    }
+    let path = place.root.join("run").join("spatikey.sock");
+    socket::serve(&path, service).unwrap();
+    let mut client = Client::connect_to(&path, "SpatiKey").unwrap();
+    let refusal = client.try_ask(Request::Open).expect("the connection stays").expect_err("too large");
+    assert!(refusal.code == Code::Failed && refusal.message.contains("too large"), "{refusal}");
+    let status: StatusAnswer = client.ask_as(Request::Status).unwrap();
+    assert!(status.vault);
+}
+
 /// The passkey signature checks out with the public key the page was given: ES256 over
 /// authenticator data and the client data hash.
 fn verify_es256(public_key: &str, authenticator_data: &str, client_data_hash: &[u8], signature: &str) -> bool {

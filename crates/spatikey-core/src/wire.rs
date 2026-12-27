@@ -707,6 +707,19 @@ impl Reply {
         Reply { id, ok: None, err: Some(refusal) }
     }
 
+    /// The answer as it is sent. One that cannot be written, or is larger than a message may be
+    /// ([`MAX_MESSAGE`]), goes as a refusal that says so, for the asker to be told rather than left
+    /// with a connection that ended -- and asking for a second finger to end it again.
+    pub fn to_json(&self) -> zeroize::Zeroizing<Vec<u8>> {
+        let why = match serde_json::to_vec(self).map(zeroize::Zeroizing::new) {
+            Ok(json) if json.len() <= MAX_MESSAGE => return json,
+            Ok(json) => format!("the answer is too large to send: {} KiB, and the most is {}", json.len().div_ceil(1024), MAX_MESSAGE / 1024),
+            Err(e) => format!("could not write the answer: {e}"),
+        };
+        let refused = Reply::err(self.id, Refusal::new(Code::Failed, why));
+        zeroize::Zeroizing::new(serde_json::to_vec(&refused).unwrap_or_default())
+    }
+
     /// The answer, or the refusal.
     pub fn into_result(self) -> Result<Value, Refusal> {
         match (self.ok, self.err) {

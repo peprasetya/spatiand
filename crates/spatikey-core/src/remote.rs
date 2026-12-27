@@ -688,11 +688,7 @@ impl Mac {
         };
         let reply = self.answer(&connection, conn, fp, &pairing, bytes).await;
         let mut framed = Zeroizing::new(Vec::new());
-        let written = serde_json::to_vec(&reply)
-            .map(Zeroizing::new)
-            .map_err(|e| e.to_string())
-            .and_then(|json| wire::write_frame(&mut *framed, &json).map_err(|e| e.to_string()));
-        if let Err(e) = written {
+        if let Err(e) = wire::write_frame(&mut *framed, &reply.to_json()) {
             log::warn!("could not write an answer for {}: {e}", fp.short());
             return;
         }
