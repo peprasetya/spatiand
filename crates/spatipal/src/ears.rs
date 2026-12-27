@@ -145,6 +145,8 @@ pub struct Conversation {
     mic_back: AtomicU64,
     /// Something said to it is being answered, and not yet heard ([`Conversation::set_answering`]).
     answering: AtomicBool,
+    /// Its name alone was said last, and nothing taken since ([`Conversation::called`]).
+    called: AtomicBool,
 }
 
 impl Conversation {
@@ -162,6 +164,7 @@ impl Conversation {
             mic_taken: AtomicU64::new(0),
             mic_back: AtomicU64::new(0),
             answering: AtomicBool::new(false),
+            called: AtomicBool::new(false),
         }
     }
 
@@ -278,9 +281,18 @@ impl Conversation {
     /// It was called by its name: a conversation begun afresh, in which what is said next
     /// needs no name.
     pub fn named(&self) {
+        self.called.store(false, Ordering::Relaxed);
         self.followed.store(false, Ordering::Relaxed);
         self.by_voice.store(true, Ordering::Relaxed);
         self.touch();
+    }
+
+    /// It was called by its name alone, and answers "Yes?": **what is said next is for it, though
+    /// it is still answering** something said before (2026-12-27: that was let go, as talk while it
+    /// is being answered -- "Spati?" "Yes?" "Never mind, open the browser", and nothing).
+    pub fn called(&self) {
+        self.named();
+        self.called.store(true, Ordering::Relaxed);
     }
 
     /// It was asked something typed: what is said aloud after needs its name.
@@ -292,6 +304,7 @@ impl Conversation {
 
     /// Something said without its name was taken as part of the conversation.
     pub fn followed_up(&self) {
+        self.called.store(false, Ordering::Relaxed);
         self.followed.store(true, Ordering::Relaxed);
         self.touch();
     }
@@ -311,9 +324,12 @@ impl Conversation {
         if self.muted.load(Ordering::Relaxed) && self.followed.load(Ordering::Relaxed) {
             return None;
         }
-        // Being answered, and the answer not yet heard: what is said now is not its follow-up.
+        // Being answered, and the answer not yet heard: what is said now is not its follow-up --
+        // but called since, for as long after its name as a follow-up may come (not after its
+        // voice's quiet: the thinking tone moves that on).
         if self.answering() && !voice.speaking() {
-            return None;
+            let at = self.at.load(Ordering::Relaxed);
+            return self.called.load(Ordering::Relaxed).then(|| self.epoch + Duration::from_millis(at) + FOLLOW_UP);
         }
         self.window_end(voice)
     }
@@ -896,6 +912,7 @@ impl Judge {
             return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
         };
         match (by_name, in_conversation) {
+            (true, _) if meant == Heard::Called => self.conversation.called(),
             (true, _) => self.conversation.named(),
             // A reply is the window's to take or not: it touches the conversation if it does.
             _ if matches!(meant, Heard::Reply { .. }) => {}
@@ -2310,6 +2327,33 @@ mod tests {
         // Off again: the name.
         c.hear_all(false);
         assert_eq!(taken("and louder again", "Pixel", c.open_until(&voice).is_some(), c.hears_all()), None);
+    }
+
+    /// **Called by its name while it thinks, what is said next is for it** (2026-12-27): it answers
+    /// "Yes?", and the request that followed was let go as talk while it is being answered.
+    #[test]
+    fn called_by_its_name_while_it_thinks_what_is_said_next_needs_no_name() {
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let conversation = Arc::new(Conversation::new());
+        let (mut judge, told) = judge_of(&conversation, voice);
+        let mut say = |text: &str| {
+            let now = Instant::now();
+            assert!(judge.judge(Ok((text.to_string(), 0.9)), now, now, 2.0, false));
+            told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect::<Vec<_>>()
+        };
+        assert!(matches!(say("Spati, write me a long story").as_slice(), [Heard::Asked { .. }]));
+        conversation.set_answering(true);
+        assert_eq!(say("yeah I will send it to you later"), [Heard::LetGo], "a word to a colleague");
+        assert_eq!(say("Spati?"), [Heard::Called]);
+        conversation.set_answering(true);
+        assert!(matches!(say("never mind the story, open the browser").as_slice(), [Heard::Asked { text, .. }] if text == "never mind the story, open the browser"), "said to it, called by its name");
+        // That was what it was called for: talk after it is not for it, while that is answered.
+        conversation.set_answering(true);
+        assert_eq!(say("yeah I will send it to you later"), [Heard::LetGo], "a word to a colleague, after");
+        // Nor after its name with a request, which is what it answers then.
+        assert!(matches!(say("Spati, and the window too").as_slice(), [Heard::Asked { .. }]));
+        assert_eq!(say("yeah I will send it to you later"), [Heard::LetGo]);
     }
 
     /// What the speech engine writes of recordings, cut as the ears cut a microphone, given the
