@@ -609,6 +609,9 @@ fn not_set_answer() -> Said {
     Said { role: "assistant".into(), text: format!("I can't answer yet: {}.", spatiand_voice::hemera::NOT_SET), at: crate::store::now(), ..Default::default() }
 }
 
+/// What the buddy is told where an answer ran out of the length it may have, in English and in
+/// Indonesian.
+const CUT_WORDS: [&str; 2] = ["That is as much as I can say at once: say \"go on\" for the rest.", "Sampai di sini dulu untuk sekali jawab: bilang \"lanjut\" untuk sisanya."];
 /// The turn's trouble when the model wrote nothing at all, asked twice.
 const NO_WORDS: &str = "No answer came: the model wrote nothing. Ask again.";
 /// The turn's trouble when its answering ended with a fault.
@@ -1107,6 +1110,16 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
                     continue;
                 }
                 return Err(NO_WORDS.to_string());
+            }
+            // **Words cut by the answer's length say so** (2026-12-27): they ended in the middle of a
+            // sentence as if that were all.
+            if answer.finish == "length" && !answer.text.trim().is_empty() && !task {
+                log::info!("brain: {model}'s answer was cut off by its length: said so");
+                let more = CUT_WORDS[usize::from(asked_in_indonesian(&answer.text))];
+                let line = format!("...\n\n{more}");
+                say(Told::Text(line.clone()));
+                said.text.push_str(&line);
+                voice.say(more);
             }
             // **Ended in words, with the turn's tools**: what the next turn goes on from is this
             // request and the words as they came ([`Tape`]). Not words after calls that were not
@@ -6659,5 +6672,21 @@ pub(crate) mod turns {
         was_stopped.recv_timeout(Duration::from_secs(10)).expect("nothing was typed");
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(asked.lock().unwrap().iter().filter(|a| a["do"] == "type").count(), 1);
+    }
+
+    /// **An answer that ran out of its length says so** (2026-12-27): it ended in the middle of a
+    /// sentence, as if that were all of it -- the server says why it stopped, and only a call cut so
+    /// was told of.
+    #[test]
+    fn words_cut_by_the_answers_length_say_that_there_is_more() {
+        for (words, more) in [("The robot went down to the", CUT_WORDS[0]), ("Robot kecil itu pergi ke tepi laut yang", CUT_WORDS[1])] {
+            let server = stand_in_events(move |_| vec![(0, json!({"choices": [{"delta": {"content": words}}]})), (0, json!({"choices": [{"delta": {}, "finish_reason": "length"}]}))]);
+            let (tell, told) = channel();
+            let voice = Voice::noted();
+            let brain = Brain::start(no_room(), voice.clone(), tell);
+            brain.ask(turn("tell me a story", &server)).unwrap();
+            assert_eq!(until_done(&told).1, format!("{words}...\n\n{more}"));
+            assert!(voice.lately_said().ends_with(more), "{}", voice.lately_said());
+        }
     }
 }
