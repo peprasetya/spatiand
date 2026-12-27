@@ -833,6 +833,9 @@ impl Sync {
             }
             let file = std::fs::OpenOptions::new().write(true).open(&scratch)?;
             file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(modified_ms))?;
+            // On the disk before it has its name: with the power gone a moment later, the name and the time were there
+            // and what is in it was not.
+            file.sync_all()?;
             drop(file);
             std::fs::rename(&scratch, &full)
         })();
@@ -1067,6 +1070,8 @@ impl Sync {
                     // The other end's time, so that it is the same version here.
                     let file = std::fs::OpenOptions::new().write(true).open(&scratch)?;
                     file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(modified_ms))?;
+                    // (On the disk before it has its name, as in `take_part`.)
+                    file.sync_all()?;
                     drop(file);
                     std::fs::rename(&scratch, &full)
                 });
@@ -1195,14 +1200,18 @@ impl Sync {
     }
 }
 
-/// Whether `a` is a newer version than `b`: later, or at the same moment the larger hash, so
-/// that both ends make the same choice.
 fn hash_matches(bytes: &[u8], h: u64) -> bool {
     hash(bytes) == h
 }
 
+/// Whether `a` is a newer version than `b`: later, or at the same moment the larger hash, so
+/// that both ends make the same choice.
+///
+/// **At the same moment, a file with nothing in it is not the newer of the two**: it is what a machine that lost its power
+/// has of the one that it was writing, by its name and time, and by its hash it was the newer four times in five.
 fn newer(a: &ConfigFile, b: &ConfigFile) -> bool {
-    (a.modified_ms, a.hash) > (b.modified_ms, b.hash)
+    let version = |f: &ConfigFile| (f.modified_ms, f.deleted || f.hash != hash(b""), f.hash);
+    version(a) > version(b)
 }
 
 #[cfg(test)]
@@ -2624,6 +2633,22 @@ pub(crate) mod tests {
             tick(&mut x, &mut y);
             tick(&mut x, &mut y);
             assert_eq!(text_of(&dir_b, &format!("new-{n}.json")).as_deref(), Some("new"), "after the next change {}", if at_b { "there" } else { "here" });
+        }
+    }
+
+    /// **A file emptied by a machine that lost its power does not empty the other's**.
+    #[test]
+    fn a_file_left_empty_with_the_time_of_the_whole_one_is_not_the_newer() {
+        for text in ["one", "two", "three", "four", "five", "six"] {
+            let (mut a, dir_a) = end("emptied-a");
+            let (mut b, dir_b) = end("emptied-b");
+            let at = now_ms() - 60_000;
+            write_at(&dir_a, "storage/remotes.conf", text, at);
+            write_at(&dir_b, "storage/remotes.conf", "", at);
+            converse(&mut a, &mut b);
+            for (end, dir) in [("the whole", &dir_a), ("the emptied", &dir_b)] {
+                assert_eq!(text_of(dir, "storage/remotes.conf").as_deref(), Some(text), "{end} one");
+            }
         }
     }
 }
