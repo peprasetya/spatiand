@@ -19,6 +19,12 @@ pub struct Local {
     storage: OnceLock<Storage>,
 }
 
+/// A remote's film, `remote:path`: not an address of any kind, whose scheme (`rtsp:`) is no
+/// remote's name.
+fn remote_place(text: &str) -> Option<(String, String)> {
+    spatiand_storage::virtual_place(text).filter(|_| !text.contains("://"))
+}
+
 impl Local {
     pub fn new(top: PathBuf) -> Local {
         Local { top, label: spatiand_app::ui::look::this_device().to_string(), storage: OnceLock::new() }
@@ -34,14 +40,15 @@ impl Local {
             return Local::item(path);
         }
         let text = path.to_string_lossy().into_owned();
-        if let Some((_, inside)) = spatiand_storage::virtual_place(&text).filter(|(_, inside)| !inside.is_empty()) {
+        if let Some((_, inside)) = remote_place(&text).filter(|(_, inside)| !inside.is_empty()) {
             let name = inside.rsplit('/').next().unwrap_or(&inside).to_string();
             return Item { key: text, title: library::title(&name), name, path: None, ..Item::default() };
         }
         // Named by the last name of its path, its escapes undone and without its query: by
         // the address's last part as a file's name, "My%20Film%203D%20HSBS" was the film's title
-        // and what its layout was read from, and nothing it says was found in it.
-        let name = spatiand_media::named(&text).unwrap_or_else(|| text.clone());
+        // and what its layout was read from, and nothing it says was found in it. One with no name
+        // in it, by its server, without what lets in: the name is shown and logged.
+        let name = spatiand_media::named(&text).unwrap_or_else(|| spatiand_media::shown(&text));
         Item { key: text, title: library::title(&name), name, path: None, ..Item::default() }
     }
 
@@ -105,7 +112,7 @@ impl Source for Local {
     fn play(&self, item: &Item) -> Result<Play, String> {
         // A remote's film: by the storage service's address of it, asked for now.
         if item.path.is_none() {
-            if let Some((remote, inside)) = spatiand_storage::virtual_place(&item.key) {
+            if let Some((remote, inside)) = remote_place(&item.key) {
                 return Ok(Play { url: self.storage()?.url(&remote, &inside), options: Vec::new(), path: None });
             }
         }
@@ -159,6 +166,19 @@ mod tests {
 #[cfg(test)]
 mod asked_tests {
     use super::*;
+
+    /// An address with no name in it -- a camera's, a stream at a server's root -- is called by
+    /// its server, without the password or the key in it: its title is on the window, in the log
+    /// and in what the assistant is told.
+    #[test]
+    fn a_nameless_address_is_called_by_its_server_and_not_by_its_password() {
+        for (given, title) in [("rtsp://ann:s3cret@192.168.1.9:554", "rtsp://192.168.1.9:554"), ("http://127.0.0.1:8200/?token=s3cret", "http://127.0.0.1:8200/"), ("rtsp://ann:s3cret@192.168.1.9/", "rtsp://192.168.1.9/")] {
+            let item = Local::asked(Path::new(given));
+            assert_eq!((item.title.as_str(), item.name.as_str()), (title, title));
+            // Played by the whole of it, all the same.
+            assert_eq!(Local::new(std::env::temp_dir()).play(&item).unwrap().url, given);
+        }
+    }
 
     /// A remote's film, as SpatiShelf hands it over: named by its path, and played from the
     /// storage service's address of it, asked for only then -- the token is in that address and
