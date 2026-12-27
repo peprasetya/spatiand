@@ -469,7 +469,7 @@ impl Sync {
 
     /// What is here, deletions included: noticing, first, what has gone since last looked.
     pub fn manifest(&mut self) -> Vec<ConfigFile> {
-        let (found, unsure) = self.scan();
+        let (mut found, unsure) = self.scan();
         let mut changed = false;
         // Only what is certainly gone is a deletion: a deletion is passed to every machine.
         let is_unsure = |path: &str| {
@@ -496,9 +496,21 @@ impl Sync {
             }
         }
         self.went.retain(|path, _| self.state.known.contains(path) && !self.state.deleted.contains_key(path) && !found.contains_key(path));
-        for back in found.keys() {
-            if self.state.deleted.remove(back).is_some() {
+        for (back, version) in found.iter_mut() {
+            if let Some(at) = self.state.deleted.remove(back) {
                 changed = true;
+                // **Here again since it was deleted, with the time that it had before**: a folder renamed and
+                // renamed back, a file taken out of the trash. It is newer than its deletion, and dated so: every other
+                // end remembers the deletion, and by the older time it was deleted here again.
+                if version.0 < at {
+                    if let Some(now) = date_after(&self.shared.join(back), at) {
+                        version.0 = now;
+                        if let Some(known) = self.hashes.get_mut(back) {
+                            known.1 = now;
+                        }
+                        self.looked = None;
+                    }
+                }
             }
             if self.state.held_gone.remove(back) {
                 changed = true;
@@ -961,8 +973,9 @@ impl Sync {
                 // Newer there: a deletion is taken at once, a file asked for.
                 Some(m) if newer(f, m) => {
                     if f.deleted {
-                        self.delete(&f.path, f.modified_ms);
-                        self.agreed.push(f.clone());
+                        if self.delete(&f.path, f.modified_ms) {
+                            self.agreed.push(f.clone());
+                        }
                     } else {
                         want.push(f.path.clone());
                     }
@@ -1005,8 +1018,9 @@ impl Sync {
         }
         match bytes {
             None => {
-                self.delete(&path, modified_ms);
-                self.agreed.push(incoming);
+                if self.delete(&path, modified_ms) {
+                    self.agreed.push(incoming);
+                }
             }
             Some(bytes) => {
                 if bytes.len() as u64 > LARGEST {
@@ -1116,11 +1130,9 @@ impl Sync {
                 let _ = std::fs::create_dir_all(parent);
             }
             if std::fs::copy(self.bin.join(&k.name), &full).is_ok() {
-                // A copy may keep the old time, which the deletion would beat.
-                if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&full) {
-                    let _ = file.set_modified(SystemTime::now());
-                }
-                self.state.deleted.remove(&k.path);
+                // A copy may keep the old time, which the deletion would beat; as would one by a clock ahead of this one.
+                let deleted = self.state.deleted.remove(&k.path).unwrap_or(0);
+                let _ = date_after(&full, deleted.max(now_ms()));
                 self.state.known.insert(k.path.clone());
                 back += 1;
             }
@@ -1131,7 +1143,9 @@ impl Sync {
         back
     }
 
-    fn delete(&mut self, path: &str, at: u64) {
+    /// The other end's deletion, made here. Whether it could be: a file that stays, in a folder that may not be written
+    /// in, is not remembered as deleted -- the next look would find it here again, for one that somebody put back.
+    fn delete(&mut self, path: &str, at: u64) -> bool {
         if let Some(rel) = safe(path) {
             let file = self.shared.join(rel);
             if file.is_file() {
@@ -1139,7 +1153,10 @@ impl Sync {
                     Ok(()) => log::info!("settings: {path} was deleted at the other end; a copy is in the bin"),
                     Err(e) => {
                         log::warn!("settings: {path} was deleted at the other end, and could not be kept: {e}");
-                        let _ = std::fs::remove_file(&file);
+                        if std::fs::remove_file(&file).is_err() && file.is_file() {
+                            self.unsettled.push(path.to_string());
+                            return false;
+                        }
                     }
                 }
             }
@@ -1147,6 +1164,7 @@ impl Sync {
             self.state.deleted.insert(path.to_string(), at);
             self.save_state();
         }
+        true
     }
 }
 
@@ -2402,5 +2420,57 @@ pub(crate) mod tests {
         for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
             assert_eq!(text_of(dir, "assistant/chats/c.json"), None, "{end}: it came back");
         }
+    }
+
+    /// **A folder renamed, and renamed back, is there at every end**.
+    #[test]
+    fn a_folder_renamed_and_renamed_back_is_kept() {
+        let (mut a, dir_a) = end("renamed-a");
+        let (mut b, dir_b) = end("renamed-b");
+        write_at(&dir_a, "assistant/pals/her/pal.json", "her", now_ms() - 60_000);
+        write_at(&dir_a, "ai.json", "{}", now_ms() - 60_000);
+        let mut x = At { sync: &mut a, link: Some(1), old: false };
+        let mut y = At { sync: &mut b, link: Some(1), old: false };
+        open(&mut x, &mut y);
+        let pals = dir_a.join("apps/assistant/pals");
+        std::fs::rename(pals.join("her"), pals.join("she")).unwrap();
+        tick(&mut x, &mut y);
+        assert_eq!((text_of(&dir_b, "assistant/pals/her/pal.json"), text_of(&dir_b, "assistant/pals/she/pal.json").as_deref()), (None, Some("her")));
+        std::fs::rename(pals.join("she"), pals.join("her")).unwrap();
+        tick(&mut x, &mut y);
+        tick(&mut x, &mut y);
+        for (end, dir) in [("here", &dir_a), ("there", &dir_b)] {
+            assert_eq!(text_of(dir, "assistant/pals/her/pal.json").as_deref(), Some("her"), "{end}: deleted by the name it had before");
+            assert_eq!(text_of(dir, "assistant/pals/she/pal.json"), None, "{end}");
+        }
+    }
+
+    /// **A deletion that could not be made here is made with the next change**, and does not bring the file back
+    /// at the other end.
+    #[test]
+    fn a_deletion_that_could_not_be_made_is_made_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (mut a, dir_a) = end("undeleted-a");
+        let (mut b, dir_b) = end("undeleted-b");
+        write_at(&dir_a, "assistant/chats/c.json", "one", now_ms() - 60_000);
+        write_at(&dir_a, "ai.json", "{}", now_ms() - 60_000);
+        let mut x = At { sync: &mut a, link: Some(1), old: false };
+        let mut y = At { sync: &mut b, link: Some(1), old: false };
+        open(&mut x, &mut y);
+        let chats = dir_b.join("apps/assistant/chats");
+        mode(&chats, 0o500);
+        if std::fs::write(chats.join("probe"), b"").is_ok() {
+            eprintln!("(run as a user who writes where it may not: not tried)");
+            return;
+        }
+        std::fs::remove_file(dir_a.join("apps/assistant/chats/c.json")).unwrap();
+        tick(&mut x, &mut y);
+        tick(&mut x, &mut y);
+        mode(&chats, 0o700);
+        assert_eq!(text_of(&dir_a, "assistant/chats/c.json"), None, "the deletion was undone");
+        write_at(&dir_a, "ai.json", "{ }", now_ms() - 30_000);
+        tick(&mut x, &mut y);
+        assert_eq!((text_of(&dir_a, "assistant/chats/c.json"), text_of(&dir_b, "assistant/chats/c.json")), (None, None));
     }
 }
