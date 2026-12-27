@@ -272,6 +272,13 @@ pub fn find(bytes: &[u8]) -> Found {
     Found::None
 }
 
+/// Whether a JPEG has a film after its picture, as a phone's motion photo has: an MP4 begins there
+/// (its `ftyp` box, of a brand that films have).
+pub fn film(bytes: &[u8]) -> bool {
+    let from = segments(bytes).last().map_or(0, |(_, r)| r.end);
+    bytes[from..].windows(8).any(|w| w.starts_with(b"ftyp") && [b"mp4", b"iso", b"qt ", b"avc", b"3gp", b"M4V", b"hvc"].contains(&w[4..7].try_into().unwrap()))
+}
+
 /// A segment written whole: its marker, its length and its body.
 fn segment(marker: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![0xFF, marker];
@@ -293,18 +300,20 @@ fn length_in(xmp: &str) -> Option<std::ops::Range<usize>> {
     Some(start + at..start + at + digits)
 }
 
-/// The picture's XMP made true of what is written: the gain map's length, and the orientation
-/// upright (the pixels are written so).
+/// The picture's XMP made true of what is written: the gain map's length, the orientation upright
+/// (the pixels are written so), and no film after it.
 fn primary_xmp(xmp: &[u8], length: usize) -> Vec<u8> {
     let mut text = String::from_utf8_lossy(xmp).into_owned();
     if let Some(range) = length_in(&text) {
         text.replace_range(range, &length.to_string());
     }
-    for (from, to) in [("tiff:Orientation=\"", "\""), ("<tiff:Orientation>", "<")] {
+    // A film after the picture (a motion photo's, by its names now and before) is not written.
+    let film = [("MotionPhoto=\"", "\"", "0"), ("MotionPhoto>", "<", "0"), ("MicroVideo=\"", "\"", "0"), ("MicroVideo>", "<", "0")];
+    for (from, to, value) in [("tiff:Orientation=\"", "\"", "1"), ("<tiff:Orientation>", "<", "1")].into_iter().chain(film) {
         if let Some(at) = text.find(from) {
             let at = at + from.len();
             if let Some(end) = text[at..].find(to) {
-                text.replace_range(at..at + end, "1");
+                text.replace_range(at..at + end, value);
             }
         }
     }

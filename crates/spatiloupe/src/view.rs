@@ -884,7 +884,12 @@ impl View {
             self.asking = Some((Confirm::three(text, "Save", "Don't save", "Cancel"), then));
             return;
         }
+        let film = matches!(&self.doc, Doc::Picture(shown) if shown.picture.saves.film);
         let text = match then {
+            Then::Replace if film => {
+                let (lost, them) = if self.loses_hdr() { ("film and its HDR layer", "them") } else { ("film", "it") };
+                format!("Replace {name} with the edited picture? It is a motion photo, and its {lost} will be lost: SpatiLoupe cannot carry {them} over. This cannot be undone.")
+            }
             Then::Replace if self.loses_hdr() => format!("Replace {name} with the edited picture? Its HDR layer will be lost: SpatiLoupe cannot carry it over. This cannot be undone."),
             Then::Replace => format!("Replace {name} with the edited picture? This cannot be undone."),
             Then::Copy => format!("Save a copy of {name} without its HDR layer? SpatiLoupe cannot carry it over."),
@@ -3557,6 +3562,18 @@ mod tests {
         view.input(&chord('s', true));
         view.input(&key(Key::Right, ""));
         assert!(matches!(view.input(&key(Key::Enter, "")), Want::Save(saving) if saving.copy));
+        // A motion photo's film goes too, and is said to.
+        for (hdr, lost) in [(Some(true), "film will be lost: SpatiLoupe cannot carry it over"), (Some(false), "film and its HDR layer will be lost: SpatiLoupe cannot carry them over")] {
+            let mut view = marking(3, 1);
+            if let Doc::Picture(shown) = &mut view.doc {
+                (shown.picture.saves.film, shown.picture.saves.hdr) = (true, hdr);
+            }
+            desk(&mut view).choose(Tool::Box);
+            drag(&mut view, (400.0, 400.0), (800.0, 600.0));
+            view.input(&chord('s', false));
+            let Some((confirm, Then::Replace)) = &view.asking else { panic!("asked") };
+            assert_eq!(confirm.text, format!("Replace b.jpg with the edited picture? It is a motion photo, and its {lost}. This cannot be undone."));
+        }
         // A gain map that is carried: no more asked than of any picture.
         let mut view = marking(3, 1);
         if let Doc::Picture(shown) = &mut view.doc {

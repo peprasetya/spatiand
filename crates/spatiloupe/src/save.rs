@@ -587,6 +587,27 @@ mod tests {
     }
 
     #[test]
+    fn a_motion_photo_saved_says_no_more_that_it_has_a_film() {
+        let dir = folder("motion");
+        let path = dir.join("PXL_1.MP.jpg");
+        sideways_jpeg(&path);
+        // As a phone writes one: its XMP says so, and the film is after the picture.
+        let xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\" GCamera:MotionPhoto=\"1\" GCamera:MotionPhotoVersion=\"1\"/></rdf:RDF></x:xmpmeta>";
+        let jpeg = std::fs::read(&path).unwrap();
+        let mut segment = vec![0xFF, 0xE1];
+        segment.extend_from_slice(&((xmp.len() + 2) as u16).to_be_bytes());
+        segment.extend_from_slice(xmp);
+        std::fs::write(&path, [&jpeg[..2], &segment, &jpeg[2..], b"\0\0\0\x18ftypmp42\0\0\0\0isommp42", &[7; 5000]].concat()).unwrap();
+        assert!(crate::picture::read(&path, 256).unwrap().saves.film, "asked about before it is written over");
+        let marks = Marks { notes: vec![red_box(Area::new(4.0, 4.0, 16.0, 16.0), 4.0)], ..Marks::default() };
+        save(&Saving { source: path.clone(), marks, frame: (20.0, 40.0), copy: false }).unwrap();
+        let written = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+        assert!(!written.contains("ftypmp42") && written.contains("GCamera:MotionPhoto=\"0\""), "no film, and none said");
+        assert!(!crate::picture::read(&path, 256).unwrap().saves.film);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_picture_turned_is_saved_turned_and_its_permissions_are_kept() {
         let dir = folder("turned");
         let path = dir.join("wide.png");

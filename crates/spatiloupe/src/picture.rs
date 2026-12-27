@@ -46,11 +46,13 @@ pub struct Saves {
     pub depth: crate::save::Depth,
     /// An HDR gain map it carries (a JPEG's: `gainmap`): whether it goes with it when it is saved.
     pub hdr: Option<bool>,
+    /// A film after the picture (a phone's motion photo), which does not go with it.
+    pub film: bool,
 }
 
 impl Default for Saves {
     fn default() -> Saves {
-        Saves { not_over: None, depth: crate::save::Depth::Eight, hdr: None }
+        Saves { not_over: None, depth: crate::save::Depth::Eight, hdr: None, film: false }
     }
 }
 
@@ -390,6 +392,7 @@ fn read_bytes_as(path: &Path, bytes: &[u8], largest: u32, may_move: bool) -> Res
     // An HDR gain map, and whether it is carried when the picture is saved.
     if matches!(kind.as_str(), "jpg" | "jpeg" | "jpe" | "jfif") {
         picture.saves.hdr = crate::gainmap::find(bytes).kept();
+        picture.saves.film = crate::gainmap::film(bytes);
     }
     // A second image after the first: a stereo camera's MPO, and some phones' JPEGs.
     if matches!(kind.as_str(), "mpo" | "jpg" | "jpeg") {
@@ -439,7 +442,7 @@ fn by_image(bytes: &[u8], ending: &str, largest: u32, may_move: bool) -> Result<
         image.apply_orientation(orientation);
     }
     let original = (image.width(), image.height());
-    let saves = Saves { not_over: crate::save::not_over(&format!("a.{ending}"), bytes), depth: crate::save::Depth::of(&image), hdr: None };
+    let saves = Saves { not_over: crate::save::not_over(&format!("a.{ending}"), bytes), depth: crate::save::Depth::of(&image), hdr: None, film: false };
     let mut picture = Picture::of(shown(fit(image, largest)), original);
     picture.saves = saves;
     Ok(picture)
