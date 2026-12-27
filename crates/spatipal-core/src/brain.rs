@@ -488,6 +488,14 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
             // Given up: the window ended the turn itself when it stopped it.
             None => log::info!("brain: turn {number} was stopped before the server's next piece; its request is called off"),
             Some((Ok(said), asked)) => {
+                // **Let go while this was answered -- a reminder said --: of what waited then**, not of
+                // what this turn holds, which nobody has been shown yet (2026-12-27: its flag was left
+                // for the next turn, whose yes then did nothing).
+                if let_go.swap(false, Ordering::Relaxed) {
+                    if let Some((h, _)) = held.take() {
+                        log::info!("brain: {} let go: the buddy stopped it", whats(&h));
+                    }
+                }
                 // Held by a turn that was stopped meanwhile: the window let go of that turn and
                 // showed nothing, so it is not kept for a later "ok" to agree to.
                 let shown = if own {
@@ -6489,5 +6497,39 @@ pub(crate) mod turns {
         assert_eq!(held_and_done(&told, next).1, "Something else.");
         let closed: Vec<u64> = asked.lock().unwrap().iter().filter(|a| a["do"] == "close").filter_map(|a| a["window"].as_u64()).collect();
         assert_eq!(closed, [7]);
+    }
+
+    /// **What is let go of is what waited then** (2026-12-27): a reminder said while an answer is
+    /// made lets go of what waits for a yes -- and it let go of what that very answer then held and
+    /// showed, so that the buddy's yes to it did nothing.
+    #[test]
+    fn what_an_answer_holds_after_a_reminder_is_still_agreed_to() {
+        let (server, _) = scripted(vec![(AGREED_HERE, json!("Closed it.")), ("Not done yet: closing", json!("Shall I close it?")), ("Close the terminal", json!([["window", {"action": "close"}]]))]);
+        let reminded: Arc<Mutex<Option<Arc<Brain>>>> = Arc::new(Mutex::new(None));
+        let during = reminded.clone();
+        let (room, asked) = noting_room(move |what| {
+            // A reminder is said (`service::Service::remind`) while the first turn looks at the room.
+            if what["do"] == "seen" {
+                if let Some(brain) = during.lock().unwrap().take() {
+                    brain.let_go();
+                }
+            }
+            None
+        });
+        let (tell, told) = channel();
+        let brain = Arc::new(Brain::start(room, Voice::silent(), tell));
+        *reminded.lock().unwrap() = Some(brain.clone());
+        let first = brain.ask(turn("Close the terminal.", &server)).unwrap();
+        assert_eq!(held_and_done(&told, first).0.unwrap(), ["closing spatiquill (~)"]);
+        let yes = brain.ask(Turn { may_agree: true, ..turn("yes", &server) }).unwrap();
+        assert_eq!(held_and_done(&told, yes).1, "Closed it.");
+        assert_eq!(asked.lock().unwrap().iter().filter(|a| a["do"] == "close").count(), 1);
+        // One said after it was shown lets go of it, as before.
+        let again = brain.ask(turn("Close the terminal.", &server)).unwrap();
+        assert!(held_and_done(&told, again).0.is_some());
+        brain.let_go();
+        let yes = brain.ask(Turn { may_agree: true, ..turn("yes", &server) }).unwrap();
+        assert_ne!(held_and_done(&told, yes).1, "Closed it.");
+        assert_eq!(asked.lock().unwrap().iter().filter(|a| a["do"] == "close").count(), 1);
     }
 }
