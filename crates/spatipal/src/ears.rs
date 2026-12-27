@@ -65,6 +65,9 @@ const OVER_BEGINS: Duration = Duration::from_millis(600);
 /// taken ([`Conversation::microphone_back`]).
 const MIC_SETTLES: Duration = Duration::from_millis(700);
 
+/// The microphone's button is on as it is let go: what they began to say this long before is for it.
+const PRESSED_AS_THEY_SPOKE: Duration = Duration::from_millis(500);
+
 /// What the ears heard.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Heard {
@@ -127,6 +130,8 @@ pub struct Conversation {
     followed: AtomicBool,
     /// Everything said is for it, name or not: the microphone's button is on.
     all: AtomicBool,
+    /// Since when, in ms after `epoch`.
+    all_since: AtomicU64,
     /// The conversation is one of voices: begun by its name being said. One typed is not -- its
     /// answer, spoken, is followed by no time in which talk in the room is taken without the
     /// name (the owner, 2026-12-21: he typed, and it took his talk with a friend five times).
@@ -158,6 +163,7 @@ impl Conversation {
             muted: AtomicBool::new(false),
             followed: AtomicBool::new(false),
             all: AtomicBool::new(false),
+            all_since: AtomicU64::new(0),
             by_voice: AtomicBool::new(false),
             awaiting: AtomicU64::new(0),
             aloud: AtomicBool::new(false),
@@ -269,9 +275,20 @@ impl Conversation {
     /// name among it, the follow-up's eight seconds were still running, and a word to a colleague
     /// just after the press was asked of it). Off as it was, a conversation goes on.
     pub fn hear_all(&self, all: bool) {
+        if all && !self.hears_all() {
+            self.all_since.store(self.epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+        }
         if self.all.swap(all, Ordering::Relaxed) && !all {
             self.by_voice.store(false, Ordering::Relaxed);
         }
+    }
+
+    /// Whether a phrase begun at `began` is heard as said to it, name or not: **the button was on
+    /// when it began**, or pressed as it did ([`PRESSED_AS_THEY_SPOKE`]). What was said in the room
+    /// before the press is nobody's request (2026-12-27: a sentence going on then, or over and
+    /// still being written down, was asked of it).
+    fn hears(&self, began: Instant) -> bool {
+        self.hears_all() && began + PRESSED_AS_THEY_SPOKE >= self.epoch + Duration::from_millis(self.all_since.load(Ordering::Relaxed))
     }
 
     /// Whether talk without its name may be for it: a conversation begun by its name, or
@@ -878,7 +895,7 @@ impl Judge {
                 // the buddy is told, not left waiting for an answer. And told once whatever was
                 // said: its name called with hemera out of reach was met with nothing at all, its
                 // figure standing there as if it listened (a phone at home, 2026-12-23).
-                let to_it = self.conversation.hears_all() || self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
+                let to_it = self.conversation.hears(began) || self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
                 let first = !std::mem::replace(&mut self.unwritten, true);
                 if first || (to_it && self.troubled.is_none_or(|at| at.elapsed() >= Duration::from_secs(60))) {
                     self.troubled = Some(Instant::now());
@@ -916,7 +933,7 @@ impl Judge {
         }
         let in_conversation = self.conversation.open_until(&self.voice).is_some_and(|until| began <= until);
         let replying = self.conversation.reply_until(&self.voice).is_some_and(|until| began <= until);
-        let heard = heard_as(&text, &called, in_conversation, self.conversation.hears_all(), awaiting, replying)
+        let heard = heard_as(&text, &called, in_conversation, self.conversation.hears(began), awaiting, replying)
             // While what was said to it is being answered, a hush without its name is still one.
             .or_else(|| (self.conversation.answering() && is_hush(&text, &called)).then(|| (Heard::Asked { text: text.trim().to_string(), ended, follow_up: true }, false)))
             // "Stop, Spati" said over it: its name not first, and a hush.
@@ -980,7 +997,7 @@ fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &Mutex<spatiand_voice
 /// have it ([`heard_as`]), on the words as written: its name at its start; or without it,
 /// everything being heard, an answer awaited, or a conversation open when it began.
 fn may_be_taken(text: &str, name: &str, conversation: &Conversation, voice: &Voice, began: Instant) -> bool {
-    addressed(text, name).is_some() || conversation.hears_all() || conversation.awaiting() || conversation.open_until(voice).is_some_and(|until| began <= until)
+    addressed(text, name).is_some() || conversation.hears(began) || conversation.awaiting() || conversation.open_until(voice).is_some_and(|until| began <= until)
 }
 
 /// What Whisper is given to lean on: its name as the buddy says it -- calling it, at the start of
@@ -2428,6 +2445,33 @@ mod tests {
         c.named();
         c.hear_all(false);
         assert!(c.by_voice() && c.open(&voice));
+    }
+
+    /// **The microphone's button pressed on hears what is said from then** (2026-12-27): talk begun,
+    /// or over and still being written down, before the press was asked of it as if said to it.
+    #[test]
+    fn the_button_pressed_on_hears_what_is_said_from_then() {
+        let voice = Voice::silent();
+        std::thread::sleep(Duration::from_millis(360));
+        let conversation = Arc::new(Conversation::new());
+        let (mut judge, told) = judge_of(&conversation, voice);
+        let mut say = |text: &str, began: Instant| {
+            assert!(judge.judge(Ok((text.to_string(), 0.9)), began, began + Duration::from_secs(1), 1.0, false));
+            told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect::<Vec<_>>()
+        };
+        let before = Instant::now();
+        std::thread::sleep(Duration::from_millis(700));
+        conversation.hear_all(true);
+        assert_eq!(say("so what did the vet say", before), [Heard::LetGo], "said to a friend, before the press");
+        assert!(matches!(say("Spati, what time is it?", before).as_slice(), [Heard::Asked { .. }]), "its name, whenever");
+        // Begun as the button was pressed, which is on as it is let go: for it.
+        assert!(matches!(say("what time is it?", Instant::now() - Duration::from_millis(200)).as_slice(), [Heard::Asked { .. }]));
+        assert!(matches!(say("what time is it?", Instant::now()).as_slice(), [Heard::Asked { .. }]));
+        // On as it was: from when it was.
+        let since = Instant::now();
+        std::thread::sleep(Duration::from_millis(700));
+        conversation.hear_all(true);
+        assert!(matches!(say("and tomorrow?", since).as_slice(), [Heard::Asked { .. }]));
     }
 
     /// What the speech engine writes of recordings, cut as the ears cut a microphone, given the
