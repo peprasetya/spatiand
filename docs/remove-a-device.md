@@ -60,7 +60,7 @@ is the owner's word, and puts it back on the list.
 
 ## Getting back settings that another machine deleted
 
-Each machine keeps what another machine deleted in a private bin for 30 days, up to 20 MB. The bin is
+Each machine keeps what another machine deleted in a private bin for 30 days, up to 128 MB. The bin is
 never synced.
 
 ```bash

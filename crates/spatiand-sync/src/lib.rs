@@ -58,9 +58,10 @@ const MOST_GONE: f32 = 0.5;
 const MANY_GONE: usize = 8;
 
 /// What was deleted here because another machine said so is kept this long, in this much, in
-/// `local/sync-bin`: nothing of it is sent anywhere. A whole folder of settings is under a megabyte.
+/// `local/sync-bin`: nothing of it is sent anywhere. Two of the largest files that travel: with less than one, as it was
+/// (20 MiB, from when a file was 4 at the most), such a file was thrown away as it came, and all else in the bin with it.
 const BIN_DAYS: u64 = 30;
-const BIN_BYTES: u64 = 20 << 20;
+const BIN_BYTES: u64 = 2 * LARGEST;
 
 /// The folder every machine shares, and this machine's own, as `spatiand_app::config` has them.
 pub fn default_folders() -> (PathBuf, PathBuf) {
@@ -1600,7 +1601,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&a.bin).unwrap();
         let old = now_ms() - (BIN_DAYS + 1) * 24 * 60 * 60 * 1000;
         std::fs::write(a.bin.join(format!("{old}~old.json")), b"x").unwrap();
-        std::fs::write(a.bin.join(format!("{}~big.json", now_ms() - 5)), vec![0u8; (BIN_BYTES + 1) as usize]).unwrap();
+        std::fs::File::create(a.bin.join(format!("{}~big.json", now_ms() - 5))).unwrap().set_len(BIN_BYTES + 1).unwrap();
         std::fs::write(dir.join("apps/new.json"), b"y").unwrap();
         a.to_bin("new.json", &dir.join("apps/new.json")).unwrap();
         let names: Vec<String> = a.in_bin().into_iter().map(|k| k.path).collect();
@@ -2529,5 +2530,18 @@ pub(crate) mod tests {
             assert_eq!(text_of(&dir_b, &format!("{i}.json")).as_deref(), Some("x"), "{i} was deleted at the other end");
             assert_eq!(text_of(&dir_a, &format!("{i}.json")).as_deref(), Some("x"), "{i} did not come back");
         }
+    }
+
+    /// **The largest file that travels can be had back too**, and does not take the rest of the bin with it.
+    #[test]
+    fn the_largest_file_deleted_elsewhere_is_kept_in_the_bin() {
+        let (mut a, dir) = end("bin-large");
+        write_at(&dir, "small.json", "small", now_ms() - 60_000);
+        std::fs::File::create(dir.join("apps/figure.glb")).unwrap().set_len(LARGEST).unwrap();
+        a.handle(ConfigSync::File { path: "small.json".into(), modified_ms: now_ms() + 1_000, bytes: None });
+        a.handle(ConfigSync::File { path: "figure.glb".into(), modified_ms: now_ms() + 1_000, bytes: None });
+        let mut kept: Vec<String> = a.in_bin().into_iter().map(|k| k.path).collect();
+        kept.sort();
+        assert_eq!(kept, ["figure.glb", "small.json"]);
     }
 }
