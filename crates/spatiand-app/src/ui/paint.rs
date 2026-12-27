@@ -562,8 +562,7 @@ impl Painter {
 
     /// `text`, or as much of it as fits in `width` with an ellipsis after.
     fn fit(&mut self, gl: &Gl, text: &str, em: f32, width: f32) -> String {
-        let wide = 8192.0 / self.scale.1;
-        if self.measure(gl, text, em, wide).0 <= width {
+        if self.fits(gl, text, em, width) {
             return text.to_string();
         }
         // The widths are near enough proportional to guess from, and a guess that is checked.
@@ -572,11 +571,22 @@ impl Painter {
         while keep > 1 {
             keep = (keep * 9 / 10).min(keep - 1);
             let cut: String = chars[..keep].iter().collect::<String>().trim_end().to_string() + "\u{2026}";
-            if self.measure(gl, &cut, em, wide).0 <= width {
+            if self.fits(gl, &cut, em, width) {
                 return cut;
             }
         }
         "\u{2026}".to_string()
+    }
+
+    /// Whether `text` is no wider than `width`. Measured as it is drawn only where it is near it:
+    /// each length tried of a long name was a picture kept, a gigabyte of them for a list of three
+    /// hundred scrolled through.
+    fn fits(&mut self, gl: &Gl, text: &str, em: f32, width: f32) -> bool {
+        // (A run is a little wider than its ink. Of several lines, there is only the drawing.)
+        if !text.contains(['\n', '\r']) && self.run(text, em) > width + em * 0.5 {
+            return false;
+        }
+        self.measure(gl, text, em, 8192.0 / self.scale.1).0 <= width
     }
 
     /// Draw only inside `rect` until [`Painter::unclip`]: a list's rows scrolled under its edge.
@@ -630,6 +640,25 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Names cut to fit: the pictures kept are of what is drawn, not of each length tried.
+    #[test]
+    fn a_long_name_cut_to_fit_is_one_picture() {
+        let Some((gl, mut p)) = Gl::new().ok().and_then(|gl| Painter::new(&gl).ok().map(|p| (gl, p))) else {
+            eprintln!("no GL on this machine: not tried");
+            return;
+        };
+        p.begin(&gl, (900, 760), 1.0, [0.0; 4]);
+        for n in 0..20 {
+            let name = format!("{n} {}", "holiday photographs of the family ".repeat(6));
+            let taken = p.label(&gl, &name, Rect::new(0.0, 0.0, 600.0, 60.0), 36.0, [1.0; 4], 0.0);
+            assert!(taken > 480.0 && taken <= 600.0, "{taken}");
+        }
+        assert!(p.pictures() <= 30, "{} pictures of 20 names", p.pictures());
+        // What is just as wide as its room is not cut.
+        let wide = p.measure(&gl, "Choose this folder", 36.0, 8192.0).0;
+        assert_eq!(p.fit(&gl, "Choose this folder", 36.0, wide), "Choose this folder");
+    }
 
     /// A text taller than a texture may be is drawn all the way down.
     #[test]
