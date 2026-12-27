@@ -151,7 +151,7 @@ impl Keyboard {
     /// A key pressed, and the accent before it: an accent waits for its letter, and is typed onto
     /// it, or by itself where the letter cannot have it. Whether the key's text was changed.
     fn accented(&mut self, code: u32, event: &mut Event) -> bool {
-        let Event::Key { text, modifiers, .. } = event else { return false };
+        let Event::Key { key, text, modifiers, .. } = event else { return false };
         let Some(state) = self.state.as_ref() else { return false };
         let sym = state.key_get_one_sym(xkb::Keycode::new(code + 8));
         if sym.is_modifier_key() {
@@ -167,6 +167,9 @@ impl Keyboard {
         match (before, text.as_deref()) {
             (Some(accent), Some(typed)) => {
                 *text = Some(accent.over(typed));
+                if *key == Key::Space {
+                    *key = Key::Char(accent.alone);
+                }
                 true
             }
             _ => false,
@@ -477,6 +480,13 @@ mod tests {
         // Another accent first, and one taken back.
         assert_eq!(us(&[(41, false), (40, false), (30, false)]), "`\u{e1}");
         assert_eq!(us(&[(40, false), (back, false), (18, false)]), "e");
+        // By Space, it is its own key and not Space's: a terminal sends a space for that one, and a
+        // player pauses.
+        let mut keyboard = keyboard_of("us", "intl").unwrap();
+        let mut events = Vec::new();
+        keyboard.key(41, true, WindowId(1), &mut events);
+        keyboard.key(space, true, WindowId(1), &mut events);
+        assert!(matches!(events.last(), Some(Event::Key { key: Key::Char('`'), text: Some(t), .. }) if t == "`"), "{events:?}");
         // Greek: the tonos on ; (39) and alpha on A (30).
         assert_eq!(typed("gr", "", &[(39, false), (30, false)]).as_deref(), Some("\u{3ac}"));
     }
