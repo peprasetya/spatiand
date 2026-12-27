@@ -855,6 +855,10 @@ impl Opened {
 
 static OPEN: Mutex<Option<HashMap<String, Opened>>> = Mutex::new(None);
 static TROUBLE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+/// When the services were last looked at: one that did not open then is tried again at a look
+/// this much later ([`stale`]). (A dead one may take [`START`] to be given up.)
+static LOOKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+const TRY_AGAIN: Duration = Duration::from_secs(60);
 /// Whether they are being opened, and whether that was asked for again since it began.
 static OPENING: Mutex<(bool, bool)> = Mutex::new((false, false));
 
@@ -888,6 +892,7 @@ pub fn refresh() {
         }
     }
     *TROUBLE.lock().unwrap() = Some(trouble);
+    *LOOKED.lock().unwrap() = Some(std::time::Instant::now());
     // Two of a name: one is offered ([`offered`]), and the other said here.
     let open = opened();
     let mut names: Vec<&String> = open.keys().collect();
@@ -931,13 +936,19 @@ pub fn refresh_soon(after: impl FnOnce() + Send + 'static) {
 }
 
 /// Whether the setup says something else than what is open: a service to open, close or open again.
+///
+/// **One that did not open is one to open** (2026-12-27), a minute after it was last tried: it never
+/// was, until the settings changed or the host was started again, and a host that starts before its
+/// network is there had none of the buddy's services from then on.
 pub fn stale() -> bool {
     let wanted: Vec<Service> = services().into_iter().filter(|s| s.on).collect();
     let signed = sign_ins();
     let open = opened();
     let troubled = TROUBLE.lock().unwrap().clone().unwrap_or_default();
     // (A token that has run out is renewed when they are next brought up to date.)
-    signed.iter().any(|(name, s)| open.contains_key(name) && s.oauth.as_ref().is_some_and(|o| o.due()))
+    let again = !troubled.is_empty() && LOOKED.lock().unwrap().is_none_or(|at| at.elapsed() >= TRY_AGAIN);
+    again
+        || signed.iter().any(|(name, s)| open.contains_key(name) && s.oauth.as_ref().is_some_and(|o| o.due()))
         || open.len() + troubled.len() != wanted.len()
         || wanted.iter().any(|s| match open.get(&s.name) {
             Some(conn) => *conn.of != (s.clone(), of_service(&signed, s)),
@@ -2393,6 +2404,12 @@ for line in sys.stdin:
         keep_sign_ins(&kept).unwrap();
     }
 
+    /// As if the services had last been looked at a minute before they were.
+    fn a_minute_later() {
+        let mut looked = LOOKED.lock().unwrap();
+        *looked = looked.and_then(|at| at.checked_sub(TRY_AGAIN));
+    }
+
     fn a_sign_in(token_at: &str, access: &str, expires: u64) -> OAuth {
         OAuth { token_endpoint: token_at.into(), client_id: "c".into(), access: access.into(), refresh: "made-up-refresh".into(), expires, ..Default::default() }
     }
@@ -2560,6 +2577,27 @@ for line in sys.stdin:
         for name in ["slow", "next"] {
             change(&Change::Remove { name: name.into() }).unwrap();
         }
+        refresh();
+    }
+
+    /// **A service that could not be reached is tried again** (2026-12-27): it never was, until the
+    /// settings were changed or the host started again. A host that starts before its network is up
+    /// had none of the buddy's services all day. Not at every turn: a minute after it was last tried.
+    #[test]
+    fn a_service_that_was_not_there_is_tried_again_at_a_later_look() {
+        let _one = files();
+        // Its address taken, and nobody answering there yet.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        drop(listener);
+        change(&Change::Add { line: format!("late http://{at}/mcp") }).unwrap();
+        refresh();
+        assert!(!shown()[0].trouble.is_empty() && !stale(), "not again at once");
+        a_minute_later();
+        assert!(stale(), "tried again at the next look");
+        refresh();
+        assert!(!stale());
+        change(&Change::Remove { name: "late".into() }).unwrap();
         refresh();
     }
 }
