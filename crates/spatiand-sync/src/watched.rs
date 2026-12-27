@@ -53,12 +53,16 @@ impl Counts {
         if rel.file_name().is_some_and(|name| crate::ignored(&name.to_string_lossy())) {
             return;
         }
-        let gone = std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         let mut went = self.went.lock().unwrap();
-        if gone {
-            went.insert(rel.to_path_buf(), crate::now_ms());
-        } else {
-            went.remove(rel);
+        match std::fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                went.insert(rel.to_path_buf(), crate::now_ms());
+            }
+            // (A folder that is there again may be another: what went with the last one and is not in it went then.)
+            Ok(meta) if meta.is_dir() => {}
+            _ => {
+                went.remove(rel);
+            }
         }
     }
 

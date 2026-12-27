@@ -165,9 +165,14 @@ struct World {
     gone_once: BTreeSet<String>,
     /// Who changed each file since all were in step last; and those that more than one did, by clocks that may be wrong: which
     /// of the two is the last nobody can say. Or whose deletion was of a file that the sync there never saw.
-    by: BTreeMap<String, usize>,
+    by: BTreeMap<String, BTreeSet<usize>>,
     unsaid: BTreeSet<String>,
+    /// What went at an end with nobody there to say when: while no program ran, or it was stopped before it had looked. The
+    /// folder's time is all there is, and that may be later: whoever wrote the file elsewhere meanwhile may lose to it.
+    unseen: Vec<BTreeSet<String>>,
     wrong_clock: bool,
+    /// Whether a program is ever stopped in it.
+    stops: bool,
 }
 
 /// When histories begin.
@@ -213,7 +218,7 @@ impl World {
         }
         let wires = history.links.iter().map(|&(a, b, session)| Wire { ends: [a, b], session, up: false, number: 0, to: Default::default() }).collect();
         let probe = ends[0].dir.join("probe");
-        let mut world = World { ends, wires, now: BEGINS, real: 0, probe, numbers: 0, written: 0, last: BTreeMap::new(), gone_once: BTreeSet::new(), by: BTreeMap::new(), unsaid: BTreeSet::new(), wrong_clock: false };
+        let mut world = World { ends, wires, now: BEGINS, real: 0, probe, numbers: 0, written: 0, last: BTreeMap::new(), gone_once: BTreeSet::new(), by: BTreeMap::new(), unsaid: BTreeSet::new(), unseen: Vec::new(), wrong_clock: false, stops: history.steps.iter().any(|step| matches!(step, Stop { .. })) };
         world.pass(1);
         for at in 0..count {
             world.start(at);
@@ -391,6 +396,7 @@ impl World {
             }
             if quiet {
                 self.by.clear();
+                self.unseen = vec![BTreeSet::new(); self.ends.len()];
                 return Ok(());
             }
         }
@@ -414,13 +420,20 @@ impl World {
             state.known.contains(path)
         };
         // (What is renamed or put back has the time that it had, and yields to what was written elsewhere meanwhile.)
-        let raced = (self.wrong_clock || !written) && self.by.get(path).is_some_and(|by| *by != at);
-        if raced || now.is_none() && !known() {
+        let raced = (self.wrong_clock || !written) && self.by.get(path).is_some_and(|by| by.iter().any(|by| *by != at));
+        // (A deletion not looked at yet; kept if the program stops before it is, or there is none.)
+        if now.is_none() {
+            self.unseen[at].insert(path.to_string());
+        } else {
+            self.unseen[at].remove(path);
+        }
+        let unseen = now.is_some() && (0..self.ends.len()).any(|other| other != at && self.unseen[other].contains(path));
+        if raced || unseen && self.stops || now.is_none() && !known() {
             self.unsaid.insert(path.to_string());
         } else if !self.by.contains_key(path) || !self.wrong_clock && written {
             self.unsaid.remove(path);
         }
-        self.by.insert(path.to_string(), at);
+        self.by.entry(path.to_string()).or_default().insert(at);
         self.last.insert(path.to_string(), now);
     }
 
@@ -822,6 +835,14 @@ fn a_deletion_said_and_undone_as_the_other_end_says_it_has_the_same_is_said_to_b
 #[test]
 fn a_file_put_over_a_newer_one_is_kept() {
     replay(&[(0, 1, false)], true, &[Write { at: 1, file: 3, what: New, beside: true }, Write { at: 1, file: 1, what: New, beside: true }, Rename { at: 0, from: 3, to: 1 }]);
+}
+
+/// **A folder made anew does not make what went with the one before go later**: a pal's folder deleted, one of its files changed
+/// elsewhere, and then something written into a folder of that name here: when the first had gone was forgotten as it was there again,
+/// and what was in it was taken for deleted when the new one was made, after the change.
+#[test]
+fn a_folder_made_anew_leaves_what_went_with_the_last_as_old_as_it_is() {
+    replay(&[(0, 1, true)], false, &[Write { at: 0, file: 3, what: New, beside: false }, Talk { link: 0 }, DeleteFolder { at: 1, folder: 0 }, Write { at: 0, file: 3, what: New, beside: false }, Write { at: 1, file: 4, what: New, beside: true }]);
 }
 
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
