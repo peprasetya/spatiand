@@ -40,6 +40,12 @@ const HANDLED_DOUBT_GAUSS: f64 = 0.1;
 /// nothing past it to put right.
 const HOLDING_DOUBT_DEG: f64 = 10.0;
 
+/// Over how many seconds the error is averaged that a recentre takes for none, in seconds, and the
+/// most of it in degrees that one reading counts for: a look aside puts it tens of degrees out for a
+/// moment.
+const RECENTRE_ERROR_S: f64 = 5.0;
+const RECENTRE_ERROR_DEG: f64 = 10.0;
+
 /// Over how many seconds it is judged whether the anchor is holding.
 const ANCHOR_SHOWN_S: f64 = 2.0;
 
@@ -283,6 +289,12 @@ impl MagReference {
     fn field(&self, offset: DVec3) -> DVec3 {
         self.world - self.attitude * offset
     }
+
+    /// This one with the world turned about its vertical, in degrees to the left.
+    fn turned(&self, degrees: f64) -> MagReference {
+        let by = DMat3::from_rotation_z(degrees.to_radians());
+        MagReference { world: by * self.world, attitude: by * self.attitude }
+    }
 }
 
 pub struct HeadTracker {
@@ -346,6 +358,8 @@ pub struct HeadTracker {
     /// The share of the last seconds' samples it has worked on.
     mag_working: f64,
     mag_error: f64,
+    /// The same over the last seconds: what a recentre finds not yet put right.
+    mag_error_mean: f64,
     /// How far wrong the offset can make the heading where the head now faces, in degrees.
     mag_doubt: f64,
     /// How far the anchor has turned the view since the last recentre, in degrees, its trim of
@@ -417,6 +431,7 @@ impl HeadTracker {
             mag_accepted: false,
             mag_working: 0.0,
             mag_error: 0.0,
+            mag_error_mean: 0.0,
             mag_doubt: 0.0,
             mag_turned: 0.0,
             since_recentre: 0.0,
@@ -679,6 +694,7 @@ impl HeadTracker {
         self.mag_accepted = false;
         self.mag_working = 0.0;
         self.mag_error = 0.0;
+        self.mag_error_mean = 0.0;
     }
 
     pub fn hard_iron(&self) -> Option<HardIron> {
@@ -913,6 +929,7 @@ impl HeadTracker {
             // alone than to nail yaw to a fiction.
             if coherence > 0.9 {
                 self.mag_reference = Some(mean);
+                self.mag_error_mean = 0.0;
             } else {
                 self.mag_failures += 1;
             }
@@ -1005,6 +1022,9 @@ impl HeadTracker {
             return false;
         }
         self.mag_lost_for = 0.0;
+
+        let shown = self.mag_error.clamp(-RECENTRE_ERROR_DEG, RECENTRE_ERROR_DEG);
+        self.mag_error_mean += (shown - self.mag_error_mean) * (dt / RECENTRE_ERROR_S).min(1.0);
 
         // It steers only while it says that it holds. At the edge of any of the limits above one
         // sample in some passes, and those few would turn the view with the clock amber.
@@ -1234,6 +1254,14 @@ impl HeadTracker {
         );
         self.since_recentre = 0.0;
         self.mag_turned = 0.0;
+        // Whatever the anchor had still to put right is right now, by the buddy's own word: left to
+        // it, it would turn the view away from what they have just called forward.
+        // Paused, it does not know how much that is, so it learns anew where the field points.
+        self.mag_reference = self
+            .mag_reference
+            .filter(|_| self.mag_accepted)
+            .map(|r| r.turned(-self.mag_error_mean));
+        self.mag_error_mean = 0.0;
         self.yaw_offset = 0.0;
         self.pitch_offset = 0.0;
         let e = self.euler_of(self.q);

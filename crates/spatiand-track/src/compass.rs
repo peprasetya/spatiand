@@ -756,6 +756,45 @@ mod tests {
         }
     }
 
+    /// The buddy recentres with the anchor some degrees out, or paused while the room turned: what they
+    /// face is forward now, and the anchor holds that and not where the room was before.
+    #[test]
+    fn a_recentre_leaves_the_anchor_nothing_to_put_right() {
+        let yaw = |q: DQuat| q.to_euler(glam::EulerRot::ZYX).0.to_degrees();
+        let work = |head: &mut Head, seconds: f64| {
+            let until = head.t + seconds;
+            while head.t < until {
+                let t = head.t;
+                head.step([10.0 * (t * 0.9).sin(), 30.0 + 3.0 * (t * 0.7).sin(), 4.0], 25.0);
+            }
+        };
+        for (step, paused) in [(4.0, false), (-4.0, false), (0.0, true)] {
+            let mut head = his(0.1);
+            sit(&mut head, 6.0, 0.0);
+            let off = |h: &Head| yaw(h.tracker.orientation()) - yaw(h.q);
+            if paused {
+                // Nothing to steer by, and the room turns.
+                head.room.no_magnetometer = true;
+                work(&mut head, 200.0);
+                assert!(!head.tracker.magnetic_status().accepted);
+            } else {
+                let slipped = DQuat::from_rotation_z(f64::to_radians(step)) * FIELD - FIELD;
+                head.truth.offset += head.q.inverse() * slipped;
+                work(&mut head, 5.0);
+            }
+            head.tracker.recenter();
+            head.room.no_magnetometer = false;
+            let (at, from, mut worst) = (off(&head), head.t, 0.0f64);
+            while head.t - from < 60.0 {
+                work(&mut head, 0.5);
+                worst = worst.max((off(&head) - at).abs());
+            }
+            println!("{step:+.0} deg out, paused {paused}: the view moved by {worst:.1} deg after the recentre");
+            assert!(worst < 1.6, "it moved by {worst:.1} deg");
+            assert!(head.tracker.magnetic_status().holding());
+        }
+    }
+
     /// What was learned facing one way is not trusted the other: looking there turns nothing.
     #[test]
     fn looking_far_aside_after_sitting_still_does_not_swing_the_room() {
