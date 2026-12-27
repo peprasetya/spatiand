@@ -1223,20 +1223,15 @@ impl Spatiand {
 
     /// Put a window away: not drawn, not pointed at, still running. Its sound goes on too.
     ///
-    /// If it had the keyboard, that goes to the nearest window still showing -- a keystroke
-    /// typed into something nobody can see is worse than one that goes nowhere.
+    /// If it had the keyboard, that goes to the window still showing that was used last before
+    /// it -- a keystroke typed into something nobody can see is worse than one that goes nowhere.
     pub fn hide_window(&mut self, window: &smithay::desktop::Window) {
         self.layout.set_hidden(window, true);
         self.tell_away(window);
         if !self.layout.is_focused(window) {
             return;
         }
-        let next = self
-            .space
-            .elements()
-            .find(|w| *w != window && !self.layout.is_hidden(w) && !Self::is_environment(w))
-            .cloned();
-        match next {
+        match self.used_before(window).filter(|next| !Self::is_environment(next)) {
             Some(next) => self.focus_window(&next),
             None => {
                 if let Some(keyboard) = self.seat.get_keyboard() {
@@ -1244,6 +1239,34 @@ impl Spatiand {
                     keyboard.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
                 }
             }
+        }
+    }
+
+    /// The window that has the keyboard next as `window` closes or is put away: of those on show,
+    /// the one used last before it (each is raised in the `Space` as it is given the keyboard) --
+    /// one that is the room only where there is no other.
+    fn used_before(&self, window: &smithay::desktop::Window) -> Option<smithay::desktop::Window> {
+        let on_show = || {
+            self.space
+                .elements()
+                .rev()
+                .filter(|w| *w != window && self.layout.get(w).is_some() && !self.layout.is_hidden(w))
+        };
+        on_show().find(|w| !Self::is_environment(w)).or_else(|| on_show().next()).cloned()
+    }
+
+    /// A window has gone: out of the room, and the keyboard, if it had it, to the one used before
+    /// it. The layout by itself hands it to any window it has a place for -- one put away among
+    /// them, and then nobody had it.
+    fn window_gone(&mut self, window: &smithay::desktop::Window) {
+        if let Some(id) = self.layout.id_of(window) {
+            self.departed_windows.push(id);
+        }
+        let next = if self.layout.is_focused(window) { self.used_before(window) } else { None };
+        self.layout.remove(window);
+        self.space.unmap_elem(window);
+        if let Some(next) = next {
+            self.layout.focus(&next);
         }
     }
 
@@ -2072,11 +2095,7 @@ impl XdgShellHandler for Spatiand {
             .find(|w| w.toplevel().map(|t| t == &surface).unwrap_or(false))
             .cloned();
         if let Some(window) = window {
-            if let Some(id) = self.layout.id_of(&window) {
-                self.departed_windows.push(id);
-            }
-            self.layout.remove(&window);
-            self.space.unmap_elem(&window);
+            self.window_gone(&window);
         }
     }
 }
@@ -2258,11 +2277,7 @@ impl Spatiand {
             .find(|w| w.x11_surface() == Some(surface))
             .cloned();
         if let Some(window) = window {
-            if let Some(id) = self.layout.id_of(&window) {
-                self.departed_windows.push(id);
-            }
-            self.layout.remove(&window);
-            self.space.unmap_elem(&window);
+            self.window_gone(&window);
         }
     }
 
@@ -3702,8 +3717,8 @@ mod away_tests {
 mod client_tests {
     //! What a client may do to the room, and what the room does for it: a room of this process's
     //! own and clients of it (`away_tests`' room and client).
-    use super::away_tests::{room, shown_window, turn, Client, Room};
-    use wayland_client::protocol::{wl_compositor, wl_surface};
+    use super::away_tests::{room, shown_window, turn, Client, Room, Seen};
+    use wayland_client::protocol::{wl_compositor, wl_keyboard, wl_seat, wl_surface};
     use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base};
 
     /// A surface with an xdg surface and no role yet.
@@ -3846,5 +3861,64 @@ mod client_tests {
         popup.commit();
         turn(&mut room, &mut client);
         assert_eq!(client.seen.menus.last(), Some(&(1501, 851, 200, 100)), "there is room for it in its 1900x1000 window");
+    }
+
+    fn keyboard(client: &Client) -> wl_keyboard::WlKeyboard {
+        let seat: wl_seat::WlSeat = client.bind("wl_seat", 5);
+        seat.get_keyboard(&client.queue.handle(), ())
+    }
+
+    /// A client with one window of its own and a keyboard, its window settled as the room's frame does.
+    fn typed_into(room: &mut Room) -> (Client, smithay::desktop::Window, Vec<Box<dyn std::any::Any>>) {
+        let mut client = Client::new(room);
+        let keys = keyboard(&client);
+        let (surface, xdg, toplevel, window) = shown_window(room, &mut client, 6);
+        room.state.settle_keyboard_focus();
+        turn(room, &mut client);
+        (client, window, vec![Box::new(keys), Box::new(surface), Box::new(xdg), Box::new(toplevel)])
+    }
+
+    fn has_keyboard(seen: &Seen) -> bool {
+        matches!(seen.keys.iter().rev().find(|(what, _)| matches!(*what, "enter" | "leave")), Some(("enter", _)))
+    }
+
+    #[test]
+    fn as_a_window_closes_the_keyboard_goes_to_the_one_used_before_it_never_to_one_put_away() {
+        for _ in 0..6 {
+            let mut room = room();
+            let (mut away, away_window, _a) = typed_into(&mut room);
+            let (mut old, _old_window, _o) = typed_into(&mut room);
+            let (mut before, _before_window, _b) = typed_into(&mut room);
+            let (mut last, last_window, held) = typed_into(&mut room);
+            assert!(has_keyboard(&last.seen));
+            room.state.hide_window(&away_window);
+            room.state.settle_keyboard_focus();
+            assert!(room.state.layout.is_focused(&last_window));
+            for proxy in &held {
+                if let Some(toplevel) = proxy.downcast_ref::<wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel>() {
+                    toplevel.destroy();
+                }
+            }
+            turn(&mut room, &mut last);
+            room.state.settle_keyboard_focus();
+            for client in [&mut away, &mut old, &mut before] {
+                turn(&mut room, client);
+            }
+            assert!(has_keyboard(&before.seen), "not to the window used last before it: put away {}, older {}", has_keyboard(&away.seen), has_keyboard(&old.seen));
+        }
+    }
+
+    #[test]
+    fn as_a_window_is_put_away_the_keyboard_goes_to_the_one_used_before_it() {
+        let mut room = room();
+        let (mut old, _old_window, _o) = typed_into(&mut room);
+        let (mut before, _before_window, _b) = typed_into(&mut room);
+        let (_last, last_window, _l) = typed_into(&mut room);
+        room.state.hide_window(&last_window);
+        room.state.settle_keyboard_focus();
+        for client in [&mut old, &mut before] {
+            turn(&mut room, client);
+        }
+        assert!(has_keyboard(&before.seen) && !has_keyboard(&old.seen), "to the oldest: {}", has_keyboard(&old.seen));
     }
 }
