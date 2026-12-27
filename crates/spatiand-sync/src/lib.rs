@@ -679,7 +679,8 @@ impl Sync {
         // each time to who has little else.)
         let seen_to_go = |path: &String| self.watched.as_ref().is_some_and(|watched| watched.went(Path::new(path)).is_some());
         let one_folder = gone.first().is_some_and(|first| {
-            let folders = Path::new(first).ancestors().skip(1).filter(|folder| folder.starts_with("assistant") && *folder != Path::new("assistant"));
+            // (Not all the pals at once: that is `assistant/pals`, and as much as anybody has there.)
+            let folders = Path::new(first).ancestors().skip(1).filter(|folder| folder.starts_with("assistant") && ![Path::new("assistant"), Path::new("assistant/pals")].contains(folder));
             folders.into_iter().any(|folder| gone.iter().all(|path| Path::new(path).starts_with(folder)))
         });
         let meant = one_folder && gone.iter().all(seen_to_go);
@@ -3159,11 +3160,11 @@ pub(crate) mod tests {
     }
 
     /// **A pal can be deleted by somebody who has little else**: its folder, seen to go while a program runs, is a deletion though it is most of the
-    /// files that there are. Seen by nobody, or anything but SpatiPal's, or all that there is, it is something wrong here as ever.
+    /// files that there are. Seen by nobody, or anything but SpatiPal's, or all that there is, or every pal at once, it is something wrong here as ever.
     #[test]
     fn a_pal_that_is_most_of_the_files_can_be_deleted() {
         let pause = || std::thread::sleep(std::time::Duration::from_millis(400));
-        for (n, folder, seen, deleted) in [(0, "assistant/pals/her", true, true), (1, "assistant/chats", true, true), (2, "assistant/pals/her", false, false), (3, "spatikey/entries", true, false), (4, "assistant", true, false)] {
+        for (n, folder, seen, deleted) in [(0, "assistant/pals/her", true, true), (1, "assistant/chats", true, true), (2, "assistant/pals/her", false, false), (3, "spatikey/entries", true, false), (4, "assistant", true, false), (5, "assistant/pals", true, false)] {
             let dir_a = Dir::fresh("spatiand-sync", &format!("most-{n}-a"));
             let open_a = || Sync::open_with(dir_a.join("apps"), dir_a.join("local"), true);
             let mut a = open_a();
