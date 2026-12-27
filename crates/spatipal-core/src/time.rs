@@ -90,10 +90,20 @@ struct Wall {
     weekday: u32,
 }
 
+/// (`tzset` first: glibc's `localtime_r` reads the zone once, and a machine taken to another country,
+/// its zone set there, went on with the old one until the program was started again, 2026-12-27.
+/// With nothing changed it looks at one file's time.)
 fn local(epoch: u64) -> libc::tm {
     let t = epoch as libc::time_t;
+    extern "C" {
+        // (Of every C library here; this version of the libc crate does not have it.)
+        fn tzset();
+    }
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    unsafe {
+        tzset();
+        libc::localtime_r(&t, &mut tm)
+    };
     tm
 }
 
@@ -376,5 +386,20 @@ mod tests {
         // The last of a month, and of the year.
         assert_eq!(parse_local("07:00", here(2026, 12, 31, 21, 40).unwrap(), Zone::Local), here(2027, 1, 1, 7, 0));
         assert_eq!(parse_local("07:00", 1_793_191_200, Zone::Offset(540)), Some(1_793_224_800));
+    }
+
+    /// **The zone is this machine's as it is now, not as it was when the program began**
+    /// (2026-12-27): glibc's `localtime_r` reads the zone once. A Deck taken to another country, its
+    /// zone set there, went on saying the old offset with every request until SpatiPal was started
+    /// again: the wrong hour told, and "remind me at 7" at the old zone's 7.
+    #[test]
+    fn a_zone_changed_while_the_program_runs_is_the_one_it_says() {
+        if !in_zone("a_zone_changed_while_the_program_runs_is_the_one_it_says", "Asia/Jakarta") {
+            return;
+        }
+        assert_eq!(offset_here(), 420);
+        std::env::set_var("TZ", "Asia/Tokyo");
+        assert_eq!(offset_here(), 540);
+        assert!(now_line(1_793_191_200, Zone::Local).ends_with("21:40 (UTC+09:00)"));
     }
 }
