@@ -3508,6 +3508,23 @@ mod tests {
     }
 
     #[test]
+    fn words_still_being_typed_are_not_saved_either() {
+        let mut view = marking(3, 1);
+        desk(&mut view).choose(Tool::Text);
+        drag(&mut view, (500.0, 300.0), (500.0, 300.0));
+        assert!(!view.unsaved(), "nothing typed yet");
+        for c in ["H", "i"] {
+            view.input(&key(Key::Char(c.chars().next().unwrap()), c));
+        }
+        // The window closed, or SpatiLoupe quit, asks, for `unsaved`; and keeps them, on Cancel.
+        assert!(view.unsaved());
+        view.ask_quit();
+        assert!(matches!(view.asking, Some((_, Then::Quit))));
+        assert!(matches!(view.input(&key(Key::Enter, "")), Want::Nothing));
+        assert!(matches!(&desk(&mut view).markup.marks().notes[0].shape, crate::markup::Shape::Text { words, .. } if words == "Hi"));
+    }
+
+    #[test]
     fn save_asks_before_replacing_and_a_copy_does_not() {
         let mut view = marking(3, 1);
         desk(&mut view).choose(Tool::Box);

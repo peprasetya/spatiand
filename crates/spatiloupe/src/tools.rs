@@ -280,9 +280,12 @@ impl Desk {
         &Tool::PICTURE
     }
 
-    /// Whether anything is drawn or cut that the file has not got.
+    /// Whether anything is drawn or cut that the file has not got, words still being typed too.
     pub fn edited(&self) -> bool {
-        self.markup.edited()
+        self.markup.edited() || self.typing.as_ref().is_some_and(|t| {
+            let was = t.index.and_then(|i| self.markup.marks().notes.get(i)).map(|n| &n.shape);
+            t.field.text.trim() != match was { Some(Shape::Text { words, .. }) => words.as_str(), _ => "" }
+        })
     }
 
     fn short(&self, page: usize) -> f32 {
