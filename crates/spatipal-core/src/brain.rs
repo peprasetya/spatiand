@@ -372,7 +372,7 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                             break;
                         }
                         let done = tools::run_held(one, &room);
-                        log::info!("brain: the buddy agreed to {}: {}", whats(std::slice::from_ref(one)), if crate::store::private() { crate::store::quoted(&done.content) } else { done.content.clone() });
+                        log::info!("brain: the buddy agreed to {}: {}", whats(std::slice::from_ref(one)), agreed_said(one, &done));
                         let line = format!("{}: {}", one.what, done.content);
                         let reads = tools::Guard::reads(&one.call.name) || tools::Guard::shows(&one.call.name);
                         read |= reads;
@@ -1625,6 +1625,16 @@ fn whats(held: &[Held]) -> String {
         true => format!("{} held action(s)", held.len()),
         false => named_held(held),
     }
+}
+
+/// What came of a call the buddy agreed to, for the log. **What it read is the buddy's** -- a page's
+/// cookies that a script gave, what a service said of a mail --, and only its length is written, as
+/// of any other call (2026-12-27: all of it was).
+fn agreed_said(one: &Held, done: &tools::Done) -> String {
+    if !(tools::Guard::reads(&one.call.name) || tools::Guard::shows(&one.call.name)) {
+        return if crate::store::private() { crate::store::quoted(&done.content) } else { done.content.clone() };
+    }
+    format!("{}{} characters", if done.content.starts_with("That did not work") { "it did not work, " } else { "" }, done.content.chars().count())
 }
 
 /// What a request is about, of what the buddy sees.
@@ -6707,5 +6717,21 @@ pub(crate) mod turns {
         assert_eq!(held_and_done(&told, yes).1, "Done.");
         assert!(voice.lately_said().ends_with("Done."));
         assert_eq!(asked.lock().unwrap().iter().filter(|a| a["do"] == "close").count(), 1);
+    }
+
+    /// **What an agreed call read is not written in the log** (2026-12-27): only its length was, of
+    /// any other call; of one the buddy said yes to, its whole answer -- a page's cookies that a
+    /// script gave, what a service said of a mail.
+    #[test]
+    fn what_an_agreed_call_read_is_not_in_the_log() {
+        let held = |name: &str| Held { call: spatiand_voice::chat::ToolCall { id: "1".into(), name: name.into(), arguments: "{}".into() }, what: "running a script".into(), kind: tools::HeldKind::Page, page: None };
+        let done = |content: &str| tools::Done { content: content.into(), picture: None, did: None, held: None, theirs: false };
+        for name in ["page_script", "page_command", "svc_mail_send"] {
+            let said = agreed_said(&held(name), &done(r#"{"result":"session=made-up-cookie"}"#));
+            assert!(!said.contains("made-up-cookie") && said.contains("35 characters"), "{said}");
+            assert!(agreed_said(&held(name), &done("That did not work: made-up-words")).starts_with("it did not work"));
+        }
+        // What it did is said as it was.
+        assert_eq!(agreed_said(&held("type_text"), &done(r#"{"done":"type","skipped":1}"#)), r#"{"done":"type","skipped":1}"#);
     }
 }
