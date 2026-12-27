@@ -808,6 +808,7 @@ impl Player {
     /// ([`crate::shown`]).
     fn open_named(name: CString, url: &str, options: &[(String, String)], heard: Heard) -> Result<Player, String> {
         spatiand_ffmpeg::usable()?;
+        crate::ffmpeg_says();
         crate::trusted_certificates();
         let shown = crate::shown(url);
         // The film's sound is an output of its own.

@@ -36,6 +36,22 @@ pub fn shown(address: &str) -> String {
     format!("{scheme}://{host}{}", path.join("/"))
 }
 
+/// **A line with its addresses as [`shown`] shows them**: each from its scheme to the first
+/// space, quote or bracket after it.
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
+pub(crate) fn line_shown(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find("://") {
+        let from = rest[..at].rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))).map_or(0, |before| before + rest[before..].chars().next().map_or(1, char::len_utf8));
+        let to = rest[at..].find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>')).map_or(rest.len(), |end| at + end);
+        out.push_str(&rest[..from]);
+        out.push_str(&shown(&rest[from..to]));
+        rest = &rest[to..];
+    }
+    out + rest
+}
+
 /// **What the film at an address is called**: the last name of its path, its escapes undone
 /// (`My%20Film%203D%20HSBS.mkv` is "My Film 3D HSBS.mkv", which says what the film is), without
 /// the query, the fragment, or a user and password. `None` for what is not an address, or an
@@ -100,6 +116,15 @@ mod tests {
         // What is not an address is as it is.
         for path in ["/home/me/Videos/a:b.mkv", "Films:Movies/a.mkv", "C:\\films\\a.mkv", ""] {
             assert_eq!(shown(path), path);
+        }
+    }
+
+    #[test]
+    fn a_line_is_shown_without_what_lets_in() {
+        assert_eq!(line_shown("Opening 'http://u:p@h/stream/S1/a.ts?k=K' for reading\n"), "Opening 'http://h/stream/\u{2026}/a.ts' for reading\n");
+        assert_eq!(line_shown("caf\u{e9}http://h/a?k=K and crypto+https://u@h/b#t"), "caf\u{e9}http://h/a and crypto+https://h/b");
+        for plain in ["Failed to open segment 1 of playlist 0\n", "", "://", "a :// b", "'"] {
+            assert_eq!(line_shown(plain), plain);
         }
     }
 
@@ -205,5 +230,26 @@ mod tests {
             assert!(!keys.iter().any(|key| line.contains(key)), "{line}");
         }
         assert!(refused.starts_with(&format!("could not open http://127.0.0.1:{port}/dav/Films/b.mkv: ")), "{refused}");
+    }
+
+    /// What FFmpeg writes itself carries no key either: it names, on the program's stderr -- the
+    /// apps' log --, each part of a playlist it opens, with all that is in its address. Looked
+    /// for in what a process of its own writes there.
+    #[cfg(feature = "engine")]
+    #[test]
+    fn nothing_ffmpeg_writes_carries_the_key() {
+        use crate::player::tests::{alone, play_playlist, playlist_server};
+        const ALONE: &str = "SPATIAND_TEST_FFMPEG_SAYS";
+        if let Ok(address) = std::env::var(ALONE) {
+            return play_playlist(&address);
+        }
+        let Some(port) = playlist_server() else { return };
+        let (ended, said) = alone("address::tests::nothing_ffmpeg_writes_carries_the_key", ALONE, &format!("http://spatiand:5ec2e7@127.0.0.1:{port}/stream/6E3A9F1C/list.m3u8?api_key=K3Y"));
+        assert!(ended, "{said}");
+        for key in ["5ec2e7", "6E3A9F1C", "K3Y"] {
+            assert!(!said.contains(key), "{said}");
+        }
+        // What it says is still said.
+        assert!(said.contains(&format!("Opening 'http://127.0.0.1:{port}/stream/\u{2026}/a.ts' for reading")), "{said}");
     }
 }

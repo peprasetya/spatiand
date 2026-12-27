@@ -61,6 +61,35 @@ pub(crate) fn trusted_certificates() {
     });
 }
 
+/// **What FFmpeg writes of itself, its addresses without what lets in** ([`address::shown`]): it
+/// names each part of a streaming playlist it opens, key and all, on the program's stderr, which is
+/// the apps' log. Written there as FFmpeg's own callback writes it, but for that. Set once, before
+/// the first file is opened.
+#[cfg(feature = "engine")]
+pub(crate) fn ffmpeg_says() {
+    use spatiand_ffmpeg::ffi;
+    use std::ffi::{c_char, c_int, c_void, CStr};
+
+    // The arguments' type is each platform's own `va_list`, which is only handed on.
+    type Format<A> = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, A, *mut c_char, c_int, *mut c_int) -> c_int;
+    unsafe extern "C" fn says<A>(of: *mut c_void, level: c_int, format: *const c_char, args: A) {
+        static PREFIX: std::sync::Mutex<c_int> = std::sync::Mutex::new(1);
+        if level >= 0 && level & 0xff > ffi::av_log_get_level() {
+            return;
+        }
+        // SAFETY: this very function, `A` being what its declaration has there (the callback's
+        // own type, which says so too, is what `A` is found from).
+        let formats: Format<A> = std::mem::transmute(ffi::av_log_format_line2 as *const ());
+        let mut line = [0 as c_char; 2048];
+        let mut prefix = PREFIX.lock().unwrap_or_else(|e| e.into_inner());
+        formats(of, level, format, args, line.as_mut_ptr(), line.len() as c_int, &mut *prefix);
+        let line = address::line_shown(&CStr::from_ptr(line.as_ptr()).to_string_lossy());
+        let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), line.as_bytes());
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe { ffi::av_log_set_callback(Some(says)) });
+}
+
 /// Android's roots are a folder of one certificate a file, named by a hash OpenSSL no longer
 /// uses: put together into one file in the app's own temporary folder, made again each start.
 #[cfg(feature = "engine")]

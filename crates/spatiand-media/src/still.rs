@@ -101,6 +101,7 @@ fn opened<T>(name: CString, read: impl FnOnce(*mut ffi::AVFormatContext) -> Opti
 /// `name` opened, FFmpeg told `options` (its protocols' and demuxers'), and read by `read`.
 pub(crate) fn opened_with<T>(name: CString, options: &[(&str, &str)], read: impl FnOnce(*mut ffi::AVFormatContext) -> Option<T>) -> Option<T> {
     spatiand_ffmpeg::usable().ok()?;
+    crate::ffmpeg_says();
     unsafe {
         let mut told: *mut ffi::AVDictionary = ptr::null_mut();
         for (key, value) in options {
