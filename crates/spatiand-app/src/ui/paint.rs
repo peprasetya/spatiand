@@ -113,10 +113,23 @@ struct TextKey {
 }
 
 struct Set {
-    texture: Texture,
+    text: SetText,
     /// The frame it was last drawn in: text nobody draws any more is let go of.
     used: u64,
 }
+
+/// A text set: its picture, in strips one under another where it is taller than [`STRIP`].
+#[derive(Clone)]
+struct SetText {
+    strips: std::rc::Rc<[Texture]>,
+    /// Its size, in device pixels.
+    size: (f32, f32),
+}
+
+/// The tallest one texture of a text is, in pixels. A GPU has a most (16384 on the Deck and the
+/// Beam Pro), past which a texture holds nothing and is drawn black: a chat's message of four
+/// hundred lines was.
+const STRIP: u32 = 4096;
 
 pub struct Painter {
     program: glow::Program,
@@ -257,7 +270,9 @@ impl Painter {
         let stale: Vec<TextKey> = self.set.iter().filter(|(_, s)| s.used + 600 < frame).map(|(k, _)| k.clone()).collect();
         for key in stale {
             if let Some(set) = self.set.remove(&key) {
-                unsafe { g.delete_texture(set.texture.raw) };
+                for strip in set.text.strips.iter() {
+                    unsafe { g.delete_texture(strip.raw) };
+                }
             }
         }
         self.runs.retain(|_, (_, used)| *used + 600 >= frame);
@@ -419,11 +434,11 @@ impl Painter {
         unsafe { gl.api().delete_texture(texture.raw) };
     }
 
-    fn set(&mut self, gl: &Gl, text: &str, em: f32, width: f32) -> Option<Texture> {
+    fn set(&mut self, gl: &Gl, text: &str, em: f32, width: f32) -> Option<SetText> {
         self.set_aligned(gl, text, em, width, false)
     }
 
-    fn set_aligned(&mut self, gl: &Gl, text: &str, em: f32, width: f32, left: bool) -> Option<Texture> {
+    fn set_aligned(&mut self, gl: &Gl, text: &str, em: f32, width: f32, left: bool) -> Option<SetText> {
         let key = TextKey {
             text: text.to_string(),
             size: (em * self.scale.1 * 16.0).round() as u32,
@@ -433,7 +448,7 @@ impl Painter {
         };
         if let Some(set) = self.set.get_mut(&key) {
             set.used = self.frame;
-            return Some(set.texture);
+            return Some(set.text.clone());
         }
         // White, and tinted when drawn: one texture serves a label in every state it has.
         let image: TextImage = if left {
@@ -441,9 +456,26 @@ impl Painter {
         } else {
             self.text.render(text, em * self.scale.1, key.width, [255, 255, 255, 255])
         };
-        let texture = self.texture(gl, &image.rgba, image.width, image.height).ok()?;
-        self.set.insert(key, Set { texture, used: self.frame });
-        Some(texture)
+        let mut strips = Vec::new();
+        for rows in image.rgba.chunks((image.width * STRIP * 4).max(4) as usize) {
+            strips.push(self.texture(gl, rows, image.width, rows.len() as u32 / (image.width * 4).max(1)).ok()?);
+        }
+        let text = SetText { strips: strips.into(), size: (image.width as f32, image.height as f32) };
+        self.set.insert(key, Set { text: text.clone(), used: self.frame });
+        Some(text)
+    }
+
+    /// A text set drawn with its top left at (`x`, `y`): the room it took. On whole device pixels,
+    /// or the glyphs are resampled and go soft.
+    fn draw_set(&mut self, gl: &Gl, set: &SetText, x: f32, y: f32, color: Color) -> (f32, f32) {
+        let (sx, sy) = self.scale;
+        let (x, mut y) = ((x * sx).round() / sx, (y * sy).round() / sy);
+        for &strip in set.strips.iter() {
+            let (w, h) = (strip.width as f32 / sy, strip.height as f32 / sy);
+            self.image(gl, strip, Rect::new(x, y, w, h), [0.0, 0.0, 1.0, 1.0], 0.0, color, false);
+            y += h;
+        }
+        (set.size.0 / sy, set.size.1 / sy)
     }
 
     /// Where each glyph of `text` falls when it is drawn as one line at `em` (as [`Painter::label`]
@@ -474,7 +506,7 @@ impl Painter {
     /// How much room `text` takes at `em`, wrapped to `width`: (width, height) in logical pixels.
     pub fn measure(&mut self, gl: &Gl, text: &str, em: f32, width: f32) -> (f32, f32) {
         match self.set(gl, text, em, width) {
-            Some(texture) => (texture.width as f32 / self.scale.1, texture.height as f32 / self.scale.1),
+            Some(set) => (set.size.0 / self.scale.1, set.size.1 / self.scale.1),
             None => (0.0, 0.0),
         }
     }
@@ -484,12 +516,8 @@ impl Painter {
         if text.is_empty() {
             return (0.0, em * 1.4);
         }
-        let Some(texture) = self.set(gl, text, em, width) else { return (0.0, 0.0) };
-        let (w, h) = (texture.width as f32 / self.scale.1, texture.height as f32 / self.scale.1);
-        // On whole device pixels, or the glyphs are resampled and go soft.
-        let (sx, sy) = self.scale;
-        self.image(gl, texture, Rect::new((x * sx).round() / sx, (y * sy).round() / sy, w, h), [0.0, 0.0, 1.0, 1.0], 0.0, color, false);
-        (w, h)
+        let Some(set) = self.set(gl, text, em, width) else { return (0.0, 0.0) };
+        self.draw_set(gl, &set, x, y, color)
     }
 
     /// As [`Painter::text`], with each line starting at `x` rather than centred under the
@@ -499,10 +527,8 @@ impl Painter {
             return (0.0, em * 1.4);
         }
         let room = self.measure_left(gl, text, em, width);
-        let Some(texture) = self.set_aligned(gl, text, em, width, true) else { return (0.0, 0.0) };
-        let (w, h) = (texture.width as f32 / self.scale.1, texture.height as f32 / self.scale.1);
-        let (sx, sy) = self.scale;
-        self.image(gl, texture, Rect::new((x * sx).round() / sx, (y * sy).round() / sy, w, h), [0.0, 0.0, 1.0, 1.0], 0.0, color, false);
+        let Some(set) = self.set_aligned(gl, text, em, width, true) else { return (0.0, 0.0) };
+        self.draw_set(gl, &set, x, y, color);
         room
     }
 
@@ -513,7 +539,7 @@ impl Painter {
         if text.is_empty() {
             return (0.0, em * 1.4);
         }
-        let h = self.set_aligned(gl, text, em, width, true).map_or(0.0, |t| t.height as f32 / self.scale.1);
+        let h = self.set_aligned(gl, text, em, width, true).map_or(0.0, |t| t.size.1 / self.scale.1);
         // The longest line: what the centred setting crops to, no wider than the wrapping.
         let w = self.measure(gl, text, em, width).0.min(width);
         (w, h)
@@ -597,6 +623,51 @@ impl Painter {
             g.disable(glow::SCISSOR_TEST);
             g.bind_vertex_array(None);
             g.use_program(None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A text taller than a texture may be is drawn all the way down.
+    #[test]
+    fn a_text_taller_than_a_texture_is_drawn_to_its_end() {
+        let Some((gl, mut p)) = Gl::new().ok().and_then(|gl| Painter::new(&gl).ok().map(|p| (gl, p))) else {
+            eprintln!("no GL on this machine: not tried");
+            return;
+        };
+        let g = gl.api();
+        let (w, h) = (300usize, 200usize);
+        unsafe {
+            let picture = g.create_texture().unwrap();
+            g.bind_texture(glow::TEXTURE_2D, Some(picture));
+            g.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+            let framebuffer = g.create_framebuffer().unwrap();
+            g.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            g.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(picture), 0);
+            g.viewport(0, 0, w as i32, h as i32);
+        }
+        // What is seen of `lines` lines, turned `down`: the ink's pixels, the ground's, and the rest.
+        let mut seen = |lines: usize, down: f32| {
+            let text = vec!["line"; lines].join("\n");
+            p.begin(&gl, (w as u32, h as u32), 1.0, [0.0, 0.0, 1.0, 1.0]);
+            let tall = p.text_left(&gl, &text, 10.0, -down, 28.0, 280.0, [1.0, 1.0, 1.0, 1.0]).1;
+            let mut pixels = vec![0u8; w * h * 4];
+            unsafe { g.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels))) };
+            let count = |of: &dyn Fn(&[u8]) -> bool| pixels.chunks_exact(4).filter(|c| of(c)).count();
+            (tall, count(&|c| c[0] > 200), count(&|c| c[2] < 200))
+        };
+        let (short, ink, black) = seen(100, 0.0);
+        assert!(ink > 100 && black == 0, "{ink} of ink, {black} black");
+        let line = short / 100.0;
+        // At its top, over the end of a strip, and at its last lines, past the most a texture is.
+        for from in [0, 100, 598] {
+            let (tall, there, black) = seen(600, line * from as f32);
+            assert!((tall - line * 600.0).abs() < 2.0, "{tall}");
+            let expected = if from == 598 { ink * 2 / 5 } else { ink };
+            assert!(black == 0 && there >= expected * 9 / 10, "line {from}: {there} of ink (of {expected}), {black} black");
         }
     }
 }
