@@ -1524,6 +1524,11 @@ impl Service {
                     // claim stands until then.
                     if let Some(a) = state.answering.take_if(|a| a.task.is_some()) {
                         log::warn!("pal: task {} could not be done: {why}", a.task.as_ref().map(|(id, _)| *id).unwrap_or(0));
+                        // **What it had done by then is in its chat** (2026-12-27): tried again, it did
+                        // all of it a second time -- a letter sent twice.
+                        if !a.did.is_empty() {
+                            State::keep_task(a.chat, Said { role: "assistant".into(), text: a.text, did: a.did, at: store::now(), ..Default::default() });
+                        }
                         drop(state);
                         let _ = self.look.send(());
                         continue;
@@ -1608,10 +1613,14 @@ impl Service {
         }
         // What it did the times before, the last few: a task that repeats knows its last run.
         let history: Vec<Said> = chat.said.iter().rev().take(8).rev().cloned().collect();
+        // One begun before and broken off -- hemera gone, or the buddy asked something -- with a part of
+        // it done: the last thing in its chat is that, since it was last done.
+        let part = chat.said.last().is_some_and(|s| s.role == "assistant" && !s.did.is_empty() && s.at > task.last_run && s.at >= store::due_where(&task, state.clock.zone()));
+        let broken = if part { " It was begun a while ago and broke off: what was done of it then is the last thing before this message. What was changed, set or sent then is done: do not do that again, only what is left." } else { "" };
         let often = if task.repeat.is_empty() { String::new() } else { format!(", which you do {}", task.repeat) };
         let where_ = if present.is_some() { "The buddy is in the room now." } else { "The buddy is not in the room now: nothing of the room can be seen or worked, so do not try." };
         let text = format!(
-            "[A scheduled task{often}: it is time for it. The buddy set it up earlier; they did not just ask. {where_} Do it now with your tools, then say in a sentence or two what you did or found: that is the report they are given. If you cannot go on without their decision, ask_buddy.]\n{}",
+            "[A scheduled task{often}: it is time for it. The buddy set it up earlier; they did not just ask. {where_} Do it now with your tools, then say in a sentence or two what you did or found: that is the report they are given. If you cannot go on without their decision, ask_buddy.{broken}]\n{}",
             task.task
         );
         // Its chat is the record of what it did, kept short: what it was to do, as it was set,
@@ -3771,5 +3780,45 @@ mod tests {
         });
         assert_eq!(line, "post: Two new letters.");
         Chat { id: Chat::of_task(22), ..Default::default() }.forget();
+    }
+
+    /// **A task that broke off is not begun as if nothing of it had been done** (2026-12-27): hemera
+    /// gone after it had done half -- a letter sent, a reminder set --, it was tried again a quarter
+    /// of an hour later with no word of that, and did it all a second time.
+    #[test]
+    fn a_task_tried_again_knows_what_was_done_before_it_broke_off() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let (server, heard) = stand_in_replies(|body| {
+            let last = last_said(body);
+            if last.contains("Set me a reminder to call Ana") {
+                let call = json!({"index": 0, "id": "r1", "function": {"name": "set_reminder", "arguments": "{\"in_minutes\": 90, \"text\": \"call Ana\"}"}});
+                Reply::Events(vec![(0, json!({"choices": [{"delta": {"tool_calls": [call]}}]}))])
+            } else {
+                // Gone: nothing of an answer.
+                Reply::Whole(0, json!({}))
+            }
+        });
+        let mut ai = AiSettings::default();
+        ai.hemera = server;
+        ai.models.everyday = "a-small-model".into();
+        ai.models.larger = String::new();
+        service.state.lock().unwrap().last = Some((Settings::default(), ai, None, String::new()));
+        let task = store::Reminder { id: 21, text: "Ana".into(), task: "Set me a reminder to call Ana.".into(), due: store::now(), ..Default::default() };
+        for _ in 0..2 {
+            service.do_task(task.clone());
+            let began = Instant::now();
+            while service.state.lock().unwrap().answering.is_some() {
+                assert!(began.elapsed() < Duration::from_secs(30), "the task's turn did not end");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        // The first request of the second try has what the first did, and that it broke off.
+        let bodies: Vec<String> = heard.lock().unwrap().iter().map(|h| h.body.clone()).collect();
+        let again = bodies.iter().rev().find(|b| last_said(b).contains("Set me a reminder to call Ana")).unwrap();
+        assert!(again.contains("set a reminder for"), "not told what was done: {again}");
+        assert!(last_said(again).contains("broke off"), "{}", last_said(again));
+        Chat { id: Chat::of_task(21), ..Default::default() }.forget();
     }
 }
