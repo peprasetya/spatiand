@@ -12,11 +12,11 @@
 //! sleeps until something happens rather than looking at the channel every 120 ms.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use spatiand_media::still::Still;
 
-use crate::source::{dlna, Item};
+use crate::source::{dlna, Item, Source, Watching};
 
 /// What a job came to.
 pub enum Done {
@@ -130,10 +130,97 @@ impl Work {
     }
 }
 
+/// **One film's place, told to its source**: how it goes on, on the reports' thread, and the last
+/// of it on the calls', which what is listed next waits behind.
+#[derive(Clone)]
+pub struct Telling {
+    source: Arc<dyn Source>,
+    item: Arc<Item>,
+    /// How it was over, once it is: from then on nothing else is told of it.
+    last: Arc<Mutex<Option<Watching>>>,
+}
+
+impl Telling {
+    pub fn new(source: Arc<dyn Source>, item: Item) -> Telling {
+        Telling { source, item: Arc::new(item), last: Arc::default() }
+    }
+
+    /// It has begun, or is still going at so many seconds.
+    pub fn going(&self, work: &Work, what: Watching) {
+        let telling = self.clone();
+        work.report(move || {
+            if telling.last.lock().unwrap().is_some() {
+                return;
+            }
+            telling.source.watching(&telling.item, what);
+            // Over while the server took that, which it may have had after the word that it is:
+            // the last word again, rather than have it wait behind a server slow to answer.
+            let last = *telling.last.lock().unwrap();
+            if let Some(last) = last {
+                telling.source.watching(&telling.item, last);
+            }
+        });
+    }
+
+    /// It is left or finished.
+    pub fn over(&self, work: &Work, what: Watching) {
+        *self.last.lock().unwrap() = Some(what);
+        let telling = self.clone();
+        work.call(move || {
+            telling.source.watching(&telling.item, what);
+            None
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A source slow to be told that a film goes on.
+    struct Slow(Mutex<Vec<Watching>>);
+
+    impl Source for Slow {
+        fn label(&self) -> String {
+            "slow".into()
+        }
+        fn list(&self, _: Option<&Item>) -> Result<Vec<Item>, String> {
+            Ok(Vec::new())
+        }
+        fn picture(&self, _: &Item) -> Option<crate::source::Picture> {
+            None
+        }
+        fn play(&self, _: &Item) -> Result<crate::source::Play, String> {
+            Err("not played".into())
+        }
+        fn watching(&self, _: &Item, what: Watching) {
+            if matches!(what, Watching::At { .. }) {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            self.0.lock().unwrap().push(what);
+        }
+    }
+
+    /// What a server is told of a film last is that it is over: a server slow to take where it
+    /// was had that after, and a film watched to its end was part watched again, at its end.
+    #[test]
+    fn the_last_a_source_is_told_of_a_film_is_that_it_is_over() {
+        let (source, work) = (Arc::new(Slow(Mutex::default())), Work::new(|| {}));
+        let telling = Telling::new(source.clone(), Item::default());
+        telling.going(&work, Watching::Started);
+        for seconds in [10.0, 20.0, 30.0] {
+            telling.going(&work, Watching::At { seconds, paused: false });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        telling.over(&work, Watching::Finished);
+        std::thread::sleep(Duration::from_millis(900));
+        let told = source.0.lock().unwrap().clone();
+        assert_eq!(told.last(), Some(&Watching::Finished), "{told:?}");
+        // Told at once, and not behind what the server is slow to take.
+        assert_eq!(told[1], Watching::Finished, "{told:?}");
+        assert_eq!(told.iter().filter(|what| matches!(what, Watching::At { .. })).count(), 1, "{told:?}");
+    }
 
     /// The loop sleeps until something happens: each answer wakes it as it is sent, from a worker
     /// and from a thread of its own (it looked every 120 ms before).

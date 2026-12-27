@@ -36,7 +36,7 @@ use screens::{Act, Add, Browse, Home, Screen};
 use source::local::Local;
 use source::{dlna, jellyfin, vibrefy, Item, Source, Watching};
 use store::Store;
-use work::{Done, Work};
+use work::{Done, Telling, Work};
 
 pub const WINDOW: (u32, u32) = (1440, 900);
 
@@ -64,6 +64,7 @@ pub struct Entry {
 struct Watched {
     source: Arc<dyn Source>,
     item: Item,
+    telling: Telling,
     told: Instant,
     /// Whether it was paused when last told, so that pausing is told at once.
     paused: bool,
@@ -303,8 +304,8 @@ impl Reel {
         self.app.set_media_keys(self.window, true);
         self.app.set_title(self.window, &item.title);
         log::info!("{}: playing, from {:.0} s", item.title, item.resume);
-        let (told, started) = (source.clone(), item.clone());
-        self.work.report(move || told.watching(&started, Watching::Started));
+        let telling = Telling::new(source.clone(), item.clone());
+        telling.going(&self.work, Watching::Started);
         // The episode after it, looked for once, now, off this thread: in the listing it was
         // chosen from if it was, its folder listed if not.
         let held = self.held.take().filter(|(asked, _)| *asked == ticket).map(|(_, listing)| listing);
@@ -313,7 +314,7 @@ impl Reel {
             let (next, listing) = next::find(&*finder, &current, held);
             Some(Done::Next { ticket, next, listing })
         });
-        self.playing = Some((playing, Watched { source, item, told: Instant::now(), paused: false, ticket, next: None, listing: None, chaining: None }));
+        self.playing = Some((playing, Watched { source, item, telling, told: Instant::now(), paused: false, ticket, next: None, listing: None, chaining: None }));
         self.dirty = true;
         Ok(())
     }
@@ -328,13 +329,9 @@ impl Reel {
             return true;
         }
         let Some(Some(next)) = watched.next.clone() else { return false };
-        let (source, item) = (watched.source.clone(), watched.item.clone());
-        log::info!("{}: over; the next episode, {}, is opened", item.title, next.title);
-        let told = source.clone();
-        self.work.call(move || {
-            told.watching(&item, Watching::Finished);
-            None
-        });
+        let source = watched.source.clone();
+        log::info!("{}: over; the next episode, {}, is opened", watched.item.title, next.title);
+        watched.telling.over(&self.work, Watching::Finished);
         playing.player().set_paused(true);
         playing.announce(&format!("Next: {}", next.title));
         let listing = watched.listing.clone();
@@ -357,11 +354,7 @@ impl Reel {
             let what = if finished { Watching::Finished } else { Watching::Stopped { seconds, duration } };
             // Told before anything is listed again, so that the list has it: both go through
             // threads, and the one that lists is asked to wait for this.
-            let (source, item) = (watched.source, watched.item);
-            self.work.call(move || {
-                source.watching(&item, what);
-                None
-            });
+            watched.telling.over(&self.work, what);
         }
         playing.close(&mut self.app, self.window, &mut self.painter);
         self.back_to_library();
@@ -400,8 +393,8 @@ impl Reel {
         }
         watched.told = Instant::now();
         watched.paused = paused;
-        let (source, item, seconds) = (watched.source.clone(), watched.item.clone(), playing.player().position());
-        self.work.report(move || source.watching(&item, Watching::At { seconds, paused }));
+        let seconds = playing.player().position();
+        watched.telling.going(&self.work, Watching::At { seconds, paused });
     }
 
     fn act(&mut self, act: Act) {
