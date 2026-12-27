@@ -119,7 +119,7 @@ impl Can {
         let (stem, ending) = split_name(&name);
         let mut n = 1;
         let (target, info) = loop {
-            let candidate = if n == 1 { name.clone() } else { numbered(&stem, &ending, n) };
+            let candidate = numbered(&stem, &ending, n, NAME_MOST - ".trashinfo".len());
             n += 1;
             let target = self.files().join(&candidate);
             if target.symlink_metadata().is_ok() {
@@ -238,8 +238,11 @@ fn free_place(folder: &Path, name: &std::ffi::OsStr) -> PathBuf {
         return first;
     }
     let (stem, ending) = split_name(name);
-    (2..).map(|n| folder.join(numbered(&stem, &ending, n))).find(|p| p.symlink_metadata().is_err()).unwrap()
+    (2..).map(|n| folder.join(numbered(&stem, &ending, n, NAME_MOST))).find(|p| p.symlink_metadata().is_err()).unwrap()
 }
+
+/// How long a name may be, in bytes, on nearly every disk.
+const NAME_MOST: usize = 255;
 
 /// A name's part before its ending and the ending with its dot (none for ".bashrc").
 fn split_name(name: &std::ffi::OsStr) -> (Vec<u8>, Vec<u8>) {
@@ -250,11 +253,16 @@ fn split_name(name: &std::ffi::OsStr) -> (Vec<u8>, Vec<u8>) {
     }
 }
 
-fn numbered(stem: &[u8], ending: &[u8], n: usize) -> OsString {
-    let mut out = stem.to_vec();
-    out.extend_from_slice(format!(" {n}").as_bytes());
-    out.extend_from_slice(ending);
-    OsString::from_vec(out)
+/// The `n`th of a name: itself, then "a 2.jpg"; its stem cut short, at a letter, where that would
+/// be more than `most` bytes. (What the trash keeps a thing by needs room for its info file's
+/// name, or a long name could not be put there; its own name is in the info file.)
+fn numbered(stem: &[u8], ending: &[u8], n: usize, most: usize) -> OsString {
+    let number = if n == 1 { String::new() } else { format!(" {n}") };
+    let mut end = stem.len().min(most.saturating_sub(number.len() + ending.len()));
+    while end < stem.len() && end > 0 && stem[end] & 0xC0 == 0x80 {
+        end -= 1;
+    }
+    OsString::from_vec([&stem[..end], number.as_bytes(), ending].concat())
 }
 
 pub fn remove(path: &Path) -> io::Result<()> {
@@ -1126,6 +1134,26 @@ mod tests {
         assert!(emptied([Err(io::Error::from(io::ErrorKind::NotFound)), Ok(())]).unwrap_err().starts_with("One item in the Trash"));
         emptied(can.empty()).unwrap();
         assert!(can.list().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_name_goes_into_the_trash_and_comes_back_as_it_was() {
+        let dir = scratch("long");
+        let can = Can { root: dir.join("Trash"), top: None };
+        // 255 bytes, as long as a name can be, its letters of three bytes each.
+        let name = format!("{}.mp4", "\u{6620}".repeat(83)) + "xx";
+        assert_eq!(name.len(), 255);
+        std::fs::create_dir_all(dir.join("Films")).unwrap();
+        for bytes in [b"one", b"two"] {
+            std::fs::write(dir.join("Films").join(&name), bytes).unwrap();
+            can.put(&dir.join("Films").join(&name), "2026-11-15T09:08:07", false).unwrap();
+        }
+        let listed = can.list();
+        assert_eq!(listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), [name.as_str(); 2], "shown by its own name");
+        assert!(listed.iter().all(|e| e.file.to_str().is_some()), "no letter cut through");
+        let back = can.restore(&listed[0].file).unwrap();
+        assert_eq!(back, dir.join("Films").join(&name));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
