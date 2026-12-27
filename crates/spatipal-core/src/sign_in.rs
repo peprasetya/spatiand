@@ -114,6 +114,8 @@ impl OAuth {
 
 struct Pending {
     name: String,
+    /// The service's address as it was asked: what is given is for it alone.
+    address: String,
     verifier: String,
     redirect: String,
     began: u64,
@@ -268,7 +270,7 @@ pub fn begin(name: &str, address: &str, redirect: &str, client: Option<&Client>)
     let mut pending = PENDING.lock().unwrap();
     let pending = pending.get_or_insert_with(HashMap::new);
     pending.retain(|_, p| p.began + PENDING_FOR > now() && p.name != name);
-    pending.insert(state, Pending { name: name.to_string(), verifier, redirect: redirect.to_string(), began: now(), token_endpoint, client_id, client_secret, resource: resource_is, scope });
+    pending.insert(state, Pending { name: name.to_string(), address: address.to_string(), verifier, redirect: redirect.to_string(), began: now(), token_endpoint, client_id, client_secret, resource: resource_is, scope });
     Ok(url)
 }
 
@@ -474,8 +476,8 @@ fn kept(answer: &Value, before: OAuth) -> OAuth {
 }
 
 /// **End**: the browser came back with `code` for the sign-in begun with `state`. The
-/// service's name and what to keep for it.
-pub fn end(code: &str, state: &str) -> Result<(String, OAuth), String> {
+/// service's name, its address as it was begun with, and what to keep for it.
+pub fn end(code: &str, state: &str) -> Result<(String, String, OAuth), String> {
     let pending = PENDING.lock().unwrap().as_mut().and_then(|all| all.remove(state)).filter(|p| p.began + PENDING_FOR > now()).ok_or("that sign-in was not begun here, or was begun too long ago: begin it again")?;
     let answer = token(
         &pending.token_endpoint,
@@ -491,7 +493,7 @@ pub fn end(code: &str, state: &str) -> Result<(String, OAuth), String> {
     )
     .map_err(|no| no.why)?;
     let before = OAuth { token_endpoint: pending.token_endpoint, client_id: pending.client_id, client_secret: pending.client_secret, resource: pending.resource, scope: pending.scope, ..Default::default() };
-    Ok((pending.name, kept(&answer, before)))
+    Ok((pending.name, pending.address, kept(&answer, before)))
 }
 
 /// A token that has run out, renewed -- with the secret of the application it was made with,

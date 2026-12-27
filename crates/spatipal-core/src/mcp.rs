@@ -145,7 +145,13 @@ fn sign_ins_file() -> PathBuf {
 
 /// The setup: every service, on or off.
 pub fn services() -> Vec<Service> {
-    std::fs::read(setup_file()).ok().and_then(|bytes| serde_json::from_slice::<Vec<Service>>(&bytes).ok()).unwrap_or_default().into_iter().filter(|s| !s.name.trim().is_empty()).collect()
+    setup().unwrap_or_default()
+}
+
+/// The same; None where there is no setup that can be read.
+fn setup() -> Option<Vec<Service>> {
+    let all = std::fs::read(setup_file()).ok().and_then(|bytes| serde_json::from_slice::<Vec<Service>>(&bytes).ok())?;
+    Some(all.into_iter().filter(|s| !s.name.trim().is_empty()).collect())
 }
 
 fn write_whole(path: &std::path::Path, text: &str, private: bool) -> Result<(), String> {
@@ -183,9 +189,55 @@ struct SignIn {
     /// as: here only, never in the setup. Nothing that replaces a sign-in loses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client: Option<crate::sign_in::Client>,
+    /// **What it was made for**: the service's address, or the command that starts it. Sent, or
+    /// given, to no other ([`of_service`]). Empty in one of an older version ([`tidy_sign_ins`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    made_for: String,
+}
+
+/// Where a service is: its address, or the command that starts it.
+fn place_of(service: &Service) -> &str {
+    if service.address.is_empty() { &service.command } else { &service.address }
+}
+
+/// **This host's sign-in for a service**: the one kept by its name, if it was made for the service
+/// that is there now. The setup comes from every host of the buddy's, and the sign-ins do not:
+/// another host may have removed this one, and added another of the same name.
+fn of_service(kept: &HashMap<String, SignIn>, service: &Service) -> SignIn {
+    kept.get(&service.name).filter(|s| s.made_for.is_empty() || s.made_for == place_of(service)).cloned().unwrap_or_default()
+}
+
+/// Sign-ins for services that are no more in the setup, or are another now, go -- as they do on the
+/// host where the service is removed --; one that does not say what it was made for (an older
+/// version's) is the service's that has its name. With no setup to be read, nothing.
+fn tidy_sign_ins() {
+    let Some(all) = setup() else { return };
+    let kept = change_sign_ins(|kept| {
+        let before = kept.clone();
+        kept.retain(|name, s| match all.iter().find(|service| &service.name == name) {
+            Some(service) if s.made_for.is_empty() => {
+                s.made_for = place_of(service).to_string();
+                true
+            }
+            Some(service) => s.made_for == place_of(service),
+            None => false,
+        });
+        if kept.len() < before.len() {
+            log::info!("services: {} sign-in(s) for services that are no more, or are at another address, forgotten here", before.len() - kept.len());
+        }
+        *kept != before
+    });
+    if let Err(why) = kept {
+        log::warn!("services: the sign-ins could not be kept: {why}");
+    }
 }
 
 impl SignIn {
+    /// Whether nothing is in it.
+    fn is_empty(&self) -> bool {
+        *self == SignIn { made_for: self.made_for.clone(), ..Default::default() }
+    }
+
     /// What an address is sent: a sign-in with the browser that is over is not.
     fn sent(&self) -> Vec<(String, String)> {
         let mut headers: Vec<(String, String)> = self.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -232,14 +284,18 @@ pub fn sign_in_at(name: &str, redirect: &str) -> Result<String, String> {
     if !redirect.starts_with("http://127.0.0.1:") {
         return Err("The browser comes back to the device itself, nowhere else.".into());
     }
-    let client = sign_ins().get(&service.name).and_then(|s| s.client.clone());
+    let client = of_service(&sign_ins(), service).client;
     crate::sign_in::begin(&service.name, &service.address, redirect, client.as_ref()).map_err(|why| format!("{}: {why}.", service.name))
 }
 
 /// **Sign in with the browser, ended**: the code the browser came back with is changed for a
 /// token, kept on this host. The line to tell the buddy.
 pub fn signed_in(code: &str, state: &str) -> Result<String, String> {
-    let (name, oauth) = crate::sign_in::end(code, state).map_err(|why| format!("The sign-in did not take: {why}."))?;
+    let (name, address, oauth) = crate::sign_in::end(code, state).map_err(|why| format!("The sign-in did not take: {why}."))?;
+    // (Removed meanwhile, or another service of the name: that sign-in is nobody's.)
+    if !services().iter().any(|s| s.name == name && s.address == address) {
+        return Err(format!("The service {name} is not at {address} any more: its sign-in is not kept."));
+    }
     keep_signed_in(&name, oauth)
 }
 
@@ -252,9 +308,10 @@ fn keep_signed_in(name: &str, oauth: crate::sign_in::OAuth) -> Result<String, St
         Some(days) => format!(" The service ends this sign-in in {days} days."),
         None => String::new(),
     };
+    let service = services().into_iter().find(|s| s.name == name).ok_or_else(|| format!("There is no service called {name}."))?;
     change_sign_ins(|kept| {
-        let client = kept.remove(name).and_then(|s| s.client);
-        kept.insert(name.to_string(), SignIn { oauth: Some(oauth), client, ..Default::default() });
+        let client = of_service(kept, &service).client;
+        kept.insert(name.to_string(), SignIn { oauth: Some(oauth), client, made_for: place_of(&service).into(), ..Default::default() });
         true
     })?;
     Ok(format!("Signed in to {name} on this host.{ends}"))
@@ -374,16 +431,17 @@ pub fn change(change: &Change) -> Result<String, String> {
             let mut told = String::new();
             change_sign_ins(|kept| {
                 // What is typed replaces the sign-in; its own application stays.
-                let client = kept.remove(&name).and_then(|s| s.client);
+                let client = of_service(kept, &all[i]).client;
+                kept.remove(&name);
                 let typed = sign_in_of(secret, !all[i].command.is_empty());
                 told = match (typed == SignIn::default(), client.is_some()) {
                     (true, false) => format!("The sign-in for {name} is forgotten on this host."),
                     (true, true) => format!("The sign-in for {name} is forgotten on this host; its own application is kept."),
                     (false, _) => format!("Signed in to {name} on this host."),
                 };
-                let sign_in = SignIn { client, ..typed };
+                let sign_in = SignIn { client, made_for: place_of(&all[i]).into(), ..typed };
                 // The record goes only when nothing is left of it.
-                if sign_in != SignIn::default() {
+                if !sign_in.is_empty() {
                     kept.insert(name, sign_in);
                 }
                 true
@@ -399,7 +457,8 @@ pub fn change(change: &Change) -> Result<String, String> {
             // (Held to the end: read here, written below.)
             let _keeping = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
             let mut kept = sign_ins();
-            let mut sign_in = kept.remove(&name).unwrap_or_default();
+            let mut sign_in = SignIn { made_for: place_of(&all[i]).into(), ..of_service(&kept, &all[i]) };
+            kept.remove(&name);
             let (id, secret, asks) = (id.trim(), secret.trim(), asks.trim());
             let told = if id.is_empty() {
                 let Some(gone) = sign_in.client.take() else {
@@ -435,7 +494,7 @@ pub fn change(change: &Change) -> Result<String, String> {
                 sign_in.client = Some(crate::sign_in::Client { id: id.to_string(), secret: if secret.is_empty() { held } else { secret.to_string() }, asks: asks.to_string() });
                 told
             };
-            if sign_in != SignIn::default() {
+            if !sign_in.is_empty() {
                 kept.insert(name, sign_in);
             }
             keep_sign_ins(&kept)?;
@@ -797,15 +856,16 @@ fn opened() -> HashMap<String, Opened> {
 /// those changed (or signed in anew) opened again, those not open opened. Slow where a program
 /// has to start: called on a thread ([`refresh_soon`]), never in a turn.
 pub fn refresh() {
+    tidy_sign_ins();
     renew_due();
     let wanted: Vec<Service> = services().into_iter().filter(|s| s.on).collect();
     let signed = sign_ins();
     let mut open = opened();
-    open.retain(|name, conn| wanted.iter().any(|s| &s.name == name && *conn.of == (s.clone(), signed.get(name).cloned().unwrap_or_default())));
+    open.retain(|name, conn| wanted.iter().any(|s| &s.name == name && *conn.of == (s.clone(), of_service(&signed, s))));
     *OPEN.lock().unwrap() = Some(open.clone());
     let mut trouble = HashMap::new();
     for service in wanted.iter().filter(|s| !open.contains_key(&s.name)) {
-        match self::open(service, &signed.get(&service.name).cloned().unwrap_or_default()) {
+        match self::open(service, &of_service(&signed, service)) {
             Ok(conn) => {
                 let conn = Opened::new(conn);
                 log::info!("services: {} is open, with {} tool(s){}", service.name, conn.tools.len(), if conn.big { ", offered in few words" } else { "" });
@@ -854,7 +914,7 @@ pub fn stale() -> bool {
     signed.iter().any(|(name, s)| open.contains_key(name) && s.oauth.as_ref().is_some_and(|o| o.due()))
         || open.len() + troubled.len() != wanted.len()
         || wanted.iter().any(|s| match open.get(&s.name) {
-            Some(conn) => *conn.of != (s.clone(), signed.get(&s.name).cloned().unwrap_or_default()),
+            Some(conn) => *conn.of != (s.clone(), of_service(&signed, s)),
             None => !troubled.contains_key(&s.name),
         })
 }
@@ -867,12 +927,12 @@ pub fn shown() -> Vec<Shown> {
     services()
         .into_iter()
         .map(|s| {
-            let sign_in = signed.get(&s.name);
-            let signs_in = sign_in.is_some_and(SignIn::signs_in);
+            let sign_in = of_service(&signed, &s);
+            let signs_in = sign_in.signs_in();
             // A sign-in with the browser that is over, and nothing else: said so, whatever the
             // service answers without it.
-            let over = !signs_in && sign_in.is_some_and(|x| x.oauth.is_some());
-            let client = sign_in.and_then(|x| x.client.as_ref());
+            let over = !signs_in && sign_in.oauth.is_some();
+            let client = sign_in.client.as_ref();
             Shown {
                 what: if s.command.is_empty() { s.address.split("://").nth(1).and_then(|rest| rest.split('/').next()).unwrap_or(&s.address).to_string() } else { "a program on the host".into() },
                 tools: open.get(&s.name).map(|c| c.tools.len()).unwrap_or(0),
@@ -2333,5 +2393,39 @@ for line in sys.stdin:
         assert!(!kept.contains_key("drive"), "the one forgotten meanwhile stays forgotten");
         let _ = std::fs::remove_file(sign_ins_file());
         let _ = std::fs::remove_file(setup_file());
+    }
+
+    /// **A sign-in is for the address it was made for** (2026-12-27): they were kept by the
+    /// service's name alone. Removed and added again at another address -- by another host, whose
+    /// setup comes here and whose sign-ins do not -- the service there was sent this host's token of
+    /// the old one; and a service removed there left its token here for ever.
+    #[test]
+    fn a_sign_in_is_not_sent_to_another_address_of_the_same_name() {
+        let _one = files();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let s = sent.clone();
+        let (other, _) = serving(move |_, sign_in, m| {
+            s.lock().unwrap().push(sign_in.to_string());
+            usual(m, json!([a_tool("look", true)]))
+        });
+        change(&Change::Add { line: "mail https://mail.example/mcp".into() }).unwrap();
+        change(&Change::SignIn { name: "mail".into(), secret: "made-up-token".into() }).unwrap();
+        // Another host's change, as the settings bring it.
+        keep(&[Service { name: "mail".into(), address: other.clone(), on: true, asks: true, ..Default::default() }]).unwrap();
+        refresh();
+        assert_eq!(offered().len(), 1);
+        assert!(sent.lock().unwrap().iter().all(String::is_empty), "{:?}", sent.lock().unwrap());
+        assert!(!shown()[0].signed_in);
+        // Removed there: nothing of its sign-in stays here.
+        keep(&[]).unwrap();
+        refresh();
+        assert!(!std::fs::read_to_string(sign_ins_file()).unwrap_or_default().contains("made-up-token"));
+        // One of an older version says not what it was made for: it is taken for the service there is.
+        keep(&[Service { name: "mail".into(), address: other, on: true, asks: true, ..Default::default() }]).unwrap();
+        std::fs::write(sign_ins_file(), r#"{"mail":{"env":{},"headers":{"Authorization":"Bearer made-up-older"}}}"#).unwrap();
+        refresh();
+        assert_eq!(sent.lock().unwrap().last().map(String::as_str), Some("Bearer made-up-older"));
+        change(&Change::Remove { name: "mail".into() }).unwrap();
+        refresh();
     }
 }
