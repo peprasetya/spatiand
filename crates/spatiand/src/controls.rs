@@ -61,6 +61,45 @@ fn menu_holds(now: spatiand_mapper::Buttons, control: Control) -> bool {
     PAD_MENU_CONTROLS.iter().any(|(b, c)| *c == control && now.is_down(*b))
 }
 
+/// **The press that closed a menu is the menu's**: A on a row, B out of the card, the right trigger
+/// on the row under the pointer. Each is kept from the application until it is let go. The layout
+/// goes on in the very frame the menu closes, so the A was the application's Enter as well, or a
+/// game's own A, and the trigger clicked the window behind the row.
+///
+/// Only the controls that a menu takes ([`PAD_MENU_CONTROLS`]): a thumb on a pad, or a paddle held
+/// through a menu, is held for the application still.
+#[derive(Debug, Default)]
+struct Spent {
+    buttons: Vec<Button>,
+    trigger: bool,
+}
+
+impl Spent {
+    fn as_the_menu_closed(snapshot: &Snapshot) -> Self {
+        Self {
+            buttons: PAD_MENU_CONTROLS.iter().map(|(b, _)| *b).filter(|b| snapshot.buttons.is_down(*b)).collect(),
+            trigger: spatiand_input::Trigger::default().update(snapshot.right_trigger, snapshot.buttons.is_down(Button::R2)),
+        }
+    }
+
+    /// Take out of `snapshot` what is still held of it. Whether the trigger is.
+    fn keep_from(&mut self, snapshot: &mut Snapshot) -> bool {
+        self.buttons.retain(|b| snapshot.buttons.is_down(*b));
+        for button in &self.buttons {
+            snapshot.buttons.set(*button, false);
+        }
+        self.trigger &= snapshot.buttons.is_down(Button::R2) || snapshot.right_trigger > TRIGGER_LET_GO;
+        if self.trigger {
+            snapshot.buttons.set(Button::R2, false);
+            snapshot.right_trigger = 0.0;
+        }
+        self.trigger
+    }
+}
+
+/// A trigger let go: well under where a pull of it is a press (`spatiand_input::Trigger`).
+const TRIGGER_LET_GO: f32 = 0.2;
+
 /// What the frame's layout asks the compositor to deliver, as changes.
 #[derive(Debug, Default)]
 pub struct Delivery {
@@ -105,6 +144,8 @@ pub struct Controls {
     touchpad: Option<spatiand_input::gamepad::Touchpad>,
     last_step: Option<Instant>,
     suspended: bool,
+    /// What was down as a menu closed, until it is let go. See [`Spent`].
+    spent: Spent,
     editor: Option<Editor>,
     /// The editor was told to go back to the default, so closing it should not save that
     /// default as though it were a layout of the application's own.
@@ -294,6 +335,7 @@ impl Controls {
             touchpad: None,
             last_step: None,
             suspended: false,
+            spent: Spent::default(),
             editor: None,
             reset_to_default: false,
             pad_complained: false,
@@ -401,7 +443,14 @@ impl Controls {
             }
             Frame::default()
         } else {
-            self.engine.step(snapshot, dt)
+            let mut snapshot = *snapshot;
+            if self.suspended {
+                self.spent = Spent::as_the_menu_closed(&snapshot);
+            }
+            let trigger = self.spent.keep_from(&mut snapshot);
+            let mut frame = self.engine.step(&snapshot, dt);
+            frame.pointer_clicks[1] &= !trigger;
+            frame
         };
         self.suspended = suspended;
 
@@ -980,6 +1029,52 @@ mod tests {
         }
         // Y held to force an application to quit is Y, not any other button.
         assert!(!menu_holds(none.with(Button::X), Control::Y) && !menu_holds(none.with(Button::L1), Control::Y));
+    }
+
+    /// The A that chose a menu's row, and the B that backed out of one, are the menu's: they went
+    /// on to whatever was in front as its Enter and its Escape (a half-written message was sent,
+    /// a film left its full screen), and to a game as its own A and B. A trigger that pressed a
+    /// row went on as a click on the window behind it.
+    #[test]
+    fn the_press_that_closes_a_menu_is_not_the_applications_too() {
+        let press = |buttons: &[Button]| Snapshot {
+            buttons: buttons.iter().fold(Default::default(), |all: spatiand_mapper::Buttons, b| all.with(*b)),
+            right_trigger: if buttons.contains(&Button::R2) { 1.0 } else { 0.0 },
+            ..Default::default()
+        };
+        for (button, key) in [(Button::A, 28), (Button::B, 1)] {
+            let mut controls = Controls::without_devices();
+            controls.step(&press(&[]), false);
+            controls.step(&press(&[]), true);
+            // The menu closes in the very frame the press is read in, and it is held a while.
+            for frame in 0..5 {
+                let delivery = controls.step(&press(&[button]), false);
+                assert_eq!(delivery.keys, vec![], "{button:?}, frame {frame}");
+            }
+            assert_eq!(controls.step(&press(&[]), false).keys, vec![]);
+            // Let go and pressed again it is the application's, as ever.
+            assert_eq!(controls.step(&press(&[button]), false).keys, vec![(key, true)]);
+        }
+        // Another pad's press is told to the menu by the step itself: down a frame before.
+        let mut controls = Controls::without_devices();
+        controls.step(&press(&[Button::A]), true);
+        assert_eq!(controls.step(&press(&[Button::A]), false).keys, vec![]);
+
+        // The trigger that pressed the row under the pointer.
+        let mut controls = Controls::without_devices();
+        controls.step(&press(&[]), true);
+        for _ in 0..3 {
+            assert!(!controls.step(&press(&[Button::R2]), false).pointer_clicks[1]);
+        }
+        assert!(controls.step(&press(&[]), false).pointer_clicks[1]);
+        assert!(controls.step(&press(&[Button::R2]), false).pointer_clicks[1]);
+
+        // What no menu takes is held through it: a thumb on the pad, which a layout's gyro asks
+        // for, and a paddle.
+        let mut controls = Controls::without_devices();
+        controls.engine.set_layout(spatiand_mapper::templates::keyboard_and_mouse());
+        controls.step(&press(&[Button::L4]), true);
+        assert_eq!(controls.step(&press(&[Button::L4]), false).keys, vec![(42, true)]);
     }
 
     #[test]
