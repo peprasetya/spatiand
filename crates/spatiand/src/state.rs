@@ -1058,7 +1058,16 @@ impl Spatiand {
 
     pub fn focus_window(&mut self, window: &smithay::desktop::Window) {
         self.layout.focus(window);
-        self.space.raise_element(window, true);
+        // Raised and no more: which window is the active one is told with the keyboard's going
+        // there (`sync_activation`, from `focus_changed`), which goes by what each was last told.
+        // Raised as active, every window had that noted here with nothing sent, and none was told:
+        // the one pressed never that it is the active one, the one left never that it is not.
+        self.space.raise_element(window, false);
+        for other in self.space.elements().filter(|w| *w != window) {
+            if let Some(x11) = other.x11_surface() {
+                let _ = x11.set_activated(false);
+            }
+        }
         if let Some(x11) = window.x11_surface() {
             if let Some(wm) = self.xwm.as_mut() {
                 if let Err(e) = wm.raise_window(x11) {
@@ -3019,6 +3028,8 @@ mod away_tests {
         pub(super) configures: Vec<bool>,
         /// And the size each asked for.
         pub(super) sizes: Vec<(i32, i32)>,
+        /// Whether the last configure said it is the active window.
+        pub(super) active: bool,
         /// The token of the place this client asked its window for (`spatiand_xr_embed_v1`).
         token: Option<String>,
         /// Where each of its menus was told to be, and how large (`xdg_popup.configure`).
@@ -3668,6 +3679,8 @@ mod away_tests {
                 let suspended = u32::from(xdg_toplevel::State::Suspended);
                 seen.configures.push(states.chunks_exact(4).any(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]) == suspended));
                 seen.sizes.push((width, height));
+                let activated = u32::from(xdg_toplevel::State::Activated);
+                seen.active = states.chunks_exact(4).any(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]) == activated);
             }
         }
     }
@@ -3920,5 +3933,25 @@ mod client_tests {
             turn(&mut room, client);
         }
         assert!(has_keyboard(&before.seen) && !has_keyboard(&old.seen), "to the oldest: {}", has_keyboard(&old.seen));
+    }
+
+    #[test]
+    fn the_window_given_the_keyboard_is_told_it_is_the_active_one_and_the_other_that_it_is_not() {
+        let mut room = room();
+        let (mut one, one_window, _o) = typed_into(&mut room);
+        let (mut two, two_window, _t) = typed_into(&mut room);
+        turn(&mut room, &mut one);
+        assert_eq!((one.seen.active, two.seen.active), (false, true), "the newest");
+        for (window, expected) in [(&one_window, (true, false)), (&two_window, (false, true)), (&one_window, (true, false))] {
+            // As a press on it, and the frames after.
+            room.state.focus_window(window);
+            for _ in 0..2 {
+                room.state.settle_keyboard_focus();
+                turn(&mut room, &mut one);
+                turn(&mut room, &mut two);
+            }
+            assert_eq!((has_keyboard(&one.seen), has_keyboard(&two.seen)), expected);
+            assert_eq!((one.seen.active, two.seen.active), expected);
+        }
     }
 }
