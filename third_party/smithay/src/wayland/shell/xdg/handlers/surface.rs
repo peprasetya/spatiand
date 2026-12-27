@@ -36,6 +36,34 @@ pub use toplevel::{get_parent, send_toplevel_configure};
 mod popup;
 pub use popup::{make_popup_handle, send_popup_configure};
 
+/// How many popups one may hang from, one from the other: more than any menu has submenus.
+const POPUPS_DEEP: usize = 100;
+
+/// Whether `popup` may be made a popup of `parent`: not where `parent` is the popup itself or hangs
+/// from it, however many popups up. An xdg_surface may name itself, or one that has no role yet and
+/// is then made a popup of the first; the way up from such a popup to its toplevel
+/// (`find_popup_root_surface`) has no end. Nor where it would hang deeper than [`POPUPS_DEEP`]: the
+/// popups of a toplevel are walked by recursion.
+fn is_valid_popup_parent(popup: &wl_surface::WlSurface, parent: &wl_surface::WlSurface) -> bool {
+    let mut next = Some(parent.clone());
+    for _ in 0..POPUPS_DEEP {
+        let Some(at) = next else { return true };
+        if at == *popup {
+            return false;
+        }
+        if compositor::get_role(&at) != Some(XDG_POPUP_ROLE) {
+            return true;
+        }
+        next = compositor::with_states(&at, |states| {
+            states
+                .data_map
+                .get::<XdgPopupSurfaceData>()
+                .and_then(|data| data.lock().unwrap().parent.clone())
+        });
+    }
+    false
+}
+
 /// User data of XdgSurface
 #[derive(Debug)]
 pub struct XdgSurfaceUserData {
@@ -168,6 +196,17 @@ where
                 // We now can assign a role to the surface
                 let surface = &data.wl_surface;
                 let shell = &data.wm_base;
+
+                if parent_surface
+                    .as_ref()
+                    .is_some_and(|parent| !is_valid_popup_parent(surface, parent))
+                {
+                    shell.post_error(
+                        xdg_wm_base::Error::InvalidPopupParent,
+                        "a popup cannot hang from itself, nor from more popups than any menu has.",
+                    );
+                    return;
+                }
 
                 let attributes = XdgPopupSurfaceRoleAttributes {
                     parent: parent_surface,

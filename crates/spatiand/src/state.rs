@@ -2922,9 +2922,9 @@ mod away_tests {
     use std::os::fd::AsFd;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     use std::os::fd::{FromRawFd, OwnedFd};
-    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface};
+    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_keyboard, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface};
     use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
-    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+    use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base};
     use spatiand_proto::client::{spatiand_xr_embed_v1, spatiand_xr_surface_v1, spatiand_xr_v1};
 
     #[test]
@@ -2950,10 +2950,10 @@ mod away_tests {
 
     /// A room with nothing to draw into, as the room starts (`Spatiand::new`), and nothing run
     /// but what a test asks of it.
-    struct Room {
+    pub(super) struct Room {
         _event_loop: smithay::reexports::calloop::EventLoop<'static, crate::Runtime>,
-        display: smithay::reexports::wayland_server::Display<Spatiand>,
-        state: Spatiand,
+        pub(super) display: smithay::reexports::wayland_server::Display<Spatiand>,
+        pub(super) state: Spatiand,
     }
 
     /// **What a room needs of its surroundings, where the system has none of it**: a Mac has no
@@ -2983,7 +2983,7 @@ mod away_tests {
     #[cfg(not(target_os = "macos"))]
     fn surroundings() {}
 
-    fn room() -> Room {
+    pub(super) fn room() -> Room {
         surroundings();
         let event_loop = smithay::reexports::calloop::EventLoop::<'static, crate::Runtime>::try_new().expect("an event loop");
         let mut display = smithay::reexports::wayland_server::Display::<Spatiand>::new().expect("a display");
@@ -2993,26 +2993,31 @@ mod away_tests {
 
     /// What a client of the room has been told.
     #[derive(Default)]
-    struct Seen {
+    pub(super) struct Seen {
         globals: Vec<(u32, String, u32)>,
         /// Each configure of its toplevel: whether it said `suspended`.
-        configures: Vec<bool>,
+        pub(super) configures: Vec<bool>,
         /// And the size each asked for.
-        sizes: Vec<(i32, i32)>,
+        pub(super) sizes: Vec<(i32, i32)>,
         /// The token of the place this client asked its window for (`spatiand_xr_embed_v1`).
         token: Option<String>,
+        /// Where each of its menus was told to be, and how large (`xdg_popup.configure`).
+        pub(super) menus: Vec<(i32, i32, i32, i32)>,
+        /// What its keyboard was told: `("enter", keys held)`, `("leave", 0)`, `("down", key)`,
+        /// `("up", key)`.
+        pub(super) keys: Vec<(&'static str, u32)>,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
-    struct Client {
-        connection: Connection,
-        queue: EventQueue<Seen>,
+    pub(super) struct Client {
+        pub(super) connection: Connection,
+        pub(super) queue: EventQueue<Seen>,
         registry: wl_registry::WlRegistry,
-        seen: Seen,
+        pub(super) seen: Seen,
     }
 
     impl Client {
-        fn new(room: &mut Room) -> Client {
+        pub(super) fn new(room: &mut Room) -> Client {
             let (server, client) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
             room.display
                 .handle()
@@ -3026,7 +3031,7 @@ mod away_tests {
             client
         }
 
-        fn bind<I: Proxy + 'static>(&self, interface: &str, most: u32) -> I
+        pub(super) fn bind<I: Proxy + 'static>(&self, interface: &str, most: u32) -> I
         where
             Seen: Dispatch<I, ()>,
         {
@@ -3035,7 +3040,7 @@ mod away_tests {
         }
 
         /// A toplevel, before anything is committed: the room has it as a window from now.
-        fn toplevel(&self, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel) {
+        pub(super) fn toplevel(&self, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel) {
             let qh = self.queue.handle();
             let compositor: wl_compositor::WlCompositor = self.bind("wl_compositor", 4);
             let wm: xdg_wm_base::XdgWmBase = self.bind("xdg_wm_base", xdg_version);
@@ -3073,7 +3078,7 @@ mod away_tests {
         }
 
         /// A picture of `w` by `h` pixels.
-        fn draw_sized(&self, surface: &wl_surface::WlSurface, w: i32, h: i32) {
+        pub(super) fn draw_sized(&self, surface: &wl_surface::WlSurface, w: i32, h: i32) {
             let shm: wl_shm::WlShm = self.bind("wl_shm", 1);
             let file = Self::memory();
             let bytes = w * h * 4;
@@ -3087,7 +3092,7 @@ mod away_tests {
     }
 
     /// What each side has to say, said and answered, a few times over.
-    fn turn(room: &mut Room, client: &mut Client) {
+    pub(super) fn turn(room: &mut Room, client: &mut Client) {
         for _ in 0..4 {
             client.connection.flush().expect("the client's requests sent");
             room.display.dispatch_clients(&mut room.state).expect("the room's dispatch");
@@ -3100,12 +3105,12 @@ mod away_tests {
     }
 
     /// The room's window of the client's newest toplevel.
-    fn newest(room: &Room) -> smithay::desktop::Window {
+    pub(super) fn newest(room: &Room) -> smithay::desktop::Window {
         room.state.space.elements().last().cloned().expect("a window in the room")
     }
 
     /// A client's window, configured and drawn once: what it was told so far, and its window.
-    fn shown_window(room: &mut Room, client: &mut Client, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel, smithay::desktop::Window) {
+    pub(super) fn shown_window(room: &mut Room, client: &mut Client, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel, smithay::desktop::Window) {
         let (surface, xdg, toplevel) = client.toplevel(xdg_version);
         turn(room, client);
         let window = newest(room);
@@ -3237,7 +3242,7 @@ mod away_tests {
     }
 
     /// A place in a client's window for another's: its token, once the room has said it.
-    fn place(room: &mut Room, holder: &mut Client, surface: &wl_surface::WlSurface) -> (spatiand_xr_embed_v1::SpatiandXrEmbedV1, String) {
+    pub(super) fn place(room: &mut Room, holder: &mut Client, surface: &wl_surface::WlSurface) -> (spatiand_xr_embed_v1::SpatiandXrEmbedV1, String) {
         let xr: spatiand_xr_v1::SpatiandXrV1 = holder.bind("spatiand_xr_v1", 13);
         let object = xr.get_xr_surface(surface, &holder.queue.handle(), ());
         let embed = object.get_embed(&holder.queue.handle(), ());
@@ -3250,7 +3255,7 @@ mod away_tests {
 
     /// A client's window that goes into the place of this token from its first commit, as
     /// SpatiMesh's viewer goes into SpatiLoupe's.
-    fn guest_in(room: &mut Room, guest: &mut Client, token: &str) -> (wl_surface::WlSurface, spatiand_xr_surface_v1::SpatiandXrSurfaceV1) {
+    pub(super) fn guest_in(room: &mut Room, guest: &mut Client, token: &str) -> (wl_surface::WlSurface, spatiand_xr_surface_v1::SpatiandXrSurfaceV1) {
         let (surface, _xdg, _toplevel) = guest.toplevel(6);
         let xr: spatiand_xr_v1::SpatiandXrV1 = guest.bind("spatiand_xr_v1", 13);
         let object = xr.get_xr_surface(&surface, &guest.queue.handle(), ());
@@ -3647,6 +3652,30 @@ mod away_tests {
         }
     }
 
+    impl Dispatch<xdg_popup::XdgPopup, ()> for Seen {
+        fn event(seen: &mut Self, _: &xdg_popup::XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_popup::Event::Configure { x, y, width, height } = event {
+                seen.menus.push((x, y, width, height));
+            }
+        }
+    }
+
+    impl Dispatch<wl_keyboard::WlKeyboard, ()> for Seen {
+        fn event(seen: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            match event {
+                wl_keyboard::Event::Enter { keys, .. } => seen.keys.push(("enter", keys.len() as u32 / 4)),
+                wl_keyboard::Event::Leave { .. } => seen.keys.push(("leave", 0)),
+                wl_keyboard::Event::Key { key, state, .. } => {
+                    let down = state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed);
+                    seen.keys.push((if down { "down" } else { "up" }, key));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    wayland_client::delegate_noop!(Seen: ignore wl_seat::WlSeat);
+    wayland_client::delegate_noop!(Seen: ignore xdg_positioner::XdgPositioner);
     wayland_client::delegate_noop!(Seen: ignore wl_compositor::WlCompositor);
     wayland_client::delegate_noop!(Seen: ignore wl_surface::WlSurface);
     wayland_client::delegate_noop!(Seen: ignore wl_shm::WlShm);
@@ -3661,5 +3690,127 @@ mod away_tests {
                 seen.token = Some(token);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod client_tests {
+    //! What a client may do to the room, and what the room does for it: a room of this process's
+    //! own and clients of it (`away_tests`' room and client).
+    use super::away_tests::{room, shown_window, turn, Client, Room};
+    use wayland_client::protocol::{wl_compositor, wl_surface};
+    use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base};
+
+    /// A surface with an xdg surface and no role yet.
+    fn roleless(client: &Client) -> (wl_surface::WlSurface, xdg_surface::XdgSurface) {
+        let qh = client.queue.handle();
+        let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor", 4);
+        let wm: xdg_wm_base::XdgWmBase = client.bind("xdg_wm_base", 6);
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surface, &qh, ());
+        (surface, xdg)
+    }
+
+    /// Where a menu of `size` is asked to be: below and to the right of `at`, flipped and slid at
+    /// an edge.
+    fn below_right(client: &Client, at: (i32, i32), size: (i32, i32)) -> xdg_positioner::XdgPositioner {
+        let wm: xdg_wm_base::XdgWmBase = client.bind("xdg_wm_base", 6);
+        let positioner = wm.create_positioner(&client.queue.handle(), ());
+        positioner.set_size(size.0, size.1);
+        positioner.set_anchor_rect(at.0, at.1, 1, 1);
+        positioner.set_anchor(xdg_positioner::Anchor::BottomRight);
+        positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+        positioner.set_constraint_adjustment(
+            xdg_positioner::ConstraintAdjustment::FlipX
+                | xdg_positioner::ConstraintAdjustment::FlipY
+                | xdg_positioner::ConstraintAdjustment::SlideX
+                | xdg_positioner::ConstraintAdjustment::SlideY,
+        );
+        positioner
+    }
+
+    fn menu(client: &Client, parent: &xdg_surface::XdgSurface, at: (i32, i32), size: (i32, i32)) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_popup::XdgPopup) {
+        let (surface, xdg) = roleless(client);
+        let popup = xdg.get_popup(Some(parent), &below_right(client, at, size), &client.queue.handle(), ());
+        (surface, xdg, popup)
+    }
+
+    /// `what` done in a room of its own, or the room did not come back from it in ten seconds.
+    fn comes_back(what: impl FnOnce() + Send + 'static) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            what();
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "the room never came back (or panicked)");
+    }
+
+    /// The client's requests said and the room's dispatch run, whatever becomes of the client.
+    fn told(room: &mut Room, client: &mut Client) {
+        for _ in 0..4 {
+            let _ = client.connection.flush();
+            let _ = room.display.dispatch_clients(&mut room.state);
+            let _ = room.display.flush_clients();
+            if let Some(guard) = client.queue.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = client.queue.dispatch_pending(&mut client.seen);
+        }
+    }
+
+    #[test]
+    fn a_menu_that_is_its_own_parent_does_not_hang_the_room() {
+        comes_back(|| {
+            let mut room = room();
+            let mut other = Client::new(&mut room);
+            let _kept = shown_window(&mut room, &mut other, 6);
+            let mut client = Client::new(&mut room);
+            let (surface, xdg) = roleless(&client);
+            let _popup = xdg.get_popup(Some(&xdg), &below_right(&client, (0, 0), (10, 10)), &client.queue.handle(), ());
+            surface.commit();
+            told(&mut room, &mut client);
+            // The other client's window goes on.
+            turn(&mut room, &mut other);
+            assert_eq!(room.state.space.elements().count(), 1);
+        });
+    }
+
+    #[test]
+    fn two_menus_that_are_each_others_parent_do_not_hang_the_room() {
+        comes_back(|| {
+            let mut room = room();
+            let mut client = Client::new(&mut room);
+            let (first, first_xdg) = roleless(&client);
+            // A menu whose parent has no role yet, and then that parent made a menu of it.
+            let (second, second_xdg, _popup) = menu(&client, &first_xdg, (0, 0), (10, 10));
+            let _other = first_xdg.get_popup(Some(&second_xdg), &below_right(&client, (0, 0), (10, 10)), &client.queue.handle(), ());
+            second.commit();
+            first.commit();
+            told(&mut room, &mut client);
+        });
+    }
+
+    #[test]
+    fn menus_nested_beyond_all_reason_do_not_end_the_room() {
+        comes_back(|| {
+            let mut room = room();
+            let mut client = Client::new(&mut room);
+            let (_surface, xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+            let mut parents = vec![menu(&client, &xdg, (0, 0), (10, 10))];
+            for n in 0..20_000 {
+                let next = menu(&client, &parents[parents.len() - 1].1, (0, 0), (10, 10));
+                next.0.commit();
+                parents.push(next);
+                if n % 50 == 0 {
+                    told(&mut room, &mut client);
+                    if client.connection.protocol_error().is_some() {
+                        break;
+                    }
+                }
+            }
+            told(&mut room, &mut client);
+            let surface = window.toplevel().unwrap().wl_surface().clone();
+            let _ = smithay::desktop::PopupManager::popups_for_surface(&surface).count();
+        });
     }
 }
