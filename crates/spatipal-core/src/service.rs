@@ -1733,6 +1733,11 @@ mod tests {
             let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             own_folder();
             let _ = store::change_reminders(|all| all.clear());
+            // (Nor the chats of a test's tasks: a new reminder's number is after theirs, and a test
+            // gives its own numbers.)
+            for e in std::fs::read_dir(store::folder().join("chats")).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("task-")) {
+                let _ = std::fs::remove_file(e.path());
+            }
             Rig { service: Service::start(name), _one: one }
         }
     }
@@ -3349,5 +3354,26 @@ mod tests {
         for e in std::fs::read_dir(&chats).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(&id)) {
             let _ = std::fs::remove_file(e.path());
         }
+    }
+
+    /// **A new task's chat is its own** (2026-12-27): a reminder's number is the next after the
+    /// highest there is, and what is done goes a week later -- so once the list was empty the
+    /// numbers began again, and the new task 1 went on in the chat of a task 1 of months ago: under
+    /// its title, with what that one had done given to the model as its own runs before.
+    #[test]
+    fn a_new_task_does_not_go_on_in_the_chat_of_an_older_one_of_its_number() {
+        let _rig = Rig::start("host");
+        let old = Chat { id: Chat::of_task(41), title: "Task: water the fern".into(), said: vec![Said { role: "user".into(), text: "Water the fern.".into(), at: 1_760_000_000, ..Default::default() }], ..Chat::new() };
+        old.save().unwrap();
+        // Task 40 is the highest number there is: 41 was done, and is long gone from the list.
+        store::change_reminders(|all| all.push(store::Reminder { id: 40, text: "post".into(), task: "Look for letters.".into(), due: store::now() + 90_000, ..Default::default() })).unwrap();
+        let (ask, _asks) = channel();
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        let call = spatiand_voice::chat::ToolCall { id: "1".into(), name: "do_later".into(), arguments: json!({"in_minutes": 90, "what": "Read me the news."}).to_string() };
+        crate::tools::run(&call, &room);
+        let new = store::reminders().into_iter().find(|r| r.task == "Read me the news.").expect("the task");
+        assert!(Chat::load(&Chat::of_task(new.id)).is_none(), "task {} has the chat of another", new.id);
+        assert!(new.id > 41);
+        old.forget();
     }
 }

@@ -810,7 +810,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             match due {
                 Some(due) if !text.is_empty() => {
                     let added = store::change_reminders(|all| {
-                        let id = all.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+                        let id = store::next_number(all);
                         let offset = store::by_the_day(&repeat).then(|| crate::time::offset_at(due, zone));
                         all.push(Reminder { id, text: text.clone(), due, repeat: repeat.clone(), task: task.clone(), offset, ..Default::default() });
                         id

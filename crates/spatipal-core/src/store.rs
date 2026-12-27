@@ -746,6 +746,14 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// **The number of a new reminder or task**, beside `all` there are: after every one of theirs, and
+/// after every task's whose chat is still kept ([`Chat::of_task`]) -- those done go from the list in a
+/// week, and a task given the number of one that had gone went on in its chat (2026-12-27).
+pub fn next_number(all: &[Reminder]) -> u64 {
+    let of_chats = std::fs::read_dir(folder().join("chats")).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_prefix("task-")?.strip_suffix(".json")?.parse::<u64>().ok());
+    all.iter().map(|r| r.id).chain(of_chats).max().unwrap_or(0).saturating_add(1)
+}
+
 /// A repeat rule in words, as seconds between two times -- `None` for "weekdays", which is a
 /// day skipping the weekend, and for what is not a rule.
 pub fn repeat_seconds(rule: &str) -> Option<u64> {
