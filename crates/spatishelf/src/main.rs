@@ -267,6 +267,18 @@ impl ShelfTab {
         }
     }
 
+    /// Its process ended. One in the middle of something is given a moment to take away what it
+    /// had copied only in part (`trash::stop`).
+    fn end(&mut self) {
+        self.tell(&ToTab::Quit);
+        let until = Instant::now() + Duration::from_secs(if self.unfinished.is_empty() { 0 } else { 2 });
+        while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     fn go(&mut self, place: Place, remember: bool) {
         if remember && place != self.place {
             self.back.push(self.place.clone());
@@ -1106,9 +1118,7 @@ impl Shelf {
             if let Some(app) = self.app.as_mut() {
                 app.unwatch(tab.stdout.as_raw_fd());
             }
-            tab.tell(&ToTab::Quit);
-            let _ = tab.child.kill();
-            let _ = tab.child.wait();
+            tab.end();
             self.forgotten.extend(tab.pictures.drain().map(|(_, t)| t).chain(tab.stale.drain(..)));
         }
         if let Some(app) = self.app.as_mut() {
@@ -1288,9 +1298,7 @@ impl Shelf {
         }
         let mut tab = self.win.tabs.remove(at);
         self.app().unwatch(tab.stdout.as_raw_fd());
-        tab.tell(&ToTab::Quit);
-        let _ = tab.child.kill();
-        let _ = tab.child.wait();
+        tab.end();
         self.forgotten.extend(tab.pictures.drain().map(|(_, t)| t).chain(tab.stale.drain(..)));
         // The tab in front stays in front: one closed before it moves it one along. A name
         // being typed over in the tab closed goes; in another, it stays with its tab.
@@ -3426,9 +3434,7 @@ fn main() {
         // this one, which is going and would never open it, while the tabs are ended.
         shelf.listener = None;
         for tab in shelf.every_tab() {
-            tab.tell(&ToTab::Quit);
-            let _ = tab.child.kill();
-            let _ = tab.child.wait();
+            tab.end();
         }
         ended
     };

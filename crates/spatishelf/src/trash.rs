@@ -29,6 +29,8 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
 
 #[cfg(target_os = "macos")]
 #[path = "trash_mac.rs"]
@@ -133,7 +135,7 @@ impl Can {
                 Err(e) => return Err(e),
             }
         };
-        let moved = if copy { copy_then_remove(path, &target) } else { std::fs::rename(path, &target) };
+        let moved = if copy { copy_then_remove(path, || target.clone()).map(|_| ()) } else { std::fs::rename(path, &target) };
         if let Err(e) = moved {
             // Its info file goes only with nothing in the trash by it: a folder taken partly off
             // its disk is kept whole in the trash, where it came from known.
@@ -163,7 +165,7 @@ impl Can {
             seen.insert(stem);
         }
         for entry in std::fs::read_dir(self.files()).into_iter().flatten().flatten() {
-            if seen.contains(&entry.file_name()) {
+            if seen.contains(&entry.file_name()) || is_part(&entry.file_name().to_string_lossy()) {
                 continue;
             }
             let file = entry.path();
@@ -217,7 +219,7 @@ pub fn put_back(file: &Path, origin: &Path) -> Result<PathBuf, String> {
     let to = free_place(folder, name);
     match std::fs::rename(file, &to) {
         Ok(()) => Ok(to),
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => copy_then_remove(file, &to).map(|_| to).map_err(|e| e.to_string()),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => copy_then_remove(file, || free_place(folder, name)).map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -248,7 +250,7 @@ fn numbered(stem: &[u8], ending: &[u8], n: usize) -> OsString {
     OsString::from_vec(out)
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+pub fn remove(path: &Path) -> io::Result<()> {
     match path.symlink_metadata() {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
@@ -256,34 +258,99 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Copied to `to` (links as links), then the original taken away: between disks. Not copied
-/// at all from a folder it cannot be taken out of (a read-only disk); a copy that fails part
-/// way taken away again; and the copy taken away again if the original, a file or a link, is
-/// still whole where it was. A folder that could be taken away only in part keeps its copy:
-/// that is now the only whole one.
-fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+// --- copies, whole or not at all -----------------------------------------------------------
+
+/// What is being copied now, by the names it has until it is whole ([`whole`]).
+static PARTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// This machine, for a part's name: a shared disk's may be another machine's, being written now.
+fn host() -> String {
+    let mut name = [0u8; 256];
+    unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+    name.iter().take_while(|&&b| b != 0).filter(|b| b.is_ascii_alphanumeric()).take(32).map(|&b| b as char).collect()
+}
+
+/// A name for something being copied into `folder`: hidden, and this process's.
+fn part_in(folder: &Path) -> PathBuf {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    folder.join(format!(".spatishelf-{}-{}-{}.part", host(), std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Whose copy a name as [`part_in`] makes it is: the machine and the process.
+fn part_of(name: &str) -> Option<(&str, i32)> {
+    let mut words = name.strip_prefix(".spatishelf-")?.strip_suffix(".part")?.split('-');
+    let (host, pid, count) = (words.next()?, words.next()?.parse().ok()?, words.next()?);
+    (count.parse::<u32>().is_ok() && words.next().is_none()).then_some((host, pid))
+}
+
+pub fn is_part(name: &str) -> bool {
+    part_of(name).is_some()
+}
+
+/// Whether `name` is what a SpatiShelf of this machine was copying when it was killed, or the
+/// machine went: of no use to anyone, and nothing else would ever take it away.
+pub fn left_part(name: &str) -> bool {
+    part_of(name).is_some_and(|(of, pid)| of == host() && pid > 0 && unsafe { libc::kill(pid, 0) } != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+}
+
+/// Something made by `make` whole, or not at all: under a hidden name in the folder it goes to,
+/// and given its own -- `to`, asked before and again then, as something may have come by it
+/// meanwhile -- once it is all there. What is made only in part, the disk full or a file not to
+/// be read, is taken away again; and so is what a tab closed meanwhile was making ([`stop`]).
+/// Half a film by the film's name was taken for the film.
+pub fn whole(to: impl Fn() -> PathBuf, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+    let part = part_in(to().parent().unwrap_or(Path::new("/")));
+    PARTS.lock().unwrap().push(part.clone());
+    let done = make(&part).and_then(|()| {
+        let to = to();
+        std::fs::rename(&part, &to).map(|()| to)
+    });
+    if done.is_err() {
+        let _ = remove(&part);
+    }
+    PARTS.lock().unwrap().retain(|p| *p != part);
+    done
+}
+
+/// Nothing more is copied, the process going: what is there only in part is taken away.
+pub fn stop() {
+    STOPPED.store(true, Ordering::SeqCst);
+    for part in PARTS.lock().unwrap().iter() {
+        // (A file may still be coming into a folder as it is taken away: once more, then.)
+        let _ = remove(part).or_else(|_| remove(part));
+    }
+}
+
+/// An error once the process is going ([`stop`]).
+pub fn going() -> io::Result<()> {
+    if STOPPED.load(Ordering::SeqCst) { Err(io::Error::other("stopped")) } else { Ok(()) }
+}
+
+/// Copied (links as links) to where `to` says, then the original taken away: between disks. Not
+/// copied at all from a folder it cannot be taken out of (a read-only disk); a copy that fails
+/// part way taken away again; and the copy taken away again if the original, a file or a link,
+/// is still whole where it was. A folder that could be taken away only in part keeps its copy:
+/// that is now the only whole one. Where the copy is.
+fn copy_then_remove(from: &Path, to: impl Fn() -> PathBuf) -> io::Result<PathBuf> {
     if let Some(folder) = from.parent().filter(|f| !f.as_os_str().is_empty()) {
         let c = std::ffi::CString::new(folder.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
         if unsafe { libc::access(c.as_ptr(), libc::W_OK) } != 0 {
             return Err(io::Error::last_os_error());
         }
     }
-    if let Err(e) = copy_all(from, to) {
-        // (`to` was free: something by its name now is another's, come meanwhile.)
-        if e.kind() != io::ErrorKind::AlreadyExists {
-            let _ = remove(to);
-        }
-        return Err(e);
-    }
+    let to = whole(to, |part| copy_all(from, part))?;
     let folder = from.symlink_metadata().is_ok_and(|m| m.is_dir());
     remove(from).inspect_err(|_| {
         if !folder {
-            let _ = remove(to);
+            let _ = remove(&to);
         }
-    })
+    })?;
+    Ok(to)
 }
 
 fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+    going()?;
     let meta = from.symlink_metadata()?;
     if meta.file_type().is_symlink() {
         std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
@@ -925,5 +992,18 @@ mod tests {
         moved_out(&put);
         assert!(!can.info().join("f.trashinfo").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_killed_copy_left_is_known_and_a_running_one_s_and_another_machine_s_is_not_that() {
+        let name = |host: &str, pid: i64| format!(".spatishelf-{host}-{pid}-3.part");
+        let own = part_in(Path::new("/x")).file_name().unwrap().to_string_lossy().into_owned();
+        assert!(is_part(&own) && !left_part(&own), "this process's own: {own}");
+        // (No process has a number this high.)
+        assert!(left_part(&name(&host(), i32::MAX as i64)));
+        assert!(is_part(&name("another", i32::MAX as i64)) && !left_part(&name("another", i32::MAX as i64)));
+        for other in [".spatishelf-notes.part", "spatishelf-a-1-1.part", ".spatishelf-a-1-1", ".spatishelf-a-b-1.part", ".a.jpg.spatiloupe-1-1.part"] {
+            assert!(!is_part(other), "{other}");
+        }
     }
 }

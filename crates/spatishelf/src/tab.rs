@@ -49,13 +49,18 @@ fn list_local(path: &str) -> Result<(Vec<Item>, Option<u64>), String> {
     })?;
     let mut items: Vec<Item> = read
         .flatten()
-        .map(|entry| {
+        .filter_map(|entry| {
             let name = proto::text_of(&entry.file_name());
+            // What a SpatiShelf that was killed had copied here only in part.
+            if crate::trash::left_part(&name) {
+                std::thread::spawn(move || crate::trash::remove(&entry.path()));
+                return None;
+            }
             let meta = std::fs::metadata(entry.path()).or_else(|_| entry.metadata());
             let folder = meta.as_ref().is_ok_and(|m| m.is_dir()) && !is_package(&name);
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
             let modified = meta.ok().and_then(|m| seconds(m.modified()));
-            Item { hidden: name.starts_with('.'), kind: Kind::of(&name, folder), name, size, modified, trashed: None }
+            Some(Item { hidden: name.starts_with('.'), kind: Kind::of(&name, folder), name, size, modified, trashed: None })
         })
         .collect();
     sort(&mut items);
@@ -314,13 +319,14 @@ fn found(place: &Place, storage: &Storage) -> Result<Option<serde_json::Value>, 
 /// leads nowhere is still a link). What is neither a file, a folder nor a link (a pipe, a
 /// socket, a device) is refused: copying a pipe waits for ever.
 fn copy_local(from: &Path, to: &Path, done: &mut u64, total: u64, report: &mut dyn FnMut(u64, u64, &str)) -> io::Result<()> {
+    crate::trash::going()?;
     let meta = from.symlink_metadata()?;
     let kind = meta.file_type();
     if kind.is_symlink() {
         return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
     }
     if kind.is_dir() {
-        std::fs::create_dir_all(to)?;
+        std::fs::create_dir(to)?;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
             copy_local(&entry.path(), &to.join(entry.file_name()), done, total, report)?;
@@ -372,7 +378,8 @@ fn transfer(item: &Place, into: &Place, moving: bool, storage: &Mutex<Option<Sto
     let name = item.name();
     if let (Place::Local(from), Place::Local(to)) = (item, into) {
         let from = &proto::path_of(from);
-        let target = free_name(&proto::path_of(to), &name);
+        let to = proto::path_of(to);
+        let target = free_name(&to, &name);
         if target.starts_with(from) {
             return Err(format!("{name} cannot go inside itself"));
         }
@@ -388,7 +395,7 @@ fn transfer(item: &Place, into: &Place, moving: bool, storage: &Mutex<Option<Sto
         // Links not followed, here as in the copy.
         let total = crate::trash::size_of(from);
         let mut done = 0;
-        copy_local(from, &target, &mut done, total, report).map_err(|e| e.to_string())?;
+        crate::trash::whole(|| free_name(&to, &name), |part| copy_local(from, part, &mut done, total, report)).map_err(|e| e.to_string())?;
         if moving {
             let folder = from.symlink_metadata().is_ok_and(|m| m.is_dir());
             if folder { std::fs::remove_dir_all(from) } else { std::fs::remove_file(from) }.map_err(|e| e.to_string())?;
@@ -728,7 +735,10 @@ pub fn run() -> io::Result<()> {
                     tell(&out, &FromTab::Done { id, error: result.err() });
                 });
             }
-            ToTab::Quit => return Ok(()),
+            ToTab::Quit => {
+                crate::trash::stop();
+                return Ok(());
+            }
         }
     }
     Ok(())
@@ -906,6 +916,47 @@ mod tests {
         assert_eq!(std::fs::read_link(dir.join("dst/prefix/dosdevices/d:")).unwrap(), Path::new("/no/such/drive"));
         assert!(run_op(Op::Copy { from: vec![place("pipe")], to: place("dst") }, &kept, &mut quiet).is_err(), "a pipe is refused, not waited on");
         assert!(dir.join("pipe").symlink_metadata().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder for one test's files, emptied first; and a place in it.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spatishelf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn place_at(path: &Path) -> Place {
+        Place::Local(proto::text_of(path.as_os_str()))
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_copy_is_there_by_its_name_only_once_it_is_whole() {
+        let dir = scratch("whole");
+        std::fs::create_dir_all(dir.join("dst")).unwrap();
+        std::fs::File::create(dir.join("film.mkv")).unwrap().set_len(300 << 20).unwrap();
+        let kept = Mutex::new(None);
+        // While it is copied, nothing has its name: a copy cut off there is not taken for the film.
+        let mut half = 0;
+        run_op(Op::Copy { from: vec![place_at(&dir.join("film.mkv"))], to: place_at(&dir.join("dst")) }, &kept, &mut |_, _, _| half += dir.join("dst/film.mkv").exists() as u32).unwrap();
+        assert_eq!(half, 0, "seen by its name before it was whole");
+        assert_eq!(names_in(&dir.join("dst")), ["film.mkv"]);
+        // One that fails part way -- a disk that is full, a file that cannot be read; here what
+        // cannot be copied at all -- leaves nothing, and the folder where it was.
+        std::fs::create_dir_all(dir.join("Trip")).unwrap();
+        std::fs::write(dir.join("Trip/a.jpg"), b"a").unwrap();
+        let fifo = std::ffi::CString::new(dir.join("Trip/pipe").to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(run_op(Op::Copy { from: vec![place_at(&dir.join("Trip"))], to: place_at(&dir.join("dst")) }, &kept, &mut |_, _, _| {}).is_err());
+        assert_eq!(names_in(&dir.join("dst")), ["film.mkv"], "no half folder by its name");
+        assert!(dir.join("Trip/a.jpg").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
