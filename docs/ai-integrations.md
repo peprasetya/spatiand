@@ -772,7 +772,9 @@ button, "when off, it should listen to name".
   **Its name over its voice does stop it** (since 2026-12-23; nothing said over it was heard
   at all then, its name neither): what is said over it is cut and written while its voice goes
   on, and only if it begins with its name, or is a hush with it ("stop, Spati"), does it stop
-  and take it -- else it goes on, and nothing is asked (`Said::Phrase::over`).
+  and take it -- else it goes on, and nothing is asked (`Said::Phrase::over`). While it asks
+  something, a yes or a no with its name after it, or a few words that answer it, are the answer
+  there too (since 2026-12-27; the rig's `overbar`).
   **The conversation of voices ends** when its time is up with nothing going on (since
   2026-12-23, `Conversation::lapse`): begun once by its name, it never ended, and an hour later
   talk over the answer to something typed still stopped it. **And what it says by itself ends
@@ -783,7 +785,12 @@ button, "when off, it should listen to name".
   set_answering`): asked by its name, the answer still being thought of, a word to a colleague a
   moment later was its follow-up, and replaced the request. Until its answer is heard, talk
   without its name is not part of the conversation; of it only a hush is taken ("stop"), and
-  its name still asks anew. With the microphone's button on, everything is heard as before. The
+  its name still asks anew. **But called by its name alone meanwhile** ("Spati?", "Yes?"), the
+  first thing said in the eight seconds after is for it (`Conversation::called`); and while the
+  turn waits on a question it asked aloud, what is said is the answer, in any words
+  (`being_answered`) -- both since 2026-12-27. With the microphone's button on, everything is
+  heard as before: what is said from the press on, and not the sentence going on in the room at
+  it; pressed off, its name is needed from then. The
   rig's `talkwhile`: asked once, the word to a colleague not at all, the answer given.
 - **Tried**: unit tests (a picture seen, a video said to be shown, each kind's app, what is
   no file; the conversation typed and named); the rig's `make` (three pictures each looked
@@ -2412,7 +2419,8 @@ tools, then waits; what it found is reported.
   the window is shown nothing of it until the report, and the buddy's conversation stays theirs.
   With none, nothing of the room is looked at (`Turn::unattended`); a tool that needs the room is
   refused, the task marked `needs room`, and it is done again from its start when a device is
-  next there. `ask_buddy` with nobody there leaves the question to wait (stage 4), the task
+  next there -- once that device's settings are in step with the host's, not as it says hello
+  (since 2026-12-27, `spatipal_host`'s `Opening`: it was asked of the model from before). `ask_buddy` with nobody there leaves the question to wait (stage 4), the task
   marked `asked` until it is answered or let go; the answer goes on in the task's chat.
 - **The report**: said to the device the buddy is at (a notice, as a reminder is), or with nobody
   there kept in `waiting.json` as a report, shown with OK to the device that comes. A task that
