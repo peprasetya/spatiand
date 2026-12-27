@@ -1967,9 +1967,20 @@ impl Pal {
             Heard::Asked { text, ended, follow_up } => self.ask(text, Some((ended, follow_up))),
             // A few words without its name soon after it asked (`ears`): taken only if they
             // answer what it asked (`takes_reply`), then as if said in the conversation.
-            Heard::Reply { text, ended } => {
+            Heard::Reply { text, ended, over } => {
                 if takes_reply(self.asking.shown.as_ref(), self.held_shown(), &text, &self.settings.name) {
-                    log::info!("a reply to what it asked: {}", store::quoted(&text));
+                    log::info!("a reply to what it asked{}: {}", if over { ", said over it" } else { "" }, store::quoted(&text));
+                    // Said while it was asking: it stops. Its own words are not the answer, as in a
+                    // conversation of voices (`heard_over`): it asks for it again.
+                    if over {
+                        let said = self.voice.lately_said();
+                        self.voice.interrupt();
+                        if let Some(awaited) = awaits(self.asking.shown.as_ref(), self.held_shown()).filter(|_| ears::all_said(&text, &said)) {
+                            let words = awaited.again(&said);
+                            self.ask_again(words);
+                            return;
+                        }
+                    }
                     self.conversation.touch();
                     self.heard(Heard::Asked { text, ended, follow_up: true });
                 } else {
@@ -3662,7 +3673,7 @@ fn ready(place: &str) -> String {
 }
 
 /// `SPATIPAL_TEST_HEARD=<a named pipe>`: **for tests only**, what the ears would tell, a line at a
-/// time -- `interrupted`, `called`, `asked:<words>`, `reply:<words>` -- given to the window as
+/// time -- `interrupted`, `called`, `asked:<words>`, `reply:<words>`, `over:<words>` -- given to the window as
 /// the ears give it, so that a test drives speaking over it, answering by voice and replying
 /// without its name through the real host and mind, with no microphone and nobody speaking. Read
 /// on a thread of its own, which waits on the pipe (opened again after each writer): nothing is
@@ -3689,7 +3700,8 @@ fn test_heard(fifo: std::path::PathBuf, heard: Sender<Heard>, wake: impl Fn() + 
                 _ if line == "hearing" => Heard::Ear(Ear::Hearing),
                 _ if line == "quiet" => Heard::Ear(Ear::Quiet),
                 Some(("asked", words)) => Heard::Asked { text: words.trim().to_string(), ended: Instant::now(), follow_up: true },
-                Some(("reply", words)) => Heard::Reply { text: words.trim().to_string(), ended: Instant::now() },
+                Some(("reply", words)) => Heard::Reply { text: words.trim().to_string(), ended: Instant::now(), over: false },
+                Some(("over", words)) => Heard::Reply { text: words.trim().to_string(), ended: Instant::now(), over: true },
                 _ => {
                     log::warn!("SPATIPAL_TEST_HEARD: {line:?} is nothing the ears say");
                     continue;

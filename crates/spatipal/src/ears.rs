@@ -79,7 +79,8 @@ pub enum Heard {
     /// A few words without its name, which nothing else takes, begun soon after it asked
     /// something that waits for an answer ([`Conversation::set_awaiting`]): the window takes them
     /// only if they answer it -- a choice, a yes or a no -- and lets them go without a word if not.
-    Reply { text: String, ended: Instant },
+    /// `over`: said while it was still asking, its voice going on.
+    Reply { text: String, ended: Instant, over: bool },
     /// The buddy began speaking over it: it has stopped speaking, and stops answering -- unless
     /// it was asking, and they are answering it (the window's to tell).
     Interrupted,
@@ -884,12 +885,20 @@ impl Judge {
             }
         };
         // Said over its voice, which went on (no conversation of voices): taken only if said with
-        // its name, or a hush with it -- and then its voice stops first. Else it goes on.
+        // its name, or a hush with it -- and then its voice stops first. Else it goes on. **And
+        // while it asks something, the answer** (2026-12-27: "Yes" and "No, Pixel", said before it
+        // had finished asking, were let go, and what waited for one waited on): with its name after
+        // it, as any time; or a few words, as just after its asking, for the window to take if they
+        // answer it.
         let mut hushed_over = None;
         if over {
-            let by_name = addressed(&text, &called).is_some();
+            let by_name = addressed(&text, &called).is_some() || (awaiting && named_answer(&text, &called).is_some());
             let named_hush = is_hush(&text, &called) && without_name(&text, &called) != text.trim();
             if !by_name && !named_hush {
+                if awaiting && text.split_whitespace().count() <= REPLY_WORDS && self.conversation.reply_until(&self.voice).is_some_and(|until| began <= until) {
+                    log::info!("ears: a few words over its voice while it asks: a reply, if they answer it");
+                    return self.tell(Heard::Ear(now)) && self.tell(Heard::Reply { text: text.trim().to_string(), ended, over: true });
+                }
                 log::info!("ears: heard over its voice, without its name: let go, and it goes on");
                 return self.tell(Heard::Ear(now)) && self.tell(Heard::LetGo);
             }
@@ -930,7 +939,7 @@ impl Judge {
         log::info!("ears: heard {what}{}", if in_conversation { " (in the conversation)" } else { "" });
         let meant = match meant {
             Heard::Asked { text, .. } => Heard::Asked { text, ended, follow_up: in_conversation },
-            Heard::Reply { text, .. } => Heard::Reply { text, ended },
+            Heard::Reply { text, over, .. } => Heard::Reply { text, ended, over },
             other => other,
         };
         // The ears first: the figure goes from hearing straight to what the asking makes it.
@@ -1060,7 +1069,7 @@ fn heard_as(text: &str, name: &str, in_conversation: bool, all: bool, awaiting: 
     }
     match taken(text, name, in_conversation, all) {
         Some(taken) => Some(taken),
-        None if awaiting && replying && text.split_whitespace().count() <= REPLY_WORDS => Some((Heard::Reply { text: text.trim().to_string(), ended: Instant::now() }, false)),
+        None if awaiting && replying && text.split_whitespace().count() <= REPLY_WORDS => Some((Heard::Reply { text: text.trim().to_string(), ended: Instant::now(), over: false }, false)),
         None => None,
     }
 }
@@ -1075,6 +1084,14 @@ fn is_answer(text: &str, name: &str) -> bool {
 /// words before the name; nothing for anything else.
 fn named_answer(text: &str, name: &str) -> Option<String> {
     before_name(text, name).filter(|before| crate::brain::agrees(before).is_some())
+}
+
+/// Whether every word of `text` is one it said lately: a few words heard over its voice that are
+/// so may be its own.
+pub fn all_said(text: &str, lately_said: &str) -> bool {
+    let plain = |text: &str| text.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).filter(|w| !w.is_empty()).collect::<Vec<_>>();
+    let said = plain(lately_said);
+    plain(text).iter().all(|w| said.contains(w))
 }
 
 /// The words before `name`, when it ends what was said ("Ya, Pixel" -> "Ya"); nothing when it
@@ -2354,6 +2371,38 @@ mod tests {
         // Nor after its name with a request, which is what it answers then.
         assert!(matches!(say("Spati, and the window too").as_slice(), [Heard::Asked { .. }]));
         assert_eq!(say("yeah I will send it to you later"), [Heard::LetGo]);
+    }
+
+    /// **A yes or a no said while it still asks, in a conversation that was typed, is the answer**
+    /// (2026-12-27): said over its voice without its name first, "Yes." and "No, Spati." were let
+    /// go, and what waited for one went on waiting. What answers nothing goes on being let go.
+    #[test]
+    fn a_yes_said_over_its_asking_in_a_typed_conversation_is_heard() {
+        let voice = Voice::silent();
+        let conversation = Arc::new(Conversation::new());
+        conversation.typed();
+        let (mut judge, told) = judge_of(&conversation, voice.clone());
+        let asked = Instant::now();
+        // Its question said, three seconds of it, and the buddy's answer over it.
+        voice.pretend_played(asked, &vec![0.0; spatiand_voice::speech::SPEECH_RATE as usize * 3]);
+        conversation.set_awaiting(Some(asked), true, None);
+        let mut over = |text: &str| {
+            let now = Instant::now();
+            assert!(judge.judge(Ok((text.to_string(), 0.9)), now, now, 1.0, true));
+            told.try_iter().filter(|h| !matches!(h, Heard::Ear(_))).collect::<Vec<_>>()
+        };
+        for text in ["Yes.", "ya, boleh"] {
+            assert!(matches!(over(text).as_slice(), [Heard::Reply { text: said, over: true, .. }] if said == text), "{text}");
+        }
+        assert!(matches!(over("No, Spati.").as_slice(), [Heard::Interrupted, Heard::Asked { text, .. }] if text == "No"));
+        assert!(matches!(over("Ya, Spati.").as_slice(), [Heard::Interrupted, Heard::Asked { text, .. }] if text == "Ya"));
+        assert_eq!(over("yeah, that is what I told him when he came"), [Heard::LetGo]);
+        // Nothing asked: as before.
+        conversation.set_awaiting(None, false, None);
+        assert_eq!(over("Yes."), [Heard::LetGo]);
+        assert_eq!(over("No, Spati."), [Heard::LetGo]);
+        // (The window asks again for a few words that are all its own: an echo is no answer.)
+        assert!(all_said("Music.", "A film, or Music?") && !all_said("Yes.", "Shall I close it?"));
     }
 
     /// What the speech engine writes of recordings, cut as the ears cut a microphone, given the
