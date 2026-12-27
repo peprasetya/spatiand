@@ -198,7 +198,7 @@ pub fn restore(file: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn purge(file: &Path) -> Result<(), String> {
-    super::remove(file).map_err(|e| e.to_string())?;
+    super::remove_shut(file).map_err(|e| e.to_string())?;
     moved_out(file);
     Ok(())
 }
@@ -211,15 +211,16 @@ pub fn moved_out(file: &Path) {
 }
 
 pub fn empty() -> Result<(), String> {
+    let mut gone = Vec::new();
     for bin in bins() {
         for entry in std::fs::read_dir(&bin).map_err(|e| e.to_string())?.flatten() {
             let name = entry.file_name();
             if name == ".DS_Store" || name == ".localized" {
                 continue;
             }
-            super::remove(&entry.path()).map_err(|e| e.to_string())?;
+            gone.push(super::remove_shut(&entry.path()));
         }
     }
-    remember(&HashMap::new());
-    Ok(())
+    // (What could not be deleted is remembered still; what has gone, the next listing forgets.)
+    super::emptied(gone)
 }

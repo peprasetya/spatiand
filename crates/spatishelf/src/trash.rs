@@ -195,23 +195,25 @@ impl Can {
 
     /// Gone for good, and its info file with it.
     pub fn purge(&self, file: &Path) -> io::Result<()> {
-        remove(file)?;
+        remove_shut(file)?;
         if let Some(name) = file.file_name() {
             let _ = std::fs::remove_file(self.info_of(name));
         }
         Ok(())
     }
 
-    /// Everything in it gone for good, info files left over included.
-    pub fn empty(&self) -> io::Result<()> {
-        for entry in std::fs::read_dir(self.files()).into_iter().flatten().flatten() {
-            remove(&entry.path())?;
-        }
+    /// Everything in it gone for good, info files left over included. One that cannot be deleted
+    /// does not keep the rest: it stays, with where it came from; what became of each.
+    pub fn empty(&self) -> Vec<io::Result<()>> {
+        let gone = std::fs::read_dir(self.files()).into_iter().flatten().flatten().map(|entry| self.purge(&entry.path())).collect();
         for entry in std::fs::read_dir(self.info()).into_iter().flatten().flatten() {
-            let _ = std::fs::remove_file(entry.path());
+            let of = entry.file_name().as_bytes().strip_suffix(b".trashinfo").map(|name| self.files().join(OsString::from_vec(name.to_vec())));
+            if of.is_none_or(|file| file.symlink_metadata().is_err()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
         let _ = std::fs::remove_file(self.root.join("directorysizes"));
-        Ok(())
+        gone
     }
 }
 
@@ -260,6 +262,34 @@ pub fn remove(path: &Path) -> io::Result<()> {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
         Err(e) => Err(e),
+    }
+}
+
+/// The same of something in the trash, folders that may not be written in it and all (copied off
+/// a disc, a Go module): what is asked to go for good goes.
+fn remove_shut(path: &Path) -> io::Result<()> {
+    fn open(dir: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(meta) = dir.symlink_metadata().ok().filter(|m| m.is_dir()) {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700));
+            std::fs::read_dir(dir).into_iter().flatten().flatten().for_each(|e| open(&e.path()));
+        }
+    }
+    remove(path).or_else(|e| {
+        if e.kind() != io::ErrorKind::PermissionDenied {
+            return Err(e);
+        }
+        open(path);
+        remove(path)
+    })
+}
+
+/// What emptying came to: how many could not be deleted, and why the first could not.
+fn emptied(gone: impl IntoIterator<Item = io::Result<()>>) -> Result<(), String> {
+    let left: Vec<io::Error> = gone.into_iter().filter_map(Result::err).collect();
+    match left.first() {
+        None => Ok(()),
+        Some(e) => Err(format!("{} in the Trash could not be deleted: {e}", if left.len() == 1 { "One item".into() } else { format!("{} items", left.len()) })),
     }
 }
 
@@ -860,7 +890,7 @@ pub fn empty() -> Result<(), String> {
         return mac::empty();
     }
     #[allow(unreachable_code)]
-    every_can().iter().try_for_each(Can::empty).map_err(|e| e.to_string())
+    emptied(every_can().iter().flat_map(Can::empty))
 }
 
 #[cfg(test)]
@@ -955,7 +985,7 @@ mod tests {
         can.purge(&note).unwrap();
         assert!(!note.exists() && !can.info().join("note.txt.trashinfo").exists());
         assert!(Path::new("/etc").is_dir(), "a link is taken away, not what it leads to");
-        can.empty().unwrap();
+        emptied(can.empty()).unwrap();
         assert!(can.list().is_empty());
         assert_eq!(std::fs::read_dir(can.info()).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1074,5 +1104,28 @@ mod tests {
         for other in [".spatishelf-notes.part", "spatishelf-a-1-1.part", ".spatishelf-a-1-1", ".spatishelf-a-b-1.part", ".a.jpg.spatiloupe-1-1.part"] {
             assert!(!is_part(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_folder_that_may_not_be_written_can_be_deleted_from_the_trash_and_keeps_nothing_else_in_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("stubborn");
+        let can = Can { root: dir.join("Trash"), top: None };
+        let shut = |p: &Path, mode| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        // As copied from a disc, or as Go keeps its modules.
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir_all(dir.join(name).join("inner")).unwrap();
+            std::fs::write(dir.join(name).join("inner/f"), b"x").unwrap();
+            shut(&dir.join(name).join("inner"), 0o555);
+        }
+        std::fs::write(dir.join("note.txt"), b"x").unwrap();
+        let put: Vec<PathBuf> = ["a", "b", "c", "note.txt"].iter().map(|n| can.put(&dir.join(n), "2026-11-15T09:08:07", false).unwrap()).collect();
+        can.purge(&put[0]).unwrap();
+        assert!(!put[0].exists());
+        // One that cannot be deleted -- it is there no more, here -- keeps nothing else back.
+        assert!(emptied([Err(io::Error::from(io::ErrorKind::NotFound)), Ok(())]).unwrap_err().starts_with("One item in the Trash"));
+        emptied(can.empty()).unwrap();
+        assert!(can.list().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
