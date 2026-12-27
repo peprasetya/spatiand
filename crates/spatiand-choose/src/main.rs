@@ -37,6 +37,7 @@ mod place;
 mod remote;
 mod send;
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -81,12 +82,18 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
 }
 
-fn ask_from_args(args: &[String], base: &Path) -> Result<Ask, String> {
+fn ask_from_args(args: &[OsString], base: &Path) -> Result<Ask, String> {
     let mut ask = Ask { mode: Mode::Open, title: String::new(), dir: Place::Local(home()), name: String::new(), accept: Vec::new(), null: false };
     let mut dir = None;
     let mut args = args.iter().cloned();
     while let Some(arg) = args.next() {
-        let mut value = || args.next().ok_or_else(|| format!("{arg} wants a value"));
+        let arg = arg.to_string_lossy().into_owned();
+        // A folder is by its own bytes, whatever they are; the rest is text.
+        if arg == "--dir" {
+            dir = Some(args.next().ok_or("--dir wants a value")?);
+            continue;
+        }
+        let mut value = || args.next().map(|v| v.to_string_lossy().into_owned()).ok_or_else(|| format!("{arg} wants a value"));
         match arg.as_str() {
             "--mode" => {
                 ask.mode = match value()?.as_str() {
@@ -98,7 +105,6 @@ fn ask_from_args(args: &[String], base: &Path) -> Result<Ask, String> {
                 }
             }
             "--title" => ask.title = value()?,
-            "--dir" => dir = Some(value()?),
             "--name" => ask.name = value()?,
             "--null" => ask.null = true,
             "--accept" => {
@@ -120,7 +126,7 @@ fn ask_from_args(args: &[String], base: &Path) -> Result<Ask, String> {
 /// other folder marked as standing for a remote's (another application's copy of a remote's file:
 /// SpatiLoupe's of a PDF that SpatiMesh's viewer saves as...), that remote's folder;
 /// `remote:path` in a remote; home where it is none of these.
-fn starting_place(asked: Option<&str>, base: &Path) -> Place {
+fn starting_place(asked: Option<&OsStr>, base: &Path) -> Place {
     let home = home();
     let Some(asked) = asked else { return Place::Local(home) };
     let path = PathBuf::from(asked);
@@ -133,7 +139,7 @@ fn starting_place(asked: Option<&str>, base: &Path) -> Place {
         }
         return Place::Local(path);
     }
-    match Place::parse(asked) {
+    match asked.to_str().and_then(Place::parse) {
         Some(place @ Place::Remote(..)) => place,
         _ => Place::Local(home),
     }
@@ -989,14 +995,14 @@ impl Chooser {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // The sender, started by a chooser that saved to a remote: no window, a log of its own.
-    if args.first().map(String::as_str) == Some("--send") {
+    if args.first().is_some_and(|a| a == "--send") {
         let code = match args.as_slice() {
-            [_, file, to] => send::run(Path::new(file), to, None),
+            [_, file, to] => send::run(Path::new(file), &to.to_string_lossy(), None),
             // The program that asked the chooser, by its process: a page's file is kept in step
             // with the remote while it runs.
-            [_, file, to, asker] => send::run(Path::new(file), to, asker.parse().ok().filter(|&pid: &i32| pid > 1)),
+            [_, file, to, asker] => send::run(Path::new(file), &to.to_string_lossy(), asker.to_str().and_then(|a| a.parse().ok()).filter(|&pid: &i32| pid > 1)),
             _ => {
                 eprintln!("spatiand-choose: --send <file> <remote:path> [<process of the program that asked>]");
                 2
@@ -1219,7 +1225,7 @@ mod tests {
     #[test]
     fn null_is_asked_for_by_flag() {
         let base = std::env::temp_dir();
-        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let args = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
         assert!(ask_from_args(&args(&["--mode", "open", "--null"]), &base).unwrap().null);
         assert!(!ask_from_args(&args(&["--mode", "open"]), &base).unwrap().null);
         // A title that reads "--null" is a title.
@@ -1310,6 +1316,21 @@ mod tests {
         c.to_folder = true;
         c.build();
         assert_eq!(c.enter(false), Some(vec![dir.join("b.txt")]));
+    }
+
+    /// The folder a program asks to begin in, by whatever bytes it is called: the chooser ended
+    /// before it had a window, and no file could be chosen while the program's last folder was
+    /// that one.
+    #[test]
+    fn a_folder_whose_name_is_not_text_is_begun_in() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("bytes").join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        if std::fs::create_dir(&dir).is_err() {
+            eprintln!("no such name on this disk: not tried");
+            return;
+        }
+        let args = ["--mode".into(), "open".into(), "--dir".into(), dir.clone().into_os_string()];
+        assert_eq!(ask_from_args(&args, &std::env::temp_dir()).unwrap().dir, local(dir));
     }
 
     #[test]
@@ -1471,20 +1492,20 @@ mod tests {
         // The program asking to begin where that was begins in the remote.
         let home = home();
         assert_eq!(own::stands_for(paths[0].parent().unwrap(), &dir.join("base"), &home), Some(Place::remote("Fake", "Docs")));
-        assert_eq!(starting_place(Some(&paths[0].parent().unwrap().display().to_string()), &dir.join("base")), Place::remote("Fake", "Docs"));
-        assert_eq!(starting_place(Some("Fake:album"), &dir.join("base")), Place::remote("Fake", "album"));
-        assert_eq!(starting_place(Some(&dir.display().to_string()), &dir.join("base")), local(dir.clone()));
-        assert_eq!(starting_place(Some("/no/such/folder"), &dir.join("base")), local(home.clone()));
+        assert_eq!(starting_place(Some(paths[0].parent().unwrap().as_os_str()), &dir.join("base")), Place::remote("Fake", "Docs"));
+        assert_eq!(starting_place(Some(OsStr::new("Fake:album")), &dir.join("base")), Place::remote("Fake", "album"));
+        assert_eq!(starting_place(Some(dir.as_os_str()), &dir.join("base")), local(dir.clone()));
+        assert_eq!(starting_place(Some(OsStr::new("/no/such/folder")), &dir.join("base")), local(home.clone()));
         // Another application's copy of a remote's file, its folder marked as the chooser marks its
         // own (SpatiLoupe's of a remote's PDF): the remote's folder it came from.
         let copy = dir.join("elsewhere/spatiloupe/remote/0123456789abcdef");
         std::fs::create_dir_all(&copy).unwrap();
-        assert_eq!(starting_place(Some(&copy.display().to_string()), &dir.join("base")), local(copy.clone()), "not marked: itself");
+        assert_eq!(starting_place(Some(copy.as_os_str()), &dir.join("base")), local(copy.clone()), "not marked: itself");
         spatiand_storage::mark_stands_for(&copy, "Fake", "Docs/2024").unwrap();
-        assert_eq!(starting_place(Some(&copy.display().to_string()), &dir.join("base")), Place::remote("Fake", "Docs/2024"));
+        assert_eq!(starting_place(Some(copy.as_os_str()), &dir.join("base")), Place::remote("Fake", "Docs/2024"));
         // Marked with a folder of this machine: itself, as any folder.
         std::fs::write(copy.join(own::PLACE_FILE), home.display().to_string()).unwrap();
-        assert_eq!(starting_place(Some(&copy.display().to_string()), &dir.join("base")), local(copy));
+        assert_eq!(starting_place(Some(copy.as_os_str()), &dir.join("base")), local(copy));
     }
 
     #[test]
