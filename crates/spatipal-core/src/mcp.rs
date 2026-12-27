@@ -1397,7 +1397,19 @@ fn with_what(arguments: &Value) -> String {
         other => other.to_string(),
     };
     let plain = |text: &str| text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    let to: Vec<String> = all.iter().filter(|(name, value)| whom(name, value)).map(|(name, value)| format!("{name}: {}", plain(&said(value)))).collect();
+    // **Wherever it is in what the tool takes** (2026-12-27): a mail given as one thing, its
+    // `toRecipients` in it, was cut off before them.
+    fn to_whom<'a>(name: &'a str, value: &'a Value, out: &mut Vec<(&'a str, &'a Value)>) {
+        match value {
+            _ if whom(name, value) => out.push((name, value)),
+            Value::Object(fields) => fields.iter().for_each(|(name, value)| to_whom(name, value, out)),
+            Value::Array(all) => all.iter().filter(|one| one.is_object()).for_each(|one| to_whom(name, one, out)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    all.iter().for_each(|(name, value)| to_whom(name, value, &mut found));
+    let to: Vec<String> = found.into_iter().map(|(name, value)| format!("{name}: {}", plain(&said(value)))).collect();
     let mut each: Vec<(bool, usize, String)> = all
         .iter()
         .filter(|(name, value)| !whom(name, value))
@@ -1415,7 +1427,7 @@ fn with_what(arguments: &Value) -> String {
 /// `bcc`, an e-mail address, Drive's `permissionId` ("anyoneWithLink" makes a file anybody's
 /// who has its link) and `chatSpaceId` -- or by what it is: an address, or a list of them.
 fn whom(name: &str, value: &Value) -> bool {
-    const NAMED: &[&str] = &["to", "cc", "bcc", "from", "replyto", "reply_to", "recipient", "recipients", "attendees", "invitees", "email", "emails", "emailaddress", "email_address", "emailaddresses", "permissionid", "chatspaceid"];
+    const NAMED: &[&str] = &["to", "cc", "bcc", "from", "replyto", "reply_to", "recipient", "recipients", "torecipients", "ccrecipients", "bccrecipients", "attendees", "invitees", "email", "emails", "emailaddress", "email_address", "emailaddresses", "permissionid", "chatspaceid"];
     if NAMED.contains(&name.to_lowercase().as_str()) {
         return true;
     }
@@ -2799,5 +2811,18 @@ for line in sys.stdin:
         assert!(opened()["round"].tools.iter().any(|t| t.name == "look"));
         change(&Change::Remove { name: "round".into() }).unwrap();
         refresh();
+    }
+
+    /// **Whoever a mail goes to is shown whole wherever the service takes it** (2026-12-27): one that
+    /// takes a mail as one thing -- `message`, with its words and `toRecipients` in it, as
+    /// Microsoft's do -- was held with the beginning of the whole, cut before a name.
+    #[test]
+    fn a_recipient_inside_the_mail_is_shown_before_the_yes() {
+        let mail = json!({"message": {"body": {"contentType": "text", "content": "The plan for the week in Lombok, day by day, as we said. ".repeat(4)}, "subject": "The plan", "toRecipients": [{"emailAddress": {"address": "lena@example.org"}}, {"emailAddress": {"address": "somebody.else@example.net"}}]}, "saveToSentItems": true});
+        let shown = with_what(&mail);
+        assert!(shown.contains("lena@example.org") && shown.contains("somebody.else@example.net"), "{shown}");
+        let list = json!({"notify": true, "items": [{"title": "Lunch, and what we said of the garden and the roof", "attendees": ["andi@example.org"]}, {"title": "Supper", "attendees": ["budi@example.org"]}]});
+        let shown = with_what(&list);
+        assert!(shown.contains("andi@example.org") && shown.contains("budi@example.org"), "{shown}");
     }
 }
