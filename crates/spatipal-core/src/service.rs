@@ -200,6 +200,11 @@ struct State {
     /// of 2026-12-22: two devices that heard the name at once each asked, the second cut the
     /// first's turn, and the first stayed "answering" for good).
     lately_asked: Option<LatelyAsked>,
+    /// **The device that was shown what waits for a yes** ([`Told::Held`]), by its name: a link that
+    /// comes back is the same device. Only a yes there is one to it (`link::Ask::may_agree`): each
+    /// device shows what it was told until its next request, and the mind holds one turn's at a time
+    /// -- a yes to what the deck still showed closed what the Mac had asked about since (2026-12-27).
+    held_at: Option<String>,
     /// **The buddy's clock** (`crate::time`): the offset the device the buddy is at said last
     /// ([`State::follow_the_buddy`]); this host's zone while none has. The mind runs with it
     /// (`tools::Room::clock`), and the reminders are said by it.
@@ -1045,6 +1050,7 @@ impl Service {
                 if !cfg!(test) && crate::mcp::stale() {
                     self.open_services();
                 }
+                let may_agree = may_agree && state.held_at.as_ref() == Some(&from);
                 state.last = Some((settings.clone(), ai.clone(), appearance.clone(), looks.clone()));
                 // Where the buddy is: where they asked, before and whatever the router says of
                 // the request -- what falls due while it is sorted goes there -- and their clock
@@ -1486,6 +1492,11 @@ impl Service {
             state.look_at_held();
             let Some(a) = state.answering.as_mut().filter(|a| a.turn == turn) else { continue };
             let tag = a.tag;
+            if let Told::Held(_) = &told {
+                let shown = a.link;
+                state.held_at = state.links.get(&shown).map(|l| l.name.clone());
+            }
+            let Some(a) = state.answering.as_mut() else { continue };
             match &told {
                 Told::Text(t) => a.text.push_str(t),
                 Told::Thinking(t) => a.thinking.push_str(t),
@@ -3617,5 +3628,75 @@ mod tests {
         let kept = Chat::load(&Chat::of_task(13)).unwrap();
         assert_eq!(kept.said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Look for new letters.", "Two new letters.", "Look for new letters."]);
         kept.forget();
+    }
+
+    /// **A yes is a yes to what that device showed** (2026-12-27): the deck asks to close one window
+    /// and shows it, waiting; the buddy goes to the Mac and asks there to close another, which waits
+    /// there. The deck still shows its own question, and a yes pressed there closed the Mac's.
+    #[test]
+    fn a_yes_on_one_device_is_not_the_yes_to_what_waits_on_another() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = crate::brain::testing::stand_in_events(|body| {
+            let last = last_said(body);
+            let close = |n: u64| vec![(0, json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "window", "arguments": json!({"action": "close", "window": n}).to_string()}}]}}]}))];
+            if last.starts_with("Not done yet") {
+                vec![(0, words("Shall I close it?"))]
+            } else if last.contains("close the first") {
+                close(1)
+            } else if last.contains("close the second") {
+                close(2)
+            } else {
+                vec![(0, words("All right."))]
+            }
+        });
+        let closed = Arc::new(Mutex::new(Vec::<u64>::new()));
+        // A device whose room has two windows and notes which it closes; what it is told until its turn is over.
+        let turn = |device: &Device| -> Vec<String> {
+            let mut held = Vec::new();
+            loop {
+                match device.got.recv_timeout(Duration::from_secs(10)).expect("the host said nothing more") {
+                    Down::Room { id, ask } => {
+                        let ask: serde_json::Value = serde_json::from_str(&ask).unwrap();
+                        let answer = match ask["do"].as_str() {
+                            Some("windows") => json!({"windows": [{"window": 1, "app": "notes", "title": "first"}, {"window": 2, "app": "notes", "title": "second"}]}),
+                            Some("close") => {
+                                closed.lock().unwrap().push(ask["window"].as_u64().unwrap());
+                                json!({"done": "close"})
+                            }
+                            _ => json!({}),
+                        };
+                        service.heard(device.link, Up::Room { id, answer: answer.to_string() });
+                    }
+                    Down::Told { told: Told::Held(what), .. } => held = what,
+                    Down::Told { told: Told::Done(_), .. } => return held,
+                    _ => {}
+                }
+            }
+        };
+        let yes = |chat: &Chat| {
+            let Up::Ask(mut asked) = ask(9, chat, "yes", &server) else { unreachable!() };
+            asked.may_agree = true;
+            Up::Ask(asked)
+        };
+        let deck = Device::attach(&service, "deck");
+        let mac = Device::attach(&service, "mac");
+        let (here, there) = (Chat::new(), Chat::new());
+        service.heard(deck.link, ask(1, &here, "close the first window", &server));
+        assert_eq!(turn(&deck), ["closing notes (first)"]);
+        service.heard(mac.link, ask(1, &there, "close the second window", &server));
+        assert_eq!(turn(&mac), ["closing notes (second)"]);
+        // The deck still shows the first: a yes there is none to the second.
+        service.heard(deck.link, yes(&here));
+        turn(&deck);
+        assert_eq!(*closed.lock().unwrap(), Vec::<u64>::new(), "closed what the deck never showed");
+        // Shown there and agreed there -- by that device's next link too -- it is done.
+        service.heard(mac.link, ask(2, &there, "close the second window", &server));
+        assert_eq!(turn(&mac), ["closing notes (second)"]);
+        service.detach(mac.link);
+        let mac = Device::attach(&service, "mac");
+        service.heard(mac.link, yes(&there));
+        turn(&mac);
+        assert_eq!(*closed.lock().unwrap(), [2]);
     }
 }
