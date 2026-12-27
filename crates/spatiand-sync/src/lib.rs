@@ -575,13 +575,14 @@ impl Sync {
             self.same_dated(path, was, had, at);
             Some((had, was))
         });
+        let left_so = |had: u64| live.is_none() && modified == had;
         let modified = match before {
             Some((had, was)) => {
                 let at = latest(self.dated.remove(path), was, had);
                 if h == was {
                     self.same_dated(path, h, modified, at);
                     modified
-                } else if (modified, h) < (at, was) && (live.is_some() || modified < at) && modified > LONG_AGO {
+                } else if (modified, h) < (at, was) && !left_so(had) && modified > LONG_AGO {
                     date_after(full, at).unwrap_or(modified)
                 } else {
                     modified

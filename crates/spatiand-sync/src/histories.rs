@@ -157,6 +157,8 @@ struct Wire {
     session: bool,
     up: bool,
     number: u64,
+    /// Something was asked for on it that was not there in that moment: it is said again with the next change, or on the next link.
+    unanswered: bool,
     /// On their way to each.
     to: [VecDeque<ConfigSync>; 2],
 }
@@ -235,7 +237,7 @@ impl World {
             let clock = clock::Clock { said: Default::default(), says_when_made: history.says_when_made };
             ends.push(End { dir, sync: None, clock, off: 0, watched: None, shut: BTreeSet::new(), killed: false, seen: BTreeMap::new() });
         }
-        let wires = history.links.iter().map(|&(a, b, session)| Wire { ends: [a, b], session, up: false, number: 0, to: Default::default() }).collect();
+        let wires = history.links.iter().map(|&(a, b, session)| Wire { ends: [a, b], session, up: false, number: 0, unanswered: false, to: Default::default() }).collect();
         let probe = ends[0].dir.join("probe");
         let mut world = World { ends, wires, now: BEGINS, real: 0, probe, numbers: 0, written: 0, last: BTreeMap::new(), gone_once: BTreeSet::new(), by: BTreeMap::new(), unsaid: BTreeSet::new(), unseen: Vec::new(), wrong_clock: history.at_once || history.steps.iter().any(|step| matches!(step, Clock { off, .. } if *off != 0)), stops: history.steps.iter().any(|step| matches!(step, Stop { .. } | Kill { .. })), apart: if history.at_once { 1 } else { 20 }, endless: None };
         world.pass(1);
@@ -381,10 +383,16 @@ impl World {
         let Some(message) = wire.to[side].pop_front() else { return false };
         say(|| format!("    {} -> {}: {message:?}", wire.ends[1 - side], wire.ends[side]));
         let (at, host, number) = (wire.ends[side], wire.session && side == 1 && wire.number % 2 == 0, wire.number);
+        let asked = match &message {
+            ConfigSync::Want { paths } => paths.len(),
+            ConfigSync::More { .. } => 1,
+            _ => 0,
+        };
         self.enter(at);
         let sync = self.ends[at].sync.as_mut().unwrap();
         let replies = if host { sync.handle(message) } else { sync.handle_on(number, message) };
         self.told(at);
+        self.wires[link].unanswered |= replies.len() < asked;
         self.wires[link].to[1 - side].extend(replies);
         true
     }
@@ -421,7 +429,12 @@ impl World {
             self.start(at);
         }
         self.pass(20);
-        (0..self.wires.len()).for_each(|link| self.open(link));
+        for link in 0..self.wires.len() {
+            if std::mem::take(&mut self.wires[link].unanswered) {
+                self.cut(link);
+            }
+            self.open(link);
+        }
         let mut last = String::new();
         for _ in 0..12 {
             self.pass(1_000);
@@ -988,6 +1001,13 @@ fn a_file_deleted_at_two_ends_and_put_back_at_one_is_kept() {
 #[test]
 fn a_file_dated_by_the_sync_is_not_taken_for_one_dated_on_purpose() {
     replay(&[(0, 1, true)], true, &[Write { at: 0, file: 4, what: New, beside: false }, Clock { at: 1, off: -86400000 }, RenameFolder { at: 0, from: 0, to: 1 }, Write { at: 1, file: 6, what: New, beside: false }, RenameFolder { at: 0, from: 1, to: 0 }]);
+}
+
+/// **What a machine that lost its power has left of a file is not the newer for what is known of the file**: that the same had been saved
+/// once more elsewhere since. It has its own time still, and nothing in it.
+#[test]
+fn a_file_left_empty_as_the_power_went_empties_no_other() {
+    replay(&[(0, 1, false)], true, &[Write { at: 0, file: 5, what: New, beside: true }, Write { at: 1, file: 5, what: Same, beside: false }, Write { at: 0, file: 0, what: New, beside: false }, Kill { at: 0, emptied: Some(5) }]);
 }
 
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
