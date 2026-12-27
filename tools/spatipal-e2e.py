@@ -112,6 +112,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               SPP_OLD_PAL=<an older spatipal>): the chat open on it deleted on the first, the host stopped
               and started again, and asked in there with all of it -- back nowhere, the host's record of
               it in the shared folder holding nothing of its words
+    heldgone  two rooms on one host: a close held at the first, and the buddy asks at the second: the
+              first's bar for a yes goes, as the host has let it go
     askheld   typing held for a yes, asked about with ask_buddy: a yes does it, a no lets it go
     overask   spoken over while it asks with ask_buddy, then "yes" (SPATIPAL_TEST_HEARD tells what
               the ears would): the turn goes on with the answer Yes, nothing stopped
@@ -119,6 +121,8 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               without the name that answers nothing let go, "yes please" closes it
     overecho  spoken over while it asks: "a film please" is the answer A film, not "please"; "A
               film" alone, all its own words, chooses nothing and it asks "Sorry, which one?" once
+    overbar   a close held, asked for by typing: "yes please" said while it still asks (its voice
+              going on: no conversation of voices) closes it, and talk over it does not
     ownheld   a close held, and the picture it began is ready meanwhile: its own turn leaves the
               bar, and "(laughs) Yes." said after it closes the terminal
     stopask   a question up, "stop" said: the question goes with the turn, and the next request is
@@ -1994,6 +1998,26 @@ def main():
         check(f"overecho: 'music' said after was the answer ({told})", told.count("The buddy answered: Music") == 1 and len([t for t in told if t.startswith("The buddy answered")]) == 2)
         check(f"overecho: and both turns finished ({answers('overecho')})", answers("overecho") == ["A film it is.", "Music it is."])
 
+    # overbar: a close held in a typed conversation; talk over its asking is let go, and "yes
+    # please" said over it is the yes (2026-12-27: it was let go too, for want of its name).
+    if want("overbar"):
+        pipe = heard_pipe("overbar")
+
+        def over_bar(c):
+            if log_has(c["pal_log"], "waiting for the buddy's yes"):
+                tell_heard(pipe, "over:so how was the trip")
+                time.sleep(1)
+                tell_heard(pipe, "over:yes please")
+        run("overbar", start + ["wait:3"] + talk("close the terminal", 10) + talk("what is open", 5) + ["window:Spati", f"dump:{p('overbar', 'after')}"],
+            script=[lambda m: [call("window", action="close", window=quill_n(m))], lambda m: [("text", "Nothing is open.")]],
+            settings={"spoken": True}, pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=over_bar)
+        r = results["overbar"]
+        last = r["requests"][-1]["messages"] if r["requests"] else []
+        check(f"overbar: talk over its asking was let go, 'yes please' was a reply ({[l[-60:] for l in pal_lines('overbar', 'reply to what it asked')]})",
+              len(pal_lines("overbar", "answer nothing it asked")) == 1 and len(pal_lines("overbar", "a reply to what it asked, said over it")) == 1)
+        check(f"overbar: and agreed to the close ({[l.split('agreed to ')[1][:40] for l in pal_lines('overbar', 'the buddy agreed to')]})", len(pal_lines("overbar", "the buddy agreed to")) == 1)
+        check(f"overbar: SpatiQuill is gone ({windows_in(last)})", bool(last) and not any("spatiquill" in a for a, _ in windows_in(last).values()))
+
     # ownheld: a close held, and the picture it began is ready meanwhile: a turn of its own, which
     # is no answer -- the bar stays -- and "(laughs) Yes." said after it, Whisper's note of a
     # sound before the yes, still closes the terminal (the review of 2026-12-22: its own turns
@@ -2315,6 +2339,41 @@ def main():
             check(f"twodevices: and its voice stopped: nothing more of the story said ({a_spoken})",
                   any("Once upon a time there was a pal" in l for l in a_spoken) and not any(w in l for l in a_spoken for w in story_later))
             check(f"twodevices: the second's request answered ({[c for c in kept_said(hosts['maple']['shared']) if any(s.get('text') == other for s in c)][:1]})", answer_kept(hosts["maple"]["shared"], other))
+        finally:
+            for name in list(hosts):
+                stop_host(name)
+
+    if want("heldgone"):
+        # A close held at the first room, its bar up; the buddy asks at the second, and the host lets
+        # go of what was held (nobody's yes to that request): the first's bar goes too, and is not
+        # left asking for a yes that would do nothing (2026-12-27).
+        side = {"SPATIAND_SIDE": "1"}
+        make_host("rowan", moved(47832))
+        try:
+            device("heldgone-a", ["rowan"])
+            device("heldgone-b", ["rowan"])
+            start_host("rowan")
+            time.sleep(2)
+            other = "something else entirely now"
+            b_ready, a_held, b_done = (mark("heldgone", w) for w in ("b-ready", "a-held", "b-done"))
+            words = [("close the terminal", lambda m: [call("window", action="close", window=quill_n(m))]), ("something else", lambda m: [("text", "Something else, then.")])]
+            a_log, b_log = (os.path.join(out, f"heldgone-{w}-spatipal.log") for w in "ab")
+            read_log = lambda path: open(path, errors="replace").read() if os.path.exists(path) else ""
+
+            def second(c):
+                threading.Thread(target=lambda: run("heldgone-b", start + [f"waitfor:{a_held}"] + talk(other, 0)[:-1] + [f"waitfor:{b_done}", "wait:2"],
+                                                    by_words=words, environment=side, settings={"continue_hours": 4}), daemon=True).start()
+                mark_when(b_ready, lambda: "holds the session" in read_log(b_log))
+                mark_when(a_held, lambda: "waiting for the buddy's yes" in read_log(a_log))
+                mark_when(b_done, lambda: answer_kept(hosts["rowan"]["shared"], other))
+            run("heldgone-a", start + [f"waitfor:{b_ready}"] + talk("close the terminal", 0)[:-1] + [f"waitfor:{a_held}", "wait:1", "window:Spati", f"dump:{p('heldgone-a', 'held')}", f"waitfor:{b_done}", "wait:2", "window:Spati", f"dump:{p('heldgone-a', 'after')}"],
+                by_words=words, environment=side, settings={"continue_hours": 4}, during=second)
+            began = time.time()
+            while "heldgone-b" not in results and time.time() - began < 120:
+                time.sleep(0.5)
+            check("heldgone: the close waited for a yes at the first room", "waiting for the buddy's yes" in read_log(a_log))
+            check(f"heldgone: asked at the second, the host let go of it ({[l[-70:] for l in host_log('rowan').splitlines() if 'let go' in l]})", "let go: the buddy was not shown it" in host_log("rowan"))
+            check("heldgone: and the first's bar went with it", "what waited for a yes here is let go" in read_log(a_log))
         finally:
             for name in list(hosts):
                 stop_host(name)

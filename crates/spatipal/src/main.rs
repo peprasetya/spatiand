@@ -1537,6 +1537,13 @@ impl Pal {
                     self.voice.hush();
                     self.conversation.typed();
                     self.yes_waits = false;
+                    // **And what waited for a yes here waits no more** (2026-12-27): the host let go
+                    // of it as the buddy asked there, and this window's bar went on asking for a yes
+                    // that did nothing, for the rest of its three minutes.
+                    if self.held.take().is_some() {
+                        log::info!("what waited for a yes here is let go: the buddy asked at another device");
+                        self.dirty = true;
+                    }
                 }
                 // Whether another device is saying something: the "Yes?" that waited for it is said
                 // once none is.
