@@ -411,6 +411,7 @@ pub fn run(
     // and quietly matched nothing, so libinput opened the touchscreen anyway and the panel
     // went dead. The path is a fact we already have.
     let mut desk = crate::desk::Desk::new(&session, touchscreen_node.into_iter().collect());
+    let mut mouse_hand = crate::desk::MouseHand::default();
     let backlight = crate::system::Backlight::find();
     // What the sidecar shows and changes. The screen is read here once so the panel has
     // something to draw before the first two-second poll comes round; the glasses are filled in
@@ -2470,6 +2471,20 @@ pub fn run(
                     }
                 }
             }
+            // **The mouse, where the pointer is its**, is a thumb on the right pad from here on, for
+            // the menus and the room alike (`desk::MouseHand`): what follows knows one pointer that
+            // presses. Its click goes to the room beside the pads' own, which wait for each other
+            // and are felt under a thumb, so the pad itself is not pressed there.
+            let mouse_cursor = desk.as_ref().and_then(|d| d.cursor());
+            let menu_has_pointer = shell.menu_is_open() && !shell.wants_text();
+            let thumb = deck_input.is_some_and(|p| p.right_pad.touched || p.left_pad.touched);
+            let mouse_pad = mouse_hand.frame(&mut mouse_events, mouse_cursor, thumb, menu_has_pointer);
+            if let Some(pad) = mouse_pad {
+                deck_input.get_or_insert_with(Default::default).right_pad = pad;
+                if !menu_has_pointer {
+                    pads.get_or_insert_with(Default::default).right_pad = spatiand_input::Pad { clicked: false, ..pad };
+                }
+            }
             if let Some(key) = volume_repeat.due(std::time::Instant::now()) {
                 mixer.send(crate::volume_keys::Change::Key(key));
             }
@@ -2834,7 +2849,7 @@ pub fn run(
             {
                 let touched = |pad: &spatiand_input::Pad| pad.touched.then_some((pad.x, pad.y));
                 let hands = crate::attention::Hands {
-                    right: pads.as_ref().and_then(|p| touched(&p.right_pad)),
+                    right: pads.as_ref().filter(|_| mouse_pad.is_none()).and_then(|p| touched(&p.right_pad)),
                     left: pads.as_ref().and_then(|p| touched(&p.left_pad)),
                     mouse: desk.as_ref().and_then(|d| d.cursor()).map(|(x, y, _)| (x, y)),
                 };
@@ -2845,20 +2860,17 @@ pub fn run(
             }
             // The mouse aims the same way a thumb does: a position from -1 to 1, through the
             // head's orientation. It keeps its own position because a mouse only ever says how
-            // far it has moved.
-            let mouse_cursor = desk.as_ref().and_then(|d| d.cursor());
+            // far it has moved. (Its left button is the pads' part's, `mouse_pad` above.)
             let mouse_aim = mouse_cursor.map(|(x, y, _)| {
                 pointer::aim(
                     ray_from_pad(x, y, orientation, origin, &pointer_config),
                     if past_windows { &[] } else { &windows[..] },
                 )
             });
-            // The mouse has the pointer only with no thumb on a pad (see `cursor_aim` below), and
-            // then a pointer held where its button went down is let go by the mouse's own
-            // movement far sooner than by the head's. See `pointer::press_hold`.
-            pointers.aimed_by_mouse(
-                (right_aim.is_none() && left_aim.is_none() && mouse_aim.is_some()).then_some(orientation),
-            );
+            // The mouse has the pointer only with no thumb on a pad, or while it is pressed
+            // (`desk::MouseHand`), and then a pointer held where its button went down is let go by
+            // the mouse's own movement far sooner than by the head's. See `pointer::press_hold`.
+            pointers.aimed_by_mouse(mouse_pad.is_some().then_some(orientation));
 
             // Each window's mark, for the state it is in, and the `⋯` of the one whose menu is open.
             window_tools.mark(&mut windows, &shell, on_screen.as_ref());
@@ -3235,13 +3247,17 @@ pub fn run(
                     }
                 }
 
-                // What the mouse's own buttons and wheel did. Aimed wherever its cursor is, which
-                // is the only pointer it can be talking about.
+                // What the mouse's other buttons and its wheel did. Aimed wherever its cursor is,
+                // which is the only pointer it can be talking about.
                 if let Some(aim) = mouse_aim.as_ref() {
                     for event in &mouse_events {
                         match *event {
                             crate::desk::DeskEvent::Button { code, pressed } => {
                                 if pressed {
+                                    // As a press of the pads' anywhere but on a menu.
+                                    if !aim.on_popup() {
+                                        pointers.dismiss_popups(&mut runtime.state);
+                                    }
                                     pointers.motion(&mut runtime.state, aim, &windows, time_ms);
                                     crate::pointer::focus_pressed(&mut runtime.state, aim, &windows, false);
                                 }
@@ -3294,7 +3310,7 @@ pub fn run(
                         |control| controller.as_ref().is_some_and(|c| c.just_pressed(control));
                     // The pads' own clicks as `pressed` lets them through (above): late by a
                     // moment, and not at all while both are a gesture.
-                    let right_click = pressed.right || r2;
+                    let right_click = pressed.right || r2 || mouse_hand.presses();
                     let left_click = pressed.left || l2;
 
                     // Confirm the press under the thumb that made it. Without this the pads
@@ -3774,7 +3790,7 @@ pub fn run(
                     // wherever the thumb is by then, or the window is left holding the button
                     // until the thumb next comes down, and takes that for the end of a drag.
                     {
-                        let aiming = right_aim.is_some();
+                        let aiming = right_aim.is_some() && mouse_pad.is_none();
                         for (control, button, mapped) in [
                             (spatiand_input::Control::A, BTN_LEFT, controls.binds(spatiand_mapper::Button::A)),
                             (spatiand_input::Control::B, BTN_RIGHT, controls.binds(spatiand_mapper::Button::B)),
@@ -3796,6 +3812,10 @@ pub fn run(
                         }
                     }
                 } else if deck_input.is_none() {
+                    // The mouse has faded away: no key is left raised under it.
+                    keyboard_hover.clear();
+                    keyboard_reach = [None, None];
+                    keyboard_border_hot = false;
                     // **No controller at all** -- a PC with only a keyboard and a mouse --: what
                     // the pads' part above does that needs no pad, in its order, done here. What
                     // was said was never typed, SpatiKey never typed, and the assistant was never
@@ -3986,9 +4006,9 @@ pub fn run(
                         for (aim, aimed_by, on_keys, fade) in [
                             (
                                 right_aim.as_ref().or(menu_aim.as_ref()),
-                                crate::scene::Pointing::RightThumb,
+                                if mouse_pad.is_some() { crate::scene::Pointing::Mouse } else { crate::scene::Pointing::RightThumb },
                                 keyboard_reach[0],
-                                1.0,
+                                mouse_cursor.filter(|_| mouse_pad.is_some()).map_or(1.0, |c| c.2),
                             ),
                             (
                                 left_aim.as_ref(),
@@ -3999,7 +4019,7 @@ pub fn run(
                             // Last, and fading: a mouse nobody has touched for a while should
                             // stop covering what is behind it.
                             (
-                                mouse_aim.as_ref(),
+                                mouse_aim.as_ref().filter(|_| mouse_pad.is_none()),
                                 crate::scene::Pointing::Mouse,
                                 None,
                                 mouse_cursor.map(|c| c.2).unwrap_or(0.0),
@@ -4010,7 +4030,7 @@ pub fn run(
                             if no_pointer {
                                 continue;
                             }
-                            let right_hand = aimed_by == crate::scene::Pointing::RightThumb;
+                            let right_hand = aimed_by != crate::scene::Pointing::LeftThumb;
                             if aimed_by == crate::scene::Pointing::LeftThumb
                                 && right_owns
                                 && !pointers.is_dragging()

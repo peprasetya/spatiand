@@ -70,6 +70,51 @@ pub enum DeskEvent {
     Scroll { dx: f64, dy: f64 },
 }
 
+/// **A mouse's left button is the right pad's click**, wherever its cursor is: on a window's
+/// content, on its bar, its edges and its buttons, on a card, a key of the room's keyboard, a row
+/// of a menu. So where the mouse has the pointer it is handed to the room as a thumb on the right
+/// pad ([`Self::frame`]), as a PlayStation pad's touchpad is, and what a press does is written once.
+///
+/// It was sent to the window under the cursor and that was all: nothing could be dragged,
+/// closed, resized or chosen in a menu with a mouse, nor an application's own menu put away.
+#[derive(Debug, Default)]
+pub struct MouseHand {
+    /// The button's comings and goings not yet told, one to a frame: a click made between two
+    /// frames is a press in one and its release in the next.
+    owed: std::collections::VecDeque<bool>,
+    down: bool,
+    /// The press was a menu's -- it began in one, or was held as one opened -- and is nobody's
+    /// after it: the row it chose closes the menu before the button is up.
+    spent: bool,
+}
+
+impl MouseHand {
+    /// Once a frame: this frame's events, of which the left button's are taken; where the
+    /// `cursor` is, if it is seen; whether a thumb is on a pad; and whether a menu has the
+    /// pointer. Says the pad the mouse is, while the pointer is the mouse's: a thumb on a pad
+    /// comes before a cursor that only lingers, and a mouse that is pressed before a thumb that
+    /// only rests.
+    pub fn frame(&mut self, events: &mut Vec<DeskEvent>, cursor: Option<(f32, f32, f32)>, thumb: bool, menu: bool) -> Option<spatiand_input::Pad> {
+        events.retain(|event| match event {
+            DeskEvent::Button { code: crate::pointer::BTN_LEFT, pressed } => {
+                self.owed.push_back(*pressed);
+                false
+            }
+            _ => true,
+        });
+        let was = self.down;
+        self.down = self.owed.pop_front().unwrap_or(was);
+        self.spent = self.down && (self.spent || menu);
+        let (x, y, _) = cursor.filter(|_| self.down || was || !thumb)?;
+        Some(spatiand_input::Pad { x, y, touched: true, clicked: self.down, pressure: 0 })
+    }
+
+    /// Whether the button presses the room and its windows now: held, and not a menu's.
+    pub fn presses(&self) -> bool {
+        self.down && !self.spent
+    }
+}
+
 /// Every keyboard and mouse on the machine.
 pub struct Desk {
     context: libinput::Libinput,
@@ -77,6 +122,8 @@ pub struct Desk {
     x: f64,
     y: f64,
     moved: Option<Instant>,
+    /// Buttons held: the cursor of a mouse held still, dragging something, does not fade.
+    held: Vec<u32>,
 }
 
 impl Desk {
@@ -102,6 +149,7 @@ impl Desk {
             x: 0.0,
             y: 0.0,
             moved: None,
+            held: Vec::new(),
         })
     }
 
@@ -112,7 +160,7 @@ impl Desk {
     /// behind it.
     pub fn cursor(&self) -> Option<(f32, f32, f32)> {
         let since = self.moved?.elapsed();
-        let alpha = if since < LINGER {
+        let alpha = if since < LINGER || !self.held.is_empty() {
             1.0
         } else {
             let fading = (since - LINGER).as_secs_f32() / FADE.as_secs_f32();
@@ -174,10 +222,12 @@ impl Desk {
                 }
                 Event::Pointer(PointerEvent::Button(b)) => {
                     self.moved = Some(Instant::now());
-                    out.push(DeskEvent::Button {
-                        code: b.button(),
-                        pressed: matches!(b.button_state(), ButtonState::Pressed),
-                    });
+                    let (code, pressed) = (b.button(), matches!(b.button_state(), ButtonState::Pressed));
+                    self.held.retain(|held| *held != code);
+                    if pressed {
+                        self.held.push(code);
+                    }
+                    out.push(DeskEvent::Button { code, pressed });
                 }
                 Event::Pointer(PointerEvent::ScrollWheel(s)) => {
                     self.moved = Some(Instant::now());
@@ -286,6 +336,7 @@ mod tests {
             x: 0.0,
             y: 0.0,
             moved: None,
+            held: Vec::new(),
         };
         assert_eq!(desk.cursor(), None);
         // Never dropped: the zeroed context is not a real one.
@@ -300,6 +351,7 @@ mod tests {
                 x: 0.25,
                 y: -0.5,
                 moved: Some(Instant::now() - ago),
+                held: Vec::new(),
             };
             let seen = desk.cursor();
             std::mem::forget(desk);
@@ -311,5 +363,81 @@ mod tests {
         assert_eq!(at(LINGER + FADE + Duration::from_millis(50)), None);
         // And it is where it was left, whatever it is doing.
         assert_eq!(at(Duration::ZERO).map(|c| (c.0, c.1)), Some((0.25, -0.5)));
+    }
+
+    const LEFT: u32 = crate::pointer::BTN_LEFT;
+
+    fn button(pressed: bool) -> DeskEvent {
+        DeskEvent::Button { code: LEFT, pressed }
+    }
+
+    /// The left button's press by a mouse at rest on something of the room's, frame by frame, as
+    /// the room's loop reads it: `(the pad is clicked, for a menu; the room is pressed)`.
+    fn run(hand: &mut MouseHand, events: &[DeskEvent], thumb: bool, menu: bool) -> Option<(bool, bool)> {
+        let mut events = events.to_vec();
+        let pad = hand.frame(&mut events, Some((0.25, -0.5, 1.0)), thumb, menu);
+        assert!(!events.iter().any(|e| matches!(e, DeskEvent::Button { code: LEFT, .. })), "told twice");
+        pad.map(|pad| {
+            assert_eq!((pad.x, pad.y, pad.touched), (0.25, -0.5, true));
+            (pad.clicked, hand.presses())
+        })
+    }
+
+    #[test]
+    fn a_mouses_left_button_is_the_right_pads_click() {
+        let mut hand = MouseHand::default();
+        assert_eq!(run(&mut hand, &[], false, false), Some((false, false)));
+        assert_eq!(run(&mut hand, &[button(true)], false, false), Some((true, true)));
+        assert_eq!(run(&mut hand, &[], false, false), Some((true, true)), "held, for a drag");
+        assert_eq!(run(&mut hand, &[button(false)], false, false), Some((false, false)));
+        // The other buttons and the wheel stay where they were, for the window under the cursor.
+        let mut others = vec![DeskEvent::Button { code: crate::pointer::BTN_RIGHT, pressed: true }, DeskEvent::Scroll { dx: 0.0, dy: 15.0 }];
+        hand.frame(&mut others, None, false, false);
+        assert_eq!(others.len(), 2);
+    }
+
+    #[test]
+    fn a_click_between_two_frames_is_a_press_and_then_its_release() {
+        let mut hand = MouseHand::default();
+        let twice = [button(true), button(false), button(true), button(false)];
+        let seen: Vec<bool> = (0..5).map(|n| run(&mut hand, if n == 0 { &twice } else { &[] }, false, false).unwrap().1).collect();
+        assert_eq!(seen, [true, false, true, false, false]);
+    }
+
+    #[test]
+    fn the_press_that_chose_a_menus_row_does_not_press_what_is_behind_it() {
+        let mut hand = MouseHand::default();
+        assert_eq!(run(&mut hand, &[button(true)], false, true), Some((true, false)), "the menu's");
+        // The row has closed the menu, and the button is still down.
+        assert_eq!(run(&mut hand, &[], false, false), Some((true, false)));
+        assert_eq!(run(&mut hand, &[button(false)], false, false), Some((false, false)));
+        assert_eq!(run(&mut hand, &[button(true)], false, false), Some((true, true)));
+        // And what was held as a menu opened is let go of for good.
+        assert_eq!(run(&mut hand, &[], false, true), Some((true, false)));
+        assert_eq!(run(&mut hand, &[], false, false), Some((true, false)));
+    }
+
+    #[test]
+    fn a_thumb_on_a_pad_has_the_pointer_until_the_mouse_is_pressed() {
+        let mut hand = MouseHand::default();
+        assert_eq!(run(&mut hand, &[], true, false), None, "the cursor only lingers");
+        assert_eq!(run(&mut hand, &[button(true)], true, false), Some((true, true)));
+        // Its release is told as the mouse's too, and then the thumb has it back.
+        assert_eq!(run(&mut hand, &[button(false)], true, false), Some((false, false)));
+        assert_eq!(run(&mut hand, &[], true, false), None);
+    }
+
+    #[test]
+    fn the_cursor_of_a_mouse_held_down_does_not_fade() {
+        let desk = Desk {
+            context: unsafe { std::mem::zeroed() },
+            x: 0.0,
+            y: 0.0,
+            moved: Some(Instant::now() - LINGER - FADE * 2),
+            held: vec![LEFT],
+        };
+        let seen = desk.cursor();
+        std::mem::forget(desk);
+        assert_eq!(seen.map(|c| c.2), Some(1.0), "a window held by its bar, the hand resting");
     }
 }
