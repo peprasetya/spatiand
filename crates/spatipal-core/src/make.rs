@@ -48,6 +48,10 @@ const PICTURE_WAIT: Duration = Duration::from_secs(600);
 const JOB_WAIT: Duration = Duration::from_secs(90 * 60);
 /// How long one read of a job's state waits for a change (`?wait=`; hemera allows 60 at most).
 const LOOK_WAITS: u64 = 30;
+/// How long hemera may be away -- the device's network gone, hemera started again -- before a job
+/// it was asked for is given up, and how long between two askings of it meanwhile.
+const AWAY: Duration = Duration::from_secs(15 * 60);
+const AWAY_LOOKS: Duration = Duration::from_secs(5);
 /// How much of a file made on the host goes to a device in one message of the link.
 pub const PIECE: u64 = 256 << 10;
 /// The largest picture of the buddy's a thing is made from.
@@ -458,6 +462,27 @@ fn picture(hemera: &Hemera, model: &str, prompt: &str, shape: &str, from: &[Path
     base64::engine::general_purpose::STANDARD.decode(coded).map_err(|_| "hemera's picture was not readable".to_string())
 }
 
+/// Something of a job's read from hemera, `most` bytes of it at most. **Not reached is not a no**
+/// (2026-12-27): a job takes minutes, hemera goes on with it, and one read that failed -- the
+/// device's Wi-Fi gone for a moment -- gave it up: the buddy was told that it could not be made,
+/// and what was made was fetched by nobody. Asked again until hemera answers, for [`AWAY`]; what
+/// hemera answers is its answer: its status, and what came with it.
+fn read(hemera: &Hemera, path: &str, timeout: Duration, most: u64) -> Result<(u16, Vec<u8>), String> {
+    let began = Instant::now();
+    loop {
+        let why = match spatiand_voice::hemera::get_bytes_from(&format!("{}{path}", hemera.base()), timeout, most) {
+            Ok((status @ 502..=504, _)) => format!("it answered {status}"),
+            Ok(answer) => return Ok(answer),
+            Err(why) => why,
+        };
+        if began.elapsed() > AWAY {
+            return Err(format!("hemera was asked for it for {} minutes, and {why}", AWAY.as_secs() / 60));
+        }
+        log::info!("make: a job of hemera's could not be looked at ({why}): asked again");
+        std::thread::sleep(AWAY_LOOKS);
+    }
+}
+
 /// **Wait for a job of hemera's**: its state read with `?wait=30`, which hemera answers as
 /// soon as the job's state or progress changes, at once if it is over, and after those
 /// seconds with the job as it is if nothing changed -- so this asks again only when there is
@@ -470,7 +495,15 @@ fn wait(hemera: &Hemera, at: &str, progress: &dyn Fn(u64)) -> Result<Value, Stri
     let mut last = None;
     loop {
         let asked = Instant::now();
-        let state = hemera.get_json_within(&format!("{at}?wait={LOOK_WAITS}"), Duration::from_secs(LOOK_WAITS + 30))?;
+        let (code, state) = read(hemera, &format!("{at}?wait={LOOK_WAITS}"), Duration::from_secs(LOOK_WAITS + 30), 16 << 20)?;
+        let state: Value = serde_json::from_slice(&state).unwrap_or(Value::Null);
+        if code >= 400 {
+            let why = state.pointer("/error/message").or_else(|| state.get("error")).and_then(Value::as_str).map(|why| why.chars().take(200).collect());
+            return Err(why.unwrap_or_else(|| format!("hemera answered {code}")));
+        }
+        if !state.is_object() {
+            return Err("hemera's answer was not readable".into());
+        }
         let status = state.get("status").and_then(Value::as_str).unwrap_or_default().to_string();
         let far = state.get("progress").and_then(Value::as_u64).unwrap_or(0);
         match status.as_str() {
@@ -577,7 +610,7 @@ fn take_piece_into(home: &std::path::Path, name: &str, offset: u64, total: u64, 
 }
 
 fn content(hemera: &Hemera, at: &str) -> Result<Vec<u8>, String> {
-    let (status, bytes) = spatiand_voice::hemera::get_bytes_from(&format!("{}{at}/content", hemera.base()), Duration::from_secs(600), 1 << 30)?;
+    let (status, bytes) = read(hemera, &format!("{at}/content"), Duration::from_secs(600), 1 << 30)?;
     if status != 200 || bytes.is_empty() {
         return Err(format!("hemera did not give what it made ({status})"));
     }
@@ -808,5 +841,59 @@ mod tests {
         assert_eq!(waiting_in(&dir).len(), 2, "both are given to the buddy's device");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "and nothing else is left there");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A made-up job server: each request answered by `answer`, given how many came before it and
+    /// its path; None: its connection closed with no answer. Its address.
+    fn jobs(answer: impl Fn(usize, &str) -> Option<(u16, Vec<u8>)> + Send + 'static) -> Hemera {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut path, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if path.is_empty() {
+                        path = line.split(' ').nth(1).unwrap_or_default().to_string();
+                    } else if let Some(said) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = said.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                if let Some((status, body)) = answer(n, &path) {
+                    let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(&body);
+                }
+            }
+        });
+        Hemera::new(&at)
+    }
+
+    /// **A job is not given up because hemera was not reached once** (2026-12-27): a video takes
+    /// minutes, and the Deck's Wi-Fi was gone for a moment of them, or hemera was being started
+    /// again: one read of its state that failed, and the buddy was told that it could not be made,
+    /// while it was -- and nobody fetched it. What hemera itself says of the job still ends it.
+    #[test]
+    fn a_job_goes_on_when_hemera_is_not_reached_for_a_moment() {
+        let hemera = jobs(|n, path| match (n, path.split('?').next().unwrap()) {
+            (0, _) => Some((200, br#"{"status":"in_progress","progress":10}"#.to_vec())),
+            (1, _) => None,
+            (2, _) => Some((503, br#"{"error":"starting"}"#.to_vec())),
+            (4, _) => None,
+            (_, "/v1/videos/j1/content") => Some((200, b"\0\0\0\x20ftypisom".to_vec())),
+            _ => Some((200, br#"{"status":"completed"}"#.to_vec())),
+        });
+        assert!(wait(&hemera, "/v1/videos/j1", &|_| {}).is_ok());
+        assert_eq!(content(&hemera, "/v1/videos/j1").as_deref(), Ok(&b"\0\0\0\x20ftypisom"[..]));
+        let gone = jobs(|_, _| Some((404, br#"{"error":"no such job"}"#.to_vec())));
+        assert_eq!(wait(&gone, "/v1/videos/j1", &|_| {}).unwrap_err(), "no such job");
+        assert!(content(&gone, "/v1/videos/j1").unwrap_err().contains("404"));
     }
 }
