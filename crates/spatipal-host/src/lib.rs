@@ -50,6 +50,76 @@ struct Device {
     /// for its room, each file once as it then is.
     asked_ms: u64,
     sent: HashMap<String, u64>,
+    /// How far its settings are from being in step with this host's, since it linked.
+    opening: Opening,
+}
+
+/// **The first exchange of the settings on a device's link**: what it says it has is asked for where
+/// that is newer, and until what a task is begun by has come ([`begun_by`]) the session is told to
+/// wait with what waited for it (`Service::settings_to_come`).
+#[derive(Default)]
+struct Opening {
+    /// The files still to come, once it has said what it has.
+    coming: Option<HashSet<String>>,
+    /// Some came.
+    changed: bool,
+    over: bool,
+}
+
+impl Opening {
+    /// The device said `what` of the settings, and is answered `replies`: whether that is the end
+    /// of it, and whether anything changed here.
+    fn said(&mut self, what: &Told, replies: &[ConfigSync]) -> Option<bool> {
+        if self.over {
+            return None;
+        }
+        match what {
+            Told::Has => {
+                let wanted = replies.iter().filter_map(|r| if let ConfigSync::Want { paths } = r { Some(paths) } else { None }).flatten();
+                self.coming = Some(wanted.filter(|path| begun_by(path)).cloned().collect());
+            }
+            // (Held, for a rig: it says nothing of its files.)
+            Told::Nothing => self.coming = self.coming.take().or_else(|| Some(HashSet::new())),
+            Told::Came(path) => {
+                self.changed |= begun_by(path);
+                if let Some(coming) = &mut self.coming {
+                    coming.remove(path);
+                }
+            }
+            Told::Other => {}
+        }
+        self.over = self.coming.as_ref().is_some_and(HashSet::is_empty);
+        self.over.then_some(self.changed)
+    }
+}
+
+/// What a device said of the settings, as the first exchange goes by it ([`Opening`]).
+enum Told {
+    /// All the files it has.
+    Has,
+    /// Nothing asked for, and nothing said.
+    Nothing,
+    /// The file is here whole, or its deletion.
+    Came(String),
+    Other,
+}
+
+impl Told {
+    fn of(what: &ConfigSync) -> Told {
+        match what {
+            ConfigSync::Manifest { .. } => Told::Has,
+            ConfigSync::Want { paths } if paths.is_empty() => Told::Nothing,
+            ConfigSync::File { path, .. } => Told::Came(path.clone()),
+            ConfigSync::Part { path, total, offset, bytes, .. } if offset + bytes.len() as u64 >= *total => Told::Came(path.clone()),
+            _ => Told::Other,
+        }
+    }
+}
+
+/// Whether a task is begun by what is in this file: the AI settings, SpatiPal's own, the reminders, a
+/// pal's words and memory -- not the chats, nor a figure or a move of many megabytes.
+fn begun_by(path: &str) -> bool {
+    path == "ai.json" || path == "assistant.json" || (path.starts_with("assistant/") && !path.starts_with("assistant/chats/") && (path.ends_with(".json") || path.ends_with(".md")))
 }
 
 #[derive(Default)]
@@ -272,9 +342,14 @@ impl Minder {
                     if !who.is_some_and(|who| self.may_hear(&who)) {
                         continue;
                     }
+                    let told = Told::of(&what);
                     let replies = self.sync.lock().unwrap().handle_on(link, what);
+                    let settled = self.state.lock().unwrap().devices.get_mut(&link).and_then(|d| d.opening.said(&told, &replies).map(|changed| (d.attached, changed)));
                     for reply in replies {
                         self.sides.say(link, Side::Sync(reply));
+                    }
+                    if let Some((Some(attached), changed)) = settled {
+                        self.service.settings_are_here(attached, changed);
                     }
                 }
                 Event::Said { link, said: Side::Pal(json) } => match serde_json::from_str::<Up>(&json) {
@@ -317,6 +392,9 @@ impl Minder {
         let attached = if attach {
             let minder = self.clone();
             let number = self.service.attach(move |down| minder.tell(link, down));
+            if self.state.lock().unwrap().devices.get(&link).is_some_and(|d| !d.opening.over) {
+                self.service.settings_to_come(number);
+            }
             let mut state = self.state.lock().unwrap();
             match state.devices.get_mut(&link) {
                 Some(device) if device.attached.is_none() => {

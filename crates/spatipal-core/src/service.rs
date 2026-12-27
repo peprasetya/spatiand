@@ -79,6 +79,9 @@ struct Link {
     unsaid: Vec<(u64, String)>,
     /// Told what waits for the buddy ([`State::tell_waiting`]).
     knows_waiting: bool,
+    /// **Its settings are still on their way** ([`Service::settings_to_come`]): what waits for
+    /// somebody in the room waits for them too.
+    settling: bool,
 }
 
 /// How long a device that is out of reach is still on its link (`spatiand_stream`'s
@@ -503,6 +506,13 @@ impl State {
         self.look_again();
     }
 
+    /// The device `link` is waited for no longer ([`Service::settings_to_come`]).
+    fn settled(&mut self, link: u64) {
+        if self.links.get_mut(&link).is_some_and(|l| std::mem::take(&mut l.settling)) {
+            self.look_again();
+        }
+    }
+
     /// [`Service::remind`] looks at what is due again.
     fn look_again(&self) {
         if let Some(look) = &self.look {
@@ -910,8 +920,30 @@ impl Service {
         let mut state = self.state.lock().unwrap();
         state.last_link += 1;
         let id = state.last_link;
-        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None, says: 0, spoken: 0, voice_until: None, told_elsewhere: false, unsaid: Vec::new(), knows_waiting: false });
+        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None, says: 0, spoken: 0, voice_until: None, told_elsewhere: false, unsaid: Vec::new(), knows_waiting: false, settling: false });
         id
+    }
+
+    /// **The device `link` has come, and its settings have not** (2026-12-27): what waited for
+    /// somebody in the room -- a task, a reminder -- began the moment it said hello, by the settings
+    /// this host had before: of a model the buddy had changed since, or a task that they had
+    /// cancelled, or another host had done, while they were apart. It is not begun for that device
+    /// until [`Service::settings_are_here`], or the buddy does something there.
+    pub fn settings_to_come(&self, link: u64) {
+        if let Some(l) = self.state.lock().unwrap().links.get_mut(&link) {
+            l.settling = true;
+        }
+    }
+
+    /// The settings of the device `link` are in step with this host's: what waited for it is looked
+    /// at now. `changed`: some came -- how the buddy last asked ([`State::last`]) is from before them,
+    /// and a task is done by what is kept.
+    pub fn settings_are_here(&self, link: u64, changed: bool) {
+        let mut state = self.state.lock().unwrap();
+        if changed {
+            state.last = None;
+        }
+        state.settled(link);
     }
 
     /// The device has gone. What the room was asked through it is answered as not there; an
@@ -993,6 +1025,10 @@ impl Service {
         }
         // (A voice waited for longer than its saying could last is waited for no more.)
         state.look_at_held();
+        // (The buddy is at work there: a file of its settings that does not come is not waited for.)
+        if matches!(said, Up::Ask(_) | Up::Here { .. }) {
+            state.settled(link);
+        }
         match said {
             Up::Hello { name, glasses, can, utc_offset } => {
                 log::info!("pal: {name} is here{}", if glasses { ", with glasses" } else { "" });
@@ -1795,7 +1831,8 @@ impl Service {
                     next = None;
                     continue;
                 }
-                (state.present().is_some(), state.clock.zone())
+                // (There once its settings are: `Service::settings_to_come`.)
+                (state.present().is_some_and(|at| state.links.get(&at).is_some_and(|l| !l.settling)), state.clock.zone())
             };
             // **A task that is due is done here**, with or without a device: one at a time,
             // and not over an answer being given -- nor kept from its time by a question to the
