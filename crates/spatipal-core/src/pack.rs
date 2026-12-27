@@ -529,8 +529,10 @@ impl Pack {
         if let Some(words) = persona {
             let named = self.about.persona.trim().to_string();
             // Its persona's file; or, for one given in pal.json's own words, those words.
+            // (Not over one that is there and not named: a draft of the buddy's, 2026-12-27.)
             let file = if named.is_empty() {
-                Some("persona.md".to_string())
+                let free = |name: &String| std::fs::symlink_metadata(self.dir.join(name)).is_err();
+                Some(std::iter::once("persona.md".to_string()).chain((2..).map(|n| format!("persona-{n}.md"))).find(free).unwrap_or_default())
             } else {
                 (crate::store::is_inside(&named) && self.dir.join(&named).is_file()).then_some(named)
             };
@@ -1899,6 +1901,21 @@ mod tests {
             assert!(s.pal.is_empty());
             assert!(Pack::built_in_at(&root, &s).is_built_in());
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A persona.md that `pal.json` does not name is not written over** (2026-12-27): the buddy's
+    /// draft in the pal's folder, not named yet, went when a personality was typed in the settings.
+    #[test]
+    fn a_persona_the_buddy_left_in_the_folder_is_not_written_over() {
+        let root = pals_root("draft");
+        let dir = installed(&root, "ada", &[("pal.json", r#"{"name": "Ada"}"#), ("persona.md", "You are Ada, a long draft of mine.")]);
+        let mut pack = Pack::load_at(&root, "ada").unwrap();
+        let shown = pack.over(&Settings::default());
+        let edited = Settings { persona: "You are Ada, precise and dry.".into(), ..shown.clone() };
+        assert_eq!(pack.edit(&edited, &shown), Ok(true));
+        assert_eq!(std::fs::read_to_string(dir.join("persona.md")).unwrap(), "You are Ada, a long draft of mine.");
+        assert_eq!(Pack::load_at(&root, "ada").unwrap().persona, "You are Ada, precise and dry.");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
