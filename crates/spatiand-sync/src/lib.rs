@@ -53,7 +53,8 @@ const LARGEST: u64 = 64 << 20;
 const PART: u64 = 512 << 10;
 
 /// A scan that finds this share of what was here gone, of at least [`MANY_GONE`] files, is taken
-/// for something wrong here (a folder not mounted, a restored backup) and not as deletions.
+/// for something wrong here (a folder not mounted, a restored backup) and not as deletions. (But one folder of SpatiPal's that was
+/// seen to be deleted: [`Sync::manifest`].)
 const MOST_GONE: f32 = 0.5;
 const MANY_GONE: usize = 8;
 
@@ -674,7 +675,15 @@ impl Sync {
         // (Or all there was, however few: a folder that was lost, or not there yet as the program started. The list of
         // devices is in it again at once, made anew by whoever keeps it: `roster`.)
         let all = gone.len() > 1 && found.keys().all(|path| path.starts_with("roster/"));
-        let most = all || gone.len() >= MANY_GONE && gone.len() as f32 >= self.state.known.len() as f32 * MOST_GONE;
+        // (A pal, or chats, that somebody deleted: one folder of SpatiPal's, and each seen to go -- a folder not mounted is not. It came back
+        // each time to who has little else.)
+        let seen_to_go = |path: &String| self.watched.as_ref().is_some_and(|watched| watched.went(Path::new(path)).is_some());
+        let one_folder = gone.first().is_some_and(|first| {
+            let folders = Path::new(first).ancestors().skip(1).filter(|folder| folder.starts_with("assistant") && *folder != Path::new("assistant"));
+            folders.into_iter().any(|folder| gone.iter().all(|path| Path::new(path).starts_with(folder)))
+        });
+        let meant = one_folder && gone.iter().all(seen_to_go);
+        let most = all || !meant && gone.len() >= MANY_GONE && gone.len() as f32 >= self.state.known.len() as f32 * MOST_GONE;
         if most {
             log::warn!(
                 "settings: {} of {} files are gone from {} at once: not taken as deletions, and the other machines' copies come back",
@@ -3147,6 +3156,38 @@ pub(crate) mod tests {
         mac.handle_on(1, ConfigSync::File { path: "assistant/pals/anna/pal.json".into(), modified_ms: now_ms() - 30_000, bytes: None });
         assert_eq!(text_of(&dir_mac, "assistant/pals/Anna/pal.json").as_deref(), Some("Anna"));
         assert!(mac.manifest().iter().any(|f| f.path == "assistant/pals/Anna/pal.json" && !f.deleted), "and is told to nobody as deleted");
+    }
+
+    /// **A pal can be deleted by somebody who has little else**: its folder, seen to go while a program runs, is a deletion though it is most of the
+    /// files that there are. Seen by nobody, or anything but SpatiPal's, or all that there is, it is something wrong here as ever.
+    #[test]
+    fn a_pal_that_is_most_of_the_files_can_be_deleted() {
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(400));
+        for (n, folder, seen, deleted) in [(0, "assistant/pals/her", true, true), (1, "assistant/chats", true, true), (2, "assistant/pals/her", false, false), (3, "spatikey/entries", true, false), (4, "assistant", true, false)] {
+            let dir_a = Dir::fresh("spatiand-sync", &format!("most-{n}-a"));
+            let open_a = || Sync::open_with(dir_a.join("apps"), dir_a.join("local"), true);
+            let mut a = open_a();
+            let (mut b, dir_b) = end(&format!("most-{n}-b"));
+            for i in 0..9 {
+                write_at(&dir_a, &format!("{folder}/{i}.json"), "x", now_ms() - 60_000);
+            }
+            for i in 0..5 {
+                write_at(&dir_a, &format!("{i}.json"), "x", now_ms() - 60_000);
+            }
+            converse(&mut a, &mut b);
+            pause();
+            if !seen {
+                drop(a);
+            }
+            std::fs::remove_dir_all(dir_a.join("apps").join(folder)).unwrap();
+            pause();
+            // (The watch is the process's, and there still in this test: a program that was not running has none.)
+            let mut a = if seen { open_a() } else { Sync::open_with(dir_a.join("apps"), dir_a.join("local"), false) };
+            converse(&mut a, &mut b);
+            for dir in [&dir_a, &dir_b] {
+                assert_eq!(text_of(dir, &format!("{folder}/3.json")).is_none(), deleted, "{n}: {folder}");
+            }
+        }
     }
 
     /// **What was deleted and is copied back from somewhere, with the time that it has there, is there at every end**: a pal's
