@@ -915,7 +915,10 @@ pub fn run(
                         // A keyboard's keys -- a Mac's, or one on the phone -- as the Deck's:
                         // letters, Backspace, Enter, and Escape to leave (input_map).
                         Typed::Key { code, pressed } => {
-                            menu_keys.text(&mut shell, code, pressed, &mut pointed_events);
+                            // (Not taken: a key let go of that went down in a window.)
+                            if !menu_keys.text(&mut shell, code, pressed, &mut pointed_events) {
+                                send_key_state(&mut runtime.state, code, pressed, now);
+                            }
                         }
                     }
                     continue;

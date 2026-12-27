@@ -339,7 +339,8 @@ mod tests {
         keys.key(&mut shell, KEY_Y, true, &mut events);
         shell.handle(Intent::Back);
         assert!(!shell.menu_is_open());
-        assert!(!keys.key(&mut shell, KEY_Y, false, &mut events));
+        // (Still the menu's, which took it as it went down.)
+        assert!(keys.key(&mut shell, KEY_Y, false, &mut events));
         assert!(!keys.y_held());
     }
 
@@ -461,6 +462,40 @@ mod tests {
         assert!(keys.key(&mut shell, KEY_Y, true, &mut events));
         assert!(!keys.y_held());
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn a_key_a_menu_took_is_let_go_of_nowhere_else() {
+        // Enter starts an application, and the launcher is gone before the key comes up: the
+        // window behind was told of an Enter let go that it never saw go down. Escape too, and
+        // the letters; and the Enter that sends an address.
+        const ENTER: u32 = spatiand_shell::keyboard::KEY_ENTER;
+        let mut keys = MenuKeys::default();
+        let mut events = Vec::new();
+        let (mut shell, _) = launcher_and_keyboard();
+        assert!(keys.key(&mut shell, ENTER, true, &mut events));
+        assert!(!shell.menu_is_open(), "started, and the launcher gone");
+        assert!(keys.key(&mut shell, ENTER, false, &mut events), "Enter's coming up is the menu's too");
+        // Pressed again, with no menu, it is the window's, down and up.
+        assert!(!keys.key(&mut shell, ENTER, true, &mut events));
+        assert!(!keys.key(&mut shell, ENTER, false, &mut events));
+        shell.handle(Intent::ToggleHud);
+        assert!(keys.key(&mut shell, 1, true, &mut events));
+        assert!(!shell.menu_is_open());
+        assert!(keys.key(&mut shell, 1, false, &mut events), "and Escape's");
+        // One that went down in the window before the menu opened is let go of there.
+        assert!(!keys.key(&mut shell, 30, true, &mut events));
+        shell.handle(Intent::ToggleHud);
+        assert!(!keys.key(&mut shell, 30, false, &mut events));
+        shell.handle(Intent::ToggleHud);
+        // An address's Escape, which leaves its page: up when no menu asks for text any more.
+        let mut shell = address_page();
+        assert!(keys.text(&mut shell, 1, true, &mut events));
+        assert!(!shell.wants_text());
+        assert!(keys.text(&mut shell, 1, false, &mut events) || keys.key(&mut shell, 1, false, &mut events));
+        // A key held in the window as the page came is let go of in the window.
+        let mut shell = address_page();
+        assert!(!keys.text(&mut shell, 30, false, &mut events) && !keys.key(&mut shell, 30, false, &mut events));
     }
 
     #[test]
@@ -628,6 +663,11 @@ pub struct MenuKeys {
     /// The Y key, down since it was pressed on a menu that took it.
     y: bool,
     x: bool,
+    /// The keys down now that a menu took as they went down: their coming up is the menu's as
+    /// well, wherever it has gone by then. Enter starts an application and Escape closes a menu
+    /// before the key is up, and the window behind was told of a key let go that it never saw
+    /// pressed -- which a page may take for the Enter it waits for.
+    taken: Vec<u32>,
 }
 
 impl MenuKeys {
@@ -636,6 +676,20 @@ impl MenuKeys {
     /// A menu that is asking for text ([`Shell::wants_text`]) is not this one's: its keys are
     /// that text, which the caller already handles.
     pub fn key(&mut self, shell: &mut Shell, code: u32, pressed: bool, events: &mut Vec<ShellEvent>) -> bool {
+        let took = self.takes(shell, code, pressed, events);
+        self.note(code, pressed, took)
+    }
+
+    /// Whether the key is a menu's: as it goes down, `took` it now; as it comes up, as it went down.
+    fn note(&mut self, code: u32, pressed: bool, took: bool) -> bool {
+        let was = self.taken.iter().position(|c| *c == code).map(|at| self.taken.swap_remove(at)).is_some();
+        if pressed && took {
+            self.taken.push(code);
+        }
+        if pressed { took } else { was }
+    }
+
+    fn takes(&mut self, shell: &mut Shell, code: u32, pressed: bool, events: &mut Vec<ShellEvent>) -> bool {
         use spatiand_shell::keyboard as kb;
         if matches!(code, kb::KEY_LEFTSHIFT | 54) {
             self.shift = pressed;
@@ -653,8 +707,7 @@ impl MenuKeys {
         if !shell.menu_is_open() || shell.wants_text() {
             return false;
         }
-        // A key let go of is let go of wherever it went down: the window's, if it was before
-        // the menu opened, and nobody's otherwise.
+        // (A key let go of is let go of wherever it went down: `note`.)
         if !pressed {
             return false;
         }
@@ -693,8 +746,9 @@ impl MenuKeys {
 
     /// A real keyboard's key while a menu asks for text ([`Shell::wants_text`]) -- a computer's
     /// address: its letters are that text, Backspace takes one back, Enter sends it, and Escape
-    /// backs out of it as B does. `true` if the menu took it, which it does with every key while
-    /// it asks: nothing typed there goes on to a window.
+    /// backs out of it as B does. `true` if the menu took it, which it does with every key that
+    /// goes down while it asks: nothing typed there goes on to a window -- but the letting go of
+    /// a key held in one since before.
     ///
     /// Before, only characters reached it (the Beam Pro's phone types characters), and a Mac's
     /// keyboard, which sends keys, could neither type an address nor get out of the page
@@ -719,7 +773,7 @@ impl MenuKeys {
                 }
             }
         }
-        true
+        self.note(code, pressed, true)
     }
 
     /// Is the Y key down, as a menu took it?
