@@ -134,6 +134,10 @@ pub fn is_private(mime: &str) -> bool {
         )
 }
 
+/// What a password manager offers beside a password it has copied, for a clipboard's history to
+/// leave it out.
+pub const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
 /// What is announced, from everything a selection claims to offer.
 pub fn offered(mime_types: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();

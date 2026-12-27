@@ -2628,7 +2628,13 @@ impl SelectionHandler for Spatiand {
         match source {
             Some(source) => {
                 self.clipboard
-                    .copied_here(source.mime_types(), false, self.xwm.as_mut())
+                    .copied_here(source.mime_types(), false, self.xwm.as_mut());
+                // Only the application typed into may copy.
+                let by = self.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|on| {
+                    use smithay::{reexports::wayland_server::Resource, wayland::seat::WaylandFocus};
+                    Some(on.wl_surface()?.client()?.id())
+                });
+                self.clipboard.copied_by(by);
             }
             // The window set its selection to nothing. The X11 windows here were offered it
             // on its behalf, and are no longer.
@@ -3061,6 +3067,8 @@ pub(crate) mod away_tests {
         /// What its keyboard was told: `("enter", keys held)`, `("leave", 0)`, `("down", key)`,
         /// `("up", key)`.
         pub(crate) keys: Vec<(&'static str, u32)>,
+        /// What it may paste now, if anything.
+        pub(crate) pasteable: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
@@ -3755,7 +3763,7 @@ mod client_tests {
     //! What a client may do to the room, and what the room does for it: a room of this process's
     //! own and clients of it (`away_tests`' room and client).
     use super::away_tests::{room, shown_window, turn, Client, Room, Seen};
-    use wayland_client::protocol::{wl_compositor, wl_keyboard, wl_seat, wl_surface};
+    use wayland_client::protocol::{wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_seat, wl_surface};
     use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base};
 
     /// A surface with an xdg surface and no role yet.
@@ -4085,5 +4093,108 @@ mod client_tests {
         room.state.layout.set(&window, elsewhere);
         pull(&mut room, &mut client, &surface, &mut pointers, None, Some((500, 300)));
         assert_eq!(room.state.layout.get(&window).unwrap().yaw, 1.0);
+    }
+
+    /// What an application copies in these tests.
+    const COPIED: &str = "a path worth keeping";
+
+    impl wayland_client::Dispatch<wl_data_source::WlDataSource, ()> for Seen {
+        fn event(_: &mut Self, _: &wl_data_source::WlDataSource, event: wl_data_source::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Self>) {
+            if let wl_data_source::Event::Send { fd, .. } = event {
+                let _ = std::io::Write::write_all(&mut std::fs::File::from(fd), COPIED.as_bytes());
+            }
+        }
+    }
+
+    impl wayland_client::Dispatch<wl_data_device::WlDataDevice, ()> for Seen {
+        fn event(seen: &mut Self, _: &wl_data_device::WlDataDevice, event: wl_data_device::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Self>) {
+            if let wl_data_device::Event::Selection { id } = event {
+                seen.pasteable = id;
+            }
+        }
+
+        wayland_client::event_created_child!(Seen, wl_data_device::WlDataDevice, [
+            wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+        ]);
+    }
+
+    wayland_client::delegate_noop!(Seen: ignore wl_data_device_manager::WlDataDeviceManager);
+    wayland_client::delegate_noop!(Seen: ignore wl_data_offer::WlDataOffer);
+
+    fn data_device(client: &Client) -> wl_data_device::WlDataDevice {
+        let manager: wl_data_device_manager::WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
+        manager.get_data_device(&client.bind("wl_seat", 5), &client.queue.handle(), ())
+    }
+
+    /// The window in use copies text, and the room's loop has its turns.
+    fn copies(room: &mut Room, client: &mut Client, forms: &[&str]) -> Box<dyn std::any::Any> {
+        let manager: wl_data_device_manager::WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
+        let device = data_device(client);
+        let source = manager.create_data_source(&client.queue.handle(), ());
+        for form in forms {
+            source.offer(form.to_string());
+        }
+        device.set_selection(Some(&source), 1);
+        turn(room, client);
+        for _ in 0..20 {
+            frame(room);
+            turn(room, client);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Box::new((device, source))
+    }
+
+    /// What a frame of the room's loop does about the clipboard, with no host there is.
+    fn frame(room: &mut Room) {
+        room.state.settle_keyboard_focus();
+        crate::clipboard::exchange(&mut crate::remote::Remotes::default(), &mut room.state);
+    }
+
+    /// What the client is given when it pastes; `None` with nothing to paste.
+    fn pastes(room: &mut Room, client: &mut Client, form: &str) -> Option<String> {
+        let offer = client.seen.pasteable.clone()?;
+        let (read, write) = std::io::pipe().unwrap();
+        offer.receive(form.into(), std::os::fd::AsFd::as_fd(&write));
+        turn(room, client);
+        drop(write);
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut { read }, &mut text).unwrap();
+        Some(text)
+    }
+
+    #[test]
+    fn what_was_copied_is_pasted_after_its_application_has_gone() {
+        let mut room = room();
+        let (mut other, _window, _other_held) = typed_into(&mut room);
+        let _device = data_device(&other);
+        turn(&mut room, &mut other);
+        let (mut client, _window, _held) = typed_into(&mut room);
+        let _copied = copies(&mut room, &mut client, &["text/plain;charset=utf-8", "text/html"]);
+        drop((client, _held, _copied));
+        for _ in 0..3 {
+            let _ = room.display.dispatch_clients(&mut room.state);
+            frame(&mut room);
+            turn(&mut room, &mut other);
+        }
+        assert!(has_keyboard(&other.seen));
+        assert_eq!(pastes(&mut room, &mut other, "text/plain;charset=utf-8").as_deref(), Some(COPIED));
+        assert_eq!(pastes(&mut room, &mut other, "UTF8_STRING").as_deref(), Some(COPIED), "under every name text has");
+    }
+
+    #[test]
+    fn a_password_copied_goes_with_its_application() {
+        let mut room = room();
+        let (mut other, _window, _other_held) = typed_into(&mut room);
+        let _device = data_device(&other);
+        turn(&mut room, &mut other);
+        let (mut client, _window, _held) = typed_into(&mut room);
+        let _copied = copies(&mut room, &mut client, &["text/plain;charset=utf-8", "x-kde-passwordManagerHint"]);
+        drop((client, _held, _copied));
+        for _ in 0..3 {
+            let _ = room.display.dispatch_clients(&mut room.state);
+            frame(&mut room);
+            turn(&mut room, &mut other);
+        }
+        assert_eq!(pastes(&mut room, &mut other, "text/plain;charset=utf-8"), None);
     }
 }

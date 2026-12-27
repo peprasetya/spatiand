@@ -22,6 +22,7 @@ use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 use smithay::input::Seat;
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::wayland::selection::SelectionTarget;
 use spatiand_stream::clipboard::{self, Held};
@@ -56,6 +57,8 @@ enum Owner {
     HereX11(Vec<String>),
     /// A host, by name.
     Host(String),
+    /// The session itself: the text of a window here whose application has gone ([`Board::keep`]).
+    Kept,
 }
 
 /// A paste in this session waiting for a host to send the bytes.
@@ -91,6 +94,8 @@ pub struct Board {
     /// Announcing waits one turn, because the compositor calls the handler *before* it stores
     /// the new selection: reading the seat on the spot hands back the previous clipboard.
     pending: Option<Vec<String>>,
+    /// The application whose window here made the copy, to notice its going ([`Board::keep`]).
+    copier: Option<ClientId>,
     /// The hosts not connected when last asked, to notice one that has come ([`Board::came`]).
     away: Vec<String>,
     waiting: Vec<Waiting>,
@@ -133,6 +138,7 @@ impl Board {
                 "host {host} {}",
                 self.held.as_ref().map_or(String::new(), |h| h.mime_types.join(","))
             ),
+            Some(Owner::Kept) => "kept text".into(),
             None => "nobody".into(),
         }
     }
@@ -159,7 +165,44 @@ impl Board {
             Owner::Here(mime_types.clone())
         });
         self.held = None;
+        self.copier = None;
         self.pending = Some(mime_types);
+    }
+
+    /// The application that made the copy just told of.
+    pub fn copied_by(&mut self, client: Option<ClientId>) {
+        self.copier = client;
+    }
+
+    /// **Text outlives the application it was copied in**: a path copied in a terminal that is
+    /// then closed, a line of a picture's text and the picture shut. A Wayland copy is its
+    /// application's to hand over, and went with it, so there was nothing to paste. The text was
+    /// read as it was copied, for the hosts, and is offered here in its place from then on.
+    ///
+    /// Only what went with its application (`gone`): one that takes its copy back has meant to
+    /// ([`Board::let_go_here`]), and what a password manager copied is not kept. Its other forms --
+    /// a picture, a page's -- were never read, and are no longer offered.
+    fn keep(&mut self, gone: impl Fn(&ClientId) -> bool) -> Option<Held> {
+        if !self.copier.as_ref().is_some_and(gone) {
+            return None;
+        }
+        self.copier = None;
+        let was = self.announced.as_ref().filter(|held| matches!(self.owner, Some(Owner::Here(_))) && self.copied_here_is(held))?;
+        if was.mime_types.iter().any(|m| m.eq_ignore_ascii_case(clipboard::PASSWORD_HINT)) {
+            return None;
+        }
+        let kept = Held {
+            mime_types: was.mime_types.iter().filter(|m| was.answers(m).is_some()).cloned().collect(),
+            ..was.clone()
+        };
+        if kept.mime_types.is_empty() {
+            return None;
+        }
+        log::info!("clipboard: the application that copied has gone; its text is kept");
+        self.owner = Some(Owner::Kept);
+        self.held = Some(kept.clone());
+        self.announced = Some(kept.clone());
+        Some(kept)
     }
 
     /// Whether `held` is still the copy made here that is on the clipboard.
@@ -275,6 +318,7 @@ impl Board {
                 Some(Owner::Here(_)) => "a Wayland window here".into(),
                 Some(Owner::HereX11(_)) => "an X11 window here".into(),
                 Some(Owner::Host(host)) => format!("{host}"),
+                Some(Owner::Kept) => "the session, its application gone".into(),
                 None => "nobody".into(),
             }
         );
@@ -308,16 +352,16 @@ impl Board {
     }
 
     /// The part of a paste that a host has to answer, which is all of it when a host owns the
-    /// clipboard. Separated so it can be tested without a compositor to hand.
+    /// clipboard, or text the session holds. Separated so it can be tested without a compositor to hand.
     fn paste_from_a_host(&mut self, mime_type: String, fd: OwnedFd) -> Option<Say> {
         let held = self.held.as_ref()?;
-        let Some(Owner::Host(host)) = self.owner.clone() else {
-            return None;
-        };
         if let Some(bytes) = held.answers(&mime_type) {
             write_away(fd, bytes);
             return None;
         }
+        let Some(Owner::Host(host)) = self.owner.clone() else {
+            return None;
+        };
         // What this window asked for, in the words the host understands. An X11 client asking
         // for STRING is asking for the text, whatever the host calls it.
         let Some(asked) = clipboard::resolve(&mime_type, &held.mime_types) else {
@@ -404,6 +448,11 @@ impl Board {
             Some(Owner::HereX11(forms)) => clipboard::resolve(&mime_type, forms)
                 .zip(xwm)
                 .and_then(|(asked, xwm)| read_from_x11(xwm, &asked, loop_handle)),
+            Some(Owner::Kept) => self.held.as_ref().and_then(|held| held.answers(&mime_type)).map(|bytes| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = tx.send(bytes);
+                rx
+            }),
             _ => None,
         };
         let Some((told, _)) = &self.notes else { return };
@@ -483,7 +532,7 @@ impl Board {
     pub fn came(&mut self, offline: &[String]) -> Vec<Say> {
         let was = std::mem::replace(&mut self.away, offline.to_vec());
         let held = match self.owner.as_ref() {
-            Some(Owner::Host(_)) => self.held.as_ref(),
+            Some(Owner::Host(_) | Owner::Kept) => self.held.as_ref(),
             // One still being read is announced to everyone when it has been.
             Some(_) => self.announced.as_ref().filter(|held| self.copied_here_is(held)),
             None => None,
@@ -648,6 +697,20 @@ pub fn exchange(remotes: &mut crate::remote::Remotes, state: &mut Spatiand) {
                 state.clipboard_out.extend(on);
             }
         }
+    }
+    let display = state.display_handle.backend_handle();
+    if let Some(kept) = state.clipboard.keep(|client| display.get_client_data(client.clone()).is_err()) {
+        smithay::wayland::selection::data_device::set_data_device_selection(
+            &state.display_handle,
+            &state.seat,
+            clipboard::with_text_aliases(&kept.mime_types),
+            (),
+        );
+        tell_x11(state.xwm.as_mut(), &kept.mime_types);
+        state.clipboard_out.push(Say::Everyone {
+            except: None,
+            what: Wire::Offer { mime_types: kept.mime_types, text: kept.text, bytes: kept.bytes },
+        });
     }
     let offline = remotes.offline();
     let came = state.clipboard.came(&offline);
