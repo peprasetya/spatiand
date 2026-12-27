@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spatiand_stream::side::{self, Event, Side, Sides};
 use spatiand_stream::{ConfigSync, Fingerprint, Gate, Identity};
+use spatiand_sync::roster::Roster;
 use spatiand_sync::Sync;
 use spatipal_core::link::{Down, Up};
 use spatipal_core::service::Service;
@@ -53,8 +54,8 @@ struct Device {
 
 #[derive(Default)]
 struct State {
-    /// The links there are, and which of them are to hosts.
-    links: HashSet<u64>,
+    /// The links there are, each with whose it is, and which of them are to hosts.
+    links: HashMap<u64, Fingerprint>,
     hosts: HashMap<u64, Fingerprint>,
     devices: HashMap<u64, Device>,
     dialled: HashSet<Fingerprint>,
@@ -153,10 +154,33 @@ impl Minder {
     pub fn trust(&self, paired: &[Fingerprint]) {
         let mut state = self.state.lock().unwrap();
         state.paired = paired.to_vec();
+        self.let_in_only_these(&state);
+    }
+
+    /// Those paired here and those on the roster, and this host itself, are let in; and a link that is up with any
+    /// other is ended. **A device removed was kept from linking again and not hung up on**: with its side link up,
+    /// as every device has one all the time, it was told each change of the settings -- the new key of the list, sign-ins,
+    /// chats -- for as long as it held the link, and what it changed was taken.
+    fn let_in_only_these(&self, state: &State) {
         let mut all = state.paired.clone();
         all.extend(state.members.iter().copied());
         all.push(self.me);
+        let out: HashSet<Fingerprint> = state.links.values().filter(|who| !all.contains(who)).copied().collect();
         self.gate.set_paired(all);
+        for who in out {
+            self.hang_up(who);
+        }
+    }
+
+    fn hang_up(&self, who: Fingerprint) {
+        log::info!("side: {} is not one of the owner's machines any more: hung up on", who.short());
+        self.sides.hang_up(who);
+    }
+
+    /// Whether `who` may be told anything, and heard: let in, and not removed a moment ago -- the list on the disk is
+    /// asked, which is there before whoever keeps it has told this host of it.
+    fn may_hear(&self, who: &Fingerprint) -> bool {
+        self.gate.admits(who) && !Roster::is_removed(&self.shared, &who.to_string())
     }
 
     /// The owner's machines, as the roster has them now: these are let in, and the hosts among
@@ -164,10 +188,7 @@ impl Minder {
     pub fn set_members(&self, members: &[Member]) {
         let mut state = self.state.lock().unwrap();
         state.members = members.iter().map(|m| m.fingerprint).collect();
-        let mut all = state.paired.clone();
-        all.extend(state.members.iter().copied());
-        all.push(self.me);
-        self.gate.set_paired(all);
+        self.let_in_only_these(&state);
         let to_dial: HashSet<Fingerprint> = members.iter().filter(|m| !m.address.is_empty() && self.me.to_string() < m.fingerprint.to_string()).map(|m| m.fingerprint).collect();
         for gone in state.dialled.difference(&to_dial) {
             self.sides.forget(*gone);
@@ -185,10 +206,13 @@ impl Minder {
     /// (`spatiand_sync::Sync::held`), nothing is said, and the manifest is said anew once the hold
     /// has gone.
     fn say_settings(&self) {
-        let links: Vec<u64> = self.state.lock().unwrap().links.iter().copied().collect();
+        let (links, out): (Vec<_>, Vec<_>) = self.state.lock().unwrap().links.clone().into_iter().partition(|(_, who)| self.may_hear(who));
+        for (_, who) in out {
+            self.hang_up(who);
+        }
         let said: Vec<(u64, ConfigSync)> = {
             let mut sync = self.sync.lock().unwrap();
-            links.into_iter().filter_map(|link| sync.changed_on(link).map(|what| (link, what))).collect()
+            links.into_iter().filter_map(|(link, _)| sync.changed_on(link).map(|what| (link, what))).collect()
         };
         for (link, what) in said {
             self.sides.say(link, Side::Sync(what));
@@ -208,10 +232,15 @@ impl Minder {
         for event in events {
             match event {
                 Event::Linked { link, who, name, host, .. } => {
-                    log::info!("side: linked with {name} ({})", who.short());
+                    // (Let in as it knocked, and taken off the list before it had said its name.)
                     {
                         let mut state = self.state.lock().unwrap();
-                        state.links.insert(link);
+                        if !self.may_hear(&who) {
+                            self.hang_up(who);
+                            continue;
+                        }
+                        log::info!("side: linked with {name} ({})", who.short());
+                        state.links.insert(link, who);
                         if host {
                             state.hosts.insert(link, who);
                         } else {
@@ -239,6 +268,10 @@ impl Minder {
                     }
                 }
                 Event::Said { link, said: Side::Sync(what) } => {
+                    let who = self.state.lock().unwrap().links.get(&link).copied();
+                    if !who.is_some_and(|who| self.may_hear(&who)) {
+                        continue;
+                    }
                     let replies = self.sync.lock().unwrap().handle_on(link, what);
                     for reply in replies {
                         self.sides.say(link, Side::Sync(reply));
@@ -439,7 +472,7 @@ mod tests {
 
     #[test]
     fn two_hosts_keep_in_step_one_holds_the_session_and_the_other_takes_it_when_that_one_stops() {
-        store::keep_in(scratch("pal").join("apps"));
+        keep_the_pal_here();
         let (a, b) = (Host::start("alder"), Host::start("birch"));
         let device = Identity::new().unwrap();
         let members = vec![a.member(), b.member(), Member { fingerprint: device.fingerprint(), address: String::new() }];
@@ -504,6 +537,64 @@ mod tests {
                 assert_eq!((link, said.text.as_str()), (to_other, "Here."));
                 break;
             }
+        }
+    }
+
+    /// SpatiPal's own folder, one for this program's tests, which run at once.
+    fn keep_the_pal_here() {
+        static HERE: std::sync::Once = std::sync::Once::new();
+        HERE.call_once(|| store::keep_in(scratch("pal").join("apps")));
+    }
+
+    /// What a device that says nothing hears of the settings on its links to a host in this time: the files named to it,
+    /// and whether its last link has ended.
+    fn heard(events: &Receiver<Event>, time: Duration) -> (Vec<String>, bool) {
+        let (mut files, mut ended) = (Vec::new(), false);
+        let until = Instant::now() + time;
+        while let Ok(event) = events.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            match event {
+                Event::Linked { .. } => ended = false,
+                Event::Unlinked { .. } => ended = true,
+                Event::Said { said: Side::Sync(ConfigSync::Manifest { files: named, .. } | ConfigSync::Changes { files: named }), .. } => files.extend(named.into_iter().map(|f| f.path)),
+                Event::Said { .. } => {}
+            }
+        }
+        (files, ended)
+    }
+
+    /// **A device that is removed is hung up on, on the side link too, and told nothing of what comes after**: neither
+    /// the key made for the list as it is removed, before the host has been told of the removal, nor a setting changed later.
+    #[test]
+    fn a_device_that_is_removed_is_hung_up_on_and_told_nothing_more() {
+        keep_the_pal_here();
+        // (By the list on the disk alone; and by what whoever keeps the list tells the host, for one that the disk
+        // says nothing of.)
+        for by_the_disk in [true, false] {
+            let host = Host::start(if by_the_disk { "hazel" } else { "rowan" });
+            let roster = Roster::open(&host.shared, &host.shared.with_file_name("local"));
+            let device = Identity::new().unwrap();
+            roster.note(&host.identity.fingerprint().to_string(), "host", "somewhere", true);
+            roster.note(&device.fingerprint().to_string(), "lost phone", "", true);
+            let member = Member { fingerprint: device.fingerprint(), address: String::new() };
+            host.minder.set_members(&[member.clone()]);
+            let (sides, events) = Sides::start(&device, "lost phone", None, || {}).unwrap();
+            sides.dial(host.identity.fingerprint(), &host.member().address);
+            let (files, ended) = heard(&events, Duration::from_secs(3));
+            assert!(files.contains(&"roster/user.key".into()) && !ended, "linked, and told of the settings: {files:?}");
+            if by_the_disk {
+                roster.remove("lost phone").unwrap();
+            } else {
+                host.minder.set_members(&[]);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            std::fs::write(host.shared.join("sign-ins.json"), "{}").unwrap();
+            let (files, ended) = heard(&events, Duration::from_secs(4));
+            assert!(files.is_empty(), "it was told of {files:?}");
+            assert!(ended, "it is still linked");
+            // Paired again, it is let in again.
+            roster.pair(&device.fingerprint().to_string(), "lost phone", "");
+            host.minder.set_members(&[member]);
+            until("the device to be linked again", || heard(&events, Duration::from_secs(1)).0.contains(&"sign-ins.json".into()));
         }
     }
 }

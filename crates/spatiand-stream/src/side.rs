@@ -129,6 +129,7 @@ enum Ask {
     Say(u64, Side),
     Dial(Fingerprint, String),
     Forget(Fingerprint),
+    HangUp(Fingerprint),
     Close,
 }
 
@@ -296,6 +297,12 @@ impl Sides {
     pub fn forget(&self, who: Fingerprint) {
         let _ = self.asks.send(Ask::Forget(who));
     }
+
+    /// End every link there is with `who`, whichever end made it: a machine that is not let in any more. (The gate is
+    /// asked as a link is made, and never again: one that was up when its machine was taken off the list stayed up.)
+    pub fn hang_up(&self, who: Fingerprint) {
+        let _ = self.asks.send(Ask::HangUp(who));
+    }
 }
 
 async fn run(mut asked: UnboundedReceiver<Ask>, shared: Shared) {
@@ -320,6 +327,12 @@ async fn run(mut asked: UnboundedReceiver<Ask>, shared: Shared) {
                 }
                 let task = tokio::spawn(keep_dialling(who, address.clone(), shared.clone()));
                 dialling.insert(who, (address, task));
+            }
+            Ask::HangUp(who) => {
+                // Each says itself that it has ended (`attend`).
+                for connection in shared.all.lock().unwrap().values().filter(|connection| peer_fingerprint(connection) == Some(who)) {
+                    connection.close(0u32.into(), b"");
+                }
             }
             Ask::Close => {
                 for (_, (_, task)) in dialling.drain() {

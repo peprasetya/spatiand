@@ -144,10 +144,32 @@ impl Roster {
     }
 
     fn new_key(&self) -> Option<Vec<u8>> {
+        let seed = Self::new_seed()?;
+        self.keep_key(&seed).ok()?;
+        Some(seed)
+    }
+
+    fn new_seed() -> Option<Vec<u8>> {
         let mut seed = [0u8; 32];
         aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut seed).ok()?;
-        write_private(&self.dir.join(KEY_FILE), hex(&seed).as_bytes()).ok()?;
         Some(seed.to_vec())
+    }
+
+    fn keep_key(&self, seed: &[u8]) -> std::io::Result<()> {
+        write_private(&self.dir.join(KEY_FILE), hex(seed).as_bytes())
+    }
+
+    /// **Whether this device is off the list**, by what is in the shared folder now: for whoever is about to say
+    /// something to it. (What [`Roster::watch`] tells comes a moment after.)
+    pub fn is_removed(shared: &Path, fp: &str) -> bool {
+        let roster = Roster { dir: shared.join("roster"), seen: PathBuf::new() };
+        let fp = fp.trim().to_lowercase();
+        if !roster.dir.join(format!("{fp}.removed")).is_file() {
+            return false;
+        }
+        let Some(seed) = Self::read_seed(&roster.dir.join(KEY_FILE)) else { return false };
+        let entry = std::fs::read(roster.entry_path(&fp)).ok().and_then(|b| serde_json::from_slice::<Entry>(&b).ok()).filter(|e| verifies(&seed, e));
+        roster.removed_at(&seed, &fp, entry.map_or(0, |e| e.added_ms)).is_some()
     }
 
     fn entries_on_disk(&self) -> Vec<Entry> {
@@ -343,11 +365,16 @@ impl Roster {
     /// Take a device off every machine's list, by its name.
     pub fn remove(&self, which: &str) -> Result<Entry, String> {
         let mut entry = self.find(which)?;
-        // A new key first, and everything signed with it, so what the removed one signs is not.
-        let seed = self.new_key().ok_or("could not make a new key")?;
-        self.settle();
+        // A new key, and everything signed with it, so what the removed one signs is not. The removal is there before the
+        // key is: whoever says the key to other machines finds then who is not to be told it ([`Roster::is_removed`]).
+        let seed = Self::new_seed().ok_or("could not make a new key")?;
         entry.removed_ms = now_ms();
         self.write_removal(&seed, Removal { fp: entry.fp.clone(), removed_ms: entry.removed_ms, sig: String::new() });
+        if let Err(e) = self.keep_key(&seed) {
+            let _ = std::fs::remove_file(self.dir.join(format!("{}.removed", entry.fp)));
+            return Err(format!("could not make a new key: {e}"));
+        }
+        self.settle();
         Ok(entry)
     }
 
