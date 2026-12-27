@@ -387,10 +387,37 @@ fn keep(kind: Kind, name: &str, extension: &str, bytes: &[u8], waits: bool) -> R
         true => (waiting_folder(), format!("{}--{name}", kind.name())),
         false => (crate::files::home().join(kind.folder()), name.to_string()),
     };
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{} could not be made: {e}", folder.display()))?;
-    let path = folder.join(format!("{name}.{extension}"));
-    std::fs::write(&path, bytes).map_err(|e| format!("{} could not be written: {e}", path.display()))?;
-    Ok(path)
+    keep_in(&folder, &name, extension, bytes)
+}
+
+/// `bytes` kept in `folder` as `name`, or as `name-2` where there is one: **over nothing that is
+/// there, and there only when it is whole** (2026-12-27). A task that asks for three pictures begins
+/// them in the one second their names have, and they were one file, the last; and one still being
+/// written on the host could be given to the device that came at that moment, cut short, and be
+/// deleted there.
+fn keep_in(folder: &std::path::Path, name: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::io::{ErrorKind, Write};
+    std::fs::create_dir_all(folder).map_err(|e| format!("{} could not be made: {e}", folder.display()))?;
+    for n in 1..1000 {
+        let name = if n == 1 { format!("{name}.{extension}") } else { format!("{name}-{n}.{extension}") };
+        let (path, part) = (folder.join(&name), folder.join(format!(".{name}.part")));
+        // (The part is the name's while it is written: whoever makes it, has it.)
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{} could not be written: {e}", path.display())),
+        };
+        if path.exists() {
+            let _ = std::fs::remove_file(&part);
+            continue;
+        }
+        if let Err(e) = file.write_all(bytes).and_then(|_| std::fs::rename(&part, &path)) {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{} could not be written: {e}", path.display()));
+        }
+        return Ok(path);
+    }
+    Err(format!("{} has too many of that name", folder.display()))
 }
 
 /// The sizes a shape asks for; none where the model's own is used.
@@ -763,5 +790,23 @@ mod tests {
         }
         std::fs::remove_file(&made.path).unwrap();
         std::fs::remove_file(&changed.path).unwrap();
+    }
+
+    /// **Two things made at once are two files** (2026-12-27): a task that asks for three pictures
+    /// begins them in one second, and their names are their first words and that second: "a red
+    /// lantern at dawn", "... at noon", "... at night" were one file, the last one's. And nothing is
+    /// given to a device before it is whole.
+    #[test]
+    fn two_things_of_one_name_are_both_kept() {
+        let dir = std::env::temp_dir().join(format!("spatipal-twice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let name = format!("picture--{}", named("A red lantern hanging at dawn", 17));
+        assert_eq!(name, format!("picture--{}", named("A red lantern hanging at noon", 17)));
+        let first = keep_in(&dir, &name, "png", b"dawn").unwrap();
+        let second = keep_in(&dir, &name, "png", b"noon").unwrap();
+        assert_eq!((std::fs::read(&first).unwrap(), std::fs::read(&second).unwrap()), (b"dawn".to_vec(), b"noon".to_vec()));
+        assert_eq!(waiting_in(&dir).len(), 2, "both are given to the buddy's device");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "and nothing else is left there");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
