@@ -689,6 +689,30 @@ impl Spatiand {
         }
     }
 
+    /// Close the connection of the application a window is of, for one that will not close and
+    /// cannot be killed (`input_map::ForceClose`), and let its windows go as if it had ended.
+    /// Whether there was one to close: never the room's own, which shows a host's windows, the
+    /// phone's and the Mac's, nor the X server's.
+    pub fn disconnect(&mut self, window: &smithay::desktop::Window) -> bool {
+        use smithay::reexports::wayland_server::Resource;
+        let client_of = |w: &smithay::desktop::Window| w.toplevel().and_then(|t| t.wl_surface().client());
+        let Some(client) = client_of(window) else { return false };
+        if client.get_data::<ClientState>().is_none_or(|c| c.own) {
+            return false;
+        }
+        self.display_handle.backend_handle().kill_client(client.id(), DisconnectReason::ConnectionClosed);
+        // At once: what it had is let go of by wayland-backend only as another client next says
+        // something, and it may have been the only one.
+        let its: Vec<_> = self.space.elements().filter(|w| client_of(w).is_some_and(|c| c.id() == client.id())).cloned().collect();
+        for window in its {
+            if let Some(toplevel) = window.toplevel() {
+                crate::embed::gone(self, toplevel.wl_surface());
+            }
+            self.window_gone(&window);
+        }
+        true
+    }
+
     /// Ask a window for a buffer of this many pixels.
     ///
     /// Only when the size is new: a resize drag asks every frame, and a configure the client
@@ -2944,7 +2968,7 @@ mod popup_place_tests {
 }
 
 #[cfg(test)]
-mod away_tests {
+pub(crate) mod away_tests {
     //! What a window is told of being put away (`Spatiand::tell_away`): the rule for every kind
     //! of window, then a room of this process's own with a client of it, to see what is sent.
     use super::{away_to_tell, ClientState, Spatiand};
@@ -2979,10 +3003,10 @@ mod away_tests {
 
     /// A room with nothing to draw into, as the room starts (`Spatiand::new`), and nothing run
     /// but what a test asks of it.
-    pub(super) struct Room {
+    pub(crate) struct Room {
         _event_loop: smithay::reexports::calloop::EventLoop<'static, crate::Runtime>,
-        pub(super) display: smithay::reexports::wayland_server::Display<Spatiand>,
-        pub(super) state: Spatiand,
+        pub(crate) display: smithay::reexports::wayland_server::Display<Spatiand>,
+        pub(crate) state: Spatiand,
     }
 
     /// **What a room needs of its surroundings, where the system has none of it**: a Mac has no
@@ -3012,7 +3036,7 @@ mod away_tests {
     #[cfg(not(target_os = "macos"))]
     fn surroundings() {}
 
-    pub(super) fn room() -> Room {
+    pub(crate) fn room() -> Room {
         surroundings();
         let event_loop = smithay::reexports::calloop::EventLoop::<'static, crate::Runtime>::try_new().expect("an event loop");
         let mut display = smithay::reexports::wayland_server::Display::<Spatiand>::new().expect("a display");
@@ -3022,33 +3046,33 @@ mod away_tests {
 
     /// What a client of the room has been told.
     #[derive(Default)]
-    pub(super) struct Seen {
+    pub(crate) struct Seen {
         globals: Vec<(u32, String, u32)>,
         /// Each configure of its toplevel: whether it said `suspended`.
-        pub(super) configures: Vec<bool>,
+        pub(crate) configures: Vec<bool>,
         /// And the size each asked for.
-        pub(super) sizes: Vec<(i32, i32)>,
+        pub(crate) sizes: Vec<(i32, i32)>,
         /// Whether the last configure said it is the active window.
-        pub(super) active: bool,
+        pub(crate) active: bool,
         /// The token of the place this client asked its window for (`spatiand_xr_embed_v1`).
         token: Option<String>,
         /// Where each of its menus was told to be, and how large (`xdg_popup.configure`).
-        pub(super) menus: Vec<(i32, i32, i32, i32)>,
+        pub(crate) menus: Vec<(i32, i32, i32, i32)>,
         /// What its keyboard was told: `("enter", keys held)`, `("leave", 0)`, `("down", key)`,
         /// `("up", key)`.
-        pub(super) keys: Vec<(&'static str, u32)>,
+        pub(crate) keys: Vec<(&'static str, u32)>,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
-    pub(super) struct Client {
-        pub(super) connection: Connection,
-        pub(super) queue: EventQueue<Seen>,
+    pub(crate) struct Client {
+        pub(crate) connection: Connection,
+        pub(crate) queue: EventQueue<Seen>,
         registry: wl_registry::WlRegistry,
-        pub(super) seen: Seen,
+        pub(crate) seen: Seen,
     }
 
     impl Client {
-        pub(super) fn new(room: &mut Room) -> Client {
+        pub(crate) fn new(room: &mut Room) -> Client {
             let (server, client) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
             room.display
                 .handle()
@@ -3062,7 +3086,7 @@ mod away_tests {
             client
         }
 
-        pub(super) fn bind<I: Proxy + 'static>(&self, interface: &str, most: u32) -> I
+        pub(crate) fn bind<I: Proxy + 'static>(&self, interface: &str, most: u32) -> I
         where
             Seen: Dispatch<I, ()>,
         {
@@ -3071,7 +3095,7 @@ mod away_tests {
         }
 
         /// A toplevel, before anything is committed: the room has it as a window from now.
-        pub(super) fn toplevel(&self, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel) {
+        pub(crate) fn toplevel(&self, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel) {
             let qh = self.queue.handle();
             let compositor: wl_compositor::WlCompositor = self.bind("wl_compositor", 4);
             let wm: xdg_wm_base::XdgWmBase = self.bind("xdg_wm_base", xdg_version);
@@ -3109,7 +3133,7 @@ mod away_tests {
         }
 
         /// A picture of `w` by `h` pixels.
-        pub(super) fn draw_sized(&self, surface: &wl_surface::WlSurface, w: i32, h: i32) {
+        pub(crate) fn draw_sized(&self, surface: &wl_surface::WlSurface, w: i32, h: i32) {
             let shm: wl_shm::WlShm = self.bind("wl_shm", 1);
             let file = Self::memory();
             let bytes = w * h * 4;
@@ -3123,7 +3147,7 @@ mod away_tests {
     }
 
     /// What each side has to say, said and answered, a few times over.
-    pub(super) fn turn(room: &mut Room, client: &mut Client) {
+    pub(crate) fn turn(room: &mut Room, client: &mut Client) {
         for _ in 0..4 {
             client.connection.flush().expect("the client's requests sent");
             room.display.dispatch_clients(&mut room.state).expect("the room's dispatch");
@@ -3136,12 +3160,12 @@ mod away_tests {
     }
 
     /// The room's window of the client's newest toplevel.
-    pub(super) fn newest(room: &Room) -> smithay::desktop::Window {
+    pub(crate) fn newest(room: &Room) -> smithay::desktop::Window {
         room.state.space.elements().last().cloned().expect("a window in the room")
     }
 
     /// A client's window, configured and drawn once: what it was told so far, and its window.
-    pub(super) fn shown_window(room: &mut Room, client: &mut Client, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel, smithay::desktop::Window) {
+    pub(crate) fn shown_window(room: &mut Room, client: &mut Client, xdg_version: u32) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel, smithay::desktop::Window) {
         let (surface, xdg, toplevel) = client.toplevel(xdg_version);
         turn(room, client);
         let window = newest(room);
@@ -3273,7 +3297,7 @@ mod away_tests {
     }
 
     /// A place in a client's window for another's: its token, once the room has said it.
-    pub(super) fn place(room: &mut Room, holder: &mut Client, surface: &wl_surface::WlSurface) -> (spatiand_xr_embed_v1::SpatiandXrEmbedV1, String) {
+    pub(crate) fn place(room: &mut Room, holder: &mut Client, surface: &wl_surface::WlSurface) -> (spatiand_xr_embed_v1::SpatiandXrEmbedV1, String) {
         let xr: spatiand_xr_v1::SpatiandXrV1 = holder.bind("spatiand_xr_v1", 13);
         let object = xr.get_xr_surface(surface, &holder.queue.handle(), ());
         let embed = object.get_embed(&holder.queue.handle(), ());
@@ -3286,7 +3310,7 @@ mod away_tests {
 
     /// A client's window that goes into the place of this token from its first commit, as
     /// SpatiMesh's viewer goes into SpatiLoupe's.
-    pub(super) fn guest_in(room: &mut Room, guest: &mut Client, token: &str) -> (wl_surface::WlSurface, spatiand_xr_surface_v1::SpatiandXrSurfaceV1) {
+    pub(crate) fn guest_in(room: &mut Room, guest: &mut Client, token: &str) -> (wl_surface::WlSurface, spatiand_xr_surface_v1::SpatiandXrSurfaceV1) {
         let (surface, _xdg, _toplevel) = guest.toplevel(6);
         let xr: spatiand_xr_v1::SpatiandXrV1 = guest.bind("spatiand_xr_v1", 13);
         let object = xr.get_xr_surface(&surface, &guest.queue.handle(), ());

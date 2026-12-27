@@ -499,6 +499,25 @@ mod tests {
     }
 
     #[test]
+    fn an_application_that_cannot_be_killed_is_disconnected_and_its_windows_go() {
+        // Its process not to be known, as every one's on a Mac: here its client is this process.
+        use crate::state::away_tests::{room, shown_window, turn, Client};
+        let mut room = room();
+        let mut frozen = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut frozen, 6);
+        let mut other = Client::new(&mut room);
+        let _kept = shown_window(&mut room, &mut other, 6);
+        assert_eq!(room.state.pid_of(&window), None);
+        end_application(&mut room.state, &window, "a window");
+        let left: Vec<_> = room.state.space.elements().cloned().collect();
+        assert!(left.len() == 1 && left[0] != window, "{} windows left", left.len());
+        // And what it had is let go of, as another client goes on.
+        room.state.hide_window(&left[0]);
+        turn(&mut room, &mut other);
+        assert_eq!(room.state.space.elements().count(), 1);
+    }
+
+    #[test]
     fn a_short_press_moves_once() {
         let t = Instant::now();
         let mut r = NavRepeat::default();
@@ -798,7 +817,7 @@ pub struct ForceClose {
 
 impl ForceClose {
     /// A turn of the loop: `held` is whether Y, the button or the key, is down.
-    pub fn tick(&mut self, state: &Spatiand, shell: &Shell, remotes: &crate::remote::Remotes, held: bool) {
+    pub fn tick(&mut self, state: &mut Spatiand, shell: &Shell, remotes: &crate::remote::Remotes, held: bool) {
         if !held || shell.mode() != Mode::Switcher {
             self.held = None;
             return;
@@ -813,9 +832,9 @@ impl ForceClose {
             return;
         }
         *target = None;
-        let Some(window) = state.space.elements().find(|w| state.layout.id_of(w) == Some(id)) else { return };
-        let title = state.display_title(window);
-        if let Some(app_id) = state.app_id_of(window).filter(|id| id.starts_with("remote.")) {
+        let Some(window) = state.space.elements().find(|w| state.layout.id_of(w) == Some(id)).cloned() else { return };
+        let title = state.display_title(&window);
+        if let Some(app_id) = state.app_id_of(&window).filter(|id| id.starts_with("remote.")) {
             #[cfg(target_os = "macos")]
             if crate::mac::is_mac_window(&app_id) {
                 log::warn!("force-quitting {title} on this Mac");
@@ -826,17 +845,28 @@ impl ForceClose {
             remotes.force_quit(&app_id);
             return;
         }
-        match state.pid_of(window) {
-            // SIGKILL rather than SIGTERM: this is the second ask, and the first one was the
-            // polite one.
-            Some(pid) => match unsafe { libc::kill(pid as i32, libc::SIGKILL) } {
-                0 => log::warn!("force-closing {title} (pid {pid})"),
-                // Said, and not that it is closing: Android refuses the room a program that was
-                // not started by it (adb's run-as).
-                _ => log::warn!("cannot force-close {title} (pid {pid}): {}", std::io::Error::last_os_error()),
-            },
-            None => log::warn!("cannot force-close {title}: no process id"),
-        }
+        end_application(state, &window, &title);
+    }
+}
+
+/// The application of `window` ended outright, as asked for a second time: its process killed --
+/// or, where that cannot be, its connection to the room closed, and its windows go with that.
+fn end_application(state: &mut Spatiand, window: &smithay::desktop::Window, title: &str) {
+    match state.pid_of(window) {
+        // SIGKILL rather than SIGTERM: this is the second ask, and the first one was the
+        // polite one.
+        Some(pid) => match unsafe { libc::kill(pid as i32, libc::SIGKILL) } {
+            0 => return log::warn!("force-closing {title} (pid {pid})"),
+            // Said, and not that it is closing: Android refuses the room a program that was
+            // not started by it (adb's run-as).
+            _ => log::warn!("cannot force-close {title} (pid {pid}): {}", std::io::Error::last_os_error()),
+        },
+        // Every application of the Mac's room: its connections say no process there
+        // (`Spatiand::client_pid`), and one that had stopped answering could not be ended.
+        None => log::warn!("cannot force-close {title}: no process id"),
+    }
+    if state.disconnect(window) {
+        log::warn!("{title} is disconnected from the room instead: its windows close");
     }
 }
 

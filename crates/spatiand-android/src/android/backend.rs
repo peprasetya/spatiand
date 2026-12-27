@@ -953,7 +953,7 @@ pub fn run(
             }
 
             force_close.tick(
-                &runtime.state,
+                &mut runtime.state,
                 &shell,
                 &remotes,
                 menu_keys.y_held()
