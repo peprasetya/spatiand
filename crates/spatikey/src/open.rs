@@ -1061,7 +1061,10 @@ fn site_of(typed: &str) -> Option<String> {
         return None;
     }
     let lower = host.to_ascii_lowercase();
-    Some(lower.strip_prefix("www.").map(str::to_string).unwrap_or(lower))
+    // Where what is left is a site: www.gov.uk is one itself, gov.uk being a public suffix, which
+    // covers nothing under it.
+    let bare = lower.strip_prefix("www.").filter(|rest| spatikey_core::site::registrable_domain(rest).is_some());
+    Some(bare.map(str::to_string).unwrap_or(lower))
 }
 
 /// The 2FA field as the buddy pastes it: an `otpauth://` link, or the bare secret.
@@ -1523,6 +1526,10 @@ mod tests {
         assert!(site_matches(&site("192.168.1.1").unwrap(), "https://192.168.1.1"));
         assert!(site_matches(&site("::1").unwrap(), "http://[::1]:5000"));
         assert!(site_matches(&site("nas").unwrap(), "https://nas"));
+        // "www." is a name of the site's own where what follows is a public suffix.
+        for (typed, page) in [("www.gov.uk", "https://www.gov.uk"), ("www.nhs.uk/conditions", "https://www.nhs.uk"), ("www.nas", "https://www.nas")] {
+            assert!(site_matches(&site(typed).unwrap(), page), "{typed}");
+        }
         // Not websites: said, not kept.
         for bad in ["user@host", "exa mple.com", "https://", "a..b", "host:port"] {
             assert_eq!(site(bad), None, "{bad}");
