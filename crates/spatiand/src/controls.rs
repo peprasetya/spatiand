@@ -642,10 +642,8 @@ impl Controls {
                 self.engine.set_layout(editor.layout().clone());
                 true
             }
+            // The saved one goes as the editor closes: until then "Undo changes" has it back.
             editor::Event::Reset => {
-                if let Err(e) = self.store.forget(&self.app) {
-                    log::warn!("could not remove the saved layout: {e}");
-                }
                 let default = self.app.default_layout();
                 editor.replace(default.clone());
                 self.engine.set_layout(default);
@@ -666,7 +664,11 @@ impl Controls {
         };
         let untouched_default =
             self.reset_to_default && *editor.layout() == editor.app().default_layout();
-        if editor.is_dirty() && !untouched_default {
+        if untouched_default {
+            if let Err(e) = self.store.forget(editor.app()) {
+                log::warn!("could not remove the saved layout: {e}");
+            }
+        } else if editor.is_dirty() {
             match self.store.save(editor.app(), editor.layout()) {
                 Ok(()) => log::info!(
                     "saved the controller layout to {}",
@@ -1075,6 +1077,50 @@ mod tests {
         controls.engine.set_layout(spatiand_mapper::templates::keyboard_and_mouse());
         controls.step(&press(&[Button::L4]), true);
         assert_eq!(controls.step(&press(&[Button::L4]), false).keys, vec![(42, true)]);
+    }
+
+    /// Press a row of the open editor's page by its name.
+    fn press_row(controls: &mut Controls, label: &str) {
+        for _ in 0..60 {
+            let view = controls.editor_view().expect("the editor is open");
+            if view.rows[view.cursor].label == label {
+                controls.editor_input(editor::Input::Accept);
+                return;
+            }
+            controls.editor_input(editor::Input::Down);
+        }
+        panic!("no row {label}");
+    }
+
+    /// "Use the default layout" and then "Undo changes", which says that it puts back the layout as
+    /// it was: it did, until the next time the application was in front. Its file was gone.
+    #[test]
+    fn a_layout_put_back_after_all_is_still_there_the_next_time() {
+        let dir = std::env::temp_dir().join(format!("spatiand-layouts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = AppKey::App("org.example.painter".into());
+        let own = spatiand_mapper::templates::keyboard_and_mouse();
+        let open = || {
+            let mut controls = Controls::without_devices();
+            controls.store = Store::new(&dir);
+            controls.focus(app.clone(), "Painter");
+            controls.open_editor();
+            controls
+        };
+        Store::new(&dir).save(&app, &own).unwrap();
+        let mut controls = open();
+        press_row(&mut controls, "Use the default layout");
+        assert_eq!(*controls.engine.layout(), app.default_layout());
+        press_row(&mut controls, "Undo changes");
+        controls.close_editor();
+        assert_eq!(*controls.engine.layout(), own);
+        assert_eq!(Store::new(&dir).load(&app), Some(own), "gone from the disk");
+        // And the default asked for and kept is the default from then on.
+        let mut controls = open();
+        press_row(&mut controls, "Use the default layout");
+        controls.close_editor();
+        assert_eq!(Store::new(&dir).load(&app), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
