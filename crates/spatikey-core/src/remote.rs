@@ -742,10 +742,9 @@ impl Mac {
         }
         let mac = self.clone();
         tokio::task::spawn_blocking(move || {
-            let allowed = mac.answers.allowed();
-            let Some(device) = allowed.into_iter().find(|d| d.fp.parse::<Fingerprint>().ok() == Some(fp)) else {
-                return Reply::err(id, Refusal::new(Code::NoApprover, "this device is not paired with this Mac: pair it again"));
-            };
+            let among = || mac.answers.allowed().into_iter().find(|d| d.fp.parse::<Fingerprint>().ok() == Some(fp));
+            let stranger = || Reply::err(id, Refusal::new(Code::NoApprover, "this device is not paired with this Mac: pair it again"));
+            let Some(device) = among() else { return stranger() };
             // The name the owner allowed, never the one the device gives itself now -- and never
             // none: a request that names no device is this Mac's own, which a touch that lasts
             // may cover, and which may change who opens the vault.
@@ -754,7 +753,14 @@ impl Mac {
                 name => name,
             };
             env.who.app = clean_name(&env.who.app);
-            mac.answers.handle(conn, env)
+            let reply = mac.answers.handle(conn, env);
+            // Forgotten while a finger was waited for (its own request's, or the ones before it): the
+            // finger that came was for nothing it may have now, and what it asked for stays here.
+            if among().is_none() {
+                log::info!("{} was forgotten while its request waited: not answered", fp.short());
+                return stranger();
+            }
+            reply
         })
         .await
         .unwrap_or_else(|e| Reply::err(id, Refusal::new(Code::Failed, format!("the service failed: {e}"))))

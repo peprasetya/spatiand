@@ -35,6 +35,8 @@ struct Fake {
     /// How many of the owner's questions have been answered.
     answered: AtomicUsize,
     seen: Mutex<Vec<(ConnId, Who, String)>>,
+    /// Set, the owner forgets every device while a request is being answered.
+    forgets: AtomicBool,
     closed: Mutex<Vec<ConnId>>,
 }
 
@@ -48,6 +50,7 @@ impl Fake {
             asked: Mutex::new(Vec::new()),
             answered: AtomicUsize::new(0),
             seen: Mutex::new(Vec::new()),
+            forgets: AtomicBool::new(false),
             closed: Mutex::new(Vec::new()),
         })
     }
@@ -108,6 +111,9 @@ impl Answers for Fake {
             .and_then(|v| v.get("op").and_then(|op| op.as_str()).map(String::from))
             .unwrap_or_default();
         self.seen.lock().unwrap().push((conn, env.who.clone(), op.clone()));
+        if self.forgets.load(Ordering::SeqCst) {
+            self.allowed.lock().unwrap().clear();
+        }
         Reply::ok(env.id, json!({ "op": op }))
     }
 
@@ -637,6 +643,29 @@ fn a_device_allowed_under_no_name_is_still_another_device() {
     assert_eq!(reply.ok, Some(json!({ "op": "open" })), "{:?}", reply.err);
     let seen = fake.seen.lock().unwrap().clone();
     assert_eq!(seen[0].1.device, format!("a device ({})", device.fingerprint().short()));
+    drop(asker);
+    drop(listening);
+    let _ = std::fs::remove_dir_all(local);
+}
+
+/// Forgotten on the Mac while its request waits for a finger there -- its own, or the ones asked
+/// before it -- a device is not given what it asked for.
+#[test]
+fn a_device_forgotten_while_it_waits_is_given_nothing() {
+    let fake = Fake::new("Test Mac");
+    let mac = Identity::new().unwrap();
+    let device = Identity::new().unwrap();
+    fake.allow_now(device.fingerprint(), "Test Deck");
+    let listening = remote::serve_with(fake.clone(), mac.clone(), loopback(), any_ports()).expect("listens");
+    let local = folder("forgotten");
+    write_approvers(&local, &[Device { fp: mac.fingerprint().to_string(), name: "Test Mac".into(), added: 1 }]);
+    let asker = Asker::with_network(device.clone(), local.clone(), "Test Deck".into(), loopback(), listening.ports().discovery);
+    let fill = |id| Envelope { id, who: Who::default(), request: Request::Fill { origin: "https://github.com".into() } };
+    assert!(asker.call(fill(1)).ok.is_some());
+    fake.forgets.store(true, Ordering::SeqCst);
+    let reply = asker.call(fill(2));
+    assert_eq!((reply.ok.clone(), refusal(&reply)), (None, Some(Code::NoApprover)));
+    assert_eq!(fake.ops(), ["fill", "fill"]);
     drop(asker);
     drop(listening);
     let _ = std::fs::remove_dir_all(local);
