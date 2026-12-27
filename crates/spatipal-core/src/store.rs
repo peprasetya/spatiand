@@ -440,6 +440,18 @@ impl Chat {
         write(&path, &serde_json::to_string(self).map_err(|e| e.to_string())?)
     }
 
+    /// The chat written into its file as [`Chat::save`] does, **the file dated just after the one it
+    /// goes over** -- or when the chat was last changed -- and not now: the settings' link takes the
+    /// later of two files, and what another machine has added to that one since is to go over this.
+    pub fn save_as_of_then(&self) -> Result<(), String> {
+        let path = Chat::path(&self.id).ok_or_else(|| format!("{} is no chat's id: not kept", named(&self.id)))?;
+        let before = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.save()?;
+        let changed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(self.updated);
+        let then = before.map_or(changed, |at| at + std::time::Duration::from_millis(1));
+        std::fs::File::open(&path).and_then(|f| f.set_modified(then)).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     /// The file of the chat `id`, which does not read (edited by hand, 2026-12-27: the everyday
     /// chat's was then begun anew over it), given a name beside the chats that is none of theirs:
     /// `unread-<when>.<id>`, for the buddy to mend and name `<id>.json` again.
@@ -1243,6 +1255,22 @@ mod tests {
         assert!(Chat::path("../x").is_none() && Chat::path("..").is_none() && Chat::path("a/b").is_none());
         // (No file is made, read or deleted here: `Chat::path` alone. The service's tests keep, read
         // and forget, in a folder of their own.)
+    }
+
+    #[test]
+    fn a_chat_saved_as_of_then_is_dated_just_after_the_file_it_goes_over() {
+        let chat = Chat { id: format!("dated-{}", std::process::id()), said: vec![Said { role: "user".into(), text: "hello".into(), ..Default::default() }], updated: 1_700_000_000, ..Default::default() };
+        let at = |c: &Chat| std::fs::metadata(Chat::path(&c.id).unwrap()).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        // With no file yet, as the chat is.
+        chat.save_as_of_then().unwrap();
+        assert_eq!(at(&chat) / 1000, 1_700_000_000);
+        // Over one there: just after it, whenever that was. (A disk that keeps whole seconds: with it.)
+        let file = std::fs::File::open(Chat::path(&chat.id).unwrap()).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_600)).unwrap();
+        chat.save_as_of_then().unwrap();
+        assert!((1_700_000_600_000..1_700_000_600_050).contains(&at(&chat)), "{}", at(&chat));
+        assert_eq!(Chat::load(&chat.id).unwrap().said, chat.said);
+        chat.forget();
     }
 
     #[test]

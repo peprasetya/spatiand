@@ -1438,7 +1438,7 @@ impl Pal {
                     self.unconfirmed = None;
                     if let Some(a) = self.answering.take() {
                         let (chat, said) = so_far(a);
-                        self.keep_answer(&chat, said);
+                        self.keep_so_far(&chat, said);
                     }
                     self.voice.set_generating(false);
                     self.voice.set_thinking(false);
@@ -1633,6 +1633,23 @@ impl Pal {
             None => return log::info!("an answer for a chat since forgotten: not kept"),
         }
         to_top(&mut self.chats, chat);
+    }
+
+    /// What there was of an answer whose host is out of reach, in its chat ([`kept_unfinished`]),
+    /// its file dated as the chat is: the host's own answer goes over both.
+    fn keep_so_far(&mut self, chat: &str, said: Said) {
+        if said.text.trim().is_empty() && said.did.is_empty() {
+            return;
+        }
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat) else { return };
+        // (Finished already, by its file: another host's link brought it.)
+        if chat.take_newer(Chat::load(&chat.id)) && chat.said.last().is_some_and(|s| s.role == "assistant") {
+            return;
+        }
+        kept_unfinished(chat, said);
+        if let Err(e) = chat.save_as_of_then() {
+            log::warn!("the chat could not be kept: {e}");
+        }
     }
 
     /// Ask the brain. `spoken`: when the buddy stopped speaking, and whether it followed on in
@@ -2983,6 +3000,18 @@ fn so_far(a: Answering) -> (String, Said) {
     (a.chat, said)
 }
 
+/// **What there is of an answer whose host was lost, in its chat -- for the host's own to go
+/// over** (2026-12-27): the host goes on and finishes it, and by the time the link is known to be
+/// gone, up to 15 s after it is, it often has. Kept as changed at that time, the half was the newer
+/// of the two: the whole answer was not taken when the host was back, and by the next request, or
+/// the settings' link, the half stood in its place on the host too. So the chat is as changed just
+/// before it was asked in: older than whatever the host has with an answer, and with more said in it
+/// than the question alone, which is all there is on one that stopped.
+fn kept_unfinished(chat: &mut Chat, said: Said) {
+    chat.said.push(said);
+    chat.updated = chat.updated.saturating_sub(1);
+}
+
 impl Pal {
     /// The next moment something is due that nothing else will wake the window for: models to
     /// warm, the microphone to ask for again, a line shown for a while, the figure's smile or its
@@ -3642,6 +3671,30 @@ mod tests {
         let waited = question("While you were away I wanted to ask: tea?", &["Yes", "No"], Asker::Waited { id: 2, chat: "c".into(), kind: "question".into() });
         assert!(being_answered(true, true, Some(&waited), true));
         assert!(!being_answered(true, false, None, false) && !being_answered(false, true, None, false));
+    }
+
+    /// **What there was of an answer whose host was lost gives way to the host's own** (2026-12-27):
+    /// the link is known to be gone seconds after it is, and the host has finished the answer by
+    /// then. Kept with the time it was noticed, the half was the newer of the two: the whole answer
+    /// was not taken when the host was back, and the half went over it on the host.
+    #[test]
+    fn what_there_was_of_an_answer_whose_host_was_lost_gives_way_to_the_whole() {
+        let said = |role: &str, text: &str, at: u64| Said { role: role.into(), text: text.into(), at, ..Default::default() };
+        let now = store::now();
+        // Asked fifteen seconds ago, and finished on the host three seconds after.
+        let asked = Chat { id: "c".into(), said: vec![said("user", "tell me of the harbour", now - 15)], updated: now - 15, ..Default::default() };
+        let mut here = asked.clone();
+        kept_unfinished(&mut here, said("assistant", "The harbour was", now));
+        assert_eq!(here.said.len(), 2, "shown and kept meanwhile");
+        let mut whole = asked.clone();
+        whole.said.push(said("assistant", "The harbour was built in 1890.", now - 12));
+        whole.updated = now - 12;
+        assert!(here.older_than(&whole) && !whole.older_than(&here), "the half stands over the whole");
+        // Finished within the second it was asked in, or by a clock behind: the host's all the same.
+        whole.updated = asked.updated;
+        assert!(here.older_than(&whole) && !whole.older_than(&here));
+        // And over the question alone, which is all a host that stopped has.
+        assert!(asked.older_than(&here));
     }
 
     #[test]
