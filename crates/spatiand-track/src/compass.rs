@@ -727,6 +727,35 @@ mod tests {
         }
     }
 
+    /// The glasses slip a little on the nose, or their field comes to be known better: the anchor
+    /// finds itself three degrees out at once. It takes that for what it is, not for a gyro that
+    /// drifts, or the view is turned on past the mark and back: by 6.8 degrees in half a minute on the
+    /// buddy's head, 2026-12-27, just after he had recentred.
+    #[test]
+    fn an_error_that_comes_at_once_does_not_set_the_view_turning() {
+        let yaw = |q: DQuat| q.to_euler(glam::EulerRot::ZYX).0.to_degrees();
+        for step in [3.0, -3.0, 6.0] {
+            let mut head = his(0.03);
+            sit(&mut head, 6.0, 0.0);
+            let off = |h: &Head| yaw(h.tracker.orientation()) - yaw(h.q);
+            let before = off(&head);
+            let slipped = DQuat::from_rotation_z(f64::to_radians(step)) * FIELD - FIELD;
+            head.truth.offset += head.q.inverse() * slipped;
+            let (from, mut most, mut least, mut trim) = (head.t, 0.0f64, 0.0f64, 0.0f64);
+            while head.t - from < 180.0 {
+                let t = head.t - from;
+                // At work: turns by which the anchor may hide its own.
+                head.step([10.0 * (t * 0.9).sin(), 30.0 + 3.0 * (t * 0.7).sin(), 4.0], 25.0);
+                let now = (off(&head) - before) * -step.signum();
+                (most, least) = (most.max(now), least.min(now));
+                trim = trim.max((head.tracker.mag_trim().length() - 0.03).abs());
+            }
+            println!("{step:+.0} deg at once: turned by {most:.1} and {least:.1}, the gyro's zero {trim:.3} deg/s out");
+            assert!(most < step.abs() + 0.7, "it ran past the mark: {most:.1} deg for {step:.0}");
+            assert!(trim < 0.1, "taken for a drift of {trim:.2} deg/s");
+        }
+    }
+
     /// What was learned facing one way is not trusted the other: looking there turns nothing.
     #[test]
     fn looking_far_aside_after_sitting_still_does_not_swing_the_room() {

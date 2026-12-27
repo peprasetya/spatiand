@@ -131,7 +131,16 @@ pub struct TrackerConfig {
     /// How much a persistent heading error corrects the gyro bias itself, in deg/s of bias
     /// per degree of error per second. The integral half of the anchor: see
     /// `update_magnetic_anchor`.
+    ///
+    /// Slow on purpose. At 0.02, as it was until 2026-12-27, a step of three degrees -- the glasses'
+    /// own field coming to be known better, a look aside -- was taken for a gyro that drifts by
+    /// 0.2 deg/s within ten seconds, and the view ran on past the mark: 6.8 degrees in the half
+    /// minute after the buddy had recentred. In four recordings the trim went from nothing to 0.23
+    /// where 0.03 was wanted; twenty times slower it stays near that, and the view moves half as
+    /// much or less.
     pub mag_bias_gain: f64,
+    /// The fastest the integral learns, in deg/s of bias per second, however large the error.
+    pub mag_bias_slew: f64,
     /// The most that integral may ever add, in deg/s, and the most it may be wrong by.
     ///
     /// **The bound that was missing.** The integral was slew-limited and otherwise free, so a
@@ -191,7 +200,8 @@ impl Default for TrackerConfig {
             mag_slow_rate: 0.05,
             mag_fast_rate: 2.0,
             mag_gain: 0.1,
-            mag_bias_gain: 0.02,
+            mag_bias_gain: 0.001,
+            mag_bias_slew: 0.001,
             mag_trim_limit: 0.25,
             mag_trim_within: 10.0,
             mag_relearn_beyond: 25.0,
@@ -1015,9 +1025,8 @@ impl HeadTracker {
         if self.config.mag_bias_gain > 0.0 && self.mag_error.abs() <= self.config.mag_trim_within
         {
             let vertical = self.q.inverse() * DVec3::Z;
-            const MAX_SLEW: f64 = 0.02; // deg/s of bias per second
-            let adjust =
-                (self.config.mag_bias_gain * self.mag_error).clamp(-MAX_SLEW, MAX_SLEW) * dt;
+            let slew = self.config.mag_bias_slew;
+            let adjust = (self.config.mag_bias_gain * self.mag_error).clamp(-slew, slew) * dt;
             self.mag_trim -= vertical * adjust;
             // The bound. Without it the slew limit only decides how *long* it takes to go
             // wrong by any amount at all.
