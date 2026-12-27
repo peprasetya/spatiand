@@ -181,6 +181,36 @@ fn on_show(room: &Room, window: Option<u64>) -> Result<(), String> {
     }
 }
 
+/// **Which page an action waits for the buddy's yes for** (2026-12-27): the document's own number and
+/// its address, without what follows its path (which may hold a secret, and changes by itself). An
+/// action was held for its window alone, and done in whatever page that showed at the yes: another
+/// tab brought up while they thought about it, a page they had gone on to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Which {
+    document: u64,
+    at: String,
+}
+
+impl Which {
+    /// The page asked now, if it says.
+    fn of(room: &Room, window: Option<u64>) -> Option<Which> {
+        let page = ask(room, window, "DOM.getDocument", json!({"depth": 0})).ok()?;
+        let at = page.pointer("/root/documentURL").and_then(Value::as_str)?;
+        Some(Which { document: page.pointer("/root/backendNodeId").and_then(Value::as_u64)?, at: at.split(['?', '#']).next().unwrap_or(at).to_string() })
+    }
+
+    /// Whether that page is the one asked now still: the same address, or the same document of the
+    /// same site (a page that changes its own address as it goes).
+    pub(crate) fn still(&self, room: &Room, window: Option<u64>) -> Result<(), String> {
+        let site = |at: &str| at.split('/').take(3).collect::<Vec<_>>().join("/");
+        match Which::of(room, window) {
+            Some(now) if now.at != self.at && (now.document != self.document || site(&now.at) != site(&self.at)) => Err("the window shows another page now than the one the buddy was asked about: nothing was done in it. Read the page again, and ask again if it is still wanted".into()),
+            // (One that will not say which it is, or is not there, says so to the action itself.)
+            _ => Ok(()),
+        }
+    }
+}
+
 fn failed(why: &str) -> Done {
     done(format!("That did not work: {why}"), None)
 }
@@ -1058,7 +1088,7 @@ pub fn run(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value, agre
             return failed(&why);
         }
     }
-    match call.name.as_str() {
+    let mut done = match call.name.as_str() {
         "read_page" => read_page(room, window, args),
         "find_elements" => read(room, window, args, true),
         "click_element" => click_element(call, room, window, args, agreed, guard),
@@ -1072,7 +1102,11 @@ pub fn run(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value, agre
         "page_script" => page_script(call, room, window, args, agreed),
         "page_command" => page_command(call, room, window, args, agreed),
         other => done(format!("There is no tool {other:?}."), None),
+    };
+    if let Some(held) = done.held.as_mut().filter(|_| a_page) {
+        held.page = Which::of(room, window);
     }
+    done
 }
 
 #[cfg(test)]
@@ -1089,7 +1123,9 @@ mod tests {
         std::thread::spawn(move || {
             for (what, reply) in asked {
                 let what: Value = serde_json::from_str(&what).unwrap();
-                if !matches!(what["do"].as_str(), Some("target") | Some("windows")) && what["params"]["expression"] != "document.visibilityState" {
+                // (Nor what is asked beside each tool: whether the page is on show, and which it is.)
+                let beside = what["params"]["expression"] == "document.visibilityState" || what["method"] == "DOM.getDocument";
+                if !matches!(what["do"].as_str(), Some("target") | Some("windows")) && !beside {
                     k.lock().unwrap().push(what.clone());
                 }
                 let _ = reply.send(answer(&what).to_string());
@@ -1397,7 +1433,7 @@ mod tests {
         assert!(names(false).iter().all(|n| is_page_tool(n)));
         // A question longer than one message to the room is not asked.
         let (page, asked) = page();
-        let h = Held { call: call("page_script", json!({"script": "x".repeat(5000), "window": 3})), what: String::new(), kind: HeldKind::Page };
+        let h = Held { call: call("page_script", json!({"script": "x".repeat(5000), "window": 3})), what: String::new(), kind: HeldKind::Page, page: None };
         assert!(crate::tools::run_held(&h, &page).content.contains("too long"));
         assert!(asked.lock().unwrap().is_empty());
     }
@@ -1461,5 +1497,30 @@ mod tests {
         *shown.lock().unwrap() = 1;
         assert_eq!(says(&page), "Your account");
         assert_eq!(says(&page), "Your account");
+    }
+
+    /// **What the buddy said yes to is done in the page they were asked about, or not at all**
+    /// (2026-12-27): held for the window, it was done in whatever page the window showed at the yes
+    /// -- a script meant for the shop run in the bank's page, brought up while they thought about it.
+    #[test]
+    fn a_yes_is_for_the_page_it_was_asked_about() {
+        let (page, shown, reached) = two_tabs();
+        let h = run_now(&call("page_script", json!({"script": "document.title"})), &page, Guard::default()).held.expect("held");
+        // The way to the first tab let go of, as the room does when it is unused; another on show.
+        page.ask(json!({"do": "page_close", "window": 3}));
+        *shown.lock().unwrap() = 1;
+        reached.lock().unwrap().clear();
+        let done = crate::tools::run_held(&h, &page);
+        assert!(done.content.contains("another page") && done.did.is_none(), "{}", done.content);
+        assert!(!reached.lock().unwrap().iter().any(|(tab, method)| *tab == 1 && method == "Runtime.evaluate"), "{:?}", reached.lock().unwrap());
+        // The page back: done in it -- its address the same but for what follows its path.
+        page.ask(json!({"do": "page_close", "window": 3}));
+        *shown.lock().unwrap() = 0;
+        assert!(crate::tools::run_held(&h, &page).content.contains("ran in the shop"));
+        // The way still with the page they were asked about, though another is on show: that one's.
+        *shown.lock().unwrap() = 1;
+        assert!(crate::tools::run_held(&h, &page).content.contains("ran in the shop"));
+        // Which page could not be told (an older room, a page that will not say): done as before.
+        assert!(crate::tools::run_held(&Held { page: None, ..h }, &page).did.is_some());
     }
 }

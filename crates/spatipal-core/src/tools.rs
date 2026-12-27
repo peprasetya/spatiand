@@ -307,6 +307,8 @@ pub struct Held {
     /// What kind of action it is: a yes that names an action ("close it", "press Enter") is a yes
     /// only to an action of that kind (`crate::brain`).
     pub kind: HeldKind,
+    /// Which page it is for, of an action in a web page ([`crate::page::Which`]).
+    pub page: Option<crate::page::Which>,
 }
 
 /// What a held action does, as a yes may name it.
@@ -347,7 +349,7 @@ pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: Hel
         args["window"] = json!(w);
         call.arguments = args.to_string();
     }
-    Done { content: held_words(&what), picture: None, did: None, held: Some(Held { call, what, kind }), theirs: false }
+    Done { content: held_words(&what), picture: None, did: None, held: Some(Held { call, what, kind, page: None }), theirs: false }
 }
 
 /// **What the model is told of an action held for the buddy's yes: first, that it is not done**
@@ -407,8 +409,14 @@ pub fn run_guarded(call: &ToolCall, room: &Room, guard: Guard) -> Done {
     run_as(call, room, false, guard)
 }
 
-/// Do a held action: the buddy said yes.
+/// Do a held action: the buddy said yes. One in a web page, only in the page they were asked about.
 pub fn run_held(held: &Held, room: &Room) -> Done {
+    if let Some(page) = &held.page {
+        let window = serde_json::from_str::<Value>(&held.call.arguments).ok().and_then(|a| a.get("window").and_then(Value::as_u64));
+        if let Err(why) = page.still(room, window) {
+            return done(format!("That did not work: {why}"), None);
+        }
+    }
     run_as(&held.call, room, true, Guard::default())
 }
 
