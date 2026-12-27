@@ -27,7 +27,6 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -856,7 +855,8 @@ impl Opened {
 
 static OPEN: Mutex<Option<HashMap<String, Opened>>> = Mutex::new(None);
 static TROUBLE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
-static BUSY: AtomicBool = AtomicBool::new(false);
+/// Whether they are being opened, and whether that was asked for again since it began.
+static OPENING: Mutex<(bool, bool)> = Mutex::new((false, false));
 
 fn opened() -> HashMap<String, Opened> {
     OPEN.lock().unwrap().clone().unwrap_or_default()
@@ -900,17 +900,33 @@ pub fn refresh() {
 }
 
 /// [`refresh`] on a thread of its own, once at a time; `after` is called when it is done.
+///
+/// **Asked for while it goes on, it is done once more** (2026-12-27), and what asked first is told
+/// then: what was changed since -- a sign-in, a service added -- was looked at by nobody, and shown
+/// as it had been until the buddy did something else.
 pub fn refresh_soon(after: impl FnOnce() + Send + 'static) {
-    if BUSY.swap(true, Ordering::SeqCst) {
-        return;
+    let opening = || OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut opening = opening();
+        if opening.0 {
+            opening.1 = true;
+            return;
+        }
+        *opening = (true, false);
     }
     let started = std::thread::Builder::new().name("spatipal-services".into()).spawn(move || {
-        refresh();
-        BUSY.store(false, Ordering::SeqCst);
+        loop {
+            refresh();
+            let mut opening = opening();
+            if !std::mem::take(&mut opening.1) {
+                opening.0 = false;
+                break;
+            }
+        }
         after();
     });
     if started.is_err() {
-        BUSY.store(false, Ordering::SeqCst);
+        opening().0 = false;
     }
 }
 
@@ -2512,6 +2528,38 @@ for line in sys.stdin:
         let sent = told("svc_post_send");
         assert!(sent.contains("it wants a sign-in") && !sent.contains("may have been done"), "{sent}");
         change(&Change::Remove { name: "post".into() }).unwrap();
+        refresh();
+    }
+
+    /// **What is changed while the services are being opened is looked at after** (2026-12-27): the
+    /// asking was let go of. A service signed in to while another took its time to answer was shown
+    /// as wanting a sign-in, and not there, until the buddy asked for something else.
+    #[test]
+    fn a_change_made_while_they_are_opened_is_opened_too() {
+        let _one = files();
+        let (began, begun) = channel::<()>();
+        let (go, going) = channel::<()>();
+        let (slow, _) = serving(move |_, _, m| {
+            if m["method"] == "initialize" {
+                began.send(()).unwrap();
+                let _ = going.recv();
+            }
+            usual(m, json!([a_tool("look", true)]))
+        });
+        let (next, _) = serving(|_, _, m| usual(m, json!([a_tool("look", true)])));
+        change(&Change::Add { line: format!("slow {slow}") }).unwrap();
+        let (tell, told) = channel::<usize>();
+        let t = tell.clone();
+        refresh_soon(move || t.send(opened().len()).unwrap());
+        begun.recv().unwrap();
+        change(&Change::Add { line: format!("next {next}") }).unwrap();
+        refresh_soon(move || tell.send(opened().len()).unwrap());
+        go.send(()).unwrap();
+        let last = told.iter().last();
+        assert_eq!(last, Some(2), "both are open when it is told");
+        for name in ["slow", "next"] {
+            change(&Change::Remove { name: name.into() }).unwrap();
+        }
         refresh();
     }
 }
