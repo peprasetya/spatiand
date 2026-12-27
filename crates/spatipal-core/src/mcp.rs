@@ -811,7 +811,9 @@ fn open(service: &Service, sign_in: &SignIn) -> Result<Open, String> {
     open.greet().map_err(Failed::why)?;
     let mut cursor: Option<String> = None;
     let mut seen = std::collections::HashSet::new();
-    loop {
+    // (No more pages than tools: one that says of every page that there is a next never ended, and
+    // no other service was opened while it was asked; 2026-12-27.)
+    for _ in 0..MOST_LISTED {
         let listed = open.ask("tools/list", cursor.as_ref().map(|c| json!({"cursor": c})).unwrap_or_else(|| json!({})), START).map_err(Failed::why)?;
         for t in listed.get("tools").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() {
             let Some(name) = t.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) else { continue };
@@ -840,7 +842,7 @@ fn open(service: &Service, sign_in: &SignIn) -> Result<Open, String> {
             });
         }
         cursor = listed.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
-        if cursor.is_none() {
+        if cursor.is_none() || open.tools.len() >= MOST_LISTED {
             break;
         }
     }
@@ -2774,5 +2776,28 @@ for line in sys.stdin:
             change(&Change::Remove { name: "notes".into() }).unwrap();
             refresh();
         }
+    }
+
+    /// **A list of tools that never ends is left where it is** (2026-12-27): a service that says of
+    /// every page of it that there is a next was asked for ever, and no other of the buddy's
+    /// services was opened, or changed, until the host was started again.
+    #[test]
+    fn a_list_that_never_ends_is_not_read_for_ever() {
+        let _one = files();
+        let (at, asked) = serving(|_, _, m| match m["method"].as_str() {
+            Some("tools/list") => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [a_tool("look", true)], "nextCursor": "again"}})),
+            _ => usual(m, json!([])),
+        });
+        change(&Change::Add { line: format!("round {at}") }).unwrap();
+        let (done, is_done) = channel::<()>();
+        std::thread::spawn(move || {
+            refresh();
+            let _ = done.send(());
+        });
+        assert!(is_done.recv_timeout(Duration::from_secs(20)).is_ok(), "still asking, {} times", asked.lock().unwrap().len());
+        assert_eq!(shown()[0].trouble, "");
+        assert!(opened()["round"].tools.iter().any(|t| t.name == "look"));
+        change(&Change::Remove { name: "round".into() }).unwrap();
+        refresh();
     }
 }
