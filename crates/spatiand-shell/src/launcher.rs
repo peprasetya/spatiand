@@ -329,7 +329,8 @@ impl Launcher {
     ///
     /// Called whenever one comes or goes or changes what it offers. Stays inside a computer's
     /// tab if that computer is still there — a catalogue that grows while you look at it
-    /// should not throw you out — and otherwise returns to the top.
+    /// should not throw you out — and otherwise returns to the top. The cursor stays on the bubble
+    /// it is on, for the press that is on its way.
     pub fn set_hosts(&mut self, hosts: Vec<HostTab>) {
         if hosts == self.hosts {
             return;
@@ -339,6 +340,7 @@ impl Launcher {
             Level::Host(i) => self.hosts.get(*i).map(|h| h.address.clone()),
             _ => None,
         };
+        let focused = self.shown.get(self.grid.cursor()).map(|item| self.known_by(*item));
         self.hosts = hosts;
         let cursor = self.grid.cursor();
         match &self.level {
@@ -360,6 +362,22 @@ impl Launcher {
                 self.refill(0);
             }
             _ => self.refill(cursor),
+        }
+        if let Some(at) = focused.and_then(|was| self.shown.iter().position(|item| self.known_by(*item) == was)) {
+            self.grid.set_cursor(at);
+        }
+    }
+
+    /// What a bubble is, wherever it has come to be: its machine and, of an application, its name
+    /// there.
+    fn known_by(&self, item: Item) -> (Option<&'static str>, String, String) {
+        match item {
+            Item::Spatiand => (Some("spatiand"), String::new(), String::new()),
+            Item::Own(i) => (Some("own"), String::new(), self.own[i].name.clone()),
+            Item::ThisMachine => (Some("here"), String::new(), String::new()),
+            Item::Local(i) => (Some("local"), String::new(), format!("{}\n{}", self.apps[i].name, self.apps[i].exec)),
+            Item::Machine(h) => (None, self.hosts[h].address.clone(), String::new()),
+            Item::Remote(h, i) => (None, self.hosts[h].address.clone(), format!("\n{}", self.hosts[h].apps[i].id)),
         }
     }
 
@@ -1023,5 +1041,23 @@ mod tests {
         assert_eq!(l.activate(), None);
         assert!(l.back());
         assert_eq!(l.len(), 3);
+    }
+
+    #[test]
+    fn applications_that_come_and_go_leave_the_highlight_on_the_one_it_was_on() {
+        let mut l = Launcher::new(vec![app("Here")]);
+        l.set_hosts(vec![tab("workshop", &["Calculator", "Firefox"])]);
+        l.step(Direction::Right);
+        assert_eq!(l.activate(), None);
+        l.step(Direction::Right);
+        assert_eq!(l.focused_label().as_deref(), Some("Firefox"));
+        l.set_hosts(vec![tab("workshop", &["Blender", "Calculator", "Firefox"])]);
+        assert_eq!(l.focused_label().as_deref(), Some("Firefox"), "as the press is on its way");
+        l.set_hosts(vec![tab("workshop", &["Firefox"])]);
+        assert_eq!(l.focused_label().as_deref(), Some("Firefox"));
+        // Among the machines, another one coming in above.
+        l.back();
+        l.set_hosts(vec![tab("attic", &["Files"]), tab("workshop", &["Firefox"])]);
+        assert_eq!(l.focused_label().as_deref(), Some("workshop"));
     }
 }

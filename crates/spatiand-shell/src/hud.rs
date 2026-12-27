@@ -554,19 +554,24 @@ impl Hud {
     }
 
     /// What the sound devices' list shows: each device's name, whether it is a microphone, and
-    /// whether it is the one in use. Outputs first, as given.
+    /// whether it is the one in use. Outputs first, as given. The cursor stays on the device it
+    /// is on, whatever is plugged in or out above it.
     pub fn set_audio(&mut self, devices: &[(String, bool, bool)]) {
+        const IN_USE: &str = "  \u{2713}";
+        let was = self.focused().label.trim_end_matches(IN_USE);
         let items: Vec<HudItem> = devices
             .iter()
             .enumerate()
             .map(|(index, (name, input, current))| HudItem {
-                label: keep(format!("{}: {name}{}", if *input { "Microphone" } else { "Output" }, if *current { "  \u{2713}" } else { "" })),
+                label: keep(format!("{}: {name}{}", if *input { "Microphone" } else { "Output" }, if *current { IN_USE } else { "" })),
                 detail: if *current { "In use now" } else { "Choose to use this one" },
                 action: HudAction::ChooseAudio(index),
             })
             .collect();
         self.items = if items.is_empty() { vec![NO_AUDIO] } else { items };
-        self.cursor = self.cursor.min(self.items.len() - 1);
+        // Of two with one name, the one nearest to where it was.
+        let same = (0..self.items.len()).filter(|i| self.items[*i].label.trim_end_matches(IN_USE) == was);
+        self.cursor = same.min_by_key(|i| i.abs_diff(self.cursor)).unwrap_or(self.cursor.min(self.items.len() - 1));
     }
 
     pub fn focused(&self) -> &HudItem {
@@ -968,5 +973,23 @@ mod tests {
         let both = Hud::with_calibration(DesktopPanels::ALL, true);
         let at = |label| both.items().iter().position(|i| i.label == label).unwrap();
         assert!(at("Bluetooth") < at("Wi-Fi"));
+    }
+
+    #[test]
+    fn a_sound_device_that_goes_leaves_the_highlight_where_it_was() {
+        let device = |name: &str, input, current| (name.to_string(), input, current);
+        let mut list = Hud::audio();
+        list.set_audio(&[device("Deck Speaker", false, true), device("Headphones", false, false), device("Glasses", false, false), device("Glasses", true, false)]);
+        list.select(2);
+        // The headphones unplugged, and the glasses in use: it is still the glasses' output.
+        list.set_audio(&[device("Deck Speaker", false, false), device("Glasses", false, true), device("Glasses", true, false)]);
+        assert_eq!(list.activate(), HudAction::ChooseAudio(1));
+        // Plugged in again, above it.
+        list.set_audio(&[device("Deck Speaker", false, false), device("Headphones", false, false), device("Glasses", false, true), device("Glasses", true, false)]);
+        assert_eq!(list.activate(), HudAction::ChooseAudio(2));
+        // The one it was on gone: the row that is there now, or the last.
+        list.select(3);
+        list.set_audio(&[device("Deck Speaker", false, true)]);
+        assert_eq!(list.activate(), HudAction::ChooseAudio(0));
     }
 }

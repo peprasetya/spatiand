@@ -160,19 +160,22 @@ impl Hosts {
         self.armed == Some(index)
     }
 
-    /// Replace the list. Keeps the cursor on the same computer where it can.
+    /// Replace the list. Keeps the cursor on the same computer where it can, or on the adding
+    /// row; and "press again to forget" with the computer it was asked of, or with none -- by its
+    /// place it went to the next computer when that one had gone, and one press forgot it.
     pub fn set_rows(&mut self, rows: Vec<HostRow>) {
-        let focused = self.rows.get(self.cursor()).map(|r| r.address.clone());
+        let address = |rows: &[HostRow], i: usize| rows.get(i).map(|r| r.address.clone());
+        let focused = address(&self.rows, self.cursor());
+        let armed = self.armed.and_then(|i| address(&self.rows, i));
+        let first = self.rows.is_empty();
         self.rows = rows;
-        if let Some(address) = focused {
-            if let Some(i) = self.rows.iter().position(|r| r.address == address) {
-                self.cursor = i;
-            }
-        }
-        self.cursor = self.cursor.min(self.len() - 1);
-        if self.armed.is_some_and(|i| i >= self.rows.len()) {
-            self.armed = None;
-        }
+        let now = |address: String| self.rows.iter().position(|r| r.address == address);
+        self.armed = armed.and_then(now);
+        self.cursor = match focused {
+            Some(address) => now(address).unwrap_or(self.cursor).min(self.len() - 1),
+            None if first => 0,
+            None => self.len() - 1,
+        };
     }
 
     pub fn set_pairing(&mut self, view: PairingView) {
@@ -496,5 +499,20 @@ mod tests {
             row("b", HostStatus::Offline),
         ]);
         assert_eq!(hosts.rows()[hosts.cursor()].address, "b");
+    }
+
+    #[test]
+    fn a_computer_pressed_once_that_goes_does_not_have_the_next_one_forgotten() {
+        let mut hosts = Hosts::default();
+        hosts.set_rows(vec![row("study", HostStatus::Offline), row("workshop", HostStatus::Online)]);
+        assert_eq!(hosts.activate(), HostsAction::None, "pressed once, and asked about");
+        // Forgotten meanwhile on another of the owner's devices.
+        hosts.set_rows(vec![row("workshop", HostStatus::Online)]);
+        assert!(!hosts.is_armed(0));
+        assert_eq!(hosts.activate(), HostsAction::None, "one press forgot a computer nobody was asked about");
+        // One that comes in above leaves the question with the computer it was asked of.
+        hosts.set_rows(vec![row("attic", HostStatus::Online), row("workshop", HostStatus::Online)]);
+        assert!(hosts.is_armed(1) && hosts.cursor() == 1);
+        assert_eq!(hosts.activate(), HostsAction::Forget("workshop".into()));
     }
 }
