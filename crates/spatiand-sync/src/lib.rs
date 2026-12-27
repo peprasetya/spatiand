@@ -295,9 +295,10 @@ fn made_since_with_an_older_time(file: &Path, at: u64) -> bool {
 }
 
 /// **This file is dated just after `at`**, the time of the version that it is newer than. Its time then; `None` where it
-/// could not be. (A disk that keeps whole seconds: a second after.)
+/// could not be. (Two milliseconds after, one of which an empty file loses as it is said: [`said_ms`]; on a disk that keeps
+/// whole seconds, a second.)
 fn date_after(file: &Path, at: u64) -> Option<u64> {
-    [1, 1000].into_iter().find_map(|later| {
+    [2, 1000].into_iter().find_map(|later| {
         std::fs::File::open(file).ok()?.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(at.saturating_add(later))).ok()?;
         Some(changed_ms(&std::fs::metadata(file).ok()?)).filter(|now| *now > at)
     })
@@ -597,7 +598,7 @@ impl Sync {
         if changed {
             self.save_state();
         }
-        let mut files: Vec<ConfigFile> = found.into_iter().map(|(path, (modified_ms, hash))| ConfigFile { path, modified_ms, hash, deleted: false }).collect();
+        let mut files: Vec<ConfigFile> = found.into_iter().map(|(path, (modified_ms, hash))| ConfigFile { path, modified_ms: said_ms(modified_ms, hash), hash, deleted: false }).collect();
         files.extend(self.state.deleted.iter().map(|(path, at)| ConfigFile { path: path.clone(), modified_ms: *at, hash: 0, deleted: true }));
         files
     }
@@ -754,7 +755,7 @@ impl Sync {
             return self.part_message(path, &full, modified_ms, hash, meta.len(), 0);
         }
         let bytes = std::fs::read(&full).ok()?;
-        Some(ConfigSync::File { path: path.to_string(), modified_ms, bytes: Some(bytes) })
+        Some(ConfigSync::File { path: path.to_string(), modified_ms: said_ms(modified_ms, hash(&bytes)), bytes: Some(bytes) })
     }
 
     /// **A file here that is not on the list** -- too large to send, or not readable -- and changed
@@ -1069,10 +1070,17 @@ impl Sync {
                     }
                 }
                 // Newer here: sent.
-                Some(_) => match self.file_message(&f.path) {
-                    Some(message) => replies.push(message),
-                    None => self.unsettled.push(f.path.clone()),
-                },
+                Some(m) => {
+                    // (The other end has it empty, of the same moment. One built before `newer` had its rule for that takes
+                    // the whole one only if it is later: it is dated so.)
+                    if !m.deleted && !f.deleted && f.hash == hash(b"") && f.modified_ms == m.modified_ms {
+                        let _ = date_after(&self.shared.join(&f.path), m.modified_ms);
+                    }
+                    match self.file_message(&f.path) {
+                        Some(message) => replies.push(message),
+                        None => self.unsettled.push(f.path.clone()),
+                    }
+                }
                 // Here and newer, but not on the list (too large, not readable): kept.
                 None if safe(&f.path).is_some_and(|rel| self.kept_off_the_list(&rel, f.modified_ms)) => {}
                 None if f.deleted => {
@@ -1136,7 +1144,7 @@ impl Sync {
                 match written {
                     Ok(()) => {
                         log::info!("settings: took {path} from the other end");
-                        self.agreed.push(ConfigFile { path: path.clone(), modified_ms, hash: hash(&bytes), deleted: false });
+                        self.agreed.push(ConfigFile { path: path.clone(), modified_ms: said_ms(modified_ms, hash(&bytes)), hash: hash(&bytes), deleted: false });
                         // Known by what it holds already: not read again to be hashed.
                         self.hashes.insert(path.clone(), (bytes.len() as u64, modified_ms, hash(&bytes)));
                         self.state.deleted.remove(&path);
@@ -1270,6 +1278,12 @@ fn hash_matches(bytes: &[u8], h: u64) -> bool {
 fn newer(a: &ConfigFile, b: &ConfigFile) -> bool {
     let version = |f: &ConfigFile| (f.modified_ms, f.deleted || f.hash != hash(b""), f.hash);
     version(a) > version(b)
+}
+
+/// The time that a file is said to have: its own, and for **an empty one a millisecond less**. An end built before [`newer`] had
+/// its rule for those goes by the hash, by which the empty one of the same moment took the place of the whole one there, too.
+fn said_ms(modified_ms: u64, holds: u64) -> u64 {
+    modified_ms.saturating_sub(u64::from(holds == hash(b"")))
 }
 
 #[cfg(test)]
@@ -2833,5 +2847,33 @@ pub(crate) mod tests {
                 assert_eq!(text_of(dir, also).as_deref(), if whole_folder { None } else { Some("one") }, "{end}");
             }
         }
+    }
+
+    /// **Nor by the rule of an end built before**, which goes by the time and then the hash alone: said to it, the empty one is
+    /// the older of the two, and the whole one, in answer to its empty one, the later.
+    #[test]
+    fn an_empty_file_is_not_the_newer_for_an_end_built_before_either() {
+        let before = |a: &ConfigFile, b: &ConfigFile| (a.modified_ms, a.hash) > (b.modified_ms, b.hash);
+        for text in ["one", "two", "three", "four", "five", "six"] {
+            let at = now_ms() - 60_000;
+            let (whole, empty) = [text, ""].map(|t| ConfigFile { path: "storage/remotes.conf".into(), modified_ms: at, hash: hash(t.as_bytes()), deleted: false }).into();
+            // This end has it empty, that one whole.
+            let (mut a, dir_a) = end("before-empty");
+            write_at(&dir_a, "storage/remotes.conf", "", at);
+            assert!(a.manifest().iter().all(|said| before(&whole, said)), "{text}: that end asks for the empty one");
+            // And the other way round.
+            let (mut b, dir_b) = end("before-whole");
+            write_at(&dir_b, "storage/remotes.conf", text, at);
+            let replies = b.handle(ConfigSync::Manifest { files: vec![empty.clone()], reads_changes: false });
+            let Some(ConfigSync::File { modified_ms, bytes: Some(bytes), .. }) = replies.first() else { panic!("{replies:?}") };
+            assert!(before(&ConfigFile { modified_ms: *modified_ms, hash: hash(bytes), ..whole.clone() }, &empty) && bytes == text.as_bytes(), "{text}: that end keeps the empty one");
+        }
+        // One emptied after a version is newer than it, by both, also where that is from a clock ahead.
+        let (mut c, dir) = end("before-emptied");
+        write_at(&dir, "notes.md", "one", now_ms() + 3_600_000);
+        let then = c.manifest()[0].clone();
+        std::fs::write(dir.join("apps/notes.md"), "").unwrap();
+        let now = c.manifest()[0].clone();
+        assert!(before(&now, &then) && newer(&now, &then), "{then:?} {now:?}");
     }
 }
