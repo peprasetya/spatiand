@@ -1136,6 +1136,7 @@ impl Pal {
             self.voice.set_thinking(false);
         }
         self.open_window();
+        self.ui.show_question();
         self.dirty = true;
     }
 

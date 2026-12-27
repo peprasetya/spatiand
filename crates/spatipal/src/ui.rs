@@ -352,6 +352,15 @@ impl Window {
         }
     }
 
+    /// **A question is up: the page it is on is the one shown** (2026-12-27: the window, closed on its
+    /// settings, was opened for a question and showed the settings, with nothing of it) -- unless
+    /// something is being typed in the settings, which stays under their hands.
+    pub fn show_question(&mut self) {
+        if self.editing.is_none() && self.service_edit.is_none() {
+            self.page = Page::Chat;
+        }
+    }
+
     /// **Where a request went**: the window has gone to the chat the host said it belongs in
     /// (`Down::Routed`), and its title is lit at the head's right a moment (round 3 of the review
     /// of 2026-12-22) -- nothing is kept of it in either chat.
@@ -1571,6 +1580,18 @@ mod tests {
         assert!(view.coming().is_none());
         view.current = None;
         assert!(view.coming().is_none());
+    }
+
+    #[test]
+    fn a_question_is_shown_on_its_page_unless_something_is_typed_in_the_settings() {
+        let mut w = Window::new();
+        w.page = Page::Settings;
+        w.editing = Some(Line::Name);
+        w.show_question();
+        assert!(w.page == Page::Settings, "taken from under their hands");
+        w.editing = None;
+        w.show_question();
+        assert!(w.page == Page::Chat, "a question asked, and the settings shown");
     }
 
     #[test]
