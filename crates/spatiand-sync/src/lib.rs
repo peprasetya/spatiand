@@ -484,7 +484,10 @@ impl Sync {
         };
         // (What went with most of the folder before is still no deletion: see `held_gone`.)
         let gone: Vec<String> = self.state.known.iter().filter(|k| !found.contains_key(*k) && !is_unsure(k) && !self.state.held_gone.contains(*k)).cloned().collect();
-        let most = gone.len() >= MANY_GONE && gone.len() as f32 >= self.state.known.len() as f32 * MOST_GONE;
+        // (Or all there was, however few: a folder that was lost, or not there yet as the program started. The list of
+        // devices is in it again at once, made anew by whoever keeps it: `roster`.)
+        let all = gone.len() > 1 && found.keys().all(|path| path.starts_with("roster/"));
+        let most = all || gone.len() >= MANY_GONE && gone.len() as f32 >= self.state.known.len() as f32 * MOST_GONE;
         if most {
             log::warn!(
                 "settings: {} of {} files are gone from {} at once: not taken as deletions, and the other machines' copies come back",
@@ -2503,6 +2506,28 @@ pub(crate) mod tests {
         for (path, text) in [("assistant/pals/her/pal.json", "her"), ("ai.json", "{}")] {
             assert_eq!(text_of(&dir_b, path).as_deref(), Some(text), "{path} was deleted at the other end");
             assert_eq!(text_of(&dir_a, path).as_deref(), Some(text), "{path} was deleted here");
+        }
+    }
+
+    /// **All of a small folder gone at once is no deletion either**.
+    #[test]
+    fn all_of_a_small_folder_gone_is_no_deletion() {
+        let (mut a, dir_a) = end("all-gone-a");
+        let (mut b, dir_b) = end("all-gone-b");
+        for i in 0..5 {
+            write_at(&dir_a, &format!("{i}.json"), "x", now_ms() - 60_000);
+        }
+        roster::Roster::open(&dir_a.join("apps"), &dir_a.join("local")).note("aa", "deck", "", true);
+        converse(&mut a, &mut b);
+        drop(a);
+        std::fs::remove_dir_all(dir_a.join("apps")).unwrap();
+        // (As a program that starts does: it is on its own list of devices, with a key made anew.)
+        roster::Roster::open(&dir_a.join("apps"), &dir_a.join("local")).note("aa", "deck", "", true);
+        let mut a = Sync::open_with(dir_a.join("apps"), dir_a.join("local"), false);
+        converse(&mut a, &mut b);
+        for i in 0..5 {
+            assert_eq!(text_of(&dir_b, &format!("{i}.json")).as_deref(), Some("x"), "{i} was deleted at the other end");
+            assert_eq!(text_of(&dir_a, &format!("{i}.json")).as_deref(), Some("x"), "{i} did not come back");
         }
     }
 }
