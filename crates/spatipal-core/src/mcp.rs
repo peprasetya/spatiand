@@ -206,6 +206,21 @@ fn keep_sign_ins(kept: &HashMap<String, SignIn>) -> Result<(), String> {
     write_whole(&sign_ins_file(), &serde_json::to_string(kept).unwrap_or_default(), true)
 }
 
+/// Held while the sign-ins are read, changed and written: a device's change, a sign-in that ends
+/// and a renewal are each on a thread of its own. Never while a service is asked.
+static KEEPING: Mutex<()> = Mutex::new(());
+
+/// **The sign-ins changed**: as they are now, by `with`, and written if it says that it changed
+/// them.
+fn change_sign_ins(with: impl FnOnce(&mut HashMap<String, SignIn>) -> bool) -> Result<(), String> {
+    let _keeping = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = sign_ins();
+    match with(&mut kept) {
+        true => keep_sign_ins(&kept),
+        false => Ok(()),
+    }
+}
+
 /// **Sign in with the browser, begun**: the address for the device to open, for the service
 /// `name`; the service sends the browser back to `redirect` there. Slow: it asks the service.
 pub fn sign_in_at(name: &str, redirect: &str) -> Result<String, String> {
@@ -231,43 +246,54 @@ pub fn signed_in(code: &str, state: &str) -> Result<String, String> {
 /// A sign-in with the browser, kept: it replaces what was typed and an earlier one, and keeps
 /// the application it was made with.
 fn keep_signed_in(name: &str, oauth: crate::sign_in::OAuth) -> Result<String, String> {
-    let mut kept = sign_ins();
-    let client = kept.remove(name).and_then(|s| s.client);
     // (Google ends one of an application still in testing after seven days.)
     let ends = match oauth.ends_in_days() {
         Some(1) => " The service ends this sign-in in 1 day.".to_string(),
         Some(days) => format!(" The service ends this sign-in in {days} days."),
         None => String::new(),
     };
-    kept.insert(name.to_string(), SignIn { oauth: Some(oauth), client, ..Default::default() });
-    keep_sign_ins(&kept)?;
+    change_sign_ins(|kept| {
+        let client = kept.remove(name).and_then(|s| s.client);
+        kept.insert(name.to_string(), SignIn { oauth: Some(oauth), client, ..Default::default() });
+        true
+    })?;
     Ok(format!("Signed in to {name} on this host.{ends}"))
 }
 
-/// Tokens that have run out renewed, before the services are opened with them.
+/// Tokens that have run out renewed, before the services are opened with them. **Each is kept as
+/// it comes, among the sign-ins as they are then** (2026-12-27): a service may take twenty seconds
+/// to answer, and what the buddy signed in to, or forgot, in that time was undone.
 fn renew_due() {
-    let mut kept = sign_ins();
-    let mut changed = false;
-    for (name, sign_in) in kept.iter_mut() {
-        let Some(old) = sign_in.oauth.as_mut().filter(|o| o.due()) else { continue };
-        match crate::sign_in::renewed(old) {
-            Ok(new) => {
-                log::info!("services: the sign-in for {name} is renewed");
-                *old = new;
-                changed = true;
+    let due: Vec<(String, crate::sign_in::OAuth)> = sign_ins().into_iter().filter_map(|(name, s)| Some((name, s.oauth.filter(|o| o.due())?))).collect();
+    for (name, old) in due {
+        let renewed = crate::sign_in::renewed(&old);
+        let kept = change_sign_ins(|kept| {
+            // (Signed in anew meanwhile, or forgotten: what came is of a sign-in that is no more.)
+            let Some(now) = kept.get_mut(&name).and_then(|s| s.oauth.as_mut()).filter(|now| now.access == old.access && now.refresh == old.refresh) else { return false };
+            match &renewed {
+                Ok(new) => {
+                    log::info!("services: the sign-in for {name} is renewed");
+                    // (With the secret of its application as that is now: one may have been typed.)
+                    *now = crate::sign_in::OAuth { client_secret: now.client_secret.clone(), ..new.clone() };
+                    true
+                }
+                // Refused: over, shown so, and not asked again; the buddy signs in again. (Not with
+                // a new secret typed meanwhile: that is tried at the next look.)
+                Err(no) if no.refused && *now == old => {
+                    log::warn!("services: the sign-in for {name} is over: its renewal was refused: {}", no.why);
+                    now.ended = true;
+                    true
+                }
+                // Not reached: left as it is, and tried again at the next look.
+                Err(no) => {
+                    log::warn!("services: the sign-in for {name} could not be renewed: {}", no.why);
+                    false
+                }
             }
-            // Refused: over, shown so, and not asked again; the buddy signs in again.
-            Err(no) if no.refused => {
-                log::warn!("services: the sign-in for {name} is over: its renewal was refused: {}", no.why);
-                old.ended = true;
-                changed = true;
-            }
-            // Not reached: left as it is, and tried again at the next look.
-            Err(no) => log::warn!("services: the sign-in for {name} could not be renewed: {}", no.why),
+        });
+        if let Err(why) = kept {
+            log::warn!("services: the sign-in for {name}, renewed, could not be kept: {why}");
         }
-    }
-    if changed {
-        let _ = keep_sign_ins(&kept);
     }
 }
 
@@ -329,10 +355,7 @@ pub fn change(change: &Change) -> Result<String, String> {
         Change::Remove { name } => {
             let i = at(&all, name)?;
             let gone = all.remove(i);
-            let mut kept = sign_ins();
-            if kept.remove(&gone.name).is_some() {
-                keep_sign_ins(&kept)?;
-            }
+            change_sign_ins(|kept| kept.remove(&gone.name).is_some())?;
             format!("Removed the service {}.", gone.name)
         }
         Change::Turn { name, on } => {
@@ -348,21 +371,23 @@ pub fn change(change: &Change) -> Result<String, String> {
         Change::SignIn { name, secret } => {
             let i = at(&all, name)?;
             let name = all[i].name.clone();
-            let mut kept = sign_ins();
-            // What is typed replaces the sign-in; its own application stays.
-            let client = kept.remove(&name).and_then(|s| s.client);
-            let typed = sign_in_of(secret, !all[i].command.is_empty());
-            let told = match (typed == SignIn::default(), client.is_some()) {
-                (true, false) => format!("The sign-in for {name} is forgotten on this host."),
-                (true, true) => format!("The sign-in for {name} is forgotten on this host; its own application is kept."),
-                (false, _) => format!("Signed in to {name} on this host."),
-            };
-            let sign_in = SignIn { client, ..typed };
-            // The record goes only when nothing is left of it.
-            if sign_in != SignIn::default() {
-                kept.insert(name, sign_in);
-            }
-            keep_sign_ins(&kept)?;
+            let mut told = String::new();
+            change_sign_ins(|kept| {
+                // What is typed replaces the sign-in; its own application stays.
+                let client = kept.remove(&name).and_then(|s| s.client);
+                let typed = sign_in_of(secret, !all[i].command.is_empty());
+                told = match (typed == SignIn::default(), client.is_some()) {
+                    (true, false) => format!("The sign-in for {name} is forgotten on this host."),
+                    (true, true) => format!("The sign-in for {name} is forgotten on this host; its own application is kept."),
+                    (false, _) => format!("Signed in to {name} on this host."),
+                };
+                let sign_in = SignIn { client, ..typed };
+                // The record goes only when nothing is left of it.
+                if sign_in != SignIn::default() {
+                    kept.insert(name, sign_in);
+                }
+                true
+            })?;
             return Ok(told);
         }
         Change::Client { name, id, secret, asks } => {
@@ -371,6 +396,8 @@ pub fn change(change: &Change) -> Result<String, String> {
             if all[i].address.is_empty() {
                 return Err(format!("{name} is a program on the host: it has no application of its own to sign in with."));
             }
+            // (Held to the end: read here, written below.)
+            let _keeping = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
             let mut kept = sign_ins();
             let mut sign_in = kept.remove(&name).unwrap_or_default();
             let (id, secret, asks) = (id.trim(), secret.trim(), asks.trim());
@@ -2255,5 +2282,56 @@ for line in sys.stdin:
         assert!(looked.content.starts_with("That did not work") && !looked.content.contains("may have"), "{}", looked.content);
         change(&Change::Remove { name: "post".into() }).unwrap();
         refresh();
+    }
+
+    /// A tool of a made-up service's, as `tools/list` has it.
+    fn a_tool(name: &str, reads: bool) -> Value {
+        json!({"name": name, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": reads}})
+    }
+
+    /// The answers of a made-up service with these tools but to `tools/call`.
+    fn usual(m: &Value, tools: Value) -> (&'static str, Value) {
+        match m["method"].as_str() {
+            Some("tools/list") => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": tools}})),
+            _ => ("200 OK", json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})),
+        }
+    }
+
+    /// The sign-in with the browser kept for `name`, changed.
+    fn change_oauth(name: &str, change: impl Fn(&mut OAuth)) {
+        let mut kept = sign_ins();
+        change(kept.get_mut(name).unwrap().oauth.as_mut().unwrap());
+        keep_sign_ins(&kept).unwrap();
+    }
+
+    fn a_sign_in(token_at: &str, access: &str, expires: u64) -> OAuth {
+        OAuth { token_endpoint: token_at.into(), client_id: "c".into(), access: access.into(), refresh: "made-up-refresh".into(), expires, ..Default::default() }
+    }
+
+    /// **A sign-in made or forgotten while another's token is renewed is kept so** (2026-12-27): the
+    /// renewal read them all, asked the service -- up to twenty seconds of it -- and wrote them all as
+    /// it had read them: what was signed in meanwhile was lost, and what was forgotten was back.
+    #[test]
+    fn a_sign_in_made_or_forgotten_while_another_is_renewed_is_not_undone() {
+        let _one = files();
+        for line in ["mail https://mail.example/mcp", "notes https://notes.example/mcp", "drive https://drive.example/mcp"] {
+            change(&Change::Add { line: line.into() }).unwrap();
+        }
+        change(&Change::SignIn { name: "drive".into(), secret: "made-up-drive".into() }).unwrap();
+        // The service takes its time to renew the mail's; meanwhile the buddy signs in to the notes,
+        // and forgets the drive's.
+        let (at, _) = serving(|_, _, _| {
+            change(&Change::SignIn { name: "notes".into(), secret: "made-up-notes".into() }).unwrap();
+            change(&Change::SignIn { name: "drive".into(), secret: String::new() }).unwrap();
+            ("200 OK", json!({"access_token": "made-up-new", "expires_in": 3600}))
+        });
+        keep_signed_in("mail", a_sign_in(&at, "made-up-old", now() - 5)).unwrap();
+        renew_due();
+        let kept = sign_ins();
+        assert_eq!(kept["mail"].oauth.as_ref().unwrap().access, "made-up-new");
+        assert!(kept.get("notes").is_some_and(SignIn::signs_in), "the sign-in made meanwhile is kept");
+        assert!(!kept.contains_key("drive"), "the one forgotten meanwhile stays forgotten");
+        let _ = std::fs::remove_file(sign_ins_file());
+        let _ = std::fs::remove_file(setup_file());
     }
 }
