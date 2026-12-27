@@ -552,6 +552,12 @@ enum Failed {
     /// It answered with a status that is not one of doing it -- busy, a fault of its own -- and
     /// is there: nothing said of what the call was given.
     Status(String),
+    /// The same with a fault of its own (500, 502, 504): it is there, and what it was asked to
+    /// change it may have changed before that.
+    Fault(String),
+    /// It would not have the question at all -- its sign-in not taken, nothing at its address --
+    /// with this status: nothing was done.
+    NotTaken(u16, String),
     /// It gave no answer, or none that can be used.
     NoAnswer(String),
 }
@@ -559,7 +565,7 @@ enum Failed {
 impl Failed {
     fn why(self) -> String {
         match self {
-            Failed::Refused(why) | Failed::Status(why) | Failed::NoAnswer(why) => why,
+            Failed::Refused(why) | Failed::Status(why) | Failed::Fault(why) | Failed::NotTaken(_, why) | Failed::NoAnswer(why) => why,
         }
     }
 }
@@ -651,18 +657,20 @@ impl Open {
         match status {
             200..=299 => {}
             401 | 403 => {
-                return Err(match refusal(&mut body) {
-                    Some(words) => format!("it wants a sign-in, or the one it has is not taken ({words})").into(),
+                return Err(Failed::NotTaken(status, match refusal(&mut body) {
+                    Some(words) => format!("it wants a sign-in, or the one it has is not taken ({words})"),
                     None => "it wants a sign-in, or the one it has is not taken".into(),
-                })
+                }))
             }
             // (Also what a session the service has ended is answered: opened again, it has a new one.)
-            404 => return Err("nothing answers at its address".into()),
+            404 => return Err(Failed::NotTaken(status, "nothing answers at its address".into())),
             // It points elsewhere: not followed (`post_to`), and the buddy is told where.
             300..=399 => return Err(Failed::Status(format!("it answered {status}{}", header("location").map(|to| format!(": it says it is at {} now", one_line(&to, 160))).unwrap_or_default()))),
             // **It is there, and did not do it** (the review of 444043b9): busy, a fault of its
             // own, a question it would not take. Closed for it, its tools were gone from the next
             // turn's request, and back in the one after -- the server's cache of it lost twice.
+            // (Busy, or not up, it did not begin.)
+            500..=599 if status != 501 && status != 503 => return Err(Failed::Fault(format!("it answered {status}"))),
             other => return Err(Failed::Status(format!("it answered {other}"))),
         }
         let Some(id) = id else { return Ok(Value::Null) };
@@ -1408,8 +1416,11 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
         }
         // It is there, and will not do that: asked again, it may.
         Err(Failed::Refused(why)) => done(format!("That did not work: {service} says: {}{}", one_line(&why, 600), whole_once(&service, &of, &offered)), None),
-        Err(Failed::Status(why)) => done(format!("That did not work: {service}: {why}. It may do it when asked again later."), None),
-        Err(Failed::NoAnswer(why)) => {
+        // **A change it gave up on may have been made** (2026-12-27): a mail that had gone, its
+        // service's gate tired of waiting (504), was told as one to ask for again, and went twice.
+        Err(Failed::Fault(why)) if !offered.reads => done(format!("That did not work: {service}: {why}. {}.", crate::tools::MAYBE_DONE), None),
+        Err(Failed::Status(why) | Failed::Fault(why)) => done(format!("That did not work: {service}: {why}. It may do it when asked again later."), None),
+        Err(failed @ (Failed::NoAnswer(_) | Failed::NotTaken(..))) => {
             // It may have stopped: closed here, and opened again when the setup is next looked at.
             // (This one: opened again meanwhile, the new one stays.)
             if let Some(all) = OPEN.lock().unwrap().as_mut() {
@@ -1418,8 +1429,8 @@ pub fn run(call: &ToolCall, room: &Room, agreed: bool) -> Option<Done> {
                 }
             }
             // (What changes something may have been changed: its word of that is what did not come.)
-            let maybe = if offered.reads { String::new() } else { format!(" {}.", crate::tools::MAYBE_DONE) };
-            done(format!("That did not work: {service}: {why}.{maybe}"), None)
+            let maybe = if offered.reads || matches!(failed, Failed::NotTaken(..)) { String::new() } else { format!(" {}.", crate::tools::MAYBE_DONE) };
+            done(format!("That did not work: {service}: {}.{maybe}", failed.why()), None)
         }
     })
 }
@@ -2464,6 +2475,43 @@ for line in sys.stdin:
         let trouble = shown()[0].trouble.clone();
         assert!(trouble.contains("302") && trouble.contains(&elsewhere), "the buddy is told where it says it is: {trouble}");
         change(&Change::Remove { name: "moved".into() }).unwrap();
+        refresh();
+    }
+
+    /// **A change answered with the service's own fault may have been made** (2026-12-27): a mail
+    /// whose service's gate gave up on it (504, or a 500 after it had gone) was told as one that
+    /// "may do it when asked again", and was sent again. One it says it did not take -- busy, too
+    /// many -- is told as before, and so is what only reads; and one refused for its sign-in was not
+    /// done, and is not told as if it might have been.
+    #[test]
+    fn a_change_answered_with_a_fault_of_the_services_is_not_offered_again() {
+        let _one = files();
+        let status: Arc<Mutex<&'static str>> = Arc::new(Mutex::new("504 Gateway Timeout"));
+        let now_is = status.clone();
+        let (at, _) = serving(move |_, _, m| match m["method"].as_str() {
+            Some("tools/call") => (*now_is.lock().unwrap(), json!({})),
+            _ => usual(m, json!([a_tool("send", false), a_tool("look", true)])),
+        });
+        change(&Change::Add { line: format!("post {at}") }).unwrap();
+        refresh();
+        let told = |tool: &str| {
+            refresh();
+            run(&call(tool, json!({})), true).unwrap().content
+        };
+        for fault in ["504 Gateway Timeout", "500 Internal Server Error", "502 Bad Gateway"] {
+            *status.lock().unwrap() = fault;
+            let sent = told("svc_post_send");
+            assert!(sent.contains("may have been done all the same") && !sent.contains("when asked again"), "{sent}");
+            assert!(told("svc_post_look").ends_with("It may do it when asked again later."));
+        }
+        for busy in ["429 Too Many Requests", "503 Service Unavailable"] {
+            *status.lock().unwrap() = busy;
+            assert!(told("svc_post_send").ends_with("It may do it when asked again later."));
+        }
+        *status.lock().unwrap() = "401 Unauthorized";
+        let sent = told("svc_post_send");
+        assert!(sent.contains("it wants a sign-in") && !sent.contains("may have been done"), "{sent}");
+        change(&Change::Remove { name: "post".into() }).unwrap();
         refresh();
     }
 }
