@@ -125,6 +125,19 @@ fn one_line(text: &str, most: usize) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
 }
 
+/// A file of the memory's as text: a letter saved in another encoding costs that letter, not the
+/// file. None where there is none to read.
+fn text_of(path: &Path) -> Option<String> {
+    std::fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The note a line of the index is of: its name, and what it is about.
+fn entry(line: &str) -> Option<(String, String)> {
+    let entry = line.trim().strip_prefix("- ")?;
+    let (name, about) = entry.split_once(':').unwrap_or((entry, ""));
+    Some((slug(name)?, about.trim().to_string()))
+}
+
 impl Memory {
     /// The memory of the pal in `pals/<pal>/` -- of Spati, the built-in one, for none -- and never
     /// outside the pals' folder: of a name that can be no pal's folder, the built-in one's
@@ -154,29 +167,41 @@ impl Memory {
     /// The index as its file has it: the buddy's name, and each note's line. Read leniently --
     /// it is plain text the buddy may have edited.
     fn index(&self) -> (Option<String>, Vec<(String, String)>) {
-        let text = std::fs::read_to_string(self.dir.join("index.md")).unwrap_or_default();
+        let text = text_of(&self.dir.join("index.md")).unwrap_or_default();
         let mut buddy = None;
         let mut notes = Vec::new();
         for line in text.lines() {
             let line = line.trim();
             if let Some(name) = line.strip_prefix("buddy:") {
                 buddy = Some(name.trim().to_string()).filter(|n| !n.is_empty());
-            } else if let Some(entry) = line.strip_prefix("- ") {
-                let (name, about) = entry.split_once(':').unwrap_or((entry, ""));
-                if let Some(name) = slug(name) {
-                    notes.push((name, about.trim().to_string()));
-                }
+            } else {
+                notes.extend(entry(line));
             }
         }
         (buddy, notes)
     }
 
-    fn keep_index(&self, buddy: &Option<String>, notes: &[(String, String)]) -> Result<(), String> {
+    /// The index written: the buddy's name, and the notes there are, in this order. **What else is
+    /// in it stays as it is** -- the buddy's own words, before the notes, a line of a note that is not
+    /// here (yet: another machine's file comes after its index) among them --, but the line of `gone`,
+    /// the note just forgotten.
+    fn keep_index(&self, buddy: &Option<String>, notes: &[(String, String)], gone: Option<&str>) -> Result<(), String> {
+        let here = |name: &str| self.note_path(name).is_file();
+        let was = text_of(&self.dir.join("index.md")).unwrap_or_default();
+        let theirs = |line: &&str| match entry(line) {
+            Some((name, _)) => gone != Some(name.as_str()) && !here(&name),
+            None => line.trim() != "# Memory" && !line.trim().starts_with("buddy:"),
+        };
+        let theirs = was.lines().filter(theirs).collect::<Vec<_>>().join("\n");
         let mut text = String::from("# Memory\n");
         if let Some(name) = buddy {
             text.push_str(&format!("buddy: {name}\n"));
         }
-        for (name, about) in notes {
+        if !theirs.trim().is_empty() {
+            text.push_str(theirs.trim_matches('\n'));
+            text.push('\n');
+        }
+        for (name, about) in notes.iter().filter(|(name, _)| here(name)) {
             text.push_str(&format!("- {name}: {about}\n"));
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
@@ -207,13 +232,13 @@ impl Memory {
     }
 
     pub fn read(&self, name: &str) -> Option<String> {
-        std::fs::read_to_string(self.note_path(&slug(name)?)).ok()
+        text_of(&self.note_path(&slug(name)?))
     }
 
     /// A note as it is now and what it is about: `None` where there is none.
     fn now(&self, name: &str) -> (Option<String>, String) {
         let about = self.index().1.into_iter().find(|(n, _)| n == name).map(|(_, a)| a).unwrap_or_default();
-        (std::fs::read_to_string(self.note_path(name)).ok(), about)
+        (text_of(&self.note_path(name)), about)
     }
 
     /// Make the note `name` be `text`, about `about` -- or not be, for `None`.
@@ -230,7 +255,7 @@ impl Memory {
                 let _ = std::fs::remove_file(self.note_path(name));
             }
         }
-        self.keep_index(&buddy, &notes)
+        self.keep_index(&buddy, &notes, text.is_none().then_some(name))
     }
 
     /// Keep a note whole: a new one, or one written over. No text forgets it.
@@ -302,13 +327,13 @@ impl Memory {
                 None => "You know no name for them.".into(),
             });
         }
-        self.keep_index(&after, &notes)?;
+        self.keep_index(&after, &notes, None)?;
         self.logged(Change { what: "name".into(), before, after, ..Default::default() })
     }
 
     /// The changes made, the oldest first.
     pub fn log(&self) -> Vec<Change> {
-        let text = std::fs::read_to_string(self.dir.join("log.jsonl")).unwrap_or_default();
+        let text = text_of(&self.dir.join("log.jsonl")).unwrap_or_default();
         text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
     }
 
@@ -341,7 +366,7 @@ impl Memory {
             if &now != from {
                 return Err("The name has changed since: undo the later change first.".into());
             }
-            self.keep_index(to, &notes)?;
+            self.keep_index(to, &notes, None)?;
         } else {
             let (now, _) = self.now(&change.note);
             if &now != from {
@@ -640,5 +665,36 @@ mod tests {
         m.call_buddy("Sam").unwrap();
         assert!(run_in(&m, &call("buddy_name", json!({}))).unwrap().did.is_none());
         assert_eq!(m.buddy().as_deref(), Some("Sam"));
+    }
+
+    /// **What the buddy wrote in the index by hand stays** (2026-12-27): each note kept wrote the
+    /// index anew from what it reads there -- a line of theirs, or a list of their own, was gone or
+    /// made a name of a note that is none -- and one saved in another encoding was read as empty:
+    /// the name they are called, and what every note is about, went with it.
+    #[test]
+    fn what_the_buddy_wrote_in_the_index_by_hand_stays_when_a_note_is_kept() {
+        let m = memory("by-hand");
+        m.call_buddy("Sam").unwrap();
+        m.write("tea", "how they take their tea", "Jasmine.").unwrap();
+        let index = m.folder().join("index.md");
+        let written = std::fs::read_to_string(&index).unwrap();
+        // Their own words in it, one of them saved as Latin-1.
+        let mut bytes = written.replace("buddy: Sam\n", "buddy: Sam\nAsk before you write about work, please.\n- Birthdays: see my calendar!\n").into_bytes();
+        bytes.extend(b"Caf\xe9 is with one f.\n");
+        std::fs::write(&index, &bytes).unwrap();
+        m.write("desk", "where they work", "By the window.").unwrap();
+        m.write("desk", "", "").unwrap();
+        m.write("desk", "where they work", "By the door.").unwrap();
+        assert_eq!(m.buddy().as_deref(), Some("Sam"));
+        assert_eq!(m.list().into_iter().map(|n| (n.name, n.about)).collect::<Vec<_>>(), [("tea".to_string(), "how they take their tea".to_string()), ("desk".into(), "where they work".into())]);
+        let now = String::from_utf8_lossy(&std::fs::read(&index).unwrap()).to_string();
+        for line in ["Ask before you write about work, please.", "- Birthdays: see my calendar!", "- tea: how they take their tea", "- desk: where they work"] {
+            assert_eq!(now.lines().filter(|l| *l == line).count(), 1, "{line:?} in {now:?}");
+        }
+        assert!(now.contains(" is with one f.") && now.starts_with("# Memory\nbuddy: Sam\n") && now.matches("# Memory").count() == 1, "{now:?}");
+        // A note of theirs saved so is one: changed, not taken for none and written over.
+        std::fs::write(m.folder().join("trip.md"), b"The caf\xe9 by the station.\n").unwrap();
+        m.edit("trip", "", "Closed on Mondays.").unwrap();
+        assert!(m.read("trip").unwrap().ends_with(" by the station.\nClosed on Mondays.\n"));
     }
 }
