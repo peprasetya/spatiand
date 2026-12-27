@@ -69,6 +69,7 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
     narrow    the same page with a provider's model in the AI settings: the narrow access --
               cookies and tabs refused by the room unasked, the password's value not given; a
               page that refuses, one that never answers, and a profile's lock, each said so
+    meshtab   another tab of SpatiMesh's brought up between two readings: that one is read
     mesh      the same with SpatiMesh itself (SPP_MESH, Chromium patch 0082), on a small site the
               rig serves: outline, console, cookies, storage, tabs; a form filled and submitted as
               the site receives it; a tab and a window opened, a tab closed, a script run
@@ -5659,11 +5660,41 @@ def main():
               len(site.submitted) == 1 and all(x in site.submitted[0] for x in ["name=Paulus", "email=p%40example.test", "news=on", "plan=pro"]))
         check(f"mesh: the other page was opened in a new tab and its window told ({[a[:90] for a in agreed if 'new tab' in a]})",
               any("new tab" in a and '"window":' in a for a in agreed) and site.asked.count("/other") >= 1)
-        check(f"mesh: the tab was closed on the yes ({[a[:80] for a in agreed if 'closing the tab' in a]})", any("closing the tab" in a and '"closed"' in a for a in agreed))
+        check(f"mesh: the tab was closed on the yes ({[a[:80] for a in agreed if 'closing the tab' in a]})", any("closing the tab" in a and "did not work" not in a for a in agreed))
         check(f"mesh: a new window was opened and told as new ({[a[:110] for a in agreed if 'new window' in a]})", any("new window" in a and '"window":' in a for a in agreed))
-        check(f"mesh: the script ran on the yes ({[a[:120] for a in agreed if 'running a script' in a]})", any("running a script" in a and "Thanks / true" in a for a in agreed))
+        # (What it gave is told to the model, and is not in the log.)
+        ran = [m.get("content", "") for q in r["requests"] for m in q.get("messages", []) if isinstance(m.get("content"), str) and "Thanks / true" in m["content"]]
+        check(f"mesh: the script ran on the yes ({[a[:120] for a in agreed if 'running a script' in a]}), what it gave told to the model and not to the log",
+              bool(ran) and any("running a script" in a for a in agreed) and "Thanks / true" not in "".join(agreed))
         check(f"mesh: at the end two tabs, the closed one gone ({said[-13:][-1][:10]!r}{[s_[:200] for s_ in said if s_.count('Other page') == 1 and 'Thanks' in s_][:1]})",
               any(s_.count('"title":"Other page"') == 1 and "Thanks" in s_ for s_ in said))
+
+    # ---- meshtab: another tab brought up in the window, and the page read is that one's
+    # (2026-12-27: a way stays with the tab it was opened on, and the first was read again); and
+    # what is agreed to is done in the page it was asked about, though another is on show by then.
+    if want("meshtab"):
+        site = Site()
+        CTRL_T, CTRL_1 = "key:ctrl+20", "key:ctrl+2"
+        run("meshtab",
+            ["wait:12"] + talk("what is on this page", 8)
+            + ["window:Sign up test", "click:0.5,0.6", CTRL_T, "wait:1", f"type:{site.at}/other", ENTER, "wait:3", f"dump:{p('meshtab', 'other')}"]
+            + talk("and what is on this one", 8) + talk("give me its title by a script", 6)
+            + ["window:Other page", CTRL_1, "wait:2"] + talk("yes", 8) + ["window:Spati", f"dump:{p('meshtab', 'end')}"],
+            clients=(f"meshurl||{site.at}/form",),
+            script=[
+                lambda m: [call("read_page", window=window_of(m, "spatimesh"))], next_round(lambda m: [("text", "A form.")]),
+                lambda m: [call("read_page", window=window_of(m, "spatimesh"))], next_round(lambda m: [("text", "Another page.")]),
+                lambda m: [call("page_script", script="'titled ' + document.title", window=window_of(m, "spatimesh"))],
+                lambda m: [("text", "Here it is.")],
+            ])
+        site.stop()
+        r = results["meshtab"]
+        said = tool_answers("meshtab") + [""] * 3
+        check(f"meshtab: the page first on show was read ({said[0][:90]!r})", "Create your account" in said[0])
+        check(f"meshtab: the tab brought up was read next, not the first again ({said[1][:90]!r})", "Other page" in said[1] and "Create your account" not in said[1])
+        check(f"meshtab: the way to the first was let go of, once ({r['pal'].count('another tab is shown in the window')}, {r['room'].count('is given a way to window')} ways)", r["pal"].count("another tab is shown in the window") == 1)
+        ran = [m["content"] for q in r["requests"] for m in q.get("messages", []) if isinstance(m.get("content"), str) and "titled " in m["content"] and '"result"' in m["content"]]
+        check(f"meshtab: the script agreed to with the first tab on show again ran in the page it was asked about ({ran[:1]})", bool(ran) and "titled Other page" in ran[0])
 
     # ---- SpatiMesh worked by a page's elements, not by places on the screen.
     if want("meshclick"):
