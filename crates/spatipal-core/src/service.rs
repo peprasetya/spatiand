@@ -73,7 +73,15 @@ struct Link {
     voice_until: Option<Instant>,
     /// What it was last told of the other devices' voices (`Down::Elsewhere`).
     told_elsewhere: bool,
+    /// The reminders and reports it was sent to say and has not said it has said (`Up::Spoken`),
+    /// each with its number among [`Link::says`]: a device that goes with one has not given it
+    /// ([`State::give_again`]). Only of a device that tells what it has said.
+    unsaid: Vec<(u64, String)>,
 }
+
+/// How long a device that is out of reach is still on its link (`spatiand_stream`'s
+/// `IDLE_TIMEOUT_MS`), and a little more.
+const LINK_LASTS: Duration = Duration::from_secs(20);
 
 impl Link {
     /// Whether the device said it does `what` (`link::DEVICE_CAN`).
@@ -492,8 +500,12 @@ impl State {
             _ => None,
         };
         let said = spoken.is_some();
+        let notice = matches!(what, Down::Notice { .. });
         if let (Some(text), Some(l)) = (spoken, self.links.get_mut(&link)) {
             l.says += 1;
+            if notice && l.can("spoken") {
+                l.unsaid.push((l.says, text.clone()));
+            }
             let from = l.voice_until.filter(|until| *until > Instant::now()).unwrap_or_else(Instant::now);
             l.voice_until = Some(from + Duration::from_secs_f64(text.chars().count() as f64 / SPOKEN_LETTERS) + a_sentence_stalls());
         }
@@ -528,12 +540,37 @@ impl State {
     /// the buddy is, and with no device kept for them as a report is.
     fn let_notices_go(&mut self) {
         for (link, line) in std::mem::take(&mut self.notices) {
-            match Some(link).filter(|l| self.links.contains_key(l)).or_else(|| self.present()) {
+            match Some(link).filter(|l| self.links.contains_key(l)) {
                 Some(to) => self.tell_voice(to, Down::Notice { line }),
-                None => {
-                    let _ = store::wait_for_buddy(store::Waiting { kind: "report".into(), text: line, ..Default::default() });
+                None => self.give(line),
+            }
+        }
+    }
+
+    /// **A reminder or a report given where the buddy is** -- and with no device there, kept for them
+    /// as a report is.
+    fn give(&mut self, line: String) {
+        match self.present() {
+            Some(to) => self.tell_voice(to, Down::Notice { line }),
+            None => {
+                if let Err(why) = store::wait_for_buddy(store::Waiting { kind: "report".into(), text: line, ..Default::default() }) {
+                    log::warn!("pal: a reminder could not be kept for the buddy: {why}");
                 }
             }
+        }
+    }
+
+    /// **What a device that has gone was to say and did not is given again** (2026-12-27): one out
+    /// of the Wi-Fi's reach, or asleep, is on its link for 15 s more, and a reminder due in them was
+    /// sent there, marked said, and never heard. Not where its voice has had the time for it and
+    /// the link still held for [`LINK_LASTS`] after: it had it.
+    fn give_again(&mut self, gone: Link) {
+        if gone.voice_until.is_some_and(|until| Instant::now() > until + LINK_LASTS) {
+            return;
+        }
+        for (_, line) in gone.unsaid {
+            log::info!("pal: a reminder sent to {} was not said there: given again", gone.name);
+            self.give(line);
         }
     }
 
@@ -828,7 +865,7 @@ impl Service {
         let mut state = self.state.lock().unwrap();
         state.last_link += 1;
         let id = state.last_link;
-        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None, says: 0, spoken: 0, voice_until: None, told_elsewhere: false });
+        state.links.insert(id, Link { send: Box::new(send), name: String::new(), glasses: false, can: Vec::new(), utc_offset: None, says: 0, spoken: 0, voice_until: None, told_elsewhere: false, unsaid: Vec::new() });
         id
     }
 
@@ -854,11 +891,16 @@ impl Service {
         if state.active == Some(link) {
             state.active = None;
         }
-        // What of its turn waited for another's voice is nobody's now; a voice it waited for is done.
-        if state.held.as_ref().is_some_and(|h| h.link == link) {
-            state.held = None;
-        }
+        // What of its turn waited for another's voice is nobody's now -- but a reminder among it --;
+        // a voice it waited for is done.
+        let held = state.held.take_if(|h| h.link == link).map(|h| h.downs).unwrap_or_default();
         state.look_at_held();
+        state.give_again(gone);
+        for down in held {
+            if let Down::Notice { line } = down {
+                state.give(line);
+            }
+        }
         if state.answering.as_ref().is_some_and(|a| a.link == link) {
             // A routed turn whose router has not answered: it goes on where it was asked, with
             // nobody to ask it elsewhere -- finished and kept there, as any answer whose device
@@ -1213,6 +1255,7 @@ impl Service {
             Up::Spoken { says } => {
                 if let Some(l) = state.links.get_mut(&link) {
                     l.spoken = l.spoken.max(says);
+                    l.unsaid.retain(|(n, _)| *n > says);
                 }
                 state.look_at_held();
             }
@@ -1682,12 +1725,11 @@ impl Service {
             // A reminder said opens the conversation, and "ok thanks" after it is not a yes to
             // whatever was waiting for one.
             self.brain.let_go();
+            // (Marked said by now: with the device gone in this moment they are kept for the buddy.)
             let mut state = self.state.lock().unwrap();
-            if let Some(link) = state.present() {
-                for line in due {
-                    log::info!("{}", store::quoted(&line));
-                    state.tell_voice(link, Down::Notice { line });
-                }
+            for line in due {
+                log::info!("{}", store::quoted(&line));
+                state.give(line);
             }
         }
     }
@@ -3468,5 +3510,43 @@ mod tests {
             let line = deck.notice_within(Duration::from_secs(4));
             assert_eq!(line.as_deref(), Some("post: Two new letters."), "deleted {deleted}: {:?}", store::reminders());
         }
+    }
+
+    /// **A reminder told to a device that had gone is given again** (2026-12-27): a phone carried
+    /// out of the Wi-Fi's reach, or a Deck put to sleep, is on its link for 15 s more
+    /// (`spatiand_stream::transport::IDLE_TIMEOUT_MS`); a reminder due in them was sent there, marked
+    /// said, and never heard. A device that tells what it has said (`Up::Spoken`) and goes without
+    /// having said it: it is told at another, or waits for the buddy as a report does.
+    #[test]
+    fn a_reminder_sent_to_a_device_that_goes_without_saying_it_is_said_at_another_or_waits() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        let remind = |id: u64, text: &str| store::change_reminders(|all| all.push(store::Reminder { id, text: text.into(), due: store::now(), ..Default::default() })).unwrap();
+        // With another device there: said at that one.
+        let desk = Device::attach_telling(&service, "desk");
+        let phone = Device::attach_telling(&service, "phone");
+        service.heard(phone.link, Up::Here { glasses: true, utc_offset: None });
+        remind(71, "stretch");
+        assert_eq!(phone.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: stretch"));
+        service.detach(phone.link);
+        assert_eq!(desk.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: stretch"), "lost with the phone");
+        // Said there: it is not told again when that device goes.
+        service.heard(desk.link, Up::Spoken { says: 1 });
+        // With none: it waits for the buddy.
+        remind(72, "drink");
+        assert_eq!(desk.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: drink"));
+        service.detach(desk.link);
+        let waits: Vec<_> = store::waiting().into_iter().map(|w| (w.kind, w.text)).collect();
+        assert_eq!(waits, [("report".to_string(), "Reminder: drink".to_string())]);
+        // One that says it said it, and goes: nothing of it waits.
+        let _ = store::change_waiting(|all| all.clear());
+        let deck = Device::attach_telling(&service, "deck");
+        remind(73, "lunch");
+        assert_eq!(deck.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: lunch"));
+        service.heard(deck.link, Up::Spoken { says: 1 });
+        service.detach(deck.link);
+        assert!(store::waiting().is_empty(), "{:?}", store::waiting());
+        let _ = store::change_waiting(|all| all.clear());
     }
 }
