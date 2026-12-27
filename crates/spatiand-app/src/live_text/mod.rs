@@ -581,7 +581,9 @@ impl LiveText {
                 let (ox, oy) = (start.0 - top_start.0, start.1 - top_start.1);
                 let off = ox.hypot(oy).max(1e-3);
                 let (ox, oy) = (ox / off * 3.5, oy / off * 3.5);
-                let n = (long / 7.0).floor().max(1.0) as usize;
+                // (No more than cross any window: a word the reader put nowhere in the picture, a
+                // thousand million pixels long, was dotted for as long.)
+                let n = (long / 7.0).floor().max(1.0).min(2000.0) as usize;
                 for k in 0..=n {
                     let t = k as f32 / n as f32;
                     let (x, y) = (start.0 + dx * t + ox, start.1 + dy * t + oy);
@@ -831,6 +833,23 @@ mod tests {
         assert!(told.starts_with(HEADING));
         assert!(told.ends_with("hello world\nsecond line\n\nthird"));
         assert_eq!(LiveText::new().described(), None);
+    }
+
+    /// A reader's answer that is wrong -- a word unsure, and longer than any picture -- is drawn and
+    /// done with: its dots were drawn one by one to its end, and the window stood still.
+    #[test]
+    fn a_word_put_far_out_of_the_picture_is_drawn_in_a_moment() {
+        let Some((gl, mut p)) = Gl::new().ok().and_then(|gl| Painter::new(&gl).ok().map(|p| (gl, p))) else {
+            eprintln!("no GL on this machine: not tried");
+            return;
+        };
+        let line = ocr::Line { text: "far".into(), polygon: vec![[0.0, 0.0], [1e12, 0.0], [1e12, 20.0], [0.0, 20.0]], confidence: 0.2, ..Default::default() };
+        let mut live = LiveText::new();
+        live.set_text(Some(ReadText::of(&ocr::Answer { image: ocr::Size { width: 400, height: 300 }, blocks: vec![ocr::Block { lines: vec![line], ..Default::default() }], ..Default::default() })));
+        p.begin(&gl, (400, 300), 1.0, theme::ground());
+        let started = Instant::now();
+        live.draw(&mut p, &gl);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
