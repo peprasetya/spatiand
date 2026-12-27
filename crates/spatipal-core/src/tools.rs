@@ -806,7 +806,7 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
             }
             // When, and every time it comes again by the day, by the buddy's clock (`crate::time`).
             let zone = room.clock.zone();
-            let due = due(get("in_minutes").as_f64(), get("at").as_str(), store::now(), zone);
+            let due = due(get("in_minutes").as_f64(), get("at").as_str(), store::now(), zone).map(|due| store::first_time(due, &repeat, zone));
             match due {
                 Some(due) if !text.is_empty() => {
                     let added = store::change_reminders(|all| {

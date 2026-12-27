@@ -3376,4 +3376,32 @@ mod tests {
         assert!(new.id > 41);
         old.forget();
     }
+
+    /// **A weekday reminder's first time is a weekday** (2026-12-27): set on a Friday evening or at
+    /// the weekend for "7 o'clock, weekdays", it was said first on the Saturday.
+    #[test]
+    fn a_weekday_reminder_set_for_a_weekend_day_begins_on_the_monday() {
+        let _rig = Rig::start("host");
+        let (ask, _asks) = channel();
+        let room = Room { ask, wake: Arc::new(|| {}), clock: Default::default() };
+        room.clock.set(crate::time::Zone::Offset(420));
+        let zone = room.clock.zone();
+        // The next Saturday, and the Tuesday after it, by the buddy's clock.
+        let saturday = (1..=7).map(|d| store::now() + d * 86_400).find(|at| crate::time::weekday(*at, zone) == 6).unwrap();
+        let date = |at: u64| crate::time::now_line(at, zone).split(' ').nth(1).unwrap().to_string();
+        let set = |name: &str, date: &str, repeat: &str| {
+            let arguments = json!({"at": format!("{date} 07:00"), "repeat": repeat, "text": "stand up", "what": "Read me the news."}).to_string();
+            crate::tools::run(&spatiand_voice::chat::ToolCall { id: "1".into(), name: name.into(), arguments }, &room);
+            let set = store::reminders().into_iter().max_by_key(|r| r.id).unwrap();
+            let line = crate::time::now_line(set.due, zone);
+            line.split(' ').take(3).collect::<Vec<_>>().join(" ")
+        };
+        let monday = format!("Monday {} 07:00", date(saturday + 2 * 86_400));
+        assert_eq!(set("set_reminder", &date(saturday), "weekdays"), monday);
+        assert_eq!(set("do_later", &date(saturday + 86_400), "every weekday"), monday);
+        // On a weekday it is that day; a daily one, or one for once, begins when it was set for.
+        assert_eq!(set("set_reminder", &date(saturday + 3 * 86_400), "weekdays"), format!("Tuesday {} 07:00", date(saturday + 3 * 86_400)));
+        assert_eq!(set("set_reminder", &date(saturday), "daily"), format!("Saturday {} 07:00", date(saturday)));
+        assert_eq!(set("set_reminder", &date(saturday), ""), format!("Saturday {} 07:00", date(saturday)));
+    }
 }

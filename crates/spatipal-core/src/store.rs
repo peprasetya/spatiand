@@ -813,6 +813,20 @@ fn come_again(r: &mut Reminder, at: u64, now: u64, zone: crate::time::Zone) {
     }
 }
 
+/// **The first time of something set for `due` that comes again by `rule`**: `due` -- but of the
+/// weekdays the first at that hour that is one by the buddy's clock `zone`. ("7 o'clock, weekdays"
+/// said on a Friday evening was first said on the Saturday, 2026-12-27.)
+pub fn first_time(due: u64, rule: &str, zone: crate::time::Zone) -> u64 {
+    let rule = rule.trim().to_lowercase();
+    if (rule == "weekdays" || rule == "every weekday") && matches!(crate::time::weekday(due, zone), 0 | 6) {
+        // (At that hour of that day: summer time begins and ends on a Sunday.)
+        let next = next_time(due, &rule, due, zone).unwrap_or(due);
+        let changed = crate::time::offset_at(due, zone) as i64 - crate::time::offset_at(next, zone) as i64;
+        return (next as i64 + changed * 60).max(0) as u64;
+    }
+    due
+}
+
 /// The next time after `now` of something due at `due` that repeats by `rule`, the weekdays by the
 /// buddy's clock `zone`; `None` if it does not repeat.
 pub fn next_time(due: u64, rule: &str, now: u64, zone: crate::time::Zone) -> Option<u64> {
