@@ -582,7 +582,11 @@ fn here_as_asked(with: &Value, name: &str, args: Value, home: &Path, own: &Path,
             json!({"content": out})
         }
         "write_file" => {
-            let text = get("text");
+            // (Left out is not empty: a call held to no schema gave only the path, and the file was
+            // written over with nothing.)
+            let Some(text) = args.get("text").and_then(Value::as_str) else {
+                return json!({"error": "say what to write: all of it, in text. Nothing was written"});
+            };
             if text.chars().count() > WRITTEN {
                 return json!({"error": format!("that is more than {WRITTEN} characters: too much to write at once")});
             }
@@ -593,13 +597,16 @@ fn here_as_asked(with: &Value, name: &str, args: Value, home: &Path, own: &Path,
             if waits(&path) {
                 return json!({"held": format!("{} {}", if over { "writing over" } else { "writing" }, asked(&path, home))});
             }
-            match write(&path, &text) {
+            match write(&path, text) {
                 Ok(()) => json!({"content": format!("Written: {shown}."), "did": format!("{} {shown}", if over { "wrote over" } else { "wrote" })}),
                 Err(why) => wrong(why),
             }
         }
         "edit_file" => {
-            let (old, new) = (get("old"), get("new"));
+            let old = get("old");
+            let Some(new) = args.get("new").and_then(Value::as_str) else {
+                return json!({"error": "say what old becomes, in new (empty to cut it out). Nothing was changed"});
+            };
             let text = match text_of(&path) {
                 Ok(text) => text,
                 Err(why) => return wrong(why),
@@ -1762,6 +1769,28 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         let answer = ask(&home, "keep_photo", json!({"name": "base", "path": "new.png"}), true);
         assert!(answer["error"].is_string(), "{answer}");
         assert_eq!(std::fs::read(photos.join("base.jpg")).ok().as_deref(), Some(&b"\xff\xd8-the-old-one"[..]), "the old photo is gone");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// **A call that leaves out the text empties no file** (2026-12-27): a model's call written as
+    /// text is held to no schema, and `write_file` with only a path -- or its words under another
+    /// key -- wrote nothing over the buddy's file, with no question; `edit_file` with no `new` cut
+    /// out what it named. It is asked for; a text given as empty is empty.
+    #[test]
+    fn a_file_is_not_emptied_by_a_call_that_leaves_out_its_text() {
+        let home = home_of("untold");
+        std::fs::write(home.join("novel.md"), "Chapter one.\n").unwrap();
+        for args in [json!({"path": "novel.md"}), json!({"path": "novel.md", "content": "Chapter two."}), json!({"path": "novel.md", "text": null}), json!({"path": "novel.md", "text": ["Chapter two."]})] {
+            let answer = ask(&home, "write_file", args.clone(), false);
+            assert!(answer["error"].as_str().is_some_and(|e| e.contains("text")), "{args}: {answer}");
+        }
+        assert!(ask(&home, "edit_file", json!({"path": "novel.md", "old": "Chapter one."}), false)["error"].as_str().is_some_and(|e| e.contains("new")));
+        assert_eq!(std::fs::read_to_string(home.join("novel.md")).unwrap(), "Chapter one.\n");
+        // Said to be empty, it is.
+        assert!(ask(&home, "edit_file", json!({"path": "novel.md", "old": " one", "new": ""}), false)["did"].is_string());
+        assert_eq!(std::fs::read_to_string(home.join("novel.md")).unwrap(), "Chapter.\n");
+        assert!(ask(&home, "write_file", json!({"path": "novel.md", "text": ""}), false)["did"].is_string());
+        assert_eq!(std::fs::read_to_string(home.join("novel.md")).unwrap(), "");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

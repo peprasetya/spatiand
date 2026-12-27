@@ -453,6 +453,17 @@ fn run_in(memory: &Memory, call: &ToolCall) -> Option<Done> {
     }
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let get = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    // What a call left out is not empty (a small model writes one as text at times, held to no
+    // schema): a note whose text was left out was forgotten.
+    let must = match call.name.as_str() {
+        "memory_write" => Some("text"),
+        "memory_edit" => Some("new"),
+        "buddy_name" => Some("name"),
+        _ => None,
+    };
+    if let Some(key) = must.filter(|key| args.get(key).and_then(Value::as_str).is_none()) {
+        return Some(done(format!("Give {key} too: nothing was changed."), None));
+    }
     let kept = |change: Result<Change, String>, said: &dyn Fn(&Change) -> String| match change {
         Ok(change) => {
             log::info!("memory: {} ({} in the log)", if change.what == "name" { "the buddy's name kept".to_string() } else { format!("{} a note", change.what) }, change.id);
@@ -610,5 +621,24 @@ mod tests {
         assert_eq!(m.buddy().as_deref(), Some("Sam"));
         // Another pal knows none of it.
         assert!(other.list().is_empty() && other.buddy().is_none());
+    }
+
+    /// **A call that leaves out what a note says forgets none** (2026-12-27), as with a file
+    /// (`crate::files`): only a text said to be empty does.
+    #[test]
+    fn a_note_is_not_forgotten_by_a_call_that_leaves_out_its_text() {
+        let call = |name: &str, arguments: Value| ToolCall { id: "1".into(), name: name.into(), arguments: arguments.to_string() };
+        let m = memory("untold");
+        m.write("tea", "their tea", "Jasmine.").unwrap();
+        for (name, args) in [("memory_write", json!({"name": "tea", "about": "their tea, in the morning"})), ("memory_write", json!({"name": "tea", "text": null})), ("memory_edit", json!({"name": "tea", "old": "Jasmine."}))] {
+            let done = run_in(&m, &call(name, args.clone())).unwrap();
+            assert!(done.did.is_none(), "{name} {args}: {}", done.content);
+        }
+        assert_eq!(m.read("tea").as_deref(), Some("Jasmine.\n"));
+        assert_eq!(run_in(&m, &call("memory_write", json!({"name": "tea", "text": ""}))).unwrap().content, "Note \"tea\" is forgotten.");
+        // The buddy's name likewise.
+        m.call_buddy("Sam").unwrap();
+        assert!(run_in(&m, &call("buddy_name", json!({}))).unwrap().did.is_none());
+        assert_eq!(m.buddy().as_deref(), Some("Sam"));
     }
 }
