@@ -83,14 +83,22 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
   browser (`oauth`), and the service's *own application* (`client`: its ID, its secret, what it
   may ask for; below). A host that has the setup and no sign-in says the service is not
   answering and why; the buddy signs in on that host too. A token or a secret is in no log, no
-  request to a model, and not in the setup.
+  request to a model, and not in the setup. **Each is for the address, or the command, it was
+  made for** (`made_for`, 2026-12-27): a service removed on another host and added again at
+  another address is not sent this host's token of the old one, and the sign-in of a service that
+  is no more in the setup goes from every host at its next look. Nor is a service that says it is
+  somewhere else now (a 3xx) followed there: the settings say where it says it is.
 - **Opened** when the host starts, when the settings change something, and when a turn or an
   open settings page finds the setup other than what is open (another host changed it): on a
   thread of its own, never in a turn, and with no timer. A call that gets no answer -- none in
   time, the service not reached, its program stopped -- closes the service; it is opened again
   at the next of those. One the service refuses, or answers with a status of its own (a 500, a
   429), leaves it open: closed, its tools were gone from the next turn's request, and the
-  server's cache of the request with them (until the review of 444043b9).
+  server's cache of the request with them (until the review of 444043b9). Since 2026-12-27: one
+  that did not open is tried again at a turn or a look at the settings a minute or more later;
+  what is changed while they are being opened is looked at once more after; a service that has
+  forgotten its session (a 404, or a 400) is greeted again and the call asked once more; and a
+  change answered 500, 502 or 504 is told as one that may have been made.
 - **In SpatiPal's settings**, under *Services*: *Add a service* (its name, then its address or
   the command that starts it), and for each one its state (on with how many tools, off, or why
   it is not answering), *Ask before it changes anything*, its *Sign-in, kept on the host*
@@ -134,7 +142,8 @@ host; the setup syncs between hosts." `spatipal-core/src/mcp.rs`.
     is good once and for nothing without the proof key, which never leaves the host.
   - A token that runs out is renewed with its refresh token -- and the secret of the
     application it was made with, as that has it now -- when the services are next brought up
-    to date (a turn, the settings opened): no timer.
+    to date (a turn, the settings opened), and before a call that comes sooner; one refused
+    (401) before its time is renewed then, and the call asked once more (2026-12-27): no timer.
   - **A sign-in that is over** is not shown as good (2026-12-22): one whose renewal the
     service *refused* (a 4xx, not 408 or 429: `oauth.ended`), or that has run out with nothing
     to renew it (no refresh token, or one the service said had run out). It is not tried
@@ -665,7 +674,12 @@ room". `spatipal-core/src/make.rs`.
   (`{"do": "make"}`, as for a file); the device's window speaks to hemera itself, as it does
   for sound, and keeps what comes in `~/Pictures/SpatiPal`, `~/Videos/SpatiPal` or
   `~/Documents/SpatiPal` (on the phone, its shared storage), named from the first words asked
-  and the time.
+  and the time; over nothing that is there, and there only when it is whole (2026-12-27).
+- **A job is looked for until hemera answers** (2026-12-27): with hemera not reached -- the
+  Wi-Fi gone for a moment, hemera started again -- its state, and then the thing itself, is
+  asked for again every five seconds for a quarter of an hour; what hemera says of the job ends
+  it. A job is forgotten when the program that asked for it ends (SpatiPal closed, the host
+  started again): its id is kept nowhere.
 - **With nobody at a device** -- a scheduled task the host does by itself -- **the host
   makes it and keeps it**, in its own `~/.config/spatiand/local/spatipal-made` (this
   machine's alone: `local/` is sent nowhere), its kind in its name. When a device says hello,
@@ -1969,6 +1983,12 @@ bar goes with the last.
 | `open_page` | an address in a new tab or window; or in a window's own page; reload, back, forward | in the page itself, reload, back, forward: always; a new tab or window: when the turn has read a window's words or picture (the address could be their doing, and carry away what was read) |
 | `page_script` (larger model) | JavaScript run in the page | always, the script shown |
 | `page_command` (larger model) | any DevTools method | everything that is not a question by its name (`get...`, `query...`, `describe...`, `enable`) |
+
+**Which page** (2026-12-27): with the wide access a way stays with the tab it was opened on, so each
+tool first asks the page whether it is on show (`document.visibilityState`) and lets go of the way
+where it is not (`page::on_show`; until SpatiMesh's own `page.cc` ends such a way in both accesses,
+as it does in the narrow one). What waits for a yes is for the page it was asked about, by its
+document and its address up to its path (`page::Which`), and is not done in another.
 
 What waits is held by SpatiPal, not by the model, and shown in the bar with Yes and No as closing a
 window and Enter in a terminal are (`tools::Held`, kind `Page`; the tab closed is kind `Close`): "submitting the form
