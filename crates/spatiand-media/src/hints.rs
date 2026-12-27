@@ -205,12 +205,34 @@ fn packing_of(name: &Name) -> Option<Packing> {
 /// `tokens` are the words, split on anything that is not a letter or digit, which is what
 /// makes `hsbs` and `half-sbs` and `Half.SBS` the same question. `numbers` are the digit
 /// runs *inside* those words, so `180x180` offers up 180 while `1080p` does not offer up
-/// 180 - the trap that makes a naive search for "180" useless on release names.
+/// 180 - the trap that makes a naive search for "180" useless on release names - less those
+/// that say what they are ([`angles`]).
 struct Name {
     normalised: String,
     tokens: Vec<String>,
     numbers: Vec<u32>,
     spatial: bool,
+}
+
+/// The numbers in a word that may be how much of a sphere the picture covers: not a height
+/// (`360p`, `640x360`), a rate (`180fps`) or an episode's or a season's number (`s01e180`, `ep360`).
+fn angles(token: &str) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut rest = token;
+    // The number before an "x", which the one after it goes with: `360x180`.
+    let mut across: Option<u32> = None;
+    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+        let letters = &rest[..at];
+        let digits = &rest[at..];
+        let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+        let (number, after) = (digits[..end].parse::<u32>().ok(), &digits[end..]);
+        let counted = matches!(letters, "e" | "ep" | "episode") || letters == "s" && after.starts_with('e');
+        let measured = matches!(after, "p" | "i" | "fps") || letters == "x" && across.is_some_and(|across| across != 180 && across != 360);
+        found.extend(number.filter(|_| !counted && !measured));
+        across = number;
+        rest = after;
+    }
+    found
 }
 
 impl Name {
@@ -238,25 +260,7 @@ impl Name {
             .map(str::to_string)
             .collect();
 
-        let mut numbers = Vec::new();
-        for token in &tokens {
-            let mut run = String::new();
-            for ch in token.chars() {
-                if ch.is_ascii_digit() {
-                    run.push(ch);
-                } else if !run.is_empty() {
-                    if let Ok(value) = run.parse() {
-                        numbers.push(value);
-                    }
-                    run.clear();
-                }
-            }
-            if !run.is_empty() {
-                if let Ok(value) = run.parse() {
-                    numbers.push(value);
-                }
-            }
-        }
+        let numbers = tokens.iter().flat_map(|token| angles(token)).collect();
 
         let mut name = Self {
             normalised,
@@ -334,6 +338,18 @@ mod tests {
         assert_eq!(Projection::Flat, shape("Doc.3840x2160.mp4").projection);
         assert_eq!(StereoLayout::Mono, shape("Toi ou Moi (2019).mp4").stereo);
         assert_eq!(StereoLayout::Mono, shape("Spy Kids 3D.mp4").stereo);
+    }
+
+    /// 360 and 180 are a picture's height and an episode's number oftener than a sphere: a small
+    /// film, or the 180th of a long series, was wrapped round the room.
+    #[test]
+    fn a_height_and_an_episodes_number_are_not_a_sphere() {
+        for name in ["Film.360p.mp4", "Talk [360p].mp4", "clip 640x360.mp4", "clip_320x180.mp4", "Clip 180fps.mp4", "One.Piece.S01E180.1080p.mkv", "Show S180E02.mkv", "Naruto Ep360.mkv", "Naruto E180 [1080p].mkv"] {
+            assert_eq!(VideoLayout::FLAT_MONO, sized(name, 1920, 1080), "misread {name}");
+        }
+        for name in ["beach360.mp4", "mono360_8k.mp4", "360x180.mp4", "surf_180x180_3dh.mp4", "Trip 360.mp4", "360TB.mp4", "Dive_VR360.mp4"] {
+            assert_ne!(Projection::Flat, shape(name).projection, "{name}");
+        }
     }
 
     #[test]
