@@ -627,9 +627,13 @@ fn answered(reply: Result<ureq::http::Response<ureq::Body>, ureq::Error>, base: 
 /// headers and its body, to be read as it comes (it may be a stream of events). A status of
 /// 4xx or 5xx is an answer here. For a service spoken to over HTTP (SpatiPal's, MCP), on the
 /// workspace's one HTTP client.
+///
+/// **An answer that points elsewhere (3xx) is an answer too, not followed** (2026-12-27): of these
+/// headers the client keeps back `Authorization` alone, so a key of another name went to whatever
+/// address the answer named; and what was asked never did, a followed POST being a GET with no body.
 #[allow(clippy::type_complexity)]
 pub fn post_to(url: &str, headers: &[(String, String)], body: &[u8], timeout: Duration) -> Result<(u16, Vec<(String, String)>, Box<dyn std::io::Read + Send + Sync>), String> {
-    let mut asked = agent(0).post(url);
+    let mut asked = agent(0).post(url).config().max_redirects(0).build();
     for (name, value) in headers {
         asked = asked.header(name.as_str(), value.as_str());
     }

@@ -658,6 +658,8 @@ impl Open {
             }
             // (Also what a session the service has ended is answered: opened again, it has a new one.)
             404 => return Err("nothing answers at its address".into()),
+            // It points elsewhere: not followed (`post_to`), and the buddy is told where.
+            300..=399 => return Err(Failed::Status(format!("it answered {status}{}", header("location").map(|to| format!(": it says it is at {} now", one_line(&to, 160))).unwrap_or_default()))),
             // **It is there, and did not do it** (the review of 444043b9): busy, a fault of its
             // own, a question it would not take. Closed for it, its tools were gone from the next
             // turn's request, and back in the one after -- the server's cache of it lost twice.
@@ -2426,6 +2428,42 @@ for line in sys.stdin:
         refresh();
         assert_eq!(sent.lock().unwrap().last().map(String::as_str), Some("Bearer made-up-older"));
         change(&Change::Remove { name: "mail".into() }).unwrap();
+        refresh();
+    }
+
+    /// **A service's token goes to its address and nowhere else** (2026-12-27): a service that
+    /// answered "it is there now" (302) was followed, and what it is signed in to with -- a header
+    /// that is not `Authorization`, which alone the HTTP client keeps back -- was sent to the other
+    /// address.
+    #[test]
+    fn a_key_is_not_sent_where_a_service_points() {
+        let _one = files();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let elsewhere = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let heard = Arc::new(Mutex::new(String::new()));
+        let h = heard.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    h.lock().unwrap().push_str(&line);
+                }
+                let _ = stream.write_all(http("200 OK", "{}").as_bytes());
+            }
+        });
+        let at = answering(format!("HTTP/1.1 302 Found\r\nLocation: {elsewhere}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        change(&Change::Add { line: format!("moved {at}/mcp") }).unwrap();
+        change(&Change::SignIn { name: "moved".into(), secret: "X-Api-Key: made-up-key".into() }).unwrap();
+        refresh();
+        assert!(!heard.lock().unwrap().contains("made-up-key"), "{}", heard.lock().unwrap());
+        let trouble = shown()[0].trouble.clone();
+        assert!(trouble.contains("302") && trouble.contains(&elsewhere), "the buddy is told where it says it is: {trouble}");
+        change(&Change::Remove { name: "moved".into() }).unwrap();
         refresh();
     }
 }
