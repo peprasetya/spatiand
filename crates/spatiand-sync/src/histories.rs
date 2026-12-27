@@ -783,7 +783,6 @@ fn root() -> Option<Dir> {
     })
 }
 
-#[allow(dead_code)]
 /// A history kept, with side links: what went wrong with it, once.
 fn replay(links: &[(usize, usize, bool)], in_turn: bool, steps: &[Step]) {
     let Some(root) = root() else {
@@ -796,6 +795,18 @@ fn replay(links: &[(usize, usize, bool)], in_turn: bool, steps: &[Step]) {
             panic!("{wrong} (a disk that says when a file was made: {says_when_made})");
         }
     }
+}
+
+/// The links of three ends, the second a host that the others are linked with: a glasses' session and a side link.
+const STAR: [(usize, usize, bool); 2] = [(0, 1, true), (2, 1, false)];
+
+/// **An empty file is as old at each end that it comes to**: said a millisecond older than it is, and written with the time said, it was
+/// a millisecond older at each end that it went through. Put back after its deletion, at the third it was as old as that, and
+/// two ends told each other of it and of its deletion for ever; emptied after a version from a clock ahead, it was the older.
+#[test]
+fn an_empty_file_is_no_older_at_the_third_end() {
+    replay(&STAR, true, &[Write { at: 1, file: 3, what: Empty, beside: true }, Delete { at: 0, file: 3 }, PutBack { at: 0, file: 3, copy: false }]);
+    replay(&STAR, true, &[Clock { at: 2, off: 86400000 }, Write { at: 2, file: 4, what: New, beside: true }, Write { at: 0, file: 4, what: Empty, beside: true }]);
 }
 
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)

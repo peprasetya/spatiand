@@ -1156,6 +1156,8 @@ impl Sync {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 let scratch = self.scratch(&full, "new");
+                // (An empty one is said a millisecond older than it is ([`said_ms`]): what is said of it here is to be what was said there.)
+                let (holds, its) = (incoming.hash, modified_ms.saturating_add(u64::from(bytes.is_empty())));
                 let written = std::fs::write(&scratch, &bytes).and_then(|_| {
                     #[cfg(unix)]
                     {
@@ -1164,7 +1166,7 @@ impl Sync {
                     }
                     // The other end's time, so that it is the same version here.
                     let file = std::fs::OpenOptions::new().write(true).open(&scratch)?;
-                    file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(modified_ms))?;
+                    file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(its))?;
                     // (On the disk before it has its name, as in `take_part`.)
                     file.sync_all()?;
                     drop(file);
@@ -1173,9 +1175,9 @@ impl Sync {
                 match written {
                     Ok(()) => {
                         log::info!("settings: took {path} from the other end");
-                        self.agreed.push(ConfigFile { path: path.clone(), modified_ms: said_ms(modified_ms, hash(&bytes)), hash: hash(&bytes), deleted: false });
+                        self.agreed.push(incoming);
                         // Known by what it holds already: not read again to be hashed.
-                        self.hashes.insert(path.clone(), (bytes.len() as u64, modified_ms, hash(&bytes)));
+                        self.hashes.insert(path.clone(), (bytes.len() as u64, its, holds));
                         self.state.deleted.remove(&path);
                         self.state.known.insert(path);
                         self.save_state();
