@@ -594,26 +594,10 @@ pub fn resize(
     let moved_x = width - start.width;
     let moved_y = height - start_height;
 
-    // Half the growth, towards the edge being dragged. `+u` is rightwards and `+v` downwards,
-    // and both are a negative rotation: yaw is positive to the left, pitch positive upwards.
-    let shift_right = match edge {
-        Edge::Left | Edge::BottomLeft => -moved_x * 0.5,
-        Edge::Right | Edge::BottomRight => moved_x * 0.5,
-        Edge::Bottom => 0.0,
-    };
-    let shift_down = match edge {
-        Edge::Bottom | Edge::BottomLeft | Edge::BottomRight => moved_y * 0.5,
-        _ => 0.0,
-    };
+    let (yaw, pitch) = opposite_kept(edge, start, moved_x, moved_y);
 
     Resized {
-        placement: crate::window::Placement {
-            yaw: start.yaw - shift_right / start.radius,
-            pitch: crate::window::clamp_pitch(start.pitch - shift_down / start.radius),
-            radius: start.radius,
-            width,
-            ..*start
-        },
+        placement: crate::window::Placement { yaw, pitch, radius: start.radius, width, ..*start },
         // Whole pairs of pixels (the bounds are even): a host makes every size it is asked even,
         // its encoder working in pairs, and answered three asks in four with a size of its own a
         // pixel less -- not the size asked on the way that its picture was, which the room keeps
@@ -624,6 +608,41 @@ pub fn resize(
         ),
     }
 }
+
+/// Where the middle of a window at `start` is once it has grown by this much, metres across and
+/// up, with the edge opposite the one it is pulled by where it was: half the growth, towards the
+/// edge pulled. `+u` is rightwards and `+v` downwards, and both are a negative rotation: yaw is
+/// positive to the left, pitch positive upwards.
+fn opposite_kept(edge: Edge, start: &crate::window::Placement, across: f64, up: f64) -> (f64, f64) {
+    let right = match edge {
+        Edge::Left | Edge::BottomLeft => -across * 0.5,
+        Edge::Right | Edge::BottomRight => across * 0.5,
+        Edge::Bottom => 0.0,
+    };
+    let down = match edge {
+        Edge::Bottom | Edge::BottomLeft | Edge::BottomRight => up * 0.5,
+        _ => 0.0,
+    };
+    (start.yaw - right / start.radius, crate::window::clamp_pitch(start.pitch - down / start.radius))
+}
+
+/// A window pulled by an edge, or that was a moment ago: see [`PointerState::hold_edge`].
+#[derive(Debug, Clone)]
+struct EdgeHeld {
+    window: smithay::desktop::Window,
+    edge: Edge,
+    start: crate::window::Placement,
+    /// How large it was in the room as it was taken hold of.
+    from: (f64, f64),
+    /// Since when it is let go of.
+    let_go: Option<std::time::Instant>,
+    /// [`crate::window::WindowLayout::times_put`] when it was last seen held.
+    put: u64,
+}
+
+/// How long after an edge is let go of a size asked on the way may still come: the application's
+/// next frame or two, a host's over a slow link, the Mac's own window, resized once at the end.
+const EDGE_ANSWERED_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What the buddy is doing with a window.
 #[derive(Debug, Clone, PartialEq)]
@@ -804,6 +823,8 @@ pub struct PointerState {
     /// window's own menu, as its `⋯` does (`crate::window_menu`). The bar is the room's, so
     /// no application is told of the press.
     pub bar_secondary: Option<smithay::desktop::Window>,
+    /// The window pulled by an edge, or just let go of. See [`Self::hold_edge`].
+    edge_held: Option<EdgeHeld>,
     /// Buttons currently held, so a release is only sent for something that was pressed.
     held: Vec<u32>,
     /// What the first of them went down on, while any is held. See [`Self::held_by_room`].
@@ -1865,6 +1886,41 @@ impl PointerState {
         }
         self.hold.released();
         self.drag = None;
+    }
+
+    /// **A window pulled by an edge keeps the opposite one where it is**, as large as its
+    /// application has made it: each frame, after the windows' sizes are taken from what they
+    /// drew ([`crate::window::apply_resize_anchors`]) and before they are drawn.
+    ///
+    /// The pull only asks for a size (`Spatiand::request_size`). The window used to be moved by
+    /// half of what was asked as if it had been given, and one that would not be that size -- a
+    /// dialog of a fixed size, a browser at its narrowest -- slid sideways, its size as it was, for
+    /// as long as it was pulled.
+    pub fn hold_edge(&mut self, state: &mut Spatiand) {
+        if let Some(Drag::Resize { window, edge, start_placement, .. }) = self.drag.as_ref() {
+            let same = self.edge_held.as_ref().is_some_and(|held| held.let_go.is_none() && held.window == *window && held.edge == *edge && held.start == *start_placement);
+            if !same {
+                self.edge_held = state.layout.size_of(window).map(|from| EdgeHeld { window: window.clone(), edge: *edge, start: *start_placement, from, let_go: None, put: 0 });
+            }
+        }
+        let pulled = matches!(self.drag, Some(Drag::Resize { .. }));
+        let Some(held) = self.edge_held.as_mut() else { return };
+        if pulled {
+            held.put = state.layout.times_put();
+        } else {
+            // Let go of, and put somewhere since: that is where it is.
+            let since = *held.let_go.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() > EDGE_ANSWERED_WITHIN || held.put != state.layout.times_put() {
+                self.edge_held = None;
+                return;
+            }
+        }
+        let Some(now) = state.layout.size_of(&held.window) else {
+            self.edge_held = None;
+            return;
+        };
+        let (yaw, pitch) = opposite_kept(held.edge, &held.start, now.0 - held.from.0, now.1 - held.from.1);
+        state.layout.turn_to(&held.window, yaw, pitch);
     }
 
     pub fn is_dragging(&self) -> bool {

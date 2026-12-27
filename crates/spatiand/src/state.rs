@@ -4006,4 +4006,84 @@ mod client_tests {
             assert!(has_keyboard(&typing.seen), "taken from the window typed into (holder put away: {put_away}); the holder has it: {}", has_keyboard(&holder.seen));
         }
     }
+
+    /// A window 400 by 300, taken hold of by its right edge, and the ray at so far from there.
+    fn pulled_by_its_right_edge(room: &mut Room) -> (Client, wl_surface::WlSurface, smithay::desktop::Window, crate::pointer::PointerState, impl Fn(f64) -> spatiand_render::ray::Ray, Box<dyn std::any::Any>) {
+        use crate::pointer::{Drag, Edge, PointerState};
+        let mut client = Client::new(room);
+        let (surface, xdg, toplevel, window) = shown_window(room, &mut client, 6);
+        client.draw_sized(&surface, 400, 300);
+        turn(room, &mut client);
+        crate::window::apply_resize_anchors(&mut room.state);
+        let start = room.state.layout.get(&window).unwrap();
+        let edge_at = start.yaw - start.width * 0.5 / start.radius;
+        let ray = move |by: f64| {
+            let yaw = edge_at - by;
+            spatiand_render::ray::Ray { origin: glam::DVec3::ZERO, direction: glam::DVec3::new(yaw.cos(), yaw.sin(), 0.0) }
+        };
+        let start_quad = crate::pointer::quad_of((400, 300), &start);
+        let hit = spatiand_render::ray::intersect_plane(&ray(0.0), &start_quad).unwrap();
+        let mut pointers = PointerState::default();
+        pointers.drag = Some(Drag::Resize { window: window.clone(), edge: Edge::Right, start_quad, start_u: hit.u, start_v: hit.v, start_placement: start, start_pixels: (400, 300) });
+        (client, surface, window, pointers, ray, Box::new((xdg, toplevel)))
+    }
+
+    /// What a frame of the room's loop does with a pull: the size asked, the window's answer (the
+    /// one asked, or its own), and where it is then. What was asked.
+    fn pull(room: &mut Room, client: &mut Client, surface: &wl_surface::WlSurface, pointers: &mut crate::pointer::PointerState, to: Option<spatiand_render::ray::Ray>, own: Option<(i32, i32)>) -> (i32, i32) {
+        let mut asked = own.unwrap_or_default();
+        if let (Some(ray), Some(drag)) = (to, pointers.drag.clone()) {
+            let out = drag.resized(&ray).unwrap();
+            asked = (out.pixels.0 as i32, out.pixels.1 as i32);
+            let crate::pointer::Drag::Resize { window, .. } = &drag else { unreachable!() };
+            room.state.request_size(window, asked.into());
+        }
+        turn(room, client);
+        let drawn = own.unwrap_or(asked);
+        client.draw_sized(surface, drawn.0, drawn.1);
+        turn(room, client);
+        crate::window::apply_resize_anchors(&mut room.state);
+        pointers.hold_edge(&mut room.state);
+        asked
+    }
+
+    #[test]
+    fn a_window_of_a_fixed_size_pulled_by_its_edge_stays_where_it_is() {
+        let mut room = room();
+        let (mut client, surface, window, mut pointers, ray, _held) = pulled_by_its_right_edge(&mut room);
+        let start = room.state.layout.get(&window).unwrap();
+        for step in 0..10 {
+            pull(&mut room, &mut client, &surface, &mut pointers, Some(ray(step as f64 * 0.01)), Some((400, 300)));
+        }
+        let now = room.state.layout.get(&window).unwrap();
+        assert!((now.width - start.width).abs() < 1e-9);
+        assert!((now.yaw - start.yaw).abs() < 1e-6, "slid by {:.1} degrees, its size as it was", (now.yaw - start.yaw).to_degrees());
+    }
+
+    #[test]
+    fn a_window_pulled_wider_keeps_its_other_edge_also_as_its_last_answer_comes_late() {
+        let mut room = room();
+        let (mut client, surface, window, mut pointers, ray, _held) = pulled_by_its_right_edge(&mut room);
+        let left = |room: &Room| {
+            let p = room.state.layout.get(&window).unwrap();
+            p.yaw + p.width * 0.5 / p.radius
+        };
+        let (was, width) = (left(&room), room.state.layout.get(&window).unwrap().width);
+        let mut asked = (0, 0);
+        for step in 0..10 {
+            // It draws each size asked a frame after the next is.
+            let drawn = if step == 0 { (400, 300) } else { asked };
+            asked = pull(&mut room, &mut client, &surface, &mut pointers, Some(ray(step as f64 * 0.01)), Some(drawn));
+            assert!((left(&room) - was).abs() < 1e-6, "step {step}: its left edge moved by {:.2} degrees", (left(&room) - was).to_degrees());
+        }
+        // Let go of, and then it answers the last.
+        pointers.drag = None;
+        pull(&mut room, &mut client, &surface, &mut pointers, None, Some(asked));
+        assert!((left(&room) - was).abs() < 1e-6 && room.state.layout.get(&window).unwrap().width > width + 0.1);
+        // Brought elsewhere, it stays there, whatever size it draws at next.
+        let elsewhere = crate::window::Placement { yaw: 1.0, ..room.state.layout.get(&window).unwrap() };
+        room.state.layout.set(&window, elsewhere);
+        pull(&mut room, &mut client, &surface, &mut pointers, None, Some((500, 300)));
+        assert_eq!(room.state.layout.get(&window).unwrap().yaw, 1.0);
+    }
 }

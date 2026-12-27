@@ -2177,6 +2177,7 @@ pub fn run(
             // than in the scene for the same reason the head-locked pass is: it changes where
             // a window *is*, which the pointer and a drag read as well as the pixels.
             crate::window::apply_resize_anchors(&mut runtime.state);
+            pointers.hold_edge(&mut runtime.state);
 
             // --- poses, for clients that draw their own eye views ---
             //
@@ -3004,12 +3005,10 @@ pub fn run(
                             if let Some(out) =
                                 pointers.drag.as_ref().and_then(|d| d.resized(&a.ray))
                             {
-                                runtime.state.layout.set(window, out.placement);
                                 // Ask the client for a buffer the new size. It answers in its
-                                // own time -- a configure is a request, not an assignment --
-                                // so the world-space size changes now and the pixels catch up
-                                // over the next frame or two. Waiting for the commit instead
-                                // would make the frame lag the pointer visibly.
+                                // own time -- a configure is a request, not an assignment -- and
+                                // the window is moved as it does, so that the edge opposite
+                                // stays put (`PointerState::hold_edge`).
                                 runtime.state.request_size(
                                     window,
                                     (out.pixels.0 as i32, out.pixels.1 as i32).into(),

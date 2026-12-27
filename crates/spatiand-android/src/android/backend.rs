@@ -1317,6 +1317,7 @@ pub fn run(
                 runtime.state.attention.tick(hmd.is_some(), dt);
             }
             crate::window::apply_resize_anchors(&mut runtime.state);
+            pointers.hold_edge(&mut runtime.state);
 
             crate::pose::answer(&mut runtime.state, hmd.is_some(), stereo.per_eye, &mut pose_channel, &mut pose_waiting);
             let sample = crate::pose::now_ns();
@@ -1903,7 +1904,7 @@ pub fn run(
                     Some(Drag::Resize { ref window, .. }) => {
                         if let Some(a) = right_aim.as_ref() {
                             if let Some(out) = pointers.drag.as_ref().and_then(|d| d.resized(&a.ray)) {
-                                runtime.state.layout.set(window, out.placement);
+                                // (Moved as it answers: `PointerState::hold_edge`.)
                                 runtime
                                     .state
                                     .request_size(window, (out.pixels.0 as i32, out.pixels.1 as i32).into());

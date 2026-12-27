@@ -346,6 +346,8 @@ pub struct WindowLayout {
     /// Windows that are the room ([`Self::set_room`]): no place among the windows, so they move
     /// none and none moves for them.
     rooms: HashSet<usize>,
+    /// How many times a window was put somewhere by [`Self::set`].
+    put: u64,
 }
 
 impl WindowLayout {
@@ -546,8 +548,31 @@ impl WindowLayout {
     /// at his asking. It is left there: what a window that goes had moved back is not given back
     /// to it.
     pub fn set(&mut self, window: &Window, placement: Placement) {
+        self.put = self.put.wrapping_add(1);
         if let Some(id) = self.id_for(window) {
             self.set_as(id, placement);
+        }
+    }
+
+    /// Changes each time a window is put somewhere by [`Self::set`].
+    pub fn times_put(&self) -> u64 {
+        self.put
+    }
+
+    /// How large a window's content is in the room, metres across and up, as its application last
+    /// drew it ([`apply_resize_anchors`]); none for one that has drawn nothing yet.
+    pub fn size_of(&self, window: &Window) -> Option<(f64, f64)> {
+        let id = self.id_of(window)?;
+        Some((self.placements.get(&id)?.width, *self.heights.get(&id)?))
+    }
+
+    /// Turn a window to where its edges stay as it is pulled larger or smaller by one of them
+    /// (`pointer::PointerState::hold_edge`): his own doing, and no putting elsewhere of the window.
+    pub fn turn_to(&mut self, window: &Window, yaw: f64, pitch: f64) {
+        let Some(id) = self.id_of(window) else { return };
+        let Some(placement) = self.placements.get(&id).copied() else { return };
+        if (placement.yaw, placement.pitch) != (yaw, pitch) {
+            self.set_as(id, Placement { yaw, pitch, ..placement });
         }
     }
 
@@ -870,6 +895,13 @@ pub fn apply_resize_anchors(state: &mut crate::state::Spatiand) {
         let Some(size) = with_renderer_surface_state(&surface, |s| s.surface_size()).flatten()
         else {
             continue;
+        };
+        // One of the Mac's own being pulled by an edge is the shape it is pulled to until its real
+        // window follows, as it is drawn (`scene::collect_windows`).
+        #[cfg(target_os = "macos")]
+        let size = {
+            let (w, h) = crate::mac::shape_while_resizing(&surface, (size.w.max(1) as u32, size.h.max(1) as u32));
+            smithay::utils::Size::<i32, smithay::utils::Logical>::from((w as i32, h as i32))
         };
         // (The window's part of it, where it says what hangs beside its window.)
         let size: smithay::utils::Size<i32, smithay::utils::Logical> = crate::scene::window_size(&surface, (size.w, size.h)).into();
