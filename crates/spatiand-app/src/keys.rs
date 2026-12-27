@@ -19,6 +19,8 @@ pub(crate) struct Keyboard {
     delay: Duration,
     /// The key being held, and when it next repeats.
     held: Option<(u32, Instant)>,
+    /// An accent typed, waiting for its letter: a layout's dead key.
+    accent: Option<&'static Accent>,
     /// The right Control key is down: a Mac's Command, as its room hands either Command key to
     /// its clients (`crates/spatiand-mac/src/mac/ffi.rs`), and the right Control elsewhere.
     right_control: bool,
@@ -38,6 +40,7 @@ impl Default for Keyboard {
             rate: 25,
             delay: Duration::from_millis(400),
             held: None,
+            accent: None,
             right_control: false,
             control_q_kept: false,
         }
@@ -79,6 +82,7 @@ impl Keyboard {
     /// Focus has gone: nothing is held any more, whatever the hand is doing.
     pub(crate) fn let_go(&mut self) {
         self.held = None;
+        self.accent = None;
         self.right_control = false;
     }
 
@@ -120,7 +124,8 @@ impl Keyboard {
         if code == RIGHT_CONTROL {
             self.right_control = pressed;
         }
-        let event = self.event(code, pressed, false, window);
+        let mut event = self.event(code, pressed, false, window);
+        let accented = pressed && self.accented(code, &mut event);
         // Quitting is the room's one chord for every application (`quits`): it comes as
         // `Event::Quit` and not as the key, and is not repeated for being held.
         if let Event::Key { key, pressed: true, modifiers, .. } = &event {
@@ -135,10 +140,36 @@ impl Keyboard {
             .state
             .as_ref()
             .map_or(true, |state| state.get_keymap().key_repeats(xkb::Keycode::new(code + 8)));
-        if pressed && repeats && self.rate > 0 {
+        // (A letter with its accent is typed once, however long it is held: its repeat is without.)
+        if pressed && repeats && !accented && self.rate > 0 {
             self.held = Some((code, Instant::now() + self.delay));
         } else if self.held.is_some_and(|(held, _)| held == code) || pressed {
             self.held = None;
+        }
+    }
+
+    /// A key pressed, and the accent before it: an accent waits for its letter, and is typed onto
+    /// it, or by itself where the letter cannot have it. Whether the key's text was changed.
+    fn accented(&mut self, code: u32, event: &mut Event) -> bool {
+        let Event::Key { text, modifiers, .. } = event else { return false };
+        let Some(state) = self.state.as_ref() else { return false };
+        let sym = state.key_get_one_sym(xkb::Keycode::new(code + 8));
+        if sym.is_modifier_key() {
+            return false;
+        }
+        let before = self.accent.take();
+        if let Some(accent) = ACCENTS.iter().find(|a| a.key == sym).filter(|_| !modifiers.control && !modifiers.logo) {
+            // Typed twice, it is itself; another before it is itself, and this one waits.
+            self.accent = Some(accent).filter(|a| before.is_none_or(|b| b.key != a.key));
+            *text = before.map(|b| b.alone.to_string());
+            return true;
+        }
+        match (before, text.as_deref()) {
+            (Some(accent), Some(typed)) => {
+                *text = Some(accent.over(typed));
+                true
+            }
+            _ => false,
         }
     }
 
@@ -159,6 +190,57 @@ impl Keyboard {
         self.held = Some((code, at.max(now)));
     }
 }
+
+/// An accent with a key of its own on a layout, typed before its letter ("dead": nothing comes of it
+/// until the letter does).
+#[derive(Debug)]
+struct Accent {
+    key: xkb::Keysym,
+    /// Itself: typed twice, with Space, or before what cannot have it.
+    alone: char,
+    /// The same as a mark after its letter, for a letter that has no character with it.
+    mark: char,
+    letters: &'static str,
+    with: &'static str,
+}
+
+impl Accent {
+    fn over(&self, typed: &str) -> String {
+        let mut chars = typed.chars();
+        let (Some(letter), None) = (chars.next(), chars.next()) else { return format!("{}{typed}", self.alone) };
+        match self.letters.chars().position(|l| l == letter).and_then(|at| self.with.chars().nth(at)) {
+            Some(one) => one.to_string(),
+            None if letter == ' ' => self.alone.to_string(),
+            None if letter.is_alphabetic() => format!("{letter}{}", self.mark),
+            None => format!("{}{letter}", self.alone),
+        }
+    }
+}
+
+/// The accents of the layouts' dead keys, and the letters that have a character with each (Latin,
+/// Greek and Cyrillic). In the program, since the tables X keeps of them are on neither the Mac nor
+/// Android.
+const ACCENTS: [Accent; 13] = {
+    use xkb::Keysym as S;
+    const fn accent(key: xkb::Keysym, alone: char, mark: char, letters: &'static str, with: &'static str) -> Accent {
+        Accent { key, alone, mark, letters, with }
+    }
+    [
+        accent(S::dead_grave, '`', '\u{300}', "AEINOUWYaeinouwyΑΕΗΙΟΥΩαεηιουωЕИеи", "ÀÈÌǸÒÙẀỲàèìǹòùẁỳᾺῈῊῚῸῪῺὰὲὴὶὸὺὼЀЍѐѝ"),
+        accent(S::dead_acute, '\'', '\u{301}', "ACEGIKLMNOPRSUWYZacegiklmnoprsuwyzÆØæøΑΕΗΙΟΥΩαεηιουωГКгк", "ÁĆÉǴÍḰĹḾŃÓṔŔŚÚẂÝŹáćéǵíḱĺḿńóṕŕśúẃýźǼǾǽǿΆΈΉΊΌΎΏάέήίόύώЃЌѓќ"),
+        accent(S::dead_circumflex, '^', '\u{302}', "ACEGHIJOSUWYZaceghijosuwyz", "ÂĈÊĜĤÎĴÔŜÛŴŶẐâĉêĝĥîĵôŝûŵŷẑ"),
+        accent(S::dead_tilde, '~', '\u{303}', "AEINOUVYaeinouvy", "ÃẼĨÑÕŨṼỸãẽĩñõũṽỹ"),
+        accent(S::dead_macron, '¯', '\u{304}', "AEGIOUYaegiouyÆæΑΙΥαιυИУиу", "ĀĒḠĪŌŪȲāēḡīōūȳǢǣᾹῙῩᾱῑῡӢӮӣӯ"),
+        accent(S::dead_breve, '˘', '\u{306}', "AEGIOUaegiouΑΙΥαιυАЕЖИУаежиу", "ĂĔĞĬŎŬăĕğĭŏŭᾸῘῨᾰῐῠӐӖӁЙЎӑӗӂйў"),
+        accent(S::dead_abovedot, '˙', '\u{307}', "ABCDEFGHIMNOPRSTWXYZabcdefghmnoprstwxyzſ", "ȦḂĊḊĖḞĠḢİṀṄȮṖṘṠṪẆẊẎŻȧḃċḋėḟġḣṁṅȯṗṙṡṫẇẋẏżẛ"),
+        accent(S::dead_diaeresis, '"', '\u{308}', "AEHIOUWXYaehiotuwxyΙΥιυІАЕЖЗИОУЧЫЭаежзиоучыэі", "ÄËḦÏÖÜẄẌŸäëḧïöẗüẅẍÿΪΫϊϋЇӒЁӜӞӤӦӰӴӸӬӓёӝӟӥӧӱӵӹӭї"),
+        accent(S::dead_abovering, '°', '\u{30a}', "AUauwy", "ÅŮåůẘẙ"),
+        accent(S::dead_doubleacute, '˝', '\u{30b}', "OUouУу", "ŐŰőűӲӳ"),
+        accent(S::dead_caron, 'ˇ', '\u{30c}', "ACDEGHIKLNORSTUZacdeghijklnorstuzƷ", "ǍČĎĚǦȞǏǨĽŇǑŘŠŤǓŽǎčďěǧȟǐǰǩľňǒřšťǔžǮ"),
+        accent(S::dead_cedilla, '¸', '\u{327}', "CDEGHKLNRSTcdeghklnrst", "ÇḐȨĢḨĶĻŅŖŞŢçḑȩģḩķļņŗşţ"),
+        accent(S::dead_ogonek, '˛', '\u{328}', "AEIOUaeiou", "ĄĘĮǪŲąęįǫų"),
+    ]
+};
 
 /// The right Control key's evdev code: the key a Mac's room hands either Command key to its
 /// clients as.
@@ -314,8 +396,12 @@ mod tests {
     /// descriptor. The machine's own XKB data, for a German layout (a Z where a US Y is, an
     /// umlaut, AltGr) -- what a client of the Deck's room types with.
     fn keyboard() -> Option<Keyboard> {
+        keyboard_of("de", "")
+    }
+
+    fn keyboard_of(layout: &str, variant: &str) -> Option<Keyboard> {
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let keymap = xkb::Keymap::new_from_names(&context, "evdev", "pc105", "de", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)?;
+        let keymap = xkb::Keymap::new_from_names(&context, "evdev", "pc105", layout, variant, None, xkb::KEYMAP_COMPILE_NO_FLAGS)?;
         let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
         // SAFETY: a new anonymous file, owned from here on.
         let fd = unsafe { libc::memfd_create(c"keymap".as_ptr(), 0) };
@@ -353,6 +439,46 @@ mod tests {
         assert_eq!(typed(&keyboard, 16).1.as_deref(), Some("@"));
         keyboard.modifiers(0, 0, 0, 0);
         assert!(!keyboard.held_modifiers().shift);
+    }
+
+    /// An accent typed before its letter, as a German, a Spanish, a French, a Portuguese and a Greek
+    /// keyboard have it: the letter came without it, and the accents' own characters (a terminal's
+    /// ` and ~) not at all.
+    #[test]
+    fn an_accent_is_typed_onto_the_letter_after_it() {
+        // Each key, with Shift (mod index 0) or not: what all of them type.
+        let typed = |layout: &str, variant: &str, keys: &[(u32, bool)]| -> Option<String> {
+            let mut keyboard = keyboard_of(layout, variant)?;
+            let mut events = Vec::new();
+            for &(code, shift) in keys {
+                keyboard.modifiers(shift as u32, 0, 0, 0);
+                keyboard.key(code, true, WindowId(1), &mut events);
+                keyboard.key(code, false, WindowId(1), &mut events);
+            }
+            Some(events.iter().filter_map(|e| if let Event::Key { pressed: true, text, .. } = e { text.clone() } else { None }).collect())
+        };
+        if keyboard().is_none() {
+            eprintln!("no XKB data on this machine; nothing to check");
+            return;
+        }
+        let (space, shift, back) = (57, 42, 14);
+        // US, international: ' (40) and ` (41), with Shift \" and ~; ^ is Shift-6 (7).
+        let us = |keys: &[(u32, bool)]| typed("us", "intl", keys).unwrap();
+        assert_eq!(us(&[(40, false), (18, false)]), "\u{e9}");
+        assert_eq!(us(&[(40, true), (22, false)]), "\u{fc}");
+        assert_eq!(us(&[(41, true), (49, true)]), "\u{d1}");
+        assert_eq!(us(&[(7, true), (18, false), (18, false)]), "\u{ea}e", "once");
+        // Shift pressed between the two, for a capital.
+        assert_eq!(us(&[(40, false), (shift, false), (18, true)]), "\u{c9}");
+        // The accent itself: with Space, twice, and before what cannot have it.
+        assert_eq!(us(&[(41, true), (space, false), (53, false)]), "~/");
+        assert_eq!(us(&[(41, false), (41, false)]), "`");
+        assert_eq!(us(&[(7, true), (3, false)]), "^2");
+        // Another accent first, and one taken back.
+        assert_eq!(us(&[(41, false), (40, false), (30, false)]), "`\u{e1}");
+        assert_eq!(us(&[(40, false), (back, false), (18, false)]), "e");
+        // Greek: the tonos on ; (39) and alpha on A (30).
+        assert_eq!(typed("gr", "", &[(39, false), (30, false)]).as_deref(), Some("\u{3ac}"));
     }
 
     #[test]
