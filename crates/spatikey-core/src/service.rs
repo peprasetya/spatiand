@@ -925,12 +925,22 @@ impl Service {
         let mut entries = Wiping(vault.entries(&key).map_err(failed)?);
         self.remember_all(&entries);
         let by = self.short();
-        // The same account on the same site is changed rather than kept twice.
+        // The same account on the same site is changed rather than kept twice: the login whose site
+        // is the closest to the page, not one of the whole domain's while the page has its own; and
+        // never, from a page on a port of its own, the one kept for the usual port, which is another
+        // server's password and would be lost ([`site::site_for`] keeps the two apart).
+        let mine = |e: &Entry| e.kind == Kind::Login && e.username == username;
+        let close = |e: &Entry| e.sites.iter().filter_map(|s| site::closeness(s, origin)).max();
         let same = entries
-            .iter_mut()
-            .filter(|e| e.kind == Kind::Login && e.username == username && e.sites.iter().any(|s| site::site_matches(s, origin)))
-            .max_by_key(|e| e.changed);
-        let id = match same {
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| mine(e))
+            .filter_map(|(at, e)| Some((close(e)?, e.changed, at)))
+            .max()
+            .map(|(_, _, at)| at)
+            // Kept for the whole host with this very password: offered here already.
+            .or_else(|| entries.iter().position(|e| mine(e) && e.password == *password && e.sites.iter().any(|s| site::site_matches(s, origin))));
+        let id = match same.map(|at| &mut entries[at]) {
             Some(entry) => {
                 if entry.password != *password {
                     entry.password.zeroize();

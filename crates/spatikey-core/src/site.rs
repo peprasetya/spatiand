@@ -114,6 +114,20 @@ pub fn site_matches(site: &str, origin: &str) -> bool {
     }
 }
 
+/// How close an entry's site is to `origin`, for a login used there to be put in its place: the
+/// origin itself closest, then the longest domain that covers it. None when it does not cover it
+/// ([`site_matches`]) -- or is a domain, and the page is on a port of its own: a login first used
+/// there is kept for that port alone ([`site_for`]), being another server's.
+pub fn closeness(site: &str, origin: &str) -> Option<usize> {
+    if !site_matches(site, origin) {
+        return None;
+    }
+    if site.contains("://") {
+        return Some(usize::MAX);
+    }
+    Origin::parse(origin).filter(|page| page.port.is_none()).map(|_| site.trim().len())
+}
+
 /// What to keep as the site of a login first used at `origin`: its registrable domain, or the
 /// whole origin for an IP address, localhost or a host with a port other than the scheme's.
 ///
@@ -702,6 +716,19 @@ mod tests {
         ] {
             assert!(!site_matches(site, origin), "{site} for {origin}");
         }
+    }
+
+    #[test]
+    fn the_closest_site_is_the_page_itself_then_the_longest_domain() {
+        let page = "https://box.example.com";
+        assert!(closeness("https://box.example.com", page) > closeness("box.example.com", page));
+        assert!(closeness("box.example.com", page) > closeness("example.com", page));
+        assert!(closeness("example.com", page).is_some());
+        assert_eq!(closeness("other.example.com", page), None);
+        // On a port of its own, only what is kept for that port.
+        assert!(closeness("https://box.example.com:8443", "https://box.example.com:8443").is_some());
+        assert_eq!(closeness("box.example.com", "https://box.example.com:8443"), None);
+        assert!(closeness("box.example.com", "https://box.example.com:443").is_some());
     }
 
     #[test]

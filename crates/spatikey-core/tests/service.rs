@@ -1200,6 +1200,38 @@ fn save_changes_the_same_login_or_keeps_a_new_one() {
     assert_eq!(guard.unlocks(), unlocks);
 }
 
+/// What a page saves takes the place of no other server's password: a page on a port of its own has a
+/// login of its own, whichever was saved first, and of two that cover a page the closer is changed.
+#[test]
+fn a_saved_password_takes_the_place_of_no_other_servers() {
+    let place = Place::new("ports");
+    let (service, _guard, _key) = ready(&place);
+    let conn = next_conn();
+    let session = open(&service, conn);
+    let save = |origin: &str, username: &str, password: &str| {
+        let request = Request::Save { origin: origin.into(), title: String::new(), username: username.into(), password: password.into() };
+        std::thread::sleep(Duration::from_millis(2));
+        answer::<IdAnswer>(ask(&service, next_conn(), request)).id
+    };
+    let password = |id: &str| get(&service, conn, &session, id).password;
+    // One machine, two servers, the same account name on both.
+    let usual = save("https://box.example.com", "admin", "first");
+    let other = save("https://box.example.com:8443", "admin", "second");
+    assert_eq!((password(&usual).as_str(), password(&other).as_str()), ("first", "second"));
+    assert_eq!(get(&service, conn, &session, &other).sites, ["https://box.example.com:8443"]);
+    // Changed there, it is that one that changes.
+    assert_eq!(save("https://box.example.com:8443", "admin", "third"), other);
+    assert_eq!((password(&usual).as_str(), password(&other).as_str()), ("first", "third"));
+    // The usual port's password, used on another port too, is not kept twice.
+    assert_eq!(save("https://box.example.com:9000", "admin", "first"), usual);
+    // The page's own before the whole domain's, though that one is newer.
+    let own = put(&service, conn, &session, login("Printer", "printer.example.org", "admin", "own"));
+    std::thread::sleep(Duration::from_millis(2));
+    let whole = put(&service, conn, &session, login("Example", "example.org", "admin", "whole"));
+    assert_eq!(save("https://printer.example.org", "admin", "new"), own);
+    assert_eq!((password(&own).as_str(), password(&whole).as_str()), ("new", "whole"));
+}
+
 #[test]
 #[ignore = "needs site/totp/webauthn"]
 fn a_passkey_is_made_once_per_account_and_signs_in() {
