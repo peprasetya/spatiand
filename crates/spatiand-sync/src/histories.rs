@@ -809,6 +809,14 @@ fn an_empty_file_is_no_older_at_the_third_end() {
     replay(&STAR, true, &[Clock { at: 2, off: 86400000 }, Write { at: 2, file: 4, what: New, beside: true }, Write { at: 0, file: 4, what: Empty, beside: true }]);
 }
 
+/// **What was said last on a link is made good though both have the same meanwhile**: the host had said that the file was deleted, took
+/// it from another machine as saved once more since, and heard on the first link that it is there as before -- the same, so
+/// nothing was said of it any more; and the other end, which had heard of the deletion alone, had it no longer.
+#[test]
+fn a_deletion_said_and_undone_as_the_other_end_says_it_has_the_same_is_said_to_be_undone() {
+    replay(&[(0, 1, false), (2, 1, false)], true, &[Write { at: 2, file: 4, what: New, beside: true }, Stop { at: 1 }, Delete { at: 1, file: 4 }, Write { at: 0, file: 4, what: Same, beside: false }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {

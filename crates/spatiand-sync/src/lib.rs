@@ -1040,8 +1040,8 @@ impl Sync {
 
     fn take(&mut self, on: LinkKey, message: ConfigSync) -> Vec<ConfigSync> {
         match message {
-            ConfigSync::Manifest { files, .. } => self.take_files(files, true),
-            ConfigSync::Changes { files } => self.take_files(files, false),
+            ConfigSync::Manifest { files, .. } => self.take_files(on, files, true),
+            ConfigSync::Changes { files } => self.take_files(on, files, false),
             ConfigSync::Want { paths } => {
                 let mut sent = Vec::new();
                 for path in paths {
@@ -1071,7 +1071,7 @@ impl Sync {
 
     /// The other end's files: all of them (`whole`, a manifest), and what is here and not there
     /// is sent; or what changed there (`Changes`), and what is not in it is nothing to go by.
-    fn take_files(&mut self, files: Vec<ConfigFile>, whole: bool) -> Vec<ConfigSync> {
+    fn take_files(&mut self, on: LinkKey, files: Vec<ConfigFile>, whole: bool) -> Vec<ConfigSync> {
         let mine: BTreeMap<String, ConfigFile> = self.manifest().into_iter().map(|f| (f.path.clone(), f)).collect();
         let theirs: BTreeMap<&str, &ConfigFile> = files.iter().map(|f| (f.path.as_str(), f)).collect();
         let mut want = Vec::new();
@@ -1086,7 +1086,11 @@ impl Sync {
                     if !f.deleted {
                         self.same_dated(&f.path, m.hash, m.modified_ms, f.modified_ms);
                     }
-                    self.agreed.push(m.clone());
+                    // (Not where it was told another last: it goes by that, once that has come. It is said to be this one again.)
+                    let told = self.peers.get(&on).and_then(|peer| peer.said.as_ref()).and_then(|said| said.get(&f.path));
+                    if told.is_none_or(|told| (told.deleted, told.hash) == (m.deleted, m.hash)) {
+                        self.agreed.push(m.clone());
+                    }
                 }
                 // Newer there: a deletion is taken at once, a file asked for.
                 Some(m) if newer(f, m) => {
