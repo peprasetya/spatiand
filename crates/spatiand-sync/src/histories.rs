@@ -854,6 +854,16 @@ fn the_same_saved_again_is_as_late_at_the_third_end() {
     replay(&STAR, true, &[Write { at: 1, file: 0, what: Empty, beside: false }, Clock { at: 2, off: 3600000 }, Write { at: 2, file: 0, what: Same, beside: true }, Write { at: 0, file: 0, what: New, beside: true }]);
 }
 
+/// **What is done while no program runs is newer than what was there before too**, whatever the clocks say: written, deleted, or another
+/// put in its place. What the versions were that a program had seen last is kept for its next start.
+#[test]
+fn what_is_done_while_no_program_runs_is_the_newer() {
+    let pair = [(0, 1, true)];
+    replay(&pair, true, &[Clock { at: 1, off: 3600000 }, Write { at: 1, file: 6, what: New, beside: false }, Stop { at: 0 }, Write { at: 0, file: 6, what: New, beside: true }]);
+    replay(&pair, true, &[Write { at: 0, file: 0, what: New, beside: true }, Clock { at: 1, off: -3600000 }, Stop { at: 1 }, Delete { at: 1, file: 0 }]);
+    replay(&pair, true, &[Write { at: 0, file: 1, what: New, beside: false }, Write { at: 0, file: 3, what: New, beside: true }, Stop { at: 0 }, Rename { at: 0, from: 1, to: 3 }]);
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
