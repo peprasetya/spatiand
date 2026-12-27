@@ -222,6 +222,13 @@ fn folders_in(root: &Path) -> Vec<String> {
     all
 }
 
+/// Whether what is said to the pal chosen as `pal` is kept out of the log ([`About::private`]): the
+/// built-in one's is not; one whose `pal.json` cannot be read is taken to be private.
+pub fn is_private(pal: &str) -> bool {
+    let pal = pal.trim();
+    !pal.is_empty() && std::fs::read(dir_of(pal).join("pal.json")).ok().and_then(|b| serde_json::from_slice::<About>(&b).ok()).is_none_or(|about| about.private)
+}
+
 /// What `pal.json` says. Every field may be left out.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]

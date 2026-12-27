@@ -368,7 +368,7 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                             break;
                         }
                         let done = tools::run_held(one, &room);
-                        log::info!("brain: the buddy agreed to {}: {}", one.what, done.content);
+                        log::info!("brain: the buddy agreed to {}: {}", whats(std::slice::from_ref(one)), if crate::store::private() { crate::store::quoted(&done.content) } else { done.content.clone() });
                         let line = format!("{}: {}", one.what, done.content);
                         let reads = tools::Guard::reads(&one.call.name) || tools::Guard::shows(&one.call.name);
                         read |= reads;
@@ -1219,7 +1219,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             if let Some(h) = done.held.take() {
                 if task {
                     // A task has nobody to say yes: the action is not held, and it says so.
-                    log::info!("brain: a task's action that waits for a yes is not done: {}", h.what);
+                    log::info!("brain: a task's action that waits for a yes is not done: {}", whats(std::slice::from_ref(&h)));
                     done.content = TASK_CANNOT_HOLD.to_string();
                 } else if let Some(waiting) = held.iter().find(|w| same_call(&w.call, &h.call)) {
                     // **The same action held again is kept once** (the review of 2026-12-22):
@@ -1599,9 +1599,13 @@ fn named_held(held: &[Held]) -> String {
     held.iter().map(|h| h.what.as_str()).collect::<Vec<_>>().join("; ")
 }
 
-/// What is held, in words, for the log.
+/// What is held, in words, for the log: of a private pal's, how many (they have the text to be typed,
+/// whom a mail is to; 2026-12-27).
 fn whats(held: &[Held]) -> String {
-    held.iter().map(|h| h.what.as_str()).collect::<Vec<_>>().join("; ")
+    match crate::store::private() {
+        true => format!("{} held action(s)", held.len()),
+        false => named_held(held),
+    }
 }
 
 /// What a request is about, of what the buddy sees.

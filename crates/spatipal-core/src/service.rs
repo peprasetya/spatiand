@@ -1062,6 +1062,8 @@ impl Service {
                 if !cfg!(test) && crate::mcp::stale() {
                     self.open_services();
                 }
+                // A private pal's words stay out of this host's log, as they do out of its device's.
+                store::set_private(crate::pack::is_private(&settings.pal));
                 let may_agree = may_agree && state.held_at.as_ref() == Some(&from);
                 state.last = Some((settings.clone(), ai.clone(), appearance.clone(), looks.clone()));
                 // Where the buddy is: where they asked, before and whatever the router says of
@@ -1770,7 +1772,8 @@ impl Service {
             // (Marked said by now: with the device gone in this moment they are kept for the buddy.)
             let mut state = self.state.lock().unwrap();
             for line in due {
-                log::info!("{}", store::quoted(&line));
+                // (Without its words: which pal's it was is not in the line.)
+                log::info!("pal: a reminder is said ({} characters)", line.chars().count());
                 state.give(line);
             }
         }
@@ -3820,5 +3823,28 @@ mod tests {
         assert!(again.contains("set a reminder for"), "not told what was done: {again}");
         assert!(last_said(again).contains("broke off"), "{}", last_said(again));
         Chat { id: Chat::of_task(21), ..Default::default() }.forget();
+    }
+
+    /// **What a private pal is told stays out of the host's log too** (2026-12-27): only the device
+    /// kept to it; the mind, on the host, wrote there what waits for a yes, what was done on one --
+    /// the words typed, the mail's -- and the reminders.
+    #[test]
+    fn a_private_pals_words_stay_out_of_the_hosts_log() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let server = stand_in(|_| vec![(0, "Hello.".into())]);
+        let deck = Device::attach(&service, "deck");
+        let own = format!("made-up-private-{}", std::process::id());
+        std::fs::create_dir_all(crate::pack::dir_of(&own)).unwrap();
+        std::fs::write(crate::pack::dir_of(&own).join("pal.json"), "{\"name\": \"Mira\", \"private\": true}").unwrap();
+        for (pal, private) in [(own.as_str(), true), ("", false), ("one-that-is-not-there", true)] {
+            let Up::Ask(mut asked) = ask(1, &Chat { pal: pal.into(), ..Chat::new() }, "hello there my friend", &server) else { unreachable!() };
+            asked.settings.pal = pal.into();
+            service.heard(deck.link, Up::Ask(asked));
+            assert_eq!(deck.done(), "Hello.");
+            assert_eq!(store::private(), private, "{pal:?}");
+        }
+        store::set_private(false);
+        let _ = std::fs::remove_dir_all(crate::pack::dir_of(&own));
     }
 }
