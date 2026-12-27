@@ -605,6 +605,8 @@ fn not_set_answer() -> Said {
     Said { role: "assistant".into(), text: format!("I can't answer yet: {}.", spatiand_voice::hemera::NOT_SET), at: crate::store::now(), ..Default::default() }
 }
 
+/// The turn's trouble when the model wrote nothing at all, asked twice.
+const NO_WORDS: &str = "No answer came: the model wrote nothing. Ask again.";
 /// The turn's trouble when its answering ended with a fault.
 const ANSWER_FAULT: &str = "Something went wrong while answering. Ask again.";
 /// How many times a turn may go back to the model with what its tools did.
@@ -1085,6 +1087,18 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             if dropped && answer.text.trim().is_empty() && !bare {
                 log::info!("brain: its last step said nothing: asked once more, with no tools");
                 continue;
+            }
+            // **An answer of nothing is no answer** (2026-12-27): no words in the whole turn, nothing
+            // done and nothing held -- the turn ended in silence, and the buddy waited for an answer
+            // that was over. Asked once more -- not where it thought until its words ran out, which it
+            // would do again -- and then said. (A task and the window's own turns may have nothing to say.)
+            if said.text.trim().is_empty() && said.did.is_empty() && held.is_empty() && !own_turn(turn) {
+                if !asked_again && !bare && answer.finish != "length" {
+                    log::info!("brain: {model} wrote nothing: asked once more");
+                    asked_again = true;
+                    continue;
+                }
+                return Err(NO_WORDS.to_string());
             }
             // **Ended in words, with the turn's tools**: what the next turn goes on from is this
             // request and the words as they came ([`Tape`]). Not words after calls that were not
@@ -6531,5 +6545,51 @@ pub(crate) mod turns {
         let yes = brain.ask(Turn { may_agree: true, ..turn("yes", &server) }).unwrap();
         assert_ne!(held_and_done(&told, yes).1, "Closed it.");
         assert_eq!(asked.lock().unwrap().iter().filter(|a| a["do"] == "close").count(), 1);
+    }
+
+    /// **An answer of nothing is not left as silence** (2026-12-27): a model that wrote nothing at
+    /// all -- or thought until its words ran out -- ended the turn with nothing told: the window
+    /// stopped thinking, and the buddy waited for an answer that was over. Asked once more, and then
+    /// said as the trouble it is.
+    #[test]
+    fn an_answer_with_nothing_in_it_is_asked_for_once_more_and_then_said() {
+        let nothing = || vec![(0, json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}))];
+        let ends = |server: &str| {
+            let (tell, told) = channel();
+            let brain = Brain::start(no_room(), Voice::silent(), tell);
+            brain.ask(turn("what is the capital of France?", server)).unwrap();
+            loop {
+                match told.recv_timeout(Duration::from_secs(10)).expect("an end") {
+                    (_, Told::Done(said)) => break Ok(said.text),
+                    (_, Told::Trouble(why)) => break Err(why),
+                    _ => {}
+                }
+            }
+        };
+        // (hemera is asked once what its models take, too: that is no question of the turn's.)
+        let turns = |body: &str| body.contains("capital of France") as u64;
+        // Nothing the first time, words the second.
+        let asked = Arc::new(AtomicU64::new(0));
+        let n = asked.clone();
+        let server = stand_in_events(move |body| if n.fetch_add(turns(body), Ordering::Relaxed) == 0 { nothing() } else { vec![(0, json!({"choices": [{"delta": {"content": "Paris."}}]}))] });
+        assert_eq!(ends(&server), Ok("Paris.".to_string()));
+        // Nothing either time.
+        let asked = Arc::new(AtomicU64::new(0));
+        let n = asked.clone();
+        let server = stand_in_events(move |body| {
+            n.fetch_add(turns(body), Ordering::Relaxed);
+            nothing()
+        });
+        assert_eq!(ends(&server), Err(NO_WORDS.to_string()));
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+        // Thought until its words ran out: not asked to think as long again.
+        let asked = Arc::new(AtomicU64::new(0));
+        let n = asked.clone();
+        let server = stand_in_events(move |body| {
+            n.fetch_add(turns(body), Ordering::Relaxed);
+            vec![(0, json!({"choices": [{"delta": {"reasoning_content": "Let me see. France..."}, "finish_reason": "length"}]}))]
+        });
+        assert_eq!(ends(&server), Err(NO_WORDS.to_string()));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
     }
 }
