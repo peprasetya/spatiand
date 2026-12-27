@@ -407,7 +407,12 @@ impl Sync {
                     continue;
                 }
             };
-            for entry in read.flatten() {
+            for entry in read {
+                // Not listed to its end: what it did not name is not gone for that.
+                let Ok(entry) = entry else {
+                    unsure.push(text(&rel));
+                    continue;
+                };
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if ignored(&name) {
                     continue;
@@ -427,7 +432,9 @@ impl Sync {
                         }
                         None => unsure.push(key),
                     }
-                } else if meta.is_file() {
+                } else {
+                    // Too large; or a link, put there for a folder or a file that was moved elsewhere: what it leads to
+                    // is not sent, and what was here by its name is not gone.
                     unsure.push(text(&rel_path));
                 }
             }
@@ -2472,5 +2479,30 @@ pub(crate) mod tests {
         write_at(&dir_a, "ai.json", "{ }", now_ms() - 30_000);
         tick(&mut x, &mut y);
         assert_eq!((text_of(&dir_a, "assistant/chats/c.json"), text_of(&dir_b, "assistant/chats/c.json")), (None, None));
+    }
+
+    /// **A folder moved elsewhere, with a link to it in its place, is no deletion**.
+    #[test]
+    fn a_link_put_in_the_place_of_a_folder_or_a_file_is_no_deletion() {
+        let (mut a, dir_a) = end("symlink-a");
+        let (mut b, dir_b) = end("symlink-b");
+        for (path, text) in [("assistant/pals/her/pal.json", "her"), ("ai.json", "{}"), ("spatireel.json", "servers"), ("storage/remotes.conf", "[drive]")] {
+            write_at(&dir_a, path, text, now_ms() - 60_000);
+        }
+        let mut x = At { sync: &mut a, link: Some(1), old: false };
+        let mut y = At { sync: &mut b, link: Some(1), old: false };
+        open(&mut x, &mut y);
+        std::fs::create_dir_all(dir_a.join("elsewhere")).unwrap();
+        for name in ["assistant/pals", "ai.json"] {
+            let moved = dir_a.join("elsewhere").join(name.replace('/', "-"));
+            std::fs::rename(dir_a.join("apps").join(name), &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, dir_a.join("apps").join(name)).unwrap();
+        }
+        tick(&mut x, &mut y);
+        tick(&mut x, &mut y);
+        for (path, text) in [("assistant/pals/her/pal.json", "her"), ("ai.json", "{}")] {
+            assert_eq!(text_of(&dir_b, path).as_deref(), Some(text), "{path} was deleted at the other end");
+            assert_eq!(text_of(&dir_a, path).as_deref(), Some(text), "{path} was deleted here");
+        }
     }
 }
