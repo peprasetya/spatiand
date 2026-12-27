@@ -252,18 +252,21 @@ fn go_in(state: &mut Spatiand, guest: &WlSurface, token: &str) {
     let slot = &mut state.embeds.slots[at];
     slot.guest = Some(guest.clone());
     slot.object.attached();
-    let host = slot.host.clone();
     // The rectangle in effect, or else the one the host has asked for and not yet committed with
     // a picture: a host that draws slowly (its GPU's first picture) is still to have its window
     // inside offered the place's size first, not the room's.
     let rect = slot.rect.or(slot.pending_rect);
     // Not a window of the room: it was given a place and the keyboard as it arrived, as every
-    // new window is, and both go -- the keyboard back to the host, which stays in front.
+    // new window is, and both go -- the keyboard back to the window that had it: the host, which
+    // stays in front, or another the buddy has gone on to meanwhile. SpatiMesh takes seconds to
+    // come into a place, and what was being typed elsewhere by then went to the host -- or, the
+    // host put away, to nobody.
     if let Some(window) = window_of(state, guest) {
+        let had = state.layout.is_focused(&window).then(|| state.used_before(&window)).flatten();
         state.layout.unplace(&window);
-    }
-    if let Some(host) = window_of(state, &host) {
-        state.focus_window(&host);
+        if let Some(had) = had {
+            state.focus_window(&had);
+        }
     }
     if let Some(rect) = rect {
         size_guest(state, guest, rect);

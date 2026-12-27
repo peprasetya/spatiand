@@ -1254,7 +1254,7 @@ impl Spatiand {
     /// The window that has the keyboard next as `window` closes or is put away: of those on show,
     /// the one used last before it (each is raised in the `Space` as it is given the keyboard) --
     /// one that is the room only where there is no other.
-    fn used_before(&self, window: &smithay::desktop::Window) -> Option<smithay::desktop::Window> {
+    pub(crate) fn used_before(&self, window: &smithay::desktop::Window) -> Option<smithay::desktop::Window> {
         let on_show = || {
             self.space
                 .elements()
@@ -3952,6 +3952,34 @@ mod client_tests {
             }
             assert_eq!((has_keyboard(&one.seen), has_keyboard(&two.seen)), expected);
             assert_eq!((one.seen.active, two.seen.active), expected);
+        }
+    }
+
+    #[test]
+    fn a_window_going_into_a_place_leaves_the_keyboard_with_the_window_typed_into() {
+        // A PDF opened in SpatiLoupe, and the buddy typing in another window by the time
+        // SpatiMesh's page comes into its place; and a holder put away meanwhile.
+        for put_away in [false, true] {
+            let mut room = room();
+            let mut holder = Client::new(&mut room);
+            let _keys = keyboard(&holder);
+            let (surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut holder, 6);
+            let (_embed, token) = super::away_tests::place(&mut room, &mut holder, &surface);
+            let (mut typing, _window, _held) = typed_into(&mut room);
+            if put_away {
+                room.state.hide_window(&window);
+            }
+            room.state.settle_keyboard_focus();
+            turn(&mut room, &mut typing);
+            assert!(has_keyboard(&typing.seen));
+            let mut guest = Client::new(&mut room);
+            let _inside = super::away_tests::guest_in(&mut room, &mut guest, &token);
+            for _ in 0..2 {
+                room.state.settle_keyboard_focus();
+                turn(&mut room, &mut typing);
+                turn(&mut room, &mut holder);
+            }
+            assert!(has_keyboard(&typing.seen), "taken from the window typed into (holder put away: {put_away}); the holder has it: {}", has_keyboard(&holder.seen));
         }
     }
 }
