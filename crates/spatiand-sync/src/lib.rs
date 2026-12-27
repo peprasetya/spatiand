@@ -114,6 +114,10 @@ struct Peer {
     /// them, with the next thing said on the link at either end, as the whole manifest that
     /// every change was said by showed them again; the other end then sends or asks for each.
     unsettled: BTreeSet<String>,
+    /// What the other end last said of each file, in `Changes`: what did not arrive is said again when something **new** is
+    /// among them, and not in answer to the other end's own saying again. Two ends that each could not take a
+    /// file of the other's answered each other for as long as that was so, as fast as the link went.
+    heard: BTreeMap<String, ConfigFile>,
 }
 
 /// A link, as the one [`Sync`] that serves several names it: the session's (the calls without a
@@ -904,7 +908,12 @@ impl Sync {
         // The other end said what it has, all of it (each file compared here and sent or asked
         // for), or what changed there (what did not arrive before is said again with it).
         let whole = matches!(message, ConfigSync::Manifest { .. });
-        let changes = matches!(&message, ConfigSync::Changes { files } if !files.is_empty());
+        let changes = match (&message, self.peers.get_mut(&key)) {
+            (ConfigSync::Changes { files }, Some(peer)) => {
+                files.iter().fold(false, |new, f| peer.heard.insert(f.path.clone(), f.clone()).as_ref() != Some(f) || new)
+            }
+            _ => false,
+        };
         self.looked = None;
         let mut replies = self.take(key, message);
         self.looked = None;
@@ -2543,5 +2552,43 @@ pub(crate) mod tests {
         let mut kept: Vec<String> = a.in_bin().into_iter().map(|k| k.path).collect();
         kept.sort();
         assert_eq!(kept, ["figure.glb", "small.json"]);
+    }
+
+    /// **Two ends that each cannot take a file of the other's are quiet after a change**.
+    #[test]
+    fn two_ends_that_cannot_take_each_others_files_do_not_talk_for_ever() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let (mut a, dir_a) = end("clash-a");
+        let (mut b, dir_b) = end("clash-b");
+        for path in ["layouts/one.json", "storage/remotes.conf", "ai.json"] {
+            write_at(&dir_a, path, "old", now_ms() - 60_000);
+        }
+        let mut x = At { sync: &mut a, link: Some(1), old: false };
+        let mut y = At { sync: &mut b, link: Some(1), old: false };
+        open(&mut x, &mut y);
+        // Each changes a file in a folder that the other cannot write in.
+        write_at(&dir_a, "layouts/one.json", "new", now_ms() - 30_000);
+        write_at(&dir_b, "storage/remotes.conf", "new", now_ms() - 30_000);
+        let shut = [dir_b.join("apps/layouts"), dir_a.join("apps/storage")];
+        shut.iter().for_each(|folder| mode(folder, 0o500));
+        if std::fs::write(shut[0].join("probe"), b"").is_ok() {
+            eprintln!("(run as a user who writes where it may not: not tried)");
+            return;
+        }
+        tick(&mut x, &mut y);
+        write_at(&dir_a, "ai.json", "newer", now_ms() - 20_000);
+        let (by_a, by_b) = tick(&mut x, &mut y);
+        shut.iter().for_each(|folder| mode(folder, 0o700));
+        assert!(by_a.changes + by_b.changes < 8, "for one change: {by_a:?} {by_b:?}");
+        assert_eq!(text_of(&dir_b, "ai.json").as_deref(), Some("newer"));
+        // And once they can be written, the next change brings both.
+        write_at(&dir_b, "ai.json", "newest", now_ms() - 10_000);
+        tick(&mut x, &mut y);
+        for (end, dir) in [("a", &dir_a), ("b", &dir_b)] {
+            for (path, text) in [("layouts/one.json", "new"), ("storage/remotes.conf", "new"), ("ai.json", "newest")] {
+                assert_eq!(text_of(dir, path).as_deref(), Some(text), "{end}: {path}");
+            }
+        }
     }
 }
