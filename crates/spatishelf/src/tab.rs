@@ -375,6 +375,23 @@ fn rclone_job(storage: &Storage, method: &str, input: serde_json::Value, what: &
         .map(|_| ())
 }
 
+/// Whether two paths lead to one thing, whatever way each goes (a phone's /sdcard is its
+/// /storage/emulated/0): the disk's own number for it.
+fn same_thing(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (a.metadata(), b.metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Whether `into` is the folder `from` or somewhere inside it, by any way there. Copied into
+/// itself through a link, a folder was copied into its copy, and that into its, until its path
+/// was too long or the disk was full.
+fn inside(from: &Path, into: &Path) -> bool {
+    from.symlink_metadata().is_ok_and(|m| m.is_dir()) && into.canonicalize().is_ok_and(|into| into.ancestors().any(|at| same_thing(from, at)))
+}
+
 /// Copy or move one thing into a folder, by whichever way the two places allow.
 fn transfer(item: &Place, into: &Place, moving: bool, storage: &Mutex<Option<Storage>>, report: &mut dyn FnMut(u64, u64, &str)) -> Result<(), String> {
     let name = item.name();
@@ -382,7 +399,7 @@ fn transfer(item: &Place, into: &Place, moving: bool, storage: &Mutex<Option<Sto
         let from = &proto::path_of(from);
         let to = proto::path_of(to);
         let target = free_name(&to, &name);
-        if target.starts_with(from) {
+        if target.starts_with(from) || inside(from, &to) {
             return Err(format!("{name} cannot go inside itself"));
         }
         // Moved by renaming; copied and taken away only to another disk, which renaming cannot
@@ -403,6 +420,9 @@ fn transfer(item: &Place, into: &Place, moving: bool, storage: &Mutex<Option<Sto
             if folder { std::fs::remove_dir_all(from) } else { std::fs::remove_file(from) }.map_err(|e| e.to_string())?;
         }
         return Ok(());
+    }
+    if item == into || item.holds(into) {
+        return Err(format!("{name} cannot go inside itself"));
     }
     let storage = storage_or(storage)?;
     let dir = is_dir(item, &storage);
@@ -476,7 +496,9 @@ fn run_op(op: Op, storage: &Mutex<Option<Storage>>, report: &mut dyn FnMut(u64, 
         // Moved onto the trash: put in it.
         Op::Move { from, to: Place::Trash } => run_op(Op::Trash(from), storage, report),
         Op::Move { from, to } => each(&from, |item| {
-            if item.parent().as_ref() == Some(&to) {
+            // Where it is already, by that way there or another: left as it is.
+            let same = |a: &Place, b: &Place| a == b || matches!((a.path(), b.path()), (Some(a), Some(b)) if same_thing(&a, &b));
+            if item.parent().is_some_and(|at| same(&at, &to)) {
                 return Ok(());
             }
             transfer(item, &to, true, storage, report)?;
@@ -984,6 +1006,24 @@ mod tests {
         let put = can.put(&dir.join("dst/Private"), "2026-11-15T09:08:07", true).unwrap();
         assert_eq!(put.join("2019/a.jpg").metadata().unwrap().mtime(), 1_550_000_000);
         assert_eq!(put.metadata().unwrap().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_does_not_go_inside_itself_by_another_way_there() {
+        let dir = scratch("inside");
+        std::fs::create_dir_all(dir.join("Photos/2024")).unwrap();
+        std::fs::write(dir.join("Photos/a.jpg"), b"a").unwrap();
+        // The same folder by another path, as a phone's /sdcard is /storage/emulated/0.
+        std::os::unix::fs::symlink(&dir, dir.join("sdcard")).unwrap();
+        let kept = Mutex::new(None);
+        let (photos, other_way) = (place_at(&dir.join("Photos")), place_at(&dir.join("sdcard/Photos/2024")));
+        assert!(run_op(Op::Copy { from: vec![photos.clone()], to: other_way.clone() }, &kept, &mut |_, _, _| {}).is_err());
+        assert_eq!(names_in(&dir.join("Photos/2024")), Vec::<String>::new());
+        assert!(run_op(Op::Move { from: vec![photos], to: other_way }, &kept, &mut |_, _, _| {}).is_err());
+        // Moved to the folder it is in, by that other way: it stays as it is, its name too.
+        run_op(Op::Move { from: vec![place_at(&dir.join("Photos/a.jpg"))], to: place_at(&dir.join("sdcard/Photos")) }, &kept, &mut |_, _, _| {}).unwrap();
+        assert_eq!(names_in(&dir.join("Photos")), ["2024", "a.jpg"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
