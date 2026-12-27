@@ -286,7 +286,7 @@ impl List {
                 let rows = (self.wheel / per_row).trunc();
                 if rows != 0.0 {
                     self.wheel -= rows * per_row;
-                    let last = self.headings.len().saturating_sub(self.placed.len());
+                    let last = self.headings.len().saturating_sub(self.placed.len().max(1));
                     self.first = (self.first as isize + rows as isize).clamp(0, last as isize) as usize;
                     if self.roams {
                         self.roamed = Some(self.cursor);
@@ -378,6 +378,15 @@ mod list_tests {
         strip.input(&press(true));
         let chosen = strip.input(&press(false)).unwrap();
         assert!(strip.in_view().contains(&chosen), "{chosen} of {:?}", strip.in_view());
+    }
+
+    /// A window too low for a single row: the wheel and Enter choose one there is all the same. The
+    /// cursor went past the last, and a program that looked up what was chosen ended.
+    #[test]
+    fn the_wheel_in_a_list_with_no_row_on_show_keeps_the_cursor_on_one() {
+        let mut list = List { focused: true, headings: vec![false; 5], ..List::default() };
+        list.input(&Input::Scroll { dx: 0.0, dy: 100_000.0 });
+        assert_eq!(list.input(&Input::Key { key: Key::Enter, text: None, modifiers: Modifiers::default(), letter: None }), Some(4));
     }
 
     /// Rows that come in above a row being pressed: what is let go of is another row, and neither
