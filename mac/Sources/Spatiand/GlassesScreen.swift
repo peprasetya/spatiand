@@ -403,6 +403,15 @@ final class GlassesScreen {
         // waited with the run loop turning): no window then. It was made all the same, and the
         // room took the mouse and keyboard with nothing of the room to be seen.
         guard opening else { print("glasses: told to stop while their display was waited for; no window is made"); return }
+        // **Their display went meanwhile**: left in two eyes by a Spatiand that ended badly, they are
+        // put back to one eye as the room starts and come back as another display, whose coming was
+        // not heard in here. Waited for again, as at the start -- it was "not usable" and waited for
+        // no more, the glasses black until they were unplugged.
+        guard CGDisplayIsActive(id) != 0 else {
+            print("glasses: their display \(id) went while it was waited for; waited for again")
+            DispatchQueue.main.async { [weak self] in self?.wait() }
+            return
+        }
         guard frame.width > 1, frame.height > 1 else { opening = false; say("The glasses' display is not usable"); return }
         displayID = id
 
