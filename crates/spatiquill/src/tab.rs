@@ -837,11 +837,9 @@ pub fn run() -> io::Result<()> {
                 }
             }
         }
-        if news.any() && last_sent.elapsed() >= Duration::from_millis(8) {
-            // (With no screen to send after it, this is what the next eight are counted from.)
-            if !dirty {
-                last_sent = Instant::now();
-            }
+        let due = last_sent.elapsed() >= Duration::from_millis(8);
+        if due && news.any() {
+            last_sent = Instant::now();
             let news = std::mem::take(&mut news);
             if let Some(title) = news.title {
                 // An empty title hands the name back to what is running, and so does one taken
@@ -859,7 +857,7 @@ pub fn run() -> io::Result<()> {
                 return Ok(());
             }
         }
-        if dirty && last_sent.elapsed() >= Duration::from_millis(8) {
+        if due && dirty {
             let screen = shown(&mut view);
             dirty = false;
             if last_screen.as_ref() != Some(&screen) {
