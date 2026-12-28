@@ -397,7 +397,8 @@ impl Quill {
             Closing::Window => (format!("Close this window? {names} is still running in its tabs, and closing the window ends it."), "Close"),
             Closing::Quit => (format!("Quit SpatiQuill? {names} is still running, and quitting ends it."), "Quit"),
         };
-        log::info!("asking before {closing:?}: {names} running");
+        // (How many and not which: what a person runs is theirs, and not the log's.)
+        log::info!("asking before {closing:?}: {} running", running.len());
         self.wins[w].menu = None;
         self.wins[w].asking = Some((Confirm::careful(text, yes, "Cancel"), closing, running));
         true
