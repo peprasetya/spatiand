@@ -162,7 +162,7 @@ fn serve_one(mut stream: UnixStream, service: Arc<Service>) {
     let conn = service::next_conn();
     loop {
         // Too large, broken off or closed: the connection ends.
-        let Ok(frame) = wire::read_frame(&mut stream).map(Zeroizing::new) else { break };
+        let Ok(frame) = wire::read_frame(&mut stream, wire::MAX_REQUEST).map(Zeroizing::new) else { break };
         let reply = match parse(&frame) {
             Ok(mut env) => {
                 env.who.app = caller(program.as_deref(), &env.who.app);
@@ -171,7 +171,7 @@ fn serve_one(mut stream: UnixStream, service: Arc<Service>) {
             }
             Err(refusal) => refusal,
         };
-        if wire::write_frame(&mut stream, &reply.to_json()).is_err() {
+        if wire::write_frame(&mut stream, &reply.to_json(), wire::MAX_ANSWER).is_err() {
             break;
         }
     }
@@ -374,8 +374,8 @@ impl Client {
 
     /// Send a raw JSON request as the browsers' host relays it, and return the raw JSON answer.
     pub fn relay(&mut self, json: &[u8]) -> std::io::Result<Vec<u8>> {
-        wire::write_frame(&mut self.stream, json)?;
-        wire::read_frame(&mut self.stream)
+        wire::write_frame(&mut self.stream, json, wire::MAX_REQUEST)?;
+        wire::read_frame(&mut self.stream, wire::MAX_ANSWER)
     }
 }
 

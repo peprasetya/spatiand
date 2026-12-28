@@ -25,7 +25,10 @@ use spatikey_core::wire::{Code, Refusal, Reply};
 /// The most a browser may send in one message. SpatiKey's requests are small: this is room for
 /// any of them, and a guard against a length that is nonsense.
 const MAX_IN: usize = 1 << 20;
-/// The most a browser takes in one message: Chrome refuses a host's message over 1 MiB.
+/// The most a browser takes in one message from a host, the browsers' own limit (Chrome's and Firefox's
+/// documentation both give 1 MB). The service's answers may be larger (`wire::MAX_ANSWER`); one that is goes to the
+/// extension as a refusal that says so. What the extension asks for -- a page's logins, a passkey, how
+/// things stand -- is a few KiB: only the whole vault's list is as large, which it does not ask for.
 const MAX_OUT: usize = 1 << 20;
 
 /// What the service is told the caller is when the browser cannot be told from the arguments.
@@ -295,6 +298,26 @@ mod tests {
         assert!(said.get("ok").is_some(), "the request was tried again on a new connection");
         drop(link);
         assert_eq!(made, 1, "one new connection, no more");
+    }
+
+    /// An answer the service may give and a browser does not take is said, and the next is answered.
+    #[test]
+    fn an_answer_larger_than_a_browser_takes_is_refused_in_words() {
+        struct Large(usize);
+        impl Relay for Large {
+            fn relay(&mut self, json: &[u8]) -> io::Result<Vec<u8>> {
+                let value: Value = serde_json::from_slice(json).unwrap();
+                Ok(serde_json::to_vec(&json!({ "id": value["id"], "ok": { "list": "x".repeat(std::mem::take(&mut self.0)) } })).unwrap())
+            }
+        }
+        let mut link = Link::new(|| Ok(Large(MAX_OUT)));
+        let said = answer(&mut link, br#"{"id":4,"op":"list","session":"s"}"#, "Chrome");
+        assert!(write_message(&mut Vec::new(), &said).is_ok());
+        let said: Value = serde_json::from_slice(&said).unwrap();
+        assert_eq!((said["id"].as_u64(), said["err"]["code"].as_str()), (Some(4), Some("failed")));
+        assert!(said["err"]["message"].as_str().unwrap().contains("larger than a browser takes"));
+        let next: Value = serde_json::from_slice(&answer(&mut link, br#"{"id":5,"op":"status"}"#, "Chrome")).unwrap();
+        assert!(next.get("ok").is_some());
     }
 
     #[test]

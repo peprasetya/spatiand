@@ -164,7 +164,7 @@ needs an exact match; what a page's login is kept for is its host: "2026-12-28",
 ## Asking for something
 
 The protocol is the same on the local socket and between devices: each message is a 4-byte
-big-endian length and then JSON. A request is `{"id": n, "op": ..., ...}` and its answer
+big-endian length and then JSON, a request of at most 512 KiB, an answer of at most 16 MiB. A request is `{"id": n, "op": ..., ...}` and its answer
 `{"id": n, "ok": {...}}` or `{"id": n, "err": {"code": ..., "message": ...}}`. The local socket
 is `$SPATIKEY_SOCKET`, else `$XDG_RUNTIME_DIR/spatikey.sock`, else on the Mac
 `~/Library/Application Support/Spatiand/spatikey.sock`, else `/tmp/spatikey-<uid>/spatikey.sock`
@@ -813,3 +813,28 @@ is the holder's build that decides, whichever asks. An older holder offers an en
 where a newer one does (the files and what they cover are the same), the newest first; it still keeps
 a new login for the whole domain, so on it the second host of a domain can still write over the first's
 until it is updated.
+
+## 2026-12-28: a large vault's list
+
+A message between a caller and the service, and between two devices, was at most 512 KiB either way.
+The list SpatiKey opens with is some 263 bytes an entry, so a vault of about 2,000 (528 KB) could not
+be opened. The owner: **"raise the limit"**.
+
+* **An answer may be up to 16 MiB** (`wire::MAX_ANSWER`, some sixty thousand entries); what a caller
+  sends stays at 512 KiB (`wire::MAX_REQUEST`). One rule in the three places a message is read: the
+  local socket, the QUIC streams between devices, and the client every program uses. An answer larger
+  even than that is still refused in words, on a connection that goes on.
+* **What it holds in memory**: an answer is written whole before it is sent and read whole before it is
+  used, so the most is 16 MiB (and its copies while it is made) for each one under way, and a list comes
+  only after a finger. A length that is claimed and never sent takes no memory.
+* **The browsers' own limit is smaller**: they take 1 MB in one message from their host, so
+  `spatikey-host` passes on up to 1 MiB and answers for anything larger that it is too large. The
+  extension asks for a page's logins, passkeys and saves, never the list.
+* **SpatiMesh still reads at most 512 KiB** (`kLongestFrame`, patch 0010), left as it is: it asks for
+  one page's logins, a passkey, a profile's unlock and its own key, each a few KiB.
+
+**An older build beside a newer one.** An older device asking a newer holder refuses an answer over
+512 KiB ("the Mac's answer did not arrive") after the finger was given, and a newer device asking an
+older holder is sent none: a vault that large opens on a device only when both ends have this, as it
+opened on neither before. Smaller answers are as they were. On one machine the window and the service
+are of one build.

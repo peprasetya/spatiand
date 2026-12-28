@@ -675,7 +675,7 @@ impl Mac {
         mut send: quinn::SendStream,
         mut recv: quinn::RecvStream,
     ) {
-        let bytes = match tokio::time::timeout(REQUEST_WAIT, read_message(&mut recv)).await {
+        let bytes = match tokio::time::timeout(REQUEST_WAIT, read_message(&mut recv, wire::MAX_REQUEST)).await {
             Ok(Ok(bytes)) => bytes,
             Ok(Err(e)) => {
                 log::debug!("a request from {} could not be read: {e}", fp.short());
@@ -688,7 +688,7 @@ impl Mac {
         };
         let reply = self.answer(&connection, conn, fp, &pairing, bytes).await;
         let mut framed = Zeroizing::new(Vec::new());
-        if let Err(e) = wire::write_frame(&mut *framed, &reply.to_json()) {
+        if let Err(e) = wire::write_frame(&mut *framed, &reply.to_json(), wire::MAX_ANSWER) {
             log::warn!("could not write an answer for {}: {e}", fp.short());
             return;
         }
@@ -1689,7 +1689,7 @@ async fn exchange(connection: &quinn::Connection, framed: &[u8], wait: Duration)
         }));
     }
     let _ = send.finish();
-    let body = match tokio::time::timeout(wait, read_message(&mut recv)).await {
+    let body = match tokio::time::timeout(wait, read_message(&mut recv, wire::MAX_ANSWER)).await {
         Err(_) => return Err(Lost::After(Refusal::new(Code::Timeout, "the Mac did not answer in time"))),
         Ok(Err(Unread::Lost(e))) => {
             let refusal = refusal_of(&e);
@@ -1726,8 +1726,8 @@ impl std::fmt::Display for Unread {
     }
 }
 
-/// One message in [`wire`]'s framing, from a stream.
-async fn read_message(recv: &mut quinn::RecvStream) -> Result<Zeroizing<Vec<u8>>, Unread> {
+/// One message in [`wire`]'s framing, from a stream, of no more than `most` bytes ([`wire::read_frame`]).
+async fn read_message(recv: &mut quinn::RecvStream, most: usize) -> Result<Zeroizing<Vec<u8>>, Unread> {
     fn unread(e: quinn::ReadExactError) -> Unread {
         match e {
             quinn::ReadExactError::ReadError(quinn::ReadError::ConnectionLost(e)) => Unread::Lost(e),
@@ -1737,8 +1737,8 @@ async fn read_message(recv: &mut quinn::RecvStream) -> Result<Zeroizing<Vec<u8>>
     let mut length = [0u8; 4];
     recv.read_exact(&mut length).await.map_err(unread)?;
     let length = u32::from_be_bytes(length) as usize;
-    if length > wire::MAX_MESSAGE {
-        return Err(Unread::Other(format!("a message of {length} bytes, larger than any request")));
+    if length > most {
+        return Err(Unread::Other(format!("a message of {length} bytes, larger than any there is")));
     }
     let mut body = Zeroizing::new(vec![0u8; length]);
     recv.read_exact(&mut body[..]).await.map_err(unread)?;
@@ -1750,7 +1750,7 @@ fn frame(env: &Envelope) -> Result<Zeroizing<Vec<u8>>, Refusal> {
         serde_json::to_vec(env).map_err(|e| Refusal::new(Code::Failed, format!("could not write the request: {e}")))?,
     );
     let mut framed = Zeroizing::new(Vec::with_capacity(json.len() + 4));
-    wire::write_frame(&mut *framed, &json).map_err(|e| Refusal::new(Code::BadRequest, format!("{e}")))?;
+    wire::write_frame(&mut *framed, &json, wire::MAX_REQUEST).map_err(|e| Refusal::new(Code::BadRequest, format!("{e}")))?;
     Ok(framed)
 }
 

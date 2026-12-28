@@ -1140,16 +1140,16 @@ fn the_socket_answers_this_user_and_names_the_program() {
 
 // ---- what needs site, totp and webauthn ----
 
-/// An answer larger than a message may be -- the list of a vault of some two thousand entries -- is
-/// refused in words, on a connection that goes on; it was a connection that ended, and a second
-/// finger asked for as SpatiKey's window tried again.
+/// An answer larger than an answer may be is refused in words, on a connection that goes on; it was a
+/// connection that ended, and a second finger asked for as SpatiKey's window tried again. What a
+/// caller sends is held to less, as it was.
 #[test]
 fn an_answer_too_large_to_send_is_said() {
     let place = Place::new("large");
     let (service, _guard, key) = ready(&place);
     let vault = Vault::open(&place.shared(), &place.local()).unwrap();
-    for n in 0..12 {
-        vault.write(&key, &mut login(&"x".repeat(50_000), "example.com", &format!("somebody{n}"), "pw"), SHORT).unwrap();
+    for n in 0..MAX_ANSWER / 60_000 + 1 {
+        vault.write(&key, &mut login(&"x".repeat(60_000), "example.com", &format!("somebody{n}"), "pw"), SHORT).unwrap();
     }
     let path = place.root.join("run").join("spatikey.sock");
     socket::serve(&path, service).unwrap();
@@ -1158,6 +1158,12 @@ fn an_answer_too_large_to_send_is_said() {
     assert!(refusal.code == Code::Failed && refusal.message.contains("too large"), "{refusal}");
     let status: StatusAnswer = client.ask_as(Request::Status).unwrap();
     assert!(status.vault);
+    assert_eq!(client.relay(&vec![b' '; MAX_REQUEST + 1]).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    // One that sends it all the same is not read: its connection ends.
+    use std::io::{Read, Write};
+    let mut raw = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    raw.write_all(&((MAX_REQUEST + 1) as u32).to_be_bytes()).unwrap();
+    assert_eq!(raw.read(&mut [0u8; 4]).unwrap(), 0);
 }
 
 /// The passkey signature checks out with the public key the page was given: ES256 over

@@ -12,8 +12,15 @@ use serde_json::Value;
 
 use crate::entry::{Entry, Summary};
 
-/// Larger than this is not a request; the connection is closed.
-pub const MAX_MESSAGE: usize = 512 * 1024;
+/// The most a caller may send in one message. Larger than this is not a request; the connection is
+/// closed.
+pub const MAX_REQUEST: usize = 512 * 1024;
+
+/// The most an answer may be: the list of a vault of some sixty thousand entries. It was
+/// [`MAX_REQUEST`] until 2026-12-28, which the list of two thousand passes; a build from before
+/// refuses a larger one than that and ends the connection. The browsers take less than this from
+/// their host (`spatikey-host`, which says so).
+pub const MAX_ANSWER: usize = 16 * 1024 * 1024;
 
 /// Written with the request's fields beside `id` and `who`; read by hand (its `Deserialize`
 /// below), so that the requests naming an entry are read as builds before 2026-11-18 wrote them
@@ -708,12 +715,12 @@ impl Reply {
     }
 
     /// The answer as it is sent. One that cannot be written, or is larger than a message may be
-    /// ([`MAX_MESSAGE`]), goes as a refusal that says so, for the asker to be told rather than left
+    /// ([`MAX_ANSWER`]), goes as a refusal that says so, for the asker to be told rather than left
     /// with a connection that ended -- and asking for a second finger to end it again.
     pub fn to_json(&self) -> zeroize::Zeroizing<Vec<u8>> {
         let why = match serde_json::to_vec(self).map(zeroize::Zeroizing::new) {
-            Ok(json) if json.len() <= MAX_MESSAGE => return json,
-            Ok(json) => format!("the answer is too large to send: {} KiB, and the most is {}", json.len().div_ceil(1024), MAX_MESSAGE / 1024),
+            Ok(json) if json.len() <= MAX_ANSWER => return json,
+            Ok(json) => format!("the answer is too large to send: {} KiB, and the most is {}", json.len().div_ceil(1024), MAX_ANSWER / 1024),
             Err(e) => format!("could not write the answer: {e}"),
         };
         let refused = Reply::err(self.id, Refusal::new(Code::Failed, why));
@@ -730,9 +737,9 @@ impl Reply {
     }
 }
 
-/// Write one message.
-pub fn write_frame(out: &mut impl Write, json: &[u8]) -> std::io::Result<()> {
-    if json.len() > MAX_MESSAGE {
+/// Write one message, of no more than `most` bytes: [`MAX_REQUEST`] or [`MAX_ANSWER`], by what it is.
+pub fn write_frame(out: &mut impl Write, json: &[u8], most: usize) -> std::io::Result<()> {
+    if json.len() > most {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "message too large"));
     }
     out.write_all(&(json.len() as u32).to_be_bytes())?;
@@ -740,12 +747,14 @@ pub fn write_frame(out: &mut impl Write, json: &[u8]) -> std::io::Result<()> {
     out.flush()
 }
 
-/// Read one message.
-pub fn read_frame(input: &mut impl Read) -> std::io::Result<Vec<u8>> {
+/// Read one message, of no more than `most` bytes: [`MAX_REQUEST`] or [`MAX_ANSWER`], by what is
+/// waited for. A length that is only claimed takes no memory: zeroed pages are the system's until
+/// something is read into them.
+pub fn read_frame(input: &mut impl Read, most: usize) -> std::io::Result<Vec<u8>> {
     let mut length = [0u8; 4];
     input.read_exact(&mut length)?;
     let length = u32::from_be_bytes(length) as usize;
-    if length > MAX_MESSAGE {
+    if length > most {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "message too large"));
     }
     let mut body = vec![0u8; length];
@@ -886,8 +895,21 @@ mod tests {
     #[test]
     fn frames_round_trip() {
         let mut buffer = Vec::new();
-        write_frame(&mut buffer, b"{}").unwrap();
+        write_frame(&mut buffer, b"{}", MAX_REQUEST).unwrap();
         assert_eq!(buffer, [0, 0, 0, 2, b'{', b'}']);
-        assert_eq!(read_frame(&mut buffer.as_slice()).unwrap(), b"{}");
+        assert_eq!(read_frame(&mut buffer.as_slice(), MAX_REQUEST).unwrap(), b"{}");
+    }
+
+    /// An answer may be larger than a request; neither may pass its own most, sent or claimed.
+    #[test]
+    fn what_is_asked_is_held_to_less_than_what_is_answered() {
+        let large = vec![b' '; MAX_REQUEST + 1];
+        assert_eq!(write_frame(&mut Vec::new(), &large, MAX_REQUEST).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        let mut buffer = Vec::new();
+        write_frame(&mut buffer, &large, MAX_ANSWER).unwrap();
+        assert_eq!(read_frame(&mut buffer.as_slice(), MAX_REQUEST).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(read_frame(&mut buffer.as_slice(), MAX_ANSWER).unwrap().len(), large.len());
+        let claimed = ((MAX_ANSWER + 1) as u32).to_be_bytes();
+        assert_eq!(read_frame(&mut claimed.as_slice(), MAX_ANSWER).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     }
 }

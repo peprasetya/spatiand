@@ -20,6 +20,7 @@ use spatikey_core::hooks::{self, Room, Step, Target};
 use spatikey_core::lan::{self, Lan};
 use spatikey_core::remote::{self, Asker, Network, Ports};
 use spatikey_core::service::{next_conn, ConnId, Guard, Me, Mode, Service};
+use spatikey_core::socket::{self, Client};
 use spatikey_core::vault::{TouchDevice, TouchId, Vault, VaultKey};
 use spatikey_core::wire::*;
 use spatikey_core::{b64, holders, Entry, Kind};
@@ -560,6 +561,58 @@ fn a_device_without_biometrics_asks_whichever_holder_answers() {
     }
     hooks::set_room(None);
     drop(deck);
+}
+
+/// A vault of thousands of entries opens: its list, larger than any request may be, reaches a program
+/// through the socket and a device through QUIC, each with the one finger.
+#[test]
+fn the_list_of_a_large_vault_reaches_a_program_and_a_device() {
+    let _turn = one_at_a_time();
+    let place = Place::new("large");
+    let mac = first(&place, "darkPhoenix");
+    let vault = Vault::open(&place.shared(), &place.local("darkPhoenix")).unwrap();
+    const MANY: usize = 3000;
+    for n in 0..MANY {
+        let mut entry = login(&format!("A site called {n}"), "a password of 20 chrs");
+        entry.sites = vec![format!("site{n}.example.com")];
+        entry.username = format!("somebody{n}@example.com");
+        vault.write(&mac.key, &mut entry, "0b8dfc23").unwrap();
+    }
+    let size = serde_json::to_vec(&open(&mac.service, next_conn())).unwrap().len();
+    assert!(size > wire_was(), "{size} bytes: no larger than what went through before");
+
+    // A program on the Mac itself.
+    let path = place.root.join("run").join("k.sock");
+    socket::serve(&path, mac.service.clone()).unwrap();
+    let mut client = Client::connect_to(&path, "SpatiKey").unwrap();
+    let before = mac.guard.unlocks();
+    let opened: OpenAnswer = client.ask_as(Request::Open).unwrap();
+    assert_eq!((opened.entries.len(), mac.guard.unlocks()), (MANY, before + 1));
+    assert_eq!(client.ask_as::<ListAnswer>(Request::List { session: opened.session }).unwrap().entries.len(), MANY);
+
+    // The Deck, over the network, through its own service.
+    let deck_identity = Identity::new().unwrap();
+    let deck_fp = deck_identity.fingerprint().to_string();
+    mac.service.allow(Device { fp: deck_fp.clone(), name: "Steam Deck".into(), added: 0 }).unwrap();
+    let listening = remote::serve_with(mac.service.clone(), mac.identity.clone(), loopback(), Ports { discovery: 0, ask: 0 }).unwrap();
+    let deck_local = place.local("deck");
+    std::fs::create_dir_all(&deck_local).unwrap();
+    let approvers = [Device { fp: mac.identity.fingerprint().to_string(), name: "darkPhoenix".into(), added: 1 }];
+    std::fs::write(deck_local.join("approvers.json"), serde_json::to_vec(&approvers).unwrap()).unwrap();
+    let asker = Asker::with_network(deck_identity, deck_local.clone(), "Steam Deck".into(), loopback(), listening.ports().discovery);
+    let deck = Service::new(Mode::Forwarder(Arc::new(asker)), Me { fp: deck_fp, name: "Steam Deck".into() }, place.shared(), deck_local);
+    let deck_path = place.root.join("deck.sock");
+    socket::serve(&deck_path, deck).unwrap();
+    let mut client = Client::connect_to(&deck_path, "SpatiKey").unwrap();
+    let before = mac.guard.unlocks();
+    let opened: OpenAnswer = client.ask_as(Request::Open).unwrap();
+    assert_eq!((opened.entries.len(), mac.guard.unlocks()), (MANY, before + 1));
+    assert_eq!(client.ask_as::<ListAnswer>(Request::List { session: opened.session }).unwrap().entries.len(), MANY);
+}
+
+/// The most an answer could be until 2026-12-28, and a request still can.
+fn wire_was() -> usize {
+    512 * 1024
 }
 
 /// Every file under `dir`.

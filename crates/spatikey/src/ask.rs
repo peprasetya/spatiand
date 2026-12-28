@@ -304,7 +304,7 @@ impl Asker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spatikey_core::wire::{read_frame, write_frame};
+    use spatikey_core::wire::{read_frame, write_frame, MAX_ANSWER, MAX_REQUEST};
     use std::os::unix::net::UnixListener;
 
     /// A service that refuses the first request on a connection as `failed` and goes with the
@@ -324,12 +324,12 @@ mod tests {
             for stream in listener.incoming().take(2) {
                 let mut stream = stream.unwrap();
                 accepted += 1;
-                let asked: Value = serde_json::from_slice(&read_frame(&mut stream).unwrap()).unwrap();
+                let asked: Value = serde_json::from_slice(&read_frame(&mut stream, MAX_REQUEST).unwrap()).unwrap();
                 let id = asked["id"].as_u64().unwrap();
                 let refused = format!(r#"{{"id":{id},"err":{{"code":"failed","message":"no"}}}}"#);
-                write_frame(&mut stream, refused.as_bytes()).unwrap();
+                write_frame(&mut stream, refused.as_bytes(), MAX_ANSWER).unwrap();
                 // The second request on it: the service goes.
-                let _ = read_frame(&mut stream);
+                let _ = read_frame(&mut stream, MAX_REQUEST);
             }
             accepted
         });
@@ -368,10 +368,10 @@ mod tests {
                 let Ok(mut stream) = stream else { return };
                 let n = count.fetch_add(1, Ordering::SeqCst) + 1;
                 for _ in 0..per_connection {
-                    let Ok(frame) = read_frame(&mut stream) else { break };
+                    let Ok(frame) = read_frame(&mut stream, MAX_REQUEST) else { break };
                     let asked: Value = serde_json::from_slice(&frame).unwrap();
                     let reply = serde_json::to_vec(&Reply::ok(asked["id"].as_u64().unwrap(), serde_json::json!({ "n": n }))).unwrap();
-                    if write_frame(&mut stream, &reply).is_err() {
+                    if write_frame(&mut stream, &reply, MAX_ANSWER).is_err() {
                         break;
                     }
                 }

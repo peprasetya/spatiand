@@ -211,7 +211,7 @@ fn raw_request(me: &Identity, mac: Fingerprint, port: u16, env: &Envelope) -> Re
             .map_err(|e| e.to_string())?;
         let (mut send, mut recv) = connection.open_bi().await.map_err(|e| e.to_string())?;
         let mut framed = Vec::new();
-        wire::write_frame(&mut framed, &serde_json::to_vec(env).unwrap()).unwrap();
+        wire::write_frame(&mut framed, &serde_json::to_vec(env).unwrap(), wire::MAX_REQUEST).unwrap();
         send.write_all(&framed).await.map_err(|e| e.to_string())?;
         let _ = send.finish();
         let mut length = [0u8; 4];
@@ -254,7 +254,7 @@ impl Raw {
         self.runtime.block_on(async {
             let (mut send, mut recv) = self.connection.open_bi().await.unwrap();
             let mut framed = Vec::new();
-            wire::write_frame(&mut framed, &serde_json::to_vec(&env).unwrap()).unwrap();
+            wire::write_frame(&mut framed, &serde_json::to_vec(&env).unwrap(), wire::MAX_REQUEST).unwrap();
             send.write_all(&framed).await.unwrap();
             let _ = send.finish();
             let mut length = [0u8; 4];
@@ -336,7 +336,7 @@ impl OlderMac {
                             json!({ "id": id, "err": { "code": "bad_request", "message": "not a request (line 1, column 152)" } })
                         };
                         let mut framed = Vec::new();
-                        wire::write_frame(&mut framed, &serde_json::to_vec(&reply).unwrap()).unwrap();
+                        wire::write_frame(&mut framed, &serde_json::to_vec(&reply).unwrap(), wire::MAX_ANSWER).unwrap();
                         let _ = send.write_all(&framed).await;
                         let _ = send.finish();
                     }
@@ -818,7 +818,7 @@ fn a_no_on_either_side_or_the_device_gone_lets_nothing_in() {
         let (mut send, _recv) = raw.connection.open_bi().await.unwrap();
         let mut framed = Vec::new();
         let env = Envelope { id: 3, who: Who::default(), request: Request::PairAgree { ok: true } };
-        wire::write_frame(&mut framed, &serde_json::to_vec(&env).unwrap()).unwrap();
+        wire::write_frame(&mut framed, &serde_json::to_vec(&env).unwrap(), wire::MAX_REQUEST).unwrap();
         send.write_all(&framed).await.unwrap();
         let _ = send.finish();
         tokio::time::sleep(Duration::from_millis(300)).await;
