@@ -426,6 +426,14 @@ fn window(slot: Slot) -> Option<Arc<Window>> {
     shared().slots.lock().ok()?.get(&slot).cloned()
 }
 
+/// How loud a window is while it is open: nothing if it is muted, or else its own volume, which is 1 as it comes.
+/// For whoever has no [`Engine`] at hand, on any thread.
+pub fn level_of(slot: Slot) -> Option<f32> {
+    let window = window(slot)?;
+    let muted = window.muted.load(Ordering::Relaxed);
+    Some(if muted { 0.0 } else { f32::from_bits(window.gain.load(Ordering::Relaxed)) })
+}
+
 /// A sound as it came, for two ears: the first two of its channels.
 fn unplaced(input: &[f32], channels: usize) -> Vec<f32> {
     input.chunks_exact(channels).flat_map(|frame| [frame[0], frame[usize::from(channels > 1)]]).collect()

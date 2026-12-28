@@ -20,6 +20,11 @@
 //! under its name is another. Nor does it outlast a window: one that the name gets has a setting of its own.
 //! (A host's application has one for as long as the link lasts, and no host says that an application has ended
 //! ([`spatiand_stream::control::HostMessage::Exited`]): started again there, it is quiet until a window of it opens.)
+//!
+//! **An application of the Mac's is taken off the Mac's own speakers only while the room has its sound**, and that is
+//! while it has a window on show here -- and for as long as it goes on after that, if it was muted or turned down
+//! ([`Sound::is_turned_down`]): let go of, it would be on those speakers at its full volume. Whether it still plays
+//! only macOS knows, and so the Mac's app says when it has ended ([`Sound::ends`]).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -165,6 +170,19 @@ impl Name {
             Place::Nowhere(level)
         }
     }
+
+    /// Whether it is muted or turned down: at its window, on show or put away, or since the last one closed.
+    #[cfg(any(target_os = "macos", test))]
+    fn is_turned_down(&self) -> bool {
+        use handed::engine;
+        let room = room();
+        let Some(sink) = room.sink_of(&self.name).or(self.at.as_ref()) else {
+            return self.left.is_some();
+        };
+        // One that has just closed has left its level already, also where the room has still to say that it has gone.
+        let open = || engine::slot_of_sink(sink).and_then(engine::level_of);
+        room.left.get(sink).copied().or_else(open).is_some_and(|level| level < 1.0)
+    }
 }
 
 /// Sounds that are handed over: all of them on the phone and the Mac, and a host's on Linux.
@@ -234,6 +252,20 @@ mod handed {
             self.0.lock().unwrap_or_else(PoisonError::into_inner).waits()
         }
 
+        /// Whether it is muted or turned down in the room, by a window that it has or had.
+        #[cfg(any(target_os = "macos", test))]
+        pub fn is_turned_down(&self) -> bool {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).name.is_turned_down()
+        }
+
+        /// It plays no more, as whoever hands it over knows: how loud its window was is not for what comes next under
+        /// its name. (The last of it may still be on its way, and is not heard, as after a window has closed.)
+        #[cfg(any(target_os = "macos", test))]
+        pub fn ends(&self) {
+            let name = &mut self.0.lock().unwrap_or_else(PoisonError::into_inner).name;
+            (name.at, name.left, name.without) = (None, None, 0);
+        }
+
         /// Nobody feeds it or looks at it while this is done.
         #[cfg(test)]
         pub fn stands_still(&self, meanwhile: impl FnOnce()) {
@@ -299,7 +331,8 @@ mod handed {
     #[cfg(any(target_os = "macos", test))]
     pub struct Sounds(BTreeMap<String, (Sound, Instant)>);
 
-    /// One that has no window and has been silent for so long is over. It only begins anew if it is not.
+    /// One that has no window and has been silent for so long is over, unless it was muted or turned down there: that
+    /// one is as long as its application plays, silence and all. It only begins anew if it is not.
     #[cfg(any(target_os = "macos", test))]
     const OVER: Duration = Duration::from_secs(10);
 
@@ -317,10 +350,18 @@ mod handed {
                 *last = now;
                 return sound.clone();
             }
-            self.0.retain(|name, (_, last)| super::room().sink_of(name).is_some() || now.saturating_duration_since(*last) < OVER);
+            self.0.retain(|name, (sound, last)| {
+                let has_window = super::room().sink_of(name).is_some();
+                has_window || now.saturating_duration_since(*last) < OVER || sound.is_turned_down()
+            });
             let sound = Sound::new(engine::Player::local());
             self.0.insert(name.to_string(), (sound.clone(), now));
             sound
+        }
+
+        /// The one of this name, if any of it has come.
+        pub fn get(&self, name: &str) -> Option<Sound> {
+            self.0.get(name).map(|(sound, _)| sound.clone())
         }
 
         #[cfg(test)]
@@ -829,6 +870,89 @@ pub mod tests {
         tapped.of("remote.mac.mail", now + Duration::from_secs(9));
         tapped.of("remote.mac.chat", now + Duration::from_secs(11));
         assert_eq!(tapped.names(), ["remote.mac.chat", "remote.mac.film", "remote.mac.mail"]);
+    }
+
+    /// An application of the Mac's, whose window is so loud, and that has been heard there.
+    fn a_macs_application(windows: &mut Windows, tapped: &mut Sounds, muted: bool, gain: f32) -> Sound {
+        const APP: &str = "remote.mac.film";
+        windows.opens(APP, 1, gain);
+        windows.engine.set_muted(1, muted);
+        windows.goes_round();
+        let sound = tapped.of(APP, Instant::now());
+        sound.feed(APP, &PIECE, 2);
+        heard();
+        sound
+    }
+
+    #[test]
+    fn a_macs_application_muted_or_turned_down_stays_off_the_macs_speakers_after_its_window_until_it_ends() {
+        const APP: &str = "remote.mac.film";
+        for (muted, gain, kept, after) in [
+            (true, 1.0, true, 0.0),
+            (false, 0.4, true, LOUD * 0.4),
+            (false, 1.0, false, LOUD),
+            (false, 2.0, false, LOUD),
+        ] {
+            let what = format!("muted {muted}, volume {gain}");
+            let (mut windows, mut tapped) = (Windows::none(), Sounds::none());
+            let sound = a_macs_application(&mut windows, &mut tapped, muted, gain);
+            // Put away, its window is there still; and it may be asked at any moment of its closing.
+            assert_eq!(sound.is_turned_down(), kept, "{what}, put away");
+            windows.closes(APP);
+            assert_eq!(sound.is_turned_down(), kept, "{what}, closed, and the room has not said so");
+            windows.goes_round();
+            assert_eq!(sound.is_turned_down(), kept, "{what}, closed");
+            let (loudest, long) = goes_on(&sound, APP);
+            assert!((loudest - after).abs() < 0.001, "{what}: {loudest} is heard");
+            assert_eq!(long, if after > 0.0 { 480 } else { 0 }, "{what}");
+            assert_eq!(sound.is_turned_down(), kept, "{what}, going on");
+
+            // It ends: what comes next under its name is another, and as its window is.
+            sound.ends();
+            assert!(!sound.is_turned_down(), "{what}, ended");
+            sound.feed(APP, &PIECE, 2);
+            assert_eq!(heard(), (0.0, 0), "{what}, what was still on its way");
+            windows.opens(APP, 2, 1.0);
+            windows.goes_round();
+            sound.feed(APP, &PIECE, 2);
+            assert_eq!((windows.came(2), heard().1), (LOUD, 480), "{what}, the next");
+            windows.closes(APP);
+            windows.goes_round();
+            assert!(!sound.is_turned_down(), "{what}, the next, closed");
+        }
+    }
+
+    #[test]
+    fn a_macs_application_that_was_unmuted_before_its_window_went_is_let_go_of() {
+        let (mut windows, mut tapped) = (Windows::none(), Sounds::none());
+        let sound = a_macs_application(&mut windows, &mut tapped, true, 1.0);
+        assert!(sound.is_turned_down());
+        windows.engine.set_muted(1, false);
+        assert!(!sound.is_turned_down());
+        windows.closes("remote.mac.film");
+        assert!(!sound.is_turned_down());
+        windows.goes_round();
+        assert!(!sound.is_turned_down());
+    }
+
+    #[test]
+    fn a_macs_application_muted_as_its_window_closed_is_so_after_a_long_silence_too() {
+        const APP: &str = "remote.mac.film";
+        let (mut windows, mut tapped) = (Windows::none(), Sounds::none());
+        let sound = a_macs_application(&mut windows, &mut tapped, true, 1.0);
+        windows.closes(APP);
+        windows.goes_round();
+        // Another begins a minute later, and it goes on after that.
+        let later = Instant::now() + Duration::from_secs(60);
+        tapped.of("remote.mac.mail", later);
+        assert_eq!(tapped.names(), [APP, "remote.mac.mail"]);
+        assert!(tapped.get(APP).is_some_and(|sound| sound.is_turned_down()));
+        assert_eq!(goes_on(&tapped.of(APP, later), APP), (0.0, 0));
+        // Ended, it goes as any other does.
+        sound.ends();
+        tapped.of("remote.mac.chat", later + Duration::from_secs(11));
+        assert_eq!(tapped.names(), ["remote.mac.chat"]);
+        assert!(tapped.get(APP).is_none());
     }
 
     #[test]

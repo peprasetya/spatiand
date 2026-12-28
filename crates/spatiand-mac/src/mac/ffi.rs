@@ -1063,9 +1063,39 @@ pub unsafe extern "C" fn sp_app_sound(bundle: *const c_char, pcm: *const i16, fr
     }
     let samples = std::slice::from_raw_parts(pcm, (frames * channels) as usize);
     let app = local::app_id(&text(bundle));
-    static TAPPED: Mutex<Sounds> = Mutex::new(Sounds::none());
     let sound = TAPPED.lock().unwrap_or_else(PoisonError::into_inner).of(&app, std::time::Instant::now());
     sound.feed(&app, samples, channels as usize);
+}
+
+/// The applications whose sound is tapped, or was.
+static TAPPED: Mutex<Sounds> = Mutex::new(Sounds::none());
+
+fn tapped(bundle: &str) -> Option<crate::heard::Sound> {
+    TAPPED.lock().unwrap_or_else(PoisonError::into_inner).get(&local::app_id(bundle))
+}
+
+/// Whether the sound of this application is muted or turned down in the room: by a window on show or put away, or by
+/// its last as that closed. Then its tap is kept for as long as it goes on playing, window or not: let go of, it would
+/// be on the Mac's speakers at its full volume. (See `crate::heard`.) On any thread; it waits for no more than a piece
+/// of the sound being handed on.
+///
+/// # Safety
+/// `bundle` must be a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn sp_app_sound_kept(bundle: *const c_char) -> bool {
+    tapped(&text(bundle)).is_some_and(|sound| sound.is_turned_down())
+}
+
+/// The tap of this application has been let go of: its sound has ended, as far as the room goes, and what was done to
+/// a window that has closed is not done to the next that comes from it.
+///
+/// # Safety
+/// `bundle` must be a valid C string.
+#[no_mangle]
+pub unsafe extern "C" fn sp_app_sound_ended(bundle: *const c_char) {
+    if let Some(sound) = tapped(&text(bundle)) {
+        sound.ends();
+    }
 }
 
 /// A line saying how the session is, for the app's menu. Returns its length; at most `size − 1`

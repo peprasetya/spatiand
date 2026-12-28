@@ -232,6 +232,11 @@ void sp_reminder(const char *text);
 void sp_audio_output(int32_t device);
 // Sound one of this Mac's applications made: interleaved 16-bit at 48 kHz. Placed at its window.
 void sp_app_sound(const char *bundle, const int16_t *pcm, uint32_t frames, uint32_t channels);
+// Whether that application's sound is muted or turned down in the room, by a window it has there or
+// by its last one as that left: then its tap is kept for as long as it plays, window or not.
+bool sp_app_sound_kept(const char *bundle);
+// Its tap has been let go of: what comes from it next is another sound, as loud as it comes.
+void sp_app_sound_ended(const char *bundle);
 
 // A line saying how the session is. Returns its length.
 size_t sp_status(char *into, size_t size);

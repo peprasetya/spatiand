@@ -5,6 +5,11 @@
 //  and moves it as the head turns. macOS asks, the first time, whether Spatiand may take other applications' sound, and
 //  an application whose sound is taken is silent on the Mac's own speakers: it is heard from its window instead.
 //
+//  One that was muted or turned down in the room as its last window left it keeps its tap for as long as it goes on
+//  playing (the owner, 2026-12-28: "Mac own app stay mute after last window leave room"): let go of, it would be on
+//  the speakers at its full volume. The room knows how loud it is (`sp_app_sound_kept`, crates/spatiand/src/heard.rs),
+//  and Core Audio whether it still plays.
+//
 //  If the permission is refused macOS does not say so; the tap simply delivers silence. But an application can also be
 //  "playing" silence (a paused video, a call nobody is speaking in). So one whose tap has heard nothing for a good while
 //  while Core Audio says it is playing is only let go -- its sound comes back on the speakers, and it is not tapped again
@@ -38,6 +43,11 @@ final class MacSound {
     func reconcile(wanted: [String: pid_t], screen: Bool = false) -> TimeInterval? {
         guard #available(macOS 14.2, *) else { return nil }
         nextLook = nil
+        // Muted or turned down as its last window left the room, it stays so for as long as it plays.
+        var wanted = wanted
+        for (bundle, object) in taps where wanted[bundle] == nil && bundle != MacScreens.bundle {
+            if let tap = object as? MacTap, sp_app_sound_kept(bundle), tap.isPlaying() { wanted[bundle] = tap.appPID }
+        }
         // **A screen on show has the sound of everything on it**: all this Mac plays, but for
         // the applications that have windows of their own in the room, whose sound is at
         // those. Made again whenever which applications those are changes.
@@ -60,7 +70,9 @@ final class MacSound {
             if let existing = taps[bundle] as? MacTap {
                 // More of its processes are playing than when the tap was made: made again with them in it.
                 if existing.needsRefresh() { existing.start() }
-                check(bundle, existing)
+                // One muted or turned down in the room has been heard through its tap, so there is no permission to
+                // doubt; let go of in a quiet moment, it would be on the speakers with its next sound.
+                if sp_app_sound_kept(bundle) { playingSince[bundle] = nil } else { check(bundle, existing) }
                 continue
             }
             let tap = MacTap(bundle: bundle, pid: pid)
@@ -148,6 +160,7 @@ final class MacSound {
     private func drop(_ bundle: String) {
         if #available(macOS 14.2, *) { (taps[bundle] as? MacTap)?.stop() }
         taps[bundle] = nil
+        sp_app_sound_ended(bundle)
         lock.lock(); heard[bundle] = nil; lock.unlock()
         playingSince[bundle] = nil
     }

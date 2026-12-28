@@ -200,6 +200,13 @@ check that no worktree on the Mac holds uncommitted fixes the build would leave 
 * **Sound.** An application with a window in the room is tapped (a Core Audio process tap) and
   heard from where its window is; the speaker on the bar mutes it, and scrolled or slid it is that
   window's own volume, shown as a ring. A screen on show has the sound of everything else.
+  When its last window leaves the room -- closed, or put away -- an application is let go of and
+  plays on the Mac's speakers again; **but one that was muted or turned down there stays so**
+  (2026-12-28, the Deck's rule for a window that closes, docs/remote.md): its tap is kept, so it
+  is off the speakers, and in the room as loud as its window was. That lasts for as long as Core
+  Audio says it plays; when it stops or quits, or the glasses go, it is let go of, and is started
+  again as any application is. (`sp_app_sound_kept`, `MacSound.reconcile`; not yet compiled or
+  heard on a Mac.) With a screen on show it is left out of the screen's sound too.
   An application is every process it answers for, not only its children: Safari's pages are
   played by a WebKit service (Safari is a Mac application, not SpatiMesh). A browser is one sound for all its windows, and macOS does not
   say which is playing: it is placed at the window that says so in its title (Chrome's
@@ -612,7 +619,8 @@ timer?" (and 12-08: "could it just check event based?"). macOS is listened to in
 * The glasses: the two-eye mode asked for is asked again 1.1 s later while not taken; parting a
   mirror at most every 2 s; the "no display" warning once, 30 s on.
 * Sound: ten seconds into an application playing with nothing heard through its tap (then while
-  it plays, every ten seconds or so), and the minute a tap rests.
+  it plays, every ten seconds or so), and the minute a tap rests. (Not for one that is muted or
+  turned down in the room: a quiet moment is no reason to give it the speakers.)
 * Notices: a banner's glance, once, 8 s after it.
 * Dictation: what is in front is told again half a second after each phrase is typed.
 * A copy made while nothing else happens is offered at the next activation, click, Command key or

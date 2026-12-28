@@ -17,7 +17,7 @@ import Foundation
 @available(macOS 14.2, *)
 final class MacTap {
     let bundle: String
-    private let appPID: pid_t
+    let appPID: pid_t
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
