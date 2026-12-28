@@ -14,9 +14,11 @@ and what it shows asked of it as the room's speech asks (describe):
               thirty million a side, an STL with corners further apart than a float holds, a 3MF
               of four million items packed into 200 KB, an OBJ naming its .mtl forty times (a
               4096 by 4096 picture), beside an STL that is good and a 3MF of one stepped block
-              twice, the second through a transform that mirrors it. The folder shows its tiles;
+              twice, the second through a transform that mirrors it; a drawing of nine hundred groups
+              in one another, a GLB of half a kilobyte that says it has a million million corners,
+              and a GIF of no size, scrolled over. The folder shows its tiles;
               and each opened by itself: the drawing drawn, small; the STL and the 3MF of items
-              refused in words; the OBJ, the good STL and the mirrored 3MF drawn -- the mirrored
+              refused in words, and so the GLB and the GIF; the OBJ, the good STL and the mirrored 3MF drawn -- the mirrored
               block lit on its upper faces as the one beside it is
 
     tools/spatiloupe-files-e2e.py [target/debug] [out-folder]
@@ -130,6 +132,19 @@ def write_probes(folder):
     write_png(os.path.join(folder, "t.png"), (128, 128, 128), 4096, 4096)
     open(os.path.join(folder, "m.mtl"), "w").write("newmtl a\nmap_Kd t.png\n")
     open(os.path.join(folder, "many.obj"), "w").write("mtllib m.mtl\n" * 40 + "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl a\nf 1/1 2/2 3/3\n")
+    # A drawing whose groups are deeper than a thread's usual stack.
+    open(os.path.join(folder, "deep.svg"), "w").write(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600">' + "<g>" * 900 + '<rect width="900" height="600" fill="#33b24d"/>' + "</g>" * 900 + "</svg>")
+    # A GLB with a count that lies.
+    text = json.dumps({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+                       "buffers": [{"byteLength": 36}], "bufferViews": [{"buffer": 0, "byteLength": 36}],
+                       "accessors": [{"bufferView": 0, "componentType": 5126, "count": 10**12, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}]}).encode()
+    text += b" " * (-len(text) % 4)
+    open(os.path.join(folder, "lies.glb"), "wb").write(
+        b"glTF" + struct.pack("<II", 2, 28 + len(text) + 36) + struct.pack("<I", len(text)) + b"JSON" + text + struct.pack("<I", 36) + b"BIN\0" + struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0))
+    # A GIF of two frames on a canvas of 0 by 0.
+    frame = bytes([0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0])
+    open(os.path.join(folder, "none.gif"), "wb").write(b"GIF89a\0\0\0\0\x80\0\0\0\0\0\xff\xff\xff" + frame * 2 + b";")
     # A good one.
     write_stl(os.path.join(folder, "good.stl"), steps_block())
     # The block twice: as it is, to the right, and to the left through a transform that mirrors it
@@ -253,7 +268,7 @@ def main():
 
     # --- Files that say too much of themselves.
     probes = os.path.join(home, "Probes")
-    singles = ("wide.svg", "huge.stl", "items.3mf", "many.obj", "good.stl", "mirror.3mf")
+    singles = ("wide.svg", "huge.stl", "items.3mf", "many.obj", "deep.svg", "lies.glb", "none.gif", "good.stl", "mirror.3mf")
     if want("probes"):
         write_probes(probes)
         flat = {"SPATIAND_SNAPSHOT_MODE": "flat"}
@@ -261,6 +276,8 @@ def main():
         for name in singles:
             stem = name.replace(".", "-")
             steps = ["wait:10", "window:SpatiLoupe", "describe", "wait:1", f"dump:{os.path.join(out, f'probes-{stem}-loupe.png')}"]
+            if name == "none.gif":
+                steps = ["wait:6", "window:SpatiLoupe", "scroll:0,-60", "wait:1", "scroll:0,-60", "wait:1", "describe", "wait:1"]
             if name in ("good.stl", "mirror.3mf"):
                 # An object turns by itself: stopped (Space) and seen again a few turns of the
                 # hand on -- from the front, from the right, from behind, from above.
@@ -312,7 +329,11 @@ def main():
         orange, green = lit(os.path.join(out, "probes-wide-svg-loupe.png"), (242, 140, 26)), lit(os.path.join(out, "probes-wide-svg-loupe.png"), (51, 178, 77))
         check(f"probes: the drawing with a viewBox of thirty million a side is drawn ({orange} orange pixels, {green} green)", orange > 20000 and green > 20000)
         check("probes: and SpatiLoupe did not end over it", shown("probes-wide-svg")[:1] == ["wide.svg"] and "panicked" not in said("probes-wide-svg"))
-    for stem, words in (("huge-stl", "This object would not open: it is too large to show"), ("items-3mf", "This object would not open: its objects never end")):
+    if "probes-deep-svg" in logs:
+        green = lit(os.path.join(out, "probes-deep-svg-loupe.png"), (51, 178, 77))
+        check(f"probes: the drawing of nine hundred groups in one another is drawn ({green} green pixels)", green > 20000 and shown("probes-deep-svg")[:1] == ["deep.svg"])
+    for stem, words in (("huge-stl", "This object would not open: it is too large to show"), ("items-3mf", "This object would not open: its objects never end"),
+                        ("lies-glb", "This object would not open: it has more than 16 million corners"), ("none-gif", "This picture would not open: it is 0 \u00d7 0 pixels")):
         if f"probes-{stem}" not in logs:
             continue
         told = [d for d in described(f"probes-{stem}") if words in d]
