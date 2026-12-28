@@ -215,7 +215,7 @@ impl View {
                     match (result, basis) {
                         (Ok(read), Some(basis)) => {
                             let read = read.mapped(&basis.to_space, basis.size);
-                            log::info!("{}: its text read, {} lines", self.entry.name, read.lines.len());
+                            log::info!("the picture's text read, {} lines", read.lines.len());
                             *TOLD.lock().unwrap() = None;
                             let known = Known { path: self.entry.path.clone(), size: self.entry.size, modified: self.entry.modified.clone() };
                             KNOWN.lock().unwrap().get_or_insert_with(HashMap::new).insert(known, Arc::new((read.clone(), self.lens.space)));
@@ -479,7 +479,7 @@ fn start_picture(lens: &mut Lens, shown: &Shown, entry: &crate::folder::Entry) -
             Ok(sent)
         })
     };
-    log::info!("{}: its text being read", entry.name);
+    log::info!("the picture's text being read");
     lens.reading = Some((reading, basis));
     true
 }

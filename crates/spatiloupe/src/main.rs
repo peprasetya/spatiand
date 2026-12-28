@@ -264,8 +264,10 @@ fn watch(path: &Path, changed: Tell<()>) -> Option<notify::RecommendedWatcher> {
     if place::remote(path).is_some() {
         return None;
     }
-    let mut watcher = watcher(changed).map_err(|e| log::warn!("{}: not watched: {e}", path.display())).ok()?;
-    watcher.watch(path, notify::RecursiveMode::NonRecursive).map_err(|e| log::warn!("{}: not watched: {e}", path.display())).ok()?;
+    // (Its kind alone: an error's words name the folder.)
+    let unwatched = |e: notify::Error| log::warn!("the folder on show is not watched: {:?}", e.kind);
+    let mut watcher = watcher(changed).map_err(unwatched).ok()?;
+    watcher.watch(path, notify::RecursiveMode::NonRecursive).map_err(unwatched).ok()?;
     Some(watcher)
 }
 
@@ -376,7 +378,7 @@ impl Loupe {
             Kind::Picture => match ahead {
                 Some(Ahead { result: Some(result), .. }) => {
                     if let Err(e) = &result {
-                        log::warn!("{}: {e}", entry.path.display());
+                        log::warn!("{}: {}", place::unnamed(&entry.path), place::unnamed_reason(e, &entry.path));
                     }
                     view.pictured(result.map_err(|e| format!("This picture would not open: {e}")));
                 }
@@ -436,7 +438,7 @@ impl Loupe {
             };
             let result = place::fetched(&path, size, &modified, &held, going);
             if let Err(e) = &result {
-                log::warn!("{}: not copied here: {e}", path.display());
+                log::warn!("{}: not copied here: {}", place::unnamed(&path), place::unnamed_reason(e, &path));
             }
             let _ = tell.send(Done::Fetched { ticket, result });
         });
@@ -449,11 +451,11 @@ impl Loupe {
     fn keep_copy(&mut self, copy: PathBuf, remote: PathBuf, was: Option<place::Was>, unsent: bool) {
         use notify::Watcher;
         if self.copy_watch.is_none() {
-            self.copy_watch = watcher(self.copy_changed.0.clone()).map_err(|e| log::warn!("the copies of remotes' PDFs are not watched: {e}")).ok();
+            self.copy_watch = watcher(self.copy_changed.0.clone()).map_err(|e| log::warn!("the copies of remotes' PDFs are not watched: {:?}", e.kind)).ok();
         }
         if let (Some(watch), Some(folder)) = (self.copy_watch.as_mut(), copy.parent()) {
             if let Err(e) = watch.watch(folder, notify::RecursiveMode::NonRecursive) {
-                log::warn!("{}: not watched: {e}", folder.display());
+                log::warn!("{}: not watched: {:?}", place::unnamed_copy(&copy), e.kind);
             }
         }
         let current = sendback::stamp(&copy);
@@ -464,7 +466,7 @@ impl Loupe {
     /// not send them before it went, or was killed: sent now, as SpatiLoupe starts.
     fn send_left(&mut self) {
         for left in place::unsent_left() {
-            log::info!("{}: left unsent by an earlier SpatiLoupe; sending it to {}", left.copy.display(), left.remote.display());
+            log::info!("{}: left unsent by an earlier SpatiLoupe; sending it to its remote", place::unnamed_copy(&left.copy));
             self.keep_copy(left.copy, left.remote, left.was, true);
         }
     }
@@ -483,7 +485,7 @@ impl Loupe {
             return;
         }
         for due in self.copies.due(now, sendback::stamp) {
-            log::info!("{}: saved by SpatiMesh's viewer; sending it to {}", due.copy.display(), due.remote.display());
+            log::info!("{}: saved by SpatiMesh's viewer; sending it to its remote", place::unnamed_copy(&due.copy));
             let tell = self.tell.clone();
             let _ = std::thread::Builder::new().name("send".into()).spawn(move || {
                 let result = sendback::send(&due);
@@ -503,29 +505,29 @@ impl Loupe {
         }
         let said = match &result {
             Ok(sendback::Sent::Replaced(_)) if shown => {
-                log::info!("{}: sent to {}", due.copy.display(), due.remote.display());
+                log::info!("{}: sent to its remote", place::unnamed_copy(&due.copy));
                 Some(format!("{name} is shown with changes of yours that were not saved to its remote before. They are saved to {there} now."))
             }
             Ok(sendback::Sent::Replaced(_)) => {
-                log::info!("{}: sent to {}", due.copy.display(), due.remote.display());
+                log::info!("{}: sent to its remote", place::unnamed_copy(&due.copy));
                 Some(format!("Saved {name} to {there}."))
             }
             // The remote's file is not the one that was opened any more: theirs left as it is.
             Ok(sendback::Sent::Beside(beside, _)) => {
-                log::warn!("{}: {} changed since it was opened; sent beside it as {}", due.copy.display(), due.remote.display(), beside.display());
+                log::warn!("{}: its remote's file changed since it was opened; sent beside it", place::unnamed_copy(&due.copy));
                 Some(format!("{name} was changed in {there} since it was opened here. Your changes are saved beside it, as {}.", place::name(beside)))
             }
             // Changed again since it was found: looked at again, and sent then.
             Ok(sendback::Sent::Changed) => None,
             Err(e) if shown => {
-                log::warn!("{}: not sent to {}: {e}", due.copy.display(), due.remote.display());
+                log::warn!("{}: not sent to its remote: {}", place::unnamed_copy(&due.copy), place::unnamed_reason(e, &due.remote));
                 Some(format!(
                     "{name} is shown with changes of yours that were not saved to its remote before, and they could not be saved to {there} now either: {}. SpatiLoupe tries again in a minute.",
                     e.trim_end_matches('.')
                 ))
             }
             Err(e) => {
-                log::warn!("{}: not sent to {}: {e}", due.copy.display(), due.remote.display());
+                log::warn!("{}: not sent to its remote: {}", place::unnamed_copy(&due.copy), place::unnamed_reason(e, &due.remote));
                 Some(format!("{name} could not be saved to {there}: {}. SpatiLoupe tries again in a minute.", e.trim_end_matches('.')))
             }
         };
@@ -563,7 +565,7 @@ impl Loupe {
         for round in 0..3 {
             let mut again = false;
             for due in self.copies.unsent(sendback::stamp) {
-                log::info!("{}: sending it to {} before SpatiLoupe goes", due.copy.display(), due.remote.display());
+                log::info!("{}: sending it to its remote before SpatiLoupe goes", place::unnamed_copy(&due.copy));
                 let result = sendback::send(&due);
                 again |= matches!(result, Ok(sendback::Sent::Changed));
                 self.sent(due, result);
@@ -573,8 +575,8 @@ impl Loupe {
             }
             std::thread::sleep(Duration::from_millis(300));
         }
-        for (copy, remote) in self.copies.left(sendback::stamp) {
-            log::warn!("{} was not saved to its remote before SpatiLoupe went. Your changes are kept in {}, and SpatiLoupe sends them when it is next started.", remote.display(), copy.display());
+        for (copy, _) in self.copies.left(sendback::stamp) {
+            log::warn!("{} was not saved to its remote before SpatiLoupe went. Your changes are kept in it, in SpatiLoupe's cache, and SpatiLoupe sends them when it is next started.", place::unnamed_copy(&copy));
         }
     }
 
@@ -775,7 +777,7 @@ impl Loupe {
                 Done::Picture { ticket, result } => {
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
                         if let Err(e) = &result {
-                            log::warn!("{}: {e}", view.entry.path.display());
+                            log::warn!("{}: {}", place::unnamed(&view.entry.path), place::unnamed_reason(e, &view.entry.path));
                         }
                         view.pictured(result.map_err(|e| format!("This picture would not open: {e}")));
                     } else if let Some(ahead) = self.ahead.as_mut().filter(|a| a.ticket == ticket) {
@@ -784,24 +786,25 @@ impl Loupe {
                 }
                 Done::Model { ticket, result } => {
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
-                        if let Err(e) = &result {
-                            log::warn!("{}: {e}", view.entry.path.display());
+                        // (Why may name the files it is made of: the window says it.)
+                        if result.is_err() {
+                            log::warn!("{} would not open", place::unnamed(&view.entry.path));
                         }
                         view.modelled(result);
                     }
                 }
                 Done::Motion { ticket, result } => {
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
-                        if let Err(e) = &result {
-                            log::warn!("{}: {e}", view.entry.path.display());
+                        if result.is_err() {
+                            log::warn!("{} would not open", place::unnamed(&view.entry.path));
                         }
                         view.moved(result);
                     }
                 }
                 Done::Worn { ticket, result } => {
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
-                        if let Err(e) = &result {
-                            log::warn!("{}: another figure: {e}", view.entry.path.display());
+                        if result.is_err() {
+                            log::warn!("{}: another figure would not play it", place::unnamed(&view.entry.path));
                         }
                         view.worn(result);
                     }
@@ -896,16 +899,16 @@ impl Loupe {
     /// Don't save, answering SpatiLoupe's question (`view::VIEWER_SAVE`, `VIEWER_DISCARD`). With
     /// no viewer there to hear it -- its window gone meanwhile -- the view goes on without it.
     /// `false` when SpatiLoupe is to end.
-    fn tell_viewer(&mut self, message: &str) -> bool {
+    fn tell_viewer(&mut self, what: &str) -> bool {
         let ticket = self.view.as_ref().map(|v| v.ticket);
         match self.place.as_ref().filter(|p| Some(p.ticket) == ticket && p.attached) {
             Some(place) => {
-                log::info!("SpatiMesh's viewer told {message}");
-                self.app.embed_send(place.embed, message);
+                log::info!("SpatiMesh's viewer told {what}");
+                self.app.embed_send(place.embed, what);
                 true
             }
             None => {
-                log::warn!("no SpatiMesh viewer in a place to tell {message}");
+                log::warn!("no SpatiMesh viewer in a place to tell {what}");
                 match self.view.as_mut().map(|v| v.viewer_gone()) {
                     Some(want) => self.act(want),
                     None => true,
@@ -919,7 +922,7 @@ impl Loupe {
     fn viewer_said(&mut self, embed: EmbedId, message: &str) -> bool {
         let Some(ticket) = self.place.as_ref().filter(|p| p.embed == embed).map(|p| p.ticket) else { return true };
         let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) else { return true };
-        log::info!("SpatiMesh's viewer says {message}");
+        log::info!("SpatiMesh's viewer says {}", view::viewer_word(message));
         let want = view.viewer_said(message);
         // It saved, or has no changes left: its file is as it is going to be. (Heard from the
         // copies' folders too, where they can be watched.)
@@ -1234,6 +1237,10 @@ impl Folder {
     }
 }
 
+/// What is logged, unless RUST_LOG says otherwise. Not the drawings' reader's warnings, which name
+/// the files a drawing does.
+const LOGGED: &str = "info,usvg=error,resvg=error";
+
 /// What SpatiLoupe was started on.
 #[derive(Debug, PartialEq)]
 enum Asked {
@@ -1269,7 +1276,7 @@ fn asked_place(raw: PathBuf) -> Asked {
 }
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(LOGGED)).init();
     let asked = std::env::args_os().nth(1).map(PathBuf::from).map(asked_place);
     let run = || -> Result<(), String> {
         let mut app = App::connect("id.prasetya.spatiand.spatiloupe")?;

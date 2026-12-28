@@ -140,8 +140,8 @@ pub fn open(path: &Path, shared: &Path) -> Result<Loaded, String> {
     match chosen(&choices) {
         Wear::Neutral => wear(source, Wear::Neutral, choices),
         // A pal that cannot play this one (its figure gone, or no body the motion moves): Neutral.
-        pal => wear(source.clone(), pal, choices.clone()).or_else(|e| {
-            log::warn!("the figure chosen before cannot play it ({e}); on Neutral");
+        pal => wear(source.clone(), pal, choices.clone()).or_else(|_| {
+            log::warn!("the figure chosen before cannot play it; on Neutral");
             wear(source, Wear::Neutral, choices)
         }),
     }

@@ -579,7 +579,7 @@ def main():
     if "sendback" in logs:
         saved = open(os.path.join(work, "saved-by-viewer.pdf"), "rb").read()
         check("sendback: the copy SpatiMesh's viewer saved is on the remote", open(os.path.join(work, "remote-after-sendback.pdf"), "rb").read() == saved)
-        check("sendback: SpatiLoupe sent it", "sent to scratch:Shared/far away.pdf" in said("sendback"))
+        check("sendback: SpatiLoupe sent it", ": sent to its remote" in said("sendback"))
         check("sendback: and said so in its window", "Saved far away.pdf to scratch:Shared." in room_said("sendback"))
     if "sendback-quit" in logs:
         remote_file = os.path.join(work, "remote-after-sendback-quit.pdf")
@@ -599,9 +599,9 @@ def main():
         saved, original = read("unsent-saved.pdf"), read("far away.original.pdf")
         marks = json.loads(read("unsent-marks.json") or b"{}")
         check("unsent: the save could not be sent, and SpatiLoupe said so in its window",
-              "not sent to scratch:Shared/far away.pdf" in said("unsent") and "far away.pdf could not be saved to scratch:Shared" in room_said("unsent"))
+              "not sent to its remote" in said("unsent") and "far away.pdf could not be saved to scratch:Shared" in room_said("unsent"))
         check("unsent: tried again as SpatiLoupe went, and what is left said in its log",
-              "before SpatiLoupe goes" in said("unsent") and "scratch:Shared/far away.pdf was not saved to its remote before SpatiLoupe went" in said("unsent"))
+              "before SpatiLoupe goes" in said("unsent") and "was not saved to its remote before SpatiLoupe went" in said("unsent"))
         check("unsent: gone on from and come back to, it is shown as it was saved, and said to be",
               "far away.pdf is shown with changes of yours that were not saved to its remote before." in room_said("unsent"))
         check(f"unsent: the copy kept with the save in it, its folder marked .unsent ({marks.get('unsent')})",
@@ -612,7 +612,7 @@ def main():
         orange, green = counted("unsent-again", ORANGE), counted("unsent-again", GREEN)
         check(f"unsent-again: opened again, shown with the changes ({orange} orange pixels), not the remote's ({green} green)", orange > 20000 and green < 2000)
         check("unsent-again: tried as SpatiLoupe started, and said that it could not be saved",
-              "left unsent by an earlier SpatiLoupe; sending it to scratch:Shared/far away.pdf" in said("unsent-again")
+              "left unsent by an earlier SpatiLoupe; sending it to its remote" in said("unsent-again")
               and "far away.pdf could not be saved to scratch:Shared" in room_said("unsent-again"))
         check(f"unsent-again: still marked, the copy as it was saved, the remote as it was ({marks.get('unsent-again')})",
               marks.get("unsent-again", {}).get("marked") is True and read("unsent-again-copy.pdf") == read("unsent-saved.pdf")
@@ -620,7 +620,7 @@ def main():
     if "unsent-sent" in logs:
         marks = json.loads(read("unsent-marks.json") or b"{}")
         check("unsent-sent: the next SpatiLoupe to start, on a folder of this machine, sends what was left",
-              "left unsent by an earlier SpatiLoupe; sending it to scratch:Shared/far away.pdf" in said("unsent-sent") and "sent to scratch:Shared/far away.pdf" in said("unsent-sent"))
+              "left unsent by an earlier SpatiLoupe; sending it to its remote" in said("unsent-sent") and ": sent to its remote" in said("unsent-sent"))
         check("unsent-sent: and says so at the folder's foot", "Saved far away.pdf to scratch:Shared." in room_said("unsent-sent"))
         check("unsent-sent: the remote has the change", read("remote-after-unsent-sent.pdf") == read("unsent-saved.pdf") and read("unsent-saved.pdf") is not None)
         check(f"unsent-sent: the mark gone ({marks.get('unsent-sent')})", marks.get("unsent-sent", {}).get("marked") is False)
@@ -629,12 +629,12 @@ def main():
         d = json.loads(read("conflict-said.json") or b"{}")
         check(f"conflict: the remote's file, changed elsewhere after it was fetched, is left as it is ({d.get('beside')})", read("conflict-remote.pdf") == read("conflict-elsewhere.pdf") and read("conflict-elsewhere.pdf") is not None)
         check("conflict: the copy saved beside it as far away (edited).pdf",
-              d.get("beside") == ["far away (edited).pdf", "far away.pdf", "near.png"] and "changed since it was opened; sent beside it as scratch:Shared/far away (edited).pdf" in said("conflict"))
+              d.get("beside") == ["far away (edited).pdf", "far away.pdf", "near.png"] and "changed since it was opened; sent beside it" in said("conflict"))
         check("conflict: and said so in the window",
               "far away.pdf was changed in scratch:Shared since it was opened here. Your changes are saved beside it, as far away (edited).pdf." in room_said("conflict"))
         check("conflict: a second save goes to that file, and is said",
               read("conflict-edited.pdf") == read("conflict-saved-2.pdf") and read("conflict-saved-2.pdf") is not None
-              and "sent to scratch:Shared/far away (edited).pdf" in said("conflict") and "Saved far away (edited).pdf to scratch:Shared." in room_said("conflict"))
+              and ": sent to its remote" in said("conflict") and "Saved far away (edited).pdf to scratch:Shared." in room_said("conflict"))
         check(f"conflict: nothing left marked unsent ({d.get('marked')})", d.get("marked") is False)
 
     if "viewersave" in logs:
@@ -642,7 +642,7 @@ def main():
         check(f"viewersave: the viewer was driven inside SpatiLoupe's place ({drove.get('error') or 'turned and saved'})", "saved" in drove)
         turned = rotation(os.path.join(work, "remote-after-viewersave.pdf"))
         check(f"viewersave: the remote's file has page 1 turned (rot {turned}), saved by the viewer's Save", turned == "90")
-        check("viewersave: SpatiLoupe sent it", "sent to scratch:Shared/far away.pdf" in said("viewersave"))
+        check("viewersave: SpatiLoupe sent it", ": sent to its remote" in said("viewersave"))
         check("viewersave: and said so in its window", "Saved far away.pdf to scratch:Shared." in room_said("viewersave"))
 
     # The chooser's own words, as the room's describe step heard them: its folder on show.
@@ -683,7 +683,7 @@ def main():
             continue
         d = drove(name)
         check(f"{name}: page 1 turned in SpatiMesh's viewer, not saved ({d.get('error') or 'turned'})", "turned" in d)
-        check(f"{name}: the viewer told SpatiLoupe it has changes not saved", 'SpatiMesh\'s viewer says {"pdf":"unsaved","name":"far away.pdf"}' in said(name))
+        check(f"{name}: the viewer told SpatiLoupe it has changes not saved", "SpatiMesh's viewer says unsaved" in said(name))
         check(f"{name}: SpatiLoupe asked: {question}", question in room_said(name))
         check(f"{name}: no window of SpatiMesh's left without a place", unplaced not in room_said(name))
     for name in ("pdfask-save", "pdfask-pointer-save"):
@@ -692,8 +692,8 @@ def main():
         d, turned = drove(name), rotation(os.path.join(work, f"remote-after-{name}.pdf"))
         violet, green = counted(name, VIOLET), counted(name, GREEN)
         check(f"{name}: Save told the viewer to save, and SpatiLoupe said it was saving", 'SpatiMesh\'s viewer told {"do":"save"}' in said(name) and "Saving far away.pdf\u2026" in room_said(name))
-        check(f"{name}: the viewer answered saved", 'SpatiMesh\'s viewer says {"pdf":"saved","name":"far away.pdf"}' in said(name) and "far away.pdf: saved by SpatiMesh's viewer" in said(name))
-        check(f"{name}: the remote's file has page 1 turned (rot {turned}), sent by SpatiLoupe", turned == "90" and "sent to scratch:Shared/far away.pdf" in said(name))
+        check(f"{name}: the viewer answered saved", "SpatiMesh's viewer says saved" in said(name) and "the PDF: saved by SpatiMesh's viewer" in said(name))
+        check(f"{name}: the remote's file has page 1 turned (rot {turned}), sent by SpatiLoupe", turned == "90" and ": sent to its remote" in said(name))
         check(f"{name}: then the next file ({violet} violet pixels, {green} of the PDF)", violet > 20000 and green < 2000)
         check(f"{name}: SpatiMesh's window closed with its place, its process gone ({d.get('gone')})", d.get("gone") is True)
     for name in ("pdfask-discard", "pdfask-pointer-discard"):
@@ -702,7 +702,7 @@ def main():
         d = drove(name)
         violet, green = counted(name, VIOLET), counted(name, GREEN)
         same = open(os.path.join(work, f"remote-after-{name}.pdf"), "rb").read() == open(os.path.join(work, "far away.original.pdf"), "rb").read()
-        check(f"{name}: Don't save told the viewer to let its changes go, and it did", 'SpatiMesh\'s viewer told {"do":"discard"}' in said(name) and '"pdf":"discarded"' in said(name))
+        check(f"{name}: Don't save told the viewer to let its changes go, and it did", 'SpatiMesh\'s viewer told {"do":"discard"}' in said(name) and "SpatiMesh's viewer says discarded" in said(name))
         check(f"{name}: the remote's file as it was ({same}), nothing sent", same and "sent to" not in said(name))
         check(f"{name}: then the next file ({violet} violet pixels, {green} of the PDF)", violet > 20000 and green < 2000)
         check(f"{name}: SpatiMesh's window closed with its place, its process gone ({d.get('gone')})", d.get("gone") is True)
@@ -730,7 +730,7 @@ def main():
               on_loupe and not keys)
     if "pdfask-quit" in logs:
         d, turned = drove("pdfask-quit"), rotation(os.path.join(work, "remote-after-pdfask-quit.pdf"))
-        check("pdfask-quit: Save, then SpatiLoupe quit once the viewer had saved", 'SpatiMesh\'s viewer says {"pdf":"saved","name":"far away.pdf"}' in said("pdfask-quit"))
+        check("pdfask-quit: Save, then SpatiLoupe quit once the viewer had saved", "SpatiMesh's viewer says saved" in said("pdfask-quit"))
         check(f"pdfask-quit: the change sent to the remote before SpatiLoupe went (rot {turned})", turned == "90" and "before SpatiLoupe goes" in said("pdfask-quit"))
         check(f"pdfask-quit: nothing of SpatiMesh's left ({d.get('gone')})", d.get("gone") is True)
     if "pdfask-readonly" in logs:
@@ -740,7 +740,7 @@ def main():
         orange, violet = counted("pdfask-readonly", ORANGE), counted("pdfask-readonly", VIOLET)
         why = "SpatiMesh's viewer could not save locked.pdf. \u201clocked.pdf\u201d is read-only, so it was left as it was. To keep the changes, save them somewhere else with Save as\u2026 in the viewer."
         check(f"pdfask-readonly: page 1 turned ({d.get('error') or 'turned'})", "turned" in d)
-        check("pdfask-readonly: asked, and Save answered not saved", "Save the changes to locked.pdf?" in room_said("pdfask-readonly") and '"pdf":"not-saved"' in said("pdfask-readonly"))
+        check("pdfask-readonly: asked, and Save answered not saved", "Save the changes to locked.pdf?" in room_said("pdfask-readonly") and "SpatiMesh's viewer says not-saved" in said("pdfask-readonly"))
         check("pdfask-readonly: SpatiLoupe said why", why in room_said("pdfask-readonly"))
         check(f"pdfask-readonly: the file untouched ({same}), still unsaved in the viewer ({d.get('dirty_after')})", same and d.get("dirty_after") is True)
         check(f"pdfask-readonly: still the PDF after Done ({orange} of its pixels, {violet} violet)", orange > 20000 and violet < 2000)

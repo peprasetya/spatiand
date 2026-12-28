@@ -594,6 +594,14 @@ pub const VIEWER_SAVE: &str = r#"{"do":"save"}"#;
 /// The changes let go of: its window, closed, asks nothing. Answered `{"pdf":"discarded"}`.
 pub const VIEWER_DISCARD: &str = r#"{"do":"discard"}"#;
 
+/// What the log has of what the viewer said: the one word of it, not the file's name, nor why in
+/// words that name it.
+pub fn viewer_word(message: &str) -> &'static str {
+    let said: Option<serde_json::Value> = serde_json::from_str(message).ok();
+    let word = said.as_ref().and_then(|s| s.get("pdf")).and_then(|w| w.as_str()).unwrap_or_default();
+    ["unsaved", "clean", "saved", "not-saved", "discarded"].into_iter().find(|w| *w == word).unwrap_or("something else")
+}
+
 /// How long SpatiMesh's viewer is given to save: then the buddy is told, and the PDF stays.
 const VIEWER_SAVES_WITHIN: Duration = Duration::from_secs(20);
 
@@ -891,7 +899,7 @@ impl View {
     fn ask(&mut self, then: Then) {
         let name = &self.entry.name;
         if self.pdf_unsaved() && matches!(then, Then::Leave | Then::Slide(_) | Then::SlideTo(_) | Then::Quit) {
-            log::info!("{name}: asked whether to save the changes made in SpatiMesh's viewer");
+            log::info!("the PDF: asked whether to save the changes made in SpatiMesh's viewer");
             let text = format!("Save the changes to {name}? If you don't save them, they are lost.");
             self.asking = Some((Confirm::three(text, "Save", "Don't save", "Cancel"), then));
             return;
@@ -976,10 +984,9 @@ impl View {
     /// SpatiMesh's viewer asked to save the PDF or to let its changes go, and what follows once it
     /// has: "Saving <name>…" meanwhile, its place hidden and nothing else done.
     fn ask_viewer(&mut self, asked: Asked, then: Then) -> Want {
-        let name = &self.entry.name;
         match asked {
-            Asked::Save => log::info!("{name}: SpatiMesh's viewer asked to save it"),
-            Asked::Discard => log::info!("{name}: SpatiMesh's viewer asked to let its changes go"),
+            Asked::Save => log::info!("the PDF: SpatiMesh's viewer asked to save it"),
+            Asked::Discard => log::info!("the PDF: SpatiMesh's viewer asked to let its changes go"),
         }
         self.viewer_asked = Some((asked, then, Instant::now()));
         Want::Tell(match asked {
@@ -1007,7 +1014,7 @@ impl View {
         let said: serde_json::Value = match serde_json::from_str(message) {
             Ok(said) => said,
             Err(_) => {
-                log::warn!("{}: SpatiMesh's viewer said what SpatiLoupe cannot read: {message:?}", self.entry.name);
+                log::warn!("SpatiMesh's viewer said what SpatiLoupe cannot read, {} bytes of it", message.len());
                 return Want::Nothing;
             }
         };
@@ -1034,8 +1041,8 @@ impl View {
             paper.unsaved = false;
         }
         match pdf {
-            "saved" => log::info!("{}: saved by SpatiMesh's viewer", self.entry.name),
-            _ => log::info!("{}: its changes let go of in SpatiMesh's viewer", self.entry.name),
+            "saved" => log::info!("the PDF: saved by SpatiMesh's viewer"),
+            _ => log::info!("the PDF: its changes let go of in SpatiMesh's viewer"),
         }
         self.go_on(then)
     }
@@ -1044,7 +1051,7 @@ impl View {
     /// viewer's own note offers Save as..., where the buddy chooses another file.
     fn not_saved(&mut self, why: &str) {
         let name = &self.entry.name;
-        log::warn!("{name}: not saved by SpatiMesh's viewer: {why}");
+        log::warn!("the PDF: not saved by SpatiMesh's viewer: {}", crate::place::unnamed_reason(why, &self.entry.path));
         let why = match why {
             "" => "It did not say why.".to_string(),
             why if why.ends_with(['.', '!', '?']) => why.to_string(),
@@ -1132,7 +1139,7 @@ impl View {
                 self.wanted = Some(Want::Saved { path, said });
             }
             Err(e) => {
-                log::warn!("{}: not saved: {e}", self.entry.path.display());
+                log::warn!("{}: not saved: {}", crate::place::unnamed(&self.entry.path), crate::place::unnamed_reason(&e, &self.entry.path));
                 self.trouble = Some(format!("SpatiLoupe could not save {}: {}.", self.entry.name, e.trim_end_matches('.')));
                 self.trouble_at = Some(Instant::now());
             }
@@ -1209,7 +1216,6 @@ impl View {
                 paper.set_stage(Stage::Opening);
             }
             Err(e) => {
-                log::warn!("{}: not copied here: {e}", self.entry.path.display());
                 paper.set_stage(Stage::Failed { why: format!("SpatiLoupe could not copy {name} here to be shown: {}.", e.trim_end_matches('.')), again: true });
             }
         }
@@ -1270,7 +1276,7 @@ impl View {
         let name = self.entry.name.clone();
         if let Doc::Pdf(paper) = &mut self.doc {
             if matches!(paper.stage, Stage::Opening | Stage::Shown) {
-                log::info!("{name}: SpatiMesh's window has gone from its place");
+                log::info!("the PDF: SpatiMesh's window has gone from its place");
                 paper.set_stage(Stage::Closed);
             }
             // What it had not saved went with it.
@@ -1286,7 +1292,7 @@ impl View {
                 }
             }
             Some((Asked::Save, _, _)) => {
-                log::warn!("{name}: SpatiMesh's viewer went before it said it had saved it");
+                log::warn!("the PDF: SpatiMesh's viewer went before it said it had saved it");
                 self.trouble = Some(format!("SpatiMesh's viewer closed before it said whether it had saved {name}."));
                 self.trouble_at = Some(Instant::now());
             }
@@ -1481,7 +1487,7 @@ impl View {
         let name = self.entry.name.clone();
         match asked {
             Asked::Save => {
-                log::warn!("{name}: SpatiMesh's viewer did not say in {} s whether it saved it", VIEWER_SAVES_WITHIN.as_secs());
+                log::warn!("the PDF: SpatiMesh's viewer did not say in {} s whether it saved it", VIEWER_SAVES_WITHIN.as_secs());
                 let text = format!(
                     "SpatiMesh's viewer did not say within {} seconds whether it saved {name}. It stays open with its changes: save it in the viewer.",
                     VIEWER_SAVES_WITHIN.as_secs()
@@ -1489,7 +1495,7 @@ impl View {
                 self.asking = Some((Confirm::notice(text, "Done"), Then::Stay));
             }
             Asked::Discard => {
-                log::warn!("{name}: SpatiMesh's viewer did not answer Don't save; going on");
+                log::warn!("the PDF: SpatiMesh's viewer did not answer Don't save; going on");
                 if let Doc::Pdf(paper) = &mut self.doc {
                     paper.unsaved = false;
                 }

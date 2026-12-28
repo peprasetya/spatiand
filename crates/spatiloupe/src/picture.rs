@@ -646,7 +646,7 @@ fn drawing_options(folder: Option<&Path>) -> (resvg::usvg::Options, resvg::usvg:
         match at {
             Some(at) => read(at.to_str()?, options, resolvers),
             None => {
-                log::warn!("a drawing names {href}, which is not a picture in its folder: left out");
+                log::warn!("a drawing names what is not a picture in its folder: left out");
                 None
             }
         }

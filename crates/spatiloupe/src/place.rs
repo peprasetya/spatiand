@@ -44,6 +44,32 @@ pub fn name(path: &Path) -> String {
     }
 }
 
+/// A file or a folder as the log has it: its kind, and that it is a remote's -- never its name nor
+/// where it is, which are the buddy's own business, and which a log sent to someone else would
+/// tell. (The window says them, and why a thing would not open.)
+pub fn unnamed(path: &Path) -> String {
+    let ending = Path::new(&name(path)).extension().and_then(|e| e.to_str()).filter(|e| e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric())).map(str::to_ascii_lowercase);
+    let of = if remote(path).is_some() { " of a remote" } else { "" };
+    match ending {
+        Some(ending) => format!("a .{ending}{of}"),
+        None => format!("a folder or a file with no ending{of}"),
+    }
+}
+
+/// A copy of a remote's PDF as the log has it: by the name of its folder in the cache, which is
+/// made of numbers, and by which the copy can still be found there.
+pub fn unnamed_copy(copy: &Path) -> String {
+    format!("the copy {}", copy.parent().map(name).unwrap_or_default())
+}
+
+/// Why something came to nothing, for the log: not where the words name the file at `path`, or
+/// one named after it.
+pub fn unnamed_reason<'a>(why: &'a str, path: &Path) -> &'a str {
+    let name = name(path);
+    let stem = Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or(&name);
+    if why.contains(stem) || why.contains('/') { "the window says why" } else { why }
+}
+
 pub fn join(folder: &Path, name: &str) -> PathBuf {
     match remote(folder) {
         Some((r, p)) if p.is_empty() => PathBuf::from(format!("{r}:{name}")),
@@ -468,7 +494,7 @@ const FETCHED_FILE: &str = ".fetched";
 pub fn mark_unsent(copy: &Path, remote: &Path) {
     let Some(folder) = copy.parent() else { return };
     if let Err(e) = std::fs::write(folder.join(UNSENT_FILE), format!("{}\n{}", std::process::id(), remote.to_string_lossy())) {
-        log::warn!("{}: not marked as unsent: {e}", copy.display());
+        log::warn!("{}: not marked as unsent: {e}", unnamed_copy(copy));
     }
 }
 
@@ -498,7 +524,7 @@ pub fn note_fetched(copy: &Path, was: Option<&Was>) {
         },
     };
     if let Err(e) = done {
-        log::warn!("{}: what it was fetched as not written down: {e}", copy.display());
+        log::warn!("{}: what it was fetched as not written down: {e}", unnamed_copy(copy));
     }
 }
 
@@ -697,7 +723,7 @@ fn mark_copy(copy: &Path, remote: &str, dir: &str) {
         return;
     }
     if let Err(e) = spatiand_storage::mark_stands_for(folder, remote, dir) {
-        log::warn!("{} not marked as {remote}:{dir}'s: {e}", folder.display());
+        log::warn!("{}: not marked as its remote's folder's: {e}", unnamed_copy(copy));
     }
 }
 
@@ -929,6 +955,46 @@ mod tests {
             let cache = std::env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache"));
             assert_eq!(copies, cache.join("spatiloupe/remote"));
         }
+    }
+
+    #[test]
+    fn the_log_has_a_file_s_kind_and_never_its_name() {
+        assert_eq!(unnamed(Path::new("/home/me/Divorce/letter to Ann.pdf")), "a .pdf");
+        assert_eq!(unnamed(Path::new("Drive:Divorce/scan.JPG")), "a .jpg of a remote");
+        // An ending that is not one is not said either.
+        for path in ["/home/me/Divorce", "/home/me/notes.about Ann", "Drive:Ann", "Drive:", "/"] {
+            assert!(unnamed(Path::new(path)).starts_with("a folder or a file with no ending"), "{path}: {}", unnamed(Path::new(path)));
+        }
+        assert_eq!(unnamed_copy(Path::new("/home/me/.cache/spatiloupe/remote/0123456789abcdef/letter to Ann.pdf")), "the copy 0123456789abcdef");
+        let letter = Path::new("Drive:letter to Ann.pdf");
+        assert_eq!(unnamed_reason("the remote could not be reached", letter), "the remote could not be reached");
+        for why in ["letter to Ann (edited).pdf is there already", "/home/me/x: permission denied"] {
+            assert_eq!(unnamed_reason(why, letter), "the window says why");
+        }
+    }
+
+    /// Every line this program logs, looked at as it is written: none names a file. (What is said
+    /// of one goes through [`unnamed`] and its kin.)
+    #[test]
+    fn no_line_logged_names_a_file() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![source];
+        let mut lines = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(&path).unwrap().flatten().map(|e| e.path()));
+                continue;
+            }
+            for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let logged = ["info!(", "warn!(", "error!(", "debug!("].iter().find_map(|m| line.split_once(&format!("log::{m}")).map(|(_, said)| said));
+                let Some(said) = logged else { continue };
+                lines += 1;
+                for named in [".display()", "entry.name", "{name}", "{path", "{href}", "{message}", "{message:"] {
+                    assert!(!said.contains(named), "{}:{}: {said}", path.display(), n + 1);
+                }
+            }
+        }
+        assert!(lines > 30, "{lines}");
     }
 
     #[test]
