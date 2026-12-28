@@ -2705,7 +2705,16 @@ pub fn run(
             // The phone's touch area, now and then; with a window shown on it, whenever the
             // window has a new picture -- a commit, or a decoder's picture -- and at once when it
             // is shown or no longer is.
-            if crate::sidecar::screen_due(shown, shown_drawn, panel_drawn.elapsed(), PANEL_EVERY) {
+            // **And at once when its window is another, or going**: the app waits for the room to let
+            // go of it (`Slot::wait_released`), on its main thread, up to a second -- as long as the
+            // ground was looked at once a second, the phone stood still for as long each time its
+            // screen went off or another app came in front, and a touch area made smaller by
+            // Android's keyboard kept its old picture, stretched.
+            let screen_new = {
+                use std::sync::atomic::Ordering::SeqCst;
+                shared.phone.generation.load(SeqCst) != shared.phone.seen.load(SeqCst)
+            };
+            if screen_new || crate::sidecar::screen_due(shown, shown_drawn, panel_drawn.elapsed(), PANEL_EVERY) {
                 panel_drawn = Instant::now();
                 phone = output_for(&shared.phone, &egl_display, renderer.egl_context(), phone.take());
                 // Offered where there is such a screen, and not where there is none.
