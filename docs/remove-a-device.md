@@ -24,7 +24,7 @@ spatiand-host --forget "Beam Pro"
 ## A Mac
 
 In the menu bar: **Spatiand > Let other devices use this Mac's windows > Your devices**, then choose
-**Remove** beside its name.
+**Remove** beside its name. Every other machine forgets it too.
 
 Or from a terminal:
 

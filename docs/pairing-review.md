@@ -37,7 +37,8 @@ with the warning in `docs/privacy.md`; so 2's "friend's machine" stands as a thi
 prevented. Checked across the real Mac, deepmagpie and Deck: a device paired on one reached the other in seconds, and one removed on the Mac left deepmagpie as fast. Still open: 6, 7, 8 (a Linux machine's host and session stay two entries), 9 to 14.
 
 **Since this review:** a device paired with a Mac as a host may ask its SpatiKey with no second pairing (one pairing now
-guards more, which makes 1, 4 and 6 weigh more). Forgetting such a device is still the host's forget-all.
+guards more, which makes 1, 4 and 6 weigh more). Forgetting such a device is removing it
+from the owner's list, which takes it off every machine (the Mac's own forget-all is gone since 2026-12-28).
 
 **10, fixed 2026-12-16:** sync allows 64 MiB (the owner: "do B, raise the sync limit", then "make the limit 64MB
 then"), and a file over 512 KiB travels in pieces (`ConfigSync::Part`), each asked for by the end taking it once it has

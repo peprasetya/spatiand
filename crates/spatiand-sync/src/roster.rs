@@ -642,6 +642,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir_there);
     }
 
+    /// One that only this machine has ever trusted, in its own list of paired devices, is on the owner's list, and so
+    /// can be removed there -- the Mac has no other way to forget one -- and stays removed though that list still has it.
+    #[test]
+    fn a_device_that_only_this_machine_trusts_is_on_the_list_and_can_be_removed_from_it() {
+        let (r, dir) = roster("only-here");
+        let lists = Roster::watch_in(dir.join("apps"), dir.join("local"), || vec![(B.into(), String::new())]);
+        let wait = || lists.recv_timeout(std::time::Duration::from_secs(5)).expect("the list");
+        assert!(wait().iter().any(|e| e.fp == B && !e.removed()));
+        assert!(r.all().iter().any(|e| e.fp == B && !e.removed()), "as the Mac's menu reads it");
+        r.remove(B).expect("by its fingerprint, as that menu does");
+        while !wait().iter().any(|e| e.fp == B && e.removed()) {}
+        r.note(B, "", "", false);
+        assert!(r.all().iter().any(|e| e.fp == B && e.removed()));
+    }
+
     /// A device paired by a machine whose clock is ahead of this one's can be removed here all the same.
     #[test]
     fn a_device_paired_by_a_clock_ahead_is_removed() {

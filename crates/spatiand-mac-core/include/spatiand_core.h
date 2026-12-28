@@ -97,8 +97,6 @@ int32_t sp_host_share_worth_changing(uint32_t current, uint32_t wanted);
 // NULL.
 char *sp_host_open_pairing(sp_host *host, int32_t open);
 void sp_host_trust(sp_host *host, const char *fingerprint);
-int32_t sp_host_paired_count(sp_host *host);
-void sp_host_forget_all(sp_host *host);
 
 #ifdef __cplusplus
 }

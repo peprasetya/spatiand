@@ -309,8 +309,6 @@ final class MacHost {
     /// This host's address as a person would give it to another device.
     var address: String { "\(ProcessInfo.processInfo.hostName):\(Self.port)" }
     var fingerprintShort: String { String((link?.fingerprint ?? "").prefix(8)) }
-    var pairedCount: Int { link?.pairedCount ?? 0 }
-    func forgetAllDevices() { link?.forgetAll(); onChange?() }
 
     // MARK: pairing
 

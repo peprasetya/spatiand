@@ -1016,24 +1016,6 @@ pub extern "C" fn sp_host_trust(core: *mut HostCore, fingerprint: *const c_char)
     }
 }
 
-/// How many devices are paired with this host.
-#[no_mangle]
-pub extern "C" fn sp_host_paired_count(core: *mut HostCore) -> i32 {
-    // SAFETY: from `sp_host_start`, or null.
-    unsafe { core.as_ref() }.map_or(0, |c| c.paired.lock().unwrap().len() as i32)
-}
-
-/// Forget every paired device.
-#[no_mangle]
-pub extern "C" fn sp_host_forget_all(core: *mut HostCore) {
-    // SAFETY: from `sp_host_start`, or null.
-    if let Some(core) = unsafe { core.as_ref() } {
-        core.paired.lock().unwrap().clear();
-        save_paired(&core.paired_path, &[]);
-        core.gate.set_paired(Vec::new());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -123,6 +123,4 @@ final class HostLink {
         } ?? nil
     }
     func trust(_ fingerprint: String) { withCore { sp_host_trust($0, fingerprint) } }
-    var pairedCount: Int { withCore { Int(sp_host_paired_count($0)) } ?? 0 }
-    func forgetAll() { withCore { sp_host_forget_all($0) } }
 }

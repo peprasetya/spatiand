@@ -400,14 +400,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pairing.target = self
         menu.addItem(pairing)
         buildDevices(menu)
-        if host.pairedCount > 0 {
-            let forget = NSMenuItem(title: "   Forget the \(host.pairedCount) paired device\(host.pairedCount == 1 ? "" : "s")", action: #selector(forgetDevices), keyEquivalent: "")
-            forget.target = self
-            menu.addItem(forget)
-        }
     }
 
-    /// The owner's devices, each of which can be taken off every machine's list from here.
+    /// The owner's devices, each of which can be taken off every machine's list from here: the one way to forget
+    /// one. (Forgotten by this Mac alone, it was back with the list's next change.)
     private func buildDevices(_ menu: NSMenu) {
         guard let raw = sp_roster_json() else { return }
         defer { sp_settings_free(raw) }
@@ -446,7 +442,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func togglePairing() {
         if MacHost.shared.pairing { MacHost.shared.closePairing() } else { MacHost.shared.openPairing() }
     }
-    @objc private func forgetDevices() { MacHost.shared.forgetAllDevices() }
     @objc private func allowControl() { _ = MacInput.allowed(ask: true) }
 
     private func buildComputers(_ menu: NSMenu) {
