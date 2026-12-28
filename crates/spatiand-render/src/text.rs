@@ -57,6 +57,7 @@ impl TextFace {
 pub enum TextAlign {
     Left,
     Center,
+    Right,
 }
 
 /// An RGBA8 image, straight (non-premultiplied) alpha.
@@ -295,6 +296,20 @@ impl TextRenderer {
         self.render_inner(text, size_px, max_width, color, false, TextAlign::Center)
     }
 
+    /// As [`Self::render`], for a line that is placed by its right end and grows to the left: set
+    /// from that end, so that what two such lines both end in is the same pixels in both. Centred,
+    /// a line's glyphs begin at another fraction of a pixel at every length, and the "%" of the room's
+    /// status bar was drawn otherwise at 100% than at 99%.
+    pub fn render_from_right(
+        &mut self,
+        text: &str,
+        size_px: f32,
+        max_width: u32,
+        color: [u8; 4],
+    ) -> TextImage {
+        self.render_inner(text, size_px, max_width, color, false, TextAlign::Right)
+    }
+
     /// As [`Self::render`], but the image keeps the full `max_width` instead of being cropped
     /// to the ink.
     ///
@@ -471,6 +486,7 @@ impl TextRenderer {
             let align = match align {
                 TextAlign::Left => Align::Left,
                 TextAlign::Center => Align::Center,
+                TextAlign::Right => Align::Right,
             };
             b.set_text(shaped, &attrs, Shaping::Advanced, Some(align));
             b.shape_until_scroll(false);

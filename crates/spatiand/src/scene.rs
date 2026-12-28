@@ -6009,9 +6009,10 @@ struct StatusImages {
 
 /// Rasterise the status bar's text. The line is a picture of its own, the same one whatever marks
 /// stand before it: set in one with them, its glyphs land on other fractions of a pixel, and its
-/// digits come out drawn otherwise as a mark comes and goes.
+/// digits come out drawn otherwise as a mark comes and goes. Set from its right end, by which it is
+/// placed, for the same reason: its charge is drawn alike at every width of the line.
 fn status_images(text: &mut TextRenderer, wanted: &str, px_per_degree: f32) -> StatusImages {
-    let mut render = |words: &str| text.render(words, px_per_degree * 0.8, 1400, [226, 234, 250, 255]);
+    let mut render = |words: &str| text.render_from_right(words, px_per_degree * 0.8, 1400, [226, 234, 250, 255]);
     let (marks, line) = crate::status::apart(wanted);
     let line = render(line);
     let marks = (!marks.is_empty()).then(|| {
@@ -6025,21 +6026,26 @@ fn status_images(text: &mut TextRenderer, wanted: &str, px_per_degree: f32) -> S
 /// Where the status bar is for a head turned to `head`: the middle of its line, and the middle of
 /// its glass, which goes on to the left by `marks_width` for the marks before the line.
 ///
-/// Placed by the line alone, its right edge in the corner. The bar is flat to the view, so an
-/// angle to its middle is also how far ahead it is: with the marks counted into the width, the
-/// middle was nearer to straight ahead, the bar further off, and the time and the charge moved by
-/// a pixel or so, sideways and up or down, whenever a mark came or went (2026-12-28).
+/// Placed by its right end: the line's right edge is one point of the view, whatever the line says
+/// and whatever stands before it, and the bar grows to the left alone. The bar is flat to the view,
+/// so what is placed by an angle to its middle is also further off or nearer by it: the time and the
+/// charge moved by a pixel or so, sideways and up or down, as a mark came or went (2026-12-28), and,
+/// while the line's own width was still in that angle, by a third of one at 100% and with the bolt.
 fn status_place(head: Quat, distance: f32, line_width: f32, marks_width: f32) -> (Vec3, Vec3) {
-    let half_width_deg = (line_width / 2.0 / distance).atan().to_degrees();
+    // The point is where the right edge of a time and a charge of two digits, the line there is
+    // nearly always, came to be with its middle at `distance`: 18 degrees to the right, and near the
+    // top of the field (the half-field is 11.57 degrees), clear of a centred window.
+    let half_width_deg = 0.96f32;
     let right_edge_deg = 18.0f32;
     let yaw = -(right_edge_deg - half_width_deg).to_radians();
-    // Near the top of the field (the half-field is 11.57 degrees), clear of a centred window.
     let pitch = 10.2f32.to_radians();
     let toward = head * (Quat::from_rotation_z(yaw) * Quat::from_rotation_y(-pitch));
     let cfg = spatiand_render::StereoConfig::default();
-    let centre = head * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
-        + toward * Vec3::X * distance;
-    (centre, centre + head * Vec3::Y * (marks_width / 2.0))
+    let left = head * Vec3::Y;
+    let right_edge = head * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
+        + toward * Vec3::X * distance
+        - left * (distance * half_width_deg.to_radians().tan());
+    (right_edge + left * (line_width / 2.0), right_edge + left * ((line_width + marks_width) / 2.0))
 }
 
 /// A notice as it is shown: a card about a third of the view wide at most; what does not fit
@@ -6129,6 +6135,48 @@ mod tests {
                 let moved = right(glass_marked, width + more).distance(right(line, width));
                 // A pixel is about 0.6 mm there.
                 assert!(moved < 1e-6, "{shown:?}: the right edge moved by {moved} m");
+            }
+        }
+    }
+
+    #[test]
+    fn the_bar_s_right_end_stays_where_it_is_as_its_own_line_widens() {
+        // Every width the line has: no battery, one digit, two, low, three, on the charger.
+        let lines = ["09:41  82%", "09:41", "09:41  8%", "11:11  11%", "09:41  99%", "09:41  10%!", "09:41  100%", "09:41  99%\u{26a1}", "09:41  100%\u{26a1}"];
+        let mut text = TextRenderer::new();
+        for eye_width in [1920, 1828, 1670] {
+            let ppd = TextRenderer::px_per_degree(eye_width, spatiand_render::StereoConfig::default().h_fov_deg);
+            let head = Quat::from_rotation_z(0.7) * Quat::from_rotation_y(-0.3);
+            // Metres: the line's height as `draw_status` has it.
+            let tall = 0.0144f32;
+            let right_end = |line: &spatiand_render::TextImage| {
+                let width = tall * line.width as f32 / line.height as f32;
+                let (middle, _) = status_place(head, 1.5, width, 0.0);
+                (middle - head * Vec3::Y * (width / 2.0), width)
+            };
+            // The last columns of a picture: the "%" of a line that ends in one.
+            let end = |line: &spatiand_render::TextImage| -> Vec<u8> {
+                let row = line.width as usize * 4;
+                line.rgba.chunks_exact(row).flat_map(|r| r[row - (ppd * 0.3) as usize * 4..].to_vec()).collect()
+            };
+            let usual = status_images(&mut text, lines[0], ppd).line;
+            let (at, width) = right_end(&usual);
+            // And it is the corner the bar has always stood in: 18 degrees to the right, for this line.
+            let seen = head.inverse() * at;
+            let cfg = spatiand_render::StereoConfig::default();
+            let half = (width / 2.0 / 1.5).atan().to_degrees();
+            let toward = Quat::from_rotation_z(-(18.0 - half).to_radians()) * Quat::from_rotation_y(-10.2f32.to_radians());
+            let before = Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32) + toward * Vec3::X * 1.5 - Vec3::Y * (width / 2.0);
+            // A pixel is about 0.6 mm there.
+            assert!(seen.distance(before) < 0.0003, "{seen} is not {before}");
+            for line in lines {
+                let shown = status_images(&mut text, line, ppd).line;
+                assert_eq!(shown.height, usual.height, "{line:?}: one height for all");
+                let moved = right_end(&shown).0.distance(at);
+                assert!(moved < 1e-6, "{line:?} at {eye_width}: its right end moved by {moved} m");
+                if line.ends_with('%') {
+                    assert!(end(&shown) == end(&usual), "{line:?} at {eye_width}: its last sign is drawn otherwise");
+                }
             }
         }
     }

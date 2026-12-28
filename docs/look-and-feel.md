@@ -256,9 +256,11 @@ Every colour is a function of `ui::theme`, which answers for dark or light:
   The status bar is warm (`look::trouble()`'s colour) and its charge marked "6%!" while the
   battery is low and going down. A microphone stands before the clock while an application, on a host
   or here, or the room's dictation has the microphone, and directly before the time a crossed-out
-  magnet while the glasses' compass does not hold the room yet (`status::with_marks`); the bar stands
-  by its right end and is placed by the time and the charge alone, the marks a picture of their own
-  before them (`scene.rs`, `status_place`), so the clock does not move for them. A state is a mark in the line, not a colour
+  magnet while the glasses' compass does not hold the room yet (`status::with_marks`); the bar's
+  right end is one point of the view, whatever is in it, and it grows to the left alone
+  (`scene.rs`, `status_place`): the charge stays where it is at every width of the line, set from its
+  right end too (`TextRenderer::render_from_right`), and for the marks, a picture of their own before
+  the line, nothing of it moves. A state is a mark in the line, not a colour
   of the glass, which is warm for a low battery and otherwise plain.
 
 ### 15. Keyboard
