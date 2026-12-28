@@ -150,6 +150,9 @@ if [ -n "$spatimesh" ]; then
 fi
 copies=$(find "$app" -name 'libavcodec*.dylib' | wc -l | tr -d ' ')
 [ "$copies" = 1 ] || { echo "the app would carry $copies copies of FFmpeg's libavcodec: one, in Contents/Frameworks, is the rule" >&2; exit 1; }
+# The same of every other library, by its name: one file in the app, wherever it is in it.
+twice=$(find "$app" -type f -name '*.dylib' | sed 's|.*/||' | sort | uniq -d)
+[ -z "$twice" ] || { echo "the app would carry these more than once: $twice" >&2; exit 1; }
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

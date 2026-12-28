@@ -171,6 +171,7 @@ while read -r soname path; do
     printf '%-26s %-22s %s\n' "$soname" "$package" "$version" >> "$TARGET/fallback.list"
 done
 [ -s "$TARGET/fallback.list" ] || die "found none of the system's libraries the host loads: ldd in the root said nothing"
+sh tools/check-carried-libraries.sh "$P" || die "the package breaks the rule of one copy of every library, above"
 
 cat > "$P/VERSION" <<EOT
 version=$VERSION

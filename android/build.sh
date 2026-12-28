@@ -162,6 +162,10 @@ if [ -f "$CR/spatimesh" ]; then
         cp "$CR/lib$lib.so" $OUT/apk/lib/arm64-v8a/
     done
 fi
+# One copy of every library, SpatiMesh on Spatiand's FFmpeg, and nothing that nobody loads. The two
+# named are loaded by Java (Native.java).
+READELF=$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf \
+    sh ../tools/check-carried-libraries.sh $OUT/apk/lib/arm64-v8a libspatiand.so libeglshim.so
 cp $OUT/dex/classes.dex $OUT/apk/
 (cd $OUT/apk && zip -qr ../base.apk classes.dex lib)
 $BT/zipalign -f -p 4 $OUT/base.apk $OUT/aligned.apk
