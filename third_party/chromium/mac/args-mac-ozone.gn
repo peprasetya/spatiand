@@ -196,3 +196,7 @@ spatiand_mac_linux_ui = true
 use_wayland_gbm = false
 # Spatiand: the keyboard as on Linux: the room sends its keymap, xkbcommon reads it
 use_xkbcommon = true
+# Spatiand: ANGLE as the two libraries the whole app loads -- the room and SpatiMesh -- and not built
+# into SpatiMesh's framework (docs/spatimesh-mac-port.md, "ANGLE: one"): mac/make-app.sh puts them in
+# Spatiand.app's Contents/Frameworks
+use_static_angle = false

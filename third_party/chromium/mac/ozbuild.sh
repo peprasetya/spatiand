@@ -43,6 +43,13 @@ elif ! cmp -s build/linux/unbundle/ffmpeg.gn third_party/ffmpeg/BUILD.gn; then
     cp build/linux/unbundle/ffmpeg.gn third_party/ffmpeg/BUILD.gn
     echo "third_party/ffmpeg/BUILD.gn brought to build/linux/unbundle/ffmpeg.gn"
 fi
+# **ONE ANGLE as well** (the owner, 2026-12-29: "one source for all, fix one for all"): the room draws
+# with OpenGL ES through ANGLE, and so does SpatiMesh. use_static_angle = false makes it two libraries,
+# which the bundle step puts in the framework's Libraries: mac/make-app.sh moves them from there into
+# Spatiand.app's Contents/Frameworks, where the room and SpatiMesh both load them (the port's change to
+# ui/gl/init/gl_initializer_mac.cc). Asked before the build, not after it: an hour is lost otherwise.
+grep -q '^use_static_angle = false' out/mac-ozone/args.gn 2>/dev/null ||
+    { echo "out/mac-ozone/args.gn does not say use_static_angle = false: bring it to third_party/chromium/mac/args-mac-ozone.gn"; exit 1; }
 # Programs built here and run during the build find it beside them (mac/0001).
 mkdir -p out/mac-ozone
 ln -sfn ../../third_party/spatiand_ffmpeg/lib out/mac-ozone/ffmpeg
@@ -83,6 +90,22 @@ if [ $rc = 0 ] && [ -f "$V/SpatiMesh Framework" ]; then
     { echo "FAILED: SpatiMesh's framework does not load FFmpeg from a library: Chromium's own is built into it"; rc=1; }
   otool -l "$V/SpatiMesh Framework" | grep -q 'path @loader_path/../../../../../../../Frameworks ' ||
     { echo "FAILED: SpatiMesh's framework does not look for FFmpeg in Spatiand.app's Contents/Frameworks"; rc=1; }
+fi
+# And of ANGLE: two libraries beside the framework, of this tree's revision, none built into it, and
+# without Chromium's allocator shim (build_overrides/angle.gni, the port's), which would take over the
+# malloc of the room that loads them (docs/mac.md).
+if [ $rc = 0 ] && [ -f "$V/SpatiMesh Framework" ]; then
+  want=$(git -C third_party/angle rev-parse HEAD | cut -c1-12)
+  strings -a "$V/SpatiMesh Framework" | grep -q 'ANGLE .*git hash' &&
+    { echo "FAILED: SpatiMesh's framework has ANGLE built into it"; rc=1; }
+  for lib in libEGL libGLESv2; do
+    [ -f "$L/$lib.dylib" ] || { echo "FAILED: no $lib.dylib in SpatiMesh's Libraries"; rc=1; continue; }
+    nm -u "$L/$lib.dylib" | grep -q _malloc_zone_register &&
+      { echo "FAILED: $lib.dylib carries Chromium's allocator shim"; rc=1; }
+  done
+  strings -a "$L/libGLESv2.dylib" | grep -q "git hash: $want" ||
+    { echo "FAILED: libGLESv2.dylib is not of this tree's ANGLE, $want"; rc=1; }
+  [ $rc = 0 ] && echo "ANGLE $want: two libraries, loaded by SpatiMesh and by the room"
 fi
 # Chromium's hyphenation dictionaries (patch 0058) and a page's default faces with their licence
 # (patch 0059), in the framework's Resources, where the browser (base::DIR_ASSETS) and each renderer

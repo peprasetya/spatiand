@@ -171,6 +171,27 @@ index ca8f63c820..79c74086f8 100644
        "-Wl,-rpath,@loader_path/ffmpeg",
      ]
    } else {
+diff --git a/build_overrides/angle.gni b/build_overrides/angle.gni
+index 1bb477a24f..28e32a0222 100644
+--- a/build_overrides/angle.gni
++++ b/build_overrides/angle.gni
+@@ -15,6 +15,16 @@ angle_use_static_angle = use_static_angle
+ 
+ # Whether ANGLE uses PartitionAlloc.
+ angle_use_partition_alloc = use_partition_alloc
++if (is_mac_linux_ui) {
++  # Spatiand: the Mac's ANGLE is two libraries that two programs load:
++  # SpatiMesh, whose framework brings a PartitionAlloc of its own, and the room
++  # of Spatiand.app, which has none. With PartitionAlloc in them (raw_ptr) each
++  # library carries the allocator shim, which takes over the whole program's
++  # malloc as it is loaded: in the room while other threads run, and in
++  # SpatiMesh a second time ("Trying to load the allocator multiple times").
++  # As in ANGLE's own release builds, they use the program's malloc.
++  angle_use_partition_alloc = false
++}
+ 
+ # Whether ANGLE is using the shared Vulkan loader on Mac.
+ angle_shared_libvulkan_on_mac = true
 diff --git a/cc/input/scroll_utils.h b/cc/input/scroll_utils.h
 index a17440e163..86137bfbfb 100644
 --- a/cc/input/scroll_utils.h
@@ -9543,6 +9564,42 @@ index 38849ce874..2b52f80296 100644
    bool SetCompositionFromExistingText(
        const gfx::Range& range,
        const std::vector<ui::ImeTextSpan>& ui_ime_text_spans) override;
+diff --git a/content/browser/sandbox_parameters_mac.mm b/content/browser/sandbox_parameters_mac.mm
+index d06e88414c..943ba84c70 100644
+--- a/content/browser/sandbox_parameters_mac.mm
++++ b/content/browser/sandbox_parameters_mac.mm
+@@ -22,6 +22,7 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "base/system/sys_info.h"
++#include "build/build_config.h"
+ #include "content/browser/mac_helpers.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/common/content_client.h"
+@@ -205,6 +206,23 @@ bool SetupGpuSandboxParameters(sandbox::SandboxSerializer* serializer,
+       command_line.HasSwitch(
+           sandbox::policy::switches::kDisableMetalShaderCache)));
+ 
++#if BUILDFLAG(IS_MAC_LINUX_UI)
++  // Spatiand: the one ANGLE Spatiand.app carries, beside Contents/Helpers/
++  // SpatiMesh.app, which the GPU process loads inside its sandbox (gpu.sb;
++  // gl_initializer_mac.cc looks for it in the same place). Unset for a
++  // SpatiMesh.app run on its own, which has it in its framework.
++  const base::FilePath spatiand_contents =
++      base::apple::MainBundlePath().DirName().DirName();
++  const base::FilePath spatiand_frameworks =
++      spatiand_contents.Append("Frameworks");
++  if (spatiand_contents.BaseName().value() == "Contents" &&
++      base::PathExists(spatiand_frameworks.Append("libGLESv2.dylib"))) {
++    CHECK(serializer->SetParameter(
++        sandbox::policy::kParamSpatiandFrameworksPath,
++        sandbox::policy::GetCanonicalPath(spatiand_frameworks).value()));
++  }
++#endif  // BUILDFLAG(IS_MAC_LINUX_UI)
++
+   base::FilePath helper_bundle_path =
+       base::apple::GetInnermostAppBundlePath(command_line.GetProgram());
+ 
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
 index ffdb09db87..279ac58781 100644
 --- a/content/browser/web_contents/web_contents_impl.cc
@@ -10760,6 +10817,26 @@ index 72f305c16b..4fb9641a4b 100644
 +; ($XDG_RUNTIME_DIR), and nothing else.
 +(allow network-outbound
 +  (remote unix-socket (path-regex #"/spatiand-(sound|mic)$")))
+diff --git a/sandbox/policy/mac/gpu.sb b/sandbox/policy/mac/gpu.sb
+index 9110a1f372..ffe8379d37 100644
+--- a/sandbox/policy/mac/gpu.sb
++++ b/sandbox/policy/mac/gpu.sb
+@@ -4,6 +4,15 @@
+ 
+ ; --- The contents of common.sb implicitly included here. ---
+ 
++; Spatiand: the one ANGLE Spatiand.app carries is in its Contents/Frameworks,
++; outside the bundle of SpatiMesh.app: its two files, and nothing else there. (FFmpeg
++; beside them is loaded with the framework, before the sandbox is entered.)
++(define spatiand-frameworks-path "SPATIAND_FRAMEWORKS_PATH")
++(if (param-defined? spatiand-frameworks-path)
++  (allow file-read*
++    (path (string-append (param spatiand-frameworks-path) "/libEGL.dylib"))
++    (path (string-append (param spatiand-frameworks-path) "/libGLESv2.dylib"))))
++
+ ; Allow cf prefs to work.
+ (allow user-preference-read)
+ 
 diff --git a/third_party/blink/public/public_features.gni b/third_party/blink/public/public_features.gni
 index 923cda6f71..38ca08209f 100644
 --- a/third_party/blink/public/public_features.gni
@@ -23472,6 +23549,19 @@ index 5b30ddfdd4..291bcb3771 100644
  GFX_SWITCHES_EXPORT extern const char kX11Display[];
  GFX_SWITCHES_EXPORT extern const char kNoXshm[];
  #endif
+diff --git a/ui/gl/BUILD.gn b/ui/gl/BUILD.gn
+index e8be3c8e80..e25f06bf02 100644
+--- a/ui/gl/BUILD.gn
++++ b/ui/gl/BUILD.gn
+@@ -447,7 +447,7 @@ component("gl") {
+     deps += [ "//third_party/libsync" ]
+   }
+ 
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_mac_linux_ui) {
+     deps += [ "//third_party/angle:angle_gpu_info_util" ]
+   }
+ 
 diff --git a/ui/gl/gl_context.cc b/ui/gl/gl_context.cc
 index 02c8515c23..a0eb2efc3b 100644
 --- a/ui/gl/gl_context.cc
@@ -23529,6 +23619,51 @@ index 361579a2c4..dbacac8350 100644
    // AMDVLK driver is buggy, so disable Vulkan with AMDVLK for now.
    // crbug.com/1340081
    if (active_gpu.driverId == VK_DRIVER_ID_AMD_OPEN_SOURCE)
+diff --git a/ui/gl/init/gl_initializer_mac.cc b/ui/gl/init/gl_initializer_mac.cc
+index c6df28d2f7..4474401a57 100644
+--- a/ui/gl/init/gl_initializer_mac.cc
++++ b/ui/gl/init/gl_initializer_mac.cc
+@@ -9,11 +9,13 @@
+ #include "base/base_paths.h"
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/logging.h"
+ #include "base/native_library.h"
+ #include "base/path_service.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "base/trace_event/trace_event.h"
++#include "build/build_config.h"
+ #include "ui/gl/gl_bindings.h"
+ #include "ui/gl/gl_context.h"
+ #include "ui/gl/gl_display.h"
+@@ -40,6 +42,26 @@ bool InitializeStaticEGLInternalFromLibrary() {
+   base::FilePath base_dir;
+   if (base::apple::AmIBundled()) {
+     base_dir = base::apple::FrameworkBundlePath().Append("Libraries");
++#if BUILDFLAG(IS_MAC_LINUX_UI)
++    // Spatiand: the one ANGLE Spatiand.app carries, in its Contents/Frameworks,
++    // which the room draws with too, as the one FFmpeg there
++    // (build/linux/unbundle/ffmpeg.gn). The framework is Spatiand.app/Contents/
++    // Helpers/SpatiMesh.app/Contents/Frameworks/X.framework/Versions/N: seven
++    // folders up is Spatiand.app's Contents. A SpatiMesh.app run on its own
++    // from the build's folder has the two files in its framework's Libraries,
++    // where the build puts them (mac/make-app.sh moves them out of the one it
++    // carries). The GPU process may read them there: sandbox/policy/mac/gpu.sb,
++    // SetupGpuSandboxParameters().
++    base::FilePath contents = base::apple::FrameworkBundlePath();
++    for (int i = 0; i < 7; ++i) {
++      contents = contents.DirName();
++    }
++    const base::FilePath carried = contents.Append("Frameworks");
++    if (contents.BaseName().value() == "Contents" &&
++        base::PathExists(carried.Append(kGLESv2ANGLELibraryName))) {
++      base_dir = carried;
++    }
++#endif  // BUILDFLAG(IS_MAC_LINUX_UI)
+   } else {
+     if (!base::PathService::Get(base::FILE_EXE, &base_dir)) {
+       LOG(ERROR) << "PathService::Get failed.";
 diff --git a/ui/gl/sync_control_vsync_provider.cc b/ui/gl/sync_control_vsync_provider.cc
 index a89a8b1fe7..b95cb53eac 100644
 --- a/ui/gl/sync_control_vsync_provider.cc

@@ -475,6 +475,40 @@ FFmpeg itself is independent of the Chromium SpatiMesh is on: built on the newes
 hand, the same commit on the Deck, the phone and the Mac (`third_party/ffmpeg/versions.sh`; on the
 Mac a copy of deepmagpie's checkout in `~/Developer/spatiand-boringssl`).
 
+**ANGLE: one, and SpatiMesh loads it.** The room, the applications and SpatiMesh draw with OpenGL ES
+through ANGLE on Metal, and since 2026-12-29 through the same two files, `libEGL.dylib` and
+`libGLESv2.dylib` in Spatiand.app's `Contents/Frameworks` (the owner: "one source for all, fix one
+for all"). Until then the app held ANGLE twice, of two versions: a copy made once from Chromium
+157's build, for the room, and 160's built into SpatiMesh's framework. What makes it one:
+
+1. **The argument.** `use_static_angle = false` (`third_party/chromium/mac/args-mac-ozone.gn`;
+   Chromium's default is true): ANGLE is two libraries, of the tree's own revision, which the bundle
+   step puts in the framework's `Libraries`. The argument is in `out/mac-ozone/args.gn`, which no
+   patch carries: **a tree made again needs it again**, and `ozbuild.sh` starts no build without it.
+   Upstream means to remove it (`ui/gl/BUILD.gn`, crbug.com/514229803): look at each move to a newer
+   Chromium whether it is still there.
+2. **Where it looks.** `ui/gl/init/gl_initializer_mac.cc`, which starts GL on the Mac, also for
+   the Linux UI (`ui/ozone/common/egl_util.cc`, with its Linux names, is not called on the Mac):
+   Spatiand.app's `Contents/Frameworks` first, seven folders up from the framework as for FFmpeg;
+   then, as Chromium does, the framework's `Libraries`, for a SpatiMesh.app run from the build
+   folder.
+3. **The GPU process's sandbox.** FFmpeg is loaded with the framework, before the sandbox is
+   entered; ANGLE is opened later, inside it, and Spatiand.app's `Contents/Frameworks` is outside the
+   bundle the sandbox lets it read. `sandbox/policy/mac/gpu.sb` allows those two files and nothing
+   else there, by a parameter the browser sets where they are (`SetupGpuSandboxParameters`).
+4. **No allocator shim** (`build_overrides/angle.gni`): docs/mac.md, "Four things", 4. What that
+   gives up: ANGLE's pointers checked by PartitionAlloc (MiraclePtr) in the GPU process, which a
+   library with a PartitionAlloc of its own would hardly have had either.
+5. **SwiftShader**, the drawing in software when the GPU's fails: ANGLE looks for it and for the
+   Vulkan loader in its own folder and in `Libraries` in it. They stay in SpatiMesh's framework, and
+   `Contents/Frameworks/Libraries` is a link to that folder.
+6. **The checks.** `ozbuild.sh` fails a build with ANGLE in the framework, without one of the two
+   files, with the shim, or of another revision than `third_party/angle`; `mac/make-app.sh` moves the
+   two files into `Contents/Frameworks` and refuses an app with more or fewer than one of each.
+
+The framework still holds ANGLE's shader translator and its reading of the GPU's data, which
+Chromium always links; "ANGLE ... git hash" in the framework's strings is the mark of the whole.
+
 **Tested on 159** (snapshot room; `spatimesh-159/logs/mac-test2.txt` and the first round in
 `mac-carry.log`): start, pages, 21 Settings pages, H.264/HEVC/VP9/AV1 on VideoToolbox (AV1 claimed:
 the hardware decodes it), keys, Ctrl+L and typing, Ctrl+click, the page and text menus, the app
