@@ -892,7 +892,9 @@ impl Service {
         if logins.is_empty() {
             return Err(refuse(Code::NoMatch, format!("SpatiKey has no password for {host}")));
         }
-        logins.sort_by(|a, b| b.changed.cmp(&a.changed));
+        // The page's own host's first, then the wider ones that cover it; of one site's, the newest.
+        let close = |e: &Entry| e.sites.iter().filter_map(|s| site::closeness(s, origin)).max();
+        logins.sort_by(|a, b| close(b).cmp(&close(a)).then_with(|| b.changed.cmp(&a.changed)));
         let now = now_secs();
         let got = FillAnswer {
             logins: logins
@@ -935,20 +937,21 @@ impl Service {
         let mut entries = Wiping(vault.entries(&key).map_err(failed)?);
         self.remember_all(&entries);
         let by = self.short();
-        // The same account on the same site is changed rather than kept twice: the login whose site
-        // is the closest to the page, not one of the whole domain's while the page has its own; and
-        // never, from a page on a port of its own, the one kept for the usual port, which is another
-        // server's password and would be lost ([`site::site_for`] keeps the two apart).
+        // The same account on the same site is changed rather than kept twice: the login kept for this
+        // very host, or for this whole origin ([`site::is_own`]). Never one that only covers the page
+        // -- kept for the domain above it, or for the usual port where the page has one of its own:
+        // that password is another host's, or every host's, and would be lost (the owner, 2026-12-28,
+        // of nas.example.com and router.example.com: "this should be treated as different domain").
         let mine = |e: &Entry| e.kind == Kind::Login && e.username == username;
-        let close = |e: &Entry| e.sites.iter().filter_map(|s| site::closeness(s, origin)).max();
+        let own = |e: &Entry| e.sites.iter().filter(|s| site::is_own(s, origin)).filter_map(|s| site::closeness(s, origin)).max();
         let same = entries
             .iter()
             .enumerate()
             .filter(|(_, e)| mine(e))
-            .filter_map(|(at, e)| Some((close(e)?, e.changed, at)))
+            .filter_map(|(at, e)| Some((own(e)?, e.changed, at)))
             .max()
             .map(|(_, _, at)| at)
-            // Kept for the whole host with this very password: offered here already.
+            // Kept for something wider with this very password: offered here already.
             .or_else(|| entries.iter().position(|e| mine(e) && e.password == *password && e.sites.iter().any(|s| site::site_matches(s, origin))));
         let id = match same.map(|at| &mut entries[at]) {
             Some(entry) => {
@@ -960,14 +963,17 @@ impl Service {
                 entry.id.clone()
             }
             None => {
+                let site = site::site_for(origin);
+                // Called by its host, which is what tells two of one domain apart in the list.
                 let title = match title.trim() {
-                    "" => site::registrable_domain(&host).unwrap_or_else(|| host.clone()),
+                    "" if site.contains("://") => host.clone(),
+                    "" => site.clone(),
                     given => given.to_string(),
                 };
                 let mut entry = Wiping(Entry {
                     kind: Kind::Login,
                     title,
-                    sites: vec![site::site_for(origin)],
+                    sites: vec![site],
                     username: username.to_string(),
                     password: password.to_string(),
                     ..Entry::default()

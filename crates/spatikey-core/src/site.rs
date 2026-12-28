@@ -84,7 +84,7 @@ pub fn rp_id_ok(rp_id: &str, origin: &str) -> bool {
     parent && !is_public_suffix(rp_id) && registrable(host).is_some_and(|site| rp_id.len() >= site.len())
 }
 
-/// Does an entry's site (a registrable domain, or a whole origin) cover `origin`? A domain covers
+/// Does an entry's site (a domain, or a whole origin) cover `origin`? A domain covers
 /// its own host and every host under it; an origin only itself.
 ///
 /// A site with "://" in it is an origin, compared whole with the scheme's own port written or
@@ -114,10 +114,9 @@ pub fn site_matches(site: &str, origin: &str) -> bool {
     }
 }
 
-/// How close an entry's site is to `origin`, for a login used there to be put in its place: the
-/// origin itself closest, then the longest domain that covers it. None when it does not cover it
-/// ([`site_matches`]) -- or is a domain, and the page is on a port of its own: a login first used
-/// there is kept for that port alone ([`site_for`]), being another server's.
+/// How close an entry's site is to `origin`, for the logins offered there to come in that order: the
+/// origin itself closest, then the longest domain that covers it, the page's own host before the ones
+/// above it. None when it does not cover it ([`site_matches`]).
 pub fn closeness(site: &str, origin: &str) -> Option<usize> {
     if !site_matches(site, origin) {
         return None;
@@ -125,26 +124,53 @@ pub fn closeness(site: &str, origin: &str) -> Option<usize> {
     if site.contains("://") {
         return Some(usize::MAX);
     }
-    Origin::parse(origin).filter(|page| page.port.is_none()).map(|_| site.trim().len())
+    Host::parse(site.trim()).map(|host| host.bare().len())
 }
 
-/// What to keep as the site of a login first used at `origin`: its registrable domain, or the
-/// whole origin for an IP address, localhost or a host with a port other than the scheme's.
+/// Is an entry's site the page's own, so that a login used at `origin` changes that entry: its very
+/// host (or that host without its "www."), or its whole origin? Hosts of one domain are different
+/// sites (the owner, 2026-12-28: "this should be treated as different domain"), so a wider site that
+/// only covers the page is not; nor is any domain where the page is on a port of its own, which is
+/// another server's ([`site_for`]).
+pub fn is_own(site: &str, origin: &str) -> bool {
+    let Some(page) = Origin::parse(origin) else { return false };
+    let site = site.trim();
+    if site.contains("://") {
+        return Origin::parse(site).is_some_and(|site| site == page);
+    }
+    page.port.is_none()
+        && match (Host::parse(site), &page.host) {
+            (Some(Host::Domain(kept)), Host::Domain(host)) => kept == *host || kept == without_www(host),
+            (Some(kept), host) => kept == *host,
+            (None, _) => false,
+        }
+}
+
+/// What to keep as the site of a login first used at `origin`: its host, or the whole origin for an IP
+/// address, localhost or a host with a port other than the scheme's. "www.example.com" is kept as
+/// example.com, the same site by its other name.
 ///
-/// The whole origin too for *.localhost, a single-label host ("https://nas"), and a host that is
-/// itself a public suffix: none has a registrable domain to share. Written as
-/// [`site_matches`] reads it back; an empty string, which covers nothing, if `origin` is not an
-/// origin at all.
+/// The host and not its registrable domain, as it was until 2026-12-28: nas.example.com and
+/// router.example.com are two machines, and one's password is not the other's. The whole origin too
+/// for *.localhost, a single-label host ("https://nas"), and a host that is itself a public suffix.
+/// Written as [`site_matches`] reads it back; an empty string, which covers nothing, if `origin` is
+/// not an origin at all.
 pub fn site_for(origin: &str) -> String {
     let Some(origin) = Origin::parse(origin) else { return String::new() };
     if origin.port.is_none() && !origin.host.is_localhost() {
         if let Host::Domain(host) = &origin.host {
-            if let Some(site) = registrable(host) {
-                return site.to_string();
+            if registrable(host).is_some() {
+                return without_www(host).to_string();
             }
         }
     }
     origin.serialize()
+}
+
+/// A domain without the "www." before it, where what is left is a site: www.gov.uk is one itself,
+/// gov.uk being a public suffix.
+fn without_www(host: &str) -> &str {
+    host.strip_prefix("www.").filter(|rest| registrable(rest).is_some()).unwrap_or(host)
 }
 
 /// A host, made comparable.
@@ -725,18 +751,55 @@ mod tests {
         assert!(closeness("box.example.com", page) > closeness("example.com", page));
         assert!(closeness("example.com", page).is_some());
         assert_eq!(closeness("other.example.com", page), None);
-        // On a port of its own, only what is kept for that port.
-        assert!(closeness("https://box.example.com:8443", "https://box.example.com:8443").is_some());
-        assert_eq!(closeness("box.example.com", "https://box.example.com:8443"), None);
-        assert!(closeness("box.example.com", "https://box.example.com:443").is_some());
+        assert!(closeness("https://box.example.com:8443", "https://box.example.com:8443") > closeness("box.example.com", "https://box.example.com:8443"));
+        // However it was typed.
+        assert_eq!(closeness(" Bücher.example ", "https://a.xn--bcher-kva.example"), closeness("xn--bcher-kva.example", "https://a.xn--bcher-kva.example"));
     }
 
     #[test]
-    fn a_new_logins_site_is_its_domain_or_its_whole_origin() {
+    fn a_page_changes_what_is_kept_for_its_own_host_and_nothing_wider() {
+        for (site, origin) in [
+            ("box.example.com", "https://box.example.com"),
+            ("Box.Example.com", "https://box.example.com:443"),
+            ("https://box.example.com", "https://box.example.com"),
+            // The same site by its other name.
+            ("example.com", "https://www.example.com"),
+            ("www.example.com", "https://www.example.com"),
+            ("www.gov.uk", "https://www.gov.uk"),
+            ("192.168.1.2", "https://192.168.1.2"),
+            ("https://box.example.com:8443", "https://box.example.com:8443"),
+            ("nas", "https://nas"),
+        ] {
+            assert!(is_own(site, origin), "{site} for {origin}");
+        }
+        for (site, origin) in [
+            ("example.com", "https://box.example.com"),
+            ("box.example.com", "https://a.box.example.com"),
+            ("box.example.com", "https://example.com"),
+            ("router.example.com", "https://box.example.com"),
+            // On a port of its own, only what is kept for that port.
+            ("box.example.com", "https://box.example.com:8443"),
+            ("192.168.1.2", "https://192.168.1.2:8443"),
+            ("https://box.example.com", "https://box.example.com:8443"),
+            ("gov.uk", "https://www.gov.uk"),
+            ("", "https://box.example.com"),
+            ("box.example.com", "null"),
+        ] {
+            assert!(!is_own(site, origin), "{site} for {origin}");
+        }
+    }
+
+    #[test]
+    fn a_new_logins_site_is_its_host_or_its_whole_origin() {
         for (origin, site) in [
             ("https://github.com", "github.com"),
-            ("https://gist.github.com", "github.com"),
-            ("https://login.example.co.uk", "example.co.uk"),
+            ("https://gist.github.com", "gist.github.com"),
+            ("https://nas.example.com", "nas.example.com"),
+            ("https://router.example.com", "router.example.com"),
+            ("https://login.example.co.uk", "login.example.co.uk"),
+            ("https://www.example.co.uk", "example.co.uk"),
+            ("https://www.nas.example.com", "nas.example.com"),
+            ("https://www.gov.uk", "www.gov.uk"),
             ("https://example.com:443", "example.com"),
             ("https://user.github.io", "user.github.io"),
             ("https://Shop.公司.cn", "shop.xn--55qx5d.cn"),
@@ -752,9 +815,9 @@ mod tests {
         ] {
             assert_eq!(site_for(origin), site, "{origin}");
         }
-        // What it keeps covers the page it came from.
-        for origin in ["https://gist.github.com", "https://192.168.1.2:8443", "http://localhost:3000", "https://nas"] {
-            assert!(site_matches(&site_for(origin), origin), "{origin}");
+        // What it keeps covers the page it came from, and is that page's own.
+        for origin in ["https://gist.github.com", "https://www.example.com", "https://192.168.1.2:8443", "http://localhost:3000", "https://nas"] {
+            assert!(site_matches(&site_for(origin), origin) && is_own(&site_for(origin), origin), "{origin}");
         }
     }
 

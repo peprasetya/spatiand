@@ -1224,11 +1224,11 @@ fn save_changes_the_same_login_or_keeps_a_new_one() {
     let first = answer::<IdAnswer>(save("https://login.github.com", "", "paulus", "one")).id;
     assert_eq!(guard.last_reason(), "save a password for login.github.com");
     let entry = get(&service, conn, &session, &first);
-    assert_eq!((entry.title.as_str(), entry.password.as_str()), ("github.com", "one"));
-    assert_eq!(entry.sites, vec!["github.com".to_string()]);
+    assert_eq!((entry.title.as_str(), entry.password.as_str()), ("login.github.com", "one"));
+    assert_eq!(entry.sites, vec!["login.github.com".to_string()], "kept for the host it was used on");
     // The same account on the same site: changed, not kept twice; unchanged, not written.
-    assert_eq!(answer::<IdAnswer>(save("https://github.com", "", "paulus", "two")).id, first);
-    assert_eq!(answer::<IdAnswer>(save("https://github.com", "", "paulus", "two")).id, first);
+    assert_eq!(answer::<IdAnswer>(save("https://login.github.com", "", "paulus", "two")).id, first);
+    assert_eq!(answer::<IdAnswer>(save("https://login.github.com", "", "paulus", "two")).id, first);
     let entry = get(&service, conn, &session, &first);
     assert_eq!((entry.password.as_str(), entry.version), ("two", 2));
     // Another account, or a site that must match exactly: new entries.
@@ -1242,6 +1242,59 @@ fn save_changes_the_same_login_or_keeps_a_new_one() {
     assert_eq!(code(save("http://github.com", "", "paulus", "x")), Code::BadRequest);
     assert_eq!(code(save("https://github.com", "", "paulus", "")), Code::BadRequest);
     assert_eq!(guard.unlocks(), unlocks);
+}
+
+/// Hosts of one domain are different sites (the owner, 2026-12-28): what is saved on one is kept for
+/// it, is offered on it and not on the other, and takes the place of nothing kept for another host or
+/// for the domain they share.
+#[test]
+fn hosts_of_one_domain_are_different_sites() {
+    let place = Place::new("hosts");
+    let (service, _guard, _key) = ready(&place);
+    let conn = next_conn();
+    let session = open(&service, conn);
+    let save = |origin: &str, username: &str, password: &str| {
+        let request = Request::Save { origin: origin.into(), title: String::new(), username: username.into(), password: password.into() };
+        std::thread::sleep(Duration::from_millis(2));
+        answer::<IdAnswer>(ask(&service, next_conn(), request)).id
+    };
+    let offered = |origin: &str| match ask(&service, next_conn(), Request::Fill { origin: origin.into() }) {
+        Ok(value) => serde_json::from_value::<FillAnswer>(value).unwrap().logins.into_iter().map(|l| l.password).collect::<Vec<_>>(),
+        Err(refusal) => {
+            assert_eq!(refusal.code, Code::NoMatch, "{origin}");
+            Vec::new()
+        }
+    };
+    let password = |id: &str| get(&service, conn, &session, id).password;
+    // One user name on two machines of one domain: two logins, each offered on its own.
+    let nas = save("https://nas.example.com", "admin", "nas-pw");
+    let router = save("https://router.example.com", "admin", "router-pw");
+    assert_eq!((password(&nas).as_str(), password(&router).as_str()), ("nas-pw", "router-pw"));
+    let kept = get(&service, conn, &session, &nas);
+    assert_eq!((kept.title.as_str(), kept.sites.as_slice()), ("nas.example.com", ["nas.example.com".to_string()].as_slice()));
+    assert_eq!((offered("https://nas.example.com"), offered("https://router.example.com")), (vec!["nas-pw".to_string()], vec!["router-pw".to_string()]));
+    assert!(offered("https://example.com").is_empty() && offered("https://pi.example.com").is_empty());
+    // A name with "www." before it is the same site as without, and a host covers what is under it.
+    assert_eq!(offered("https://www.nas.example.com"), ["nas-pw"]);
+    assert_eq!(offered("https://files.nas.example.com"), ["nas-pw"]);
+    assert_eq!(save("https://www.nas.example.com", "admin", "nas-2"), nas);
+    assert_eq!((password(&nas).as_str(), password(&router).as_str()), ("nas-2", "router-pw"));
+
+    // An entry kept for the whole domain, as they were before: it covers the domain as it did ...
+    let whole = put(&service, conn, &session, login("Example", "example.com", "admin", "whole"));
+    assert_eq!(offered("https://pi.example.com"), ["whole"]);
+    // ... after the host's own, though it is the newer.
+    assert_eq!(offered("https://nas.example.com"), ["nas-2", "whole"]);
+    // The same password on a host it covers is kept already; another is a login of that host's own,
+    // and the domain's is left as it is.
+    assert_eq!(save("https://pi.example.com", "admin", "whole"), whole);
+    let pi = save("https://pi.example.com", "admin", "pi-pw");
+    assert_ne!(pi, whole);
+    assert_eq!(get(&service, conn, &session, &pi).sites, ["pi.example.com"]);
+    assert_eq!((password(&whole).as_str(), offered("https://pi.example.com")), ("whole", vec!["pi-pw".to_string(), "whole".into()]));
+    // Changed on the domain's own page, it is the domain's that changes, and no host's.
+    assert_eq!(save("https://www.example.com", "admin", "whole-2"), whole);
+    assert_eq!([&whole, &nas, &router, &pi].map(|id| password(id)), ["whole-2", "nas-2", "router-pw", "pi-pw"]);
 }
 
 /// What a page saves takes the place of no other server's password: a page on a port of its own has a

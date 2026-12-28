@@ -64,8 +64,9 @@ pub struct Entry {
     pub kind: Kind,
     #[serde(default)]
     pub title: String,
-    /// What a page must belong to: registrable domains ("github.com"), or whole origins
-    /// ("https://192.168.1.2:8443") for a site that must match exactly.
+    /// What a page must belong to: domains ("github.com", "nas.example.com"), each covering itself and
+    /// the names under it, or whole origins ("https://192.168.1.2:8443") for a site that must match
+    /// exactly.
     #[serde(default)]
     pub sites: Vec<String>,
     /// Window application ids this login is for (Steam's is "steam"), for typing into windows.

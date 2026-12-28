@@ -1034,8 +1034,7 @@ fn list(text: &str) -> Vec<String> {
 
 /// A website as typed, as it is kept; None for what is not one. With its scheme it is an
 /// address, and what is kept is what SpatiKey keeps for a login first used there
-/// (`site::site_for`): its registrable domain, or the whole origin where that is what must
-/// match. Without, it is the domain as typed, in small letters and without a "www." -- and
+/// (`site::site_for`): its host, or the whole origin where that is what must match. Without, it is the domain as typed, in small letters and without a "www." -- and
 /// without the path an address copied from a browser's bar (which hides the "https://") brings
 /// with it: "accounts.example.com/signin" is accounts.example.com. With a port
 /// ("192.168.1.1:8443") it is read as the https address it would be, since a port is part of an
@@ -1517,6 +1516,9 @@ mod tests {
         let site = |typed: &str| site_of(typed);
         assert_eq!(site("www.GitHub.com/").as_deref(), Some("github.com"));
         assert_eq!(site("https://www.github.com/login").as_deref(), Some("github.com"));
+        // What was typed is what is covered: a host for that host, a domain for all of it.
+        assert_eq!(site("https://nas.example.com/login").as_deref(), Some("nas.example.com"));
+        assert_eq!(site("example.com").as_deref(), Some("example.com"));
         // As copied from a browser's bar, which hides the scheme.
         assert_eq!(site("accounts.example.com/signin?next=1").as_deref(), Some("accounts.example.com"));
         assert!(site_matches(&site("accounts.example.com/signin").unwrap(), "https://accounts.example.com"));

@@ -157,7 +157,8 @@ only moves forward (the previous time plus a millisecond if the clock says other
 `kind` is `login`, `passkey` or `note`. A passkey is its own entry:
 `{"rp_id", "rp_name", "credential_id" (base64url), "user_handle" (base64url), "user_name",
 "user_display", "key" (PKCS#8, base64), "alg": -7, "sign_count": 0}`. `sites` are what a page
-must belong to (registrable domains, or full origins for a site that needs an exact match);
+must belong to (domains, each covering itself and the names under it, or full origins for a site that
+needs an exact match; what a page's login is kept for is its host: "2026-12-28", at the end);
 `apps` are window application ids (Steam's is `steam`), for typing into windows.
 
 ## Asking for something
@@ -781,3 +782,34 @@ finger on a sensor**.
   them marked secret (`IS_SENSITIVE`, the pasteboard's concealed type; d701ba7). SpatiKey itself
   puts nothing on the clipboard, it types. A locked Mac still receives the clipboard sync: the
   lock stops what a session may do to the Mac, not what is put on its pasteboard.
+
+## 2026-12-28: hosts of one domain are different sites
+
+A login saved from a page was kept for the page's registrable domain. With one user name on
+`nas.example.com` and on `router.example.com`, saving the second wrote its password over the first's.
+The owner: **"this should be treated as different domain"**.
+
+* **A login first saved from a page is kept for that page's host** (`site::site_for`):
+  `nas.example.com`, not `example.com`. `www.` before a host is the same site by its other name where
+  what is left is a site, so `www.example.com` is kept as `example.com` (and `www.gov.uk` as itself).
+  An IP address, localhost, a single-label host and a port of its own are the whole origin, as before.
+  An entry with no name given it is called by its host.
+* **It is offered on that host, its `www.` twin and the names under it** -- a domain covers what is
+  under it, as it always did -- and never on a sibling. So what is saved on `example.com` itself (or
+  on `www.example.com`, which is kept as it) is still offered on `nas.example.com`; what is saved on
+  `nas.example.com` is offered on neither `router.example.com` nor `example.com`.
+* **The host's own logins come first**, then the wider ones that cover the page, the longest domain
+  before the shorter; of one site's, the newest first (it was the newest first of all).
+* **A save changes only the entry kept for that very host or origin** (`site::is_own`) with that user
+  name. Where only wider entries cover the page: the same password is kept already, and nothing is
+  written; another is a new entry for the host, the wide one left as it is.
+* **Entries there already are not rewritten**: one kept for a whole domain covers the domain as it did,
+  and is changed from the domain's own page. A site typed by hand is what was typed: `example.com`
+  covers the domain, `nas.example.com` (or an address on it) that host. Passkeys go by WebAuthn's rp
+  id, as before.
+
+**An older build beside a newer one.** Saving and offering are done by the holder that answers, so it
+is the holder's build that decides, whichever asks. An older holder offers an entry kept for a host
+where a newer one does (the files and what they cover are the same), the newest first; it still keeps
+a new login for the whole domain, so on it the second host of a domain can still write over the first's
+until it is updated.
