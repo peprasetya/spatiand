@@ -37,7 +37,7 @@ pub struct PhoneInput {
     /// A mouse or a keyboard's trackpad: its travel since the last frame in counts, its
     /// buttons (Android's `BUTTON_*` bits) and its wheel, in notches.
     pub mouse_travel: (f32, f32),
-    pub mouse_buttons: i32,
+    pub mouse_buttons: spatiand_input::MouseButtons,
     pub wheel: (f32, f32),
     /// Milliseconds since the app started, for the gestures.
     pub started: std::time::Instant,
@@ -53,7 +53,7 @@ pub fn input() -> &'static Mutex<PhoneInput> {
             keys: Vec::new(),
             reaim: false,
             mouse_travel: (0.0, 0.0),
-            mouse_buttons: 0,
+            mouse_buttons: Default::default(),
             wheel: (0.0, 0.0),
             started: std::time::Instant::now(),
         })
@@ -150,7 +150,7 @@ impl PhoneController {
             let wheel = std::mem::take(&mut input.wheel);
             self.wheel.0 += wheel.0;
             self.wheel.1 += wheel.1;
-            let mouse_buttons = input.mouse_buttons;
+            let mouse_buttons = input.mouse_buttons.frame();
             (
                 frame,
                 input.rotation,
@@ -345,7 +345,7 @@ pub fn mouse(dx: f32, dy: f32, buttons: i32, wheel_up: f32, wheel_right: f32) {
     let mut input = input().lock().unwrap();
     input.mouse_travel.0 += dx;
     input.mouse_travel.1 += dy;
-    input.mouse_buttons = buttons;
+    input.mouse_buttons.say(buttons);
     input.wheel.0 += wheel_right;
     input.wheel.1 += wheel_up;
 }

@@ -311,7 +311,7 @@ pub extern "C" fn sp_pointer(dx: f32, dy: f32, buttons: i32, wheel_right: f32, w
     let mut input = controller::input().lock().unwrap();
     input.travel.0 += dx;
     input.travel.1 += dy;
-    input.buttons = buttons;
+    input.buttons.say(buttons);
     input.wheel.0 += wheel_right;
     input.wheel.1 += wheel_up;
 }
@@ -322,7 +322,7 @@ pub extern "C" fn sp_pointer_held(held: bool) {
     let mut input = controller::input().lock().unwrap();
     input.held = held;
     if !held {
-        input.buttons = 0;
+        input.buttons.forget();
     }
 }
 

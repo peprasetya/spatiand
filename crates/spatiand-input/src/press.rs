@@ -201,6 +201,34 @@ impl PadClicks {
     }
 }
 
+/// A mouse's or a trackpad's buttons as the phone and the Mac say them -- those down now, a bit
+/// each, at every event -- read once a frame. **One that went down and came up between two frames
+/// is down for the one after it**, as a pad's click and a button of the phone's are: a tap is over
+/// in a few milliseconds, and one that fell between two frames was no click at all.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MouseButtons {
+    now: i32,
+    came: i32,
+}
+
+impl MouseButtons {
+    /// These are down now.
+    pub fn say(&mut self, buttons: i32) {
+        self.came |= buttons & !self.now;
+        self.now = buttons;
+    }
+
+    /// Nothing is, nor was: the pointer has been given back.
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Those down this frame. Once a frame.
+    pub fn frame(&mut self) -> i32 {
+        self.now | std::mem::take(&mut self.came)
+    }
+}
+
 /// One pad's press, a frame on. `at_once` is a press that cannot be half of a gesture -- the
 /// other pad is already a click, or gestures are off -- and so waits for nothing.
 fn step(press: Press, pressed: bool, at_once: bool, now: Instant) -> Press {
@@ -240,6 +268,28 @@ mod tests {
             let now = self.start + Duration::from_millis(ms);
             self.clicks.update(&at(left.0), left.1, &at(right.0), right.1, true, now)
         }
+    }
+
+    #[test]
+    fn a_tap_between_two_frames_is_a_click() {
+        let mut mouse = MouseButtons::default();
+        mouse.say(1);
+        mouse.say(0);
+        assert_eq!((mouse.frame(), mouse.frame()), (1, 0));
+        // Held, it is down for as long as it is, whatever else is said of it meanwhile.
+        mouse.say(1);
+        mouse.say(1);
+        assert_eq!((mouse.frame(), mouse.frame()), (1, 1));
+        // The other button beside it, and both let go of.
+        mouse.say(3);
+        mouse.say(1);
+        assert_eq!((mouse.frame(), mouse.frame()), (3, 1));
+        mouse.say(0);
+        assert_eq!(mouse.frame(), 0);
+        // The pointer given back takes a click not yet told with it.
+        mouse.say(1);
+        mouse.forget();
+        assert_eq!(mouse.frame(), 0);
     }
 
     #[test]

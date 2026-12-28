@@ -25,7 +25,7 @@ pub struct MacInput {
     /// The pointer's travel since the last frame, in points, +y down.
     pub travel: (f32, f32),
     /// Buttons down: 1 primary, 2 secondary, 4 middle.
-    pub buttons: i32,
+    pub buttons: spatiand_input::MouseButtons,
     /// Scrolling since the last frame, in wheel notches: (right, up).
     pub wheel: (f32, f32),
     /// How much two fingers have spread since the last frame; 1 for not at all.
@@ -149,7 +149,7 @@ impl Controller {
             self.pinch *= std::mem::replace(&mut input.pinch, 1.0);
             (
                 std::mem::take(&mut input.travel),
-                input.buttons,
+                input.buttons.frame(),
                 std::mem::take(&mut input.controls),
                 std::mem::take(&mut input.keys),
                 std::mem::take(&mut input.reaim),
