@@ -1,6 +1,9 @@
 //! A folder's pictures, documents and objects, as tiles to choose from.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use spatiand_app::ui::{look, theme, Button, Icon, Grid, Input, Painter, Shape, Texture, Tile};
@@ -185,6 +188,9 @@ pub struct Folder {
     /// standing in for its picture is drawn as.
     seen: Vec<Option<Seen>>,
     asked: Vec<bool>,
+    /// The tiles' pictures asked for and not yet come, by their files: whether each is still
+    /// wanted, for the thread that makes them to pass over one that is not.
+    making: HashMap<PathBuf, Arc<AtomicBool>>,
     grid: Grid,
     pub state: State,
     pub ticket: u64,
@@ -209,9 +215,21 @@ const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(15);
 /// are let go of, and made again if they are scrolled back to.
 const TILES_KEPT: usize = 120;
 
+/// How many entries beyond those in view a picture asked for and not yet made is still made for:
+/// they are made one after another, and those scrolled past are not to be waited for.
+const TILES_MADE: usize = 24;
+
+/// A tile's picture asked for: of which entry, and whether it is still wanted.
+pub struct Ask {
+    pub entry: Entry,
+    pub still: Arc<AtomicBool>,
+}
+
 /// A tile's picture, come from the thread that makes them, to go on the GPU.
 pub struct Arrived {
-    pub index: usize,
+    /// The entry it was made of: where that is now is the listing's to say, which may be another
+    /// than the one it was asked under.
+    pub entry: Entry,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -231,6 +249,7 @@ impl Folder {
             tiles: Vec::new(),
             seen: Vec::new(),
             asked: Vec::new(),
+            making: HashMap::new(),
             grid,
             state: State::Loading(Instant::now()),
             ticket,
@@ -271,11 +290,14 @@ impl Folder {
     /// This folder is giving way to `next`: its tiles' pictures go with it, for `next` to let go
     /// of on the GPU when it is next drawn, rather than being left there for ever.
     pub fn give_way(&mut self, next: &mut Folder) {
+        for (_, still) in self.making.drain() {
+            still.store(false, Ordering::Relaxed);
+        }
         next.left.extend(self.left.drain(..).chain(self.tiles.drain(..).filter_map(|t| t.picture)));
     }
 
-    /// Let go of the tiles' pictures far from `near`, the entries on show: they are asked for
-    /// again if they come back into view.
+    /// Let go of the tiles' pictures far from `near`, the entries on show, and of the asking for
+    /// those not made yet: they are asked for again if they come back into view.
     pub fn let_go_far(&mut self, near: std::ops::Range<usize>) {
         if near.is_empty() {
             return;
@@ -290,6 +312,18 @@ impl Folder {
                 }
             }
         }
+        if self.making.is_empty() {
+            return;
+        }
+        let wanted = near.start.saturating_sub(TILES_MADE)..near.end.saturating_add(TILES_MADE);
+        for (index, entry) in self.entries.iter().enumerate().filter(|(index, _)| !wanted.contains(index)) {
+            if self.asked[index] {
+                if let Some(still) = self.making.remove(&entry.path) {
+                    still.store(false, Ordering::Relaxed);
+                    self.asked[index] = false;
+                }
+            }
+        }
     }
 
     pub fn listed(&mut self, result: Result<Vec<Entry>, String>) {
@@ -300,30 +334,43 @@ impl Folder {
                 // was last changed -- keeps its tile, picture and all, and the cursor stays on what
                 // it was on.
                 let on = self.cursor_on.take().or_else(|| self.entries.get(self.grid.cursor).map(|e| e.path.clone()));
-                let mut had: std::collections::HashMap<PathBuf, (Entry, Tile, Option<Seen>)> = std::collections::HashMap::new();
-                for ((entry, tile), seen) in self.entries.drain(..).zip(self.tiles.drain(..)).zip(self.seen.drain(..)) {
-                    had.insert(entry.path.clone(), (entry, tile, seen));
+                let mut had: HashMap<PathBuf, (Entry, Tile, Option<Seen>, bool)> = HashMap::new();
+                for (((entry, tile), seen), asked) in self.entries.drain(..).zip(self.tiles.drain(..)).zip(self.seen.drain(..)).zip(self.asked.drain(..)) {
+                    had.insert(entry.path.clone(), (entry, tile, seen, asked));
                 }
-                // Tiles on their way were asked for by the places of the listing before.
-                self.arrived.clear();
-                self.tiles.clear();
-                self.seen.clear();
-                self.asked.clear();
                 for entry in &entries {
-                    match had.remove(&entry.path).filter(|(was, _, _)| was == entry) {
-                        Some((_, tile, seen)) => {
-                            self.asked.push(tile.picture.is_some());
+                    let was = had.remove(&entry.path);
+                    if was.as_ref().is_some_and(|(was, ..)| was != entry) {
+                        // Another file by the name now: what was asked for is not its picture.
+                        if let Some(still) = self.making.remove(&entry.path) {
+                            still.store(false, Ordering::Relaxed);
+                        }
+                    }
+                    match was {
+                        // (Asked for and not come yet, it is not asked for again: a folder being
+                        // copied into is listed each second, and each time every tile on show was
+                        // asked for anew, behind all those asked for before.)
+                        // One that would not be read is tried again: its remote may be back.
+                        Some((was, tile, seen, asked)) if was == *entry => {
+                            let coming = tile.picture.is_some() || self.making.contains_key(&entry.path) || self.arrived.iter().any(|a| a.entry == *entry);
+                            self.asked.push(asked && coming);
                             self.tiles.push(tile);
                             self.seen.push(seen);
                         }
-                        None => {
+                        was => {
+                            self.left.extend(was.and_then(|(_, tile, ..)| tile.picture));
                             self.tiles.push(tile_of(entry));
                             self.seen.push(None);
                             self.asked.push(false);
                         }
                     }
                 }
-                self.left.extend(had.into_values().filter_map(|(_, tile, _)| tile.picture));
+                for path in had.keys() {
+                    if let Some(still) = self.making.remove(path) {
+                        still.store(false, Ordering::Relaxed);
+                    }
+                }
+                self.left.extend(had.into_values().filter_map(|(_, tile, ..)| tile.picture));
                 let at = on.and_then(|p| entries.iter().position(|e| e.path == p));
                 self.grid.cursor = at.unwrap_or(0).min(entries.len().saturating_sub(1));
                 self.entries = entries;
@@ -345,24 +392,30 @@ impl Folder {
         self.entries.len() - 1
     }
 
-    /// A tile's picture has come, for the listing of `ticket`.
-    pub fn pictured(&mut self, ticket: u64, arrived: Arrived) {
-        if ticket == self.ticket {
-            self.arrived.push(arrived);
-        }
+    /// A tile's picture has come, of a file of this folder's or of one looked at before; or it
+    /// would not be read, and its tile is left without.
+    pub fn pictured(&mut self, path: &Path, arrived: Option<Arrived>) {
+        self.making.remove(path);
+        self.arrived.extend(arrived);
     }
 
-    /// The pictures wanted for what is on show, each asked for once: (index, path, kind). Only a
-    /// picture's tile has a picture of it; a PDF's is a document, an object's a cube.
-    pub fn wanted(&mut self) -> Vec<(usize, PathBuf, Kind)> {
+    /// The pictures wanted for what is on show, each asked for once. Only a picture's tile has a
+    /// picture of it; a PDF's is a document, an object's a cube.
+    pub fn wanted(&mut self) -> Vec<Ask> {
+        self.ask(self.grid.in_view())
+    }
+
+    fn ask(&mut self, range: std::ops::Range<usize>) -> Vec<Ask> {
         let mut wanted = Vec::new();
         if !matches!(self.state, State::Ready) {
             return wanted;
         }
-        for index in self.grid.in_view() {
-            let Some(entry) = self.entries.get(index) else { break };
+        for index in range.start..range.end.min(self.entries.len()) {
+            let entry = &self.entries[index];
             if entry.kind == Kind::Picture && !std::mem::replace(&mut self.asked[index], true) {
-                wanted.push((index, entry.path.clone(), entry.kind));
+                let still = Arc::new(AtomicBool::new(true));
+                self.making.insert(entry.path.clone(), still.clone());
+                wanted.push(Ask { entry: entry.clone(), still });
             }
         }
         wanted
@@ -385,18 +438,8 @@ impl Folder {
     }
 
     /// The pictures wanted for the files near `index`, for the viewer's strip.
-    pub fn wanted_near(&mut self, index: usize, reach: usize) -> Vec<(usize, PathBuf, Kind)> {
-        let mut wanted = Vec::new();
-        if !matches!(self.state, State::Ready) {
-            return wanted;
-        }
-        for at in index.saturating_sub(reach)..(index + reach + 1).min(self.entries.len()) {
-            let entry = &self.entries[at];
-            if entry.kind == Kind::Picture && !std::mem::replace(&mut self.asked[at], true) {
-                wanted.push((at, entry.path.clone(), entry.kind));
-            }
-        }
-        wanted
+    pub fn wanted_near(&mut self, index: usize, reach: usize) -> Vec<Ask> {
+        self.ask(index.saturating_sub(reach)..index + reach + 1)
     }
 
     pub fn animating(&self) -> bool {
@@ -409,7 +452,9 @@ impl Folder {
         for old in self.left.drain(..) {
             p.forget(gl, old);
         }
-        for Arrived { index, width, height, rgba, word, seen } in self.arrived.drain(..) {
+        for Arrived { entry, width, height, rgba, word, seen } in self.arrived.drain(..) {
+            // Where its file is now; not one gone, or changed, or another folder's.
+            let Some(index) = self.entries.iter().position(|e| *e == entry) else { continue };
             self.generation += 1;
             if let Some(tile) = self.tiles.get_mut(index) {
                 if let Some(old) = tile.picture.take() {
@@ -525,8 +570,8 @@ mod tests {
         // As if b's and c's pictures had come.
         folder.tiles[1].detail = Some("b's".into());
         folder.seen[1] = Some(Seen { aspect: 2.0, height: 10.0, stereo: false });
-        folder.asked[1] = true;
-        folder.asked[2] = true;
+        assert_eq!(folder.wanted_near(1, 1).len(), 3);
+        folder.pictured(Path::new("/f/a.jpg"), None);
         let generation = folder.generation;
         // A new file before them, and c changed.
         folder.listed(Ok(vec![entry("0.jpg", 1), entry("a.jpg", 1), entry("b.jpg", 1), entry("c.jpg", 2)]));
@@ -534,8 +579,8 @@ mod tests {
         assert_eq!(folder.grid.cursor, 2, "still on b");
         assert_eq!(folder.tiles[2].detail.as_deref(), Some("b's"));
         assert_eq!(folder.seen[2].map(|s| s.aspect), Some(2.0));
-        // c is new as it is now, and asked for again; b, with no picture yet, too.
-        assert_eq!(folder.asked, [false, false, false, false]);
+        // c is new as it is now, and a would not be read: asked for again. b's is on its way.
+        assert_eq!(folder.asked, [false, false, true, false]);
         assert_eq!(folder.tiles.len(), 4);
     }
 
@@ -543,10 +588,56 @@ mod tests {
     fn a_pdf_s_tile_is_a_document_and_no_picture_of_it_is_asked_for() {
         let mut folder = Folder::new(PathBuf::from("/f"), 1);
         folder.listed(Ok(vec![entry("a.jpg", 1), entry("b.pdf", 2_000_000), entry("c.glb", 1)]));
-        let wanted: Vec<usize> = folder.wanted_near(1, 5).into_iter().map(|(index, _, _)| index).collect();
-        assert_eq!(wanted, [0], "the picture's only");
+        let wanted: Vec<String> = folder.wanted_near(1, 5).into_iter().map(|ask| ask.entry.name).collect();
+        assert_eq!(wanted, ["a.jpg"], "the picture's only");
         assert_eq!(folder.tiles[1].icon, Some(Icon::Document));
         assert!(folder.tiles[1].detail.as_deref().is_some_and(|d| d.starts_with("PDF")), "{:?}", folder.tiles[1].detail);
+    }
+
+    /// A tile's picture takes a while to make, and they are made one after another: each is asked
+    /// for once, and only for as long as it may be seen.
+    #[test]
+    fn a_tile_s_picture_is_asked_for_once_and_not_made_once_it_is_not_wanted() {
+        let list = |from: usize, to: usize| (from..to).map(|n| entry(&format!("IMG_{n}.jpg"), 1)).collect::<Vec<_>>();
+        let mut folder = Folder::new(PathBuf::from("/f"), 1);
+        folder.listed(Ok(list(100, 300)));
+        let asked = folder.wanted_near(7, 14);
+        assert_eq!(asked.len(), 22);
+        // Files being copied in before them, a listing a second, no picture made yet: the same are
+        // not asked for again (they were, 679 times in half a minute), only what came into view.
+        let mut again = Vec::new();
+        for k in 1..=30 {
+            folder.listed(Ok(list(100 - k, 300)));
+            again.extend(folder.wanted_near(7 + k, 14));
+        }
+        assert!(again.iter().all(|a| !asked.iter().any(|b| a.entry == b.entry)), "none a second time");
+        // One that comes now, asked for thirty listings ago, is its file's all the same.
+        assert!(asked.iter().all(|a| a.still.load(Ordering::Relaxed)));
+        let made = Arrived { entry: asked[3].entry.clone(), width: 1, height: 1, rgba: vec![0; 4], word: None, seen: None };
+        folder.pictured(&asked[3].entry.path, Some(made));
+        assert_eq!(folder.arrived.len(), 1);
+        assert_eq!(folder.entries.iter().position(|e| *e == folder.arrived[0].entry), Some(33));
+        // One that would not be read is asked for once more at the next listing, not before.
+        folder.pictured(&asked[5].entry.path, None);
+        assert!(folder.wanted_near(37, 14).is_empty());
+        folder.listed(Ok(list(70, 300)));
+        assert_eq!(folder.wanted_near(37, 14).iter().map(|a| &a.entry).collect::<Vec<_>>(), [&asked[5].entry]);
+        // Scrolled on past them: not made any more, and asked for again coming back.
+        folder.let_go_far(120..150);
+        assert!(asked.iter().enumerate().all(|(i, a)| i == 3 || i == 5 || !a.still.load(Ordering::Relaxed)));
+        let back: Vec<Ask> = folder.wanted_near(37, 3);
+        assert_eq!(back.len(), 7);
+        // One written again meanwhile, one gone: what was asked for is not theirs.
+        let mut changed = list(70, 300);
+        changed[36].size = 2;
+        changed.remove(37);
+        folder.listed(Ok(changed));
+        let still = |name: &str| back.iter().find(|a| a.entry.name == name).unwrap().still.load(Ordering::Relaxed);
+        assert!(!still("IMG_106.jpg") && !still("IMG_107.jpg") && still("IMG_108.jpg"));
+        assert!(!folder.asked[36], "asked for as it is now");
+        // Another folder gone into: none of this one's.
+        folder.give_way(&mut Folder::new(PathBuf::from("/g"), 2));
+        assert!(back.iter().all(|a| !a.still.load(Ordering::Relaxed)));
     }
 
     #[test]

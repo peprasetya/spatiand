@@ -45,7 +45,8 @@ pub const WINDOW: (u32, u32) = (1440, 900);
 
 enum Done {
     Listed { ticket: u64, result: Result<Vec<folder::Entry>, String> },
-    Tile { ticket: u64, tile: Arrived },
+    /// A tile's picture made, or `None`: its file would not be read as one.
+    Tile { path: PathBuf, tile: Option<Arrived> },
     Picture { ticket: u64, result: Result<picture::Picture, String> },
     Model { ticket: u64, result: Result<model::Scene, String> },
     /// A motion read, and the figure playing it; or a model that moves by itself.
@@ -175,10 +176,10 @@ fn worker(name: &str, done: Tell<Done>) -> Sender<Job> {
 }
 
 /// A tile's picture: a picture made small. (A PDF's tile is a document, an object's a cube.)
-fn tile_picture(path: &Path, kind: Kind, index: usize) -> Option<Arrived> {
-    match kind {
+fn tile_picture(entry: folder::Entry) -> Option<Arrived> {
+    match entry.kind {
         Kind::Picture => {
-            let picture = picture::read_still(path, 360).ok()?;
+            let picture = picture::read_still(&entry.path, 360).ok()?;
             let word = picture.eyes.is_stereo().then(|| "3D".to_string());
             // What one eye of the whole picture sees, from its own size rather than the tile's
             // rounded one: the tile stands in for the picture as the carousel brings it in.
@@ -194,7 +195,7 @@ fn tile_picture(path: &Path, kind: Kind, index: usize) -> Option<Arrived> {
                 let from = ((y * picture.width + x0) * 4) as usize;
                 rgba.extend_from_slice(&picture.rgba[from..from + (w * 4) as usize]);
             }
-            Some(Arrived { index, width: w, height: h, rgba, word, seen: Some(seen) })
+            Some(Arrived { entry, width: w, height: h, rgba, word, seen: Some(seen) })
         }
         _ => None,
     }
@@ -308,7 +309,7 @@ impl Loupe {
     }
 
     /// List the folder on show again, keeping what has not changed: coming back to it from a file,
-    /// and when it changes. Tiles asked for under the listing before are not this one's.
+    /// and when it changes. The tiles' pictures on their way are of files, whatever the listing.
     fn relist(&mut self) {
         let ticket = self.ticket();
         self.folder.ticket = ticket;
@@ -770,7 +771,7 @@ impl Loupe {
                         }
                     }
                 }
-                Done::Tile { ticket, tile } => self.folder.pictured(ticket, tile),
+                Done::Tile { path, tile } => self.folder.pictured(&path, tile),
                 Done::Picture { ticket, result } => {
                     if let Some(view) = self.view.as_mut().filter(|v| v.ticket == ticket) {
                         if let Err(e) = &result {
@@ -1090,7 +1091,7 @@ impl Loupe {
             Some(view) => self.folder.wanted_near(view.index, 14),
             None => self.folder.wanted(),
         };
-        // Tiles far from those on show let go of: a folder of ten thousand pictures is not ten
+        // Tiles far from those on show let go of, and those not yet made not made for them: a folder of ten thousand pictures is not ten
         // thousand textures.
         match self.view.as_ref() {
             Some(view) => self.folder.let_go_far(view.index.saturating_sub(14)..view.index + 15),
@@ -1099,10 +1100,10 @@ impl Loupe {
                 self.folder.let_go_far(near);
             }
         }
-        for (index, path, kind) in wanted {
-            let ticket = self.folder.ticket;
-            // A tile that panics is left without its picture.
-            self.pictures.send(Job::new(move || Some(Done::Tile { ticket, tile: tile_picture(&path, kind, index)? }))).ok();
+        for folder::Ask { entry, still } in wanted {
+            // A tile that panics is left without its picture; one scrolled past, or of a folder
+            // left, before its turn came is not made.
+            self.pictures.send(Job::new(move || still.load(Ordering::Relaxed).then(|| Done::Tile { path: entry.path.clone(), tile: tile_picture(entry) }))).ok();
         }
         if let Some(view) = self.view.as_mut() {
             self.dirty |= view.tick();
