@@ -1628,9 +1628,27 @@ fn decode(bytes: &[u8]) -> Vec<u8> {
 
 /// A path as a shell reads it back as the same path: in single quotes unless it has nothing a
 /// shell would take for something else.
+///
+/// A control character in a name (any byte but `/` and none can be in one) is written out, in the
+/// form bash, zsh and Android's sh read back (`$'\003'`), and never typed: a shell that brackets
+/// no paste -- sh, Android's -- took the Control-C in a name for the interrupt, quotes and all,
+/// and what the name had after its next line's end was then a command, and ran. (A shell that
+/// does not know the form finds no such file.)
 fn quoted(path: &[u8]) -> Vec<u8> {
     if !path.is_empty() && path.iter().all(|&b| b.is_ascii_alphanumeric() || b"/._-+,:@%".contains(&b)) {
         return path.to_vec();
+    }
+    if path.iter().any(u8::is_ascii_control) {
+        let mut out = b"$'".to_vec();
+        for &b in path {
+            match b {
+                b'\'' | b'\\' => out.extend([b'\\', b]),
+                b if b.is_ascii_control() => out.extend(format!("\\{b:03o}").bytes()),
+                b => out.push(b),
+            }
+        }
+        out.push(b'\'');
+        return out;
     }
     let mut out = vec![b'\''];
     for &b in path {
@@ -1721,6 +1739,17 @@ mod drop_tests {
     fn a_name_that_is_not_utf8_is_typed_as_its_bytes() {
         assert_eq!(paths_typed(b"file:///tmp/caf%E9.txt\r\n"), b"'/tmp/caf\xe9.txt' ");
         assert_eq!(paths_typed(b"file:///tmp/caf\xe9.txt\r\n"), b"'/tmp/caf\xe9.txt' ");
+    }
+
+    #[test]
+    fn a_names_control_characters_are_written_out_and_never_typed() {
+        let typed = paths_typed(b"file:///tmp/it's%03%0Atouch%20pwned%0A%5C%7F.txt\r\nfile:///tmp/b\r\n");
+        assert_eq!(typed, b"$'/tmp/it\\'s\\003\\012touch pwned\\012\\\\\\177.txt' /tmp/b ");
+        // Read back by a shell that knows the form it is the name again.
+        if Path::new("/bin/bash").exists() {
+            let said = Command::new("/bin/bash").arg("-c").arg(String::from_utf8([&b"printf %s "[..], &typed[..typed.len() - 8]].concat()).unwrap()).output().unwrap();
+            assert_eq!(said.stdout, b"/tmp/it's\x03\ntouch pwned\n\\\x7f.txt");
+        }
     }
 
     #[test]
