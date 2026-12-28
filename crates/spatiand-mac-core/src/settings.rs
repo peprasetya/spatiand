@@ -65,6 +65,17 @@ pub unsafe extern "C" fn sp_roster_note_host(fp: *const c_char, name: *const c_c
     spatiand_sync::roster::Roster::open_default().note(&text(fp), &text(name), &address, true);
 }
 
+/// This Mac has just been paired with a host, by its owner: a member again even if it was removed, as where the room
+/// pairs with one. ([`sp_roster_note`] leaves a removed one removed, and the list then took the host away again.)
+///
+/// # Safety
+/// C strings.
+#[no_mangle]
+pub unsafe extern "C" fn sp_roster_pair(fp: *const c_char, name: *const c_char, address: *const c_char) {
+    let text = |p: *const c_char| if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
+    spatiand_sync::roster::Roster::open_default().pair(&text(fp), &text(name), &text(address));
+}
+
 /// Take a device off every machine's list. Whether it was on it.
 ///
 /// # Safety

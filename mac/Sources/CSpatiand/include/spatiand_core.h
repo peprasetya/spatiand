@@ -97,6 +97,8 @@ void sp_settings_free(char *text);
 char *sp_roster_json(void);
 void sp_roster_note(const char *fp, const char *name, const char *address, int own);
 void sp_roster_note_host(const char *fp, const char *name, const char *machine, uint16_t port);
+// The owner has just paired this Mac with this host: on the list again even if it was removed.
+void sp_roster_pair(const char *fp, const char *name, const char *address);
 int sp_roster_remove(const char *fp);
 int sp_roster_command_line(const char *json);
 // One picture of one window: an Annex B access unit, parameter sets first on a keyframe.

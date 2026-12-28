@@ -426,13 +426,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func removeDevice(_ item: NSMenuItem) {
         guard let fp = item.representedObject as? String else { return }
+        if removalAgreed(String(item.title.dropFirst("Remove ".count).dropLast())) { _ = sp_roster_remove(fp) }
+    }
+
+    /// The owner's yes to taking a device, or a computer, off all their machines.
+    private func removalAgreed(_ name: String) -> Bool {
         let alert = NSAlert()
-        alert.messageText = String(item.title.dropFirst("Remove ".count).dropLast())
+        alert.messageText = name
         alert.informativeText = "Remove it from all your machines? It loses its windows and sync at once, and can no longer ask SpatiKey. What it has already copied stays on it, so change any passwords it could see if it was lost."
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn { _ = sp_roster_remove(fp) }
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc private func toggleHost() {
@@ -478,7 +483,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sub.addItem(join)
             }
             sub.addItem(.separator())
-            let forget = NSMenuItem(title: "Forget this computer", action: #selector(forgetHost(_:)), keyEquivalent: "")
+            let forget = NSMenuItem(title: "Forget this computer\u{2026}", action: #selector(forgetHost(_:)), keyEquivalent: "")
             forget.target = self
             forget.representedObject = host.fingerprint
             sub.addItem(forget)
@@ -550,6 +555,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func forgetHost(_ sender: NSMenuItem) {
         if let fp = sender.representedObject as? String, let host = Hosts.all.first(where: { $0.fingerprint == fp }) {
+            // From every machine of the owner's, as the room forgets one: by this Mac alone, their list brought it back.
+            guard removalAgreed(host.name) else { return }
+            _ = sp_roster_remove(host.fingerprint)
             Model.shared.forget(host)
         }
     }

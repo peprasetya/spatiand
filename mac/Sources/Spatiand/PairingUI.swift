@@ -7,6 +7,7 @@
 //  unless both ends proved it.
 
 import AppKit
+import CSpatiand
 
 final class PairingUI {
     private var panel: NSPanel?
@@ -78,6 +79,8 @@ final class PairingUI {
 
     private func finish(_ host: PairedHost) {
         close()
+        // (Before it is a host of this Mac's, which looks at the list: one removed there before was taken away again.)
+        sp_roster_pair(host.fingerprint, host.name, host.address)
         Hosts.add(host)
         Model.shared.connect(host)
         Self.alert("Paired with \(host.name)", "Both computers proved the code. Its fingerprint begins \(host.fingerprint.prefix(8)).")
