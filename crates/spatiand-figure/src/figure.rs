@@ -435,7 +435,7 @@ pub fn parse(bytes: &[u8]) -> Result<Figure, String> {
 pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
     let (json, bin) = chunks(bytes)?;
     let root: Value = serde_json::from_slice(json).map_err(|e| format!("the figure's description is not JSON: {e}"))?;
-    let gltf = Gltf { root: &root, bin };
+    let gltf = Gltf { root: &root, bin, taken: Default::default() };
 
     // VRM 0.x faces away from where VRM 1.0 and glTF face.
     let old_vrm = root.pointer("/extensions/VRM").is_some();
@@ -505,11 +505,11 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
             let count = positions.len() / 3;
             let normals = match attr("NORMAL") {
                 Some(a) => gltf.floats(a, 3)?,
-                None => vec![0.0; count * 3],
+                None => gltf.zeros(count, 3)?,
             };
             let uvs = match attr("TEXCOORD_0") {
                 Some(a) => gltf.floats(a, 2)?,
-                None => vec![0.0; count * 2],
+                None => gltf.zeros(count, 2)?,
             };
             // Colours painted on the vertices tint the material's. A VRM's are left alone, as its
             // own renderer (MToon) leaves them; and a set that does not fit is no colour at all.
@@ -529,8 +529,8 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
             let mut targets = Vec::new();
             for target in primitive.get("targets").and_then(Value::as_array).into_iter().flatten() {
                 let moves = match target.get("POSITION").and_then(Value::as_u64) {
-                    Some(a) => gltf.floats(a as usize, 3).unwrap_or_else(|_| vec![0.0; count * 3]),
-                    None => vec![0.0; count * 3],
+                    Some(a) => gltf.floats(a as usize, 3).or_else(|_| gltf.zeros(count, 3))?,
+                    None => gltf.zeros(count, 3)?,
                 };
                 targets.push(moves.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect::<Vec<[f32; 3]>>());
             }
@@ -611,10 +611,27 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
 
     // A texture names its image; the pictures are kept by texture.
     let textures = root.get("textures").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut pictures = Vec::new();
+    // Each image is decoded once, however many textures are of it; past the most they may come to,
+    // the rest are white, as one that cannot be read is.
+    let mut pictures: Vec<Picture> = Vec::new();
+    let mut read: HashMap<usize, Option<usize>> = HashMap::new();
+    let mut picture_bytes = 0usize;
     for t in &textures {
-        let image = t.get("source").and_then(Value::as_u64).map(|s| s as usize);
-        let picture = image.and_then(|i| gltf.image(i).ok()).unwrap_or(Picture { width: 1, height: 1, rgba: vec![255; 4] });
+        let white = Picture { width: 1, height: 1, rgba: vec![255; 4] };
+        let Some(image) = t.get("source").and_then(Value::as_u64).map(|s| s as usize).filter(|_| picture_bytes < MOST_PICTURE_BYTES) else {
+            pictures.push(white);
+            continue;
+        };
+        let picture = match read.get(&image) {
+            Some(Some(at)) => Picture { width: pictures[*at].width, height: pictures[*at].height, rgba: pictures[*at].rgba.clone() },
+            Some(None) => white,
+            None => {
+                let decoded = gltf.image(image).ok();
+                read.insert(image, decoded.as_ref().map(|_| pictures.len()));
+                decoded.unwrap_or(white)
+            }
+        };
+        picture_bytes += picture.rgba.len();
         pictures.push(picture);
     }
 
@@ -816,12 +833,39 @@ pub(crate) fn chunks(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
     Ok((json, bin))
 }
 
+/// The most numbers a figure's file may come to, read: its corners, their moves, its animations'
+/// keys. What a file says it holds is a few letters of it -- a count, a mesh stood in a hundred
+/// thousand places -- and memory asked for by them ended the program (the room, or SpatiLoupe,
+/// which looks at every glTF it opens this way first).
+const MOST_NUMBERS: usize = 1 << 28;
+
+/// The most a figure's pictures may come to, decoded.
+const MOST_PICTURE_BYTES: usize = 1 << 30;
+
 struct Gltf<'a> {
     root: &'a Value,
     bin: &'a [u8],
+    /// How many numbers have been read of it so far: no more than [`MOST_NUMBERS`].
+    taken: std::cell::Cell<usize>,
 }
 
 impl Gltf<'_> {
+    /// `count` elements of `width` numbers counted among those read, before any is given room.
+    fn take(&self, count: usize, width: usize) -> Result<usize, String> {
+        let n = count.checked_mul(width).ok_or("more numbers than can be counted")?;
+        let taken = self.taken.get().saturating_add(n);
+        if taken > MOST_NUMBERS {
+            return Err("it holds more than a figure is read to".into());
+        }
+        self.taken.set(taken);
+        Ok(n)
+    }
+
+    /// What a file leaves out: nothing, for each of `count` elements.
+    fn zeros(&self, count: usize, width: usize) -> Result<Vec<f32>, String> {
+        Ok(vec![0.0; self.take(count, width)?])
+    }
+
     /// The bytes of a buffer view: only the file's own binary chunk is read.
     fn view(&self, view: usize) -> Result<(&[u8], usize), String> {
         let v = self.root.pointer(&format!("/bufferViews/{view}")).ok_or("a buffer view that is not there")?;
@@ -831,7 +875,7 @@ impl Gltf<'_> {
         let offset = v.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
         let length = v.get("byteLength").and_then(Value::as_u64).unwrap_or(0) as usize;
         let stride = v.get("byteStride").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let bytes = self.bin.get(offset..offset + length).ok_or("a buffer view runs past the data")?;
+        let bytes = offset.checked_add(length).and_then(|end| self.bin.get(offset..end)).ok_or("a buffer view runs past the data")?;
         Ok((bytes, stride))
     }
 
@@ -856,7 +900,12 @@ impl Gltf<'_> {
                 let (bytes, stride) = self.view(view as usize)?;
                 let offset = a.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let stride = if stride == 0 { size * width } else { stride };
-                let mut out = Vec::with_capacity(count * width);
+                // All of it there, before room is made for what it says it is.
+                let last = count.checked_sub(1).map_or(Some(0), |n| n.checked_mul(stride)?.checked_add(offset)?.checked_add(size * width));
+                if last.is_none_or(|end| end > bytes.len()) {
+                    return Err("an accessor runs past its data".into());
+                }
+                let mut out = Vec::with_capacity(self.take(count, width)?);
                 for i in 0..count {
                     for c in 0..width {
                         let at = offset + i * stride + c * size;
@@ -865,7 +914,7 @@ impl Gltf<'_> {
                 }
                 out
             }
-            None => vec![0.0; count * width],
+            None => self.zeros(count, width)?,
         };
         if let Some(sparse) = a.get("sparse") {
             let n = sparse.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -905,6 +954,7 @@ impl Gltf<'_> {
             5123 => 2,
             _ => 1,
         };
+        self.take(count, 1)?;
         (0..count)
             .map(|i| {
                 let at = offset + i * size;
@@ -1265,5 +1315,55 @@ mod tests {
         let b = Trs { r: -Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), ..Trs::default() };
         let mid = a.towards(&b, 0.5);
         assert!((mid.r.angle_between(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4))).abs() < 1e-4);
+    }
+
+    /// A file that says it holds more than it does, or more than there is memory for, is refused
+    /// in words: the room for it is not asked of the machine, which ended the program.
+    #[test]
+    fn a_figure_that_says_it_is_enormous_is_refused() {
+        let good = triangle(false);
+        let text = |of: &[u8], from: &str, to: &str| -> Vec<u8> {
+            let (json, bin) = chunks(of).unwrap();
+            let said = std::str::from_utf8(json).unwrap();
+            assert!(said.contains(from), "{from}");
+            crate::motions::glb(said.replacen(from, to, 1).as_bytes(), bin)
+        };
+        assert!(parse(&good).is_ok());
+        // Its corners' count, with their data and without; its indices'.
+        let first = r#"{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}"#;
+        for (from, to) in [
+            (first, r#"{"bufferView":0,"componentType":5126,"count":1000000000000,"type":"VEC3"}"#),
+            (first, r#"{"bufferView":0,"componentType":5126,"count":18446744073709551615,"type":"VEC3"}"#),
+            (first, r#"{"componentType":5126,"count":1000000000000,"type":"VEC3"}"#),
+            (r#""componentType":5123,"count":3"#, r#""componentType":5123,"count":1000000000000"#),
+        ] {
+            assert!(parse(&text(&good, from, to)).is_err(), "{to}");
+        }
+        // One mesh of two million corners, stood in ten thousand places.
+        let nodes = vec![r#"{"mesh":0}"#; 10_000].join(",");
+        let many = text(&good, first, r#"{"componentType":5126,"count":2000000,"type":"VEC3"}"#);
+        let many = text(&many, r#"{"mesh":0,"translation":[0,1,0]}"#, &nodes);
+        assert!(parse(&many).is_err_and(|e| e.contains("more than a figure is read to")));
+    }
+
+    /// Many textures of one picture: decoded once, and each as it was.
+    #[test]
+    fn a_picture_many_textures_are_of_is_decoded_once() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(700, 700, image::Rgba([9, 8, 7, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let good = triangle(false);
+        let (json, bin) = chunks(&good).unwrap();
+        let mut root: Value = serde_json::from_slice(json).unwrap();
+        let mut bin = bin.to_vec();
+        let view = root["bufferViews"].as_array().unwrap().len();
+        root["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": png.len()}));
+        bin.extend(&png);
+        root["images"] = serde_json::json!([{"bufferView": view, "mimeType": "image/png"}]);
+        root["textures"] = Value::Array(vec![serde_json::json!({"source": 0}); 100_000]);
+        let figure = parse(&crate::motions::glb(&serde_json::to_vec(&root).unwrap(), &bin)).unwrap();
+        assert_eq!(figure.pictures.len(), 100_000);
+        assert!(figure.pictures[..500].iter().all(|p| (p.width, p.height, p.rgba[0]) == (700, 700, 9)));
+        assert_eq!(figure.pictures.last().map(|p| (p.width, p.rgba.clone())), Some((1, vec![255; 4])), "past the most, white");
+        assert!(figure.pictures.iter().map(|p| p.rgba.len()).sum::<usize>() < MOST_PICTURE_BYTES + (4 << 20));
     }
 }

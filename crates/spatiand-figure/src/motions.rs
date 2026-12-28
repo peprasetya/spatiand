@@ -222,6 +222,10 @@ fn pack(json: &[u8], folder: &Path) -> Result<Vec<u8>, String> {
             let Some(uri) = image.get("uri").and_then(Value::as_str).map(str::to_string) else { continue };
             // A picture that cannot be fetched is a white one (the figure reader's), not no figure.
             let Ok(data) = fetch(&uri, folder) else { continue };
+            // (Nor are they more, all together, than one file may be.)
+            if (bin.len() + data.len()) as u64 > MOST_GLTF_BYTES {
+                continue;
+            }
             pad(&mut bin);
             added.push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()}));
             bin.extend_from_slice(&data);
