@@ -196,6 +196,9 @@ pub fn run(
     let mut left_scroll = spatiand_input::PadScroll::default();
     // When the wheel (a Mac's trackpad or mouse) last scrolled a gesture not yet ended.
     let mut wheel_scrolled_at: Option<Instant> = None;
+    // When a finger on the phone's touch area last scrolled, while its gesture has not been ended to
+    // the client.
+    let mut scrolled_at: Option<Instant> = None;
     // A trackpad's swipe kept to the way it began (`spatiand_input::Rails`): a Mac's two fingers.
     let mut wheel_rails = spatiand_input::Rails::default();
     // Its steps, each spread over the frames after it, as on the Deck. See `spatiand_input::ScrollSpread`.
@@ -1956,9 +1959,17 @@ pub fn run(
                                 };
                                 if dx != 0.0 || dy != 0.0 {
                                     pointers.scroll(&mut runtime.state, -(dx as f64) * SCROLL_SCALE, dy as f64 * SCROLL_SCALE, time_ms);
+                                    scrolled_at = Some(Instant::now());
                                 }
-                                if scroll == spatiand_input::Scroll::Fling {
+                                // **A finger lifted short of the edge ends its gesture too, late**, as
+                                // the Deck's thumb does: unended, Chromium keeps every swipe after the
+                                // first as one gesture, held to what the first one scrolled.
+                                let ends = !p.left_pad.touched
+                                    && !left_spread.owes()
+                                    && scrolled_at.is_some_and(|at| at.elapsed() >= GESTURE_ENDS_AFTER);
+                                if scroll == spatiand_input::Scroll::Fling || ends {
                                     pointers.scroll_fling(&mut runtime.state, time_ms);
+                                    scrolled_at = None;
                                 }
                             }
                         }
