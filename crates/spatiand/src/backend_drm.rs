@@ -3965,6 +3965,9 @@ pub fn run(
                             // menu, which is the whole view while it is open.
                             if !shell.menu_is_open() {
                                 scene.draw_status(gl, &eye, orientation);
+                            }
+                            // The card too, unless dictation listens: that is said whatever is open.
+                            if !shell.menu_is_open() || dictation.look() == spatiand_shell::keyboard::Dictating::Listening {
                                 scene.draw_notice(gl, &eye, orientation);
                             }
                         }
