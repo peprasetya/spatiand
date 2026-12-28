@@ -211,6 +211,15 @@ pub extern "C" fn sp_begin(callback: Option<Callback>, user: *mut c_void) {
         if result.is_err() {
             log::error!("the session died; see the panic above");
         }
+        // **Ended by itself, not by `sp_end`**: the app holds the Mac's mouse and keyboard for a room
+        // that reads them no more, before a picture that stands still. It gives them back, and its
+        // menu says what to do -- where the Deck's room ends with its process and starts again.
+        if shared.running.load(Ordering::SeqCst) {
+            if let Ok(mut status) = shared.status.lock() {
+                *status = "The room has stopped: choose Restart Spatiand".into();
+            }
+            tell(Asked::ReturnToDesktop, "");
+        }
         shared.running.store(false, Ordering::SeqCst);
         ALIVE.store(false, Ordering::SeqCst);
     });
