@@ -127,6 +127,23 @@ fn sizes_asked<T>(toplevel: &ToplevelSurface, f: impl FnOnce(&mut spatiand_strea
     })
 }
 
+/// Whether a window is owed the news that it is the active one, or that it is no longer: it had
+/// drawn nothing yet when the keyboard came or went ([`Spatiand::sync_activation`]), and is told as
+/// it draws ([`Spatiand::tell_owed`]). Kept with its surface. `set` notes it; what it was is returned.
+struct ActivationOwed(std::sync::atomic::AtomicBool);
+
+fn activation_owed(toplevel: &ToplevelSurface, set: Option<bool>) -> bool {
+    use std::sync::atomic::Ordering;
+    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        states.data_map.insert_if_missing_threadsafe(|| ActivationOwed(std::sync::atomic::AtomicBool::new(false)));
+        let owed = &states.data_map.get::<ActivationOwed>().expect("inserted above").0;
+        match set {
+            Some(now) => owed.swap(now, Ordering::Relaxed),
+            None => owed.load(Ordering::Relaxed),
+        }
+    })
+}
+
 /// A size as `spatiand_stream::sizes` counts it.
 fn wh(size: smithay::utils::Size<i32, Logical>) -> spatiand_stream::sizes::Size {
     (size.w, size.h)
@@ -838,9 +855,19 @@ impl Spatiand {
             }
             window.set_activated(active);
             // Before its first configure a window is told with that one, which carries whatever
-            // is pending by then.
+            // is pending by then. **Before its first picture it is not told yet either**: until
+            // then what is proposed is the room's first offer, and said a second time that is a
+            // size asked for. Spatiand's own applications open at a size of their own and take
+            // any later configure's size for one the room asks: SpatiPal, 1500x1000, made itself
+            // 1280x800 when the keyboard went elsewhere while it started (2026-12-28). It is told
+            // as it draws, with the size it is (`tell_owed`).
             if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
+                let size = window.geometry().size;
+                if size.w > 0 && size.h > 0 {
+                    toplevel.send_pending_configure();
+                } else {
+                    activation_owed(toplevel, Some(true));
+                }
             }
             log::debug!(
                 "{} is {}active",
@@ -1499,6 +1526,24 @@ impl Spatiand {
         });
     }
 
+    /// Tells a window what it was not told before its first picture ([`Self::sync_activation`]):
+    /// that it is the active one, or no longer -- now that it has drawn, and what is proposed to
+    /// it is the size it is ([`Self::keep_size_in_step`], just before this at each commit). While
+    /// another size is still proposed (a configure yet to be acked, a size the room asked and it
+    /// has not drawn), not yet: at a later commit, or with that size's own configure.
+    fn tell_owed(&self, window: &smithay::desktop::Window) {
+        let Some(toplevel) = window.toplevel() else { return };
+        let size = window.geometry().size;
+        if size.w <= 0 || size.h <= 0 || !activation_owed(toplevel, None) {
+            return;
+        }
+        if toplevel.with_pending_state(|s| s.size).is_some_and(|proposed| proposed != size) {
+            return;
+        }
+        activation_owed(toplevel, Some(false));
+        toplevel.send_pending_configure();
+    }
+
     /// Whether a window put away in the room is still shown somewhere: on a Mac in 2D mode the
     /// session's windows are the Mac's to show, put away in the room or not (`mac::desk`), and
     /// none is away. Nothing else reads a hidden window's picture -- the device's own screen, a
@@ -1703,6 +1748,7 @@ impl CompositorHandler for Spatiand {
             {
                 window.on_commit();
                 self.keep_size_in_step(&window);
+                self.tell_owed(&window);
                 crate::sidecar::committed(&root);
                 if self.layout.is_focused(&window) {
                     self.cadence.drew(&root, std::time::Instant::now());
@@ -4026,6 +4072,54 @@ mod client_tests {
             turn(&mut room, client);
         }
         assert!(has_keyboard(&before.seen) && !has_keyboard(&old.seen), "to the oldest: {}", has_keyboard(&old.seen));
+    }
+
+    /// Spatiand's own applications open at a size of their own (SpatiPal at 1500x1000) and take the size
+    /// of any configure after their first for a size the room asks. Told that it is the active window,
+    /// or that it is no more, such a one is told the size it is: the room's first offer came with
+    /// that, and the window made itself 1280x800 the first time the keyboard went elsewhere.
+    #[test]
+    fn a_window_of_a_size_of_its_own_is_told_that_size_as_the_keyboard_comes_and_goes() {
+        for drawn_first in [true, false] {
+            let mut room = room();
+            let mut one = Client::new(&mut room);
+            let _keys = keyboard(&one);
+            let (surface, _xdg, _toplevel) = one.toplevel(6);
+            turn(&mut room, &mut one);
+            let one_window = super::away_tests::newest(&room);
+            surface.commit();
+            turn(&mut room, &mut one);
+            assert_eq!(one.seen.sizes, [super::DEFAULT_WINDOW_SIZE], "the room's first offer");
+            if drawn_first {
+                one.draw_sized(&surface, 1500, 1000);
+                turn(&mut room, &mut one);
+            }
+            room.state.settle_keyboard_focus();
+            turn(&mut room, &mut one);
+            // Another window opens and has the keyboard; then each is pressed in turn.
+            let (mut two, two_window, _t) = typed_into(&mut room);
+            turn(&mut room, &mut one);
+            if !drawn_first {
+                // Its first picture comes only now, after the keyboard has gone elsewhere.
+                one.draw_sized(&surface, 1500, 1000);
+                turn(&mut room, &mut one);
+            }
+            for window in [&one_window, &two_window, &one_window, &two_window] {
+                room.state.focus_window(window);
+                for _ in 0..2 {
+                    room.state.settle_keyboard_focus();
+                    turn(&mut room, &mut one);
+                    turn(&mut room, &mut two);
+                }
+            }
+            assert!(!one.seen.active && two.seen.active, "the second was pressed last");
+            assert!(one.seen.sizes.len() > 1, "told of the keyboard's going: {:?}", one.seen.sizes);
+            assert!(
+                one.seen.sizes[1..].iter().all(|size| *size == (1500, 1000)),
+                "asked a size it is not (drawn before the keyboard went: {drawn_first}): {:?}",
+                one.seen.sizes
+            );
+        }
     }
 
     #[test]
