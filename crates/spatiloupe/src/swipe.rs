@@ -352,8 +352,10 @@ impl Carousel {
     }
 
     /// The pages a hand that took hold on `home` may take the picture to: one either side, and
-    /// none past the folder's ends.
+    /// none past the folder's ends -- which may have come nearer since it took hold, files gone
+    /// from the folder: it is then as if it had taken hold at the end.
     fn range(&self, home: i32) -> (i32, i32) {
+        let home = self.clamp_page(home);
         ((home - 1).max(-(self.reach.before as i32)), (home + 1).min(self.reach.after as i32))
     }
 
@@ -986,6 +988,27 @@ mod tests {
         }
         c.release(clock.at(70.0), PAGE);
         assert_eq!(c.settling_to(), Some(1));
+    }
+
+    /// A picture held two pages along as the folder is listed again with none after it, or fewer
+    /// before: let go, it settles on a page there is. (The two ends had passed each other, and
+    /// SpatiLoupe ended.)
+    #[test]
+    fn files_gone_from_the_folder_while_a_hand_has_the_picture_leave_it_somewhere_to_go() {
+        let clock = Clock::new();
+        for (steps, left) in [(2, Reach { before: 3, after: 0 }), (3, Reach { before: 0, after: 1 }), (-2, Reach { before: 0, after: 1 }), (-3, Reach { before: 1, after: 0 })] {
+            let mut c = middle();
+            c.slide(steps, clock.at(0.0), PAGE);
+            c.tick(clock.at(290.0), PAGE);
+            c.grab(clock.at(292.0), PAGE);
+            c.set_reach(left);
+            c.drag(-30.0, clock.at(300.0), PAGE);
+            c.release(clock.at(500.0), PAGE);
+            let to = c.settling_to().expect("on its way");
+            assert!(to >= -(left.before as i32) && to <= left.after as i32, "{steps} {left:?}: {to}");
+            settle(&mut c, &clock, 500.0);
+            assert_eq!(c.offset(), 0.0);
+        }
     }
 
     #[test]
