@@ -344,12 +344,14 @@ final class Room {
         case SP_SAVED:
             print("saved \(text)")
         case SP_CLIPBOARD:
-            DispatchQueue.main.async {
+            // (By the run loop: `ClipboardSync.pasteboard(_:item:provideDataForType:)`.)
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) {
                 guard let data = text.data(using: .utf8),
                       let said = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       let body = (said["host"] as? [String: Any])?["Clipboard"] as? [String: Any] else { return }
                 self.pasteboard.fromHost(body)
             }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         case SP_DESK_OPEN, SP_DESK_PICTURE, SP_DESK_TITLE, SP_DESK_SIZE, SP_DESK_CLOSE, SP_DESK_EMBED:
             DispatchQueue.main.async { DeskWindows.shared.asked(what, id: id, a: a, b: b, text: text) }
         default:

@@ -41,6 +41,12 @@ final class HostLink {
             let link = Unmanaged<HostLink>.fromOpaque(user).takeUnretainedValue()
             let text = String(cString: json)
             guard let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
+            // (The clipboard's by the run loop: `ClipboardSync.pasteboard(_:item:provideDataForType:)`.)
+            if let said = object["said"] as? [String: Any], said["Clipboard"] != nil {
+                CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { link.onSaid?(said) }
+                CFRunLoopWakeUp(CFRunLoopGetMain())
+                return
+            }
             DispatchQueue.main.async {
                 if let joined = object["joined"] as? [String: Any] {
                     link.onJoined?(joined)

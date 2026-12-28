@@ -138,6 +138,7 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         if let offer = body["Offer"] as? [String: Any] {
             let types = (offer["mime_types"] as? [String]) ?? []
             let secret = types.contains { $0.lowercased() == secretHint.lowercased() }
+            if secretAsked { CFRunLoopStop(CFRunLoopGetCurrent()) }
             secretAsked = false
             if secret {
                 // Also when an older one sent it with its text, which is then not looked at.
@@ -158,6 +159,8 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
                   (data["mime_type"] as? String)?.lowercased().hasPrefix("text/plain") == true {
             secretAsked = false
             secretCame = (data["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            // The paste that waits (`provideDataForType`) goes on now, and not when its time is up.
+            CFRunLoopStop(CFRunLoopGetCurrent())
         } else if let data = body["Data"] as? [String: Any], let mime = data["mime_type"] as? String,
                   mime.lowercased() == "image/png", let encoded = data["bytes"] as? String,
                   let png = Data(base64Encoded: encoded) {
@@ -198,8 +201,10 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         promised = board.changeCount
     }
 
-    /// Something on this Mac pastes the secret, and waits. The answer comes through the main queue,
-    /// which the run loop goes on serving meanwhile; empty after 5 s, as a paste on a Linux host is.
+    /// Something on this Mac pastes the secret, and waits. **The answer comes as a block of the run
+    /// loop** (`Room`, `HostLink`, `Link`), which this wait goes on serving wherever it is asked from:
+    /// a block of the main queue would not be run where macOS asks from inside another of that queue's,
+    /// and nothing of Apple's says that it does not. Empty after 5 s, as a paste on a Linux host is.
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
         guard type == .string, connected, board.changeCount == promised, !secretAsked else {
             item.setString("", forType: type)

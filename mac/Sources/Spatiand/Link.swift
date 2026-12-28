@@ -28,6 +28,12 @@ final class Link {
                 let link = Unmanaged<Link>.fromOpaque(user).takeUnretainedValue()
                 let text = String(cString: json)
                 guard let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return }
+                // (The clipboard's by the run loop: `ClipboardSync.pasteboard(_:item:provideDataForType:)`.)
+                if let message = object["host"] as? [String: Any], message["Clipboard"] != nil {
+                    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { link.onHost?(message) }
+                    CFRunLoopWakeUp(CFRunLoopGetMain())
+                    return
+                }
                 DispatchQueue.main.async {
                     if let host = object["host"] {
                         if let message = host as? [String: Any] {
