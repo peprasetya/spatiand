@@ -795,6 +795,18 @@ fn head_rates(r: DVec3) -> Rates {
     }
 }
 
+/// Whether another pad's trigger is pulled all the way, which is what [`Button::L2`] and
+/// [`Button::R2`] are.
+///
+/// By how far it is pulled, where the pad says that. What such a pad calls the trigger's *button* --
+/// a PlayStation pad's through Linux, Android and macOS alike -- goes down as it leaves its rest,
+/// so a finger resting on it was the full pull of a layout, along with the soft one. The button is
+/// for the pads whose triggers are no more than that.
+fn pulled_all_the_way(pull: f32, button: bool) -> bool {
+    const ALL_THE_WAY: f32 = 0.95;
+    if pull > 0.0 { pull >= ALL_THE_WAY } else { button }
+}
+
 fn gamepad_snapshot(pad: &GamepadState) -> Snapshot {
     let mut s = Snapshot::default();
     for (down, button) in [
@@ -808,8 +820,8 @@ fn gamepad_snapshot(pad: &GamepadState) -> Snapshot {
         (pad.right, Button::DpadRight),
         (pad.l1, Button::L1),
         (pad.r1, Button::R1),
-        (pad.l2, Button::L2),
-        (pad.r2, Button::R2),
+        (pulled_all_the_way(pad.left_trigger, pad.l2), Button::L2),
+        (pulled_all_the_way(pad.right_trigger, pad.r2), Button::R2),
         (pad.start, Button::Menu),
         (pad.select, Button::View),
         (pad.left_stick_click, Button::LStick),
@@ -1017,6 +1029,47 @@ mod tests {
         for pair in PAD_MENU_CONTROLS {
             assert!(DECK_BUTTONS.contains(&(pair.1, pair.0)), "{pair:?}");
         }
+    }
+
+    #[test]
+    fn a_finger_resting_on_a_pads_trigger_is_no_full_pull() {
+        // A DualShock 4 a tenth of the way: its button for the trigger is down already.
+        let mut pad = GamepadState { left_trigger: 0.1, l2: true, ..Default::default() };
+        assert!(!gamepad_snapshot(&pad).buttons.is_down(Button::L2));
+        pad.left_trigger = 0.8;
+        assert!(!gamepad_snapshot(&pad).buttons.is_down(Button::L2));
+        pad.left_trigger = 1.0;
+        assert!(gamepad_snapshot(&pad).buttons.is_down(Button::L2));
+        // One with a button there and no more.
+        let pad = GamepadState { r2: true, ..Default::default() };
+        assert!(gamepad_snapshot(&pad).buttons.is_down(Button::R2));
+    }
+
+    /// The layout of the application come to, from its first set, though the last one's was left in
+    /// another: `Engine::begin`, by the way every room loop takes.
+    #[test]
+    fn coming_to_another_application_begins_its_layout() {
+        use spatiand_mapper::{layout::ActionSet, Action, Binding};
+        let dir = std::env::temp_dir().join(format!("spatiand-layouts-begin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut layout = spatiand_mapper::templates::desktop();
+        layout.sets[0].controls.buttons.insert(Button::Menu, Binding::press(Action::ActionSet { index: 1 }));
+        layout.sets[0].controls.buttons.insert(Button::B, Binding::key(48));
+        layout.sets.push(ActionSet { name: "two".into(), controls: Default::default() });
+        let mut controls = Controls::without_devices();
+        controls.store = Store::new(&dir);
+        for app in ["one", "two"] {
+            controls.store.save(&AppKey::App(app.into()), &layout).unwrap();
+        }
+        let press = |b: Button| Snapshot { buttons: spatiand_mapper::Buttons::default().with(b), ..Default::default() };
+        controls.focus(AppKey::App("one".into()), "One");
+        controls.step(&press(Button::Menu), false);
+        controls.step(&Snapshot::default(), false);
+        assert_eq!(controls.step(&press(Button::B), false).keys, vec![], "in the second set, B is nothing");
+        controls.focus(AppKey::App("two".into()), "Two");
+        controls.step(&Snapshot::default(), false);
+        assert_eq!(controls.step(&press(Button::B), false).keys, vec![(48, true)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
