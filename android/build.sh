@@ -147,7 +147,8 @@ for own in spatireel spatiloupe spatiquill spatishelf spatipal spatikey; do
 done
 # The file chooser SpatiMesh's Chromium asks (crates/spatiand-choose): not one of the launcher's.
 cp ../target/aarch64-linux-android/release/spatiand-choose $OUT/apk/lib/arm64-v8a/libspatiand-choose.so
-for lib in avcodec avdevice avfilter avformat avutil swresample swscale; do
+# Not libavdevice: nothing here loads it (rsmpeg links it, and the linker leaves it out).
+for lib in avcodec avfilter avformat avutil swresample swscale; do
     cp "$FF/lib/lib$lib.so" $OUT/apk/lib/arm64-v8a/
 done
 [ -f "$STORAGE/libspatiand-storage.so" ] && cp "$STORAGE/libspatiand-storage.so" $OUT/apk/lib/arm64-v8a/
@@ -155,8 +156,9 @@ if [ -f "$CR/spatimesh" ]; then
     cp "$CR/spatimesh" $OUT/apk/lib/arm64-v8a/libspatimesh_chromium.so
     # Its own libraries: NSS, NSPR, libffi and SQLite (third_party/chromium/android-libc/deps.sh),
     # xkbcommon (the compositor's, xkbcommon/build.sh, shared) and Chromium's minigbm; and its crash
-    # handler, a program. FFmpeg it shares with the rest of the APK.
-    for lib in nspr4 plc4 plds4 nss3 nssutil3 smime3 ssl3 softokn3 freebl3 freeblpriv3 nssckbi ffi sqlite3 xkbcommon minigbm spatimesh_crashpad; do
+    # handler, a program. FFmpeg it shares with the rest of the APK. Of NSS not libssl3 (Chromium's
+    # TLS is BoringSSL) nor libfreebl3 (libsoftokn3 opens libfreeblpriv3): nothing loads those two.
+    for lib in nspr4 plc4 plds4 nss3 nssutil3 smime3 softokn3 freeblpriv3 nssckbi ffi sqlite3 xkbcommon minigbm spatimesh_crashpad; do
         cp "$CR/lib$lib.so" $OUT/apk/lib/arm64-v8a/
     done
 fi

@@ -442,7 +442,8 @@ package_android() {
     # Its crash handler, under a name the APK's library folder takes (android-libc/0018).
     "$SPATIAND_NDK"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip \
         --strip-unneeded -o "$P/libspatimesh_crashpad.so" "$O/chrome_crashpad_handler"
-    for lib in nspr4 plc4 plds4 nss3 nssutil3 smime3 ssl3 softokn3 freebl3 freeblpriv3 nssckbi ffi sqlite3; do
+    # Neither libssl3 nor libfreebl3: nothing loads them (android/build.sh).
+    for lib in nspr4 plc4 plds4 nss3 nssutil3 smime3 softokn3 freeblpriv3 nssckbi ffi sqlite3; do
         cp -a "$work/android-deps/lib/lib$lib.so" "$P/"
     done
     cp -a "$here/../../android/xkbcommon/out/libxkbcommon.so" "$P/"
