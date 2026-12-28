@@ -31,6 +31,8 @@ pub struct Writer {
     segment_data: u64,
     segment_size_at: u64,
     duration_at: u64,
+    /// Where the last whole thing written ends: a cluster that would not go in is taken back to here.
+    written: u64,
     cluster: Vec<u8>,
     cluster_ms: Option<i64>,
     last_ms: i64,
@@ -116,6 +118,7 @@ impl Writer {
             segment_data,
             segment_size_at,
             duration_at,
+            written: header.len() as u64,
             cluster: Vec::new(),
             cluster_ms: None,
             last_ms: 0,
@@ -170,24 +173,38 @@ impl Writer {
         }
         let mut out = Vec::with_capacity(self.cluster.len() + 12);
         element(&mut out, 0x1F43B675, &self.cluster);
-        self.file.write_all(&out)?;
+        if let Err(e) = self.file.write_all(&out) {
+            // The storage full, most likely, and part of the cluster in it: half a cluster is none.
+            let _ = self.file.set_len(self.written);
+            let _ = self.file.seek(SeekFrom::Start(self.written));
+            return Err(e);
+        }
+        self.written += out.len() as u64;
         self.cluster.clear();
         self.cluster_ms = None;
         Ok(())
     }
 
-    /// Write the last cluster, the segment's size and the duration, `ms` long.
+    /// Write the last cluster, the segment's size and the duration, `ms` long. **The size and the
+    /// duration also when the last cluster does not go in** (the storage full: what ends a
+    /// recording by itself): their places are in the file already, and without them what was
+    /// recorded says it is no time long and cannot be sought in. The error is given back after.
     pub fn finish(mut self, ms: i64) -> std::io::Result<()> {
-        self.flush_cluster()?;
-        let end = self.file.stream_position()?;
-        let segment = end - self.segment_data;
+        let flushed = self.flush_cluster();
+        let ms = match (&flushed, self.cluster_ms) {
+            // As far as it was written.
+            (Err(_), Some(start)) => start,
+            _ => ms.max(self.last_ms),
+        };
+        let segment = self.written - self.segment_data;
         self.file.seek(SeekFrom::Start(self.segment_size_at))?;
         let mut sized = (segment | (1u64 << 56)).to_be_bytes();
         sized[0] = 0x01;
         self.file.write_all(&sized)?;
         self.file.seek(SeekFrom::Start(self.duration_at))?;
-        self.file.write_all(&(ms.max(self.last_ms) as f64).to_be_bytes())?;
-        self.file.flush()
+        self.file.write_all(&(ms as f64).to_be_bytes())?;
+        self.file.flush()?;
+        flushed
     }
 }
 
@@ -301,6 +318,45 @@ mod tests {
         let stream = [0, 0, 0, 1, 0x67, 0x64, 0, 0x33, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9];
         let nals: Vec<&[u8]> = nal_units(&stream).collect();
         assert_eq!(nals, vec![&[0x67, 0x64, 0, 0x33][..], &[0x68, 3][..], &[0x65, 9][..]]);
+    }
+
+    /// The storage full: a file of the kernel's own that takes `room` more bytes and then none.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn full_after(file: &File, room: u64) {
+        use std::os::fd::AsRawFd;
+        file.set_len(file.metadata().unwrap().len() + room).unwrap();
+        assert_eq!(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, libc::F_SEAL_GROW) }, 0);
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn a_recording_the_storage_ran_out_under_says_how_long_it_is() {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        let mut file = unsafe {
+            File::from_raw_fd(libc::memfd_create(c"film".as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING))
+        };
+        let tracks = [Track::Audio { title: "Sound".into(), channels: 2, rate: 48_000, default: true }];
+        let mut w = Writer::create(file.try_clone().unwrap(), "Spatiand", &tracks).unwrap();
+        let second = vec![0.25f32; 2 * 48_000];
+        for s in 0..3 {
+            w.audio(1, s * 1000, &second).unwrap();
+        }
+        // Two seconds are written, the third is held; there is room for a little of it.
+        let whole = file.metadata().unwrap().len();
+        full_after(&file, 5000);
+        assert!(w.audio(1, 3000, &second).is_err(), "the storage is full");
+        let (size_at, duration_at, data_at) = (w.segment_size_at as usize, w.duration_at as usize, w.segment_data);
+        assert!(w.finish(9000).is_err(), "and it is said that not all was written");
+
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes.len() as u64, whole, "nothing of half a cluster is left at its end");
+        let size = u64::from_be_bytes(bytes[size_at..size_at + 8].try_into().unwrap());
+        assert_eq!(size, (whole - data_at) | (1 << 56), "the segment says its size");
+        let duration = f64::from_be_bytes(bytes[duration_at..duration_at + 8].try_into().unwrap());
+        assert_eq!(duration, 2000.0, "and how long it is: what was written");
     }
 
     #[test]
