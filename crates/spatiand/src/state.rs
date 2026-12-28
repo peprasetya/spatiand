@@ -3069,6 +3069,8 @@ pub(crate) mod away_tests {
         pub(crate) keys: Vec<(&'static str, u32)>,
         /// What it may paste now, if anything.
         pub(crate) pasteable: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
+        /// The forms its own copy has been asked for in.
+        pub(crate) given: Vec<String>,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
@@ -4099,9 +4101,11 @@ mod client_tests {
     const COPIED: &str = "a path worth keeping";
 
     impl wayland_client::Dispatch<wl_data_source::WlDataSource, ()> for Seen {
-        fn event(_: &mut Self, _: &wl_data_source::WlDataSource, event: wl_data_source::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Self>) {
-            if let wl_data_source::Event::Send { fd, .. } = event {
-                let _ = std::io::Write::write_all(&mut std::fs::File::from(fd), COPIED.as_bytes());
+        fn event(seen: &mut Self, _: &wl_data_source::WlDataSource, event: wl_data_source::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Self>) {
+            if let wl_data_source::Event::Send { fd, mime_type } = event {
+                let what = if mime_type == PASSWORD_HINT { "secret" } else { COPIED };
+                let _ = std::io::Write::write_all(&mut std::fs::File::from(fd), what.as_bytes());
+                seen.given.push(mime_type);
             }
         }
     }
@@ -4144,10 +4148,25 @@ mod client_tests {
         Box::new((device, source))
     }
 
-    /// What a frame of the room's loop does about the clipboard, with no host there is.
+    /// What a frame of the room's loop does about the clipboard, joined as a host's is to one that
+    /// hears all that is said to the hosts ([`HEARD`]) and says what it is told to ([`TO_SAY`]).
     fn frame(room: &mut Room) {
         room.state.settle_keyboard_focus();
-        crate::clipboard::exchange(&mut crate::remote::Remotes::default(), &mut room.state);
+        let mut remotes = crate::remote::Remotes::default();
+        remotes.local_clipboard = Some(crate::remote::LocalClipboard {
+            name: "a host",
+            take: || TO_SAY.take(),
+            say: |what| HEARD.with_borrow_mut(|heard| heard.push(what)),
+        });
+        crate::clipboard::exchange(&mut remotes, &mut room.state);
+    }
+
+    use spatiand_stream::clipboard::PASSWORD_HINT;
+    use spatiand_stream::control::Clipboard as Wire;
+
+    thread_local! {
+        static HEARD: std::cell::RefCell<Vec<Wire>> = const { std::cell::RefCell::new(Vec::new()) };
+        static TO_SAY: std::cell::RefCell<Vec<Wire>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     /// What the client is given when it pastes; `None` with nothing to paste.
@@ -4179,6 +4198,37 @@ mod client_tests {
         assert!(has_keyboard(&other.seen));
         assert_eq!(pastes(&mut room, &mut other, "text/plain;charset=utf-8").as_deref(), Some(COPIED));
         assert_eq!(pastes(&mut room, &mut other, "UTF8_STRING").as_deref(), Some(COPIED), "under every name text has");
+    }
+
+    #[test]
+    fn a_password_copied_is_announced_without_its_text_and_a_host_that_pastes_is_given_it() {
+        const TEXT: &str = "text/plain;charset=utf-8";
+        let mut room = room();
+        let (mut client, _window, _held) = typed_into(&mut room);
+        let _copied = copies(&mut room, &mut client, &[TEXT, PASSWORD_HINT]);
+        let offer = Wire::Offer { mime_types: vec![TEXT.into(), PASSWORD_HINT.into()], text: None, bytes: 0 };
+        assert_eq!(HEARD.take(), vec![offer.clone()]);
+        assert_eq!(client.seen.given, Vec::<String>::new(), "the room read it for the announcement");
+        // Something pastes there; and its clipboard's history looks at the hint, to leave it out.
+        for (form, bytes) in [(PASSWORD_HINT, "secret"), (TEXT, COPIED)] {
+            TO_SAY.set(vec![Wire::Want { mime_type: form.into() }]);
+            for _ in 0..20 {
+                frame(&mut room);
+                turn(&mut room, &mut client);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(HEARD.take(), vec![Wire::Data { mime_type: form.into(), bytes: bytes.into() }]);
+        }
+        // Another password is announced as well, though it is announced alike.
+        let _copied = copies(&mut room, &mut client, &[TEXT, PASSWORD_HINT]);
+        assert_eq!(HEARD.take(), vec![offer.clone()]);
+        // And one a host announces in the same words is a copy of its own, not that one come back.
+        TO_SAY.set(vec![offer]);
+        frame(&mut room);
+        assert!(room.state.clipboard.describe().starts_with("host a host"), "{}", room.state.clipboard.describe());
+        // Text that nobody marked goes with its announcement, as it did.
+        let _copied = copies(&mut room, &mut client, &[TEXT]);
+        assert_eq!(HEARD.take(), vec![Wire::Offer { mime_types: vec![TEXT.into()], text: Some(COPIED.into()), bytes: COPIED.len() as u32 }]);
     }
 
     #[test]

@@ -56,9 +56,10 @@ public final class ShellHelper extends Binder {
      * hands itself only to the APK it was started from, and types text (2026-12-09). 6: it
      * selects Spatiand's own input method for text no key types, and gives the buddy's own back
      * (2026-12-09). 7: told by Android when the app's process starts and when the tasks change,
-     * instead of looking every second or two (2026-12-11).
+     * instead of looking every second or two (2026-12-11). 9: it says that a clip is sensitive, and
+     * reads it when it is pasted (2026-12-28).
      */
-    static final int VERSION = 8;
+    static final int VERSION = 9;
     static final String TAG = "spatiand-shell";
     static final String PACKAGE = "id.prasetya.spatiand";
     static final String AUTHORITY = PACKAGE + ".shell";
@@ -90,6 +91,9 @@ public final class ShellHelper extends Binder {
     static final int IME_ON = 22;
     static final int IME_OFF = 23;
     static final int IME_TARGET = 24;
+    // Since version 9: a clip marked sensitive, said to be one, and read when something pastes it.
+    static final int CLIP_SECRET = 25;
+    static final int CLIP_SECRET_TEXT = 26;
 
     // What this tells the app, on the Binder the app gave when it attached.
     static final int TOLD_EMPTY = 1;
@@ -655,7 +659,20 @@ public final class ShellHelper extends Binder {
                     return true;
                 }
                 case CLIP_TEXT: {
-                    String text = clipText();
+                    String text = clipText(false);
+                    if (reply != null) {
+                        reply.writeNoException();
+                        reply.writeString(text);
+                    }
+                    return true;
+                }
+                case CLIP_SECRET: {
+                    boolean secret = PhoneClipboard.othersSecret(clipboard().getPrimaryClipDescription());
+                    answer(reply, secret ? 1 : 0);
+                    return true;
+                }
+                case CLIP_SECRET_TEXT: {
+                    String text = clipText(true);
                     if (reply != null) {
                         reply.writeNoException();
                         reply.writeString(text);
@@ -1302,13 +1319,17 @@ public final class ShellHelper extends Binder {
         return d == null ? 0 : d.getTimestamp();
     }
 
-    /** The clipboard's text; null for none, or a clip that is not text. */
-    String clipText() throws Exception {
+    /**
+     * The clipboard's text; null for none, or a clip that is not text. One marked sensitive, a
+     * password copied in a password manager, only when it is asked for as one ({@code secret}):
+     * when something pastes it (PhoneClipboard).
+     */
+    String clipText(boolean secret) throws Exception {
+        if (PhoneClipboard.sensitive(clipboard().getPrimaryClipDescription()) != secret) return null;
         android.content.ClipData clip = clipboard().getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return null;
-        // A password copied in a password manager is not offered to the room (PhoneClipboard).
-        android.os.PersistableBundle extras = clip.getDescription().getExtras();
-        if (extras != null && extras.getBoolean("android.content.extra.IS_SENSITIVE", false)) return null;
+        // Another clip may have been put there since.
+        if (PhoneClipboard.sensitive(clip.getDescription()) != secret) return null;
         android.content.ClipData.Item item = clip.getItemAt(0);
         CharSequence text = item.getText();
         if (text == null && item.getHtmlText() != null) {

@@ -184,6 +184,12 @@ final class Native {
     /** The phone's clipboard holds this text now (PhoneClipboard). */
     static native void clipboardText(String text);
 
+    /** The phone's clipboard holds text marked sensitive now, a password, not read (PhoneClipboard). */
+    static native void clipboardSecret();
+
+    /** That text, asked for by a paste in the room or on a host; empty if it is no longer there. */
+    static native void clipboardSecretText(String text);
+
     /** The phone's clipboard holds this picture now, as PNG (PhoneClipboard). */
     static native void clipboardImage(byte[] png);
 

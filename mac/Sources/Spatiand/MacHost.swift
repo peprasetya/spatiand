@@ -194,6 +194,7 @@ final class MacHost {
         l.onLeft = { [unowned self] refused in left(refused) }
         l.onPairing = { [unowned self] in pairingNews($0) }
         clipboard.send = { [weak l] in l?.say($0) }
+        clipboard.promisesSecrets = true
         clipboard.start()
         if ProcessInfo.processInfo.environment["SPATIAND_HOST_TRUST_SELF"] != nil { l.trust(l.fingerprint) }
         status = "Waiting for a device"

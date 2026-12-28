@@ -225,7 +225,7 @@ the doc of its area says so, and that holds here.
 | Hosts and rooms | The room never lists itself, a re-paired host replaces its entry; hosts' notifications; menu list closing; a `.spatiapp` confined to its folder | Tests and rigs, not between two real machines (the host list: the owner confirmed it fixed) |
 | SpatiKey | Entries over the socket; rekey on removing a holder; the editor, the recovery code, the window keeping up; holders on Mac and Android | Soft-service rigs and tests; **no real Touch ID or BiometricPrompt, no device with a sensor but the Mac**; the owner: entries open |
 | Assistant | Never sees SpatiKey's or a locked profile's windows; a terminal's dictation is told where it is | Tested in the snapshot room |
-| Clipboard | A password copied on the phone or Mac stays there; one copied in the room is put on them marked secret | Tests; not seen in a password manager or Android's preview |
+| Clipboard | A password copied in a password manager is announced to the hosts without its text (2026-12-28); one copied in the room is put on them marked secret | Tests; not seen in a password manager or Android's preview |
 | Recording | Finished on leaving, on failure and when the glasses' window goes; sound placed where it began | Tests; the Beam Pro and Mac not run |
 | Video (SpatiReel) | Raw streams at their own pace, deinterlacing, episodes chained, subtitles, upright and non-square films, non-UTF-8 names | Tests, snapshot room, the Deck's VA-API in test processes; MediaCodec and VideoToolbox with a raw stream not run |
 | Apps (Loupe, Quill, Shelf, Pal) | The review's fixes; non-UTF-8 names; look-and-feel rules and the SDK's new widgets | Tests and snapshots; the look-and-feel rows say what was seen |

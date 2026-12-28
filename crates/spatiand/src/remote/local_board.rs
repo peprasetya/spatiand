@@ -15,10 +15,15 @@
 //!   and forth for ever;
 //! * text the session marks secret -- offered with [`SECRET_HINT`], as a password manager
 //!   copies it -- is put there as secret ([`Put::Secret`]: on Android, marked sensitive, so the
-//!   phone does not show it in its clipboard preview). What the platform marks secret on its
-//!   own clipboard is not offered to the session at all: the platform's side does not say it
-//!   (`PhoneClipboard.java`, the Mac's `Clipboard.swift`).
+//!   phone does not show it in its clipboard preview). Its text does not come with its offer; it
+//!   is asked for at once, as a picture's is, since this clipboard is the session's own machine's;
+//! * what the platform marks secret on its own clipboard (a password manager's copy) is offered
+//!   with that hint and **without its text, which is not even read** ([`Board::copied_secret`]):
+//!   the platform is asked for it when something pastes ([`Board::asks_secret`]), and gives what
+//!   its clipboard holds then ([`Board::secret_read`]) -- nothing, when the password manager has
+//!   cleared it. The owner, 2026-12-28: "announce such copy"; until then it was not offered.
 
+use spatiand_stream::clipboard::PASSWORD_WORD;
 use spatiand_stream::control::Clipboard;
 
 /// Text up to this many bytes goes with the offer; the Mac's `eagerText`.
@@ -30,7 +35,7 @@ const TEXT: &str = "text/plain;charset=utf-8";
 const PNG: &str = "image/png";
 /// The form a Wayland source offers beside its text to say the text is a secret (its bytes say
 /// "secret"): KDE's convention, which password managers follow.
-pub const SECRET_HINT: &str = "x-kde-passwordManagerHint";
+pub use spatiand_stream::clipboard::PASSWORD_HINT as SECRET_HINT;
 
 /// What to put on the machine's own clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +55,10 @@ pub struct Board {
     put: Option<Put>,
     /// Whether what the session offered last is secret, for its text sent later.
     secret: bool,
+    /// The machine's clipboard holds a secret, offered without its text.
+    offered_secret: bool,
+    /// The forms the secret has been asked for in, for when the machine has read it.
+    asked: Vec<String>,
 }
 
 impl Board {
@@ -60,9 +69,8 @@ impl Board {
         }
         let bytes = text.len();
         let eager = (bytes <= EAGER_TEXT).then(|| text.clone());
+        self.forget();
         self.offered_text = Some(text);
-        self.offered_png = None;
-        self.put = None;
         Some(Clipboard::Offer {
             mime_types: vec![TEXT.into()],
             text: eager,
@@ -76,14 +84,50 @@ impl Board {
             return None;
         }
         let bytes = png.len().min(u32::MAX as usize) as u32;
+        self.forget();
         self.offered_png = Some(png);
-        self.offered_text = None;
-        self.put = None;
         Some(Clipboard::Offer {
             mime_types: vec![PNG.into()],
             text: None,
             bytes,
         })
+    }
+
+    /// The machine's clipboard holds text its own mark says is secret, which has not been read:
+    /// what to say to the session.
+    pub fn copied_secret(&mut self) -> Clipboard {
+        self.forget();
+        self.offered_secret = true;
+        Clipboard::Offer { mime_types: vec![TEXT.into(), SECRET_HINT.into()], text: None, bytes: 0 }
+    }
+
+    /// Whether the session, saying this, asks for the text of the secret offered: the machine is
+    /// then to read it and say it to [`Board::secret_read`]. Anything else is for [`Board::said`].
+    pub fn asks_secret(&mut self, what: &Clipboard) -> bool {
+        match what {
+            Clipboard::Want { mime_type } if self.offered_secret && is_text(mime_type) => {
+                self.asked.push(mime_type.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The secret asked for, read from the machine's clipboard now; empty if it is there no
+    /// longer, so that the paste ends. What to answer.
+    pub fn secret_read(&mut self, text: &str) -> Vec<Clipboard> {
+        std::mem::take(&mut self.asked)
+            .into_iter()
+            .map(|mime_type| Clipboard::Data { mime_type, bytes: text.as_bytes().to_vec() })
+            .collect()
+    }
+
+    /// Something else is on the clipboard now. (Who asked for a secret is answered still.)
+    fn forget(&mut self) {
+        self.offered_text = None;
+        self.offered_png = None;
+        self.offered_secret = false;
+        self.put = None;
     }
 
     /// The session said this: what to put on the machine's clipboard, and what to answer.
@@ -148,8 +192,7 @@ impl Board {
     }
 
     fn putting(&mut self, put: Put) -> Put {
-        self.offered_text = None;
-        self.offered_png = None;
+        self.forget();
         self.put = Some(put.clone());
         put
     }
@@ -158,6 +201,8 @@ impl Board {
     fn answer(&self, mime_type: &str) -> Option<Clipboard> {
         let bytes = if mime_type.eq_ignore_ascii_case(PNG) {
             self.offered_png.clone()?
+        } else if self.offered_secret && mime_type.eq_ignore_ascii_case(SECRET_HINT) {
+            PASSWORD_WORD.into()
         } else if is_text(mime_type) {
             self.offered_text.clone()?.into_bytes()
         } else {
@@ -257,6 +302,43 @@ mod tests {
         // The next plain copy is plain.
         let (put, _) = board.said(Clipboard::Offer { mime_types: vec![TEXT.into()], text: Some("plain".into()), bytes: 5 });
         assert_eq!(put, Some(Put::Text("plain".into())));
+    }
+
+    #[test]
+    fn a_secret_copied_on_the_machine_is_offered_without_its_text_and_read_for_a_paste() {
+        let mut board = Board::default();
+        board.copied_text("before".into());
+        let offer = board.copied_secret();
+        assert_eq!(offer, Clipboard::Offer { mime_types: vec![TEXT.into(), SECRET_HINT.into()], text: None, bytes: 0 });
+        // A clipboard's history on a host asks for the hint: answered here, nothing read.
+        let hint = Clipboard::Want { mime_type: SECRET_HINT.into() };
+        assert!(!board.asks_secret(&hint));
+        assert_eq!(board.said(hint).1, Some(Clipboard::Data { mime_type: SECRET_HINT.into(), bytes: b"secret".to_vec() }));
+        // A paste: the machine is asked, and what it reads is the answer.
+        let want = Clipboard::Want { mime_type: TEXT.into() };
+        assert!(board.asks_secret(&want));
+        assert_eq!(board.said(want.clone()), (None, None), "nothing is kept to answer with");
+        let data = |bytes: &[u8]| vec![Clipboard::Data { mime_type: TEXT.into(), bytes: bytes.to_vec() }];
+        assert_eq!(board.secret_read("made up"), data(b"made up"));
+        assert_eq!(board.secret_read("made up"), vec![], "said once for each asking");
+        // Cleared by its password manager before the paste: it ends empty.
+        assert!(board.asks_secret(&want));
+        assert_eq!(board.secret_read(""), data(b""));
+        // The next plain copy is no secret.
+        board.copied_text("plain".into());
+        assert!(!board.asks_secret(&want));
+        assert_eq!(board.said(want).1, Some(Clipboard::Data { mime_type: TEXT.into(), bytes: b"plain".to_vec() }));
+    }
+
+    #[test]
+    fn a_password_offered_without_its_text_is_asked_for_and_put_there_as_secret() {
+        let mut board = Board::default();
+        let offer = Clipboard::Offer { mime_types: vec![TEXT.into(), SECRET_HINT.into()], text: None, bytes: 0 };
+        for password in ["the first", "the second"] {
+            assert_eq!(board.said(offer.clone()), (None, Some(Clipboard::Want { mime_type: TEXT.into() })));
+            let (put, _) = board.said(Clipboard::Data { mime_type: TEXT.into(), bytes: password.into() });
+            assert_eq!(put, Some(Put::Secret(password.into())));
+        }
     }
 
     #[test]

@@ -5,7 +5,8 @@
 //! The rules are the core's ([`crate::remote::local_board`]); the app only reads and writes
 //! Android's clipboard (`PhoneClipboard.java`): it says what the clipboard holds whenever it
 //! changes (`Native.clipboardText`, `Native.clipboardImage`), and is given what to put there
-//! (`PhoneClipboard.putText`, `putImage`). Android lets an app read the clipboard only while it
+//! (`PhoneClipboard.putText`, `putImage`). A copy marked sensitive is offered without its text,
+//! which the app reads when something pastes it (`Native.clipboardSecret`, `clipboardSecretText`). Android lets an app read the clipboard only while it
 //! has the focus; when Spatiand has not, Spatiand's shell helper reads it, as the shell may.
 
 use std::sync::Mutex;
@@ -33,6 +34,14 @@ fn take() -> Vec<Clipboard> {
 }
 
 fn say(what: Clipboard) {
+    if with_board(|board| board.asks_secret(&what)) {
+        // Read now, on the app's clipboard thread, which answers with `secret_read`.
+        jni::with_shell(|env, class| unsafe {
+            let Some(method) = jni::shell_method(env, class, c"readClipboardSecret", c"()V") else { return };
+            ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, std::ptr::null());
+        });
+        return;
+    }
     let (put, answer) = with_board(|board| board.said(what));
     if let Some(answer) = answer {
         SAID.lock().unwrap().push(answer);
@@ -56,6 +65,23 @@ pub fn copied_text(text: String) {
         log::info!("clipboard: the phone's copy offered to the room");
         SAID.lock().unwrap().push(offer);
     }
+}
+
+/// The phone's clipboard holds text marked sensitive now, a password manager's, which has not
+/// been read (`Native.clipboardSecret`).
+pub fn copied_secret() {
+    let offer = with_board(|board| board.copied_secret());
+    log::info!("clipboard: the phone's copy, marked sensitive, offered to the room without its text");
+    SAID.lock().unwrap().push(offer);
+    crate::wake::room();
+}
+
+/// The sensitive text a paste asked for, or nothing if it is no longer there
+/// (`Native.clipboardSecretText`).
+pub fn secret_read(text: String) {
+    SAID.lock().unwrap().extend(with_board(|board| board.secret_read(&text)));
+    // A paste waits for it.
+    crate::wake::room();
 }
 
 /// The phone's clipboard holds this picture now, as PNG (`Native.clipboardImage`).

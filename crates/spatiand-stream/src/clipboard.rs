@@ -10,7 +10,9 @@
 //! in** and how big it is, and the bytes are fetched only when somebody actually pastes. A
 //! copied screenshot would otherwise cost as much as a second of video, every time, for a
 //! paste that usually never comes. The one exception is small text, which is carried with the
-//! announcement so that the overwhelmingly common paste is instant.
+//! announcement so that the overwhelmingly common paste is instant -- except a password's, which a
+//! password manager marks ([`PASSWORD_HINT`]): it is announced as any other copy, and its text is
+//! asked for by a paste as a picture is (the owner, 2026-12-28: "announce such copy").
 //!
 //! None of this touches a compositor, which is why it is all tested here rather than on a
 //! headset: the two ends differ in where a selection comes from, not in what is decided about
@@ -18,6 +20,8 @@
 
 use std::io::Read;
 use std::os::fd::OwnedFd;
+
+use crate::control::Clipboard;
 
 /// The most any single form of a clipboard is allowed to be, in bytes.
 ///
@@ -135,8 +139,16 @@ pub fn is_private(mime: &str) -> bool {
 }
 
 /// What a password manager offers beside a password it has copied, for a clipboard's history to
-/// leave it out.
+/// leave it out. What it holds is the word [`PASSWORD_WORD`]. It is announced with the other
+/// forms, so that the histories of other machines leave the password out too.
 pub const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+pub const PASSWORD_WORD: &str = "secret";
+
+/// Whether these are the forms of a password copied in a password manager. Its text is not read
+/// for the announcement and does not go with it: only a paste fetches it.
+pub fn is_password(mime_types: &[String]) -> bool {
+    mime_types.iter().any(|m| m.eq_ignore_ascii_case(PASSWORD_HINT))
+}
 
 /// What is announced, from everything a selection claims to offer.
 pub fn offered(mime_types: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -237,6 +249,17 @@ impl Held {
         plain.then(|| text.clone().into_bytes())
     }
 
+    /// The announcement of it to another machine: without the text, nor how long it is, when it
+    /// is a password, whoever sent it here with its text.
+    pub fn offer(&self) -> Clipboard {
+        let password = is_password(&self.mime_types);
+        Clipboard::Offer {
+            mime_types: self.mime_types.clone(),
+            text: self.text.clone().filter(|_| !password),
+            bytes: if password { 0 } else { self.bytes },
+        }
+    }
+
     /// Whether this is the same clipboard as `other`, so an announcement can be dropped rather
     /// than sent round again.
     ///
@@ -244,8 +267,11 @@ impl Held {
     /// without this a single copy would circulate: A tells the session, the session tells B,
     /// B's compositor announces it, B tells the session, and so on for as long as anyone is
     /// watching.
+    ///
+    /// A password announced without its text is never the same: every password of one password
+    /// manager is announced alike, and the second one taken for the first would not be pasted.
     pub fn same_as(&self, other: &Held) -> bool {
-        self == other
+        self == other && (self.text.is_some() || !is_password(&self.mime_types))
     }
 }
 
@@ -351,6 +377,28 @@ mod tests {
         };
         assert!(one.same_as(&again));
         assert!(!one.same_as(&later));
+    }
+
+    #[test]
+    fn a_password_is_announced_without_its_text_or_its_length() {
+        let text = "text/plain;charset=utf-8";
+        let password = Held {
+            mime_types: strings(&[text, "X-KDE-passwordmanagerhint"]),
+            text: Some("not a real one".into()),
+            bytes: 14,
+        };
+        let without = Clipboard::Offer { mime_types: password.mime_types.clone(), text: None, bytes: 0 };
+        assert_eq!(password.offer(), without, "the hint goes on, for the histories there");
+        // Text that nobody marked goes with its announcement, as it did.
+        let plain = Held { mime_types: strings(&[text]), text: Some("hello".into()), bytes: 5 };
+        assert_eq!(plain.offer(), Clipboard::Offer { mime_types: strings(&[text]), text: Some("hello".into()), bytes: 5 });
+        // Two passwords are announced alike: the second is not the first come back.
+        let told = Held { mime_types: password.mime_types.clone(), text: None, bytes: 0 };
+        assert!(!told.same_as(&told.clone()));
+        assert!(plain.same_as(&plain.clone()) && password.same_as(&password.clone()));
+        // The hint can be asked for by its own name, and is never answered with the text.
+        assert_eq!(resolve(PASSWORD_HINT, &password.mime_types).as_deref(), Some("X-KDE-passwordmanagerhint"));
+        assert_eq!(password.answers(PASSWORD_HINT), None);
     }
 
     #[test]

@@ -8,7 +8,9 @@
 //! What travels is a list of forms, not the data. Copying announces what the selection *could*
 //! be turned into and how big it is; the bytes are fetched only when somebody pastes. Small
 //! text is the exception and is carried with the announcement, because that is nearly every
-//! paste and a round trip would be felt.
+//! paste and a round trip would be felt. A password copied in a password manager, which marks it
+//! ([`clipboard::is_password`]), is announced without it: this session does not read it until
+//! something pastes, and one a host sent with its text goes no further than here until then.
 //!
 //! Reading a selection means reading a pipe from an application, which may be slow or stuck,
 //! so every read and write here happens on its own thread. The compositor never waits for one:
@@ -181,12 +183,10 @@ impl Board {
         if copy != self.copies || !self.copied_here_is(&held) {
             return None;
         }
-        self.announced = Some(held.clone());
+        let what = held.offer();
+        self.announced = Some(held);
         self.announced_copy = copy;
-        Some(Say::Everyone {
-            except: None,
-            what: Wire::Offer { mime_types: held.mime_types, text: held.text, bytes: held.bytes },
-        })
+        Some(Say::Everyone { except: None, what })
     }
 
     /// What was announced, if it is the copy made here that is on the clipboard now.
@@ -213,7 +213,7 @@ impl Board {
         }
         self.copier = None;
         let was = self.announced_now().filter(|_| matches!(self.owner, Some(Owner::Here(_))))?;
-        if was.mime_types.iter().any(|m| m.eq_ignore_ascii_case(clipboard::PASSWORD_HINT)) {
+        if clipboard::is_password(&was.mime_types) {
             return None;
         }
         let kept = Held {
@@ -297,7 +297,7 @@ impl Board {
             mime_types.join(", ")
         );
         self.owner = Some(Owner::Host(host.to_string()));
-        self.held = Some(held.clone());
+        let what = held.offer();
         // A copy made here in the same moment, not announced yet, has just been replaced. It
         // must not be announced after all: the selection it would be read from is this one.
         self.pending = None;
@@ -313,14 +313,8 @@ impl Board {
             (),
         );
         tell_x11(xwm, &held.mime_types);
-        Some(Say::Everyone {
-            except: Some(host.to_string()),
-            what: Wire::Offer {
-                mime_types: held.mime_types,
-                text: held.text,
-                bytes: held.bytes,
-            },
-        })
+        self.held = Some(held);
+        Some(Say::Everyone { except: Some(host.to_string()), what })
     }
 
     /// A window here is pasting.
@@ -565,10 +559,7 @@ impl Board {
         let Some(held) = held else { return Vec::new() };
         was.into_iter()
             .filter(|host| !offline.contains(host) && self.owner != Some(Owner::Host(host.clone())))
-            .map(|host| Say::Just {
-                host,
-                what: Wire::Offer { mime_types: held.mime_types.clone(), text: held.text.clone(), bytes: held.bytes },
-            })
+            .map(|host| Say::Just { host, what: held.offer() })
             .collect()
     }
 
@@ -594,7 +585,9 @@ impl Board {
         out.extend(self.expire());
 
         if let Some(mime_types) = self.pending.take() {
-            let fetch = match (clipboard::best_text(&mime_types), self.owner.as_ref()) {
+            // A password is not read for its announcement: it goes without its text.
+            let text = clipboard::best_text(&mime_types).filter(|_| !clipboard::is_password(&mime_types));
+            let fetch = match (text, self.owner.as_ref()) {
                 (Some(mime), Some(Owner::HereX11(_))) => {
                     xwm.and_then(|xwm| read_from_x11(xwm, &mime, loop_handle))
                 }
@@ -721,10 +714,7 @@ pub fn exchange(remotes: &mut crate::remote::Remotes, state: &mut Spatiand) {
             (),
         );
         tell_x11(state.xwm.as_mut(), &kept.mime_types);
-        state.clipboard_out.push(Say::Everyone {
-            except: None,
-            what: Wire::Offer { mime_types: kept.mime_types, text: kept.text, bytes: kept.bytes },
-        });
+        state.clipboard_out.push(Say::Everyone { except: None, what: kept.offer() });
     }
     let offline = remotes.offline();
     let came = state.clipboard.came(&offline);
@@ -1017,6 +1007,23 @@ mod tests {
         assert_eq!(board.host_wants_from_a_host("workshop", "image/png"), None);
         board.owner = Some(Owner::Here(vec!["image/png".into()]));
         assert_eq!(board.host_wants_from_a_host("study", "image/png"), None);
+    }
+
+    #[test]
+    fn a_password_a_host_sent_with_its_text_goes_to_another_only_when_it_pastes() {
+        let mut board = from_a_host("not a real one");
+        let forms = vec!["text/plain".to_string(), clipboard::PASSWORD_HINT.to_string()];
+        board.held.as_mut().unwrap().mime_types = forms.clone();
+        board.came(&["study".into()]);
+        assert_eq!(
+            board.came(&[]),
+            vec![Say::Just { host: "study".into(), what: Wire::Offer { mime_types: forms, text: None, bytes: 0 } }]
+        );
+        let given = Say::Just {
+            host: "study".into(),
+            what: Wire::Data { mime_type: "text/plain".into(), bytes: b"not a real one".to_vec() },
+        };
+        assert_eq!(board.host_wants_from_a_host("study", "text/plain"), Some(vec![given]));
     }
 
     #[test]

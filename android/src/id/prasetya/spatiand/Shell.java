@@ -286,6 +286,11 @@ final class Shell {
         PhoneClipboard.putText(text, true);
     }
 
+    /** Something pastes the sensitive text on the phone's clipboard: read now, and said. */
+    static void readClipboardSecret() {
+        PhoneClipboard.readSecret();
+    }
+
     static void putClipboardImage(byte[] png) {
         PhoneClipboard.putImage(png);
     }
@@ -299,6 +304,17 @@ final class Shell {
     /** The clipboard's text, as the shell may read it; null for none. */
     static String clipText() {
         return call(ShellHelper.CLIP_TEXT, data -> {}, Parcel::readString, null);
+    }
+
+    /** Whether that clip is another app's text marked sensitive, a password; it is not read. */
+    static boolean clipSecret() {
+        Integer secret = call(ShellHelper.CLIP_SECRET, data -> {}, Parcel::readInt, 0);
+        return secret != null && secret == 1;
+    }
+
+    /** That text, read for a paste; null for none, or a clip not marked sensitive. */
+    static String clipSecretText() {
+        return call(ShellHelper.CLIP_SECRET_TEXT, data -> {}, Parcel::readString, null);
     }
 
     /** The room's card was pressed on a notification: see Notices.press. */

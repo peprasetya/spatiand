@@ -29,6 +29,11 @@ import java.io.InputStream;
  * another app meanwhile), and by the shell helper while it has not (the helper's own listener,
  * {@code ShellHelper.TOLD_CLIP}). Until 2026-12-09 it looked every 0.4 s, as the Mac's does.
  *
+ * <p>A clip marked sensitive -- a password copied in a password manager -- is said to be there and
+ * not read ({@code Native.clipboardSecret}); its text is read when something in the room or on a
+ * host pastes it ({@link #readSecret}), if it is there still. The owner, 2026-12-28: "announce such
+ * copy"; until then it was kept from the room.
+ *
  * <p>Android lets an app read the clipboard only while it has the focus (Android 10 and later).
  * Spatiand has it while its touch area is on the phone's screen, which is while the room is in
  * use; when it has not, Spatiand's shell helper reads it -- the shell may read it in the
@@ -47,6 +52,8 @@ final class PhoneClipboard {
     private final Handler handler;
     /** The timestamp of the clip last read or written, so each is said once. */
     private long seen = -1;
+    /** The timestamp of the sensitive clip last said to be there, for the paste that asks for it. */
+    private long secret = -1;
     private int written;
 
     static synchronized void start(Context c) {
@@ -100,13 +107,26 @@ final class PhoneClipboard {
 
     private void read() {
         if (!mayRead()) {
+            if (Shell.clipSecret()) {
+                secret = seen;
+                Native.clipboardSecret();
+                return;
+            }
             String text = Shell.clipText();
             if (text != null && !text.isEmpty()) Native.clipboardText(text);
             return;
         }
+        ClipDescription about = board.getPrimaryClipDescription();
+        if (sensitive(about)) {
+            if (othersSecret(about)) {
+                secret = seen;
+                Native.clipboardSecret();
+            }
+            return;
+        }
         ClipData clip = board.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return;
-        // A password copied in a password manager is not offered to the room and its hosts.
+        // (Put there since its description was read: looked at again when Android tells of it.)
         if (sensitive(clip.getDescription())) return;
         ClipData.Item item = clip.getItemAt(0);
         Uri uri = item.getUri();
@@ -121,6 +141,33 @@ final class PhoneClipboard {
         CharSequence text = item.getText();
         if (text == null && uri == null) text = item.coerceToText(context);
         if (text != null && text.length() > 0) Native.clipboardText(text.toString());
+    }
+
+    /**
+     * Something pastes the sensitive text said to be on the clipboard: read now, and said to the
+     * room. Always answered, with nothing if another clip has taken its place, it was cleared or it
+     * may not be read, so that the paste ends.
+     */
+    static void readSecret() {
+        PhoneClipboard c = running;
+        if (c != null) c.handler.post(() -> Native.clipboardSecretText(c.secretText()));
+    }
+
+    private String secretText() {
+        try {
+            if (secret <= 0 || stamp() != secret) return "";
+            if (!mayRead()) {
+                String text = Shell.clipSecretText();
+                return text == null ? "" : text;
+            }
+            ClipData clip = board.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0 || !sensitive(clip.getDescription())) return "";
+            CharSequence text = clip.getItemAt(0).coerceToText(context);
+            return text == null ? "" : text.toString();
+        } catch (Exception e) {
+            Log.w(TAG, "clipboard: the sensitive text could not be read: " + e.getClass().getSimpleName());
+            return "";
+        }
     }
 
     /** A copied picture as PNG: as it is if it is one, drawn again as one if not. */
@@ -157,7 +204,7 @@ final class PhoneClipboard {
         PhoneClipboard c = running;
         if (c == null) return;
         c.handler.post(() -> {
-            ClipData clip = ClipData.newPlainText("Spatiand", text);
+            ClipData clip = ClipData.newPlainText(OURS, text);
             if (secret) {
                 PersistableBundle extras = new PersistableBundle();
                 extras.putBoolean(IS_SENSITIVE, true);
@@ -170,10 +217,18 @@ final class PhoneClipboard {
     /** ClipDescription.EXTRA_IS_SENSITIVE (Android 13), read and written by any version. */
     static final String IS_SENSITIVE = "android.content.extra.IS_SENSITIVE";
 
-    /** Whether the clip's owner marked it sensitive (a password): such a clip stays on the phone. */
+    /** What a clip the room put there is called. */
+    private static final String OURS = "Spatiand";
+
+    /** Whether the clip's owner marked it sensitive (a password): its text is read for a paste only. */
     static boolean sensitive(ClipDescription d) {
         PersistableBundle extras = d == null ? null : d.getExtras();
         return extras != null && extras.getBoolean(IS_SENSITIVE, false);
+    }
+
+    /** Whether it is text marked so by another app, not a secret of the room's own put there. */
+    static boolean othersSecret(ClipDescription d) {
+        return sensitive(d) && d.hasMimeType("text/*") && !OURS.contentEquals(d.getLabel() == null ? "" : d.getLabel());
     }
 
     /**
@@ -195,7 +250,7 @@ final class PhoneClipboard {
                 Log.w(TAG, "clipboard: could not keep the copied picture: " + e);
                 return;
             }
-            c.put(ClipData.newUri(c.context.getContentResolver(), "Spatiand", OpenFiles.uriFor(file.getPath())));
+            c.put(ClipData.newUri(c.context.getContentResolver(), OURS, OpenFiles.uriFor(file.getPath())));
         });
     }
 

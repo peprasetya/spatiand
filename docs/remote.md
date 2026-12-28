@@ -1301,6 +1301,27 @@ common paste is instant. Everything else waits to be asked for, because a copied
 would otherwise cost as much as a second of video on every copy, for a paste that usually never
 comes. Nothing over `clipboard::LARGEST` (32 MB) is transferred at all.
 
+**A password is announced without its text** -- 2026-12-28. A password manager marks what it copies
+(`x-kde-passwordManagerHint` here, `org.nspasteboard.ConcealedType` on the Mac, `EXTRA_IS_SENSITIVE`
+on the phone), and until then such a copy went with its text to every linked host at the moment of
+the copy. The owner, asked whether not to announce it or to announce it without its text: **"announce
+such copy"**. So:
+
+- its forms are announced, the hint among them (a host's own clipboard history leaves it out by
+  that), with no text and a size of 0. The room does not read it for that;
+- something that pastes it on a host asks for it then, as for a picture, and is given it if the
+  application that copied it still has it;
+- one a host sends with its text is pasted here at once and announced to the other hosts without it;
+- a copy so marked on the phone or the Mac is offered in the same way, unread until something pastes
+  it. It was kept from the room before (d701ba7);
+- the clipboard of the room's own phone or Mac asks for a password copied elsewhere as soon as it is
+  announced, and has it marked secret: Android's cannot wait for a paste. A Mac that is the *host* has
+  it as a promise, which asks when something there pastes.
+
+Tests: `clipboard.rs` in the room and in `spatiand-stream`, `local_board.rs`, and `state.rs` with an
+application that copies. The Mac's Swift and the phone's Java were not run on a device. The host's half
+-- not to send the text of one copied there -- is `spatiand-host`'s own, not done with this.
+
 ### The three things that shaped the code
 
 **A clipboard is a promise.** Copying puts nothing anywhere; the application hands over bytes
@@ -1488,9 +1509,9 @@ a build on littleotter, **none was run between two real machines**.
 * **The catalogue** of a Mac host is sent to a session that attaches while it is being listed
   (4d98dbb). With "Show this Mac's notifications" off, no banner is read and none is said to a
   session (6f44f67); a press on a card whose banner has gone brings nothing in (8bb4a23).
-* **A password copied** on the phone or the Mac is not offered to the room or its hosts, and a
-  copy the session marks with `x-kde-passwordManagerHint` is put on them marked secret (d701ba7);
-  such copies are still offered to hosts and the phone, as the clipboard is meant to be shared.
+* **A password copied** on the phone or the Mac was not offered to the room or its hosts (since
+  2026-12-28 it is, without its text: "What travels, and when" above), and a copy the session marks with `x-kde-passwordManagerHint` is put on them marked secret (d701ba7);
+  such copies are offered to hosts and the phone, as the clipboard is meant to be shared.
 * **Notifications on the Deck**: one sent again with the same `replaces_id` and words after its
   card expired, was pressed or was pushed off is shown again (a91a12d); a notification of many `<`
   no longer costs the room time squared, each part being cut to its first 8 KB (0adadce).

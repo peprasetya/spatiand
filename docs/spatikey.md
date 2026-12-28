@@ -783,8 +783,10 @@ finger on a sensor**.
   2026-12-04 (06a953f): it could, until a security review that day. The proper alternative, not
   built, is still a protocol flag marking a window secret, which the room would honour for the
   assistant, dictation and a host alike.
-* **A password copied** on the phone or the Mac stays there, and one copied in the room is put on
-  them marked secret (`IS_SENSITIVE`, the pasteboard's concealed type; d701ba7). SpatiKey itself
+* **A password copied** in another password manager, in the room or on the phone or the Mac, is
+  announced to the room and its hosts without its text, which goes only to what pastes it (since
+  2026-12-28, docs/remote.md; one copied on the phone or the Mac stayed there before). One copied
+  in the room is put on them marked secret (`IS_SENSITIVE`, the pasteboard's concealed type; d701ba7). SpatiKey itself
   puts nothing on the clipboard, it types. A locked Mac still receives the clipboard sync: the
   lock stops what a session may do to the Mac, not what is put on its pasteboard.
 

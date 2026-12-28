@@ -102,6 +102,18 @@ enum LocalTests {
         let data = ((said.last?["Clipboard"] as? [String: Any])?["Data"] as? [String: Any])
         check("a paste is answered with the text",
               (data?["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { String(data: $0, encoding: .utf8) } == "from the mac")
+        // A password manager's copy (made up): offered without its text, which a paste is given.
+        board.clearContents()
+        board.setString("made up", forType: .string)
+        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        PasteboardEvents.poke()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        let secret = ((said.last?["Clipboard"] as? [String: Any])?["Offer"] as? [String: Any])
+        check("a password is offered without its text", secret?["text"] is NSNull && (secret?["mime_types"] as? [String])?.count == 2)
+        sync.fromHost(["Want": ["mime_type": "text/plain;charset=utf-8"]])
+        let given = ((said.last?["Clipboard"] as? [String: Any])?["Data"] as? [String: Any])
+        check("and given to a paste",
+              (given?["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { String(data: $0, encoding: .utf8) } == "made up")
 
         // --- hot keys: whether the chords can be had here is a fact about this Mac, not a pass/fail
         let keys = Hotkeys()

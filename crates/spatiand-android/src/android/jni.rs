@@ -589,6 +589,18 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_clipboardText(env: *mut 
     }
 }
 
+/// `Native.clipboardSecret()`: the phone's clipboard holds text marked sensitive now, not read.
+#[no_mangle]
+pub extern "system" fn Java_id_prasetya_spatiand_Native_clipboardSecret(_env: *mut JNIEnv, _class: jclass) {
+    super::clipboard::copied_secret();
+}
+
+/// `Native.clipboardSecretText(text)`: that text, asked for by a paste; empty if it is gone.
+#[no_mangle]
+pub extern "system" fn Java_id_prasetya_spatiand_Native_clipboardSecretText(env: *mut JNIEnv, _class: jclass, text: jstring) {
+    super::clipboard::secret_read(unsafe { java_string(env, text) }.unwrap_or_default());
+}
+
 /// `Native.clipboardImage(png)`: the phone's clipboard holds this picture now, as PNG.
 #[no_mangle]
 pub extern "system" fn Java_id_prasetya_spatiand_Native_clipboardImage(env: *mut JNIEnv, _class: jclass, png: jni_sys::jbyteArray) {
