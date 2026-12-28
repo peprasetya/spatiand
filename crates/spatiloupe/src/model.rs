@@ -192,6 +192,10 @@ fn rgba_of(data: &gltf::image::Data) -> Option<Vec<u8>> {
 /// The most any one file a .gltf names beside itself may be: a buffer or a picture.
 const NAMED_FILE_BYTES: u64 = 2 << 30;
 
+/// What a glTF may say it cannot be read without.
+const READ_EXTENSIONS: [&str; 4] = ["KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", QUANTIZED];
+const QUANTIZED: &str = "KHR_mesh_quantization";
+
 /// How deep the nodes may hang from one another, and how many may be visited all told: a node
 /// that is its own child, or children shared over and over, is a file that never ends.
 const NODE_DEPTH: usize = 64;
@@ -304,8 +308,17 @@ fn import(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>, Vec<g
     };
     let remote = crate::place::remote(path).is_some();
     let bytes = crate::place::read(path)?;
-    let gltf::Gltf { document, blob } = gltf::Gltf::from_slice(&bytes).map_err(words)?;
+    let gltf::Gltf { document, blob } = gltf::Gltf::from_slice_without_validation(&bytes).map_err(words)?;
     drop(bytes);
+    // What it says it cannot be read without, said by name -- Draco's packed meshes, Basis's
+    // pictures -- before the library's own look at it, which calls such a file malformed, and one
+    // with its corners in whole numbers too, which is read here ([`whole_numbers`]).
+    let mut json = document.into_json();
+    if let Some(required) = json.extensions_required.iter().find(|e| !READ_EXTENSIONS.contains(&e.as_str())) {
+        return Err(format!("it needs {required}, which SpatiLoupe does not read"));
+    }
+    json.extensions_required.retain(|e| e != QUANTIZED);
+    let document = gltf::Document::from_json(json).map_err(words)?;
     let folder = if remote { None } else { Some(path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))) };
     if let Some(folder) = folder {
         named_files_are_its_own(&document, folder)?;
@@ -330,11 +343,6 @@ impl Scene {
         // A remote's object is read whole and taken apart in memory: a GLB carries everything
         // it needs; a .gltf that points at other files can only be opened from this machine.
         let (document, buffers, images) = import(path)?;
-        for required in document.extensions_required() {
-            if !["KHR_materials_emissive_strength", "KHR_materials_unlit", "KHR_texture_transform", "KHR_mesh_quantization"].contains(&required) {
-                return Err(format!("it needs {required}, which SpatiLoupe does not read"));
-            }
-        }
         // Which images are colour, which are data: decided by what materials use them for.
         let mut colour = vec![false; images.len()];
         let mut samplers: Vec<(u32, u32)> = vec![(glow::REPEAT, glow::REPEAT); images.len()];
@@ -445,20 +453,34 @@ impl Scene {
                     return Err(too_many());
                 }
                 let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|b| &b.0[..]));
-                let Some(positions) = reader.read_positions() else { continue };
-                let positions: Vec<[f32; 3]> = positions.collect();
+                let whole = |semantic: gltf::Semantic| primitive.get(&semantic).filter(|a| a.data_type() != gltf::accessor::DataType::F32);
+                let positions: Vec<[f32; 3]> = match whole(gltf::Semantic::Positions) {
+                    Some(accessor) => whole_numbers(&accessor, &buffers).unwrap_or_default(),
+                    None => reader.read_positions().map(|p| p.collect()).unwrap_or_default(),
+                };
+                if positions.is_empty() {
+                    continue;
+                }
                 let count = positions.len();
                 let indices: Vec<u32> = match reader.read_indices() {
                     Some(indices) => indices.into_u32().filter(|&i| (i as usize) < count).collect(),
                     None => (0..count as u32).collect(),
                 };
                 let indices: Vec<u32> = indices.chunks_exact(3).flatten().copied().collect();
-                let normals: Vec<[f32; 3]> = match reader.read_normals() {
-                    Some(normals) => normals.collect(),
-                    None => smooth_normals(&positions, &indices),
+                let normals: Option<Vec<[f32; 3]>> = match whole(gltf::Semantic::Normals) {
+                    Some(accessor) => whole_numbers(&accessor, &buffers),
+                    None => reader.read_normals().map(|n| n.collect()),
                 };
-                let uvs: Vec<[f32; 2]> = reader.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_else(|| vec![[0.0, 0.0]; count]);
-                let tangents: Option<Vec<[f32; 4]>> = reader.read_tangents().map(|t| t.collect());
+                let normals = normals.unwrap_or_else(|| smooth_normals(&positions, &indices));
+                let uvs: Option<Vec<[f32; 2]>> = match whole(gltf::Semantic::TexCoords(0)) {
+                    Some(accessor) => whole_numbers(&accessor, &buffers),
+                    None => reader.read_tex_coords(0).map(|t| t.into_f32().collect()),
+                };
+                let uvs = uvs.unwrap_or_else(|| vec![[0.0, 0.0]; count]);
+                let tangents: Option<Vec<[f32; 4]>> = match whole(gltf::Semantic::Tangents) {
+                    Some(accessor) => whole_numbers(&accessor, &buffers),
+                    None => reader.read_tangents().map(|t| t.collect()),
+                };
                 let colours: Vec<[f32; 4]> = reader.read_colors(0).map(|c| c.into_rgba_f32().collect()).unwrap_or_else(|| vec![[1.0; 4]; count]);
                 let mut vertices = Vec::with_capacity(count * 16);
                 for i in 0..count {
@@ -482,6 +504,39 @@ impl Scene {
         let name = scene.name().map(str::to_string).filter(|n| !n.is_empty() && n != "Scene");
         Ok(Scene { pieces, materials, images, centre, radius, floor: bounds.low.y, triangles, name })
     }
+}
+
+/// An accessor whose numbers are whole ones of eight or sixteen bits, as KHR_mesh_quantization has
+/// a mesh's places, normals, tangents and picture coordinates, which the library reads as floats
+/// only: each as it is, or as a share of the most there is where it says so.
+fn whole_numbers<const N: usize>(accessor: &gltf::Accessor, buffers: &[gltf::buffer::Data]) -> Option<Vec<[f32; N]>> {
+    use gltf::accessor::DataType;
+    if accessor.dimensions().multiplicity() < N {
+        return None;
+    }
+    let view = accessor.view()?;
+    let bytes = buffers.get(view.buffer().index())?.0.get(view.offset()..view.offset().checked_add(view.length())?)?;
+    let (stride, size) = (view.stride().unwrap_or(accessor.size()), accessor.data_type().size());
+    let share = |v: f32, most: f32| if accessor.normalized() { (v / most).max(-1.0) } else { v };
+    let one = |b: &[u8]| -> Option<f32> {
+        Some(match accessor.data_type() {
+            DataType::I8 => share(b[0] as i8 as f32, 127.0),
+            DataType::U8 => share(b[0] as f32, 255.0),
+            DataType::I16 => share(i16::from_le_bytes([b[0], b[1]]) as f32, 32767.0),
+            DataType::U16 => share(u16::from_le_bytes([b[0], b[1]]) as f32, 65535.0),
+            _ => return None,
+        })
+    };
+    (0..accessor.count())
+        .map(|i| {
+            let mut element = [0.0; N];
+            for (k, to) in element.iter_mut().enumerate() {
+                let at = accessor.offset().checked_add(i.checked_mul(stride)?)?.checked_add(k * size)?;
+                *to = one(bytes.get(at..at.checked_add(size)?)?)?;
+            }
+            Some(element)
+        })
+        .collect()
 }
 
 /// A normal for each corner, the average of its triangles', for a mesh that came without.
@@ -1203,6 +1258,45 @@ mod tests {
         std::fs::write(dir.join("cycle.gltf"), triangle("corners.bin", r#","children":[0]"#)).unwrap();
         let read = Scene::read(&dir.join("cycle.gltf")).map(|s| s.triangles);
         assert!(read.as_ref().is_err_and(|e| e.contains("never end")), "{read:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As gltfpack and its like write one, to be small: its corners in whole numbers, which its
+    /// node brings to its size. And what is not read is said by name.
+    #[test]
+    fn an_object_with_its_corners_in_whole_numbers_is_read_and_one_packed_otherwise_says_how() {
+        let dir = folder("quantized");
+        let mut bin: Vec<u8> = Vec::new();
+        for (at, normal, uv) in [([0i16, 0, 0], [0i8, 0, 127], [0u16, 0]), ([1000, 0, 0], [0, 0, 127], [65535, 0]), ([0, 2000, -1000], [0, -127, 0], [0, 32768])] {
+            bin.extend(at.iter().flat_map(|v| v.to_le_bytes()));
+            bin.extend([0; 2]);
+            bin.extend(normal.map(|v| v as u8));
+            bin.push(0);
+            bin.extend(uv.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        std::fs::write(dir.join("whole.bin"), &bin).unwrap();
+        let text = r#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"],"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0,"scale":[0.001,0.001,0.001]}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}}]}],
+            "buffers":[{"uri":"whole.bin","byteLength":48}],
+            "bufferViews":[{"buffer":0,"byteLength":48,"byteStride":16}],
+            "accessors":[{"bufferView":0,"componentType":5122,"count":3,"type":"VEC3","min":[0,0,-1000],"max":[1000,2000,0]},
+              {"bufferView":0,"byteOffset":8,"componentType":5120,"normalized":true,"count":3,"type":"VEC3"},
+              {"bufferView":0,"byteOffset":12,"componentType":5123,"normalized":true,"count":3,"type":"VEC2"}]}"#;
+        std::fs::write(dir.join("whole.gltf"), text).unwrap();
+        let scene = Scene::read(&dir.join("whole.gltf")).unwrap();
+        assert_eq!(scene.triangles, 1);
+        let v = &scene.pieces[0].vertices;
+        assert_eq!((&v[16..19], &v[32..35]), (&[1000.0, 0.0, 0.0][..], &[0.0, 2000.0, -1000.0][..]));
+        assert_eq!((&v[3..6], &v[35..38]), (&[0.0, 0.0, 1.0][..], &[0.0, -1.0, 0.0][..]));
+        assert_eq!((&v[22..24], v[39] > 0.4999 && v[39] < 0.5001), (&[1.0, 0.0][..], true));
+        assert!((scene.centre - Vec3::new(0.5, 1.0, -0.5)).length() < 1e-5, "{:?}", scene.centre);
+        for packed in ["KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_texture_basisu"] {
+            std::fs::write(dir.join("packed.gltf"), text.replace(r#"Required":["KHR_mesh_quantization"]"#, &format!(r#"Required":["{packed}"]"#))).unwrap();
+            assert_eq!(Scene::read(&dir.join("packed.gltf")).map(|s| s.triangles), Err(format!("it needs {packed}, which SpatiLoupe does not read")));
+        }
+        std::fs::write(dir.join("broken.gltf"), text.replace(r#""count":3,"type":"VEC3","min""#, r#""count":0,"type":"VEC3","min""#)).unwrap();
+        assert!(Scene::read(&dir.join("broken.gltf")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
