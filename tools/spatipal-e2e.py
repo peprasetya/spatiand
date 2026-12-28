@@ -5839,8 +5839,12 @@ def main():
         check(f"meshnarrow: tabs refused ({said[4][:60]!r})", said[4].startswith("That did not work: Target.getTargets is not among"))
         check(f"meshnarrow: the password field is found by a selector, without its value ({said[5][:200]!r})", "<input id=" in said[5] and "hunter2" not in said[5])
         check(f"meshnarrow: nothing on the page holds the card's number, to the assistant ({said[6][:120]!r})", "nothing on the page holds that text" in said[6])
-        check(f"meshnarrow: a script agreed to is still refused by SpatiMesh while the secret is there ({[a[:200] for a in agreed[:1]]})",
-              bool(agreed) and "That did not work: a field of this page holds a password" in agreed[0])
+        # (The log has only how long the answer was, since 2026-12-27: what a call that reads gave
+        # is the buddy's. Why it was refused is in what the model is told with their yes.)
+        yes = [json.dumps(m.get("content")) for q in r["requests"] for m in q["messages"] if "The buddy said yes, but it did not work" in json.dumps(m.get("content"))]
+        check(f"meshnarrow: a script agreed to is still refused by SpatiMesh while the secret is there ({[a[:200] for a in agreed[:1]]}; {[y[:160] for y in yes[:1]]})",
+              bool(agreed) and "it did not work, " in agreed[0] and agreed[0].rstrip().endswith("characters")
+              and bool(yes) and "a field of this page holds a password" in yes[0])
         check(f"meshnarrow: with no secret on the page, a form is filled and submitted narrow ({site.submitted})", len(site.submitted) == 1 and "name=Paulus" in site.submitted[0] and "plan=pro" in site.submitted[0])
         refused = [a for a in said if a.startswith("That did not work: that is one of the browser's own pages")]
         check(f"meshnarrow: the browser's own page and an extension's are refused ({len(refused)}; {said[7][:90]!r} / {said[8][:90]!r})", len(refused) == 2)
