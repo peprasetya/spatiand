@@ -23,6 +23,7 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 
+use crate::sieve::Terminal;
 use crate::wire::{self, flags, Cell, Cursor, FromTab, Screen, ToTab};
 
 /// The sixteen colours, and the terminal's own, in the room's palette: the ground of its
@@ -442,7 +443,7 @@ pub fn run() -> io::Result<()> {
     let window_size = WindowSize { num_lines: rows, num_cols: cols, cell_width: cell_w, cell_height: cell_h };
     let pty = tty::new(&options, window_size, 0)?;
     let (master, shell_pid) = (std::os::fd::AsRawFd::as_raw_fd(pty.file()), pty.child().id() as i32);
-    let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
+    let event_loop = EventLoop::new(term.clone(), listener, Terminal::new(pty)?, true, false)?;
     let loop_tx = event_loop.channel();
     let notifier = Notifier(loop_tx.clone());
     let reading = event_loop.spawn();

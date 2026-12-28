@@ -16,6 +16,7 @@
 mod grid;
 mod keys;
 mod proc;
+mod sieve;
 mod tab;
 mod wire;
 
