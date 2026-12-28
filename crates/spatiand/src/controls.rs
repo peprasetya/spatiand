@@ -572,8 +572,8 @@ impl Controls {
         self.route.frame(press, room_pointed, |b| engine.binds(b), right, left)
     }
 
-    /// Another pad's touchpad, as of the last [`Self::gather`]: what the right trackpad is on
-    /// a Deck, for a pad that has one.
+    /// Another pad's touchpad, as of the last [`Self::gather`], for a pad that has one: it moves
+    /// the pointer (`spatiand_input::touchpad`).
     pub fn touchpad(&self) -> Option<spatiand_input::gamepad::Touchpad> {
         self.touchpad
     }

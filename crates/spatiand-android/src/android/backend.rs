@@ -283,11 +283,8 @@ pub fn run(
     super::record::publish_leftovers();
     // How far a finger travels on the touch area, in pad units (2 across), for a menu row.
     const MENU_SWIPE_STEP: f32 = 0.18;
-    // Where a thumb was on a pad's touchpad last frame, to move the pointer by the difference.
-    let mut pad_touch_last: Option<(f32, f32)> = None;
-    // The pointer's travel for a thumb's across the whole touchpad, which is 2 wide: about
-    // three quarters of the view, so a corner is a slide and a half away and a word is easy.
-    const PAD_TOUCH_GAIN: f32 = 0.75;
+    // A thumb on a pad's touchpad, which moves the pointer by how far it slides.
+    let mut pad_touch = spatiand_input::ThumbTravel::default();
     let mut panel_drawn = Instant::now() - PANEL_EVERY;
 
     // The launcher has only remote applications here: Android's own are not windows yet.
@@ -790,25 +787,17 @@ pub fn run(
             // **A PlayStation pad's touchpad moves the pointer as a mouse does**: by how far the
             // thumb slides, held at the edge of the view, and it is the phone's pointer -- one
             // pointer, whichever moved it last. Absolute, the whole pad was the whole view, and
-            // a millimetre of thumb was a degree. After `gather`, so the layout still sees the
-            // phone exactly as it is.
+            // a millimetre of thumb was a degree. How far is one function on every platform
+            // (`spatiand_input::touchpad`). After `gather`, so the layout still sees the phone
+            // exactly as it is.
             let touch = controls.touchpad().filter(|t| t.touched || t.clicked);
-            match touch {
-                Some(touch) if touch.touched => {
-                    if let Some((x, y)) = pad_touch_last {
-                        let (px, py) = controller.nudge(
-                            (touch.x - x) * PAD_TOUCH_GAIN,
-                            (touch.y - y) * PAD_TOUCH_GAIN,
-                        );
-                        if let Some(state) = deck_input.as_mut() {
-                            state.right_pad.x = px;
-                            state.right_pad.y = py;
-                            state.right_pad.touched = true;
-                        }
-                    }
-                    pad_touch_last = Some((touch.x, touch.y));
+            if let Some((dx, dy)) = pad_touch.frame(touch.as_ref()) {
+                let (px, py) = controller.nudge(dx, dy);
+                if let Some(state) = deck_input.as_mut() {
+                    state.right_pad.x = px;
+                    state.right_pad.y = py;
+                    state.right_pad.touched = true;
                 }
-                _ => pad_touch_last = None,
             }
             if let (Some(touch), Some(state)) = (touch, deck_input.as_mut()) {
                 // Pressing the pad clicks where the pointer is, as the phone's tap does.

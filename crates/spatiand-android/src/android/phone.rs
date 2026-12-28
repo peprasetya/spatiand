@@ -95,7 +95,7 @@ const BUTTON_PRIMARY: i32 = 1;
 const BUTTON_SECONDARY: i32 = 2;
 
 /// How long the phone may lie still before its pointer goes.
-const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(4);
+use spatiand_input::touchpad::HIDE_AFTER;
 /// How far the pointer must be turned, in pad units, to count as moved: about half a degree.
 const WAKE: f32 = 0.025;
 

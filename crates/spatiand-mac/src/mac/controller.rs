@@ -89,11 +89,11 @@ fn this_frame(before: Option<PadPress>, changes: &[Option<PadPress>]) -> (Option
 /// the pointer goes is System Settings' tracking speed, as for the Mac's own pointer.)
 const MOUSE_GAIN: f32 = 0.0022;
 
-/// How long the pointer may be still before it goes.
 /// Where the pointer is on its pad as of the last frame, for tests that trace it.
 pub static PAD_NOW: std::sync::Mutex<(f32, f32)> = std::sync::Mutex::new((0.0, 0.0));
 
-const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(4);
+/// How long the pointer may be still before it goes.
+use spatiand_input::touchpad::HIDE_AFTER;
 
 pub struct Controller {
     state: ControllerState,

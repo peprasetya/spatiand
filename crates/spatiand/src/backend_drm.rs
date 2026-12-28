@@ -266,9 +266,9 @@ pub fn run(
     // Its steps, each spread over the frames after it, so the page moves on every frame it moves
     // at all. See `spatiand_input::ScrollSpread`.
     let mut left_spread = spatiand_input::ScrollSpread::default();
-    // The room's two thumbs, held still while they only wander. See `spatiand_input::steady`.
-    let mut steady_left = spatiand_input::SteadyPad::default();
-    let mut steady_right = spatiand_input::SteadyPad::default();
+    // The room's two thumbs, held still while they only wander (`spatiand_input::steady`), and the
+    // pointer as a PlayStation pad's touchpad moves it (`spatiand_input::touchpad`).
+    let mut room_pads = spatiand_input::RoomPads::default();
     // How far the pointer is held where its button went down, where the buddy has set it.
     {
         let (hold, mouse) = crate::prefs::Prefs::load().pointer_hold();
@@ -1359,34 +1359,21 @@ pub fn run(
                     }
                 }
             }
-            let mut deck_input = controller.as_ref().map(|c| *c.state());
-            let snapshot = controls.gather(deck_input.as_ref());
-            // A PlayStation pad's touchpad is a right trackpad: the pointer, in the world and in
-            // the menus, for as long as the Deck's own right pad is not in use. After `gather`,
-            // so the layout still sees the Deck exactly as it is.
-            if let Some(touch) = controls.touchpad().filter(|t| t.touched || t.clicked) {
-                let state = deck_input.get_or_insert_with(Default::default);
-                if !state.right_pad.touched {
-                    state.right_pad = spatiand_input::Pad {
-                        x: touch.x,
-                        y: touch.y,
-                        touched: true,
-                        clicked: touch.clicked,
-                        // It says nothing of pressure. Anything steady will do for what reads it,
-                        // which looks at change rather than at the value.
-                        pressure: 8000,
-                    };
-                }
-            }
+            let own_input = controller.as_ref().map(|c| *c.state());
+            let snapshot = controls.gather(own_input.as_ref());
             // **The room reads the thumbs held still**: one resting on a button no longer shakes
             // the pointer on it with every heartbeat, nor one drawn slowly up the pad the page.
-            // The pointer, the wheel, the menus and the keyboard all read these. After `gather`
-            // and the PlayStation pad's: a game's layout reads the pads as they are.
-            if let Some(state) = deck_input.as_mut() {
-                let now = std::time::Instant::now();
-                state.left_pad = steady_left.update(&state.left_pad, now);
-                state.right_pad = steady_right.update(&state.right_pad, now);
-            }
+            // The pointer, the wheel, the menus and the keyboard all read these. After `gather`:
+            // a game's layout reads the pads as they are.
+            //
+            // **And a PlayStation pad's touchpad moves the pointer as a mouse does**, by how far
+            // the thumb slides, as on the phone and the Mac (`spatiand_input::touchpad`): in the
+            // world and in the menus, for as long as the Deck's own right pad is not in use.
+            let mut deck_input = room_pads.frame(
+                own_input.as_ref(),
+                controls.touchpad().filter(|t| t.touched || t.clicked),
+                std::time::Instant::now(),
+            );
             // Rested under a menu, on the waiting screen and through calibration: a game must
             // never be left holding a button that was pressed to work a menu.
             let measuring = calibration.is_some() || compass.is_some();
@@ -2489,9 +2476,14 @@ pub fn run(
             // and are felt under a thumb, so the pad itself is not pressed there.
             let mouse_cursor = desk.as_ref().and_then(|d| d.cursor());
             let menu_has_pointer = shell.menu_is_open() && !shell.wants_text();
-            let thumb = deck_input.is_some_and(|p| p.right_pad.touched || p.left_pad.touched);
+            // (A touchpad's pointer that only stays from before is a thumb's until the mouse moves.)
+            let mouse_since = room_pads.touchpad.resting_since().is_some_and(|since| {
+                desk.as_ref().and_then(|d| d.moved()).is_some_and(|moved| moved > since)
+            });
+            let thumb = deck_input.is_some_and(|p| p.right_pad.touched && !mouse_since || p.left_pad.touched);
             let mouse_pad = mouse_hand.frame(&mut mouse_events, mouse_cursor, thumb, menu_has_pointer);
             if let Some(pad) = mouse_pad {
+                room_pads.touchpad.moved_to(pad.x, pad.y);
                 deck_input.get_or_insert_with(Default::default).right_pad = pad;
                 if !menu_has_pointer {
                     pads.get_or_insert_with(Default::default).right_pad = spatiand_input::Pad { clicked: false, ..pad };
@@ -5219,7 +5211,7 @@ impl LeaveHold {
 /// The pads this frame, with a press of theirs `held` when they were last read.
 ///
 /// On a PC with no controls of the machine's own there are pads only while a PlayStation pad's
-/// touchpad has a thumb on it, or a mouse's cursor shows. The thumb lifted as its press came up --
+/// touchpad has the pointer, or a mouse's cursor shows. The pointer gone as its press came up --
 /// a quick click, whose release is told a frame after its press -- or the pad gone altogether,
 /// there were none any more, and nothing was let go of: the window went on dragging, the button
 /// down until the next touch. So pads that hold nothing, for the frame that lets go.

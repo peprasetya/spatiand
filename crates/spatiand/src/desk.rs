@@ -169,6 +169,11 @@ impl Desk {
         (alpha > 0.0).then_some((self.x as f32, self.y as f32, alpha))
     }
 
+    /// When a mouse was last moved, pressed or turned.
+    pub fn moved(&self) -> Option<Instant> {
+        self.moved
+    }
+
     /// Read everything that has happened since the last frame.
     pub fn poll(&mut self) -> Vec<DeskEvent> {
         use libinput::event::keyboard::KeyboardEventTrait;

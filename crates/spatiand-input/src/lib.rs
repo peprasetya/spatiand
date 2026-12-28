@@ -16,6 +16,7 @@
 //! * [`steady`] — a resting thumb's wander kept off the pointer and the page. Also pure.
 //! * [`menu_wheel`] — an open menu's list turned a row a step by a pad or the phone's touch
 //!   area, gliding on after a flick. Also pure.
+//! * [`touchpad`] — a PlayStation pad's touchpad as the pointer, moved by the thumb's travel. Pure.
 //! * [`trigger`] — an analogue trigger read as a button.
 //! * [`takeover`] — the feature reports that claim the device. The only part that must talk
 //!   to a real controller.
@@ -43,6 +44,7 @@ mod scroll_trace;
 pub mod steady;
 pub mod takeover;
 pub mod touch;
+pub mod touchpad;
 pub mod trigger;
 /// The one gamepad an application sees. It lives in `spatiand-pad`, because the remote host
 /// creates the same device and has nothing else in this crate to do with.
@@ -58,6 +60,7 @@ pub use report::{Buttons, ControllerState, Pad};
 pub use scroll::{PadScroll, Rails, Scroll, ScrollSpread};
 pub use steady::SteadyPad;
 pub use touch::{Contact, TouchEvent, Touchscreen};
+pub use touchpad::{RoomPads, ThumbTravel};
 pub use trigger::Trigger;
 
 /// Valve's vendor/product for the Deck's built-in controls.
