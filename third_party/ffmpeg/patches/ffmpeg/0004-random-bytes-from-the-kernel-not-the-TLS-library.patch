@@ -1,0 +1,111 @@
+From: Spatiand build <spatiand@localhost>
+Subject: [PATCH] avutil/random_seed: random bytes from the kernel's
+ getrandom, never from the TLS library
+
+av_random_bytes() asks arc4random_buf where the C library has it: Android's and macOS's do, and
+glibc's since 2.36. Linux's FFmpeg is built against glibc 2.35 (Ubuntu 22.04, as SpatiMesh is, to
+run on what is older than this machine), so there it read /dev/urandom, and where that could not be
+read it asked the TLS library, by RAND_bytes. For that one call libavutil had a second copy of
+BoringSSL's code inside it, beside the one libavformat does https with: two places for one library,
+on Linux alone. The owner, 2026-12-29: "make the linux just use one boringssl in Linux".
+
+- configure looks for getrandom (sys/random.h: glibc 2.25, Android's API 28; macOS has none), and
+  libavutil is no longer linked with OpenSSL's libraries.
+- av_random_bytes() takes the bytes from getrandom, a short answer or an interrupted one asked
+  again for the rest. It is what glibc's own arc4random_buf reads, and it opens no file, so it
+  answers in a sandbox with no /dev as well, which is what the TLS library had been good for. Where
+  the kernel refuses it, /dev/urandom is read as before.
+- RAND_bytes is gone, on every platform. (On Android and the Mac it was never reached.)
+
+libavutil had no other use of the TLS library.
+---
+--- a/configure
++++ b/configure
+@@ -2499,6 +2499,7 @@
+     getenv
+     gethrtime
+     getopt
++    getrandom
+     GetModuleHandle
+     GetProcessAffinityMask
+     GetProcessMemoryInfo
+@@ -4344,7 +4345,7 @@
+ avfilter_suggest="libm stdatomic zlib"
+ avformat_deps="avcodec avutil"
+ avformat_suggest="libm network zlib stdatomic"
+-avutil_suggest="amf clock_gettime ffnvcodec gcrypt libm zlib libdrm libmfx opencl openssl user32 vaapi vulkan videotoolbox corefoundation corevideo coremedia bcrypt stdatomic"
++avutil_suggest="amf clock_gettime ffnvcodec gcrypt libm zlib libdrm libmfx opencl user32 vaapi vulkan videotoolbox corefoundation corevideo coremedia bcrypt stdatomic"
+ swresample_deps="avutil"
+ swresample_suggest="libm libsoxr stdatomic"
+ swscale_deps="avutil"
+@@ -6897,6 +6898,7 @@
+ check_func_headers time.h nanosleep || check_lib nanosleep time.h nanosleep -lrt
+ check_func_headers sys/eventfd.h eventfd
+ check_func_headers sys/prctl.h prctl
++check_func_headers sys/random.h getrandom
+ check_func  sched_getaffinity
+ check_func  setrlimit
+ check_struct "sys/stat.h" "struct stat" st_mtim.tv_nsec -D_BSD_SOURCE
+--- a/libavutil/random_seed.c
++++ b/libavutil/random_seed.c
+@@ -32,8 +32,10 @@
+ #endif
+ #if CONFIG_GCRYPT
+ #include <gcrypt.h>
+-#elif CONFIG_OPENSSL
+-#include <openssl/rand.h>
++#endif
++#if HAVE_GETRANDOM
++#include <errno.h>
++#include <sys/random.h>
+ #endif
+ #include <fcntl.h>
+ #include <math.h>
+@@ -72,6 +74,23 @@
+ #endif
+ }
+ 
++#if HAVE_GETRANDOM
++static int get_random(uint8_t *dst, size_t len)
++{
++    while (len) {
++        ssize_t n = getrandom(dst, len, 0);
++        if (n < 0 && errno == EINTR)
++            continue;
++        if (n <= 0)
++            return AVERROR_UNKNOWN;
++        dst += n;
++        len -= n;
++    }
++
++    return 0;
++}
++#endif
++
+ static uint32_t get_generic_seed(void)
+ {
+     uint64_t tmp[120/8];
+@@ -177,6 +196,12 @@
+     return 0;
+ #endif
+ 
++#if HAVE_GETRANDOM
++    err = get_random(buf, len);
++    if (!err)
++        return err;
++#endif
++
+     err = read_random(buf, len, "/dev/urandom");
+     if (!err)
+         return err;
+@@ -184,10 +209,6 @@
+ #if CONFIG_GCRYPT
+     gcry_randomize(buf, len, GCRY_VERY_STRONG_RANDOM);
+     return 0;
+-#elif CONFIG_OPENSSL
+-    if (RAND_bytes(buf, len) == 1)
+-        return 0;
+-    return AVERROR_EXTERNAL;
+ #else
+     return err;
+ #endif

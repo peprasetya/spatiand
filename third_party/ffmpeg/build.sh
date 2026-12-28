@@ -16,8 +16,8 @@
 # beside the programs, with the notice (third_party/NOTICES.md says where the source is).
 #
 # **https by BoringSSL** (the owner, 2026-11-26: "what if ffmpeg use boringssl?"), SpatiMesh's
-# own, read from the source of its Chromium (versions.sh) and built here, inside FFmpeg's own
-# libraries with its names hidden there: nothing is needed beside FFmpeg for it, and it meets no
+# own, read from the source of its Chromium (versions.sh) and built here, inside libavformat, once
+# (patches/ffmpeg/0004), with its names hidden there: nothing is needed beside FFmpeg for it, and it meets no
 # other TLS library in a process -- the BoringSSL inside SpatiMesh, the Deck's OpenSSL.
 #
 # **bzip2** (Matroska tracks packed with it) inside libavformat, and inside libavcodec **JPEG XL**

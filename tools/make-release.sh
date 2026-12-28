@@ -213,7 +213,7 @@ FFmpeg $FFMPEG_VERSION -- spatiand/lib/libav*.so.*, libsw*.so.*
     replaced with a build of one's own of the same version. Built from
     https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz, with the patches in
     third_party/ffmpeg/patches/ffmpeg (its TLS code on BoringSSL; two later changes of FFmpeg's own
-    to its streaming playlists), by third_party/ffmpeg/build.sh, configured as:
+    to its streaming playlists; its random bytes from the kernel, not from the TLS library), by third_party/ffmpeg/build.sh, configured as:
         $FFMPEG_CONFIGURATION
     without --enable-gpl or --enable-nonfree; --enable-version3 because the BoringSSL built into
     it is under the Apache licence, which is compatible with LGPL 3, not 2.1. Its zlib, Opus,
@@ -232,7 +232,7 @@ libjxl $JXL_VERSION, its decoder -- inside libavcodec.so.*, for JPEG XL pictures
 dav1d $DAV1D_VERSION -- inside libavcodec.so.*, for AV1 still pictures (AVIF); no film is played with it
     BSD 2-clause (licences/dav1d-LICENSE.txt). $DAV1D_URL
 
-BoringSSL -- inside FFmpeg's libraries (libavformat.so.*, libavutil.so.*), for its https
+BoringSSL -- inside FFmpeg's libavformat.so.*, for its https
     Apache 2.0 (licences/BoringSSL-LICENSE.txt). SpatiMesh's own, built from commit
     $BORINGSSL_REVISION of its Chromium's third_party/boringssl/src: the revision that
     Chromium's DEPS names (https://boringssl.googlesource.com/boringssl), with SpatiMesh's patch
