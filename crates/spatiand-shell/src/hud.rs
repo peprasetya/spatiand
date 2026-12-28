@@ -203,7 +203,7 @@ fn keep(text: String) -> &'static str {
 /// The recording row while nothing is being recorded.
 const RECORD: HudItem = HudItem {
     label: "Record a video",
-    detail: "Both eyes and every sound, to your Videos folder. Choose again to stop",
+    detail: "Both eyes, every sound and your microphone, to your Videos folder. Choose again to stop",
     action: HudAction::Record,
 };
 
@@ -786,6 +786,8 @@ mod tests {
         let mut hud = Hud::new(DesktopPanels::ALL);
         let row = |hud: &Hud| hud.items().iter().find(|i| i.action == HudAction::Record).unwrap().label;
         assert_eq!(row(&hud), "Record a video");
+        // What is said in the room is in the film, which may be given to others.
+        assert!(hud.items().iter().find(|i| i.action == HudAction::Record).unwrap().detail.contains("your microphone"));
         hud.set_recording(true);
         assert_eq!(row(&hud), "Stop recording");
         hud.set_recording(false);
