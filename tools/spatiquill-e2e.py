@@ -16,6 +16,8 @@ what it shows asked of it as the room's speech asks (describe):
               shell whole
     glyphs    the text at its largest and page after page of characters never shown before, more
               than the glyph atlas holds: each page as first drawn is the page drawn again
+    held      three tabs, and Control-D pressed in one and kept down for three seconds: its shell
+              ends and the other two are there
     idle      how often the window's process and the tab's are woken over ten seconds with
               nothing happening: the window focused with its cursor blinking, and with the
               cursor hidden. Counted by the kernel (voluntary and involuntary switches of every
@@ -115,7 +117,7 @@ def main():
         # comes before the shell under it) was lost on a busy machine (2026-12-23: the room typed
         # 3 s after the first picture, and that came 6 s late). The steps wait for it
         # (`waitfor:~/...`), not for a time.
-        open(os.path.join(home, ".bashrc"), "w").write("touch ~/.shell-began\n")
+        open(os.path.join(home, ".bashrc"), "w").write("touch ~/.shell-began\necho $$ >> ~/.shells\ntrap 'echo $$ >> ~/.ended' EXIT\n")
         return home
 
     def run(name, steps, during=None, environment=None):
@@ -199,6 +201,10 @@ def main():
                               "roomkey:\U0001F602", "roomclick", "wait:1", "roomkey:\U0001F60D", "roomclick", "wait:1",
                               "head:0,28", f"view:{os.path.join(out, 'emoji-room.png')}", "head:0,0", "command:keyboard", "wait:1",
                               "window:SpatiQuill", ENTER, "wait:2", "describe", "wait:1", f"dump:{os.path.join(out, 'emoji-quill.png')}"])
+    if want("held"):
+        new_tab = ["key:ctrl+shift+20", "wait:2"]
+        run("held", start + new_tab + new_tab + ["keydown:29", "keydown:32", "wait:3", "keyup:32", "keyup:29", "wait:1",
+                             "type:cp .ended .still", ENTER, "wait:2", "describe", "wait:1"])
     if want("glyphs"):
         # Each page as first drawn, then drawn again for nothing new (the pointer onto the bar
         # and back onto the text changes what it is over) and taken again.
@@ -277,6 +283,12 @@ def main():
         lines = [l for l in said[0].get("text", "").splitlines() if "\U0001F602" in l or "\U0001F60D" in l]
         check(f"emoji: typed on the room's keyboard, the emoji reach the shell whole ({lines})",
               any(l.strip() == "faces-\U0001F602\U0001F60D" for l in lines) and any("echo faces-\U0001F602\U0001F60D" in l for l in lines))
+    if "held" in logs:
+        home = logs["held"][2]
+        shells = open(os.path.join(home, ".shells")).read().split()
+        still = os.path.join(home, ".still")
+        ended = open(still).read().split() if os.path.exists(still) else None
+        check(f"held: Control-D kept down in one of three shells ({len(shells)}) ended that one alone ({ended or 'none was left to say'})", len(shells) == 3 and ended is not None and len(ended) == 1)
     if "glyphs" in logs:
         filled = logs["glyphs"][1].count("the glyph atlas filled")
         check(f"glyphs: the atlas filled in the middle of a screen ({filled} times in {PAGES} pages)", filled >= 1)

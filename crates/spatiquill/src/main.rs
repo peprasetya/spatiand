@@ -214,6 +214,9 @@ struct Quill {
     /// a window of its own.
     in_flight: Option<TabFlight>,
     typed_at: Instant,
+    /// The tab the key pressed last was typed into; `None` for one that was not typed into a
+    /// tab. A key still held goes on there and nowhere else (`goes_on`).
+    typed_into: Option<u64>,
     /// A tab or a window that would not start, and when: said in every window for a while,
     /// not only in the log.
     failed: Option<(String, Instant)>,
@@ -632,6 +635,11 @@ impl Quill {
         if !matches!(event, Event::PointerMoved { .. }) || self.wins[w].asking.is_some() || self.wins[w].menu.is_some() {
             self.wins[w].dirty = true;
         }
+        // Until it is typed into a tab (`key`) a key pressed is typed into none: it may answer a
+        // question, or be the menu's.
+        if matches!(event, Event::Key { pressed: true, repeat: false, .. }) {
+            self.typed_into = None;
+        }
         // A question over the window has its input until it is answered; it stays through
         // another Quit, or another close.
         if self.wins[w].asking.is_some() {
@@ -968,6 +976,10 @@ impl Quill {
             _ => None,
         };
         let id = self.wins[w].id;
+        // The tab on show can be another than the key was pressed in: Control-D held a moment
+        // ended a shell, its tab went, and the repeats ended the next one, and so on to the last.
+        let showing = self.active_tab(w);
+        let goes_on = goes_on(repeat, &mut self.typed_into, showing);
         // Copy and paste: Control-C and -V, Control-Shift-C and -V, and Command-C and -V on a
         // Mac (its Command comes as the right Control). See `keys::clip` for which is which.
         let alternate = self.active_tab(w).and_then(|t| self.tabs.get(&t)).is_some_and(|t| t.screen.alternate);
@@ -979,6 +991,7 @@ impl Quill {
                 }
                 return;
             }
+            keys::Clip::Paste if !goes_on => return,
             keys::Clip::Paste => {
                 self.wins[w].selecting = None;
                 self.paste(w);
@@ -1060,6 +1073,9 @@ impl Quill {
             let n = win.tabs.len().max(1);
             let back = key == Key::PageUp || (key == Key::Tab && m.shift);
             win.active = if back { (win.active + n - 1) % n } else { (win.active + 1) % n };
+            return;
+        }
+        if !goes_on {
             return;
         }
         let Some(tab) = self.active_tab(w) else { return };
@@ -1484,6 +1500,7 @@ fn main() {
             listener,
             in_flight: None,
             typed_at: Instant::now(),
+            typed_into: None,
             failed: None,
             resize_text: false,
         };
@@ -1508,6 +1525,36 @@ fn main() {
     if let Err(e) = ended {
         log::error!("{e}");
         std::process::exit(1);
+    }
+}
+
+/// Whether a key is typed into the tab `showing`: pressed there, or held since it was. `into` is
+/// the tab the key held was pressed in.
+fn goes_on(repeat: bool, into: &mut Option<u64>, showing: Option<u64>) -> bool {
+    if !repeat {
+        *into = showing;
+    }
+    *into == showing
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::goes_on;
+
+    #[test]
+    fn a_key_held_goes_on_in_its_own_tab_and_in_no_other() {
+        let mut into = None;
+        assert!(goes_on(false, &mut into, Some(3)));
+        assert!(goes_on(true, &mut into, Some(3)));
+        // That tab's shell has ended, and the next tab is on show.
+        assert!(!goes_on(true, &mut into, Some(2)));
+        assert!(!goes_on(true, &mut into, Some(2)));
+        // Pressed anew it is typed there.
+        assert!(goes_on(false, &mut into, Some(2)));
+        assert!(goes_on(true, &mut into, Some(2)));
+        // Pressed for a question over the window, and held as the tab under it closed.
+        into = None;
+        assert!(!goes_on(true, &mut into, Some(1)));
     }
 }
 
