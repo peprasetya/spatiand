@@ -181,7 +181,7 @@ sent is kept in the out-folder (requests-<case>.jsonl), and nowhere else.
               a made-up PipeWire of their own, no sound card in either), and hears the tone in the device's microphone:
               the host asks for the buddy's microphone and the assistant is told the host has
               it, by its name; the same as for dictation, until the host withdraws, and again until
-              its link goes. The host's own is made once
+              its link goes. The room's status bar has the microphone's mark for as long. The host's own is made once
     host      the mind on a host: real spatiand-host processes (ports 47710 and 47720, their
               own homes), devices with their own certificates and folders. Asked on one device,
               answered and kept by the host; a second device shown the conversation and going
@@ -4889,11 +4889,13 @@ def main():
             in_its_sound("the device's voice", "pw-cat", "-p", "-P", "{ node.name = made-up-voice node.autoconnect = false }", tone, env=of_the_device)
             start_host(host)
             time.sleep(2)
-            steps = start + ["wait:24", "window:Spati", f"dump:{p(name, 'busy')}", "wait:12", "window:Spati", f"dump:{p(name, 'free')}", "wait:30"]
+            # (The whole view too, for the mark in its status bar: before the recording, during it and after.)
+            steps = [f"view:{p(name, 'bar-before')}"] + start + ["wait:24", "window:Spati", f"view:{p(name, 'bar-during')}", f"dump:{p(name, 'busy')}",
+                                                                 "wait:12", "window:Spati", f"view:{p(name, 'bar-after')}", f"dump:{p(name, 'free')}", "wait:30"]
             run(name, steps, script=[lambda m: [("text", "Four.")]], clients=(), settings={"listening": True, "continue_hours": 4},
                 pal_env={"SPATIPAL_TEST_HEARD": pipe}, during=host_records, runtime=its_runtime,
                 environment={"SPATIAND_SIDE": "1", "SPATIAND_REMOTE": "1", "SPATIAND_REMOTE_USE": f"127.0.0.1:{port},sightplain", "SPATIAND_REMOTE_WAIT": "8",
-                             "SPATIAND_LISTEN_WAV": quietly, "PIPEWIRE_PROPS": has_ports})
+                             "SPATIAND_LISTEN_WAV": quietly, "PIPEWIRE_PROPS": has_ports, "SPATIAND_SNAPSHOT_BATTERY": "82"})
         finally:
             stop_host(host)
             for program in sound.values():
@@ -4921,6 +4923,14 @@ def main():
         check(f"michost: what was heard after it withdrew was taken and answered ({turns(name)}, {answers(name)})", turns(name) == ["what is two and two"] and "Four." in answers(name))
         freed = [l for l in r["room"].splitlines() if "the microphone is the assistant's again" in l]
         gone = [l for l in r["room"].splitlines() if "remote: the microphone is no longer being sent" in l]
+        brightest = {}
+        for when in ("before", "during", "after"):
+            # Where the mark is, before the clock and the charge: its ink there, or the sky.
+            where = ["-vf", "crop=22:26:1749:30", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+            seen = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", p(name, f"bar-{when}"), *where], capture_output=True).stdout
+            brightest[when] = max(seen, default=None)
+        check(f"michost: the room's status bar has the microphone's mark while the host's application records, and not before or after ({brightest})",
+              None not in brightest.values() and brightest["during"] > 200 and max(brightest["before"], brightest["after"]) < 180)
         check(f"michost: with the host gone the microphone was let go and the assistant's again ({len(gone)} let go, {len(freed)} freed; stopped {bool(r['context'].get('host_stopped'))})",
               bool(r["context"].get("host_stopped")) and len(gone) == 2 and len(freed) == 2)
 

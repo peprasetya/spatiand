@@ -846,7 +846,8 @@ to a host for its application or to hemera for SpatiPal, never to both.
   `MicJoin`) from all that take it, each by its own events -- nothing is looked at again and
   again --, the same on the Deck, the Beam Pro and the Mac:
   - **Another application** recording from it, unmuted, as the system's own watcher says, from
-    when the assistant first listens:
+    when the room's status bar is first drawn (from when the assistant first listened, until
+    2026-12-28):
     - **Linux** (`spatiand-audio/src/mic_use.rs`): PipeWire's registry and each recording
       stream's own events. In use is a `Stream/Input/Audio` that is running and not muted in the
       system's mixer. Left out: the room's own streams (named Spatiand...), level meters, a filter's
@@ -905,6 +906,13 @@ to a host for its application or to hemera for SpatiPal, never to both.
   in the system's mixer is seen; on the Mac no mute is. The proper way for SpatiMesh, which
   is ours, is for it to say through `spatiand_xr_v1` when a page's microphone track is muted;
   not built.
+- **The room shows it** (2026-12-28): while anybody has the microphone by that one answer, a
+  microphone stands before the clock in the status bar, the symbol of the keyboard's dictation key
+  (`status::with_microphone`, `assist::microphone_in_use`). Nothing in the room had said that a
+  host's application was given it, only SpatiPal's window; the owner: **"make the fix"**. The
+  assistant's own listening is not in the answer and has no mark: its window says so. The bar is one
+  code in the Deck's room, the phone's and the Mac's, and is drawn anew as the answer changes, which
+  wakes the room. The Mac's desktop (2D) mode has no status bar, and so no mark.
 - **Tried**: on Linux with `--example mic-use` against this machine's PipeWire: a recorder
   started (in use), muted with `wpctl` (free), unmuted (in use), ended (free), with the
   room's own stream and a meter ignored. The rig's `micuse` case (`SPATIAND_MIC_USE` stands
@@ -915,7 +923,8 @@ to a host for its application or to hemera for SpatiPal, never to both.
   spatiand-host and a PipeWire of the rig's own, in which a recording begins that is its
   application's): the window says why it does not listen ("not listening -- deepMagpie is using the
   microphone" in its picture), what it hears meanwhile (`SPATIPAL_TEST_HEARD`) is not taken and
-  what it hears after is; the host withdrawing and its link going each give it back.
+  what it hears after is; the host withdrawing and its link going each give it back; and the
+  room's status bar has the mark for as long (`michost`, by its pictures before, during and after).
   The rig's `micmid`: the microphone taken in the middle of a phrase and given back before its
   end -- the start forgotten, what is heard as it comes back let go, what is said before and
   long after taken. A PipeWire of the test's own (a private daemon, which opens no device),

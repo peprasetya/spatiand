@@ -1384,7 +1384,8 @@ pub fn run(
                 compass_shown = crate::compass::shown(&tracker, hmd.as_ref().map(|h| h.info().name.as_str()));
             }
             let low = crate::low_battery::is_low(crate::low_battery::last());
-            scene.sync_status(&mut renderer, &mut text, &status_text, low, compass_shown, ppd)?;
+            let status_shown = crate::status::with_microphone(&status_text, crate::assist::microphone_in_use());
+            scene.sync_status(&mut renderer, &mut text, &status_shown, low, compass_shown, ppd)?;
             // The volume, while a change of it is on show (`crate::volume_shown`): told by the
             // phone's Java side, or the Mac's listeners.
             scene.sync_volume(&mut renderer, &mut text, crate::volume_shown::shown(), ppd)?;

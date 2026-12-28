@@ -1995,8 +1995,8 @@ impl Scene {
 
     /// Rebuild the status bar if its text changed.
     ///
-    /// Called every frame, but the text only changes once a minute or when a window opens, so
-    /// this is a string comparison almost always.
+    /// Called every frame, but the text only changes once a minute, or as something takes the
+    /// microphone or gives it back, so this is a string comparison almost always.
     ///
     /// `low` is whether the battery in it is low and going down (`crate::low_battery::is_low`):
     /// the bar is then drawn warm, in the colour of what went wrong, as well as marked in its

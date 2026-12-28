@@ -1484,7 +1484,7 @@ pub fn run(
     scene.sync_status(
         &mut renderer,
         &mut text,
-        &crate::status::line_with(battery),
+        &crate::status::with_microphone(&crate::status::line_with(battery), crate::assist::microphone_in_use()),
         crate::low_battery::is_low(battery),
         snapshot_compass(),
         ppd,
@@ -3454,7 +3454,9 @@ impl Session {
             }
         }
         let battery = crate::low_battery::look_with(snapshot_battery());
-        room.scene.sync_status(room.renderer, room.text, &crate::status::line_with(battery), crate::low_battery::is_low(battery), snapshot_compass(), ppd)?;
+        let status = crate::status::line_with(battery);
+        let status = crate::status::with_microphone(&status, crate::assist::microphone_in_use());
+        room.scene.sync_status(room.renderer, room.text, &status, crate::low_battery::is_low(battery), snapshot_compass(), ppd)?;
         let head = self.head();
         // No pointer drawn over a room that draws its own (`set_cursor_drawn`), where the ray is
         // on no window, as every room loop leaves it out (`PointerState::room_draws_cursor`).

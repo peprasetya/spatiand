@@ -1,4 +1,5 @@
-//! The persistent status readout: time, battery, and how the session is doing.
+//! The persistent status readout: time, battery, whether something has the microphone, and how
+//! the session is doing.
 //!
 //! Head-locked in the upper right, small, and only to be looked at -- it is not pointed at -- because the two things it carries are the two things you
 //! look up mid-task without wanting to leave what you are doing — what time it is, and whether
@@ -242,6 +243,18 @@ pub fn line_with(battery: Option<Battery>) -> String {
         parts.push(b.label());
     }
     parts.join("  ")
+}
+
+/// The status line as it is shown: with the microphone before it while somebody has it
+/// (`crate::assist::microphone_in_use`), the symbol of the keyboard's dictation key, drawn and not
+/// taken from a font (`spatiand_render::symbols`). Before the clock, because the bar stands by its
+/// right end: the time and the charge stay where they are.
+pub fn with_microphone(line: &str, in_use: bool) -> std::borrow::Cow<'_, str> {
+    if in_use {
+        format!("{}  {line}", spatiand_render::symbols::Symbol::Mic.char()).into()
+    } else {
+        line.into()
+    }
 }
 
 #[cfg(test)]

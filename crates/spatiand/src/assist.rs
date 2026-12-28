@@ -425,8 +425,11 @@ static STOP_EARS: AtomicBool = AtomicBool::new(false);
 /// every platform: the watchers are each system's own (`spatiand_audio::mic_use`, `MicUse.java`),
 /// the rest is here. The assistant's own ears and a recording of the room take nothing from it,
 /// and are not counted.
+///
+/// The room shows it too, by a mark beside the clock ([`microphone_in_use`]).
 static MIC: Mutex<MicJoin> = Mutex::new(MicJoin::new());
-/// Someone has it: read by the assistant's sink, on the capture's thread, for every piece.
+/// Someone has it: read by the assistant's sink, on the capture's thread, for every piece, and by
+/// the status bar.
 static MIC_BUSY: AtomicBool = AtomicBool::new(false);
 /// Who has it changed, and the assistant is yet to be told (on the room's own thread).
 static MIC_CHANGED: AtomicBool = AtomicBool::new(false);
@@ -534,6 +537,24 @@ fn mic_used(source: u64, by: Option<String>) {
         Some(by) => log::info!("assist: {by} is using the microphone: the assistant is not given it"),
         None => log::info!("assist: the microphone is the assistant's again"),
     }
+}
+
+/// **Whether anybody has the microphone, for the mark in the room's status bar**
+/// (`crate::status::with_microphone`): an application on a host above all, which nothing in the
+/// room said (the owner, 2026-12-28: "make the fix"), another application here, the room's
+/// dictation, a page of SpatiMesh's. The assistant's own listening is not in it: its window says so.
+///
+/// Read as the bar is drawn, and set by each one's own events ([`mic_used`], which wakes the room).
+/// Other applications are watched from the first time it is asked, whether or not the assistant
+/// ever listens; not where a test stands in for them, whose times are from when it does.
+pub fn microphone_in_use() -> bool {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("SPATIAND_MIC_USE").is_none() {
+            watch_mic_use();
+        }
+    });
+    MIC_BUSY.load(Ordering::Relaxed)
 }
 
 /// Begin to be told of other applications' use of the microphone, once: by the system's own
@@ -3104,6 +3125,22 @@ mod tests {
             assert_eq!(told_after(&mut join, &[(source, Some(by)), (source, None)]), [Some(Some(by.to_string())), Some(None)], "{by}");
             assert_eq!(join.to_tell(), None, "{by}: nothing more");
         }
+    }
+
+    #[test]
+    fn the_status_bar_marks_the_microphone_while_anybody_has_it_and_is_as_it_was_after() {
+        use crate::status::with_microphone;
+        let bar = |join: &MicJoin| with_microphone("14:05  82%", join.by().is_some()).into_owned();
+        let mut join = MicJoin::new();
+        assert_eq!(bar(&join), "14:05  82%");
+        join.set(HOST, Some("littleOtter".into()));
+        assert_eq!(bar(&join), "\u{1F3A4}  14:05  82%");
+        // Dictation beside it, and the host's application done: still in use.
+        join.set(DICTATION, Some("dictation".into()));
+        join.set(HOST, None);
+        assert_eq!(bar(&join), "\u{1F3A4}  14:05  82%");
+        join.set(DICTATION, None);
+        assert_eq!(bar(&join), "14:05  82%");
     }
 
     #[test]
