@@ -1,0 +1,79 @@
+diff --git a/src/wayland/text_input/text_input_handle.rs b/src/wayland/text_input/text_input_handle.rs
+index f0e8f026..68c4aaba 100644
+--- a/src/wayland/text_input/text_input_handle.rs
++++ b/src/wayland/text_input/text_input_handle.rs
+@@ -24,6 +24,12 @@ pub(crate) struct TextInput {
+ }
+ 
+ impl TextInput {
++    fn set_content_type(&mut self, text_input: &ZwpTextInputV3, content_type: Option<(ContentHint, ContentPurpose)>) {
++        if let Some(instance) = self.instances.iter_mut().find(|instance| instance.instance == *text_input) {
++            instance.content_type = content_type;
++        }
++    }
++
+     fn with_focused_client_all_text_inputs<F>(&mut self, mut f: F)
+     where
+         F: FnMut(&ZwpTextInputV3, &WlSurface, u32),
+@@ -78,6 +84,7 @@ impl TextInputHandle {
+             instance: instance.clone(),
+             serial: 0,
+             pending_state: Default::default(),
++            content_type: None,
+         });
+     }
+ 
+@@ -180,6 +187,17 @@ impl TextInputHandle {
+         });
+     }
+ 
++    /// What the active text input of the currently focused surface says it takes: its hint and
++    /// purpose as last committed since it was enabled. `None` with no active text input, or one that
++    /// said nothing. (Spatiand, PATCHES.md 0009.)
++    pub fn active_content_type(&self) -> Option<(ContentHint, ContentPurpose)> {
++        let mut inner = self.inner.lock().unwrap();
++        let mut active = None;
++        inner.with_active_text_input(|ti, _, _| active = Some(ti.id()));
++        let active = active?;
++        inner.instances.iter().find(|instance| instance.instance.id() == active)?.content_type
++    }
++
+     /// Call the callback with the serial of the active text_input or with the passed
+     /// `default` one when empty.
+     pub(crate) fn active_text_input_serial_or_default<F>(&self, default: u32, mut callback: F)
+@@ -288,6 +306,7 @@ where
+             zwp_text_input_v3::Request::Commit => {
+                 let mut new_state = mem::take(pending_state);
+                 let _ = pending_state;
++                let content_type = new_state.content_type;
+                 let active_text_input_id = &mut guard.active_text_input_id;
+ 
+                 if active_text_input_id.is_some() && *active_text_input_id != Some(resource.id()) {
+@@ -298,6 +317,8 @@ where
+                 match new_state.enable {
+                     Some(true) => {
+                         *active_text_input_id = Some(resource.id());
++                        // Enabling resets what was said before (Spatiand, PATCHES.md 0009).
++                        guard.set_content_type(resource, content_type);
+                         // Drop the guard before calling to other subsystem.
+                         drop(guard);
+                         data.input_method_handle.activate_input_method(state, &focus);
+@@ -315,6 +336,9 @@ where
+                             return;
+                         }
+ 
++                        if content_type.is_some() {
++                            guard.set_content_type(resource, content_type);
++                        }
+                         // Drop the guard before calling to other subsystems later on.
+                         drop(guard);
+                     }
+@@ -385,6 +409,8 @@ struct Instance {
+     instance: ZwpTextInputV3,
+     serial: u32,
+     pending_state: TextInputState,
++    /// As last committed since it was enabled (Spatiand, PATCHES.md 0009).
++    content_type: Option<(ContentHint, ContentPurpose)>,
+ }
+ 
+ #[derive(Debug, Default)]

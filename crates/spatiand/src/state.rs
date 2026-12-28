@@ -3766,6 +3766,8 @@ mod client_tests {
     //! own and clients of it (`away_tests`' room and client).
     use super::away_tests::{room, shown_window, turn, Client, Room, Seen};
     use wayland_client::protocol::{wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_seat, wl_surface};
+    use spatiand_voice::Field;
+    use wayland_protocols::wp::text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3};
     use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base};
 
     /// A surface with an xdg surface and no role yet.
@@ -3823,6 +3825,63 @@ mod client_tests {
             }
             let _ = client.queue.dispatch_pending(&mut client.seen);
         }
+    }
+
+    wayland_client::delegate_noop!(Seen: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
+    wayland_client::delegate_noop!(Seen: ignore zwp_text_input_v3::ZwpTextInputV3);
+
+    #[test]
+    fn the_room_knows_what_the_field_with_the_keyboard_takes() {
+        use zwp_text_input_v3::{ContentHint as Hint, ContentPurpose as Purpose};
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        room.state.focus_window(&window);
+        turn(&mut room, &mut client);
+        let qh = client.queue.handle();
+        let seat: wl_seat::WlSeat = client.bind("wl_seat", 7);
+        let manager: zwp_text_input_manager_v3::ZwpTextInputManagerV3 = client.bind("zwp_text_input_manager_v3", 1);
+        let input = manager.get_text_input(&seat, &qh, ());
+        turn(&mut room, &mut client);
+        let mut takes = |client: &mut Client| {
+            turn(&mut room, client);
+            crate::dictate::field_of(&room.state, false)
+        };
+        assert_eq!(takes(&mut client), Field::Text, "no field in use");
+        // As SpatiMesh says it of a password's field, in one commit with the enabling.
+        let enable = |hint: Hint, purpose: Purpose| {
+            input.enable();
+            input.set_content_type(hint, purpose);
+        };
+        enable(Hint::None, Purpose::Password);
+        assert_eq!(takes(&mut client), Field::Text, "not said until it is committed");
+        input.commit();
+        assert_eq!(takes(&mut client), Field::Secret);
+        // More said of the same field is said of a secret one still.
+        input.set_cursor_rectangle(1, 2, 3, 4);
+        input.commit();
+        assert_eq!(takes(&mut client), Field::Secret);
+        // The next field, which says nothing; one for a number; a password shown by its eye.
+        input.disable();
+        input.commit();
+        assert_eq!(takes(&mut client), Field::Text);
+        input.enable();
+        input.commit();
+        assert_eq!(takes(&mut client), Field::Text, "what was said of the field before is not this one's");
+        input.set_content_type(Hint::None, Purpose::Number);
+        input.commit();
+        assert_eq!(takes(&mut client), Field::Numbers);
+        input.set_content_type(Hint::HiddenText | Hint::SensitiveData, Purpose::Normal);
+        input.commit();
+        assert_eq!(takes(&mut client), Field::Secret);
+        // A field of the room's own has the keys: whatever the window behind it says.
+        assert_eq!(crate::dictate::field_of(&room.state, true), Field::Text);
+        // Another window in front, whose program has no text input.
+        let mut other = Client::new(&mut room);
+        let (_s, _x, _t, front) = shown_window(&mut room, &mut other, 6);
+        room.state.focus_window(&front);
+        turn(&mut room, &mut other);
+        assert_eq!(crate::dictate::field_of(&room.state, false), Field::Text);
     }
 
     #[test]

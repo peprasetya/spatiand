@@ -255,9 +255,144 @@ fn lower_shouted(w: &str) -> String {
     }
 }
 
+/// What Whisper puts between the numbers of a code, and after it.
+fn between(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | '\'' | '"' | '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{2018}'..='\u{201E}' | '\u{2026}')
+}
+
+/// **A code said, as its digits alone**, for a field that takes a PIN or a one-time code: "1, 2, 3, 4,
+/// 5, 6.", "123 456", "123-456", "one two three", "nol delapan satu", "double three" are `123456`
+/// and so on. `None` where anything else was said, which is left as it was heard -- tens and hundreds
+/// in words too ("twenty-five"): Whisper writes those as numbers itself, and whether "twenty five" is
+/// 25 or 20 and 5 cannot be told.
+pub fn digits_alone(heard: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut times = 1;
+    for word in heard.split(between).filter(|w| !w.is_empty()) {
+        let word = word.to_lowercase();
+        let digits = match word.as_str() {
+            "zero" | "oh" | "o" | "nol" | "kosong" => "0",
+            "one" | "satu" => "1",
+            "two" | "dua" => "2",
+            "three" | "tiga" => "3",
+            "four" | "empat" => "4",
+            "five" | "lima" => "5",
+            "six" | "enam" => "6",
+            "seven" | "tujuh" => "7",
+            "eight" | "delapan" => "8",
+            "nine" | "sembilan" => "9",
+            "double" | "dobel" if times == 1 => {
+                times = 2;
+                continue;
+            }
+            "triple" | "tripel" if times == 1 => {
+                times = 3;
+                continue;
+            }
+            figures if figures.chars().all(|c| c.is_ascii_digit()) => figures,
+            _ => return None,
+        };
+        // Twice one digit: "double 33" is not known to be 33 or 3333.
+        if times > 1 && digits.len() > 1 {
+            return None;
+        }
+        out.push_str(&digits.repeat(std::mem::replace(&mut times, 1)));
+    }
+    (times == 1 && !out.is_empty()).then_some(out)
+}
+
+/// [`digits_alone`] for a field that takes a number and not a code: a sign or a decimal mark is part of
+/// the number there, and "3.5" typed as 35 would be another. Such a one is `None`: as it was heard.
+pub fn number_alone(heard: &str) -> Option<String> {
+    let text: Vec<char> = heard.trim().chars().collect();
+    let digit = |at: usize| text.get(at).is_some_and(char::is_ascii_digit);
+    if matches!(text.first(), Some('-' | '\u{2012}' | '\u{2013}' | '\u{2212}' | '.' | ',')) && digit(1) {
+        return None;
+    }
+    // The marks with no space beside them: one of a kind several times over separates thousands, or
+    // the digits themselves; the only one, or the last after another kind, only before three digits.
+    let marks: Vec<usize> = (1..text.len()).filter(|&at| matches!(text[at], '.' | ',') && digit(at - 1) && digit(at + 1)).collect();
+    if let Some(&last) = marks.last() {
+        let several = marks.len() > 1 && marks.iter().all(|&at| text[at] == text[last]);
+        let after = text[last + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if !several && after != 3 {
+            return None;
+        }
+    }
+    digits_alone(heard)
+}
+
 #[cfg(test)]
 mod tests {
     use super::for_terminal as t;
+    use super::{digits_alone, number_alone};
+
+    #[test]
+    fn a_code_is_its_digits_alone_however_whisper_writes_it() {
+        for (heard, typed) in [
+            ("1, 2, 3, 4, 5, 6.", "123456"),
+            ("1 2 3 4 5 6", "123456"),
+            ("1-2-3-4-5-6", "123456"),
+            (" 123456. ", "123456"),
+            ("123 456", "123456"),
+            ("123-456.", "123456"),
+            ("123,456", "123456"),
+            ("12 \u{2013} 34\u{2026}", "1234"),
+            ("one two three", "123"),
+            ("One, two, three.", "123"),
+            ("Zero, oh, O, four, five, six, seven, eight, nine!", "000456789"),
+            ("one-two-three", "123"),
+            ("nol kosong satu dua tiga empat", "001234"),
+            ("Lima, enam, tujuh, delapan, sembilan.", "56789"),
+            ("satu 2 three", "123"),
+            ("double three", "33"),
+            ("Double oh seven.", "007"),
+            ("4, triple 7, 1", "47771"),
+            ("dobel lima satu", "551"),
+            ("007", "007"),
+        ] {
+            assert_eq!(digits_alone(heard).as_deref(), Some(typed), "{heard:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_only_a_code_is_left_as_it_was_heard() {
+        for heard in [
+            "",
+            " ",
+            "...",
+            "my code is 123",
+            "one two and three",
+            "satu dua dan tiga",
+            "twenty-five",
+            "dua puluh lima",
+            "sebelas",
+            "25%",
+            "+62 812",
+            "12/34",
+            "1a",
+            "double",
+            "double double three",
+            "triple 34",
+            "someone",
+            // Digits that are not a keyboard's.
+            "\u{0661}\u{0662}\u{0663}",
+            "\u{FF11}\u{FF12}",
+            "Thank you.",
+        ] {
+            assert_eq!(digits_alone(heard), None, "{heard:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_keeps_its_sign_and_its_decimal_mark() {
+        for heard in ["3.5", "3,5", "0.25.", "-12", "\u{2212}12", "1,250.50", "1.250,5", ".5", "minus twelve"] {
+            assert_eq!(number_alone(heard), None, "{heard:?}");
+        }
+        for (heard, typed) in [("1,250,000", "1250000"), ("1.250.000.", "1250000"), ("1,250", "1250"), ("1, 2, 3.", "123"), ("1,2,3", "123"), ("12 500", "12500"), ("tujuh", "7"), ("42.", "42")] {
+            assert_eq!(number_alone(heard).as_deref(), Some(typed), "{heard:?}");
+        }
+    }
 
     #[test]
     fn paths() {

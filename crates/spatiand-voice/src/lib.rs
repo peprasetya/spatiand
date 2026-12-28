@@ -30,7 +30,7 @@ pub mod spoken;
 pub mod unity;
 pub mod words;
 
-pub use context::Description;
+pub use context::{Description, Field};
 pub use dictation::{Dictation, Event, Place};
 pub use hemera::Hemera;
 pub use settings::VoiceSettings;

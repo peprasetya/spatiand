@@ -1259,7 +1259,11 @@ pub fn run(
                                 }
                                 dictation.follow(&runtime.state, false);
                                 if let Some(said) = dictation.tick() {
-                                    log::info!("dictate: typing {said:?}");
+                                    if dictation.in_secret() {
+                                        log::info!("dictate: typing into a secret field");
+                                    } else {
+                                        log::info!("dictate: typing {said:?}");
+                                    }
                                     act_scripted(&mut runtime.state, &windows, &Scripted::Type(crate::dictate::plain_punctuation(&said)), &mut pointer_at);
                                 }
                                 if dictating && !stopped && std::time::Instant::now() >= answered {
@@ -4268,7 +4272,7 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
                     if chars.peek().is_none_or(|&next| us_key(next).is_some() || next.is_control()) {
                         let seat = state.seat.clone();
                         if !crate::typed_text::type_text(&seat, state, &keyless, 300) {
-                            log::warn!("type: {keyless:?} could not all be typed");
+                            log::warn!("type: {} characters could not all be typed", keyless.chars().count());
                         }
                         keyless.clear();
                     }

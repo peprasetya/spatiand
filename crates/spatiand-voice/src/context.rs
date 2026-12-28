@@ -6,6 +6,19 @@
 
 use serde::{Deserialize, Serialize};
 
+/// What the field that has the keyboard takes, as its own program says (a text input's content type).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Field {
+    /// Words -- or it is not known, as of most windows, or there is no field.
+    #[default]
+    Text,
+    /// A number: digits said into it are typed as the digits alone.
+    Numbers,
+    /// A password, a PIN, a code, or whatever else is not to be seen: digits alone too, and nothing
+    /// of what is said into it is kept, logged, shown, or sent to the small model.
+    Secret,
+}
+
 /// A window's account of itself, as JSON on the wire.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -27,6 +40,9 @@ pub struct Description {
     /// The room's own knowledge, not part of what a window says of itself.
     #[serde(skip)]
     pub around: Vec<String>,
+    /// What is typed into there. The room's own knowledge too.
+    #[serde(skip)]
+    pub field: Field,
 }
 
 impl Description {

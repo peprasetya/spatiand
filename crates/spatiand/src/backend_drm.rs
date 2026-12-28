@@ -5501,7 +5501,7 @@ fn type_text(state: &mut Spatiand, shell: &mut Shell, text: &str, time_ms: u32) 
                 let seat = state.seat.clone();
                 let skipped = crate::typed_text::type_text_counted(&seat, state, &text, time_ms);
                 if skipped > 0 {
-                    log::debug!("dictation: {skipped} of {text:?} could not be typed");
+                    log::debug!("dictation: {skipped} of {} characters could not be typed", text.chars().count());
                 }
             }
             crate::assist::Typed::Skipped(_) => {}

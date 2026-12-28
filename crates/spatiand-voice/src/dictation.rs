@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::context::{tail_words, whisper_prompt, Description};
+use crate::context::{tail_words, whisper_prompt, Description, Field};
 use crate::hemera::{Hemera, Message};
 use crate::phrases::{is_hallucination, without_sounds, Cut, Phrases};
 use crate::settings::VoiceSettings;
@@ -31,8 +31,8 @@ pub enum Event {
     Writing,
     /// Text to type. `review`: show it first and let the buddy type it (a terminal's). `place`:
     /// where the focus was as it was said, which is where it is meant for -- it is written a second
-    /// or two later, and the focus may be elsewhere by then.
-    Text { text: String, review: bool, place: Place },
+    /// or two later, and the focus may be elsewhere by then. `field`: what it was said into.
+    Text { text: String, review: bool, place: Place, field: Field },
     /// The whole of a phrase was words Whisper writes for a noise ([`is_hallucination`]: "Thank
     /// you."), which are not typed by themselves; `text` is what to type if they were said.
     Noise { text: String, place: Place },
@@ -180,11 +180,14 @@ impl Dictation {
                     let mine = writer_recent.lock().unwrap().clone();
                     match write(&hemera, &settings, &mut terms, &focus, &mine, &phrase) {
                         Ok(Written::Words { heard, text }) => {
-                            let mut kept = writer_recent.lock().unwrap();
-                            kept.push(heard);
-                            let over = kept.len().saturating_sub(RECENT_KEPT);
-                            kept.drain(..over);
-                            let _ = events_out.send(Event::Text { text, review: focus.is_terminal(), place });
+                            // (What was said into a secret field steers nothing after it.)
+                            if focus.field != Field::Secret {
+                                let mut kept = writer_recent.lock().unwrap();
+                                kept.push(heard);
+                                let over = kept.len().saturating_sub(RECENT_KEPT);
+                                kept.drain(..over);
+                            }
+                            let _ = events_out.send(Event::Text { text, review: focus.is_terminal(), place, field: focus.field });
                         }
                         Ok(Written::Noise(text)) => {
                             let _ = events_out.send(Event::Noise { text, place });
@@ -260,11 +263,32 @@ pub fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus
         let prompt = whisper_prompt(&bare, &chosen.names, &[], "");
         let again = hemera.transcribe_words(&settings.transcription_model, phrase, RATE, settings.whisper_language(), &prompt)?;
         // (Never what was said: a log is kept, and read by others than the buddy.)
-        log::info!("dictation: a phrase of {} words was in the prompt already; asked again without it, {}", words_of(&heard.text).len(), if again.text == heard.text { "it is the same" } else { "it is another" });
+        if focus.field != Field::Secret {
+            log::info!("dictation: a phrase of {} words was in the prompt already; asked again without it, {}", words_of(&heard.text).len(), if again.text == heard.text { "it is the same" } else { "it is another" });
+        }
         heard = again;
     }
     // A cough or a noise written down as a word ("*ahem*", "[music]") is not typed, nor kept.
     let text = without_sounds(&heard.text);
+    // A number, for a field that takes one: its digits alone, which nothing is to put right.
+    let digits = match focus.field {
+        Field::Text => None,
+        Field::Numbers => spoken::number_alone(&text),
+        Field::Secret => spoken::digits_alone(&text),
+    };
+    if let Some(digits) = digits {
+        return Ok(Written::Words { heard: text, text: digits });
+    }
+    if focus.field == Field::Secret {
+        // Dropped with nothing said of it, or typed as dictation types -- by what is on this device
+        // alone: no model is asked, no name counted as said, and no word of it logged.
+        if is_hallucination(&text) {
+            return Ok(Written::Nothing);
+        }
+        let heard = crate::words::put_right(&text, &heard.words, &chosen.lists).text;
+        let text = if focus.is_terminal() { spoken::for_terminal(&heard) } else { heard.clone() };
+        return Ok(Written::Words { heard, text });
+    }
     if is_hallucination(&text) {
         let said = if focus.is_terminal() { spoken::for_terminal(&text) } else { text.trim().to_string() };
         return Ok(if words_of(&said).is_empty() { Written::Nothing } else { Written::Noise(said) });

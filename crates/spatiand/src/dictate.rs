@@ -10,7 +10,9 @@
 use std::time::{Duration, Instant};
 
 use spatiand_shell::keyboard::Dictating;
-use spatiand_voice::{Description, Place, VoiceSettings};
+use spatiand_voice::{Description, Field, Place, VoiceSettings};
+
+use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{ContentHint, ContentPurpose};
 
 use crate::listen::Microphone;
 
@@ -47,7 +49,7 @@ pub struct Dictation {
 }
 
 /// Where dictation types: the window with the keyboard, or a field of the room's own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Here {
     /// A field of the room's own is asking for text (`Shell::wants_text`): it has the keys, whatever
     /// window is behind it.
@@ -57,6 +59,17 @@ struct Here {
     /// being dictated: what was said before is not typed by itself when it is back, however much
     /// later that is.
     gone: u32,
+    /// What the field there takes, as the window's program says of it ([`field_of`]).
+    field: Field,
+}
+
+impl Here {
+    /// What was said there is typed there and nowhere else. A window is one such place whichever of its
+    /// fields has the keyboard, but a secret field is one of its own: what is said into it is not
+    /// typed where it would be seen, nor other words into it, unseen.
+    fn place(&self) -> Place {
+        Place::of(&(self.shell, self.window, self.gone, self.field == Field::Secret))
+    }
 }
 
 /// What waits on the card.
@@ -69,7 +82,19 @@ struct Waiting {
     /// The whole of it is words Whisper writes for a noise ("Thank you."): not typed by itself, but
     /// they are said too (the owner, 2026-12-28).
     noise: bool,
+    /// It was said into a secret field: that there are words is shown, not which.
+    secret: bool,
     since: Instant,
+}
+
+/// What goes between what is typed already and `next`, said into a field that takes `field`: a space,
+/// but for the digits of a number said in pieces.
+fn apart(field: Field, next: &str) -> &'static str {
+    if field != Field::Text && next.chars().all(|c| c.is_ascii_digit()) {
+        ""
+    } else {
+        " "
+    }
 }
 
 /// How long what was said to another window, or may be only a noise, is offered. (A terminal's waits
@@ -121,15 +146,16 @@ impl Dictation {
             let folder = spatiand_sync::default_folders().0;
             let _ = std::thread::Builder::new().name("glossary-titles".into()).spawn(move || spatiand_voice::glossary::gather_titles(&folder, &windows));
         }
-        self.start_or_stop(focus.clone(), Here { shell, window, ..self.here });
+        self.start_or_stop(focus.clone(), Here { shell, window, field: field_of(state, shell), ..self.here });
         self.asking = answer.filter(|_| self.running.is_some()).map(|rx| (focus, rx, Instant::now()));
     }
 
-    /// Follow the focus, before every [`Dictation::tick`]: the last phrase is still being written
+    /// Follow the focus, before every [`Dictation::tick`], from window to window and to a field of
+    /// another kind: the last phrase is still being written
     /// after the key has stopped it, and is typed only where it was said. While listening the
     /// window's own account of itself is asked for, only when the focus has moved.
     pub fn follow(&mut self, state: &crate::state::Spatiand, shell: bool) {
-        let here = Here { shell, window: state.layout.focused_id(), ..self.here };
+        let here = Here { shell, window: state.layout.focused_id(), field: field_of(state, shell), ..self.here };
         if here == self.here {
             return;
         }
@@ -139,7 +165,7 @@ impl Dictation {
             return;
         }
         let (focus, window, answer) = if shell { (Description::default(), here.window, None) } else { focus_of(state, true) };
-        self.now_at(focus.clone(), Here { shell, window, ..self.here });
+        self.now_at(focus.clone(), Here { shell, window, ..here });
         self.asking = answer.map(|rx| (focus, rx, Instant::now()));
     }
 
@@ -213,7 +239,7 @@ impl Dictation {
         self.start_or_stop(focus, Here { shell: false, window, ..self.here });
     }
 
-    fn start_or_stop(&mut self, focus: Description, here: Here) {
+    fn start_or_stop(&mut self, mut focus: Description, here: Here) {
         if let Some(running) = &mut self.running {
             if running.microphone.take().is_some() {
                 running.voice.stop();
@@ -229,7 +255,8 @@ impl Dictation {
             return;
         }
         log::info!("dictation: listening for {} ({}, {:?})", focus.app, focus.kind, focus.title);
-        let voice = spatiand_voice::Dictation::start(settings, focus, Place::of(&here), self.recent.clone());
+        focus.field = here.field;
+        let voice = spatiand_voice::Dictation::start(settings, focus, here.place(), self.recent.clone());
         let feeder = voice.feeder();
         match Microphone::open(spatiand_voice::RATE, Box::new(move |samples: &[i16]| feeder.feed(samples))) {
             Ok(microphone) => {
@@ -259,9 +286,15 @@ impl Dictation {
         if here != self.here {
             self.here = here;
             self.typed = false;
-            if let Some(running) = &self.running {
-                running.voice.set_focus(focus, Place::of(&here));
-            }
+            self.tell(focus);
+        }
+    }
+
+    /// What the next phrase is said into, told to what writes it.
+    fn tell(&self, mut focus: Description) {
+        focus.field = self.here.field;
+        if let Some(running) = &self.running {
+            running.voice.set_focus(focus, self.here.place());
         }
     }
 
@@ -269,9 +302,7 @@ impl Dictation {
     #[cfg(not(target_os = "android"))]
     fn refresh_focus(&mut self, focus: Description) {
         self.look_for_corrections(&focus.text);
-        if let Some(running) = &self.running {
-            running.voice.set_focus(focus, Place::of(&self.here));
-        }
+        self.tell(focus);
     }
 
     /// Dictation typed `text` into the window it is in.
@@ -339,7 +370,7 @@ impl Dictation {
                     let told = told(basic, &json);
                     // And shows what the buddy has put right in what was typed there before.
                     self.look_for_corrections(&told.text);
-                    if let Some(running) = &self.running {
+                    if self.running.is_some() {
                         log::info!(
                             "dictation: {} says it is {:?} ({} words of vocabulary, {} commands)",
                             told.app,
@@ -347,7 +378,7 @@ impl Dictation {
                             told.vocabulary.len(),
                             told.commands.len()
                         );
-                        running.voice.set_focus(told, Place::of(&self.here));
+                        self.tell(told);
                     }
                     self.asking = None;
                 }
@@ -359,7 +390,7 @@ impl Dictation {
         if let Some(said) = self.stopped.take() {
             self.trouble = Some((said.into(), Instant::now()));
         }
-        let here = Place::of(&self.here);
+        let here = self.here.place();
         // Not for ever: what was said to a window left since is soon no longer meant. But for as long
         // as the glasses are off: nobody has seen it offered.
         if !self.glasses_off && self.review.as_ref().is_some_and(|w| !w.terminal && w.since.elapsed() > ELSEWHERE_FOR) {
@@ -373,8 +404,9 @@ impl Dictation {
             match event {
                 spatiand_voice::Event::Level { hearing, .. } => running.hearing = hearing,
                 spatiand_voice::Event::Writing => running.writing += 1,
-                spatiand_voice::Event::Text { text, review, place } => {
+                spatiand_voice::Event::Text { text, review, place, field } => {
                     running.writing = running.writing.saturating_sub(1);
+                    let secret = field == Field::Secret;
                     if review || place != here {
                         if place != here {
                             log::info!("dictation: the focus has moved since it was said: not typed, but offered on the card");
@@ -382,16 +414,21 @@ impl Dictation {
                         // One at a time on the card: the newest is what was just said. But for what
                         // was said to a window since left, all of which it was to have.
                         let before = self.review.take().filter(|w| place != here && !review && w.place == place && !w.terminal && !w.noise);
-                        let text = before.map(|w| format!("{} {text}", w.text)).unwrap_or(text);
-                        self.review = Some(Waiting { text, place, terminal: review, noise: false, since: Instant::now() });
+                        let text = before.map(|w| format!("{}{}{text}", w.text, apart(field, &text))).unwrap_or(text);
+                        self.review = Some(Waiting { text, place, terminal: review, noise: false, secret, since: Instant::now() });
                     } else {
                         // What is said next was said: what came before it was the noise.
                         self.review = self.review.take().filter(|w| !w.noise);
                         if self.typed || !out.is_empty() {
-                            out.push(' ');
+                            out.push_str(apart(field, &text));
                         }
                         out.push_str(&text);
-                        typed_now.push(text);
+                        // Not kept to be learnt from, what is not to be seen.
+                        if secret {
+                            log::info!("dictation: typed into a secret field");
+                        } else {
+                            typed_now.push(text);
+                        }
                     }
                 }
                 spatiand_voice::Event::Noise { text, place } => {
@@ -400,7 +437,7 @@ impl Dictation {
                     let offered = self.review.as_ref().is_none_or(|w| w.noise);
                     log::info!("dictation: a phrase that is more often a noise: not typed{}", if offered { ", but offered on the card" } else { "" });
                     if offered {
-                        self.review = Some(Waiting { text, place, terminal: false, noise: true, since: Instant::now() });
+                        self.review = Some(Waiting { text, place, terminal: false, noise: true, secret: false, since: Instant::now() });
                     }
                 }
                 spatiand_voice::Event::Nothing => running.writing = running.writing.saturating_sub(1),
@@ -427,6 +464,12 @@ impl Dictation {
         Some(out)
     }
 
+    /// Whether what is typed now goes into a secret field: for whoever would log it.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub fn in_secret(&self) -> bool {
+        self.here.field == Field::Secret
+    }
+
     /// The mic key's look.
     pub fn look(&self) -> Dictating {
         match &self.running {
@@ -445,13 +488,17 @@ impl Dictation {
         let dictation = if self.look() == Dictating::Listening { "Dictation (listening)" } else { "Dictation" };
         if let Some(waiting) = &self.review {
             // What pressing it does, as things are now: it is typed where the focus is.
-            let asked = match (waiting.place == Place::of(&self.here), waiting.terminal) {
+            let said_here = waiting.place == self.here.place();
+            let asked = match (said_here, waiting.terminal) {
                 _ if waiting.noise => "may be only noise: type it here?",
                 (true, true) => "type into the terminal?",
                 (true, false) => "type it here?",
+                _ if waiting.secret => "said into a private field: type it here?",
+                _ if waiting.place == (Here { field: Field::Text, ..self.here }).place() => "said to another field: type it here?",
                 (false, _) => "said to another window: type it here?",
             };
-            return format!("{dictation} \u{2014} {asked}\n{}", waiting.text);
+            let words = if waiting.secret { "\u{2022}".repeat(waiting.text.chars().count()) } else { waiting.text.clone() };
+            return format!("{dictation} \u{2014} {asked}\n{words}");
         }
         if let Some((why, at)) = &self.trouble {
             if at.elapsed() < TROUBLE_FOR {
@@ -475,10 +522,12 @@ impl Dictation {
     /// The card was pressed: the text waiting there, to be typed where the focus is.
     pub fn take_review(&mut self) -> Option<String> {
         let waiting = self.review.take()?;
-        self.note_typed(&waiting.text);
+        if !waiting.secret {
+            self.note_typed(&waiting.text);
+        }
         // A phrase like the others where it was said, only later: with a space before it, if it is
         // not the first there, and one before the next.
-        if waiting.noise && waiting.place == Place::of(&self.here) {
+        if waiting.noise && waiting.place == self.here.place() {
             let apart = if std::mem::replace(&mut self.typed, true) { " " } else { "" };
             return Some(format!("{apart}{}", waiting.text));
         }
@@ -564,9 +613,9 @@ pub fn on_a_desktop(asked: std::sync::mpsc::Receiver<Asked>, mut say: impl FnMut
         if let Some(waiting) = dictation.review.take() {
             if waiting.noise {
                 // (Apart from what is typed there already, as a phrase typed by itself is.)
-                let apart = if dictation.typed && waiting.place == Place::of(&dictation.here) { " " } else { "" };
+                let apart = if dictation.typed && waiting.place == dictation.here.place() { " " } else { "" };
                 say(Said::Noise(format!("{apart}{}", waiting.text)));
-            } else if waiting.place == Place::of(&dictation.here) {
+            } else if waiting.place == dictation.here.place() {
                 dictation.note_typed(&waiting.text);
                 say(Said::Review(waiting.text));
             } else {
@@ -670,6 +719,28 @@ fn focus_of(state: &crate::state::Spatiand, ask: bool) -> (Description, Option<u
         }
     }
     (description, Some(id), answer)
+}
+
+/// What the field that has the keyboard takes, as its program says through `zwp_text_input_v3`
+/// (`set_content_type`): SpatiMesh of every field of a page. Asked of the room on its own turns, as the
+/// focus is. A program that has no text input -- the room's own applications, an X11 one, whatever is
+/// behind the room's own client (`crate::remote`) -- says nothing, and it is [`Field::Text`].
+pub(crate) fn field_of(state: &crate::state::Spatiand, shell: bool) -> Field {
+    use smithay::wayland::text_input::TextInputSeat;
+    if shell {
+        return Field::Text;
+    }
+    state.seat.text_input().active_content_type().map_or(Field::Text, |(hint, purpose)| field_for(hint, purpose))
+}
+
+fn field_for(hint: ContentHint, purpose: ContentPurpose) -> Field {
+    match purpose {
+        ContentPurpose::Password | ContentPurpose::Pin => Field::Secret,
+        // A password shown by its eye; and every field of a window that is to remember nothing.
+        _ if hint.intersects(ContentHint::HiddenText | ContentHint::SensitiveData) => Field::Secret,
+        ContentPurpose::Digits | ContentPurpose::Number => Field::Numbers,
+        _ => Field::Text,
+    }
 }
 
 /// A window's own account of itself, over what the room knew of it: what it says wins, what it
@@ -816,6 +887,8 @@ mod heard_tests {
         answers: Arc<Mutex<std::collections::VecDeque<String>>>,
         /// How long each answer takes.
         takes: Duration,
+        /// What was asked: each request's head and body.
+        asked: Arc<Mutex<Vec<String>>>,
     }
 
     impl Whisper {
@@ -858,6 +931,7 @@ mod heard_tests {
                         _ => return,
                     }
                 }
+                self.asked.lock().unwrap().push(String::from_utf8_lossy(&bytes[..head + length]).to_string());
                 bytes.drain(..head + length);
                 let (code, answer) = if said.contains("/audio/transcriptions") {
                     self.phrases.fetch_add(1, Ordering::SeqCst);
@@ -1231,6 +1305,138 @@ mod heard_tests {
         typed.extend(dictation.take_review());
         typed.extend(turns(&mut dictation, 4.0, |_, typed| typed.len() == 1));
         assert_eq!(typed.concat(), "the file is there. Thank you. See you.");
+    }
+
+    /// The lines of this process's log, for as long as it runs.
+    fn log_lines() -> &'static Mutex<Vec<String>> {
+        static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        struct Kept;
+        impl log::Log for Kept {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                LINES.lock().unwrap().push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            log::set_logger(&Kept).expect("no other test of this program has a log of its own");
+            log::set_max_level(log::LevelFilter::Debug);
+        });
+        &LINES
+    }
+
+    /// Dictation into window 1, whose field takes `field`.
+    fn into_a_field(field: Field, app: &str) -> Dictation {
+        let mut dictation = Dictation::default();
+        dictation.here.field = field;
+        dictation.toggle(into(app), Some(1));
+        dictation
+    }
+
+    #[test]
+    fn numbers_said_into_a_secret_field_are_its_digits_alone_and_nothing_of_them_is_kept() {
+        let lines = log_lines();
+        let whisper = Whisper::new(&["9, 1, 2, 3, 4, 5, 6.", "tujuh delapan sembilan nol tujuh delapan sembilan", "xylophone Zorbimund", "Thank you.", "and a word more"], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 5);
+        let mut dictation = into_a_field(Field::Secret, "a page");
+        let typed = turns(&mut dictation, 16.0, |_, typed| typed.len() == 3);
+        // The second run of digits goes on where the first ended.
+        assert_eq!(typed, ["9123456", "7890789", " xylophone Zorbimund"]);
+        // What is more often a noise is dropped there, and nothing is offered.
+        turns(&mut dictation, 8.0, |_, _| whisper.heard() == 4);
+        turns(&mut dictation, 0.3, |_, _| false);
+        assert!(dictation.review.is_none(), "{}", dictation.notice());
+        // Into another field: a phrase like any, with nothing of the ones before in its prompt.
+        dictation.now_at(into("a page"), Here { field: Field::Text, ..dictation.here });
+        assert_eq!(turns(&mut dictation, 8.0, |_, typed| typed.len() == 1), ["and a word more"]);
+        let recent = dictation.running.as_ref().unwrap().voice.recent();
+        assert_eq!(recent, ["and a word more"]);
+        let kept: Vec<&str> = dictation.typed_there.iter().flat_map(|(_, typed)| typed.iter().map(|t| t.text.as_str())).collect();
+        assert_eq!(kept, ["and a word more"]);
+        let asked = whisper.asked.lock().unwrap().clone();
+        assert!(asked.iter().all(|a| a.contains("/audio/transcriptions")), "a model was asked about it");
+        let logged = lines.lock().unwrap().join("\n");
+        assert!(logged.contains("dictation: typed into a secret field"), "{logged}");
+        for word in ["9123456", "9, 1, 2, 3", "7890789", "tujuh", "xylophone", "Zorbimund"] {
+            assert!(!asked.iter().any(|a| a.contains(word)), "{word:?} went into a prompt");
+            assert!(!logged.contains(word), "{word:?} is in the log:\n{logged}");
+        }
+    }
+
+    #[test]
+    fn a_secret_that_waits_on_the_card_is_not_shown_there() {
+        let lines = log_lines();
+        let whisper = Whisper::new(&["4 0 7 7, 3 0 9 5"], Duration::from_millis(600));
+        let _one = made_up(&whisper.address, 1);
+        let mut dictation = into_a_field(Field::Secret, "a page");
+        turns(&mut dictation, 6.0, |_, _| whisper.heard() == 1);
+        // The field is left while it is written, for another of the same window: never typed there.
+        dictation.now_at(into("a page"), Here { field: Field::Text, ..dictation.here });
+        assert_eq!(turns(&mut dictation, 3.0, |d, _| d.review.is_some()), Vec::<String>::new());
+        let card = dictation.notice();
+        assert!(card.ends_with(&format!("\n{}", "\u{2022}".repeat(8))) && card.contains("private field") && to_be_typed(&card), "{card}");
+        assert!(card.contains("listening"), "{card}");
+        assert_eq!(dictation.take_review().as_deref(), Some("40773095"));
+        assert!(dictation.typed_there.is_none(), "kept to be learnt from");
+        // (The log has the lines of every test that runs meanwhile: a number long enough to be this one.)
+        let logged = lines.lock().unwrap().iter().filter(|l| l.contains("40773095")).cloned().collect::<Vec<_>>();
+        assert_eq!(logged, Vec::<String>::new());
+    }
+
+    #[test]
+    fn words_said_to_a_field_that_is_seen_are_not_typed_into_a_secret_one() {
+        let whisper = Whisper::new(&["my name is Budi"], Duration::from_millis(600));
+        let _one = made_up(&whisper.address, 1);
+        let mut dictation = into_a_field(Field::Text, "a page");
+        turns(&mut dictation, 6.0, |_, _| whisper.heard() == 1);
+        dictation.now_at(into("a page"), Here { field: Field::Secret, ..dictation.here });
+        assert_eq!(turns(&mut dictation, 3.0, |d, _| d.review.is_some()), Vec::<String>::new());
+        assert!(dictation.notice().contains("another field") && dictation.notice().ends_with("\nmy name is Budi"), "{}", dictation.notice());
+    }
+
+    #[test]
+    fn a_terminals_secret_waits_there_unseen_and_no_model_is_asked_about_it() {
+        let whisper = Whisper::new(&["open sesame"], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 1);
+        let mut dictation = Dictation::default();
+        dictation.here.field = Field::Secret;
+        dictation.toggle(Description { kind: "terminal".into(), ..into("spatiquill") }, Some(1));
+        turns(&mut dictation, 6.0, |d, _| d.review.is_some());
+        assert!(dictation.notice().ends_with(&format!("?\n{}", "\u{2022}".repeat(11))), "{}", dictation.notice());
+        assert_eq!(whisper.asked.lock().unwrap().len(), 1);
+        assert_eq!(dictation.take_review().as_deref(), Some("open sesame"));
+    }
+
+    #[test]
+    fn numbers_said_into_a_plain_number_field_are_digits_and_kept_as_any_phrase() {
+        let whisper = Whisper::new(&["One, two.", "3 4.", "Thank you."], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 3);
+        let mut dictation = into_a_field(Field::Numbers, "a form");
+        let typed = turns(&mut dictation, 10.0, |_, typed| typed.len() == 2);
+        assert_eq!(typed, ["12", "34"]);
+        assert_eq!(dictation.running.as_ref().unwrap().voice.recent(), ["One, two.", "3 4."]);
+        assert_eq!(dictation.typed_there.as_ref().unwrap().1.len(), 2);
+        turns(&mut dictation, 6.0, |d, _| d.review.is_some());
+        assert!(dictation.notice().ends_with("\nThank you."), "{}", dictation.notice());
+    }
+
+    #[test]
+    fn a_field_is_secret_by_what_its_program_says_of_it() {
+        use ContentHint as Hint;
+        use ContentPurpose as Purpose;
+        for purpose in [Purpose::Password, Purpose::Pin] {
+            assert_eq!(field_for(Hint::None, purpose), Field::Secret);
+        }
+        for hint in [Hint::HiddenText, Hint::SensitiveData, Hint::SensitiveData | Hint::Spellcheck] {
+            assert_eq!(field_for(hint, Purpose::Normal), Field::Secret);
+            assert_eq!(field_for(hint, Purpose::Digits), Field::Secret);
+        }
+        assert_eq!(field_for(Hint::Spellcheck, Purpose::Number), Field::Numbers);
+        assert_eq!(field_for(Hint::None, Purpose::Digits), Field::Numbers);
+        assert_eq!(field_for(Hint::Spellcheck, Purpose::Email), Field::Text);
     }
 
     #[test]

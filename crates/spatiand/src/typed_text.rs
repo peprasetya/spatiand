@@ -210,7 +210,7 @@ pub fn type_text_counted<D: SeatHandler + 'static>(seat: &Seat<D>, data: &mut D,
         });
         typing.base = spare_keys(&keymap);
         if typing.base.is_none() {
-            log::warn!("typed text: the room's keymap has no keys to spare; {text:?} is not typed");
+            log::warn!("typed text: the room's keymap has no keys to spare; {} characters are not typed", text.chars().count());
         }
     }
     let Some(spare) = typing.base.as_ref().map(|base| base.keys.len()) else { return all };
@@ -241,7 +241,7 @@ pub fn type_text_counted<D: SeatHandler + 'static>(seat: &Seat<D>, data: &mut D,
         if changed {
             let keymap = keymap_with(typing.base.as_ref().unwrap(), &typing.meaning);
             if let Err(e) = keyboard.set_keymap_from_string(data, keymap) {
-                log::warn!("typed text: the keymap with {piece:?} in it was refused: {e}");
+                log::warn!("typed text: the keymap with {} characters more in it was refused: {e}", piece.len());
                 typing.meaning.clear();
                 return all;
             }

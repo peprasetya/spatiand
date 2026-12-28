@@ -990,6 +990,21 @@ leaves it holding memory until it is stopped (`POST /hemera/api/models/stop {"na
   another window -- keep it. On the Deck's desktop a notification that goes by itself after as long.
   Not on the Mac's desktop, whose app has no card for it (it is dropped, as before). SpatiPal's ears
   are as they were.
+- **Into a password's field, a PIN's or a one-time code's, numbers arrive as their digits alone**
+  (the owner: "I want to keep saying, especially for PIN or two-step verification, TOTP"): "1, 2, 3, 4,
+  5, 6.", "123-456", "one two three", "nol delapan satu", "double three" (`spoken::digits_alone`; tens
+  in words, "twenty-five", are not taken), a code said in pieces with no space between them. Anything
+  else is typed as anywhere. **Nothing said there is kept**: not in the log, the next phrase's prompt or
+  the glossary, and no model is asked about it; on the card, if the focus has moved, it is dots ("said
+  into a private field: type it here?"). The field is one place of its own: what was said into it is
+  not typed into the page's next one, nor the other way. The room knows by `zwp_text_input_v3`'s
+  content type (`dictate::field_of`: purpose `password` or `pin`, hint `hidden_text` or
+  `sensitive_data`), which SpatiMesh says of every field of a page -- of every one in an Incognito
+  window `sensitive_data`, so nothing said there is kept either. A field for a number (`number`,
+  `digits`) has the digits alone too, but for a sign or a decimal mark ("3.5"), and is otherwise like
+  any. A code's field that a page makes of ordinary text (`inputmode=numeric`) says nothing of it. The room's own
+  applications have no text input, so SpatiKey's fields are not known; nor are those of a Mac's, a
+  phone's or a host's windows, nor on the desktops with no room.
 - **No room on show, no microphone**: the glasses unplugged, or giving no picture, dictation stops
   (`Dictation::no_room`, said by each room loop on every turn it draws no room), and is not started
   again by itself.
