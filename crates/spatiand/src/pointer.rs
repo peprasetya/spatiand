@@ -1927,6 +1927,45 @@ impl PointerState {
         self.drag.is_some()
     }
 
+    /// What a controller layout did with the mouse this frame, delivered to the window in front: a
+    /// game's camera by relative motion, and clicks and the wheel wherever that cursor is. Every
+    /// room loop's, once a frame while no menu is open.
+    ///
+    /// **Or to the room**, which is in front of the buddy with nothing else focused and has no quad
+    /// to be found among the windows: a layout's clicks and wheel went nowhere, so a trigger set to
+    /// click did nothing in it -- on the Deck until it was put right there, and on the phone and
+    /// the Mac until this was one. Delivered where the pointer already is, since the room's pointer
+    /// is the buddy's own; the layout's mouse *movement* is not -- it would throw that pointer to a
+    /// cursor of the layout's own.
+    ///
+    /// **With neither, a button that comes up still does**: the last window closed with a trigger
+    /// that clicks held, and the button stayed down, the pointer kept for a window that was gone.
+    pub fn layout_mouse(&mut self, state: &mut Spatiand, delivery: &crate::controls::Delivery, windows: &[WindowQuad], time_ms: u32) {
+        if delivery.motion == (0, 0) && delivery.mouse_buttons.is_empty() && delivery.wheel == (0, 0) {
+            return;
+        }
+        let to_window = if let Some(quad) = windows.iter().find(|w| w.focused) {
+            let surface = quad.surface.clone();
+            let size = (quad.pixels.0 as f64, quad.pixels.1 as f64);
+            let origin = (quad.origin.0 as f64, quad.origin.1 as f64);
+            self.nudge(state, &surface, origin, size, delivery.motion.0 as f64, delivery.motion.1 as f64, time_ms);
+            true
+        } else {
+            room_window(state).is_some_and(|room| {
+                state.layout.is_focused(&room) || !state.space.elements().any(|w| state.layout.is_focused(w))
+            })
+        };
+        for (code, pressed) in &delivery.mouse_buttons {
+            if to_window || !pressed {
+                self.button(state, *code, *pressed, time_ms);
+            }
+        }
+        if to_window {
+            // Fifteen units a notch, as libinput reports a wheel.
+            self.scroll(state, delivery.wheel.0 as f64 * 15.0, -(delivery.wheel.1 as f64) * 15.0, time_ms);
+        }
+    }
+
     /// Move a controller layout's mouse, inside the window in front of the buddy.
     ///
     /// Two things at once, because games read one and everything else reads the other. The
@@ -2000,6 +2039,45 @@ impl PointerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A layout's trigger that clicks, in an application that is the room itself and so is no
+    /// window: every loop's, though only the Deck's had it.
+    #[test]
+    fn a_layouts_click_reaches_the_room_and_comes_up_whatever_has_gone() {
+        use crate::controls::Delivery;
+        use crate::state::away_tests::{room, shown_window, turn, Client};
+        use spatiand_proto::client::{spatiand_xr_surface_v1::Layer, spatiand_xr_v1::SpatiandXrV1};
+        let click = |down| Delivery { mouse_buttons: vec![(BTN_LEFT, down)], ..Default::default() };
+        let mut room = room();
+        let pressed = |room: &crate::state::away_tests::Room| room.state.seat.get_pointer().unwrap().is_grabbed();
+        let mut pointers = PointerState::default();
+
+        // Nothing there at all: nothing is pressed.
+        pointers.layout_mouse(&mut room.state, &click(true), &[], 1);
+        assert!(!pressed(&room));
+
+        let mut client = Client::new(&mut room);
+        let (surface, _xdg, toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let xr: SpatiandXrV1 = client.bind("spatiand_xr_v1", 13);
+        let object = xr.get_xr_surface(&surface, &client.queue.handle(), ());
+        object.set_layer(Layer::Projection);
+        client.draw(&surface);
+        turn(&mut room, &mut client);
+        assert_eq!(room_window(&room.state).as_ref(), Some(&window), "it is the room");
+        pointers.layout_mouse(&mut room.state, &click(true), &[], 2);
+        assert!(pressed(&room), "the click went nowhere");
+        pointers.layout_mouse(&mut room.state, &click(false), &[], 3);
+        assert!(!pressed(&room));
+
+        // Closed with the trigger held, and then let go of with nothing left to be in front.
+        pointers.layout_mouse(&mut room.state, &click(true), &[], 4);
+        toplevel.destroy();
+        turn(&mut room, &mut client);
+        assert_eq!(room_window(&room.state), None);
+        assert!(pressed(&room));
+        pointers.layout_mouse(&mut room.state, &click(false), &[], 5);
+        assert!(!pressed(&room), "the button stayed down");
+    }
 
     // A symmetric 40-by-25 degree eye, left half of a side-by-side surface 3840 by 1080.
     const FOV: [f32; 4] = [-0.349_066, 0.349_066, 0.218_166, -0.218_166];

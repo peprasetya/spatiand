@@ -3206,60 +3206,9 @@ pub fn run(
                     }
                 }
 
-                // What the layout does with the mouse, delivered to the window in front: a game's
-                // camera by relative motion, and clicks and the wheel wherever that cursor is.
-                if !shell.menu_is_open()
-                    && (delivery.motion != (0, 0)
-                        || !delivery.mouse_buttons.is_empty()
-                        || delivery.wheel != (0, 0))
-                {
-                    if let Some(quad) = windows.iter().find(|w| w.focused) {
-                        let surface = quad.surface.clone();
-                        let size = (quad.pixels.0 as f64, quad.pixels.1 as f64);
-                        let origin = (quad.origin.0 as f64, quad.origin.1 as f64);
-                        pointers.nudge(
-                            &mut runtime.state,
-                            &surface,
-                            origin,
-                            size,
-                            delivery.motion.0 as f64,
-                            delivery.motion.1 as f64,
-                            time_ms,
-                        );
-                        for (code, pressed) in &delivery.mouse_buttons {
-                            pointers.button(&mut runtime.state, *code, *pressed, time_ms);
-                        }
-                        // Fifteen units a notch, as libinput reports a wheel.
-                        pointers.scroll(
-                            &mut runtime.state,
-                            delivery.wheel.0 as f64 * 15.0,
-                            -(delivery.wheel.1 as f64) * 15.0,
-                            time_ms,
-                        );
-                    } else if crate::pointer::room_window(&runtime.state).is_some_and(|room| {
-                        runtime.state.layout.is_focused(&room)
-                            || !runtime
-                                .state
-                                .space
-                                .elements()
-                                .any(|w| runtime.state.layout.is_focused(w))
-                    }) {
-                        // The room, which is in front of the buddy with nothing else focused
-                        // and has no quad to be found among the windows: a layout's clicks and
-                        // wheel went nowhere, so a trigger set to click did nothing in it.
-                        // Delivered where the pointer already is, since the room's pointer is
-                        // the buddy's own; the layout's mouse *movement* is not -- it would
-                        // throw that pointer to a cursor of the layout's own.
-                        for (code, pressed) in &delivery.mouse_buttons {
-                            pointers.button(&mut runtime.state, *code, *pressed, time_ms);
-                        }
-                        pointers.scroll(
-                            &mut runtime.state,
-                            delivery.wheel.0 as f64 * 15.0,
-                            -(delivery.wheel.1 as f64) * 15.0,
-                            time_ms,
-                        );
-                    }
+                // What the layout does with the mouse (`PointerState::layout_mouse`, every room loop's).
+                if !shell.menu_is_open() {
+                    pointers.layout_mouse(&mut runtime.state, &delivery, &windows, time_ms);
                 }
 
                 // What the mouse's other buttons and its wheel did. Aimed wherever its cursor is,

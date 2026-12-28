@@ -3116,7 +3116,7 @@ pub(crate) mod away_tests {
         }
 
         /// A picture: 4 by 4 pixels in shared memory, attached and committed.
-        fn draw(&self, surface: &wl_surface::WlSurface) {
+        pub(crate) fn draw(&self, surface: &wl_surface::WlSurface) {
             self.draw_sized(surface, 4, 4);
         }
 

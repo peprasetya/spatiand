@@ -1992,19 +1992,10 @@ pub fn run(
                     wheel_scrolled_at = None;
                 }
 
-                if !shell.menu_is_open()
-                    && (delivery.motion != (0, 0) || !delivery.mouse_buttons.is_empty() || delivery.wheel != (0, 0))
-                {
-                    if let Some(quad) = windows.iter().find(|w| w.focused) {
-                        let surface = quad.surface.clone();
-                        let size = (quad.pixels.0 as f64, quad.pixels.1 as f64);
-                        let origin = (quad.origin.0 as f64, quad.origin.1 as f64);
-                        pointers.nudge(&mut runtime.state, &surface, origin, size, delivery.motion.0 as f64, delivery.motion.1 as f64, time_ms);
-                        for (code, pressed) in &delivery.mouse_buttons {
-                            pointers.button(&mut runtime.state, *code, *pressed, time_ms);
-                        }
-                        pointers.scroll(&mut runtime.state, delivery.wheel.0 as f64 * 15.0, -(delivery.wheel.1 as f64) * 15.0, time_ms);
-                    }
+                // What the layout does with the mouse, as on the Deck: to the window in front, or to
+                // the room.
+                if !shell.menu_is_open() {
+                    pointers.layout_mouse(&mut runtime.state, &delivery, &windows, time_ms);
                 }
 
                 if let Some(p) = pads.as_ref() {
