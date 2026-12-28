@@ -55,14 +55,82 @@ pub const BACKGROUND: [u8; 3] = [0x0b, 0x0d, 0x13];
 enum Heard {
     /// The window asked something.
     Asked(ToTab),
-    /// The terminal said something.
-    Said(Event),
+    /// The terminal said something: what, is in [`Said`].
+    Said,
+    /// The shell has ended, or what was read of it has: the last the terminal says.
+    Gone(Event),
     /// The thread reading the terminal has ended -- by a panic, if so.
     Ended { panicked: bool },
 }
 
+/// What the terminal has said and the tab's loop not yet taken. **One of each**, however often a
+/// program says it: the loop hands a bell and a title to the window one at a time, and a program
+/// that wrote bells without end (`tr '\0' '\a' </dev/zero`, or a file of anything shown with
+/// `cat`) had them read far faster than that, each kept waiting on the channel -- a gigabyte and a
+/// half of them a second.
+#[derive(Default)]
+struct Said {
+    /// The loop has been told there is something here, and has not been for it yet.
+    told: bool,
+    /// The screen is another, by something the program wrote.
+    wrote: bool,
+    /// The screen is another, by something else (the view moved, the cursor's blink changed).
+    changed: bool,
+    bell: bool,
+    /// The last title set, or `None` for its taking back.
+    title: Option<Option<String>>,
+    /// The last text put on the clipboard.
+    copied: Option<String>,
+    /// What is to be answered, in the order it was asked.
+    answers: Vec<Event>,
+}
+
+/// The most questions of a program's that wait for their answer: far more than any asks at once.
+const ANSWERS_MOST: usize = 4096;
+
+impl Said {
+    /// Whether there is something in it for the window, besides the screen.
+    fn any(&self) -> bool {
+        self.bell || self.title.is_some() || self.copied.is_some()
+    }
+
+    fn take_in(&mut self, event: Event) {
+        match event {
+            Event::Wakeup => self.wrote = true,
+            Event::Bell => self.bell = true,
+            Event::Title(title) => self.title = Some(Some(title)),
+            Event::ResetTitle => self.title = Some(None),
+            Event::ClipboardStore(_, text) => self.copied = Some(text),
+            Event::PtyWrite(_) | Event::TextAreaSizeRequest(_) | Event::ColorRequest(..) => {
+                if self.answers.len() < ANSWERS_MOST {
+                    self.answers.push(event);
+                }
+            }
+            // What is on the clipboard is told to no program.
+            Event::ClipboardLoad(..) => {}
+            Event::MouseCursorDirty | Event::CursorBlinkingChange => self.changed = true,
+            // (Sent on by themselves, see `Listener`.)
+            Event::ChildExit(_) | Event::Exit => {}
+        }
+    }
+}
+
 #[derive(Clone)]
-struct Listener(Sender<Heard>);
+struct Listener {
+    heard: Sender<Heard>,
+    said: Arc<Mutex<Said>>,
+}
+
+impl Listener {
+    fn new(heard: Sender<Heard>) -> Listener {
+        Listener { heard, said: Arc::default() }
+    }
+}
+
+/// What has been said since it was last taken.
+fn taken(said: &Mutex<Said>) -> Said {
+    std::mem::take(&mut said.lock().unwrap())
+}
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
@@ -72,7 +140,15 @@ impl EventListener for Listener {
         if matches!(event, Event::Bell) && std::env::var_os("SPATIQUILL_TEST_PANIC").is_some() {
             panic!("a panic asked for by SPATIQUILL_TEST_PANIC");
         }
-        let _ = self.0.send(Heard::Said(event));
+        if matches!(event, Event::ChildExit(_) | Event::Exit) {
+            let _ = self.heard.send(Heard::Gone(event));
+            return;
+        }
+        let mut said = self.said.lock().unwrap();
+        said.take_in(event);
+        if !std::mem::replace(&mut said.told, true) {
+            let _ = self.heard.send(Heard::Said);
+        }
     }
 }
 
@@ -349,7 +425,8 @@ pub fn run() -> io::Result<()> {
         }
     };
     let (events, heard) = channel();
-    let listener = Listener(events.clone());
+    let listener = Listener::new(events.clone());
+    let said = listener.said.clone();
     let size = Size { cols: cols as usize, rows: rows as usize };
     let term = Arc::new(FairMutex::new(Term::new(Config { scrolling_history: KEPT, ..Config::default() }, &size, listener.clone())));
     let home = std::env::var_os("SPATIQUILL_FOLDER").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from);
@@ -391,6 +468,8 @@ pub fn run() -> io::Result<()> {
     });
 
     let mut dirty = true;
+    // What the window is to hear of besides the screen.
+    let mut news = Said::default();
     // The title the program set, if it set one; the tab is named by what is running otherwise.
     let mut set_title = false;
     let mut named = String::new();
@@ -416,8 +495,9 @@ pub fn run() -> io::Result<()> {
         snapshot(&term)
     };
     loop {
-        // A screen at most every eight milliseconds, however fast the program writes.
-        let owed = dirty.then(|| last_sent + Duration::from_millis(8));
+        // A screen at most every eight milliseconds, however fast the program writes; a bell, a
+        // title and a copy with it.
+        let owed = (dirty || news.any()).then(|| last_sent + Duration::from_millis(8));
         let next = match sooner(owed, sooner(look_quiet, look_return)) {
             Some(at) => heard.recv_timeout(at.saturating_duration_since(Instant::now())),
             None => heard.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -570,65 +650,56 @@ pub fn run() -> io::Result<()> {
                     }
                 }
             }
-            Ok(Heard::Said(event)) => match event {
-                Event::Wakeup => {
-                    dirty = true;
+            Ok(Heard::Said) => {
+                let now = taken(&said);
+                if now.wrote {
                     look_quiet = Some(Instant::now() + QUIET);
                 }
-                Event::MouseCursorDirty | Event::CursorBlinkingChange => dirty = true,
-                Event::Title(title) => {
-                    set_title = !title.trim().is_empty();
-                    // An empty title hands the name back to what is running: sent again at the
-                    // next look, even if it is what was sent before the program named the tab.
-                    if !set_title {
-                        named.clear();
+                dirty |= now.wrote || now.changed;
+                for asked in now.answers {
+                    match asked {
+                        Event::PtyWrite(text) => notifier.notify(text.into_bytes()),
+                        Event::TextAreaSizeRequest(answer) => {
+                            let term = reading_term.lock();
+                            let size = WindowSize { num_lines: term.screen_lines() as u16, num_cols: term.columns() as u16, cell_width: cell_w, cell_height: cell_h };
+                            drop(term);
+                            notifier.notify(answer(size).into_bytes());
+                        }
+                        Event::ColorRequest(index, answer) => {
+                            let term = reading_term.lock();
+                            let c = match index {
+                                256 => FOREGROUND,
+                                257 => BACKGROUND,
+                                i if i < 256 => indexed(i as u8, term.colors()),
+                                _ => FOREGROUND,
+                            };
+                            drop(term);
+                            notifier.notify(answer(Rgb { r: c[0], g: c[1], b: c[2] }).into_bytes());
+                        }
+                        _ => {}
                     }
-                    if !send(FromTab::Title(title_kept(&title))) {
-                        return Ok(());
-                    }
                 }
-                Event::ResetTitle => {
-                    set_title = false;
-                    named.clear();
-                }
-                Event::Bell => {
-                    let _ = send(FromTab::Bell);
-                }
-                Event::PtyWrite(text) => notifier.notify(text.into_bytes()),
-                Event::TextAreaSizeRequest(answer) => {
-                    let term = reading_term.lock();
-                    let size = WindowSize { num_lines: term.screen_lines() as u16, num_cols: term.columns() as u16, cell_width: cell_w, cell_height: cell_h };
-                    drop(term);
-                    notifier.notify(answer(size).into_bytes());
-                }
-                Event::ColorRequest(index, answer) => {
-                    let term = reading_term.lock();
-                    let c = match index {
-                        256 => FOREGROUND,
-                        257 => BACKGROUND,
-                        i if i < 256 => indexed(i as u8, term.colors()),
-                        _ => FOREGROUND,
-                    };
-                    drop(term);
-                    notifier.notify(answer(Rgb { r: c[0], g: c[1], b: c[2] }).into_bytes());
-                }
-                Event::ClipboardStore(_, text) => {
+                // The rest goes to the window with the next screen.
+                news.bell |= now.bell;
+                news.title = now.title.or(news.title.take());
+                news.copied = now.copied.or(news.copied.take());
+            }
+            Ok(Heard::Gone(event)) => {
+                // What was last on the screen is sent first, so that a shell's last words are
+                // seen even though the tab is going; and what was copied last, which is not the
+                // tab's to take with it.
+                if let Some(text) = taken(&said).copied.or(news.copied.take()) {
                     let _ = send(FromTab::Copied(text));
                 }
-                Event::ClipboardLoad(..) => {}
-                Event::ChildExit(status) => {
-                    // What was last on the screen is sent first, so that a shell's last words
-                    // are seen even though the tab is going.
+                if let Event::ChildExit(status) = event {
                     let screen = shown(&mut view);
                     let _ = send(FromTab::Screen(screen));
                     let _ = send(FromTab::Exited(status.code().unwrap_or(-1)));
-                    return Ok(());
-                }
-                Event::Exit => {
+                } else {
                     let _ = send(FromTab::Exited(0));
-                    return Ok(());
                 }
-            },
+                return Ok(());
+            }
             // The terminal is no longer read, and the shell's end was not what ended it (that
             // is `ChildExit`, heard before this): the tab ends as one that crashed, which is
             // how its window then shows it, with what was last on its screen.
@@ -686,6 +757,28 @@ pub fn run() -> io::Result<()> {
                 }
             }
         }
+        if news.any() && last_sent.elapsed() >= Duration::from_millis(8) {
+            // (With no screen to send after it, this is what the next eight are counted from.)
+            if !dirty {
+                last_sent = Instant::now();
+            }
+            let news = std::mem::take(&mut news);
+            if let Some(title) = news.title {
+                // An empty title hands the name back to what is running, and so does one taken
+                // back: sent again at the next look, even if it is what was sent before the
+                // program named the tab.
+                set_title = title.as_ref().is_some_and(|t| !t.trim().is_empty());
+                if !set_title {
+                    named.clear();
+                }
+                if title.is_some_and(|title| !send(FromTab::Title(title_kept(&title)))) {
+                    return Ok(());
+                }
+            }
+            if news.copied.is_some_and(|text| !send(FromTab::Copied(text))) || (news.bell && !send(FromTab::Bell)) {
+                return Ok(());
+            }
+        }
         if dirty && last_sent.elapsed() >= Duration::from_millis(8) {
             let screen = shown(&mut view);
             dirty = false;
@@ -716,11 +809,12 @@ mod tests {
     #[test]
     fn a_title_of_thousands_is_kept_to_what_a_bar_could_show() {
         // What a program's title of 5000 bytes comes to in the terminal, and what is passed on.
-        let (events, heard) = channel();
-        let mut term = Term::new(Config::default(), &Size { cols: 6, rows: 2 }, Listener(events));
+        let (events, _heard) = channel();
+        let listener = Listener::new(events);
+        let mut term = Term::new(Config::default(), &Size { cols: 6, rows: 2 }, listener.clone());
         let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
         parser.advance(&mut term, format!("\x1b]0;{}\x07", "a".repeat(5000)).as_bytes());
-        let title = heard.try_iter().find_map(|h| if let Heard::Said(Event::Title(title)) = h { Some(title) } else { None }).unwrap();
+        let title = taken(&listener.said).title.unwrap().unwrap();
         assert!(title.len() > 4096);
         assert_eq!(title_kept(&title), "a".repeat(TITLE_MOST));
         // By characters, whole ones; a short title as it is.
@@ -741,7 +835,7 @@ mod tests {
     #[test]
     fn marks_of_no_width_go_with_their_cells_character() {
         let (events, _heard) = channel();
-        let mut term = Term::new(Config::default(), &Size { cols: 6, rows: 2 }, Listener(events));
+        let mut term = Term::new(Config::default(), &Size { cols: 6, rows: 2 }, Listener::new(events));
         let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
         // e and a combining acute; a heart and the selector that makes it an emoji.
         parser.advance(&mut term, "e\u{301}x\u{2764}\u{fe0f}".as_bytes());
@@ -756,7 +850,7 @@ mod tests {
     #[test]
     fn a_selection_keeps_its_start_while_output_scrolls() {
         let (events, _heard) = channel();
-        let mut term = Term::new(Config::default(), &Size { cols: 10, rows: 3 }, Listener(events));
+        let mut term = Term::new(Config::default(), &Size { cols: 10, rows: 3 }, Listener::new(events));
         let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
         parser.advance(&mut term, b"one\r\ntwo\r\nthree");
         // Pressed on "two", the screen's second row.
@@ -773,9 +867,31 @@ mod tests {
     }
 
     #[test]
+    fn what_a_program_says_over_and_over_waits_once() {
+        let (events, heard) = channel();
+        let listener = Listener::new(events);
+        let mut term = Term::new(Config::default(), &Size { cols: 6, rows: 2 }, listener.clone());
+        let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, &b"\x07\x1b]0;one\x07\x1b[c\x1b]10;?\x07\x1b[6n\x1b]2;two\x07\x1b]52;c;?\x07".repeat(3000));
+        // The loop is told once for all of it, and finds one of each; the questions in their
+        // order, since a program takes the answer to the last for the end of the answers.
+        assert_eq!(heard.try_iter().count(), 1);
+        let said = taken(&listener.said);
+        assert!(said.bell && said.told);
+        assert_eq!(said.title, Some(Some("two".into())));
+        assert_eq!(said.answers.len(), ANSWERS_MOST);
+        assert!(matches!(&said.answers[..3], [Event::PtyWrite(who), Event::ColorRequest(256, _), Event::PtyWrite(at)] if who == "\x1b[?6c" && at == "\x1b[1;1R"));
+        // Nothing of the clipboard was asked for or given.
+        assert_eq!(said.copied, None);
+        // And once more for what comes after it was taken.
+        parser.advance(&mut term, b"\x07");
+        assert_eq!(heard.try_iter().count(), 1);
+    }
+
+    #[test]
     fn a_copy_that_ends_where_a_wide_character_did_not_fit_is_what_is_selected() {
         let (events, _heard) = channel();
-        let mut term = Term::new(Config::default(), &Size { cols: 5, rows: 4 }, Listener(events));
+        let mut term = Term::new(Config::default(), &Size { cols: 5, rows: 4 }, Listener::new(events));
         let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
         // Two characters two cells wide fit in five cells, and the third goes on the next row.
         parser.advance(&mut term, "$ ls\r\n\u{65e5}\u{672c}\u{8a9e}.".as_bytes());
@@ -856,7 +972,8 @@ mod tests {
             let mut dice = Dice(seed);
             let size = |dice: &mut Dice| Size { cols: dice.one(&[&2usize, &3, &9, &80, &81, &300]).to_owned(), rows: dice.one(&[&1usize, &2, &3, &24, &60]).to_owned() };
             let (events, heard) = channel();
-            let mut term = Term::new(Config { scrolling_history: *dice.one(&[&0, &5, &200]), ..Config::default() }, &size(&mut dice), Listener(events));
+            let listener = Listener::new(events);
+            let mut term = Term::new(Config { scrolling_history: *dice.one(&[&0, &5, &200]), ..Config::default() }, &size(&mut dice), listener.clone());
             let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
             let mut view = View::default();
             for step in 0..400 {
@@ -889,6 +1006,7 @@ mod tests {
                 }));
                 assert!(done.is_ok(), "seed {seed}, step {step}: {:?}", String::from_utf8_lossy(&bytes));
                 heard.try_iter().for_each(drop);
+                drop(taken(&listener.said));
             }
         }
     }

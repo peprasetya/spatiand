@@ -338,3 +338,31 @@ fn a_part_of_the_screen_scrolled_leaves_the_view_where_it_is() {
     tab.tell(b'S', &i32::MIN.to_le_bytes());
     assert!(tab.hear(LONG, |t| t.shows("region-over")), "{:?}", tab.screen);
 }
+
+/// What a program writes for ever is not kept for ever: the tab's memory, after three seconds of
+/// each, is what a terminal needs. The programs are the system's `yes` and `tr`, whose writing is
+/// as fast as the terminal takes it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_writes_without_end_does_not_fill_the_memory() {
+    let cases: [(&str, &str); 4] = [
+        ("text", "yes"),
+        ("bells", "tr '\\0' '\\007' </dev/zero"),
+        ("titles", "yes \"$(printf '\\033]0;a title of a program\\007')\""),
+        ("copies", "yes \"$(printf '\\033]52;c;aGVsbG8gdGhlcmUsIGhlbGxvIHRoZXJl\\007')\""),
+    ];
+    let mut grown = Vec::new();
+    for (name, program) in cases {
+        let mut tab = Tab::start(name, "/bin/sh", &[]);
+        assert!(tab.hear(LONG, |t| t.title() == "~"));
+        std::fs::write(tab.home.join("flood.sh"), program).unwrap();
+        tab.paste(b"sh flood.sh\n");
+        tab.hear(Duration::from_secs(3), |_| false);
+        assert_eq!(tab.child.try_wait().unwrap(), None, "{name}: the tab has ended");
+        let status = std::fs::read_to_string(format!("/proc/{}/status", tab.child.id())).unwrap();
+        let megabytes = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).and_then(|l| l.trim().split(' ').next()?.parse::<u64>().ok()).unwrap() / 1024;
+        println!("{name}: {megabytes} MB");
+        grown.push((name, megabytes));
+    }
+    assert!(grown.iter().all(|(_, megabytes)| *megabytes < 150), "{grown:?}");
+}
