@@ -849,8 +849,9 @@ to a host for its application or to hemera for SpatiPal, never to both.
     when the assistant first listens:
     - **Linux** (`spatiand-audio/src/mic_use.rs`): PipeWire's registry and each recording
       stream's own events. In use is a `Stream/Input/Audio` that is running and not muted in the
-      system's mixer. Left out: the room's own streams (named Spatiand...), level meters, and
-      streams that record what is played. **PipeWire started again** (its service restarted, an
+      system's mixer. Left out: the room's own streams (named Spatiand...), level meters, a filter's
+      own (a microphone made of another: its noise taken out, a copy), and streams that record
+      what is played. **PipeWire started again** (its service restarted, an
       update) breaks the connection, and the watcher heard nothing after it, for good: since
       2026-12-24 it is connected again as soon as PipeWire is back, however long that takes, by
       the same client as the room's sound (`crates/spatiand-pipewire`).
@@ -963,6 +964,26 @@ leaves it holding memory until it is stopped (`POST /hemera/api/models/stop {"na
   is open hemera holds every background job, and dictation would hold them for as long as
   Spatiand runs. Drafts while a long phrase is still being spoken can come later from re-reading
   the growing phrase.
+
+### When it listens, and where what was said goes (2026-12-28)
+
+- **Nothing of it is typed but where it was said.** A phrase is for what had the focus as it was
+  *begun*; it ends a pause after its last word and is written a second or two later. The focus
+  elsewhere by then -- another window, a field of the room's own, no window -- it is not typed: the
+  card offers it ("said to another window: type it here?", for thirty seconds, until dictation is
+  started again, or pressed), and what was said to a terminal waits there wherever the focus went.
+  On the desktops the same, on the Mac's card and the Deck's notification, which are asked again
+  when another window has come to the front before they are answered.
+- **No room on show, no microphone**: the glasses unplugged, or giving no picture, dictation stops
+  (`Dictation::no_room`, said by each room loop on every turn it draws no room), and is not started
+  again by itself. The glasses taken off and left plugged in are not noticed: their wear sensor is
+  not read.
+- **While it is open the card says so**, whatever else it says ("Dictation (listening) -- type into
+  the terminal?") and with a menu of the room's open. Nothing in the room says that a *host's*
+  application has the microphone (only SpatiPal's window does, while it is open): not built.
+- **The settings are read again for every phrase**: it goes to the hemera named now, and to none
+  once none is.
+- **The log has nothing of what was said**, at its default level: how many words, not which.
 
 ### The prompt
 

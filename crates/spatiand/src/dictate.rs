@@ -847,6 +847,33 @@ mod heard_tests {
         assert_eq!(dictation.take_review().as_deref(), Some("are you alone now"));
     }
 
+    /// The Mac's desktop and the Deck's: switched off as the last of it is still being written, and
+    /// another window in front by then.
+    #[test]
+    fn on_a_desktop_too_what_was_said_to_one_window_is_not_typed_into_another() {
+        let whisper = Whisper::new(&["see you at nine"], Duration::from_millis(600));
+        let _one = made_up(&whisper.address, 1);
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (say, said) = std::sync::mpsc::channel();
+        let listens = std::thread::spawn(move || on_a_desktop(asked, move |what| drop(say.send(what))));
+        ask.send(Asked::Focus(into("a chat"), 7)).unwrap();
+        ask.send(Asked::Listen(true)).unwrap();
+        let began = Instant::now();
+        while whisper.heard() == 0 && began.elapsed() < Duration::from_secs(6) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        ask.send(Asked::Listen(false)).unwrap();
+        ask.send(Asked::Focus(into("a letter"), 8)).unwrap();
+        match said.recv_timeout(Duration::from_secs(5)) {
+            Ok(Said::Elsewhere(words)) => assert_eq!(words, "see you at nine"),
+            Ok(Said::Text(words)) => panic!("{words:?} typed into the letter"),
+            _ => panic!("nothing said of it"),
+        }
+        drop(ask);
+        listens.join().unwrap();
+        assert!(said.try_recv().is_err());
+    }
+
     #[test]
     fn with_no_room_on_show_the_microphone_is_closed() {
         let whisper = Whisper::new(&["one", "two", "three", "four"], Duration::from_millis(300));
