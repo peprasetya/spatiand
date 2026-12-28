@@ -1115,7 +1115,14 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     protected void onDestroy() {
-        if (running == this) running = null;
+        if (running == this) {
+            running = null;
+            // No room to show the phone's notifications in from here (swiped away, or closed by
+            // Android): their listener is let go of, as it is on leaving. Bound, it kept the
+            // process, and with it the room and its links to the hosts, running in the pocket for
+            // good. An activity made later asks for it back (Notices.rebind, in onCreate).
+            Notices.unbind();
+        }
         endFlat();
         ui.removeCallbacks(refresh);
         if (soundWatcher != null) {
