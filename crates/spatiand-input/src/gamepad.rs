@@ -601,7 +601,7 @@ pub struct Gamepads {
     pads: Vec<Gamepad>,
     scanned: Option<Instant>,
     /// Nodes that would not open, so a pad this user cannot read is reported once, not every
-    /// two seconds.
+    /// two seconds. They are tried again all the same: see [`Self::join`].
     refused: Vec<String>,
 }
 
@@ -648,16 +648,29 @@ impl Gamepads {
         let Ok(text) = std::fs::read_to_string("/proc/bus/input/devices") else {
             return;
         };
-        for node in parse_joysticks(&text) {
-            if self.pads.iter().any(|p| p.node.event == node.event)
-                || self.refused.contains(&node.event)
-            {
+        self.join(parse_joysticks(&text), Gamepad::open);
+    }
+
+    /// Open every one of these that is not open yet.
+    ///
+    /// **One that would not open is tried again at the next look.** The kernel lists a pad a moment
+    /// before udev lets this user read it, and a look in between was refused; and the name of its
+    /// node was kept as refused for as long as the room ran, for that pad plugged in again and for
+    /// any other that came to the same number.
+    fn join(&mut self, found: Vec<JoystickNode>, open: impl Fn(JoystickNode) -> io::Result<Gamepad>) {
+        self.refused.retain(|event| found.iter().any(|node| node.event == *event));
+        for node in found {
+            if self.pads.iter().any(|p| p.node.event == node.event) {
                 continue;
             }
             let event = node.event.clone();
             let name = node.name.clone();
-            match Gamepad::open(node) {
-                Ok(pad) => self.pads.push(pad),
+            match open(node) {
+                Ok(pad) => {
+                    self.refused.retain(|refused| *refused != event);
+                    self.pads.push(pad);
+                }
+                Err(_) if self.refused.contains(&event) => {}
                 Err(e) => {
                     log::warn!("found {name} on {event} but could not open it: {e}");
                     self.refused.push(event);
@@ -836,6 +849,25 @@ H: Handlers=mouse4 event25"#;
         pad.as_it_is(&keys, &[(ABS_X, 0), (ABS_Y, 0), (ABS_RZ, 255)]);
         assert!(!pad.state.a && pad.state.b && pad.state.r2);
         assert!(pad.state.left_stick.0.abs() < 0.001 && pad.state.right_trigger == 1.0);
+    }
+
+    #[test]
+    fn a_pad_refused_a_moment_after_it_came_is_read_once_it_may_be() {
+        let node = || piped(0x054C).0.node;
+        let refuse = |_| Err(io::Error::from_raw_os_error(libc::EACCES));
+        let mut pads = Gamepads::new();
+        pads.join(vec![node()], refuse);
+        assert!(pads.names().is_empty());
+        assert_eq!(pads.refused, ["event0"]);
+        pads.join(vec![node()], |_| Ok(piped(0x054C).0));
+        assert_eq!(pads.names(), ["a pad"], "udev has let this user read it since");
+        assert!(pads.refused.is_empty());
+        // One that is open is not opened again, and one that has gone is no longer refused.
+        pads.join(vec![node()], |_| panic!("opened twice"));
+        let mut pads = Gamepads::new();
+        pads.join(vec![node()], refuse);
+        pads.join(vec![], refuse);
+        assert!(pads.refused.is_empty());
     }
 
     #[test]
