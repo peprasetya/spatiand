@@ -2514,6 +2514,7 @@ impl View {
             shown.eyes = Some(order[(now + 1) % order.len()]);
             shown.zoom = None;
             shown.centre = (0.5, 0.5);
+            self.text_repacked();
         }
     }
 

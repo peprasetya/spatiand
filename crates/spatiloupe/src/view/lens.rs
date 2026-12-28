@@ -33,11 +33,21 @@ use crate::stereo::Eyes;
 const SETTLE: Duration = Duration::from_millis(350);
 
 /// Where a picture's read text is kept: the picture as SpatiLoupe read it, upright, before the
-/// buddy turned it -- or one eye of a pair, as it was when read.
+/// buddy turned it -- or one eye of a pair, as it was when read: of a frame packed so.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Space {
     Upright,
-    Eye,
+    Eye(Eyes),
+}
+
+impl Space {
+    /// The space a picture whose eyes are packed so is read in.
+    fn of(eyes: Eyes) -> Space {
+        match eyes {
+            Eyes::SideBySide | Eyes::Crossed | Eyes::TopBottom => Space::Eye(eyes),
+            Eyes::Mono | Eyes::Pair => Space::Upright,
+        }
+    }
 }
 
 /// A file's text read this session, by its path, size and time: memory only, never a file.
@@ -347,18 +357,37 @@ impl View {
 
     /// A stereo pair turned: its text, read in an eye as it was, is let go of.
     pub(super) fn text_turned(&mut self) {
-        if self.lens.space == Space::Eye {
+        if matches!(self.lens.space, Space::Eye(_)) {
             self.lens.live.set_text(None);
             self.lens.reading = None;
         }
     }
 
-    /// A picture come to be shown: its text at once if it was read this session.
+    /// The buddy says the frame is packed otherwise, or is one flat picture: its text was read in
+    /// another part of it, and lay over this one stretched and in the wrong places. Let go of, and
+    /// read again as it is now.
+    pub(super) fn text_repacked(&mut self) {
+        self.lens.live.set_text(None);
+        self.lens.live.can_read = !self.lens.by_itself;
+        self.lens.reading = None;
+        self.lens.asked = false;
+        self.lens.still = None;
+        self.text_known();
+    }
+
+    /// A picture come to be shown: its text at once if it was read this session, packed as it is.
     pub(super) fn text_known(&mut self) {
+        let (now, turned) = match &self.doc {
+            Doc::Picture(shown) => (Space::of(shown.eyes()), shown.orientation != 0),
+            _ => return,
+        };
         let known = Known { path: self.entry.path.clone(), size: self.entry.size, modified: self.entry.modified.clone() };
         let found = KNOWN.lock().unwrap().as_ref().and_then(|k| k.get(&known).cloned());
         if let Some(found) = found {
             let (read, space) = &*found;
+            if *space != now || turned && now != Space::Upright {
+                return;
+            }
             self.lens.space = *space;
             self.lens.asked = true;
             self.lens.live.set_text(Some(read.clone()));
@@ -370,7 +399,7 @@ impl View {
 /// is kept in, through the buddy's quarter turns and markup's crop.
 fn picture_mapping(shown: &Shown, space: Space, at: Rect) -> Mapping {
     match space {
-        Space::Eye => Mapping::onto(eye_size(shown), at),
+        Space::Eye(_) => Mapping::onto(eye_size(shown), at),
         Space::Upright => {
             let frame = shown.frame_size();
             let upright = turned_size(shown.orientation, frame);
@@ -416,7 +445,7 @@ fn start_picture(lens: &mut Lens, shown: &Shown, entry: &crate::folder::Entry) -
             eye.extend_from_slice(&shown.picture.rgba[(row * w + x0) * 4..(row * w + x0 + ew) * 4]);
         }
         let photo = photographic(&entry.name);
-        lens.space = Space::Eye;
+        lens.space = Space::Eye(eyes);
         Reading::start(move || {
             let (sent, size) = as_sent(eye, ew as u32, eh as u32, photo)?;
             *cell.lock().unwrap() = Some(Basis { to_space: Mapping::resized((size.0 as f32, size.1 as f32), (ew as f32, eh as f32)), size: (ew as f32, eh as f32) });
@@ -548,7 +577,7 @@ mod tests {
     #[test]
     fn a_pair_s_text_is_let_go_of_when_it_is_turned_and_a_flat_picture_s_kept() {
         let mut view = viewing("pair.jps", 800, 300, Eyes::SideBySide);
-        view.lens.space = Space::Eye;
+        view.lens.space = Space::Eye(Eyes::SideBySide);
         view.lens.live.set_text(Some(read("left eye", (400.0, 300.0), [10.0, 10.0, 200.0, 40.0])));
         view.turn(true);
         assert!(!view.lens.live.has_text());
@@ -556,6 +585,27 @@ mod tests {
         flat.lens.live.set_text(Some(read("kept", (400.0, 200.0), [10.0, 10.0, 200.0, 40.0])));
         flat.turn(true);
         assert!(flat.lens.live.has_text());
+    }
+
+    #[test]
+    fn a_picture_said_to_be_packed_otherwise_lets_go_of_text_read_in_another_part_of_it() {
+        // Taken for a pair, wrongly, and its left half read; then said to be one flat picture.
+        let mut view = viewing("menu.png", 800, 300, Eyes::SideBySide);
+        view.lens.space = Space::Eye(Eyes::SideBySide);
+        view.lens.asked = true;
+        view.lens.live.set_text(Some(read("Soup of the day", (400.0, 300.0), [10.0, 10.0, 390.0, 40.0])));
+        view.next_layout();
+        assert!(shown(&mut view).eyes() != Eyes::SideBySide);
+        assert!(!view.lens.live.has_text() && !view.lens.asked, "read again, as it is now");
+        // What was read of it flat is shown at once when it is flat, and not as a pair.
+        let known = Known { path: PathBuf::from("/nowhere/flat.png"), size: 1234, modified: "2026-11-19 10:00".into() };
+        KNOWN.lock().unwrap().get_or_insert_with(HashMap::new).insert(known, Arc::new((read("all of it", (800.0, 300.0), [10.0, 10.0, 700.0, 40.0]), Space::Upright)));
+        let mut view = viewing("flat.png", 800, 300, Eyes::SideBySide);
+        assert!(!view.lens.live.has_text(), "a pair as it opens");
+        while shown(&mut view).eyes() != Eyes::Mono {
+            view.next_layout();
+        }
+        assert_eq!(view.lens.live.text().map(ReadText::all).as_deref(), Some("all of it"));
     }
 
     #[test]
