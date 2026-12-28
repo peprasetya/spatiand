@@ -87,6 +87,9 @@ pub struct Engine {
     set: usize,
     toggled_layers: BTreeSet<usize>,
     held_layers: BTreeSet<usize>,
+    /// The button each held layer is held by, for a layer that gives that button another use: see
+    /// [`Self::refresh_effective`].
+    held_by: HashMap<usize, Button>,
     effective: Controls,
     effective_for: Option<(usize, Vec<usize>)>,
     now: f64,
@@ -116,6 +119,7 @@ impl Engine {
             set: 0,
             toggled_layers: BTreeSet::new(),
             held_layers: BTreeSet::new(),
+            held_by: HashMap::new(),
             effective: Controls::default(),
             effective_for: None,
             now: 0.0,
@@ -216,6 +220,7 @@ impl Engine {
 
     fn forget(&mut self) {
         self.suppressed = self.last_buttons;
+        self.held_by.clear();
         self.tracks.clear();
         self.pulses.clear();
         self.level_was.clear();
@@ -226,7 +231,13 @@ impl Engine {
         self.motion_remainder = (0.0, 0.0);
     }
 
-    fn refresh_effective(&mut self) {
+    /// What applies now, with the layers that are on, `down` being the buttons held.
+    ///
+    /// **A button held as a layer goes presses nothing else**, as with an action set: L1 and A
+    /// let go of, L1 a moment before A, was the layer's A and then A's own press without it. Held
+    /// as a layer comes it is what it is in the layer -- the two together, whichever went down
+    /// first -- but for the button that holds the layer, whose press that was.
+    fn refresh_effective(&mut self, down: Buttons) {
         let layers: Vec<usize> = self
             .toggled_layers
             .union(&self.held_layers)
@@ -234,7 +245,19 @@ impl Engine {
             .collect();
         let key = (self.set, layers);
         if self.effective_for.as_ref() != Some(&key) {
-            self.effective = self.layout.effective(key.0, key.1.iter().copied());
+            let now = self.layout.effective(key.0, key.1.iter().copied());
+            let gone = self
+                .effective_for
+                .as_ref()
+                .is_some_and(|(set, was)| *set == key.0 && was.iter().any(|layer| !key.1.contains(layer)));
+            for b in Button::ALL {
+                let another = self.effective.buttons.get(&b) != now.buttons.get(&b);
+                if another && down.is_down(b) && (gone || self.held_by.values().any(|by| *by == b)) {
+                    self.suppressed.set(b, true);
+                    self.tracks.remove(&Source::Button(b));
+                }
+            }
+            self.effective = now;
             self.effective_for = Some(key);
         }
     }
@@ -244,6 +267,7 @@ impl Engine {
         let dt = dt.clamp(0.0, 0.25);
         self.now += dt;
         self.last_buttons = input.buttons;
+        self.refresh_effective(input.buttons);
 
         let mut buttons = input.buttons;
         for b in Button::ALL {
@@ -264,7 +288,6 @@ impl Engine {
             }
         }
 
-        self.refresh_effective();
         let controls = self.effective.clone();
         let mut frame = Frame::default();
         let mut motion = (0.0f64, 0.0f64);
@@ -825,6 +848,9 @@ impl Engine {
                     }
                     Action::HoldLayer { index } => {
                         held_layers.insert(index);
+                        if let Source::Button(by) = key.source {
+                            self.held_by.insert(index, by);
+                        }
                     }
                     Action::ToggleLayer { index } => {
                         if rising && !self.toggled_layers.remove(&index) {
@@ -840,6 +866,18 @@ impl Engine {
             }
         }
         self.active_was = active_now;
+        // **A layer that gives the button holding it another use** stays for as long as that is
+        // held. Its hold was not among what that button does any more, so the layer went, and
+        // came again with the hold: on and off with every frame, and the other use pressed each time.
+        let down = self.last_buttons;
+        self.held_by.retain(|_, by| down.is_down(*by));
+        for (index, by) in &self.held_by {
+            let holds = Action::HoldLayer { index: *index };
+            let still = self.effective.buttons.get(by);
+            if !still.is_some_and(|b| b.activators.iter().any(|a| a.actions.contains(&holds))) {
+                held_layers.insert(*index);
+            }
+        }
         self.held_layers = held_layers;
         frame.keys = keys.into_iter().collect();
         frame.mouse_buttons = mouse.into_iter().collect();
@@ -1064,6 +1102,52 @@ mod tests {
         engine.begin(layout);
         engine.step(&pressing(&[]), FRAME);
         assert_eq!(engine.step(&pressing(&[Button::B]), FRAME).keys, vec![1]);
+    }
+
+    /// L1 holds a layer in which A is E, and L1 itself Q where `over_itself`; without it A is W.
+    fn layered(l1: Activator, over_itself: bool) -> Engine {
+        let mut c = Controls::default();
+        c.buttons.insert(Button::A, Binding::press(W));
+        c.buttons.insert(Button::L1, Binding { activators: vec![l1] });
+        let mut over = Controls::default();
+        over.buttons.insert(Button::A, Binding::press(E));
+        if over_itself {
+            over.buttons.insert(Button::L1, Binding::key(16));
+        }
+        let mut layout = layout_of(c);
+        layout.layers.push(Layer { name: "layer".into(), controls: over });
+        Engine::new(layout)
+    }
+
+    #[test]
+    fn a_button_held_as_a_layer_goes_does_not_press_what_it_is_without_it() {
+        // L1 and A, L1 let go of a moment before A, as a hand does it half of the time.
+        let mut engine = layered(binding(When::Press, Action::HoldLayer { index: 0 }), false);
+        hold(&mut engine, &pressing(&[Button::L1]), 0.1);
+        assert_eq!(hold(&mut engine, &pressing(&[Button::L1, Button::A]), 0.1).keys, vec![18]);
+        for (i, frame) in frames(&mut engine, &pressing(&[Button::A]), 0.2).iter().enumerate() {
+            // (The layer is seen to have gone in the frame after.)
+            assert!(frame.keys.is_empty() || i == 0 && frame.keys == [18], "frame {i}: {:?}", frame.keys);
+        }
+        // Let go of and pressed again it is what it is without the layer.
+        hold(&mut engine, &pressing(&[]), 0.1);
+        assert_eq!(hold(&mut engine, &pressing(&[Button::A]), 0.1).keys, vec![17]);
+        // The other way about, L1 added to a held A, it is what the two are together.
+        assert_eq!(hold(&mut engine, &pressing(&[Button::A, Button::L1]), 0.1).keys, vec![18]);
+    }
+
+    #[test]
+    fn a_layer_that_has_its_own_use_for_the_button_holding_it_stays_while_it_is_held() {
+        for when in [When::Press, When::LongPress { ms: 100 }] {
+            let mut engine = layered(binding(when, Action::HoldLayer { index: 0 }), true);
+            // It went off as it came on, thirty-six times a second, typing a Q each time.
+            hold(&mut engine, &pressing(&[Button::L1]), 0.2);
+            let held = frames(&mut engine, &pressing(&[Button::L1]), 0.3);
+            assert!(held.iter().all(|f| f.keys.is_empty()), "{:?}", held.iter().map(|f| &f.keys).collect::<Vec<_>>());
+            assert_eq!(hold(&mut engine, &pressing(&[Button::L1, Button::A]), 0.1).keys, vec![18]);
+            hold(&mut engine, &pressing(&[]), 0.1);
+            assert_eq!(hold(&mut engine, &pressing(&[Button::A]), 0.1).keys, vec![17], "and goes with it");
+        }
     }
 
     #[test]
