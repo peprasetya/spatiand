@@ -149,6 +149,19 @@ impl Engine {
         self.forget();
     }
 
+    /// Take up another application's layout, from its beginning: its first action set, no layer on.
+    ///
+    /// [`Self::set_layout`] keeps both, for the layout being edited. Coming to another application
+    /// by it, the second began in the action set the first had been left in, with the first's
+    /// layers on, by their numbers: a game's menu set, or its driving layer, in a layout that had
+    /// one of that number.
+    pub fn begin(&mut self, layout: Layout) {
+        self.set = 0;
+        self.toggled_layers.clear();
+        self.held_layers.clear();
+        self.set_layout(layout);
+    }
+
     pub fn action_set(&self) -> usize {
         self.set
     }
@@ -1019,6 +1032,38 @@ mod tests {
         assert!(frame.pad.left.1 > 0.99, "{:?}", frame.pad.left);
         assert_eq!(frame.pad.right_trigger, 1.0);
         assert!(frame.keys.is_empty());
+    }
+
+    #[test]
+    fn another_applications_layout_begins_at_its_beginning() {
+        // Two sets and a layer, each with a key of its own on B.
+        let keyed = |code: u16| {
+            let mut c = Controls::default();
+            c.buttons.insert(Button::B, Binding::key(code));
+            c
+        };
+        let mut first = keyed(1);
+        first.buttons.insert(Button::Menu, Binding::press(Action::ActionSet { index: 1 }));
+        let mut second = keyed(2);
+        second.buttons.insert(Button::Menu, Binding::press(Action::ToggleLayer { index: 0 }));
+        let mut layout = layout_of(first);
+        layout.sets.push(ActionSet { name: "two".into(), controls: second });
+        layout.layers.push(Layer { name: "layer".into(), controls: keyed(3) });
+
+        let mut engine = Engine::new(layout.clone());
+        for _ in 0..2 {
+            hold(&mut engine, &pressing(&[Button::Menu]), 0.1);
+            hold(&mut engine, &pressing(&[]), 0.1);
+        }
+        assert_eq!(engine.step(&pressing(&[Button::B]), FRAME).keys, vec![3], "in the layer of the second set");
+        // Edited, it stays where it is.
+        engine.set_layout(layout.clone());
+        engine.step(&pressing(&[]), FRAME);
+        assert_eq!(engine.step(&pressing(&[Button::B]), FRAME).keys, vec![3]);
+        // Another application's of the same make starts with its first set, and no layer.
+        engine.begin(layout);
+        engine.step(&pressing(&[]), FRAME);
+        assert_eq!(engine.step(&pressing(&[Button::B]), FRAME).keys, vec![1]);
     }
 
     #[test]

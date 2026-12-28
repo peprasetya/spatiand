@@ -367,7 +367,7 @@ impl Controls {
             layout.name,
             if own { "its own layout" } else { "the default" }
         );
-        self.engine.set_layout(layout);
+        self.engine.begin(layout);
         self.app = app;
         self.app_name = name.into();
     }
