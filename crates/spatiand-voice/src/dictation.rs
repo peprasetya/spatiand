@@ -144,16 +144,30 @@ impl Dictation {
         std::thread::Builder::new()
             .name("dictation-write".into())
             .spawn(move || {
-                let hemera = Hemera::new(&settings.hemera);
-                if !hemera.is_set() {
-                    // Nothing to write with: said once, and done at once -- no phrase is asked
-                    // about, nor a trouble said for each.
+                let mut settings = settings;
+                let mut hemera = Hemera::new(&settings.hemera);
+                // Nothing to write with: said once, and done at once -- no phrase is asked
+                // about, nor a trouble said for each.
+                let not_set = |events_out: &Sender<Event>| {
                     let _ = events_out.send(Event::Trouble(crate::hemera::NOT_SET.into()));
                     let _ = events_out.send(Event::Done);
-                    return;
+                };
+                if !hemera.is_set() {
+                    return not_set(&events_out);
                 }
                 let mut terms = Terms::open(&settings);
                 while let Ok(Some((phrase, (said_into, place)))) = phrases_in.recv() {
+                    // **To the hemera named now**: its address put right or taken away, here or on
+                    // another of the buddy's machines, what was said went on to the old one for
+                    // as long as this dictation lasted.
+                    let now = settings.again();
+                    if now.hemera != settings.hemera {
+                        hemera = Hemera::new(&now.hemera);
+                    }
+                    settings = now;
+                    if !hemera.is_set() {
+                        return not_set(&events_out);
+                    }
                     // As it is there now, if the focus still is: a window says what is in it a
                     // moment after it is asked.
                     let focus = match writer_focus.lock().unwrap().clone() {

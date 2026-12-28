@@ -908,4 +908,27 @@ mod heard_tests {
         dictation.toggle(Description::default(), None);
         assert!(!dictation.notice().to_lowercase().contains("listening"), "{}", dictation.notice());
     }
+
+    #[test]
+    fn the_sound_goes_to_the_hemera_the_settings_name_now() {
+        let old = Whisper::new(&["one", "two", "three"], Duration::ZERO);
+        let new = Whisper::new(&["one", "two", "three"], Duration::ZERO);
+        let _one = made_up(&old.address, 3);
+        let mut dictation = Dictation::default();
+        dictation.toggle(into("a letter"), Some(1));
+        turns(&mut dictation, 6.0, |_, typed| typed.len() == 1);
+        assert_eq!((old.heard(), new.heard()), (1, 0));
+        let folder = spatiand_sync::default_folders().0;
+        let mut settings = spatiand_ai::AiSettings::load(&folder);
+        settings.hemera = new.address.clone();
+        settings.save(&folder).unwrap();
+        turns(&mut dictation, 5.0, |_, typed| typed.len() == 1);
+        assert_eq!((old.heard(), new.heard()), (1, 1), "(the old, the new)");
+        // And to none, once none is named: said, and not sent.
+        settings.hemera = String::new();
+        settings.save(&folder).unwrap();
+        turns(&mut dictation, 5.0, |d, _| d.notice().contains("address"));
+        assert_eq!((old.heard(), new.heard()), (1, 1), "(the old, the new)");
+        assert!(dictation.notice().contains("address"), "{}", dictation.notice());
+    }
 }

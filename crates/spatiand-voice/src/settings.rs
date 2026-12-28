@@ -59,6 +59,15 @@ impl VoiceSettings {
         VoiceSettings::of(&AiSettings::load(folder)).in_folder(folder)
     }
 
+    /// These settings as they are now, where they were read from a folder; as they are here where
+    /// they were not, or cannot be read.
+    pub fn again(&self) -> VoiceSettings {
+        match self.shared.as_deref().map(|folder| (folder, AiSettings::read(folder))) {
+            Some((folder, Ok(ai))) => VoiceSettings::of(&ai).in_folder(folder),
+            _ => self.clone(),
+        }
+    }
+
     /// Whether hemera's address is set: with none, dictation does not listen
     /// ([`AiSettings::has_hemera`]).
     pub fn has_hemera(&self) -> bool {
