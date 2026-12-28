@@ -118,6 +118,13 @@ Steam's in Game Mode, so no layout can shut the buddy inside a game.
 starts on *Gamepad*; anything else starts on *Spatial desktop*, which is how Spatiand's desktop
 has always behaved — the triggers click the pointer, the buttons type — expressed as a layout.
 
+**A trigger's *Pointer click* is any controller's** (2026-12-28; only the Deck's own did it). R2 is
+the pointer's left button and L2 its right one, down from a little over half a pull and up again
+under a third, held for as long as the trigger is: the Deck's own, a DualShock's or an Xbox pad's,
+on the Deck, a PC, the phone and the Mac, by one function (`spatiand_input::PointerTriggers`). Two
+pulled at once are one press. A pad whose triggers are only buttons clicks with the button. In any
+other mode a trigger is the layout's alone and the pointer does not click with it.
+
 **Where layouts are kept.** One file per application (`app-<app id>.toml`, `steam-<id>.toml`).
 Since 2026-11-14 they are read first from `~/.config/spatiand/apps/layouts/`, the folder every
 paired machine keeps the same (`spatiand-sync`), and then from `~/.config/spatiand/layouts/`,

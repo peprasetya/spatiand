@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use glam::DVec3;
 use spatiand_input::gamepad::{GamepadState, Gamepads};
 use spatiand_input::virtual_pad::{self, Report, VirtualPad};
-use spatiand_input::{Control, ControllerState, PadPress};
+use spatiand_input::{Control, ControllerState, PadPress, Pull};
 use spatiand_mapper::editor::{self, Editor};
 use spatiand_mapper::{
     AppKey, Button, Command, Engine, Frame, MouseButton, PadButton, RadialView, Rates, Snapshot,
@@ -142,6 +142,8 @@ pub struct Controls {
     /// The first touchpad on another pad that has a thumb on it, or failing that the first
     /// there is.
     touchpad: Option<spatiand_input::gamepad::Touchpad>,
+    /// How far other pads' triggers are pulled, `[left, right]`. See [`Controls::pad_triggers`].
+    pad_triggers: [Pull; 2],
     last_step: Option<Instant>,
     suspended: bool,
     /// What was down as a menu closed, until it is let go. See [`Spent`].
@@ -333,6 +335,7 @@ impl Controls {
             pad_buttons_was: Default::default(),
             pad_buttons_now: Default::default(),
             touchpad: None,
+            pad_triggers: Default::default(),
             last_step: None,
             suspended: false,
             spent: Spent::default(),
@@ -397,22 +400,8 @@ impl Controls {
         for button in self.route.buttons(press) {
             snapshot.buttons.set(button, true);
         }
-        self.guide_now = false;
-        self.pad_buttons_was = self.pad_buttons_now;
-        self.pad_buttons_now = Default::default();
-        self.touchpad = None;
         let pads = if self.devices { self.gamepads.poll() } else { Vec::new() };
-        for pad in pads {
-            self.guide_now |= pad.guide;
-            let theirs = gamepad_snapshot(&pad);
-            self.pad_buttons_now = self.pad_buttons_now.union(theirs.buttons);
-            if let Some(t) = pad.touchpad {
-                if self.touchpad.is_none_or(|held| !held.touched && t.touched) {
-                    self.touchpad = Some(t);
-                }
-            }
-            snapshot.merge(&theirs);
-        }
+        self.merge_pads(&mut snapshot, &pads);
         if self.glasses_samples > 0 {
             let r = self.glasses_sum / self.glasses_samples as f64;
             snapshot.glasses_gyro = Some(head_rates(r));
@@ -425,6 +414,35 @@ impl Controls {
             snapshot.buttons.set(button, held);
         }
         snapshot
+    }
+
+    /// The other pads there are, `pads`, beside what is in `snapshot` already.
+    fn merge_pads(&mut self, snapshot: &mut Snapshot, pads: &[GamepadState]) {
+        self.guide_now = false;
+        self.pad_buttons_was = self.pad_buttons_now;
+        self.pad_buttons_now = Default::default();
+        self.touchpad = None;
+        self.pad_triggers = Default::default();
+        for pad in pads {
+            self.guide_now |= pad.guide;
+            let theirs = gamepad_snapshot(pad);
+            self.pad_buttons_now = self.pad_buttons_now.union(theirs.buttons);
+            if let Some(t) = pad.touchpad {
+                if self.touchpad.is_none_or(|held| !held.touched && t.touched) {
+                    self.touchpad = Some(t);
+                }
+            }
+            snapshot.merge(&theirs);
+            for (all, (pull, button)) in
+                self.pad_triggers.iter_mut().zip([(pad.left_trigger, pad.l2), (pad.right_trigger, pad.r2)])
+            {
+                all.pull = all.pull.max(pull);
+                // **The button of a trigger that says how far it is pulled is no press**, not even
+                // while that is still nothing: the phone is told the button as it leaves its rest,
+                // and the pull a moment later.
+                all.bottomed |= pulled_all_the_way(pull, button && !pad.pulls);
+            }
+        }
     }
 
     /// Run the layout for a frame. `suspended` while a menu covers the world: everything is let
@@ -576,6 +594,17 @@ impl Controls {
     /// the pointer (`spatiand_input::touchpad`).
     pub fn touchpad(&self) -> Option<spatiand_input::gamepad::Touchpad> {
         self.touchpad
+    }
+
+    /// Other pads' triggers, as of the last [`Self::gather`], for the pointer's clicks
+    /// ([`spatiand_input::PointerTriggers`]).
+    pub fn pad_triggers(&self) -> [Pull; 2] {
+        self.pad_triggers
+    }
+
+    /// Whether another pad's trigger that clicks the pointer is pulled at all.
+    pub fn pad_trigger_pulled(&self, clicks: [bool; 2]) -> bool {
+        self.pad_triggers.iter().zip(clicks).any(|(t, clicks)| clicks && (t.bottomed || t.pull > 0.0))
     }
 
     /// The pad as the layout last made it.
@@ -1043,6 +1072,104 @@ mod tests {
         // One with a button there and no more.
         let pad = GamepadState { r2: true, ..Default::default() };
         assert!(gamepad_snapshot(&pad).buttons.is_down(Button::R2));
+    }
+
+    /// A frame of the room's, as every loop takes it: the Deck's own controls, the other pads there
+    /// are, and which of the pointer's buttons `[left, right]` triggers hold (R2 the left button).
+    fn trigger_clicks(controls: &mut Controls, triggers: &mut spatiand_input::PointerTriggers, own: &ControllerState, pads: &[GamepadState]) -> ([bool; 2], Report) {
+        let mut snapshot = deck_snapshot(own);
+        controls.merge_pads(&mut snapshot, pads);
+        let delivery = controls.step(&snapshot, false);
+        let [l2, r2] = triggers.frame(delivery.pointer_clicks, own, controls.pad_triggers()).held;
+        ([r2, l2], controls.report())
+    }
+
+    /// The owner, 2026-12-28, of another pad's R2 and L2 in a layout that says "Pointer click":
+    /// "yes, pointer click on all three". Only the Deck's own did.
+    #[test]
+    fn another_pads_trigger_clicks_the_pointer_where_the_layout_says_so() {
+        let own = ControllerState::default();
+        // (r2, l2), each how far and its button, by a DualShock: the button is down from the first.
+        let sony = |r2: f32, l2: f32| GamepadState {
+            right_trigger: r2,
+            r2: r2 > 0.0,
+            left_trigger: l2,
+            l2: l2 > 0.0,
+            pulls: true,
+            ..Default::default()
+        };
+        let mut controls = Controls::without_devices();
+        controls.engine.set_layout(spatiand_mapper::templates::desktop());
+        let mut triggers = Default::default();
+        let mut frame = |pads: &[GamepadState]| trigger_clicks(&mut controls, &mut triggers, &own, pads);
+        for (pads, expected) in [
+            (vec![sony(0.0, 0.0)], [false, false]),
+            (vec![sony(0.1, 0.1)], [false, false]),
+            // As far as the Deck's own has to be pulled, and let go.
+            (vec![sony(0.54, 0.0)], [false, false]),
+            (vec![sony(0.55, 0.0)], [true, false]),
+            (vec![sony(1.0, 0.0)], [true, false]),
+            (vec![sony(0.31, 0.0)], [true, false]),
+            (vec![sony(0.3, 0.0)], [false, false]),
+            (vec![sony(0.0, 1.0)], [false, true]),
+            // Out of reach with the trigger held.
+            (vec![], [false, false]),
+            // One whose triggers are buttons and no more, beside the other.
+            (vec![sony(0.0, 0.0), GamepadState { r2: true, ..Default::default() }], [true, false]),
+            (vec![sony(0.0, 0.0), GamepadState { l2: true, ..Default::default() }], [false, true]),
+            (vec![sony(0.0, 0.0), GamepadState::default()], [false, false]),
+            // The button told a moment before the pull is, as the phone is told them.
+            (vec![GamepadState { r2: true, ..sony(0.0, 0.0) }], [false, false]),
+        ] {
+            let (clicks, report) = frame(&pads);
+            assert_eq!(clicks, expected, "{pads:?}");
+            // And it is nothing of the pad's besides, here or on a host.
+            assert_eq!((report.left_trigger, report.right_trigger), (0.0, 0.0), "{pads:?}");
+        }
+    }
+
+    #[test]
+    fn the_decks_trigger_and_another_pads_are_one_press() {
+        let deck = |r2: f32| ControllerState { right_trigger: r2, ..Default::default() };
+        let pad = |r2: f32| [GamepadState { right_trigger: r2, r2: r2 > 0.0, pulls: true, ..Default::default() }];
+        let mut controls = Controls::without_devices();
+        controls.engine.set_layout(spatiand_mapper::templates::desktop());
+        let mut triggers = Default::default();
+        let mut told = Vec::new();
+        for (ours, theirs) in [(0.0, 0.0), (0.8, 0.0), (0.8, 0.8), (0.0, 0.8), (0.8, 0.8), (0.8, 0.0), (0.0, 0.0)] {
+            let ([left, right], _) = trigger_clicks(&mut controls, &mut triggers, &deck(ours), &pad(theirs));
+            assert!(!right);
+            if told.last() != Some(&left) {
+                told.push(left);
+            }
+        }
+        assert_eq!(told, [false, true, false]);
+    }
+
+    /// A game's: its trigger, to the last bit what it was, and no click.
+    #[test]
+    fn a_trigger_the_layout_uses_is_the_layouts_alone() {
+        let pads = [GamepadState { right_trigger: 1.0, r2: true, pulls: true, ..Default::default() }];
+        for layout in [spatiand_mapper::templates::gamepad(), spatiand_mapper::templates::keyboard_and_mouse()] {
+            let is_gamepad = layout == spatiand_mapper::templates::gamepad();
+            let mut controls = Controls::without_devices();
+            controls.engine.set_layout(layout);
+            let mut triggers = Default::default();
+            for _ in 0..3 {
+                let (clicks, report) = trigger_clicks(&mut controls, &mut triggers, &ControllerState::default(), &pads);
+                assert_eq!(clicks, [false, false]);
+                assert_eq!(report.right_trigger, if is_gamepad { 1.0 } else { 0.0 });
+            }
+        }
+        // Held as a menu closes it is the menu's still, as the Deck's own is.
+        let mut controls = Controls::without_devices();
+        controls.engine.set_layout(spatiand_mapper::templates::desktop());
+        controls.step(&Snapshot::default(), true);
+        let mut triggers = Default::default();
+        let own = ControllerState::default();
+        assert_eq!(trigger_clicks(&mut controls, &mut triggers, &own, &pads).0, [false, false]);
+        assert_eq!(trigger_clicks(&mut controls, &mut triggers, &own, &[]).0, [false, false]);
+        assert_eq!(trigger_clicks(&mut controls, &mut triggers, &own, &pads).0, [true, false]);
     }
 
     /// The layout of the application come to, from its first set, though the last one's was left in

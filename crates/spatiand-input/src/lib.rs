@@ -61,7 +61,7 @@ pub use scroll::{PadScroll, Rails, Scroll, ScrollSpread};
 pub use steady::SteadyPad;
 pub use touch::{Contact, TouchEvent, Touchscreen};
 pub use touchpad::{RoomPads, ThumbTravel};
-pub use trigger::Trigger;
+pub use trigger::{PointerTriggers, Pull, Trigger, TriggerClicks};
 
 /// Valve's vendor/product for the Deck's built-in controls.
 /// Whether this crate already reads a device, so nothing else should.

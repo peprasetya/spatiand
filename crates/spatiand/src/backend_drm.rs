@@ -277,9 +277,8 @@ pub fn run(
     // When the left pad last scrolled, while its gesture has not been ended to the client.
     let mut scrolled_at: Option<std::time::Instant> = None;
     // The triggers read as mouse buttons, the way they are on the desktop: right pulls the left
-    // button, left pulls the right one.
-    let mut right_trigger = spatiand_input::Trigger::default();
-    let mut left_trigger = spatiand_input::Trigger::default();
+    // button, left pulls the right one. The Deck's own and another pad's.
+    let mut pointer_triggers = spatiand_input::PointerTriggers::default();
     let mut prefs = crate::prefs::Prefs::load();
     // Remote hosts, if any are configured. Held for the life of the session: dropping one
     // closes its windows. Paired and forgotten from the HUD, as the session runs.
@@ -1463,30 +1462,13 @@ pub fn run(
             // were briefly a layout's to take, and a game's layout took them: opening OpenTTD
             // left the buddy with no way to point at anything, including the menus that would
             // have undone it. A trigger the layout uses as a trigger is a different matter, and
-            // reads as unpulled here so the pointer does not also click with it.
-            if let Some(mut input) = deck_input {
+            // reads as unpulled to the pointer so it does not also click with it
+            // (`spatiand_input::PointerTriggers`, where the buttons are read below).
+            if let Some(input) = deck_input {
                 // A menu that wants text is the exception to "a menu takes the pads": the pointer
                 // is how the keyboard under it is typed on, and without it there is nothing to
                 // aim with (Remote computers, adding an address).
                 if !shell.menu_is_open() || shell.wants_text() {
-                    let mut raw = input.buttons.raw();
-                    for (clicks, control) in [
-                        (delivery.pointer_clicks[0], spatiand_input::Control::L2),
-                        (delivery.pointer_clicks[1], spatiand_input::Control::R2),
-                    ] {
-                        if !clicks {
-                            if let Some(bit) = control.bit() {
-                                raw &= !(1u64 << bit);
-                            }
-                        }
-                    }
-                    if !delivery.pointer_clicks[0] {
-                        input.left_trigger = 0.0;
-                    }
-                    if !delivery.pointer_clicks[1] {
-                        input.right_trigger = 0.0;
-                    }
-                    input.buttons = spatiand_input::Buttons::from_raw(raw);
                     pads = Some(input);
                 }
             }
@@ -2490,7 +2472,11 @@ pub fn run(
                 }
             }
             // (Not under a menu, which has let go of everything by itself.)
-            let held = !menu_has_pointer && (right_was_down || left_was_down || !face_down.is_empty());
+            let held = !menu_has_pointer
+                && (right_was_down
+                    || left_was_down
+                    || !face_down.is_empty()
+                    || controls.pad_trigger_pulled(delivery.pointer_clicks));
             pads = still_held(pads, held);
             if let Some(key) = volume_repeat.due(std::time::Instant::now()) {
                 mixer.send(crate::volume_keys::Change::Key(key));
@@ -3240,17 +3226,12 @@ pub fn run(
                     // than handling them separately is what makes that true without exception
                     // -- a trigger types on the keyboard, grabs a title bar and drags an edge,
                     // because as far as everything below is concerned the pad was clicked.
+                    // Another pad's R2 and L2 are the same again.
                     //
                     // Updated unconditionally: hysteresis is state, and `||` would skip the
                     // call on any frame the pad was already down and strand it there.
-                    let r2 = right_trigger.update(
-                        p.right_trigger,
-                        p.buttons.is_down(spatiand_input::Control::R2),
-                    );
-                    let l2 = left_trigger.update(
-                        p.left_trigger,
-                        p.buttons.is_down(spatiand_input::Control::L2),
-                    );
+                    let triggers = pointer_triggers.frame(delivery.pointer_clicks, p, controls.pad_triggers());
+                    let [l2, r2] = triggers.held;
                     // A click is the level *or* the edge, and the edge is what makes this
                     // reliable. The controller is read at 250 Hz and drawn at 72: every frame
                     // drains several reports and keeps the last one's state, so a click that
@@ -3273,12 +3254,14 @@ pub fn run(
                     // feel dead: the click registers, the world responds, and the hand is
                     // told nothing -- which reads as the pad being broken rather than as
                     // missing feedback. Felt as the pad goes down, not when its click is let
-                    // through: a gesture's presses are presses too.
+                    // through: a gesture's presses are presses too. Not another pad's trigger,
+                    // whose finger is not here.
+                    let [l2_felt, r2_felt] = triggers.own;
                     let right_felt = p.right_pad.clicked
-                        || r2
+                        || r2_felt
                         || clicked_within_the_frame(spatiand_input::Control::RPadClick);
                     let left_felt = p.left_pad.clicked
-                        || l2
+                        || l2_felt
                         || clicked_within_the_frame(spatiand_input::Control::LPadClick);
                     if let Some(c) = controller.as_ref() {
                         if right_felt && !right_was_felt {
@@ -5214,7 +5197,9 @@ impl LeaveHold {
 /// touchpad has the pointer, or a mouse's cursor shows. The pointer gone as its press came up --
 /// a quick click, whose release is told a frame after its press -- or the pad gone altogether,
 /// there were none any more, and nothing was let go of: the window went on dragging, the button
-/// down until the next touch. So pads that hold nothing, for the frame that lets go.
+/// down until the next touch. So pads that hold nothing, for the frame that lets go. And for as
+/// long as a pad's trigger that clicks the pointer is pulled, which without them would be a press
+/// wherever a pointer next came up.
 fn still_held(pads: Option<spatiand_input::ControllerState>, held: bool) -> Option<spatiand_input::ControllerState> {
     pads.or_else(|| held.then(Default::default))
 }
@@ -5296,6 +5281,33 @@ mod tests {
         let mut there = spatiand_input::ControllerState::default();
         there.right_pad.touched = true;
         assert_eq!(still_held(Some(there), true), Some(there));
+    }
+
+    /// A pad's trigger on a PC, where there are pads only while a pointer is: held as the pointer
+    /// goes it holds on, and comes up with the trigger, or with the pad.
+    #[test]
+    fn a_pads_trigger_held_as_the_pointer_goes_comes_up() {
+        use spatiand_input::Pull;
+        let there = Some(spatiand_input::ControllerState::default());
+        let (rest, pulled) = (Pull::default(), Pull { pull: 1.0, bottomed: true });
+        let run = |frames: &[(Option<spatiand_input::ControllerState>, Pull)]| {
+            let mut triggers = spatiand_input::PointerTriggers::default();
+            let mut was_down = false;
+            let mut told = Vec::new();
+            for (pads, trigger) in frames {
+                let Some(p) = still_held(*pads, was_down || trigger.pull > 0.0) else { continue };
+                let down = triggers.frame([true; 2], &p, [rest, *trigger]).held[1];
+                if down != was_down {
+                    told.push((down, pads.is_some()));
+                }
+                was_down = down;
+            }
+            told
+        };
+        // (Whether it went down or came up, and whether there was a pointer then.)
+        assert_eq!(run(&[(there, rest), (there, pulled), (None, pulled), (None, pulled), (None, rest), (None, rest)]), [(true, true), (false, false)]);
+        // Pulled with no pointer, it is no press where one comes up later.
+        assert_eq!(run(&[(None, rest), (None, pulled), (there, pulled), (there, rest)]), [(true, false), (false, true)]);
     }
 
     #[test]

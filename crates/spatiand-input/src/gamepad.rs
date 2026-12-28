@@ -53,6 +53,9 @@ pub struct GamepadState {
     /// 0..1.
     pub left_trigger: f32,
     pub right_trigger: f32,
+    /// A trigger of it has said how far it is pulled, so its triggers' buttons say nothing that is
+    /// not said better by that.
+    pub pulls: bool,
     /// A touchpad built into the pad, if it has one: what the Deck's right trackpad is.
     pub touchpad: Option<Touchpad>,
     /// Rotation rates from the pad's own gyro, degrees per second about its X (pitch), Y (yaw)
@@ -596,12 +599,14 @@ impl Gamepad {
             self.state.right_stick.1 = -centred(self);
         } else if code == self.triggers.0 {
             self.state.left_trigger = self.normalised(code, value);
+            self.state.pulls |= self.state.left_trigger > 0.0;
             self.state.l2 |= self.state.left_trigger > 0.95;
             if self.state.left_trigger < 0.9 {
                 self.state.l2 = false;
             }
         } else if code == self.triggers.1 {
             self.state.right_trigger = self.normalised(code, value);
+            self.state.pulls |= self.state.right_trigger > 0.0;
             self.state.r2 |= self.state.right_trigger > 0.95;
             if self.state.right_trigger < 0.9 {
                 self.state.r2 = false;

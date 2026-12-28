@@ -131,6 +131,7 @@ pub fn axes(id: i32, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32) {
         p.right_stick = (rx, ry);
         p.left_trigger = lt;
         p.right_trigger = rt;
+        p.pulls |= lt > 0.0 || rt > 0.0;
     });
 }
 

@@ -97,6 +97,7 @@ pub fn axes(id: i32, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, hat_x
         p.right_stick = (rx, -ry);
         p.left_trigger = lt;
         p.right_trigger = rt;
+        p.pulls |= lt > 0.0 || rt > 0.0;
         // The DualShock's D-pad is a hat; Android also sends it as keys, which set the same.
         p.left = hat_x < -0.5;
         p.right = hat_x > 0.5;

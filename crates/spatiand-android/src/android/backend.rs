@@ -193,6 +193,8 @@ pub fn run(
     let started = Instant::now();
     let mut right_was_down = false;
     let mut left_was_down = false;
+    // Another pad's triggers as the pointer's buttons, as on the Deck.
+    let mut pointer_triggers = spatiand_input::PointerTriggers::default();
     let mut left_scroll = spatiand_input::PadScroll::default();
     // When the wheel (a Mac's trackpad or mouse) last scrolled a gesture not yet ended.
     let mut wheel_scrolled_at: Option<Instant> = None;
@@ -913,17 +915,11 @@ pub fn run(
             if let Some(key) = volume_repeat.due(Instant::now()) {
                 mixer.send(crate::volume_keys::Change::Key(key));
             }
-            if let Some(mut input) = deck_input {
+            if let Some(input) = deck_input {
                 // A menu that wants text is the exception to "a menu takes the pads", as on the
                 // Deck: the pointer is how the keyboard under it is typed on, and without it there
                 // was nothing to aim with (adding a computer, littleotter 2026-11-09).
                 if !shell.menu_is_open() || shell.wants_text() {
-                    if !delivery.pointer_clicks[0] {
-                        input.left_trigger = 0.0;
-                    }
-                    if !delivery.pointer_clicks[1] {
-                        input.right_trigger = 0.0;
-                    }
                     pads = Some(input);
                 }
             }
@@ -2034,6 +2030,11 @@ pub fn run(
                     if left_click && !left_was_down {
                         controller.pulse(spatiand_input::HapticPad::Left, spatiand_input::Feel::Click);
                     }
+                    // **A pad's triggers click too where the layout says so**, R2 the left button
+                    // and L2 the right one, as on the Deck and by the same function. (Not felt here:
+                    // the finger is on the pad.)
+                    let [l2, r2] = pointer_triggers.frame(delivery.pointer_clicks, p, controls.pad_triggers()).held;
+                    let (right_click, left_click) = (right_click || r2, left_click || l2);
                     // A press is on what the pointer rested on before pressing moved it, for the
                     // room's own targets -- a key, a title-bar button, a card -- as for an
                     // application's (`press_hold`), as on the Deck: every decision below on this
