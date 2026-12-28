@@ -98,13 +98,15 @@ enum MacInput {
     /// given to the system and not to the application. Addressed to an application in the
     /// background, a press is taken by some and ignored by others -- anything drawn by a
     /// browser's engine among them, which is a great many applications.
-    static func realMouse(_ type: CGEventType, button: CGMouseButton, at point: CGPoint, clicks: Int) {
+    /// `flags`: the modifiers held where it was pressed, which only the event can say here.
+    static func realMouse(_ type: CGEventType, button: CGMouseButton, at point: CGPoint, clicks: Int, flags: CGEventFlags = []) {
         // A press is where it is said to be, at once. A movement carries the pointer by itself, and
         // the warp waits on the window server: as long as 65 ms, for each of a pad's 72 a second.
         if ![.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged].contains(type) {
             CGWarpMouseCursorPosition(point)
         }
         guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
+        if !flags.isEmpty { event.flags = flags }
         event.setIntegerValueField(.mouseEventClickState, value: Int64(max(1, clicks)))
         event.setIntegerValueField(.eventSourceUserData, value: spatiandEventMark)
         event.post(tap: .cghidEventTap)

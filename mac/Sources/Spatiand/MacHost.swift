@@ -1252,6 +1252,7 @@ final class MacHost {
             let type: CGEventType = pressedDown ? dragged : .mouseMoved
             let point = s.capture.screenPoint(x: x, y: y)
             let (down, button) = (pressedDown, pressedButton)
+            let modifiers: CGEventFlags = down ? flags(for: info.bundle) : []
             // The session says where the pointer is every frame, moved or not. Said again it is
             // nothing: on a screen it would pull the Mac's own pointer back, over and over,
             // from whoever is moving it there.
@@ -1262,7 +1263,7 @@ final class MacHost {
             // pointed, the application is told and the real pointer is left where it is.
             MacInput.moved {
                 // In a screen the pointer is the Mac's real one, pressed or not.
-                if down || info.display != nil { MacInput.realMouse(type, button: button, at: point, clicks: 1) }
+                if down || info.display != nil { MacInput.realMouse(type, button: button, at: point, clicks: 1, flags: modifiers) }
                 else { MacInput.mouse(type, button: button, at: point, clicks: 1, window: info.windowID, pid: info.pid) }
             }
         case "Button":
@@ -1280,6 +1281,8 @@ final class MacHost {
                 clicks = lastClick?.count ?? 1
             }
             pressedDown = down
+            // Shift, Control and the rest as the session has them down: a Shift-click is one here too.
+            let modifiers = flags(for: info.bundle)
             let type: CGEventType = {
                 switch button {
                 case .right: return down ? .rightMouseDown : .rightMouseUp
@@ -1292,7 +1295,7 @@ final class MacHost {
             MacInput.real.async {
                 move?()
                 if down, info.display == nil { MacInput.bringForward(info, at: point, others: others) }
-                MacInput.realMouse(type, button: button, at: point, clicks: clicks)
+                MacInput.realMouse(type, button: button, at: point, clicks: clicks, flags: modifiers)
             }
             // A click may have been a menu's Copy.
             if !down { PasteboardEvents.poke() }
