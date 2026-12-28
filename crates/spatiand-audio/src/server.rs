@@ -551,6 +551,12 @@ impl SlotState {
         }
     }
 
+    /// There is nothing of it to be heard.
+    fn is_silent(&self) {
+        self.peak.store(0, Ordering::Relaxed);
+        self.sounding.store(0, Ordering::Relaxed);
+    }
+
     fn status(&self) -> Status {
         Status {
             layout: layout_from_code(self.layout.load(Ordering::Relaxed)),
@@ -930,8 +936,7 @@ fn open_sink(client: &Client, slot: Slot, rate: u32, head: Arc<TheHead>, width: 
                 // Neither of its two streams runs now. What was left in between would be heard behind
                 // everything from here on.
                 state.queue.clear();
-                state.peak.store(0, Ordering::Relaxed);
-                state.sounding.store(0, Ordering::Relaxed);
+                state.is_silent();
                 // Nor is the end of that to be heard in what comes next.
                 head.renders(&state, rendered);
             }
@@ -944,7 +949,7 @@ fn open_sink(client: &Client, slot: Slot, rate: u32, head: Arc<TheHead>, width: 
 fn open_out(client: &Client, slot: Slot, rate: u32, state: Arc<SlotState>) -> Stream {
     let name = format!("{}.out", sink_name(slot));
     let properties = [("media.role", "Music"), ("node.name", name.as_str()), ("node.description", "Spatiand window, placed")];
-    client.plays(&Wish { name: &name, properties: &properties, rate, positions: &positions(Layout::Stereo) }, Placed { state, last_fed: 0 }, failed(name.clone()))
+    client.plays(&Wish { name: &name, properties: &properties, rate, positions: &positions(Layout::Stereo) }, Placed { state, last_fed: 0, nothing: 0 }, failed(name.clone()))
 }
 
 /// What the output is given of a window's sound.
@@ -954,6 +959,8 @@ struct Placed {
     /// the app has produced anything since. A queue that runs dry while nothing is being put
     /// into it is a silent window, not a fault.
     last_fed: u32,
+    /// For how many frames there has been nothing, nor anything new.
+    nothing: usize,
 }
 
 impl Fills<f32> for Placed {
@@ -971,8 +978,16 @@ impl Fills<f32> for Placed {
         // sound card wait would take out every other window's audio too.
         let short = state.queue.read(out);
         let fed = state.fed.load(Ordering::Relaxed);
-        if short > 0 && fed != self.last_fed {
-            state.starved.fetch_add(1, Ordering::Relaxed);
+        if short == 0 || fed != self.last_fed {
+            self.nothing = 0;
+            state.starved.fetch_add(u32::from(short > 0), Ordering::Relaxed);
+        } else {
+            // One that has stopped hands over nothing, not even silence, and what was said of its last piece would be
+            // said for as long as its window is there.
+            self.nothing = self.nothing.saturating_add(asked);
+            if self.nothing >= state.rate / 10 {
+                state.is_silent();
+            }
         }
         self.last_fed = fed;
     }
@@ -1091,6 +1106,39 @@ mod tests {
         assert!(lock(&ears.0).iter().all(|sample| sample.abs() < 1e-3), "muted");
     }
 
+    /// By which a room tells which of an application's windows its sound comes from, and shows that it does.
+    #[test]
+    fn a_window_whose_application_has_stopped_is_not_said_to_sound() {
+        let Some(made) = PipeWire::made_up() else { return };
+        let engine = Engine::over(Client::start(made.options()).ok().map(Arc::new), 48_000, Head::Reasoned, Directness::SPATIAL);
+        engine.open(7, Width::Full);
+        for ear in ["FL", "FR"] {
+            made.join(&format!("spatiand.window.7.out:output_{ear}"), &format!("speaker:playback_{ear}"));
+        }
+        let client = Client::start(made.options()).expect("a thread");
+        let properties = [("node.name", "app"), ("node.autoconnect", "false")];
+        for unlinked in [true, false] {
+            let app = client.plays(&Wish { name: "app", properties: &properties, rate: 48_000, positions: &positions(Layout::Stereo) }, |out: &mut [f32]| out.fill(0.5), |_| {});
+            let ears = ["FL", "FR"].map(|ear| (format!("app:output_{ear}"), format!("spatiand.window.7:playback_{ear}")));
+            ears.iter().for_each(|(from, to)| made.join(from, to));
+            let until = |what: &str, is: &dyn Fn(Status) -> bool| {
+                let end = std::time::Instant::now() + LONG;
+                while !is(engine.status(7).expect("it has a sink")) {
+                    assert!(std::time::Instant::now() < end, "never {what}: {:?}, unlinked: {unlinked}", engine.status(7));
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            };
+            until("heard", &|now| now.peak == 0.5 && now.sounding == Some(Layout::Stereo));
+            // As one that is paused is, and one that has ended.
+            if unlinked {
+                ears.iter().for_each(|(from, to)| assert!(made.run("pw-link").args(["-d", from, to]).status().unwrap().success()));
+            }
+            drop(app);
+            until("silent", &|now| now.peak == 0.0 && now.sounding.is_none());
+            assert!(engine.sounding(0.001).is_empty());
+        }
+    }
+
     /// A window's sound, of which each frame says which it is, from one, handed over so many at a time and asked for so
     /// many at a time, for so many seconds, by a clock that is faster than the output's by so many parts in a million.
     /// How many frames are left out at a time, and how much later than it came the last of it is heard, at
@@ -1099,7 +1147,7 @@ mod tests {
         // Counted round, as a sample is exact only so far.
         const ROUND: usize = 8_000_000;
         let state = Arc::new(SlotState::new(Directness::PLAIN, 48_000));
-        let mut plays = Placed { state: state.clone(), last_fed: 0 };
+        let mut plays = Placed { state: state.clone(), last_fed: 0, nothing: 0 };
         let (mut sent, mut last, mut jumps, mut latest) = (0usize, 0usize, Vec::new(), 0);
         let mut out = vec![0.0; asks * 2];
         for now in (0..seconds * 48_000).step_by(asks) {
