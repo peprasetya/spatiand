@@ -369,6 +369,8 @@ struct Gamepad {
     /// Whether X and Y come as X and Y rather than as top and left. See [`names_x_and_y`].
     by_label: bool,
     state: GamepadState,
+    /// Buttons that went down and came up in one look, let go of at the next. See [`Self::read`].
+    owed: Vec<u16>,
 }
 
 impl Gamepad {
@@ -431,6 +433,7 @@ impl Gamepad {
             right_stick,
             triggers,
             state,
+            owed: Vec::new(),
         })
     }
 
@@ -441,13 +444,27 @@ impl Gamepad {
     }
 
     /// Drain pending events. `false` once the device has gone.
+    ///
+    /// A button that went down and came up since the last look is down for this one and up at the
+    /// next, as on the phone and the Mac (`pads::settle` there) and as the Deck's own are: pressed
+    /// between two frames, or while the room was held up, it was no press at all.
     fn read(&mut self) -> bool {
         let Some(events) = drain(&self.fd) else {
             return false;
         };
+        for code in std::mem::take(&mut self.owed) {
+            self.key(code, false);
+        }
         let lost = some_lost(&events);
+        let mut came: Vec<u16> = Vec::new();
         for (kind, code, value) in events {
             match kind {
+                EV_KEY if value == 0 && came.contains(&code) => self.owed.push(code),
+                EV_KEY if value == 1 => {
+                    came.push(code);
+                    self.owed.retain(|owed| *owed != code);
+                    self.key(code, true);
+                }
                 EV_KEY => self.key(code, value != 0),
                 EV_ABS => self.axis(code, value),
                 _ => {}
@@ -458,6 +475,7 @@ impl Gamepad {
             let keys = keys_now(&self.fd);
             let axes: Vec<(u16, i32)> =
                 self.ranges.keys().filter_map(|axis| Some((*axis, abs_now(&self.fd, *axis)?))).collect();
+            self.owed.clear();
             self.as_it_is(&keys, &axes);
         }
         // A part that goes quiet for good is dropped on its own; the pad goes on without it.
@@ -817,6 +835,7 @@ H: Handlers=mouse4 event25"#;
             right_stick: (ABS_RX, ABS_RY),
             triggers: (ABS_Z, ABS_RZ),
             state: GamepadState::default(),
+            owed: Vec::new(),
         };
         (pad, writer)
     }
@@ -836,6 +855,25 @@ H: Handlers=mouse4 event25"#;
             e[20..24].copy_from_slice(&value.to_le_bytes());
             to.write_all(&e).unwrap();
         }
+    }
+
+    #[test]
+    fn a_button_pressed_between_two_looks_is_pressed_for_one() {
+        let (mut pad, mut events) = piped(0x054C);
+        let mut look = |said: &[(u16, u16, i32)]| {
+            say(&mut events, said);
+            assert!(pad.read());
+            (pad.state.a, pad.state.b)
+        };
+        assert_eq!(look(&[(EV_KEY, BTN_SOUTH, 1), (EV_SYN, 0, 0), (EV_KEY, BTN_SOUTH, 0), (EV_SYN, 0, 0)]), (true, false));
+        assert_eq!(look(&[]), (false, false));
+        // Pressed again before the next look, it is held.
+        let (down, up) = ((EV_KEY, BTN_SOUTH, 1), (EV_KEY, BTN_SOUTH, 0));
+        assert_eq!(look(&[down, up, down]), (true, false));
+        assert_eq!(look(&[]), (true, false));
+        // And an ordinary one comes up when it does.
+        assert_eq!(look(&[up, (EV_KEY, BTN_EAST, 1)]), (false, true));
+        assert_eq!(look(&[(EV_KEY, BTN_EAST, 0)]), (false, false));
     }
 
     #[test]
