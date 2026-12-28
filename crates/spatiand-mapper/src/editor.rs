@@ -1722,10 +1722,8 @@ impl Editor {
                 Event::Changed
             }
             Do::RemoveSet => {
-                if self.layout.sets.len() > 1 {
-                    self.layout.sets.remove(self.set);
-                    self.set = 0;
-                }
+                self.layout.remove_set(self.set);
+                self.set = 0;
                 Event::Changed
             }
             Do::SelectLayer(layer) => {
@@ -1743,9 +1741,7 @@ impl Editor {
             }
             Do::RemoveLayer => {
                 if let Some(l) = self.layer.take() {
-                    if l < self.layout.layers.len() {
-                        self.layout.layers.remove(l);
-                    }
+                    self.layout.remove_layer(l);
                 }
                 Event::Changed
             }

@@ -122,6 +122,48 @@ impl Layout {
         controls
     }
 
+    /// Take an action set out, but the last. What switched to it does nothing any more, and what
+    /// switches to one after it still does: they are known by their place, and all moved up by one
+    /// -- so a button came to switch to another set than the one it was given, or to none.
+    pub fn remove_set(&mut self, set: usize) {
+        if self.sets.len() > 1 && set < self.sets.len() {
+            self.sets.remove(set);
+            self.renumber(|action| match action {
+                Action::ActionSet { index } => Some((index, set)),
+                _ => None,
+            });
+        }
+    }
+
+    /// Take a layer out, and the same of what held or toggled it and the ones after it.
+    pub fn remove_layer(&mut self, layer: usize) {
+        if layer < self.layers.len() {
+            self.layers.remove(layer);
+            self.renumber(|action| match action {
+                Action::HoldLayer { index } | Action::ToggleLayer { index } => Some((index, layer)),
+                _ => None,
+            });
+        }
+    }
+
+    /// Of every action `which` names a place in, and the place that has gone: taken out if it is
+    /// that one, one less if it is after it.
+    fn renumber(&mut self, which: impl Fn(&mut Action) -> Option<(&mut usize, usize)>) {
+        let controls = self.sets.iter_mut().map(|s| &mut s.controls).chain(self.layers.iter_mut().map(|l| &mut l.controls));
+        for controls in controls {
+            controls.each_list_of_actions(&mut |actions| {
+                actions.retain_mut(|action| match which(action) {
+                    Some((at, gone)) if *at == gone => false,
+                    Some((at, gone)) => {
+                        *at -= usize::from(*at > gone);
+                        true
+                    }
+                    None => true,
+                })
+            });
+        }
+    }
+
     /// Put right anything a hand-edited file could get wrong: no action sets at all.
     pub fn repaired(mut self) -> Self {
         if self.sets.is_empty() {
@@ -156,6 +198,26 @@ pub struct Controls {
     pub buttons: BTreeMap<Button, Binding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<Group, GroupConfig>,
+}
+
+impl Controls {
+    /// Every list of actions in them: the buttons', and those within the analogue sources' modes.
+    fn each_list_of_actions(&mut self, f: &mut impl FnMut(&mut Vec<Action>)) {
+        let mut of = |binding: &mut Binding| binding.activators.iter_mut().for_each(|a| f(&mut a.actions));
+        self.buttons.values_mut().for_each(&mut of);
+        let modes = self.groups.values_mut().flat_map(|g| std::iter::once(&mut g.mode).chain(g.shift.as_mut().map(|s| &mut s.mode)));
+        let mut items = Vec::new();
+        for mode in modes {
+            match mode {
+                Mode::Dpad { up, down, left, right, .. } => [up, down, left, right].into_iter().for_each(&mut of),
+                Mode::ScrollWheel { clockwise, counter_clockwise, .. } => [clockwise, counter_clockwise].into_iter().for_each(&mut of),
+                Mode::Trigger { soft, full, .. } => [soft, full].into_iter().for_each(&mut of),
+                Mode::RadialMenu { items: these, .. } => items.push(these),
+                Mode::None | Mode::Joystick { .. } | Mode::Mouse { .. } | Mode::FlickStick { .. } | Mode::PointerClick | Mode::Gyro { .. } => {}
+            }
+        }
+        items.into_iter().flatten().for_each(|item| f(&mut item.actions));
+    }
 }
 
 /// What one button — or one direction of a directional pad, one pull of a trigger — does.
@@ -739,6 +801,38 @@ mod tests {
         assert_eq!(plain.buttons[&Button::A], Binding::pad(PadButton::A));
         assert_eq!(layered.buttons[&Button::A], Binding::key(57));
         assert_eq!(layered.buttons[&Button::B], Binding::pad(PadButton::B));
+    }
+
+    #[test]
+    fn a_layer_or_a_set_taken_out_leaves_the_others_what_they_were() {
+        let mut layout = crate::templates::gamepad();
+        let named = |name: &str| Layer { name: name.into(), controls: Controls::default() };
+        layout.layers = vec![named("gone"), named("kept")];
+        let hold = |index| Action::HoldLayer { index };
+        let controls = &mut layout.sets[0].controls;
+        controls.buttons.insert(Button::L4, Binding::press(hold(0)));
+        controls.buttons.insert(Button::R4, Binding::press(hold(1)));
+        let trigger = Mode::Trigger { output: None, soft_threshold: 0.5, deadzone: 0.0, soft: Binding::press(Action::ToggleLayer { index: 1 }), full: Binding::default() };
+        let menu = Mode::RadialMenu { items: vec![RadialItem { label: "x".into(), actions: vec![hold(0), hold(1)] }], on_release: true };
+        controls.groups.insert(Group::LeftTrigger, GroupConfig { mode: trigger, shift: Some(ModeShift { button: Button::A, mode: menu }) });
+        layout.layers[1].controls.buttons.insert(Button::X, Binding::press(Action::ActionSet { index: 2 }));
+        layout.sets.push(ActionSet { name: "gone".into(), controls: Controls::default() });
+        layout.sets.push(ActionSet { name: "kept".into(), controls: Controls::default() });
+
+        layout.remove_layer(0);
+        layout.remove_set(1);
+        assert_eq!((layout.layers[0].name.as_str(), layout.sets[1].name.as_str()), ("kept", "kept"));
+        let controls = &layout.sets[0].controls;
+        assert!(controls.buttons[&Button::L4].is_empty(), "it held the one that has gone");
+        assert_eq!(controls.buttons[&Button::R4], Binding::press(hold(0)), "and this the one that is left");
+        let group = &controls.groups[&Group::LeftTrigger];
+        assert!(matches!(&group.mode, Mode::Trigger { soft, .. } if *soft == Binding::press(Action::ToggleLayer { index: 0 })));
+        assert!(matches!(&group.shift.as_ref().unwrap().mode, Mode::RadialMenu { items, .. } if items[0].actions == [hold(0)]));
+        assert_eq!(layout.layers[0].controls.buttons[&Button::X], Binding::press(Action::ActionSet { index: 1 }));
+        // The last set stays.
+        layout.remove_set(0);
+        layout.remove_set(0);
+        assert_eq!(layout.sets.len(), 1);
     }
 
     #[test]
