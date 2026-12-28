@@ -81,6 +81,8 @@ struct SettingsView: View {
                 Picker("Show windows", selection: $presentation) {
                     ForEach(Presentation.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
                 }
+                // (Heard as the glasses coming or going is: the windows go where they now belong.)
+                .onChange(of: presentation) { _ in Room.shared.onChange?() }
                 Toggle("Show the glasses in 3D", isOn: $glassesStereo)
                 note("Applies the next time the glasses are plugged in.")
             }
