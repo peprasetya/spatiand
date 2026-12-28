@@ -584,7 +584,11 @@ final class AdbStarter {
         // anything or reached setsid. That child was killed then, unseen -- no process, the log not even
         // emptied -- which was "started but has not answered" (11-09, 12-09, 12-10, 12-11): 12 of
         // 15 such starts over exec: died on an idle phone, 0 of 15 with HUP ignored (2026-12-11).
-        String command = "trap '' HUP; CLASSPATH=" + c.getApplicationInfo().sourceDir
+        // Its log is the shell's alone, one made before this too: made as adbd's shell makes a file,
+        // everyone may read it, and another app that knows its name may open it there
+        // (/data/local/tmp) -- it says which of the phone's apps were opened and when, whose
+        // notifications, which Bluetooth devices.
+        String command = "trap '' HUP; umask 077; chmod 600 /data/local/tmp/spatiand-shell.log 2>/dev/null; CLASSPATH=" + c.getApplicationInfo().sourceDir
                 + " setsid app_process /system/bin --nice-name=spatiand-shell " + ShellHelper.class.getName()
                 + " </dev/null >/data/local/tmp/spatiand-shell.log 2>&1 &";
         String out = run(c, port, command);
