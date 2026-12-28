@@ -1,0 +1,39 @@
+From: Kacper Michajłow <kasper93@gmail.com>
+Subject: [PATCH] avformat/hls: open the next segment after a read that stopped
+ between segments
+
+FFmpeg's own change (d7c5c6b82d3f5e991fbd6de82be712a366cd95e9, 2026-10-29, on its master since
+2026-12-09), which 9.1 has not: unchanged but for the line it is at. It goes when versions.sh names
+a release that has it.
+
+What for here: a streaming playlist (HLS) ended the whole program that played it. 9.1 keeps one
+connection for all of a playlist's parts, and marks, where a part has been read to its end, that
+the next is still to be asked for (input_read_done). Where that next one could not be had -- the
+last part of the playlist answered 404, its server gone, the network lost -- the connection was
+closed and the mark left, and read_data_continuous, entered again, asserted that there was a
+connection: "Assertion v->input failed at src/libavformat/hls.c:1907", and abort(). The lines with
+the assertion are of no use besides: what follows them asks for the next part where the mark is
+set, connection or none, and FFmpeg took them out for another fault of theirs, a part passed over
+in a live playlist.
+
+Found 2026-12-28 in SpatiReel's player; gone round until this patch by http_persistent=0. Tested by
+spatiand-media's a_playlist_whose_last_part_is_gone_ends_and_not_the_program.
+---
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -1903,15 +1903,6 @@
+     int segment_retries = 0;
+     struct segment *seg;
+ 
+-    if (c->http_persistent && v->input_read_done) {
+-        av_assert0(v->input);
+-        ret = reload_playlist(v, c);
+-        if (ret < 0)
+-            return ret;
+-    }
+-
+-    v->input_read_done = 0;
+-
+ restart:
+     ret = reload_playlist(v, c);
+     if (ret < 0)

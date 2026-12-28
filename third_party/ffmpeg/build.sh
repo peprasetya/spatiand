@@ -31,20 +31,55 @@
 # lib/ for the app, share/<library>/LICENSE for the licences. FFmpeg's source is kept in src/, so a
 # rebuild does not fetch it again; our own changes go in patches/ffmpeg as numbered files and are
 # applied in order -- a new version is a changed number in versions.sh and those re-applied.
+#
+# **A patch added, changed or taken away is a rebuild**, on every machine, by itself, wherever this
+# script is run: the stamp of what was built (out/<platform>/.version) names the patches by a
+# checksum of them all, and a source here with other patches is brought to these (`brought`). Until
+# 2026-12-28 it did neither: a new patch would have reached no machine that had the source. What a
+# program is linked to is held to it as well: crates/spatiand-ffmpeg's build script refuses an
+# FFmpeg of ours whose stamp does not name this tree's patches (`build.sh patches` tells it which).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/versions.sh"
 src=$here/src
+patches=$here/patches/ffmpeg
+patched=$(cat "$patches"/*.patch | cksum | cut -d' ' -f1)
+if [ "${1:-}" = patches ]; then
+    echo "$patched"
+    exit 0
+fi
+# Brings a source to the patches of today: the ones it has are kept in it, in .spatiand-patches. If
+# those are today's first, the others are applied to it. If they are not, or it has no such folder
+# -- unpacked before 2026-12-28, or stopped half way through this --, it cannot be, and is unpacked
+# again. (Asked in an `if` or before `||`, where `set -e` does not hold: hence each `|| return 1`.)
+brought() { # source folder
+    had=$1/.spatiand-patches
+    [ -d "$had" ] || return 1
+    for p in "$had"/*.patch; do
+        [ ! -f "$p" ] || cmp -s "$p" "$patches/${p##*/}" || return 1
+    done
+    missing=
+    for p in "$patches"/*.patch; do
+        if [ ! -f "$had/${p##*/}" ]; then missing=yes; elif [ -n "$missing" ]; then return 1; fi
+    done
+    [ -n "$missing" ] || return 0
+    mv "$had" "$had.part" || return 1
+    for p in "$patches"/*.patch; do
+        [ ! -f "$had.part/${p##*/}" ] || continue
+        (cd "$1" && patch -p1 -f < "$p") && cp "$p" "$had.part/" || return 1
+    done
+    mv "$had.part" "$had" || return 1
+}
 fetch() { # name url
-    [ -d "$src/$1" ] && return
+    if [ -d "$src/$1" ] && brought "$src/$1"; then return; fi
     # Unpacked and patched aside, and moved into place whole: a download cut short (ffmpeg.org
     # stalls at times; a stall of a minute ends it) leaves nothing a later run takes for the source.
     part=$(mktemp -d "$src/.fetch.XXXXXX")
     curl -fsSL --speed-limit 1024 --speed-time 60 "$2" | tar -xJ -C "$part"
-    for p in "$here/patches/${1%%-*}"/*.patch; do
-        [ -f "$p" ] && (cd "$part/$1" && patch -p1 < "$p")
-    done
-    [ -d "$src/$1" ] || mv "$part/$1" "$src/$1"
+    mkdir "$part/$1/.spatiand-patches"
+    brought "$part/$1" || { echo "$1: the patches in $patches do not apply to it" >&2; rm -rf "$part"; exit 1; }
+    rm -rf "${src:?}/$1"
+    mv "$part/$1" "$src/$1"
     rm -rf "$part"
 }
 # A release's archive, checked against versions.sh's checksum and unpacked into a folder of $part.
@@ -106,7 +141,7 @@ if [ "${1:-}" = fetch ]; then
     fetch_dav1d
     exit 0
 fi
-platform=${1:?mac, android, linux or fetch}
+platform=${1:?mac, android, linux, fetch or patches}
 out=$here/out/$platform
 # Which BoringSSL: its checkout's commit, and a checksum of whatever is changed in it and not
 # committed, so that the stamp names what was built and another one is a rebuild.
@@ -124,6 +159,7 @@ if [ "$platform" = android ]; then
     . "$here/../../android/ndk.sh"
     stamp="$stamp ndk $SPATIAND_NDK_REVISION"
 fi
+stamp="$stamp patches $patched"
 if [ -f "$out/.version" ] && [ "$(cat "$out/.version")" = "$stamp" ]; then
     exit 0
 fi

@@ -1,0 +1,37 @@
+From: Kacper Michajłow <kasper93@gmail.com>
+Subject: [PATCH] avformat/hls: close a kept connection that cannot serve the
+ next URL
+
+FFmpeg's own change (208ed9d0d448389a8c0a43cb0fa590888b1c4740, 2026-10-11, on its master since
+2026-12-09), which 9.1 has not: unchanged but for the line it is at. It goes when versions.sh names
+a release that has it.
+
+What for here: the other way the connection 9.1 keeps for all of a playlist's parts (0002) ended
+the whole program. After a part from a web server, one whose address is not a web server's --
+written in the playlist itself, "data:" -- cannot be asked for on that connection, and open_url
+asserted that there was none: "Assertion !*pb failed at src/libavformat/hls.c:891", and abort().
+The connection is closed instead, and the part opened by itself. Any server's playlist can say so.
+
+Found 2026-12-28 with the test of 0002, once http_persistent=0, which had hidden both, was taken
+away. Tested by the same.
+---
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -873,7 +873,7 @@
+     av_dict_copy(&tmp, *opts, 0);
+     av_dict_copy(&tmp, opts2, 0);
+ 
+-    if (is_http && c->http_persistent && is_native_http(*pb)) {
++    if (av_strstart(url, "http", NULL) && is_http && c->http_persistent && is_native_http(*pb)) {
+         ret = open_url_keepalive(c->ctx, pb, url, &tmp);
+         if (ret == AVERROR_EXIT) {
+             av_dict_free(&tmp);
+@@ -888,7 +888,7 @@
+             ret = s->io_open(s, pb, url, AVIO_FLAG_READ, &tmp);
+         }
+     } else {
+-        av_assert0(!*pb);
++        ff_format_io_close(s, pb);
+         ret = s->io_open(s, pb, url, AVIO_FLAG_READ, &tmp);
+     }
+     if (ret >= 0) {

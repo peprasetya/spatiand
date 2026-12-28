@@ -207,9 +207,9 @@ FFmpeg $FFMPEG_VERSION -- spatiand/lib/libav*.so.*, libsw*.so.*
     LGPL version 3 or later (licences/FFmpeg-COPYING.LGPLv3, which incorporates
     licences/COPYING.GPLv3). Linked dynamically: these are ordinary shared libraries, and can be
     replaced with a build of one's own of the same version. Built from
-    https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz, with the patch in
-    third_party/ffmpeg/patches/ffmpeg (its TLS code on BoringSSL), by third_party/ffmpeg/build.sh,
-    configured as:
+    https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz, with the patches in
+    third_party/ffmpeg/patches/ffmpeg (its TLS code on BoringSSL; two later changes of FFmpeg's own
+    to its streaming playlists), by third_party/ffmpeg/build.sh, configured as:
         $FFMPEG_CONFIGURATION
     without --enable-gpl or --enable-nonfree; --enable-version3 because the BoringSSL built into
     it is under the Apache licence, which is compatible with LGPL 3, not 2.1. Its zlib, Opus,
@@ -299,9 +299,8 @@ The storage service (spatiand/bin/spatiand-storage)
     rclone $STORAGE_RCLONE and its modules, CGO off, one program with no C in it.
 
 FFmpeg $FFMPEG_VERSION (spatiand/lib/libav*, libsw*)
-    https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz, unchanged (third_party/ffmpeg/patches
-    has none), built by third_party/ffmpeg/build.sh linux (versions in third_party/ffmpeg/versions.sh),
-    configured as:
+    https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz with third_party/ffmpeg/patches,
+    built by third_party/ffmpeg/build.sh linux (versions in third_party/ffmpeg/versions.sh), configured as:
         $FFMPEG_CONFIGURATION
 
 SpatiMesh (spatiand/lib/spatimesh) -- GPL-3.0, so this is its corresponding source
