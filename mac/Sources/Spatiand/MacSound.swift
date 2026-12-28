@@ -23,6 +23,7 @@ final class MacSound {
     private var told: Set<String> = []
     /// The applications left out of the screen's sound when its tap was made.
     private var screenApart: [pid_t] = []
+    /// Over `heard` and `carried`, which each tap writes from a queue of its own as its sound comes.
     private let lock = NSLock()
     /// Said, on the main thread, when the sound could not be taken: the reason, for the hint.
     var onProblem: ((String) -> Void)?
@@ -67,7 +68,7 @@ final class MacSound {
             // Nothing of the application may have played yet; it is tried again next time.
             if tap.start() {
                 taps[bundle] = tap
-                heard[bundle] = Date()
+                lock.lock(); heard[bundle] = Date(); lock.unlock()
             }
         }
         return nextLook.map { max(0, $0.timeIntervalSinceNow) }
@@ -122,7 +123,10 @@ final class MacSound {
         let frames = block.count / 2
         guard frames > 0 else { return block }
         let step = rate / 48_000
-        var (position, last) = carried[bundle] ?? (0, (block[0], block[1]))
+        lock.lock()
+        let before = carried[bundle]
+        lock.unlock()
+        var (position, last) = before ?? (0, (block[0], block[1]))
         var out: [Float] = []
         out.reserveCapacity(Int(Double(frames) / step) * 2 + 4)
         // From just before this block's first sample to its last.
@@ -135,14 +139,16 @@ final class MacSound {
             out.append(r0 * (1 - t) + block[b * 2 + 1] * t)
             position += step
         }
+        lock.lock()
         carried[bundle] = (position - Double(frames), (block[(frames - 1) * 2], block[(frames - 1) * 2 + 1]))
+        lock.unlock()
         return out
     }
 
     private func drop(_ bundle: String) {
         if #available(macOS 14.2, *) { (taps[bundle] as? MacTap)?.stop() }
         taps[bundle] = nil
-        heard[bundle] = nil
+        lock.lock(); heard[bundle] = nil; lock.unlock()
         playingSince[bundle] = nil
     }
 
