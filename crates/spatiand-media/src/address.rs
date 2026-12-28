@@ -238,12 +238,12 @@ mod tests {
     #[cfg(feature = "engine")]
     #[test]
     fn nothing_ffmpeg_writes_carries_the_key() {
-        use crate::player::tests::{alone, play_playlist, playlist_server};
+        use crate::player::tests::{alone, play_playlist, playlist_server, Last};
         const ALONE: &str = "SPATIAND_TEST_FFMPEG_SAYS";
         if let Ok(address) = std::env::var(ALONE) {
             return play_playlist(&address);
         }
-        let Some(port) = playlist_server() else { return };
+        let Some(port) = playlist_server(Last::Gone) else { return };
         let (ended, said) = alone("address::tests::nothing_ffmpeg_writes_carries_the_key", ALONE, &format!("http://spatiand:5ec2e7@127.0.0.1:{port}/stream/6E3A9F1C/list.m3u8?api_key=K3Y"));
         assert!(ended, "{said}");
         for key in ["5ec2e7", "6E3A9F1C", "K3Y"] {

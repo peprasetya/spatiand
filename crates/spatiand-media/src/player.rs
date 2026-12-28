@@ -835,13 +835,6 @@ impl Player {
                     }
                 }
             }
-            // For a streaming playlist, a connection for each part and not one kept for them all: a
-            // part that cannot be had, the last or the network lost, otherwise ends the program in
-            // FFmpeg 9.1 (`av_assert0(v->input)`, hls.c: `input_read_done` left set with no input).
-            // A workaround, which costs a connection every few seconds; properly it is put right
-            // there, a patch in third_party/ffmpeg/patches. Nothing but its playlists' reader knows
-            // the word, and it is no matter to the others.
-            ffi::av_dict_set(&mut told, c"http_persistent".as_ptr(), c"0".as_ptr(), 0);
             let opened = ffi::avformat_open_input(&mut format, name.as_ptr(), ptr::null(), &mut told);
             ffi::av_dict_free(&mut told);
             let why = |code: c_int| if code == ffi::AVERROR_EXIT { format!("no answer in {} s", OPENING.as_secs()) } else { error_text(code) };
@@ -3525,11 +3518,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// What becomes of the last part of [`playlist_server`]'s playlist.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) enum Last {
+        /// The server has it no more: 404, and the connection kept.
+        Gone,
+        /// The server itself is gone: once the first part is sent, every connection is closed and
+        /// no other is taken.
+        Away,
+        /// It is no address of a server's: what it holds is written in the playlist (`data:`).
+        Written,
+    }
+
     /// A web server on this machine for a streaming playlist, `list.m3u8` in any folder, of one
-    /// part of a second and one that is gone; its port. The parts' addresses carry a key.
-    pub(crate) fn playlist_server() -> Option<u16> {
+    /// part of a second and a `last` one; its port. It answers one request after another on a
+    /// connection, as web servers do. The parts' addresses carry a key.
+    pub(crate) fn playlist_server(last: Last) -> Option<u16> {
         use std::io::{Read, Write};
-        // A folder for each asking: two tests ask, at once.
+        // A folder for each asking: several tests ask, at once.
         static ASKED: AtomicU64 = AtomicU64::new(0);
         let test = format!("playlist-{}", ASKED.fetch_add(1, Ordering::Relaxed));
         let film = made(&test, "a.ts", &["-f", "lavfi", "-i", "testsrc2=s=64x36:r=25:d=1", "-c:v", "mpeg2video"])?;
@@ -3537,10 +3543,14 @@ pub(crate) mod tests {
         let part = Arc::new(std::fs::read(&film).unwrap());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let away = Arc::new(AtomicBool::new(false));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let (Ok(mut stream), part) = (stream, part.clone()) else { continue };
-                std::thread::spawn(move || {
+                if away.load(Ordering::SeqCst) {
+                    return;
+                }
+                let (Ok(mut stream), part, away) = (stream, part.clone(), away.clone()) else { continue };
+                std::thread::spawn(move || loop {
                     let mut head = Vec::new();
                     let mut byte = [0u8; 1];
                     while !head.ends_with(b"\r\n\r\n") {
@@ -3549,15 +3559,26 @@ pub(crate) mod tests {
                         }
                         head.push(byte[0]);
                     }
+                    if away.load(Ordering::SeqCst) {
+                        return;
+                    }
                     let head = String::from_utf8_lossy(&head).to_string();
-                    let list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n/stream/6E3A9F1C/a.ts?api_key=K3Y\n#EXTINF:1,\n/stream/6E3A9F1C/gone.ts?api_key=K3Y\n#EXT-X-ENDLIST\n";
-                    let (status, kind, body) = match head.split_whitespace().nth(1).unwrap_or("") {
+                    let last_part = if last == Last::Written { "data:video/mp2t,written.ts" } else { "/stream/6E3A9F1C/gone.ts?api_key=K3Y" };
+                    let list = format!("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n/stream/6E3A9F1C/a.ts?api_key=K3Y\n#EXTINF:1,\n{last_part}\n#EXT-X-ENDLIST\n");
+                    let path = head.split_whitespace().nth(1).unwrap_or("");
+                    let (status, kind, body) = match path {
                         path if path.contains("list.m3u8") => ("200 OK", "application/vnd.apple.mpegurl", list.as_bytes()),
                         path if path.contains("/a.ts") => ("200 OK", "video/mp2t", &part[..]),
                         _ => ("404 Not Found", "text/plain", &b""[..]),
                     };
                     let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes());
                     let _ = stream.write_all(body);
+                    if last == Last::Away && path.contains("/a.ts") {
+                        away.store(true, Ordering::SeqCst);
+                        // The one who takes connections is waiting for one: this lets it go, and
+                        // the port with it.
+                        let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+                    }
                 });
             }
         });
@@ -3578,18 +3599,26 @@ pub(crate) mod tests {
         assert!(ended.is_some(), "not ended at {:.2} s", player.position());
     }
 
-    /// A streaming playlist whose last part cannot be had -- gone from its server, or the network
-    /// lost -- ends there. FFmpeg 9.1 ended the program (`av_assert0(v->input)` in its hls.c) where
-    /// one connection is kept for all the parts. In a process of its own, which that would end.
+    /// A streaming playlist whose last part cannot be had -- gone from its server, or the server
+    /// gone -- ends there, and one whose last part is not on a server is played over it. FFmpeg 9.1
+    /// keeps one connection for all the parts, and ended the program at each of the three (two
+    /// assertions in its hls.c, put right by third_party/ffmpeg/patches 0002 and 0003). In a
+    /// process of its own, which that would end.
     #[test]
     fn a_playlist_whose_last_part_is_gone_ends_and_not_the_program() {
         const ALONE: &str = "SPATIAND_TEST_PLAYLIST";
         if let Ok(address) = std::env::var(ALONE) {
             return play_playlist(&address);
         }
-        let Some(port) = playlist_server() else { return };
-        let (ended, said) = alone("player::tests::a_playlist_whose_last_part_is_gone_ends_and_not_the_program", ALONE, &format!("http://127.0.0.1:{port}/list.m3u8"));
-        assert!(ended, "{said}");
+        let mut wrong = Vec::new();
+        for last in [Last::Gone, Last::Away, Last::Written] {
+            let Some(port) = playlist_server(last) else { return };
+            let (ended, said) = alone("player::tests::a_playlist_whose_last_part_is_gone_ends_and_not_the_program", ALONE, &format!("http://127.0.0.1:{port}/list.m3u8"));
+            if !ended {
+                wrong.push(format!("the last part {last:?}:\n{said}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     fn landed(target: f64) -> Landed {
