@@ -291,35 +291,45 @@ public class MainActivity extends Activity implements SensorEventListener {
             File from = new File(path);
             boolean picture = path.endsWith(".png");
             android.content.ContentResolver resolver = getContentResolver();
-            android.content.ContentValues values = new android.content.ContentValues();
-            values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, from.getName());
-            values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, picture ? "image/png" : "video/x-matroska");
-            values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
-                    picture ? "Pictures/Spatiand" : "Movies/Spatiand");
-            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
-            android.net.Uri uri = resolver.insert(picture
-                    ? android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                    : android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                    values);
-            if (uri == null) {
-                Log.w(TAG, "recording: the media store would not take " + from.getName() + "; it stays at " + path
-                        + " and is tried again when Spatiand next starts");
-                return;
-            }
-            try (InputStream in = new java.io.FileInputStream(from);
-                 OutputStream out = resolver.openOutputStream(uri)) {
-                byte[] buffer = new byte[1 << 20];
-                int n;
-                while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
+            android.net.Uri uri = null;
+            // **Whatever the media store throws ends here**, not the app with the room and every
+            // window in it: with the storage full -- which is what stops a recording by itself, and
+            // hands it over then -- or not there, it answers with an exception, at any of these.
+            try {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, from.getName());
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, picture ? "image/png" : "video/x-matroska");
+                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                        picture ? "Pictures/Spatiand" : "Movies/Spatiand");
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+                uri = resolver.insert(picture
+                        ? android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                        : android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                        values);
+                if (uri == null) throw new java.io.IOException("the media store would not take it");
+                try (InputStream in = new java.io.FileInputStream(from);
+                     OutputStream out = resolver.openOutputStream(uri)) {
+                    byte[] buffer = new byte[1 << 20];
+                    int n;
+                    while ((n = in.read(buffer)) > 0) out.write(buffer, 0, n);
+                }
+                values.clear();
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+                // Only what the gallery has now is taken away here: its row gone meanwhile (a cleaner
+                // app's doing), nothing is updated, and this is the recording's only copy.
+                if (resolver.update(uri, values, null, null) < 1) {
+                    throw new java.io.IOException("it is no longer in the media store");
+                }
             } catch (Exception e) {
-                Log.w(TAG, "recording: could not copy " + from.getName() + " (" + e + "); it stays at " + path
+                Log.w(TAG, "recording: could not hand over " + from.getName() + " (" + e + "); it stays at " + path
                         + " and is tried again when Spatiand next starts");
-                resolver.delete(uri, null, null);
+                try {
+                    if (uri != null) resolver.delete(uri, null, null);
+                } catch (Exception gone) {
+                    Log.w(TAG, "recording: " + gone);
+                }
                 return;
             }
-            values.clear();
-            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
-            resolver.update(uri, values, null, null);
             from.delete();
             Log.i(TAG, from.getName() + " is in " + (picture ? "Pictures" : "Movies") + "/Spatiand");
         }, "spatiand-publish").start();
