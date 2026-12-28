@@ -32,6 +32,9 @@ const MANY_FACES: usize = 256;
 /// The most a 3MF's models may unpack to, all together, and the most parts read.
 const UNPACKED_BYTES: u64 = 3 << 30;
 const MODEL_PARTS: usize = 4096;
+/// The most of a part between two of its tags, which is held as it is looked for the next: blank
+/// space packs a thousand to one, and a file of two megabytes was two gigabytes of it here.
+const BETWEEN_TAGS: u64 = 16 << 20;
 /// The most a file an OBJ names beside itself may be, and a picture's longest side.
 const BESIDE_BYTES: u64 = 512 << 20;
 const PICTURE_SIDE: u32 = 8192;
@@ -681,11 +684,13 @@ impl Parts {
     fn read(&mut self, part: &str, from: impl BufRead) -> Result<(), String> {
         use quick_xml::events::Event;
         let malformed = || "it is not a well-formed 3MF file".to_string();
-        let mut reader = quick_xml::Reader::from_reader(from);
+        let mut reader = quick_xml::Reader::from_reader(from.take(BETWEEN_TAGS));
         let mut buffer = Vec::new();
         let mut object: Option<(u32, Object)> = None;
         let mut group: Option<(u32, Vec<[f32; 4]>)> = None;
         loop {
+            // As much again for each: one that runs out is one that ends in the middle.
+            reader.get_mut().set_limit(BETWEEN_TAGS);
             let event = reader.read_event_into(&mut buffer).map_err(|_| malformed())?;
             let (start, empty) = match &event {
                 Event::Start(e) => (e, false),
@@ -707,7 +712,10 @@ impl Parts {
                     buffer.clear();
                     continue;
                 }
+                // Out of what one may be, not at the part's end.
+                Event::Eof if reader.get_ref().limit() == 0 => return Err(malformed()),
                 Event::Eof => break,
+                Event::Text(_) if reader.get_ref().limit() == 0 => return Err(malformed()),
                 _ => {
                     buffer.clear();
                     continue;
@@ -910,6 +918,10 @@ pub fn threemf(bytes: &[u8]) -> Result<Scene, String> {
         }
         let Some(object) = parts.objects.get(&(part.clone(), id)) else { continue };
         for (other, id, inner) in &object.components {
+            // (Every one put by is to be visited: more than are, and it never ends.)
+            if visits + stack.len() > NODE_VISITS {
+                return Err(never_ends());
+            }
             // Points are rows in a 3MF: the component's own placing first, then its holder's.
             stack.push((other.clone(), *id, to * *inner, depth + 1));
         }
@@ -1225,6 +1237,14 @@ mod tests {
         let empty = format!(r#"<model><resources>{objects}</resources><build/></model>"#);
         let read = threemf(&zipped(&[("3D/3dmodel.model", &empty)], true)).map(|s| s.triangles);
         assert!(read.as_ref().is_err_and(|e| e.contains("million objects")), "{read:?}");
+        // Many components of itself: no more of them put by than are ever gone through.
+        let itself = format!(r#"<model><resources><object id="1"><components>{}</components></object></resources><build><item objectid="1"/></build></model>"#, r#"<component objectid="1"/>"#.repeat(NODE_VISITS - 1));
+        let read = threemf(&zipped(&[("3D/3dmodel.model", &itself)], true)).map(|s| s.triangles);
+        assert!(read.as_ref().is_err_and(|e| e.contains("never end")), "{read:?}");
+        // Blank space between two tags, more than is held: refused, and what is within it read.
+        let blank = |n: usize| format!(r#"<model><resources>{}<object id="1">{}</object></resources><build><item objectid="1"/></build></model>"#, " ".repeat(n), tetrahedron(""));
+        assert_eq!(threemf(&zipped(&[("3D/3dmodel.model", &blank(1 << 20))], true)).map(|s| s.triangles), Ok(4));
+        assert!(threemf(&zipped(&[("3D/3dmodel.model", &blank(BETWEEN_TAGS as usize + 1))], true)).is_err());
         // A part named by many is wanted once.
         let mut parts = Parts::default();
         let many = format!(r#"<model><resources><object id="2"><components>{}</components></object></resources></model>"#, r#"<component path="/3D/other.model" objectid="1"/>"#.repeat(50));
