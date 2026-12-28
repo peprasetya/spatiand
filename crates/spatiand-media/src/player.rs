@@ -835,6 +835,14 @@ impl Player {
                     }
                 }
             }
+            // With an FFmpeg that is not Spatiand's own, and so has none of its patches, the way round
+            // them stays: for a streaming playlist a connection for each part and not one kept for them
+            // all. 9.1 as it was released ends the whole program where the next part cannot be had or is
+            // not on a web server (third_party/ffmpeg/patches 0002 and 0003), and this costs a connection
+            // every few seconds. Nothing but its playlists' reader knows the word.
+            if !spatiand_ffmpeg::PATCHED {
+                ffi::av_dict_set(&mut told, c"http_persistent".as_ptr(), c"0".as_ptr(), 0);
+            }
             let opened = ffi::avformat_open_input(&mut format, name.as_ptr(), ptr::null(), &mut told);
             ffi::av_dict_free(&mut told);
             let why = |code: c_int| if code == ffi::AVERROR_EXIT { format!("no answer in {} s", OPENING.as_secs()) } else { error_text(code) };

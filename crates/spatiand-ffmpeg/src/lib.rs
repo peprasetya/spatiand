@@ -17,6 +17,12 @@ pub use rsmpeg::ffi;
 #[cfg(test)]
 mod stamp;
 
+/// Whether the FFmpeg this was built for is Spatiand's own, and so has its patches
+/// (third_party/ffmpeg/patches; `build.rs` lets no other of Spatiand's through). One that is not --
+/// the system's, Homebrew's -- is FFmpeg as it was released, and what a patch puts right is gone
+/// round where it can be: see who asks.
+pub const PATCHED: bool = cfg!(spatiand_ffmpeg_patched);
+
 /// Which FFmpeg this program runs, in words, when it is the one it was compiled for; else why
 /// FFmpeg must not be used. Asked wherever a decoder or an encoder is made or a file is opened,
 /// which then fails with that answer. Found out and logged once in a program, however often it is

@@ -36,6 +36,8 @@ const LIBRARIES: [&str; 7] = ["avcodec", "avdevice", "avfilter", "avformat", "av
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/stamp.rs");
+    // Set where what is linked is Spatiand's own, with its patches: `PATCHED` in src/lib.rs.
+    println!("cargo:rustc-check-cfg=cfg(spatiand_ffmpeg_patched)");
     let Some(named) = named() else { return };
     has_the_patches(&named);
     let ours = PathBuf::from(env::var_os("OUT_DIR").expect("cargo gives one")).join("ffmpeg");
@@ -72,8 +74,13 @@ fn has_the_patches(folder: &Path) {
     let said = Command::new("sh").arg(ffmpeg.join("build.sh")).arg("patches").output().expect("sh, for third_party/ffmpeg/build.sh patches");
     let patches = String::from_utf8_lossy(&said.stdout).trim().to_string();
     assert!(said.status.success() && !patches.is_empty(), "third_party/ffmpeg/build.sh patches: {}", String::from_utf8_lossy(&said.stderr));
-    if let Err(why) = stamp::fits(folder, fs::read_to_string(&beside).ok().as_deref(), &patches) {
+    let stamp = fs::read_to_string(&beside).ok();
+    if let Err(why) = stamp::fits(folder, stamp.as_deref(), &patches) {
         panic!("{why}");
+    }
+    // One of Spatiand's that came through that has them; one that is not Spatiand's has no stamp, and none.
+    if stamp.is_some_and(|stamp| stamp.trim().starts_with("ffmpeg ")) {
+        println!("cargo:rustc-cfg=spatiand_ffmpeg_patched");
     }
 }
 
