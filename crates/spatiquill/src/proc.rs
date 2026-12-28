@@ -77,11 +77,23 @@ const SHELLS: &[&str] = &["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "c
 /// after the shell rather than the folder it is in.
 fn own_shell() -> Option<&'static str> {
     static OWN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    OWN.get_or_init(|| {
-        let path = std::env::var_os("SHELL").filter(|s| !s.is_empty()).map(std::path::PathBuf::from).or_else(account_shell)?;
-        Some(path.file_name()?.to_string_lossy().into_owned())
+    OWN.get_or_init(|| Some(shell_path()?.file_name()?.to_string_lossy().into_owned())).as_deref()
+}
+
+/// That shell's program: `$SHELL`, or the account's.
+fn shell_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("SHELL").filter(|s| !s.is_empty()).map(std::path::PathBuf::from).or_else(account_shell)
+}
+
+/// That shell, if it cannot be started: a path with no program at it any more (one that was
+/// removed, or on a disk that is not there). A name alone is looked for on the `PATH`, by
+/// whoever starts it.
+pub fn missing_shell() -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    shell_path().filter(|path| {
+        let runs = std::ffi::CString::new(path.as_os_str().as_bytes()).is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::X_OK) } == 0);
+        path.as_os_str().as_bytes().contains(&b'/') && !(path.is_file() && runs)
     })
-    .as_deref()
 }
 
 /// The shell the account names, where the environment names none.

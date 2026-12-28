@@ -334,6 +334,16 @@ fn a_letter_typed_is_one_letter_where_nothing_says_the_locale() {
     assert!(tab.shows("letters: 2"), "{:?}", tab.screen);
 }
 
+/// A shell that is not there any more: a terminal all the same, that says so.
+#[test]
+fn a_shell_that_is_not_there_leaves_a_terminal_to_type_in() {
+    let mut tab = Tab::start("noshell", "/opt/nowhere at all/fish", &[]);
+    assert!(tab.hear(LONG, |t| t.shows("/opt/nowhere at all/fish is not there to be started. This is /bin/sh.")), "{:?}", tab.screen);
+    tab.paste(b"echo $((6*7))-ok $SHELL\n");
+    assert!(tab.hear(LONG, |t| t.shows("42-ok /bin/sh")), "{:?}", tab.screen);
+    assert!(tab.hear(LONG, |t| t.title() == "~"), "{:?}", tab.titles);
+}
+
 /// Control-C with something selected copies it, and held a little long still only copies: its
 /// repeats interrupted the program that was running.
 #[test]

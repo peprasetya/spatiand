@@ -340,10 +340,16 @@ fn snapshot(term: &Term<Listener>) -> Screen {
     }
 }
 
-/// The shell this platform's people use: theirs, by `$SHELL`, or the system's.
+/// The shell this platform's people use: theirs, by `$SHELL`, or the system's. Where theirs is
+/// not there to be started, the system's plain one, which says so first: every tab ended as it
+/// began, and there was no terminal to put it right in.
 fn shell() -> Option<tty::Shell> {
     if cfg!(target_os = "android") {
         return Some(tty::Shell::new("/system/bin/sh".into(), vec!["-l".into()]));
+    }
+    if let Some(missing) = crate::proc::missing_shell() {
+        let says = "echo \"$1 is not there to be started. This is /bin/sh.\"; SHELL=/bin/sh; export SHELL; exec /bin/sh";
+        return Some(tty::Shell::new("/bin/sh".into(), vec!["-c".into(), says.into(), "sh".into(), missing.to_string_lossy().into_owned()]));
     }
     // On a Mac alacritty logs the shell in through `login`, which is what Terminal does.
     None
