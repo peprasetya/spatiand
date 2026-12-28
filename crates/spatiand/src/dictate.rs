@@ -486,7 +486,7 @@ impl Dictation {
     /// shows it too, may be put away, and a command waiting on the card hid it (2026-12-28).
     pub fn notice(&self) -> String {
         let dictation = if self.look() == Dictating::Listening { "Dictation (listening)" } else { "Dictation" };
-        if let Some(waiting) = &self.review {
+        if let Some(waiting) = self.on_card() {
             // What pressing it does, as things are now: it is typed where the focus is.
             let said_here = waiting.place == self.here.place();
             let asked = match (said_here, waiting.terminal) {
@@ -519,8 +519,16 @@ impl Dictation {
         }
     }
 
+    /// What waits, if the card shows it. What may be only a noise waits for trouble to be read: it is
+    /// offered for longer than that is on the card, which said nothing of it.
+    fn on_card(&self) -> Option<&Waiting> {
+        let trouble = self.trouble.as_ref().is_some_and(|(_, at)| at.elapsed() < TROUBLE_FOR);
+        self.review.as_ref().filter(|w| !(w.noise && trouble))
+    }
+
     /// The card was pressed: the text waiting there, to be typed where the focus is.
     pub fn take_review(&mut self) -> Option<String> {
+        self.on_card()?;
         let waiting = self.review.take()?;
         if !waiting.secret {
             self.note_typed(&waiting.text);
@@ -1280,6 +1288,32 @@ mod heard_tests {
         let typed = turns(&mut dictation, 4.0, |_, typed| typed.len() == 1);
         assert_eq!(typed, ["see you at nine"]);
         assert!(dictation.review.is_none(), "{}", dictation.notice());
+    }
+
+    /// Glasses handled as they are taken off make a noise themselves: what is to be read as they are
+    /// on again was under the offer to type it, and was over before that went.
+    #[test]
+    fn a_noise_does_not_hide_why_dictation_stopped() {
+        let whisper = Whisper::new(&["one", "Thank you."], Duration::from_millis(300));
+        let _one = made_up(&whisper.address, 2);
+        let mut dictation = Dictation::default();
+        dictation.toggle(into("a letter"), Some(1));
+        turns(&mut dictation, 6.0, |_, typed| typed.len() == 1);
+        turns(&mut dictation, 1.2, |_, _| false);
+        dictation.glasses(Some(spatiand_track::WearChange::Off(spatiand_track::Off::Sensor)));
+        turns(&mut dictation, 5.0, |d, _| d.look() == Dictating::Off);
+        assert!(dictation.review.as_ref().is_some_and(|w| w.noise));
+        assert!(dictation.notice().contains("glasses were taken off"), "{}", dictation.notice());
+        // Nobody read it.
+        dictation.trouble.as_mut().unwrap().1 = Instant::now().checked_sub(TROUBLE_FOR).unwrap();
+        dictation.glasses(Some(spatiand_track::WearChange::On));
+        turns(&mut dictation, 0.1, |_, _| false);
+        assert!(dictation.notice().contains("glasses were taken off"), "{}", dictation.notice());
+        // What is not on the card is not typed by pressing it; it is offered after.
+        assert_eq!(dictation.take_review(), None);
+        dictation.trouble.as_mut().unwrap().1 = Instant::now().checked_sub(TROUBLE_FOR).unwrap();
+        assert!(dictation.notice().contains("noise") && to_be_typed(&dictation.notice()), "{}", dictation.notice());
+        assert_eq!(dictation.take_review().as_deref(), Some("Thank you."));
     }
 
     #[test]
