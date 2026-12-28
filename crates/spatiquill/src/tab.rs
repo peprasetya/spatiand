@@ -89,6 +89,31 @@ struct Said {
 /// The most questions of a program's that wait for their answer: far more than any asks at once.
 const ANSWERS_MOST: usize = 4096;
 
+/// The bytes of answers given while the program was not reading its input: a program that asks and
+/// does not read would have them kept for it without end.
+#[derive(Default)]
+struct Unread(usize);
+
+/// The most of them, which is as much again as the terminal's driver holds.
+const UNREAD_MOST: usize = 64 * 1024;
+
+impl Unread {
+    /// Whether an answer this long goes to the program on the terminal `master`. All do while
+    /// what is written there is taken.
+    fn goes(&mut self, master: i32, long: usize) -> bool {
+        let mut room = libc::pollfd { fd: master, events: libc::POLLOUT, revents: 0 };
+        // SAFETY: one descriptor, as it says, and no wait.
+        if unsafe { libc::poll(&mut room, 1, 0) } == 1 && room.revents & libc::POLLOUT != 0 {
+            self.0 = 0;
+        }
+        let goes = self.0 + long <= UNREAD_MOST;
+        if goes {
+            self.0 += long;
+        }
+        goes
+    }
+}
+
 impl Said {
     /// Whether there is something in it for the window, besides the screen.
     fn any(&self) -> bool {
@@ -493,6 +518,7 @@ pub fn run() -> io::Result<()> {
     let mut dirty = true;
     // What the window is to hear of besides the screen.
     let mut news = Said::default();
+    let mut unread = Unread::default();
     // The title the program set, if it set one; the tab is named by what is running otherwise.
     let mut set_title = false;
     let mut named = String::new();
@@ -681,13 +707,13 @@ pub fn run() -> io::Result<()> {
                 }
                 dirty |= now.wrote || now.changed;
                 for asked in now.answers {
-                    match asked {
-                        Event::PtyWrite(text) => notifier.notify(text.into_bytes()),
+                    let answer = match asked {
+                        Event::PtyWrite(text) => text,
                         Event::TextAreaSizeRequest(answer) => {
                             let term = reading_term.lock();
                             let size = WindowSize { num_lines: term.screen_lines() as u16, num_cols: term.columns() as u16, cell_width: cell_w, cell_height: cell_h };
                             drop(term);
-                            notifier.notify(answer(size).into_bytes());
+                            answer(size)
                         }
                         Event::ColorRequest(index, answer) => {
                             let term = reading_term.lock();
@@ -698,9 +724,12 @@ pub fn run() -> io::Result<()> {
                                 _ => FOREGROUND,
                             };
                             drop(term);
-                            notifier.notify(answer(Rgb { r: c[0], g: c[1], b: c[2] }).into_bytes());
+                            answer(Rgb { r: c[0], g: c[1], b: c[2] })
                         }
-                        _ => {}
+                        _ => continue,
+                    };
+                    if unread.goes(master, answer.len()) {
+                        notifier.notify(answer.into_bytes());
                     }
                 }
                 // The rest goes to the window with the next screen.
@@ -927,6 +956,38 @@ mod tests {
         // And once more for what comes after it was taken.
         parser.advance(&mut term, b"\x07");
         assert_eq!(heard.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_program_that_does_not_read_its_answers_is_given_no_more_than_so_many() {
+        use std::io::{Read, Write};
+        use std::os::fd::FromRawFd;
+        let (mut master, mut slave) = (0, 0);
+        assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+        // As a full-screen program sets it: nothing echoed, nothing waited for.
+        let mut set: libc::termios = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::tcgetattr(slave, &mut set);
+            libc::cfmakeraw(&mut set);
+            libc::tcsetattr(slave, libc::TCSANOW, &set);
+            libc::fcntl(master, libc::F_SETFL, libc::O_NONBLOCK);
+            libc::fcntl(slave, libc::F_SETFL, libc::O_NONBLOCK);
+        }
+        let (mut to, mut program) = unsafe { (std::fs::File::from_raw_fd(master), std::fs::File::from_raw_fd(slave)) };
+        let mut unread = Unread::default();
+        // While it is read, any number.
+        assert!((0..20_000).all(|_| unread.goes(master, 10)));
+        // Its input full: as much again, and no more.
+        while to.write(&[b'x'; 1000]).is_ok() {}
+        let gone = (0..20_000).filter(|_| unread.goes(master, 10)).count();
+        assert!((UNREAD_MOST / 10 - 1..=UNREAD_MOST / 10).contains(&gone), "{gone}");
+        // Read once more, it is answered once more.
+        let mut bytes = [0u8; 65536];
+        let until = Instant::now() + Duration::from_secs(10);
+        while !unread.goes(master, 10) {
+            assert!(Instant::now() < until);
+            let _ = program.read(&mut bytes);
+        }
     }
 
     #[test]
