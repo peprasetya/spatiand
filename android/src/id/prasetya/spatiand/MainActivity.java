@@ -1320,7 +1320,23 @@ public class MainActivity extends Activity implements SensorEventListener {
                 Native.surfaceGone();
             }
         });
-        if (above) {
+        // The display may have gone between being found and here: it goes and comes back at each
+        // change of the glasses' mode, and with a loose plug. Android then refuses the window by an
+        // exception, which ended the app; the next display heard of is drawn on instead.
+        try {
+            putOnDisplay(view, on, d);
+        } catch (WindowManager.InvalidDisplayException | WindowManager.BadTokenException gone) {
+            Log.w(TAG, "the glasses' display would not take the window: " + gone);
+            closeGlassesWindow();
+            return;
+        }
+        Log.i(TAG, "on the glasses " + (above ? "above" : "under") + " XREAL's placeholder, display "
+                + d.getDisplayId() + " " + d.getMode());
+    }
+
+    /** The glasses' window on their display: an overlay with {@code on}'s window manager, or the Presentation. */
+    void putOnDisplay(SurfaceView view, Context on, Display d) {
+        if (on != null) {
             WindowManager.LayoutParams attrs = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT,
@@ -1342,8 +1358,6 @@ public class MainActivity extends Activity implements SensorEventListener {
             presentation.getWindow().setAttributes(attrs);
             presentation.show();
         }
-        Log.i(TAG, "on the glasses " + (above ? "above" : "under") + " XREAL's placeholder, display "
-                + d.getDisplayId() + " " + d.getMode());
     }
 
     void closeGlassesWindow() {
