@@ -361,6 +361,15 @@ impl MenuTextures {
     }
 }
 
+/// The status bar's text as it is on the GPU (`Scene::sync_status`).
+struct StatusBar {
+    /// The time and the charge.
+    line: Texture,
+    /// The marks before it, if there are any, and how far before the line's left edge they begin,
+    /// in heights of the line.
+    marks: Option<(Texture, f32)>,
+}
+
 /// The volume indicator's two pieces of text and what they say (`Scene::sync_volume`).
 struct VolumePill {
     percent: u8,
@@ -569,7 +578,7 @@ pub struct Scene {
     keys_built: bool,
 
     /// The status bar, rebuilt when its text changes.
-    status: Option<Texture>,
+    status: Option<StatusBar>,
     status_text: String,
     /// Whether the bar is drawn warm: the battery is low and going down.
     status_low: bool,
@@ -2013,17 +2022,24 @@ impl Scene {
             return Ok(());
         }
         self.status_text = wanted.to_string();
-        let image = text.render(wanted, px_per_degree * 0.8, 1400, [226, 234, 250, 255]);
+        let StatusImages { line, marks } = status_images(text, wanted, px_per_degree);
         let old = self.status.take();
         self.status = Some(
             renderer
                 .with_context(|gl| unsafe {
-                    if let Some(t) = old {
-                        gl.DeleteTextures(1, &t.id);
+                    if let Some(old) = old {
+                        gl.DeleteTextures(1, &old.line.id);
+                        if let Some((marks, _)) = old.marks {
+                            gl.DeleteTextures(1, &marks.id);
+                        }
                     }
-                    Texture {
-                        id: upload_rgba(gl, &image),
+                    let upload = |image: &spatiand_render::TextImage| Texture {
+                        id: upload_rgba(gl, image),
                         aspect: image.width as f32 / image.height.max(1) as f32,
+                    };
+                    StatusBar {
+                        line: upload(&line),
+                        marks: marks.map(|(image, before)| (upload(&image), before as f32 / image.height.max(1) as f32)),
                     }
                 })
                 .map_err(|e| format!("no GL context: {e}"))?,
@@ -2039,7 +2055,7 @@ impl Scene {
     /// # Safety
     /// Context must be current.
     pub unsafe fn draw_status(&self, gl: &ffi::Gles2, eye: &Eye, orientation: glam::DQuat) {
-        let Some(bar) = self.status else {
+        let Some(bar) = self.status.as_ref() else {
             return;
         };
         // Sized by HEIGHT now, because the line is only the time and the battery: it cannot run
@@ -2049,36 +2065,34 @@ impl Scene {
         let distance = 1.5f32;
         let height_deg = 0.55f32;
         let height = 2.0 * distance * (height_deg / 2.0).to_radians().tan();
-        let width = height * bar.aspect.max(0.01);
-        let half_width_deg = (width / 2.0 / distance).atan().to_degrees();
-
-        // Anchored by its top-right corner, so the bar stays put in the corner whatever it says.
-        let right_edge_deg = 18.0f32;
-        let yaw = -(right_edge_deg - half_width_deg).to_radians();
-        // Near the top of the field (the half-field is 11.57 degrees), clear of a centred window.
-        let pitch = 10.2f32.to_radians();
+        let width = height * bar.line.aspect.max(0.01);
+        let marks_width = bar.marks.as_ref().map_or(0.0, |(_, before)| height * before);
         let head = Quat::from_xyzw(
             orientation.x as f32,
             orientation.y as f32,
             orientation.z as f32,
             orientation.w as f32,
         );
-        let toward = head * (Quat::from_rotation_z(yaw) * Quat::from_rotation_y(-pitch));
-        let cfg = spatiand_render::StereoConfig::default();
-        let centre = head * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
-            + toward * Vec3::X * distance;
+        let (centre, plate_centre) = status_place(head, distance, width, marks_width);
         // Flat to the view, not turned to face the eye: turned, a thing in the corner of the
         // view is seen at a slant, and its line of text runs uphill.
         let direction = head;
 
-        let (plate_w, plate_h) = (width + height * 1.6, height * 1.8);
-        self.draw_capsule(gl, eye, centre, direction, plate_w, plate_h, status_glass(self.status_low), 1.0);
+        let (plate_w, plate_h) = (width + marks_width + height * 1.6, height * 1.8);
+        self.draw_capsule(gl, eye, plate_centre, direction, plate_w, plate_h, status_glass(self.status_low), 1.0);
         let model = self.panel_model(centre, direction, width, height);
         // Warm when the battery is low: `look::trouble()`'s colour, which the text's own
         // near-white takes on.
         // Only a little: at this size the letters have to stay bright to be read at all.
         let ink = if self.status_low { [1.0, 0.86, 0.80, 1.0] } else { [1.0, 1.0, 1.0, 0.95] };
-        self.quads.draw(gl, bar.id, &(eye.view_projection() * model), ink, (0.0, 1.0));
+        self.quads.draw(gl, bar.line.id, &(eye.view_projection() * model), ink, (0.0, 1.0));
+        if let Some((marks, _)) = &bar.marks {
+            // From where the bar's text begins; the spaces after them are left clear.
+            let wide = height * marks.aspect;
+            let at = centre + direction * Vec3::NEG_Y * ((wide - width) / 2.0 - marks_width);
+            let model = self.panel_model(at, direction, wide, height);
+            self.quads.draw(gl, marks.id, &(eye.view_projection() * model), ink, (0.0, 1.0));
+        }
     }
 
     /// A capsule of glass, behind something head-locked that is only looked at: the status bar
@@ -5986,6 +6000,48 @@ fn status_glass(low: bool) -> Glass {
     }
 }
 
+/// The status bar's text as it is drawn: its line, and the marks before it.
+struct StatusImages {
+    line: spatiand_render::TextImage,
+    /// The marks, and how many pixels of the line's before its left edge they begin.
+    marks: Option<(spatiand_render::TextImage, u32)>,
+}
+
+/// Rasterise the status bar's text. The line is a picture of its own, the same one whatever marks
+/// stand before it: set in one with them, its glyphs land on other fractions of a pixel, and its
+/// digits come out drawn otherwise as a mark comes and goes.
+fn status_images(text: &mut TextRenderer, wanted: &str, px_per_degree: f32) -> StatusImages {
+    let mut render = |words: &str| text.render(words, px_per_degree * 0.8, 1400, [226, 234, 250, 255]);
+    let (marks, line) = crate::status::apart(wanted);
+    let line = render(line);
+    let marks = (!marks.is_empty()).then(|| {
+        // As far before the line as they stand in one text with it.
+        let before = render(wanted).width.saturating_sub(line.width);
+        (render(marks), before)
+    });
+    StatusImages { line, marks }
+}
+
+/// Where the status bar is for a head turned to `head`: the middle of its line, and the middle of
+/// its glass, which goes on to the left by `marks_width` for the marks before the line.
+///
+/// Placed by the line alone, its right edge in the corner. The bar is flat to the view, so an
+/// angle to its middle is also how far ahead it is: with the marks counted into the width, the
+/// middle was nearer to straight ahead, the bar further off, and the time and the charge moved by
+/// a pixel or so, sideways and up or down, whenever a mark came or went (2026-12-28).
+fn status_place(head: Quat, distance: f32, line_width: f32, marks_width: f32) -> (Vec3, Vec3) {
+    let half_width_deg = (line_width / 2.0 / distance).atan().to_degrees();
+    let right_edge_deg = 18.0f32;
+    let yaw = -(right_edge_deg - half_width_deg).to_radians();
+    // Near the top of the field (the half-field is 11.57 degrees), clear of a centred window.
+    let pitch = 10.2f32.to_radians();
+    let toward = head * (Quat::from_rotation_z(yaw) * Quat::from_rotation_y(-pitch));
+    let cfg = spatiand_render::StereoConfig::default();
+    let centre = head * Vec3::new(cfg.neck_forward_m as f32, 0.0, cfg.neck_up_m as f32)
+        + toward * Vec3::X * distance;
+    (centre, centre + head * Vec3::Y * (marks_width / 2.0))
+}
+
 /// A notice as it is shown: a card about a third of the view wide at most; what does not fit
 /// wraps, and what would wrap for ever is cut, since it is a glance and not a page. But words that
 /// are typed when it is pressed are shown whole (the longest phrase dictation cuts is some 450
@@ -6039,6 +6095,42 @@ mod tests {
         // Pixel for pixel what it was before the compass had a colour there.
         assert_eq!(status_glass(false), ([0.80, 0.90, 1.0, 0.30], [0.03, 0.05, 0.10, 0.62], [0.10, 0.16, 0.28, 0.35]));
         assert_eq!(status_glass(true), ([1.0, 0.55, 0.48, 0.85], [0.16, 0.04, 0.04, 0.70], [0.34, 0.10, 0.09, 0.40]));
+    }
+
+    #[test]
+    fn the_clock_and_the_bar_s_right_edge_stay_where_they_are_as_marks_come_and_go() {
+        use spatiand_track::AnchorShown::{Holding, NotYet};
+        let mut text = TextRenderer::new();
+        // The widths the glasses give an eye (and the tests' pictures).
+        for eye_width in [1920, 1828, 1670] {
+            let ppd = TextRenderer::px_per_degree(eye_width, spatiand_render::StereoConfig::default().h_fov_deg);
+            let plain = status_images(&mut text, "14:05  82%", ppd);
+            assert!(plain.marks.is_none());
+            for (microphone, compass) in [(true, Holding), (false, NotYet), (true, NotYet)] {
+                let shown = crate::status::with_marks("14:05  82%", microphone, compass);
+                let marked = status_images(&mut text, &shown, ppd);
+                assert!(marked.line == plain.line, "{shown:?}: the same pixels");
+                let (marks, before) = marked.marks.expect("marks");
+                // Clear of the time by about the two spaces that stand between them.
+                let gap = before as f32 - marks.width as f32;
+                assert!(gap > ppd * 0.8 * 0.3 && gap < ppd * 0.8, "{shown:?}: {gap}");
+                assert_eq!(marks.height, plain.line.height, "one scale for both");
+
+                // Metres, as `draw_status` has them.
+                let tall = 0.0144f32;
+                let m = |px: u32| px as f32 * tall / plain.line.height as f32;
+                let (width, more) = (m(plain.line.width), m(before));
+                let head = Quat::from_rotation_z(0.7) * Quat::from_rotation_y(-0.3);
+                let (line, glass) = status_place(head, 1.5, width, 0.0);
+                assert_eq!(line, glass, "nothing before it");
+                let (line_marked, glass_marked) = status_place(head, 1.5, width, more);
+                assert_eq!(line_marked, line, "{shown:?}: the line has not moved");
+                let right = |middle: Vec3, wide: f32| middle - head * Vec3::Y * (wide / 2.0);
+                let moved = right(glass_marked, width + more).distance(right(line, width));
+                // A pixel is about 0.6 mm there.
+                assert!(moved < 1e-6, "{shown:?}: the right edge moved by {moved} m");
+            }
+        }
     }
 
     fn facing(yaw_deg: f64) -> glam::DQuat {

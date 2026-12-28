@@ -269,6 +269,14 @@ pub fn with_marks(line: &str, microphone: bool, compass: AnchorShown) -> std::bo
     }
 }
 
+/// The two parts of a line as [`with_marks`] makes it: the marks with the spaces after them
+/// (empty when there are none), and the line they stand before. The bar draws each by itself, so
+/// that a mark changes nothing of the line (`Scene::draw_status`).
+pub fn apart(shown: &str) -> (&str, &str) {
+    let line = shown.trim_start_matches(|c| c == ' ' || Symbol::of(c).is_some());
+    shown.split_at(shown.len() - line.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,7 +396,11 @@ mod tests {
             assert_eq!(bar, shown, "{microphone} {compass:?}");
             // The time and the charge are its right end, by which the bar stands.
             assert!(bar.ends_with(line));
+            let (marks, rest) = apart(&bar);
+            assert_eq!((format!("{marks}{rest}"), rest), (shown, line));
         }
+        // The bolt at the other end is the line's own.
+        assert_eq!(apart("14:05  82%\u{26a1}"), ("", "14:05  82%\u{26a1}"));
     }
 
     #[test]
