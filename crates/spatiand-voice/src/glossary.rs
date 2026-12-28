@@ -406,10 +406,23 @@ impl Store {
         Ok((mine, own.unwrap_or_default(), others))
     }
 
+    /// This machine's file held by one at a time, until what is given back is dropped: read,
+    /// changed and written by two at once -- the room's threads as dictation starts, SpatiPal
+    /// beside it -- one's words were lost, or both were written into one file, which nobody could
+    /// read again, and every word learnt here was gone (2026-12-28). A lock of the system's,
+    /// which goes with whoever held it. Where none can be had, it is done without.
+    fn alone(&self) -> Option<std::fs::File> {
+        std::fs::create_dir_all(self.local()).ok()?;
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(self.local().join("glossary.lock")).ok()?;
+        file.lock().ok()?;
+        Some(file)
+    }
+
     /// Change this machine's file: `change` is given it and every machine's terms together, and
     /// says whether it changed anything.
     fn change(&self, change: impl FnOnce(&mut Book, &Glossary) -> bool) -> Result<(), String> {
         use std::io::Write;
+        let _alone = self.alone();
         let (mine, mut book, mut others) = self.books()?;
         others.push(book.clone());
         let all = Glossary::of(&others);
@@ -788,6 +801,25 @@ mod tests {
 
     fn v(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn words_learnt_by_several_at_once_are_all_kept() {
+        let root = scratch("at-once");
+        let folder = root.join("apps");
+        std::thread::scope(|all| {
+            for who in ["alpha", "beta", "gamma", "delta"] {
+                let store = Store::new(&folder);
+                all.spawn(move || {
+                    for i in 0..25 {
+                        store.teach(&format!("Zorb{who}{}", "x".repeat(i)), Some("sorbi"), TAUGHT).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(Glossary::load(&folder).terms().count(), 100);
+        assert_eq!(std::fs::read_dir(folder.join(FOLDER)).unwrap().count(), 1, "one file, and nothing left beside it");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
