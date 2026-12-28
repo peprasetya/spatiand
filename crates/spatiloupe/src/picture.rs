@@ -424,6 +424,11 @@ fn by_image(bytes: &[u8], ending: &str, largest: u32, may_move: bool) -> Result<
         }
     }
     let format = reader.format();
+    // One of no size (a GIF, a PNM or a Radiance HDR may say so) is no picture: it has no shape to
+    // be shown at.
+    if let Some((w, h)) = format.and_then(|format| ImageReader::with_format(Cursor::new(bytes), format).into_dimensions().ok()).filter(|(w, h)| *w == 0 || *h == 0) {
+        return Err(format!("it is {w} \u{d7} {h} pixels: there is nothing in it to show"));
+    }
     if may_move {
         if let Some(picture) = moving(bytes, format, largest) {
             return Ok(picture);
@@ -681,7 +686,7 @@ fn drawn(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, S
         }
     }
     let image = RgbaImage::from_raw(w, h, rgba).ok_or("a drawing of the wrong size")?;
-    Ok(Picture::of(image, (size.width().round() as u32, size.height().round() as u32)))
+    Ok(Picture::of(image, (size.width().round().max(1.0) as u32, size.height().round().max(1.0) as u32)))
 }
 
 /// Whether an MPO's second image, `second` pixels, is the other eye of a first of `first`. One the

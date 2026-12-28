@@ -3109,6 +3109,29 @@ mod tests {
         assert!((large.placed(all).w - fit_width(stage(all), 4.0 / 3.0)).abs() < 0.01);
     }
 
+    /// A picture of no size (a GIF or a Radiance HDR may say it is 0 by 0) is not one: shown, it
+    /// had no shape, and the first scroll over it ended SpatiLoupe.
+    #[test]
+    fn a_picture_of_no_size_is_said_not_to_open_and_a_scroll_over_it_is_nothing() {
+        let mut gif = b"GIF89a\0\0\0\0\x80\0\0\0\0\0\xff\xff\xff".to_vec();
+        for _ in 0..2 {
+            gif.extend([0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0]);
+        }
+        gif.push(0x3B);
+        for (name, bytes) in [("none.gif", &gif[..]), ("none.hdr", b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 5 +X 0\n"), ("none.ppm", b"P6 5 0 255\n")] {
+            let mut view = viewing(3, 1);
+            let read = crate::picture::read_bytes(std::path::Path::new(name), bytes, 8192);
+            assert!(read.as_ref().is_err_and(|e| e.contains("nothing in it to show")), "{name}: {:?}", read.as_ref().map(|p| p.original));
+            view.pictured(read);
+            view.input(&Input::Scroll { dx: 0.0, dy: -40.0 });
+            view.input(&Input::Pinch { scale: 1.5 });
+            assert!(matches!(view.doc, Doc::Failed(_)));
+        }
+        // A drawing a third of a unit across is drawn, and is of some size to draw on.
+        let speck = br#"<svg xmlns="http://www.w3.org/2000/svg" width="0.3" height="0.3"><rect width="1" height="1"/></svg>"#;
+        assert_eq!(crate::picture::read_bytes(std::path::Path::new("speck.svg"), speck, 64).unwrap().original, (1, 1));
+    }
+
     #[test]
     fn a_moving_picture_wakes_for_its_next_frame_and_not_before() {
         let mut moving = picture(2000, 1500);
