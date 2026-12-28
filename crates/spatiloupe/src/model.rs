@@ -197,6 +197,17 @@ const NAMED_FILE_BYTES: u64 = 2 << 30;
 const NODE_DEPTH: usize = 64;
 const NODE_VISITS: usize = 100_000;
 
+/// The most corners an object may come to, and the most places in them its triangles name, each
+/// mesh counted wherever it stands: a corner is 64 bytes. A few letters of a file say how many it
+/// has, and one mesh may stand in a hundred thousand places.
+const CORNERS: usize = 16_000_000;
+const INDICES: usize = 3 * CORNERS;
+
+/// The most an object's pictures may come to, decoded, all together: what is past it is white,
+/// and the object still drawn. (A picture of one colour is a few kilobytes of a file and a quarter
+/// of a gigabyte here, and a file may name it any number of times.)
+const PICTURE_BYTES: u64 = 2 << 30;
+
 /// `%41` as `A`: what a URI's path is as a file's name. `None` if it is not text then.
 fn unescaped(uri: &str) -> Option<String> {
     let bytes = uri.as_bytes();
@@ -228,6 +239,7 @@ fn named_files_are_its_own(document: &gltf::Document, folder: &Path) -> Result<(
         gltf::image::Source::Uri { uri, .. } => Some(uri),
         gltf::image::Source::View { .. } => None,
     });
+    let mut total = 0u64;
     for uri in buffers.chain(images) {
         if uri.starts_with("data:") {
             continue;
@@ -247,8 +259,37 @@ fn named_files_are_its_own(document: &gltf::Document, folder: &Path) -> Result<(
         if meta.len() > NAMED_FILE_BYTES {
             return Err(format!("{name} is too large"));
         }
+        // Each is read as often as it is named.
+        total = total.saturating_add(meta.len());
+        if total > 2 * NAMED_FILE_BYTES {
+            return Err("the files it names are too large".into());
+        }
     }
     Ok(())
+}
+
+/// The document's pictures, decoded: white, those past `most` bytes of them.
+fn pictures_of(document: &gltf::Document, folder: Option<&Path>, buffers: &[gltf::buffer::Data], most: u64) -> Result<Vec<gltf::image::Data>, gltf::Error> {
+    let mut left = most;
+    let mut images = Vec::new();
+    for image in document.images() {
+        images.push(if left == 0 {
+            gltf::image::Data { pixels: vec![255; 4], format: gltf::image::Format::R8G8B8A8, width: 1, height: 1 }
+        } else {
+            let data = gltf::image::Data::from_source(image.source(), folder, buffers)?;
+            left = left.saturating_sub(data.width as u64 * data.height as u64 * 4);
+            data
+        });
+    }
+    Ok(images)
+}
+
+fn never_ends() -> String {
+    "its nodes never end: one is inside itself, or they are shared over and over".into()
+}
+
+fn too_many() -> String {
+    format!("it has more than {} million corners", CORNERS / 1_000_000)
 }
 
 /// The document, its buffers and its pictures. A remote's object is read whole and taken apart in
@@ -269,8 +310,11 @@ fn import(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>, Vec<g
     if let Some(folder) = folder {
         named_files_are_its_own(&document, folder)?;
     }
+    if document.accessors().any(|a| a.count() > INDICES) {
+        return Err(too_many());
+    }
     let buffers = gltf::import_buffers(&document, folder, blob).map_err(words)?;
-    let images = gltf::import_images(&document, folder, &buffers).map_err(words)?;
+    let images = pictures_of(&document, folder, &buffers, PICTURE_BYTES).map_err(words)?;
     Ok((document, buffers, images))
 }
 
@@ -375,19 +419,30 @@ impl Scene {
         let scene = document.default_scene().or_else(|| document.scenes().next()).ok_or("there is nothing in it")?;
         let mut stack: Vec<(gltf::Node, Mat4, usize)> = scene.nodes().map(|n| (n, Mat4::IDENTITY, 0)).collect();
         let mut visits = 0usize;
+        let (mut corners, mut places) = (0usize, 0usize);
         while let Some((node, parent, depth)) = stack.pop() {
             visits += 1;
             if depth > NODE_DEPTH || visits > NODE_VISITS {
-                return Err("its nodes never end: one is inside itself, or they are shared over and over".into());
+                return Err(never_ends());
             }
             let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
             for child in node.children() {
+                // (Every one put by is to be visited: more than are, and it never ends -- a node
+                // whose children are itself a million times over.)
+                if visits + stack.len() > NODE_VISITS {
+                    return Err(never_ends());
+                }
                 stack.push((child, world, depth + 1));
             }
             let Some(mesh) = node.mesh() else { continue };
             for primitive in mesh.primitives() {
                 if primitive.mode() != gltf::mesh::Mode::Triangles {
                     continue;
+                }
+                corners += primitive.get(&gltf::Semantic::Positions).map_or(0, |a| a.count());
+                places += primitive.indices().map_or(0, |a| a.count());
+                if corners > CORNERS || places > INDICES {
+                    return Err(too_many());
                 }
                 let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|b| &b.0[..]));
                 let Some(positions) = reader.read_positions() else { continue };
@@ -1148,6 +1203,42 @@ mod tests {
         std::fs::write(dir.join("cycle.gltf"), triangle("corners.bin", r#","children":[0]"#)).unwrap();
         let read = Scene::read(&dir.join("cycle.gltf")).map(|s| s.triangles);
         assert!(read.as_ref().is_err_and(|e| e.contains("never end")), "{read:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a file says of itself in a few letters is not asked of the machine: SpatiLoupe ended.
+    #[test]
+    fn an_object_that_says_it_is_enormous_is_refused_in_words() {
+        let dir = folder("enormous");
+        std::fs::write(dir.join("corners.bin"), corners()).unwrap();
+        let read = |name: &str, text: String| {
+            std::fs::write(dir.join(name), text).unwrap();
+            Scene::read(&dir.join(name)).map(|s| s.triangles)
+        };
+        let one = triangle("corners.bin", "");
+        assert_eq!(read("one.gltf", one.clone()), Ok(1));
+        // A million million corners, all of them nowhere but for one.
+        let accessor = r#""bufferView":0,"componentType":5126,"count":3"#;
+        let sparse = r#""componentType":5126,"count":1000000000000,"sparse":{"count":1,"indices":{"bufferView":0,"componentType":5125},"values":{"bufferView":0}}"#;
+        assert!(one.contains(accessor));
+        assert!(read("sparse.gltf", one.replace(accessor, sparse)).is_err_and(|e| e.contains("million corners")));
+        // Fifteen million, in two places: each may be, and not both.
+        let sparse = sparse.replace("1000000000000", "15000000");
+        let twice = one.replace(accessor, &sparse).replace(r#"{"nodes":[0]}"#, r#"{"nodes":[0,0]}"#);
+        assert!(read("twice.gltf", twice).is_err_and(|e| e.contains("million corners")));
+        // A node of a hundred thousand children, each itself.
+        let children = format!(r#","children":[{}]"#, vec!["0"; NODE_VISITS + 1].join(","));
+        assert!(read("children.gltf", triangle("corners.bin", &children)).is_err_and(|e| e.contains("never end")));
+        // A picture named five times, with room for two and a half: those past them white.
+        let mut png = Vec::new();
+        image::GrayImage::from_pixel(32, 32, image::Luma([40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        std::fs::write(dir.join("grey.png"), &png).unwrap();
+        let pictures = format!(r#""images":[{}],"meshes""#, vec![r#"{"uri":"grey.png"}"#; 5].join(","));
+        let text = one.replace(r#""meshes""#, &pictures);
+        let document = gltf::Gltf::from_slice(text.as_bytes()).unwrap().document;
+        let widths = |most: u64| pictures_of(&document, Some(&dir), &[], most).unwrap().iter().map(|i| i.width).collect::<Vec<_>>();
+        assert_eq!(widths(32 * 32 * 10), [32, 32, 32, 1, 1]);
+        assert_eq!(widths(PICTURE_BYTES), [32; 5]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
