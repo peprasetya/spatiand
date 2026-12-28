@@ -137,6 +137,8 @@ impl HidDevice {
             return Ok(None);
         }
         match self.file.read(buf) {
+            // No report is nothing long: the end of it.
+            Ok(0) if !buf.is_empty() => Err(self.gone()),
             Ok(n) => Ok(Some(n)),
             // A device unplugged mid-read surfaces here; the caller turns it into
             // HmdEvent::Disconnected rather than a hard failure.
@@ -145,6 +147,13 @@ impl HidDevice {
                 path: self.path.display().to_string(),
                 source,
             }),
+        }
+    }
+
+    fn gone(&self) -> HmdError {
+        HmdError::Io {
+            path: self.path.display().to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::NotConnected, "it is gone"),
         }
     }
 
@@ -169,6 +178,11 @@ impl HidDevice {
                 path: self.path.display().to_string(),
                 source,
             });
+        }
+        // The device is gone, and there is nothing of it left to read. Said, or whoever reads it
+        // hears "nothing yet" for ever.
+        if fds[0].revents & libc::POLLIN == 0 && fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            return Err(self.gone());
         }
         Ok(rc > 0 && fds[0].revents & libc::POLLIN != 0)
     }
@@ -196,6 +210,21 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_that_has_gone_is_not_one_with_nothing_to_say() {
+        // A pipe in the node's place: its other end closed, it hangs up as a node does whose device
+        // was unplugged.
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let file = File::from(std::os::fd::OwnedFd::from(reader));
+        let mut device = HidDevice { file, path: "a pipe".into() };
+        let mut buf = [0u8; 8];
+        assert!(matches!(device.read_report(&mut buf, Duration::ZERO), Ok(None)), "there, and silent");
+        writer.write_all(&[1, 2, 3]).unwrap();
+        drop(writer);
+        assert!(matches!(device.read_report(&mut buf, Duration::ZERO), Ok(Some(3))), "what it said first");
+        assert!(device.read_report(&mut buf, Duration::ZERO).is_err(), "and then that it is gone");
+    }
 
     #[test]
     fn crc_matches_the_documented_capture() {

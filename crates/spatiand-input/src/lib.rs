@@ -156,7 +156,11 @@ impl DeckController {
             log::warn!("could not reconfigure the controller ({e}); pads may be unusable");
         }
 
-        Some(Self {
+        Some(Self::reading(device))
+    }
+
+    fn reading(device: HidDevice) -> Self {
+        Self {
             device,
             buf: [0u8; report::REPORT_LEN],
             state: ControllerState::default(),
@@ -164,7 +168,7 @@ impl DeckController {
             pressed_this_frame: Vec::new(),
             released_this_frame: Vec::new(),
             warned_about_steam: false,
-        })
+        }
     }
 
     /// Drain pending reports into the current state. Call once per frame.
@@ -194,7 +198,7 @@ impl DeckController {
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    log::debug!("controller read failed: {e}");
+                    self.let_go(&e);
                     break;
                 }
             }
@@ -205,6 +209,20 @@ impl DeckController {
             log::warn!("the controller is reporting all-zero input with a live sequence counter");
             log::warn!("  Steam is probably still running and holding the device; stop it");
         }
+    }
+
+    /// The controller cannot be read: everything it held is let go of.
+    ///
+    /// It was left as it last read, and a stick or a button held as it went was held for the rest
+    /// of the session: a menu ran on by itself, a game walked into a wall.
+    fn let_go(&mut self, why: &spatiand_hmd::HmdError) {
+        if self.state == ControllerState::default() {
+            return;
+        }
+        log::warn!("the controller cannot be read ({why}); what it held is let go of");
+        self.released_this_frame.extend(Buttons::default().released_since(self.last_buttons));
+        self.last_buttons = Buttons::default();
+        self.state = ControllerState::default();
     }
 
     /// Everything the controller currently reads.
@@ -272,6 +290,47 @@ mod tests {
         // Interface 2 is the vendor one; 0 and 1 are the emulated keyboard and mouse, which
         // carry none of the fields a 3D pointer needs.
         assert_eq!(VENDOR_INTERFACE, 2);
+    }
+
+    /// A terminal's two ends in the place of the controller: what is written at the one is read at
+    /// the other, which hears that the one has gone as a hidraw node does.
+    fn stand_in() -> (std::fs::File, HidDevice) {
+        use std::os::fd::FromRawFd;
+        let (mut there, mut here) = (0, 0);
+        let mut name = [0 as libc::c_char; 64];
+        unsafe {
+            let mut raw: libc::termios = std::mem::zeroed();
+            libc::cfmakeraw(&mut raw);
+            assert_eq!(libc::openpty(&mut there, &mut here, name.as_mut_ptr(), &raw, std::ptr::null()), 0);
+            let path = std::ffi::CStr::from_ptr(name.as_ptr()).to_str().unwrap().into();
+            let node = hid::HidNode { path, vid: 0, pid: 0, interface: 0 };
+            let device = HidDevice::open(&node).unwrap();
+            libc::close(here);
+            (std::fs::File::from_raw_fd(there), device)
+        }
+    }
+
+    #[test]
+    fn a_controller_that_goes_lets_go_of_everything() {
+        use std::io::Write;
+        let (mut there, device) = stand_in();
+        let mut c = DeckController::reading(device);
+        let mut report = [0u8; report::REPORT_LEN];
+        report[..4].copy_from_slice(&report::REPORT_HEADER);
+        report[4] = 1;
+        report[8] = 1 << Control::A.bit().unwrap();
+        report[48..50].copy_from_slice(&i16::MAX.to_le_bytes());
+        there.write_all(&report).unwrap();
+        c.poll();
+        assert!(c.state().buttons.is_down(Control::A) && c.state().left_stick.0 > 0.99);
+        c.poll();
+        assert!(c.state().buttons.is_down(Control::A), "held, with nothing new said");
+        drop(there);
+        c.poll();
+        assert_eq!(*c.state(), ControllerState::default());
+        assert_eq!(c.released(), [Control::A]);
+        c.poll();
+        assert!(c.released().is_empty(), "once");
     }
 
     #[test]
