@@ -562,10 +562,9 @@ fn by_ffmpeg(path: &Path, largest: u32) -> Result<Picture, String> {
         Some(_) => spatiand_media::still::grab_depth(&crate::place::source(path), largest),
         None => spatiand_media::still::grab_file_depth(path, largest),
     };
-    let (still, bits) = still.ok_or("not a picture this can read")?;
+    let (still, bits, original) = still.ok_or("not a picture this can read")?;
     let image = RgbaImage::from_raw(still.width, still.height, still.rgba).ok_or("a picture of the wrong size")?;
     let image = fit(DynamicImage::ImageRgba8(image), largest).to_rgba8();
-    let original = (still.width, still.height);
     let mut picture = Picture::of(image, original);
     // Ten bits or more: a copy keeps them.
     picture.saves.depth = if bits > 8 { crate::save::Depth::Sixteen } else { crate::save::Depth::Eight };
@@ -849,6 +848,22 @@ mod tests {
         let picture = read_bytes(Path::new("a.svg"), svg, 200).unwrap();
         assert_eq!((picture.width, picture.height), (200, 100));
         assert_eq!(&picture.rgba[..4], &[255, 0, 0, 255]);
+    }
+
+    /// What a tile of one says of its picture is its picture's: its own size, by which it stands
+    /// in for it on the way in, and by which one too wide for the GPU is told and marked.
+    #[test]
+    fn a_picture_ffmpeg_reads_keeps_its_own_size_when_it_is_made_small() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pictures");
+        for name in ["iphone.heic", "plain.heic", "pattern.avif", "pattern.jp2", "pattern.jxl"] {
+            let path = dir.join(name);
+            // (A machine whose FFmpeg has not got its codec says so in other tests.)
+            let Ok(whole) = read(&path, LARGEST) else { continue };
+            let tile = read_still(&path, 40).unwrap();
+            assert!(tile.width.max(tile.height) <= 40);
+            assert_eq!((whole.width, whole.height), whole.original, "{name}");
+            assert_eq!(tile.original, whole.original, "{name}");
+        }
     }
 
     /// A GIF of two frames, `width` by `height`.

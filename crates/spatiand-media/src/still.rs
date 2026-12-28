@@ -70,23 +70,24 @@ pub(crate) fn file_name(path: &std::path::Path) -> Option<CString> {
     CString::new(path.to_str()?).ok()
 }
 
-/// As [`grab`], with how many bits its samples had in the file: whether it is deeper than eight.
-pub fn grab_depth(path: &str, width: u32) -> Option<(Still, u8)> {
+/// As [`grab`], with how many bits its samples had in the file: whether it is deeper than eight;
+/// and how large the picture itself is, the right way up, before it was made to fit `width`.
+pub fn grab_depth(path: &str, width: u32) -> Option<(Still, u8, (u32, u32))> {
     grab_named_depth(CString::new(path).ok()?, width)
 }
 
-/// As [`grab_file`], with how many bits its samples had in the file.
-pub fn grab_file_depth(path: &std::path::Path, width: u32) -> Option<(Still, u8)> {
+/// As [`grab_file`], with how many bits its samples had in the file, and its own size.
+pub fn grab_file_depth(path: &std::path::Path, width: u32) -> Option<(Still, u8, (u32, u32))> {
     grab_named_depth(file_name(path)?, width)
 }
 
 fn grab_named(name: CString, width: u32) -> Option<Still> {
-    grab_named_depth(name, width).map(|(still, _)| still)
+    grab_named_depth(name, width).map(|(still, ..)| still)
 }
 
-fn grab_named_depth(name: CString, width: u32) -> Option<(Still, u8)> {
+fn grab_named_depth(name: CString, width: u32) -> Option<(Still, u8, (u32, u32))> {
     let (w, h, rgba, about) = opened(name, |format| unsafe { from_open::<u8>(format, Some(width)) })?;
-    Some((Still { width: w as u32, height: h as u32, rgba }, about.bits))
+    Some((Still { width: w as u32, height: h as u32, rgba }, about.bits, about.size))
 }
 
 fn whole_named(name: CString) -> Option<Deep> {
@@ -314,6 +315,8 @@ impl Yuv {
 #[derive(Default)]
 struct About {
     bits: u8,
+    /// Its own size, the right way up.
+    size: (u32, u32),
     alpha: bool,
     icc: Option<Vec<u8>>,
     primaries: u8,
@@ -328,7 +331,7 @@ unsafe fn about(frame: *const ffi::AVFrame, side: Option<Vec<u8>>) -> About {
         let data = ffi::av_frame_get_side_data(frame, ffi::AV_FRAME_DATA_ICC_PROFILE);
         if data.is_null() || (*data).data.is_null() || (*data).size == 0 { None } else { Some(std::slice::from_raw_parts((*data).data, (*data).size).to_vec()) }
     };
-    About { bits, alpha, icc: icc.or(side), primaries: (*frame).color_primaries as u8, transfer: (*frame).color_trc as u8 }
+    About { bits, size: ((*frame).width.max(0) as u32, (*frame).height.max(0) as u32), alpha, icc: icc.or(side), primaries: (*frame).color_primaries as u8, transfer: (*frame).color_trc as u8 }
 }
 
 /// A stream's (or a grid's) colour profile among its side data.
@@ -358,6 +361,8 @@ unsafe fn from_open<T: Sample>(format: *mut ffi::AVFormatContext, width: Option<
                 about.icc = about.icc.or_else(|| side_icc((*grid).coded_side_data, (*grid).nb_coded_side_data));
                 let upright = Upright::of(side_matrix((*grid).coded_side_data, (*grid).nb_coded_side_data));
                 let (w, h, px) = upright.apply_to(w, h, &px);
+                // (Of the whole, not of the tile it was asked of.)
+                about.size = (w as u32, h as u32);
                 return Some(match width {
                     Some(width) if w > width as usize => {
                         let (w, h, px) = smaller(w, h, &px, width);
@@ -438,8 +443,11 @@ unsafe fn from_open<T: Sample>(format: *mut ffi::AVFormatContext, width: Option<
         ffi::av_packet_free(&mut packet);
     }
     ffi::avcodec_free_context(&mut context);
-    still.map(|(w, h, px, about)| {
+    still.map(|(w, h, px, mut about)| {
         let (w, h, px) = upright.apply_to(w, h, &px);
+        if upright.swap {
+            about.size = (about.size.1, about.size.0);
+        }
         (w, h, px, about)
     })
 }
