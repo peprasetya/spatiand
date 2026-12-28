@@ -81,13 +81,21 @@ pub fn already_read_here(vendor: u16, product: u16) -> bool {
         (TOUCH_VID, TOUCH_PID) => true,
         // A PlayStation pad's touchpad, read by `crate::gamepad` as a trackpad. libinput would
         // otherwise also make it a mouse, and one thumb would move two pointers.
-        (SONY_VID, _) => true,
+        //
+        // **Of Sony's things only the pads.** All of Sony's were left out here, and the buttons on
+        // a pair of its headphones come as a keyboard's keys from a device of Sony's: play and
+        // pause did nothing in the room. (A pad with a touchpad that is not in the list is taken
+        // for ourselves as it is opened, `EVIOCGRAB`, and libinput hears nothing of it either.)
+        (SONY_VID, product) => SONY_PADS.contains(&product),
         _ => false,
     }
 }
 
 const VALVE_VID: u16 = 0x28DE;
 const SONY_VID: u16 = 0x054C;
+/// The PlayStation's pads: DualShock 3, DualShock 4 (two makes, and its USB dongle, and the clones'
+/// number), DualSense, DualSense Edge.
+const SONY_PADS: [u16; 7] = [0x0268, 0x05C4, 0x09CC, 0x0BA0, 0x081F, 0x0CE6, 0x0DF2];
 const DECK_PID: u16 = 0x1205;
 /// The Deck's built-in touchscreen, from its own report descriptor.
 const TOUCH_VID: u16 = 0x2808;
@@ -264,6 +272,16 @@ mod tests {
         // Interface 2 is the vendor one; 0 and 1 are the emulated keyboard and mouse, which
         // carry none of the fields a 3D pointer needs.
         assert_eq!(VENDOR_INTERFACE, 2);
+    }
+
+    #[test]
+    fn the_keys_of_sonys_headphones_are_somebodys() {
+        // A DualShock 4, a DualSense, and the Deck's own.
+        for (vendor, product) in [(0x054C, 0x09CC), (0x054C, 0x0CE6), (0x28DE, 0x1205), (0x2808, 0x1015)] {
+            assert!(already_read_here(vendor, product), "{vendor:04x}:{product:04x}");
+        }
+        // WH-1000XM4: BlueZ makes an input device of its play, pause and skip, with its numbers.
+        assert!(!already_read_here(0x054C, 0x0D58), "nothing reads its play and pause");
     }
 
     #[test]
