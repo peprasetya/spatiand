@@ -4415,6 +4415,11 @@ fn pad_press(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], at: (f6
             }
             let delivery = controls.step(&snapshot, false);
             for (code, pressed) in &delivery.keys {
+                // The volume's are the room's (`volume_keys`), and here turn nothing.
+                if let Some(key) = crate::volume_keys::Volume::of(*code) {
+                    log::info!("pad: volume {key:?} {}", if *pressed { "down" } else { "up" });
+                    continue;
+                }
                 log::info!("pad: key {code} {}", if *pressed { "down" } else { "up" });
                 key_event(state, *code, *pressed);
             }

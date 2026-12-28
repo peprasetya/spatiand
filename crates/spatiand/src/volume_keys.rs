@@ -12,6 +12,11 @@
 //! device path and are handled by the same code, which is the point of doing it here rather
 //! than in anything Deck-shaped.
 //!
+//! **A controller layout's Volume up, Volume down and Mute are the same three keys**, on the Deck,
+//! the phone and the Mac ([`Repeat::take`]). They were sent to the window in front, as the rocker
+//! had been, and turned nothing. So too with a host's game in front: the volume heard is this
+//! machine's, and the rocker turns it there as everywhere.
+//!
 //! ## Holding a button
 //!
 //! libinput reports a press and a release and nothing in between -- it deliberately drops the
@@ -26,6 +31,10 @@
 //! step, six frames at 72 Hz with the world frozen to the head. Since 2026-12-24 none is started:
 //! the volume and the lists are what PipeWire last told of them over the engine's own connection
 //! (`crate::system`), and the thread waits for nothing but its next job.
+//!
+//! On the phone and the Mac it is there for a layout's keys alone: a Mac's default output is turned
+//! by the Deck's steps (`mac::volume`), the phone's media volume by the phone's own, as its buttons
+//! turn it (`Volume.java`).
 //!
 //! ## Reading it back
 //!
@@ -98,8 +107,12 @@ const KEY_VOLUMEUP: u32 = 115;
 /// level alone is shown with, the level being all that it touched.
 static MUTED: AtomicBool = AtomicBool::new(false);
 
-/// Tell the room the volume as just read, or that there is none to read.
+/// Tell the room the volume as just read, or that there is none to read. Not on the phone and the
+/// Mac, which hear of every change from the system, those made here too ([`crate::volume_shown`]).
 fn show(state: Option<(f32, bool)>) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     match state {
         Some((level, muted)) => {
             MUTED.store(muted, Ordering::Relaxed);
@@ -157,6 +170,20 @@ pub struct Repeat {
 }
 
 impl Repeat {
+    /// A key that went down or came up, on a keyboard, the rocker or a controller's layout. True for
+    /// a volume key, which is taken: `turn` is asked for its step as it goes down, [`Self::due`]
+    /// says the next ones while it is held, and no window is given it.
+    pub fn take(&mut self, code: u32, pressed: bool, now: Instant, turn: impl FnOnce(Volume)) -> bool {
+        let Some(key) = Volume::of(code) else { return false };
+        if pressed {
+            self.press(key, now);
+            turn(key);
+        } else {
+            self.release(key);
+        }
+        true
+    }
+
     /// A volume button went down. Mute does not repeat -- holding it toggling on and off would
     /// be nonsense -- so only the two steps are remembered.
     pub fn press(&mut self, key: Volume, now: Instant) {
@@ -479,8 +506,21 @@ fn publish<T>(
     false
 }
 
+/// A phone's volume goes by steps of its own, a fifteenth of it or so, and a level half such a step
+/// on can come back as the one it was: the keys turn it, one by one, as the phone's buttons do.
+#[cfg(target_os = "android")]
+fn apply(changes: &[Change]) -> Option<f32> {
+    for change in changes {
+        if let Change::Key(key) = change {
+            crate::android::sound::turn_volume(*key);
+        }
+    }
+    None
+}
+
 /// Make a batch of changes against the real audio server, and return the level to show if a
 /// button moved it.
+#[cfg(not(target_os = "android"))]
 fn apply(changes: &[Change]) -> Option<f32> {
     // Read only when a step needs somewhere to start from. A slider position is absolute and a
     // mute flip does not care, and each read is another 27 ms.
@@ -628,6 +668,72 @@ mod tests {
         let mut r = Repeat::default();
         r.press(Volume::Mute, t);
         assert_eq!(r.due(t + Duration::from_secs(5)), None);
+    }
+
+    /// A layout's Volume up, Volume down and Mute turn the volume and are no window's; its other keys
+    /// are. By the layout's own engine and the way every room loop takes, with the volume stood in for.
+    #[test]
+    fn a_layouts_volume_keys_turn_the_volume_and_go_to_no_window() {
+        use spatiand_mapper::{engine::Engine, Binding, Button, Snapshot};
+        let mut layout = spatiand_mapper::templates::desktop();
+        for (button, code) in [(Button::L4, 115), (Button::R4, 114), (Button::L5, 113), (Button::B, 30)] {
+            layout.sets[0].controls.buttons.insert(button, Binding::key(code));
+        }
+        let mut engine = Engine::new(layout);
+        let frame = Duration::from_micros(13_889);
+        let start = Instant::now();
+        let mut now = start;
+        let mut repeat = Repeat::default();
+        let mut was: Vec<u16> = Vec::new();
+        // The stand-in: a level and a mute, turned as the worker turns the real ones.
+        let (mut level, mut muted) = (0.40f32, false);
+        let mut window: Vec<(u32, bool)> = Vec::new();
+        let mut hold = |button: Option<Button>, frames: u32, level: &mut f32, muted: &mut bool, window: &mut Vec<(u32, bool)>| {
+            let mut steps = 0;
+            for _ in 0..frames {
+                now += frame;
+                let held = Snapshot { buttons: button.into_iter().fold(Default::default(), |all: spatiand_mapper::Buttons, b| all.with(b)), ..Default::default() };
+                let keys = engine.step(&held, frame.as_secs_f64()).keys;
+                let mut turn = |key: Volume| {
+                    steps += 1;
+                    let (to, toggle, unmute) = settle(*level, &[Change::Key(key)]);
+                    *level = to.unwrap_or(*level);
+                    *muted = !unmute && (*muted != toggle);
+                };
+                for (code, pressed) in crate::controls::key_changes(&was, &keys) {
+                    if repeat.take(code, pressed, now, &mut turn) {
+                        continue;
+                    }
+                    window.push((code, pressed));
+                }
+                if let Some(key) = repeat.due(now) {
+                    turn(key);
+                }
+                was = keys;
+            }
+            steps
+        };
+        // Pressed and let go of: one step, on the grid.
+        assert_eq!(hold(Some(Button::L4), 5, &mut level, &mut muted, &mut window), 1);
+        assert_eq!(hold(None, 60, &mut level, &mut muted, &mut window), 0);
+        assert!(approx(level, 0.45), "{level}");
+        // Held for a second, it goes on as the rocker does: after 400 ms, every 80 or so.
+        let steps = hold(Some(Button::R4), 72, &mut level, &mut muted, &mut window);
+        assert!((7..=9).contains(&steps), "{steps}");
+        assert!(approx(level, 0.45 - steps as f32 * STEP), "{level}");
+        assert_eq!(hold(None, 60, &mut level, &mut muted, &mut window), 0, "let go of, it goes on");
+        // Mute is once for a press, however long, and back again with the next.
+        assert_eq!(hold(Some(Button::L5), 72, &mut level, &mut muted, &mut window), 1);
+        assert!(muted);
+        hold(None, 5, &mut level, &mut muted, &mut window);
+        hold(Some(Button::L5), 5, &mut level, &mut muted, &mut window);
+        hold(None, 5, &mut level, &mut muted, &mut window);
+        assert!(!muted);
+        assert_eq!(window, [], "the window was given a volume key");
+        // Any other key is the window's.
+        assert_eq!(hold(Some(Button::B), 40, &mut level, &mut muted, &mut window), 0);
+        hold(None, 2, &mut level, &mut muted, &mut window);
+        assert_eq!(window, [(30, true), (30, false)]);
     }
 
     #[test]

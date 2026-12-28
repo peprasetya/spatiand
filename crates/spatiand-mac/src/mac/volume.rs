@@ -7,6 +7,9 @@
 //! (the listeners follow it), and tells the room each time one of them says something changed.
 //! The room decides what is a change worth showing.
 //!
+//! It is also turned here, for a controller layout's volume keys ([`set_level`], [`set_muted`];
+//! `crate::volume_keys` has the steps, the Deck's), and shown because it is then heard of.
+//!
 //! Only the room draws it. On the Mac's desktop (2D mode) nothing of the room is drawn, and
 //! macOS's own picture is in front of the owner as on any Mac.
 //!
@@ -42,6 +45,15 @@ extern "C" {
         qualifier: *const c_void,
         size: *mut u32,
         data: *mut c_void,
+    ) -> Status;
+    fn AudioObjectIsPropertySettable(object: ObjectId, address: *const Address, settable: *mut u8) -> Status;
+    fn AudioObjectSetPropertyData(
+        object: ObjectId,
+        address: *const Address,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: u32,
+        data: *const c_void,
     ) -> Status;
     fn AudioObjectAddPropertyListener(object: ObjectId, address: *const Address, listener: Listener, client: *mut c_void) -> Status;
     fn AudioObjectRemovePropertyListener(object: ObjectId, address: *const Address, listener: Listener, client: *mut c_void) -> Status;
@@ -89,6 +101,63 @@ unsafe fn read<T: Copy + Default>(object: ObjectId, address: Address) -> Option<
     let mut size = std::mem::size_of::<T>() as u32;
     let status = AudioObjectGetPropertyData(object, &address, 0, std::ptr::null(), &mut size, &mut value as *mut T as *mut c_void);
     (status == 0 && size as usize == std::mem::size_of::<T>()).then_some(value)
+}
+
+/// Set a property, if the object has it and lets it be set. Whether it was.
+unsafe fn write<T: Copy>(object: ObjectId, address: Address, value: T) -> bool {
+    let mut settable = 0u8;
+    AudioObjectHasProperty(object, &address) != 0
+        && AudioObjectIsPropertySettable(object, &address, &mut settable) == 0
+        && settable != 0
+        && AudioObjectSetPropertyData(
+            object,
+            &address,
+            0,
+            std::ptr::null(),
+            std::mem::size_of::<T>() as u32,
+            &value as *const T as *const c_void,
+        ) == 0
+}
+
+/// The default output, whose volume the Mac's own keys turn.
+unsafe fn output() -> Option<ObjectId> {
+    read::<ObjectId>(SYSTEM, DEFAULT_OUTPUT).filter(|device| *device != NO_DEVICE)
+}
+
+/// The default output's volume, 0 to 1, and whether it is muted. `None` for one that has none.
+pub fn state() -> Option<(f32, bool)> {
+    // SAFETY: as in `follow`.
+    unsafe {
+        let device = output()?;
+        Some((level(device)?, read::<u32>(device, MUTE).is_some_and(|m| m != 0)))
+    }
+}
+
+/// Set the default output's volume, by the name it is read by (`level`).
+pub fn set_level(to: f32) {
+    // SAFETY: as in `follow`.
+    unsafe {
+        let Some(device) = output() else { return };
+        if write(device, VIRTUAL_VOLUME, to) || write(device, channel_volume(0), to) {
+            return;
+        }
+        let (left, right) = (write(device, channel_volume(1), to), write(device, channel_volume(2), to));
+        if !left && !right {
+            log::warn!("volume: output device {device} does not let its volume be set");
+        }
+    }
+}
+
+/// Mute the default output, or let it be heard again.
+pub fn set_muted(muted: bool) {
+    // SAFETY: as in `follow`.
+    unsafe {
+        let Some(device) = output() else { return };
+        // (One with no mute is never muted: turned up from silence, there is nothing to undo.)
+        if !write(device, MUTE, muted as u32) && muted {
+            log::warn!("volume: output device {device} cannot be muted");
+        }
+    }
 }
 
 /// The device's volume, 0 to 1: the virtual main volume, or failing that its main control's,

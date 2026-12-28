@@ -41,6 +41,22 @@ pub fn wanted() {
     });
 }
 
+/// A volume key of a controller's layout: the phone's media volume a step up or down, or its mute on
+/// or off, as the phone's own buttons turn it (`Volume.java`, which then hears what it became and
+/// tells the room). From the volume's own thread (`crate::volume_keys`).
+pub fn turn_volume(key: crate::volume_keys::Volume) {
+    use crate::volume_keys::Volume;
+    let way = match key {
+        Volume::Up => 1,
+        Volume::Down => -1,
+        Volume::Mute => 0,
+    };
+    jni::with_shell(|env, class| unsafe {
+        let Some(method) = jni::shell_method(env, class, c"turnVolume", c"(I)V") else { return };
+        ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, [jvalue { i: way }].as_ptr());
+    });
+}
+
 /// The device on this row is to be used.
 pub fn chosen(index: usize) {
     let Some(device) = DEVICES.lock().unwrap().0.get(index).cloned() else { return };

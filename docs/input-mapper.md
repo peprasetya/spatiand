@@ -154,6 +154,13 @@ picker's name, or by its evdev number). It is pressed as the modifiers and then 
 go of as the key and then the modifiers -- the room orders every frame's keys that way, so
 several *Keyboard key* actions on one activator make a shortcut too.
 
+**Volume up, Volume down and Mute are the room's, not the window's** (2026-12-28; they went to the
+window and turned nothing). A layout's do what the Deck's rocker does, by the same code
+(`volume_keys::Repeat::take`), held or tapped, and with a host's game in front as well: the volume
+heard is this machine's. The Mac's default output goes by the Deck's steps, the phone's media volume
+by the phone's own. A Mac output with no volume of its own (the glasses over DisplayPort) has
+nothing to turn, as with the Mac's own keys.
+
 ---
 
 ## 5. Where the sources come from

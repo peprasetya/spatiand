@@ -1451,6 +1451,11 @@ pub fn run(
                 }
             }
             for (code, pressed) in &delivery.keys {
+                // A layout's volume keys are the rocker's: the room's, and no window's.
+                let turn = |key| mixer.send(crate::volume_keys::Change::Key(key));
+                if volume_repeat.take(*code, *pressed, std::time::Instant::now(), turn) {
+                    continue;
+                }
                 let now = started.elapsed().as_millis() as u32;
                 send_key_state(&mut runtime.state, *code, *pressed, now);
             }
@@ -2442,13 +2447,8 @@ pub fn run(
                 for event in d.poll() {
                     match event {
                         crate::desk::DeskEvent::Key { code, pressed } => {
-                            if let Some(key) = crate::volume_keys::Volume::of(code) {
-                                if pressed {
-                                    volume_repeat.press(key, std::time::Instant::now());
-                                    mixer.send(crate::volume_keys::Change::Key(key));
-                                } else {
-                                    volume_repeat.release(key);
-                                }
+                            let turn = |key| mixer.send(crate::volume_keys::Change::Key(key));
+                            if volume_repeat.take(code, pressed, std::time::Instant::now(), turn) {
                                 continue;
                             }
                             // A menu asking for text has every key as that text (a computer's

@@ -52,6 +52,19 @@ final class Volume {
         hand(app);
     }
 
+    /**
+     * Turn it as the phone's own buttons do: a step up (1) or down (-1), or the mute on or off (0).
+     * Without Android's panel, which would come up on the phone; the room shows the change, heard
+     * of as any other.
+     */
+    static void turn(Context context, int way) {
+        AudioManager audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) return;
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                way > 0 ? AudioManager.ADJUST_RAISE
+                        : way < 0 ? AudioManager.ADJUST_LOWER : AudioManager.ADJUST_TOGGLE_MUTE, 0);
+    }
+
     private static void hand(Context context) {
         AudioManager audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         if (audio == null) return;

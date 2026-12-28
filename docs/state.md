@@ -442,7 +442,7 @@ percent, head-locked at the top of the view in the middle, on the status bar's g
 (`Scene::draw_volume`). The first telling and one that says nothing new show nothing; it is drawn
 over a menu, not on the waiting screen, and nothing points at it. Told by the Deck's mixer thread
 after each change it makes and at each reading (so the rocker, a keyboard's keys, the sidecar's
-slider, and a change by anything else as PipeWire reports it: not every two
+slider, a controller layout's volume keys, and a change by anything else as PipeWire reports it: not every two
 seconds since 2026-12-01, and over the room's own connection since 2026-12-25), by the Mac's CoreAudio listeners on the default output
 (`crates/spatiand-mac/src/mac/volume.rs`; nothing on the Mac's desktop, where macOS shows its
 own), and by the Beam Pro's app hearing the media stream change (`Volume.java`,

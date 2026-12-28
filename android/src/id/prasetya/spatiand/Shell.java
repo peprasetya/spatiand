@@ -367,6 +367,15 @@ final class Shell {
         if (main != null) main.runOnUiThread(() -> main.chooseAudio(id, input));
     }
 
+    /**
+     * A volume key of a controller's layout: a step up (1) or down (-1), or the mute (0). From the
+     * room's volume thread, through JNI.
+     */
+    static void turnVolume(int way) {
+        Context c = context;
+        if (c != null) Volume.turn(c, way);
+    }
+
     // --- "Open with", for SpatiShelf (spatiand_xr_v1.ask_system) ---
 
     private static String error(String why) {

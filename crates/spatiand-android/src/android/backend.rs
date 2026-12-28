@@ -283,6 +283,10 @@ pub fn run(
     super::record::publish_leftovers();
     // How far a finger travels on the touch area, in pad units (2 across), for a menu row.
     const MENU_SWIPE_STEP: f32 = 0.18;
+    // A layout's volume key being held, and the thread that turns the volume: as on the Deck
+    // (`crate::volume_keys`). The volume keys of the phone or the Mac itself are the system's.
+    let mut volume_repeat = crate::volume_keys::Repeat::default();
+    let mixer = crate::volume_keys::Mixer::start();
     // A thumb on a pad's touchpad, which moves the pointer by how far it slides.
     let mut pad_touch = spatiand_input::ThumbTravel::default();
     let mut panel_drawn = Instant::now() - PANEL_EVERY;
@@ -899,8 +903,15 @@ pub fn run(
                 }
             }
             for (code, pressed) in &delivery.keys {
+                let turn = |key| mixer.send(crate::volume_keys::Change::Key(key));
+                if volume_repeat.take(*code, *pressed, Instant::now(), turn) {
+                    continue;
+                }
                 let now = started.elapsed().as_millis() as u32;
                 send_key_state(&mut runtime.state, *code, *pressed, now);
+            }
+            if let Some(key) = volume_repeat.due(Instant::now()) {
+                mixer.send(crate::volume_keys::Change::Key(key));
             }
             if let Some(mut input) = deck_input {
                 // A menu that wants text is the exception to "a menu takes the pads", as on the

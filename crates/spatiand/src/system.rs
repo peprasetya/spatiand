@@ -514,7 +514,8 @@ fn via_logind(name: String, value: u32) {
 
 /// The outputs and inputs and how loud they are: PipeWire's, over the engine's own connection
 /// (`spatiand_audio::devices`), which hears of each change and is asked nothing. None on the
-/// phone and the Mac, whose own app has the volume and the lists.
+/// phone and the Mac, whose own app has the lists; the volume is the Mac's own (`mac::volume`),
+/// and on the phone the app's to turn.
 #[cfg(target_os = "linux")]
 fn sound() -> Option<&'static spatiand_audio::devices::Devices> {
     spatiand_audio::devices::devices()
@@ -530,7 +531,9 @@ pub fn volume() -> Option<f32> {
 pub fn volume_state() -> Option<(f32, bool)> {
     #[cfg(target_os = "linux")]
     return sound()?.now().volume.map(|(level, muted)| (level.clamp(0.0, 1.5), muted));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::volume::state();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None
 }
 
@@ -545,7 +548,9 @@ pub fn set_volume(level: f32) {
     if let Some(sound) = sound() {
         sound.set_volume(level);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    crate::mac::volume::set_level(level);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = level;
 }
 
@@ -555,7 +560,9 @@ pub fn set_muted(muted: bool) {
     if let Some(sound) = sound() {
         sound.set_muted(muted);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    crate::mac::volume::set_muted(muted);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let _ = muted;
 }
 
