@@ -3,8 +3,8 @@
 //  The session holds the clipboard for everything it can see (see spatiand-stream's
 //  clipboard.rs), so this end does two things: when the Mac's pasteboard changes it says what is
 //  on it, and when the host says its clipboard changed it puts that on the pasteboard. Small
-//  text travels with the announcement; an image is fetched when it is announced, up to a limit,
-//  because a pasteboard cannot wait on a network to answer a paste.
+//  text travels with the announcement; longer text and an image are fetched when announced, up to
+//  a limit, because a pasteboard cannot wait on a network to answer a paste.
 //
 //  A password copied in a password manager, which marks it, is announced as any other copy but
 //  without its text: that is read, and sent, when something pastes it. (The owner, 2026-12-28:
@@ -35,6 +35,8 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     /// The secret asked for of the other end, and a paste here that waits for it.
     private var secretAsked = false
     private var secretCame: String?
+    /// Text too long to come with its offer has been asked for, to be put here as it comes.
+    private var textAsked = false
 
     /// Say something to the host.
     var send: (([String: Any]) -> Void)?
@@ -140,6 +142,7 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
             let secret = types.contains { $0.lowercased() == secretHint.lowercased() }
             if secretAsked { CFRunLoopStop(CFRunLoopGetCurrent()) }
             secretAsked = false
+            textAsked = false
             if secret {
                 // Also when an older one sent it with its text, which is then not looked at.
                 promiseSecret()
@@ -152,6 +155,11 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
             } else if types.contains(where: { $0.lowercased() == "image/png" }),
                       ((offer["bytes"] as? NSNumber)?.intValue ?? Int.max) <= eagerImage {
                 send?(["Clipboard": ["Want": ["mime_type": "image/png"]]])
+            } else if types.contains(where: { $0.lowercased().hasPrefix("text/plain") || $0 == "UTF8_STRING" }),
+                      ((offer["bytes"] as? NSNumber)?.intValue ?? Int.max) <= eagerImage {
+                // Fetched now, as the picture is, and as the Beam Pro does (local_board.rs).
+                textAsked = true
+                send?(["Clipboard": ["Want": ["mime_type": "text/plain;charset=utf-8"]]])
             }
         } else if let want = body["Want"] as? [String: Any], let mime = want["mime_type"] as? String {
             answer(mime)
@@ -161,6 +169,12 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
             secretCame = (data["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
             // The paste that waits (`provideDataForType`) goes on now, and not when its time is up.
             CFRunLoopStop(CFRunLoopGetCurrent())
+        } else if textAsked, let data = body["Data"] as? [String: Any],
+                  (data["mime_type"] as? String)?.lowercased().hasPrefix("text/plain") == true {
+            textAsked = false
+            let text = (data["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            if text.isEmpty || (board.types?.contains(concealed) != true && board.string(forType: .string) == text) { return }
+            put { board.setString(text, forType: .string) }
         } else if let data = body["Data"] as? [String: Any], let mime = data["mime_type"] as? String,
                   mime.lowercased() == "image/png", let encoded = data["bytes"] as? String,
                   let png = Data(base64Encoded: encoded) {

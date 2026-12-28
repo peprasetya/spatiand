@@ -348,7 +348,12 @@ mod tests {
         let swift = include_str!("../../../../mac/Sources/Spatiand/Clipboard.swift");
         let (before, pastes) = swift.split_once("provideDataForType type:").expect("the promise");
         let asks = r#"["Want": ["mime_type": "text/plain"#;
-        assert_eq!((before.matches(asks).count(), pastes.matches(asks).count()), (0, 1));
+        // Asked for as it is offered is only text too long to come with its offer, past the branch
+        // a password takes.
+        let (_, secret) = before.split_once("if secret {").expect("where a password is told apart");
+        let (password, rest) = secret.split_once("} else if").expect("and what is none");
+        assert!(password.contains("promiseSecret()") && !password.contains("Want"), "{password}");
+        assert_eq!((before.matches(asks).count(), rest.matches(asks).count(), pastes.matches(asks).count()), (1, 1, 1));
     }
 
     #[test]
