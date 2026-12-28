@@ -191,7 +191,9 @@ impl AxisMap {
         let in_range = [self.yaw_axis, self.pitch_axis, self.roll_axis]
             .iter()
             .all(|&a| a < 3);
-        distinct && in_range && self.version == CURRENT_VERSION
+        // A sign is one: `nan` in a file made every reading none, and another number stretched it.
+        let signs = [self.yaw_sign, self.pitch_sign, self.roll_sign].iter().all(|s| s.abs() == 1.0);
+        distinct && in_range && signs && self.version == CURRENT_VERSION
     }
 
     /// A mirrored frame is physically impossible for two right-handed frames, so it means one

@@ -110,7 +110,25 @@ pub fn sensors_path() -> PathBuf {
     config_dir().join("sensors.toml")
 }
 
+/// The most a gyro's resting offset is, in deg/s on any axis. The XREAL Air's is about one, and the
+/// tracker makes no first estimate over two and a half.
+const MOST_BIAS_DPS: f64 = 10.0;
+/// Past this, in gauss on any axis, the magnetometer reads nothing but its rail, so the glasses' own
+/// field is under it.
+const MOST_FIELD_GAUSS: f64 = 16.0;
+
+/// Whether each of these is a number, and one that can be so.
+fn within(values: [f64; 3], most: f64) -> bool {
+    values.iter().all(|v| v.is_finite() && v.abs() <= most)
+}
+
 /// What was remembered for these glasses under this map, or nothing.
+///
+/// **A number that cannot be so is not taken**: TOML has `nan` and `inf`, and a file half gone has
+/// anything. An offset that is no number stopped the head from turning the room at all, one of
+/// forty degrees a second span it, and neither was ever measured again -- the tracker tells a
+/// still head by what is left once the offset is out -- but written back every minute, for every
+/// session after.
 pub fn load_sensors(device: &str, axes: &AxisMap) -> Remembered {
     load_sensors_from(&sensors_path(), device, axes)
 }
@@ -131,10 +149,15 @@ fn load_sensors_from(path: &std::path::Path, device: &str, axes: &AxisMap) -> Re
         );
         return Remembered::default();
     }
+    let gyro_bias = file.gyro_bias.filter(|b| within(*b, MOST_BIAS_DPS));
+    let magnetometer = file.magnetometer.as_ref().filter(|m| within(m.offset, MOST_FIELD_GAUSS));
+    if gyro_bias.is_none() && file.gyro_bias.is_some() || magnetometer.is_none() && file.magnetometer.is_some() {
+        log::warn!("{} holds numbers that cannot be so; they are measured again", path.display());
+    }
     Remembered {
-        gyro_bias: file.gyro_bias.map(glam::DVec3::from_array),
-        on_purpose: file.magnetometer.as_ref().is_some_and(|m| m.on_purpose),
-        hard_iron: file.magnetometer.and_then(|m| {
+        gyro_bias: gyro_bias.map(glam::DVec3::from_array),
+        on_purpose: magnetometer.is_some_and(|m| m.on_purpose),
+        hard_iron: magnetometer.and_then(|m| {
             let usable = m.order.iter().all(|a| *a < 3) && m.signs.iter().all(|s| s.abs() == 1.0);
             usable.then(|| crate::HardIron {
                 axes: [
@@ -213,6 +236,59 @@ mod tests {
         save_sensors_to(&path, "XREAL Air", &AxisMap::XREAL_AIR, &on_purpose).expect("saves");
         assert_eq!(load_sensors_from(&path, "XREAL Air", &AxisMap::XREAL_AIR), on_purpose);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_number_that_cannot_be_so_does_not_stop_the_room() {
+        use crate::{HeadTracker, TrackerConfig};
+        let dir = std::env::temp_dir().join(format!("spatiand-sensors-bad-{}", std::process::id()));
+        let path = dir.join("sensors.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        let axes = AxisMap::IDENTITY;
+        for bad in ["[nan, 0.5, 0.5]", "[0.5, inf, 0.5]", "[0.5, 0.5, 40.0]"] {
+            let text = format!("device = \"XREAL Air\"\naxes = \"{}\"\ngyro_bias = {bad}\n", axes.summary());
+            std::fs::write(&path, text).unwrap();
+            let remembered = load_sensors_from(&path, "XREAL Air", &axes);
+            let mut t = HeadTracker::new(axes, TrackerConfig::default());
+            if let Some(bias) = remembered.gyro_bias {
+                t.preset_bias(bias);
+            }
+            // Four seconds at rest with the offset these glasses have, then a turn of 30 degrees.
+            let offset = glam::DVec3::new(0.6, -0.9, -0.7);
+            for i in 0..5000u64 {
+                let turn = if i < 4000 { 0.0 } else { 30.0 };
+                t.integrate(&spatiand_hmd::ImuSample {
+                    timestamp_ns: (i + 1) * 1_000_000,
+                    gyro: offset + glam::DVec3::new(0.0, 0.0, turn),
+                    accel: glam::DVec3::Z,
+                    mag: glam::DVec3::ZERO,
+                    temperature_c: None,
+                });
+                if i == 3999 {
+                    t.recenter();
+                }
+            }
+            let yaw = t.euler_degrees().yaw;
+            assert!((yaw - 30.0).abs() < 2.0, "{bad}: turned by {yaw}");
+            assert!((t.gyro_bias() - offset).length() < 0.05, "{bad}: and it is measured again");
+        }
+        // Nor a field of the glasses' own that is none.
+        let text = format!(
+            "device = \"XREAL Air\"\naxes = \"{}\"\n[magnetometer]\norder = [0, 1, 2]\nsigns = [1.0, 1.0, 1.0]\n\
+             offset = [nan, 0.1, 0.1]\non_purpose = true\n",
+            axes.summary()
+        );
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(load_sensors_from(&path, "XREAL Air", &axes), Remembered::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_map_with_a_sign_that_is_none_is_not_used() {
+        for sign in [f64::NAN, 0.0, 40.0, f64::INFINITY] {
+            assert!(!AxisMap { yaw_sign: sign, ..AxisMap::XREAL_AIR }.is_usable(), "{sign}");
+        }
+        assert!(AxisMap::XREAL_AIR.is_usable() && AxisMap::IDENTITY.is_usable());
     }
 
     #[test]
