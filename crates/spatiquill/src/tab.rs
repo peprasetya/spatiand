@@ -349,6 +349,17 @@ fn shell() -> Option<tty::Shell> {
     None
 }
 
+/// The locale's variable for what characters are, and its value, where nothing says: this
+/// terminal's text is UTF-8, and a shell not told so takes each letter with an accent, as typed
+/// here, for two of another. An application a Mac starts is told nothing (its Terminal says so
+/// to its shells itself). `said` is what the environment has by a name.
+fn characters(said: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<(String, String)> {
+    let told = ["LC_ALL", "LC_CTYPE", "LANG"].iter().any(|name| said(name).is_some_and(|value| !value.is_empty()));
+    // (By the names every Mac, and every Linux and Android, has it by.)
+    let utf8 = if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" };
+    (!told).then(|| ("LC_CTYPE".to_string(), utf8.to_string()))
+}
+
 /// A mouse report, as a program that asked for the mouse wants it: SGR's if it asked for
 /// that, the old six-byte form if not.
 fn mouse_report(mode: TermMode, button: u8, pressed: bool, motion: bool, col: u16, row: u16) -> Option<Vec<u8>> {
@@ -486,6 +497,7 @@ pub fn run() -> io::Result<()> {
     env.insert("TERM".to_string(), "xterm-256color".to_string());
     env.insert("COLORTERM".to_string(), "truecolor".to_string());
     env.insert("TERM_PROGRAM".to_string(), "SpatiQuill".to_string());
+    env.extend(characters(|name| std::env::var_os(name)));
     let options = tty::Options { shell: shell(), working_directory: home, drain_on_exit: true, env };
     let window_size = WindowSize { num_lines: rows, num_cols: cols, cell_width: cell_w, cell_height: cell_h };
     let pty = tty::new(&options, window_size, 0)?;
@@ -865,6 +877,17 @@ mod tests {
         assert_eq!(indexed(231, &colours), [255, 255, 255]);
         assert_eq!(indexed(196, &colours), [255, 0, 0]);
         assert_eq!(indexed(232, &colours), [8, 8, 8]);
+    }
+
+    #[test]
+    fn the_shell_is_told_its_text_is_utf8_where_nothing_says_what_it_is() {
+        let with = |set: &[(&str, &str)]| characters(|name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.into())).map(|(name, _)| name);
+        assert_eq!(with(&[]).as_deref(), Some("LC_CTYPE"));
+        assert_eq!(with(&[("LANG", ""), ("LC_ALL", "")]).as_deref(), Some("LC_CTYPE"));
+        // Whatever a person has it as is theirs.
+        for name in ["LANG", "LC_CTYPE", "LC_ALL"] {
+            assert_eq!(with(&[(name, "C")]), None, "{name}");
+        }
     }
 
     #[test]

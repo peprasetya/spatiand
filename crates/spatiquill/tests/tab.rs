@@ -318,6 +318,22 @@ fn a_pasted_control_c_runs_nothing() {
     assert!(tab.hear(LONG, |t| t.shows("alive-5")), "{:?}", tab.screen);
 }
 
+/// A shell started where nothing says what characters are (an application a Mac starts) reads a
+/// letter with an accent as one letter.
+#[test]
+fn a_letter_typed_is_one_letter_where_nothing_says_the_locale() {
+    if !Path::new("/bin/bash").exists() {
+        return;
+    }
+    let mut tab = Tab::start("locale", "/bin/bash", &[("LANG", ""), ("LC_ALL", ""), ("LC_CTYPE", "")]);
+    assert!(tab.hear(LONG, |t| t.title() == "~"));
+    tab.hear(Duration::from_millis(500), |_| false);
+    tab.paste("x=\u{e9}\u{65e5}; echo \"letters: ${#x}\"".as_bytes());
+    tab.key('\r', false);
+    assert!(tab.hear(LONG, |t| t.screen.iter().any(|row| row.starts_with("letters: "))), "{:?}", tab.screen);
+    assert!(tab.shows("letters: 2"), "{:?}", tab.screen);
+}
+
 /// Control-C with something selected copies it, and held a little long still only copies: its
 /// repeats interrupted the program that was running.
 #[test]
