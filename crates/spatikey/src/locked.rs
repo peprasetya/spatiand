@@ -256,6 +256,9 @@ pub struct Recover {
     pub from_settings: bool,
     /// Opened from the screen of a device not added yet, where Back leads.
     pub from_join: bool,
+    /// The code asked for is another vault's, this its id: the one that has arrived from a linked
+    /// device, to move to. Back leads to the choice between the two.
+    moving: Option<String>,
     /// 0: the field; 1: the button.
     focus: usize,
     pointer: (f32, f32),
@@ -267,7 +270,7 @@ impl Recover {
         field.hint = "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX".into();
         field.secret = true;
         field.focused = true;
-        Recover { field, go: Button::default(), back: Button::default(), from_settings, from_join: false, focus: 0, pointer: (0.0, 0.0) }
+        Recover { field, go: Button::default(), back: Button::default(), from_settings, from_join: false, moving: None, focus: 0, pointer: (0.0, 0.0) }
     }
 
     /// From the screen of a device the vault has reached and no holder has added yet.
@@ -277,17 +280,32 @@ impl Recover {
         page
     }
 
+    /// For the vault `other`, which has arrived from a linked device and which this one moves to.
+    pub fn moving(other: String) -> Recover {
+        let mut page = Recover::new(false);
+        page.moving = Some(other);
+        page
+    }
+
     fn can_go_back(&self, view: &View) -> bool {
-        self.from_settings || self.from_join || view.fingers_changed
+        self.from_settings || self.from_join || self.moving.is_some() || view.fingers_changed
     }
 
     pub fn draw(&mut self, p: &mut Painter, gl: &Gl, view: &View) {
         let mut all = ui::page(p);
         let (sensor, me) = (view.sensor(), view.me());
-        let set_up = if sensor == "Touch ID" { "Set up Touch ID" } else { "Set up the fingerprint" };
+        let set_up = match (&self.moving, sensor) {
+            (Some(_), _) => "Move to that vault",
+            (None, "Touch ID") => "Set up Touch ID",
+            (None, _) => "Set up the fingerprint",
+        };
         // A device the vault reached, whose sensor never had a key to it, is told so.
         let new_here = !view.status.opens_here && !view.fingers_changed && !self.from_settings;
-        let title = if new_here { format!("Open SpatiKey on {me}") } else { format!("{set_up} again") };
+        let title = match &self.moving {
+            Some(_) => "Move to the other vault".to_string(),
+            None if new_here => format!("Open SpatiKey on {me}"),
+            None => format!("{set_up} again"),
+        };
         if self.can_go_back(view) {
             look::top(p, gl, &mut all, &mut self.back, "Back", Icon::Back, &title, "");
         } else {
@@ -297,7 +315,12 @@ impl Recover {
         ui::foot(p, gl, &mut all, &hint, view);
         let mut column = ui::column(all, ui::COLUMN);
         column.take_top(10.0);
-        let said = if new_here {
+        let said = if self.moving.is_some() {
+            let from = view.status.other_vault.as_ref().map_or_else(|| "a linked device".into(), ui::maker);
+            format!(
+                "Enter the recovery code of the vault from {from}, the one shown when it was set up there. {me} then opens that vault with {sensor}, and its own no more: what is only in its own stays where it is, unopened."
+            )
+        } else if new_here {
             format!("The vault has reached {me}, but {sensor} here has no key to it yet. Enter the recovery code you saved in {} as \u{201C}SpatiKey recovery\u{201D} to give it one.", ui::keeper())
         } else {
             format!("Enter the recovery code you saved in {} as \u{201C}SpatiKey recovery\u{201D}. SpatiKey then sets {sensor} up on {me} again, with the fingers enrolled now.", ui::keeper())
@@ -325,7 +348,10 @@ impl Recover {
             self.focus = 0;
             return Want::Nothing;
         }
-        Want::Recover(typed)
+        match &self.moving {
+            Some(other) => Want::MoveVault { other: other.clone(), code: typed },
+            None => Want::Recover(typed),
+        }
     }
 
     pub fn input(&mut self, input: &Input, view: &View) -> Want {
@@ -333,7 +359,11 @@ impl Recover {
             return Want::Nothing;
         }
         if self.can_go_back(view) && (self.back.input(input) || matches!(input, Input::Key { key: Key::Escape, .. })) {
-            return if self.from_settings { Want::Settings } else { Want::Status };
+            return match (&self.moving, self.from_settings) {
+                (Some(_), _) => Want::OtherVault,
+                (None, true) => Want::Settings,
+                (None, false) => Want::Status,
+            };
         }
         if let Input::Pointer { x, y } = input {
             self.pointer = (*x, *y);
@@ -741,13 +771,35 @@ impl Pair {
 pub struct Locked {
     open: Button,
     recover: Button,
-    /// 0: open; 1: the recovery code, when it is offered.
+    other: Button,
+    /// Which of its actions has the keys.
     focus: usize,
+}
+
+/// What [`Locked`]'s buttons do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockedAction {
+    Open,
+    /// The recovery code, once the fingers enrolled have changed.
+    Recover,
+    /// The choice between two vaults, while another has arrived.
+    Other,
 }
 
 impl Locked {
     pub fn new() -> Locked {
-        Locked { open: ui::keyed_button(), recover: Button::default(), focus: 0 }
+        Locked { open: ui::keyed_button(), recover: Button::default(), other: Button::default(), focus: 0 }
+    }
+
+    fn actions(view: &View) -> Vec<LockedAction> {
+        let mut actions = vec![LockedAction::Open];
+        if view.fingers_changed && view.on_mac() {
+            actions.push(LockedAction::Recover);
+        }
+        if view.status.other_vault.is_some() {
+            actions.push(LockedAction::Other);
+        }
+        actions
     }
 
     fn label(view: &View) -> String {
@@ -763,7 +815,18 @@ impl Locked {
         let mut all = ui::page(p);
         look::header(p, gl, &mut all, "SpatiKey", "locked");
         let label = Self::label(view);
-        ui::foot(p, gl, &mut all, &format!("[Enter] {label}"), view);
+        let actions = Self::actions(view);
+        self.focus = self.focus.min(actions.len() - 1);
+        let faces: Vec<(Icon, &str)> = actions
+            .iter()
+            .map(|action| match action {
+                LockedAction::Open => (if view.on_mac() { Icon::Lock } else { Icon::Desktop }, label.as_str()),
+                LockedAction::Recover => (Icon::Pencil, "Use the recovery code"),
+                LockedAction::Other => (Icon::Info, "Choose a vault"),
+            })
+            .collect();
+        let choose = if actions.len() > 1 { "[\u{2190}] [\u{2192}] Choose  " } else { "" };
+        ui::foot(p, gl, &mut all, &format!("{choose}[Enter] {}", faces[self.focus].1), view);
         // The mark, the button and the words under it, a little above the middle.
         let side = 168.0;
         let near_lines = if view.on_mac() { 0.0 } else { view.status.approvers.len() as f32 * 64.0 };
@@ -772,27 +835,31 @@ impl Locked {
         ui::mark(p, gl, Rect::new(all.x + (all.w - side) * 0.5, all.y, side, side));
         all.take_top(side + 48.0);
         let row = all.take_top(Button::HEIGHT);
-        let offer_recovery = view.fingers_changed && view.on_mac();
         match view.waiting {
             Some((since, words)) => ui::waiting_centred(p, gl, row, since, words),
             None => {
-                let width = Button::icon_width(p, gl, &label);
-                let mut recover_w = 0.0;
-                if offer_recovery {
-                    recover_w = Button::icon_width(p, gl, "Use the recovery code") + 16.0;
-                }
-                let x = row.x + (row.w - width - recover_w) * 0.5;
-                self.open.focused = self.focus == 0;
-                self.open.draw_icon(p, gl, Rect { x, w: width, ..row }, if view.on_mac() { Icon::Lock } else { Icon::Desktop }, &label);
-                if offer_recovery {
-                    self.recover.focused = self.focus == 1;
-                    self.recover.draw_icon(p, gl, Rect { x: x + width + 16.0, w: recover_w - 16.0, ..row }, Icon::Pencil, "Use the recovery code");
+                let widths: Vec<f32> = faces.iter().map(|(_, said)| Button::icon_width(p, gl, said)).collect();
+                let whole = widths.iter().sum::<f32>() + 16.0 * (widths.len() - 1) as f32;
+                let mut x = row.x + (row.w - whole) * 0.5;
+                for (at, (action, (icon, said))) in actions.iter().zip(faces).enumerate() {
+                    let button = match action {
+                        LockedAction::Open => &mut self.open,
+                        LockedAction::Recover => &mut self.recover,
+                        LockedAction::Other => &mut self.other,
+                    };
+                    button.focused = self.focus == at;
+                    button.draw_icon(p, gl, Rect { x, w: widths[at], ..row }, icon, said);
+                    x += widths[at] + 16.0;
                 }
             }
         }
         all.take_top(34.0);
         let column = Rect { x: all.x + (all.w - all.w.min(980.0)) * 0.5, w: all.w.min(980.0), ..all };
         let mut column = column;
+        if let Some(other) = &view.status.other_vault {
+            let said = format!("Another vault has arrived from {}. {} still opens its own: choose which of the two it is to open.", ui::maker(other), view.me());
+            centred(p, gl, &mut column, &said, look::trouble());
+        }
         if view.on_mac() {
             centred(p, gl, &mut column, "One touch opens SpatiKey in this window. It closes again when the window does, or when it sits unused.", theme::ink_hint());
             return;
@@ -821,18 +888,103 @@ impl Locked {
         if view.busy() {
             return Want::Nothing;
         }
-        let offer_recovery = view.fingers_changed && view.on_mac();
-        if offer_recovery && matches!(input, Input::Key { key: Key::Left | Key::Right | Key::Tab, .. }) {
+        let actions = Self::actions(view);
+        self.focus = self.focus.min(actions.len() - 1);
+        if let Input::Key { key: key @ (Key::Left | Key::Right | Key::Tab), modifiers, .. } = input {
+            let back = matches!(key, Key::Left) || modifiers.shift;
+            self.focus = if back { (self.focus + actions.len() - 1) % actions.len() } else { (self.focus + 1) % actions.len() };
+            return Want::Nothing;
+        }
+        for (at, action) in actions.iter().enumerate() {
+            let button = match action {
+                LockedAction::Open => &mut self.open,
+                LockedAction::Recover => &mut self.recover,
+                LockedAction::Other => &mut self.other,
+            };
+            button.focused = self.focus == at;
+            if button.input(input) {
+                return match action {
+                    LockedAction::Open => Want::Open,
+                    LockedAction::Recover => Want::RecoverPage,
+                    LockedAction::Other => Want::OtherVault,
+                };
+            }
+        }
+        Want::Nothing
+    }
+}
+
+// --- two vaults ---
+
+/// Another vault, set up apart, has arrived from a linked device, and the folder the devices share names
+/// it (docs/spatikey.md, "2026-12-28: each holder keeps its own vault"). This device goes on opening its
+/// own; here the buddy says which of the two it is to be. Nothing is done before.
+pub struct TwoVaults {
+    back: Button,
+    keep: Button,
+    go: Button,
+    /// Opened from settings, where Back leads; otherwise to the locked screen.
+    from_settings: bool,
+    /// 0: keep this one; 1: move to the other.
+    focus: usize,
+}
+
+impl TwoVaults {
+    pub fn new(from_settings: bool) -> TwoVaults {
+        TwoVaults { back: Button::default(), keep: ui::keyed_button(), go: Button::default(), from_settings, focus: 0 }
+    }
+
+    pub fn draw(&mut self, p: &mut Painter, gl: &Gl, view: &View) {
+        let mut all = ui::page(p);
+        look::top(p, gl, &mut all, &mut self.back, "Back", Icon::Back, "Two vaults", "");
+        ui::foot(p, gl, &mut all, "[\u{2190}] [\u{2192}] Choose  [Enter] Go  [Esc] Back", view);
+        let mut column = ui::column(all, ui::COLUMN);
+        column.take_top(10.0);
+        let me = view.me();
+        let Some(other) = &view.status.other_vault else {
+            return ui::prose(p, gl, &mut column, &format!("There is one vault again, and {me} opens it."), theme::ink());
+        };
+        let from = ui::maker(other);
+        for (said, ink) in [
+            (format!("Another vault has arrived from {from}, set up there {}. {me} goes on opening its own, and nothing is changed until you choose.", ui::date(other.created)), theme::ink()),
+            (format!("Keep this vault: it goes back to every device you have linked. {from} is then asked the same, or, with an older Spatiand, asks for this vault\u{2019}s recovery code."), theme::ink_row()),
+            (format!("Move to the other: from then on {me} opens the vault from {from}, with that vault\u{2019}s recovery code, and its own no more."), theme::ink_row()),
+            ("Neither deletes a password, and neither carries one over: what is only in the vault you leave is to be added again in the other.".to_string(), theme::ink_row()),
+        ] {
+            ui::prose(p, gl, &mut column, &said, ink);
+        }
+        column.take_top(12.0);
+        let mut row = column.take_top(Button::HEIGHT);
+        if let Some((since, words)) = view.waiting {
+            return ui::waiting(p, gl, row, since, words);
+        }
+        for (at, (button, icon, label)) in [(&mut self.keep, Icon::Lock, "Keep this vault"), (&mut self.go, Icon::Forward, "Move to the other")].into_iter().enumerate() {
+            button.focused = self.focus == at;
+            let width = Button::icon_width(p, gl, label);
+            button.draw_icon(p, gl, row.take_left(width), icon, label);
+            row.take_left(16.0);
+        }
+    }
+
+    pub fn input(&mut self, input: &Input, view: &View) -> Want {
+        if view.busy() {
+            return Want::Nothing;
+        }
+        if self.back.input(input) || matches!(input, Input::Key { key: Key::Escape, .. }) {
+            return if self.from_settings { Want::Settings } else { Want::Status };
+        }
+        let Some(other) = &view.status.other_vault else { return Want::Nothing };
+        if matches!(input, Input::Key { key: Key::Left | Key::Right | Key::Tab | Key::Up | Key::Down, .. }) {
             self.focus = 1 - self.focus.min(1);
             return Want::Nothing;
         }
-        self.open.focused = self.focus == 0 || !offer_recovery;
-        self.recover.focused = self.focus == 1 && offer_recovery;
-        if self.open.input(input) {
-            return Want::Open;
+        self.keep.focused = self.focus == 0;
+        self.go.focused = self.focus == 1;
+        if self.keep.input(input) {
+            return Want::KeepVault(other.id.clone());
         }
-        if offer_recovery && self.recover.input(input) {
-            return Want::RecoverPage;
+        if self.go.input(input) {
+            return Want::MovePage(other.id.clone());
         }
         Want::Nothing
     }
@@ -851,6 +1003,38 @@ mod tests {
 
     fn key(key: Key) -> Input {
         Input::Key { key, text: None, modifiers: Default::default(), letter: None }
+    }
+
+    /// While another vault has arrived, the locked screen offers the choice beside opening its own, and
+    /// each answer to it asks for what it says, of the vault that was shown.
+    #[test]
+    fn two_vaults_are_a_choice_and_the_first_button_still_opens_this_one() {
+        use spatikey_core::wire::{OtherVault, StatusAnswer};
+        let other = OtherVault { code: spatikey_core::wire::Code::AnotherVault, message: String::new(), id: "0123456789abcdef".into(), by: "studioMac".into(), created: 1 };
+        let mut status = StatusAnswer { vault: true, opens_here: true, kind: "mac-touch-id".into(), other_vault: Some(other), ..StatusAnswer::default() };
+        fn view(status: &StatusAnswer) -> View<'_> {
+            View { status, mac: "", entries: &[], settings: Default::default(), waiting: None, trouble: None, said: None, target: None, devices: None, fingers_changed: false }
+        }
+        let mut locked = Locked::new();
+        assert!(matches!(locked.input(&key(Key::Enter), &view(&status)), Want::Open));
+        locked.input(&key(Key::Right), &view(&status));
+        assert!(matches!(locked.input(&key(Key::Enter), &view(&status)), Want::OtherVault));
+        let mut page = TwoVaults::new(false);
+        assert!(matches!(page.input(&key(Key::Enter), &view(&status)), Want::KeepVault(id) if id == "0123456789abcdef"));
+        page.input(&key(Key::Right), &view(&status));
+        assert!(matches!(page.input(&key(Key::Enter), &view(&status)), Want::MovePage(id) if id == "0123456789abcdef"));
+        assert!(matches!(page.input(&key(Key::Escape), &view(&status)), Want::Status));
+        assert!(matches!(TwoVaults::new(true).input(&key(Key::Escape), &view(&status)), Want::Settings));
+        // The other's code is asked for as the other's, and Back goes to the choice.
+        let mut code = Recover::moving("0123456789abcdef".into());
+        code.field.set("7KQ2M");
+        assert!(matches!(code.input(&key(Key::Enter), &view(&status)), Want::MoveVault { other, code } if other == "0123456789abcdef" && code.as_str() == "7KQ2M"));
+        assert!(matches!(code.input(&key(Key::Escape), &view(&status)), Want::OtherVault));
+        // One vault: nothing to choose, and nothing that asks.
+        status.other_vault = None;
+        locked.input(&key(Key::Right), &view(&status));
+        assert!(matches!(locked.input(&key(Key::Enter), &view(&status)), Want::Open));
+        assert!(matches!(page.input(&key(Key::Enter), &view(&status)), Want::Nothing));
     }
 
     /// Enter on "Saved it", pressed again (or held), is not also the yes to "is it saved?".

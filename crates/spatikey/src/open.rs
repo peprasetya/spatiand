@@ -1118,6 +1118,8 @@ enum Line {
     TurnDown { fp: String, name: String },
     NewCode,
     Recover,
+    /// Another vault has arrived from a linked device: to where one of the two is chosen.
+    Other,
     /// What a device that asks another is shown of that one's settings: nothing to change here.
     Info,
 }
@@ -1157,7 +1159,13 @@ impl SettingsPage {
         }
         let heading = |text: String| (Line::Heading, Row::heading(text));
         let settings = view.settings;
-        let mut lines = vec![
+        let mut lines = Vec::new();
+        if let Some(other) = &view.status.other_vault {
+            lines.push(heading("Another vault has arrived".into()));
+            let row = Row::with(format!("From {}, set up {}", ui::maker(other), ui::date(other.created)), "Choose").icon(Icon::Info);
+            lines.push((Line::Other, row));
+        }
+        lines.extend([
             heading(match (view.on_mac(), view.sensor()) {
                 (true, "Touch ID") => "Touch ID".into(),
                 (true, _) => "Fingerprint".into(),
@@ -1166,7 +1174,7 @@ impl SettingsPage {
             (Line::Touch, Row::with("A touch lasts", ui::span(settings.touch_secs)).icon(Icon::Lock)),
             (Line::Open, Row::with("SpatiKey stays open", format!("{} unused", ui::span(settings.open_secs).to_lowercase())).icon(Icon::SortRecent)),
             heading(format!("Devices that may ask {}", view.mac)),
-        ];
+        ]);
         match view.devices {
             None => lines.push(heading("\u{2026}".into())),
             Some(devices) if devices.allowed.is_empty() => lines.push(heading("None yet. A device pairs from SpatiKey on it.".into())),
@@ -1333,6 +1341,7 @@ impl SettingsPage {
                 Want::Nothing
             }
             Some(Line::Recover) => Want::RecoverPage,
+            Some(Line::Other) => Want::OtherVault,
             _ => Want::Nothing,
         }
     }
@@ -1580,6 +1589,12 @@ mod tests {
             assert!(own.iter().any(|(line, _)| *line == wanted), "{wanted:?} on the Mac itself");
         }
         assert!(own.iter().any(|(line, _)| matches!(line, Line::Device { .. })) && own.iter().any(|(line, _)| matches!(line, Line::Asking { .. })));
+        assert!(!own.iter().any(|(line, _)| *line == Line::Other));
+        // Another vault come from a linked device is said first, on the one that holds its own.
+        let other_vault = Some(wire::OtherVault { code: wire::Code::AnotherVault, message: String::new(), id: "0123456789abcdef".into(), by: "studioMac".into(), created: 1 });
+        let own = lines(&wire::StatusAnswer { other_vault, ..mac });
+        assert_eq!(own[1].0, Line::Other);
+        assert!(own[1].1.label.contains("studioMac"));
     }
 
     #[test]

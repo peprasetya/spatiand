@@ -199,7 +199,7 @@ fn rekey_text(vault: &str, record: &Rekey) -> Vec<u8> {
     framed(&parts)
 }
 
-fn holder_text(vault: &str, key: &str, device: &TouchDevice) -> Vec<u8> {
+pub(super) fn holder_text(vault: &str, key: &str, device: &TouchDevice) -> Vec<u8> {
     framed(&[HOLDER, vault, key, &device.device.to_ascii_lowercase(), &device.kind, &device.public])
 }
 
@@ -208,7 +208,7 @@ impl Keys {
         b64::encode(hmac::sign(&self.seals, text).as_ref())
     }
 
-    fn signed(&self, text: &[u8], seal: &str) -> bool {
+    pub(super) fn signed(&self, text: &[u8], seal: &str) -> bool {
         b64::decode(seal).is_ok_and(|tag| hmac::verify(&self.seals, text, &tag).is_ok())
     }
 
@@ -256,7 +256,7 @@ impl Vault {
             .collect()
     }
 
-    fn rekey_record(&self, id: &str) -> Option<Rekey> {
+    pub(super) fn rekey_record(&self, id: &str) -> Option<Rekey> {
         if !is_rekey_id(id) {
             return None;
         }
@@ -264,12 +264,13 @@ impl Vault {
     }
 
     /// The changes with no change after them, among those that follow from `from` (not `from`
-    /// itself): where each line of changes from there ends.
+    /// itself): where each line of changes from there ends. From the first key, only those that are this
+    /// vault's: another's in the same folder follow from a first key too.
     fn leaves(&self, from: &str) -> Vec<Rekey> {
         let all = self.rekeys();
         let mut leaves = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        let mut walk: Vec<&Rekey> = all.iter().filter(|r| r.prev == from).collect();
+        let mut walk: Vec<&Rekey> = all.iter().filter(|r| r.prev == from && (!from.is_empty() || self.of_this_vault(r))).collect();
         while let Some(record) = walk.pop() {
             if !seen.insert(record.id.clone()) {
                 continue;
@@ -285,7 +286,7 @@ impl Vault {
     }
 
     /// Whether the key named `id` came, by one change or several, after the one named `ancestor`.
-    fn descends(&self, id: &str, ancestor: &str) -> bool {
+    pub(super) fn descends(&self, id: &str, ancestor: &str) -> bool {
         let mut at = id.to_string();
         for _ in 0..LONGEST_CHAIN {
             if at.is_empty() {
@@ -293,7 +294,7 @@ impl Vault {
             }
             let Some(record) = self.rekey_record(&at) else { return false };
             if record.prev == ancestor {
-                return true;
+                return !ancestor.is_empty() || self.of_this_vault(&record);
             }
             at = record.prev;
         }
@@ -466,59 +467,101 @@ impl Vault {
 
     // ---- the recovery code among the keys ----
 
-    fn recovery_file(&self) -> Option<RecoveryRecord> {
+    pub(super) fn recovery_file(&self) -> Option<RecoveryRecord> {
         read_json::<RecoveryRecord>(&self.shared.join("recovery.json"))
     }
 
-    /// The record that wraps the key named `id` to the recovery code: `recovery.json` when it is
-    /// for that key (a code made since the change), else the change's own.
+    /// The record that wraps the key named `id`, a change's, to the recovery code: `recovery.json` when
+    /// it is for that key (a code made since the change), or this device's own copy of it, else the
+    /// change's own.
     fn recovery_for(&self, id: &str) -> Option<RecoveryRecord> {
-        match self.recovery_file() {
-            Some(file) if file.key == id => Some(file),
-            _ => self.rekey_record(id).and_then(|r| r.recovery),
-        }
+        self.recovery_file()
+            .filter(|file| file.key == id)
+            .or_else(|| self.own().and_then(|own| own.recovery).filter(|own| own.key == id))
+            .or_else(|| self.rekey_record(id).and_then(|r| r.recovery))
     }
 
     /// Whether removing a holder now, with no code typed, makes a new recovery code: the record
-    /// of the code for `key` is of the kind that cannot be wrapped to again (version 1).
-    pub fn removal_makes_new_code(&self, key: &VaultKey) -> bool {
-        let Some(prev) = self.generation_of(key) else { return false };
-        self.recovery_for(&prev).is_some_and(|record| !record.rewraps())
+    /// of the code for `key` is of the kind that cannot be wrapped to again (version 1), or it cannot
+    /// be told whether it is the vault's ([`Vault::recovery_now`]). `me` is this holder.
+    pub fn removal_makes_new_code(&self, key: &VaultKey, me: &str) -> bool {
+        let Ok(ring) = self.ring(key) else { return false };
+        self.recovery_now(&ring, me).is_some_and(|(record, sure)| !sure || !record.rewraps())
     }
 
     pub(crate) fn any_recovery(&self) -> bool {
-        self.shared.join("recovery.json").is_file() || self.rekeys().iter().any(|r| r.recovery.is_some())
+        self.shared.join("recovery.json").is_file()
+            || self.own().is_some_and(|own| own.recovery.is_some())
+            || self.rekeys().iter().any(|r| r.recovery.is_some())
     }
 
-    /// The newest vault key, from the recovery code: where the keys were changed, the last of the
-    /// line, and [`RIVALS`] where there are two lines the code opens.
-    pub(crate) fn recover_newest(&self, code: &str) -> Result<VaultKey, String> {
+    /// The newest vault key, from the recovery code, and the record the code opened: where the keys
+    /// were changed, the last of the line, and [`RIVALS`] where there are two lines the code opens.
+    pub(crate) fn recover_newest(&self, code: &str) -> Result<(VaultKey, RecoveryRecord), String> {
         let wrong = || recovery::WRONG_CODE.to_string();
         let leaves = self.leaves("");
-        if leaves.is_empty() {
-            let record = self.recovery_file().ok_or("this vault has no recovery code")?;
-            let key = recovery::unwrap(&record, code, self.id())?;
-            if !self.is_key(&key, "") {
-                return Err("the recovery code gave a key that does not open this vault".into());
-            }
-            return Ok(key);
-        }
-        let mut found: Vec<VaultKey> = Vec::new();
+        let mut found: Vec<(VaultKey, RecoveryRecord)> = Vec::new();
         let mut any = false;
         for leaf in &leaves {
             let Some(record) = self.recovery_for(&leaf.id) else { continue };
             any = true;
             let Ok(key) = recovery::unwrap(&record, code, self.id()) else { continue };
             if self.ring(&key).is_ok_and(|ring| ring.head().id == leaf.id) {
-                found.push(key);
+                found.push((key, record));
             }
         }
         match found.len() {
-            0 if !any => Err("this vault has no recovery code for the keys it has now: make one on a device that opens SpatiKey".into()),
-            0 => Err(wrong()),
-            1 => Ok(found.remove(0)),
-            _ => Err(RIVALS.into()),
+            0 => {}
+            1 => return Ok(found.remove(0)),
+            _ => return Err(RIVALS.into()),
         }
+        // The vault's first key: `recovery.json`, and this device's own copy of it, which stands while
+        // the synced folder names another vault or has another's record.
+        let file = self.recovery_file().filter(|file| file.key.is_empty());
+        let own = self.own().and_then(|own| own.recovery).filter(|own| own.key.is_empty() && file.as_ref() != Some(own));
+        let mut why = None;
+        for (record, copy) in [(file, false), (own, true)] {
+            let Some(record) = record else { continue };
+            any |= leaves.is_empty();
+            let key = match recovery::unwrap(&record, code, self.id()) {
+                Ok(key) => key,
+                Err(e) => {
+                    why.get_or_insert(e);
+                    continue;
+                }
+            };
+            if !self.is_key(&key, "") {
+                why.get_or_insert("the recovery code gave a key that does not open this vault".into());
+                continue;
+            }
+            // A code replaced since -- by the change of keys that followed, or by a newer record that is
+            // this vault's for certain -- opens the vault no more.
+            let ring = self.ring(&key)?;
+            if leaves.iter().any(|leaf| self.follows_first(&ring, leaf)) || (copy && self.recovery_vouched(&ring, "").is_some()) {
+                return Err(wrong());
+            }
+            return Ok((key, record));
+        }
+        Err(match why {
+            _ if !any && leaves.is_empty() => "this vault has no recovery code".into(),
+            _ if !any => "this vault has no recovery code for the keys it has now: make one on a device that opens SpatiKey".into(),
+            Some(why) if leaves.is_empty() => why,
+            _ => wrong(),
+        })
+    }
+
+    /// Whether the line of changes ending in `leaf` began with one of this vault's, told with its first
+    /// key in hand: the change has a wrap for a holder whose record is sealed under that key.
+    fn follows_first(&self, first: &Ring, leaf: &Rekey) -> bool {
+        let mut root = leaf.clone();
+        for _ in 0..LONGEST_CHAIN {
+            if root.prev.is_empty() {
+                break;
+            }
+            let Some(before) = self.rekey_record(&root.prev) else { return false };
+            root = before;
+        }
+        self.touch_devices().iter().any(|d| !d.seal.is_empty() && !self.foreign(first, d) && root.holders.iter().any(|h| h.public == d.public))
     }
 
     // ---- changing the keys ----
@@ -577,9 +620,9 @@ impl Vault {
         // The recovery code: wrapped to again where it can be (version 2), kept by being typed
         // or replaced where it cannot (version 1).
         let mut recovery_code = None;
-        let recovery = match self.recovery_for(&prev) {
+        let recovery = match self.recovery_now(&ring, me) {
             None => None,
-            Some(record) if record.rewraps() => {
+            Some((record, true)) if record.rewraps() => {
                 // No code is needed; one typed all the same is to be the vault's.
                 if let RecoveryPlan::Keep(code) = plan {
                     if !recovery::unwrap(&record, code, self.id()).is_ok_and(|opened| opened.bytes() == key.bytes()) {
@@ -588,10 +631,12 @@ impl Vault {
                 }
                 Some(recovery::rewrap(&record, &new, self.id(), &id)?)
             }
-            Some(record) => {
+            Some((record, _)) => {
                 let code = match plan {
                     RecoveryPlan::Keep(code) => {
-                        if !recovery::unwrap(&record, code, self.id()).is_ok_and(|opened| opened.bytes() == key.bytes()) {
+                        // Either record there is, where it cannot be told which is the vault's.
+                        let records = [Some(record), self.recovery_file()];
+                        if !records.iter().flatten().any(|r| recovery::unwrap(r, code, self.id()).is_ok_and(|opened| opened.bytes() == key.bytes())) {
                             return Err(recovery::WRONG_CODE.into());
                         }
                         Zeroizing::new(code.to_string())
@@ -674,12 +719,16 @@ impl Vault {
                 self.seal_holder(key, &mut device)?;
                 self.add_touch_device(&device)?;
             }
-            // The recovery code's record, where the change carries the newer one.
-            if let Some(recovery) = &record.recovery {
+            // The recovery code's record, where the change carries the newer one -- and the folder names
+            // this vault: another's is left as it is until the person chooses.
+            if let Some(recovery) = record.recovery.as_ref().filter(|_| self.other().is_none()) {
                 if self.recovery_file().is_none_or(|file| file.key != head) {
                     write_json(&self.shared.join("recovery.json"), recovery)?;
                 }
             }
+        }
+        if let Err(e) = self.renew_own(&ring, me) {
+            log::warn!("spatikey: this device's own copy of its vault could not be written: {e}");
         }
         Ok(self.sweep(&ring))
     }
@@ -700,7 +749,8 @@ impl Vault {
             let mut entry = match open_entry(keys, &id, &bytes) {
                 Ok(entry) => entry,
                 Err(e) => {
-                    log::warn!("spatikey: entry {id} does not open with the key it names ({e}); left as it is");
+                    // Another vault's, as a rule: both name the vault's first key the same way.
+                    log::debug!("spatikey: entry {id} does not open with the key it names ({e}); left as it is");
                     continue;
                 }
             };

@@ -265,12 +265,16 @@ fn next(place: &Place, name: &str, kind: &'static str) -> Next {
 
 /// `next` asks to be added, and `first` adds it, as their owner would from SpatiKey on each.
 fn add(first: &First, next: &Next) {
+    add_by(&first.service, next);
+}
+
+fn add_by(holder: &Service, next: &Next) {
     let code = answer::<HolderAnswer>(ask(&next.service, next_conn(), Request::HolderRequest { name: String::new() })).code;
     let conn = next_conn();
-    let session = open(&first.service, conn).session;
+    let session = open(holder, conn).session;
     let request = Request::HolderApprove { session: session.clone(), fp: next.identity.fingerprint().to_string(), code };
-    answer::<Value>(ask(&first.service, conn, request));
-    answer::<Value>(ask(&first.service, conn, Request::Close { session }));
+    answer::<Value>(ask(holder, conn, request));
+    answer::<Value>(ask(holder, conn, Request::Close { session }));
 }
 
 #[test]
@@ -771,6 +775,407 @@ fn a_vault_from_before_keeps_its_recovery_code_if_typed_and_is_given_a_new_one_i
         assert!(!kept.exists());
         assert!(open(&mac.service, next_conn()).recovery_code.is_empty());
     }
+}
+
+// ---- two vaults set up apart, on devices linked afterwards (2026-12-28) ----
+
+/// A Mac with a copy of the synced folder of its own (`place` is this device's alone), set up as its
+/// owner sets it up: the service's own `setup`.
+struct Apart {
+    service: Arc<Service>,
+    guard: Arc<SoftHolder>,
+    me: Me,
+    recovery: String,
+}
+
+fn apart(place: &Place, name: &str) -> Apart {
+    let guard = SoftHolder::new(holders::MAC);
+    let me = Me { fp: Identity::new().unwrap().fingerprint().to_string(), name: name.into() };
+    let service = Service::new(Mode::Approver(guard.clone()), me.clone(), place.shared(), place.local(name));
+    let recovery = answer::<SetupAnswer>(ask(&service, next_conn(), Request::Setup { name: name.into() })).recovery_code;
+    // The next vault set up is the newer by its files' times.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    Apart { service, guard, me, recovery }
+}
+
+impl Apart {
+    /// The same device, Spatiand started again on it.
+    fn restarted(&self, place: &Place) -> Arc<Service> {
+        Service::new(Mode::Approver(self.guard.clone()), self.me.clone(), place.shared(), place.local(&self.me.name))
+    }
+}
+
+/// What the synchroniser does between two linked devices: of each file of the synced folder the newer
+/// goes to the other with its time, a folder's files by name -- the first `most` of them, for a link that
+/// goes in the middle. How many went.
+fn meet_until(a: &Place, b: &Place, most: usize) -> usize {
+    let (a, b) = (a.shared(), b.shared());
+    let mut names: Vec<PathBuf> = [&a, &b].iter().flat_map(|root| walk(root).into_iter().map(move |f| f.strip_prefix(root).unwrap().to_path_buf())).collect();
+    names.sort();
+    names.dedup();
+    let time = |file: PathBuf| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let mut went = 0;
+    for name in names {
+        let (x, y) = (time(a.join(&name)), time(b.join(&name)));
+        if x == y || went == most {
+            continue;
+        }
+        let (from, to) = if x > y { (a.join(&name), b.join(&name)) } else { (b.join(&name), a.join(&name)) };
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(&from, &to).unwrap();
+        std::fs::File::options().write(true).open(&to).unwrap().set_modified(x.max(y).unwrap()).unwrap();
+        went += 1;
+    }
+    went
+}
+
+fn meet(a: &Place, b: &Place) {
+    meet_until(a, b, usize::MAX);
+}
+
+fn save(service: &Service, host: &str, password: &str) {
+    let request = Request::Save { origin: format!("https://{host}"), title: String::new(), username: "paulus".into(), password: password.into() };
+    answer::<IdAnswer>(ask(service, next_conn(), request));
+}
+
+fn titles(entries: &[spatikey_core::Summary]) -> Vec<&str> {
+    entries.iter().map(|e| e.title.as_str()).collect()
+}
+
+/// Two vaults set up apart, then linked: the newer `vault.json` is in both folders, and the holder of
+/// the older one goes on opening its own -- its entries, a window open meanwhile, its recovery code.
+#[test]
+fn a_vault_from_a_linked_device_does_not_take_this_ones_place() {
+    let _turn = one_at_a_time();
+    let (here, there) = (Place::new("one"), Place::new("two"));
+    let one = apart(&here, "darkPhoenix");
+    for n in 0..3 {
+        save(&one.service, &format!("site{n}.com"), "pw");
+    }
+    let conn = next_conn();
+    let session = open(&one.service, conn).session;
+    let two = apart(&there, "studioMac");
+    save(&two.service, "two.org", "pw");
+    meet(&here, &there);
+
+    assert!(status(&one.service).opens_here);
+    assert_eq!(titles(&open(&one.service, next_conn()).entries), ["site0.com", "site1.com", "site2.com"]);
+    assert_eq!(answer::<ListAnswer>(ask(&one.service, conn, Request::List { session: session.clone() })).entries.len(), 3, "what was open stays open");
+    assert_eq!(answer::<FillAnswer>(ask(&one.service, next_conn(), Request::Fill { origin: "https://site1.com".into() })).logins[0].password, "pw");
+    assert_eq!(titles(&open(&two.service, next_conn()).entries), ["two.org"]);
+    // The fingers changed: the code of its own vault sets it up again, and what is saved goes on.
+    answer::<Value>(ask(&one.service, next_conn(), Request::Recover { code: one.recovery.clone() }));
+    save(&one.service, "site3.com", "pw");
+    let again = one.restarted(&here);
+    assert_eq!(open(&again, next_conn()).entries.len(), 4);
+    meet(&here, &there);
+    assert_eq!((open(&again, next_conn()).entries.len(), open(&two.service, next_conn()).entries.len()), (4, 1));
+}
+
+fn header(place: &Place) -> spatikey_core::vault::Header {
+    serde_json::from_slice(&std::fs::read(place.shared().join("vault.json")).unwrap()).unwrap()
+}
+
+fn entry_files(place: &Place) -> Vec<(PathBuf, Vec<u8>)> {
+    walk(&place.shared().join("entries")).into_iter().map(|f| (f.clone(), std::fs::read(&f).unwrap())).collect()
+}
+
+/// Two devices with a vault each, set up apart and linked: `one`'s the older, both folders naming
+/// `two`'s.
+fn linked() -> (Place, Place, Apart, Apart) {
+    let (here, there) = (Place::new("one"), Place::new("two"));
+    let one = apart(&here, "darkPhoenix");
+    save(&one.service, "one.com", "one-pw");
+    let two = apart(&there, "studioMac");
+    save(&two.service, "two.org", "two-pw");
+    meet(&here, &there);
+    (here, there, one, two)
+}
+
+/// What the holder is told of the other vault, and that nothing is asked, written or sent before the
+/// person chooses.
+#[test]
+fn another_vault_that_arrived_is_said_with_whose_it_is() {
+    let _turn = one_at_a_time();
+    let (here, _there, one, two) = linked();
+    let (theirs, before) = (header(&here), walk(&here.shared()));
+    let other = status(&one.service).other_vault.expect("said");
+    assert_eq!((other.code, other.id.as_str(), other.by.as_str(), other.created), (Code::AnotherVault, theirs.id.as_str(), "studioMac", theirs.created));
+    assert!(other.message.contains("studioMac") && other.message.contains("keep this one") && other.message.contains("move to the other"), "{}", other.message);
+    assert!(status(&two.service).other_vault.is_none(), "the folder names its own");
+    // The one's own holders alone, in the status and in settings; the other's cannot be removed here.
+    assert_eq!(status(&one.service).holders.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["darkPhoenix"]);
+    let conn = next_conn();
+    let session = open(&one.service, conn).session;
+    let devices: DevicesAnswer = answer(ask(&one.service, conn, Request::Devices { session: session.clone() }));
+    assert_eq!(devices.holders.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["darkPhoenix"]);
+    assert_eq!(devices.touch_ids.len(), 1);
+    let forget = Request::ForgetDevice { session: session.clone(), fp: two.me.fp.clone(), recovery_code: None };
+    assert_eq!(code(ask(&one.service, conn, forget)), Code::NoMatch);
+    // A new recovery code meanwhile is the one's own, and the folder's stays the other's.
+    let files = |place: &Place| ["vault.json", "recovery.json"].map(|name| std::fs::read(place.shared().join(name)).unwrap());
+    let was = files(&here);
+    let new = answer::<SetupAnswer>(ask(&one.service, conn, Request::RecoveryNew { session })).recovery_code;
+    assert_eq!((files(&here), walk(&here.shared())), (was, before), "nothing of the other vault's is written over, and nothing put beside it");
+    assert_eq!(code(ask(&one.service, next_conn(), Request::Recover { code: one.recovery.clone() })), Code::NoMatch, "the code before");
+    answer::<Value>(ask(&one.service, next_conn(), Request::Recover { code: new }));
+    // The other's code typed where the one's own is asked for is said as what it is, and does nothing.
+    assert_eq!(code(ask(&one.service, next_conn(), Request::Recover { code: two.recovery.clone() })), Code::AnotherVault);
+    assert_eq!(titles(&open(&one.service, next_conn()).entries), ["one.com"]);
+
+    // What a device without biometrics is shown is the folder's, as before; what it asks is answered
+    // from the vault its holder holds. The choice is made on the holder itself.
+    let deck = Service::new(
+        Mode::Forwarder(idle_asker(&Identity::new().unwrap(), &here.local("deck"), "Steam Deck")),
+        Me { fp: "d0".repeat(32), name: "Steam Deck".into() },
+        here.shared(),
+        here.local("deck"),
+    );
+    assert!(status(&deck).vault && status(&deck).other_vault.is_none());
+    let who = Who { app: String::new(), device: "Steam Deck".into() };
+    let asked: OpenAnswer = answer(ask_from(&one.service, next_conn(), who.clone(), Request::Open));
+    assert_eq!(titles(&asked.entries), ["one.com"]);
+    let unlocks = one.guard.unlocks();
+    for request in [Request::VaultKeep { other: other.id.clone() }, Request::VaultMove { other: other.id.clone(), code: two.recovery.clone() }] {
+        assert_eq!(code(ask_from(&one.service, next_conn(), who.clone(), request.clone())), Code::NotHere);
+        assert_eq!(code(ask(&deck, next_conn(), request)), Code::NotHere);
+    }
+    assert_eq!(one.guard.unlocks(), unlocks, "nobody asked for a finger");
+}
+
+/// Keep this one: its header and its recovery record go back into the folder and travel, no entry of
+/// either is touched, and the other device is asked the same in its turn. Broken off in the middle, it
+/// is asked again.
+#[test]
+fn keeping_this_vault_puts_it_back_on_every_linked_device() {
+    let _turn = one_at_a_time();
+    let (here, there, one, two) = linked();
+    let other = status(&one.service).other_vault.unwrap().id;
+    let mine: Value = serde_json::from_slice(&std::fs::read(here.local("darkPhoenix").join("own-vault.json")).unwrap()).unwrap();
+    let entries = entry_files(&here);
+    assert_eq!(entries.len(), 2);
+    let keep = |other: &str| Request::VaultKeep { other: other.into() };
+
+    // About a vault that is not the one there: refused, nobody asked. A finger that says no: nothing.
+    let unlocks = one.guard.unlocks();
+    assert_eq!(code(ask(&one.service, next_conn(), keep("0123456789abcdef"))), Code::Stale);
+    assert_eq!(code(ask(&two.service, next_conn(), keep(&other))), Code::Stale);
+    assert_eq!(one.guard.unlocks(), unlocks);
+    one.guard.refuse.store(true, SeqCst);
+    assert_eq!(code(ask(&one.service, next_conn(), keep(&other))), Code::Denied);
+    one.guard.refuse.store(false, SeqCst);
+    assert_eq!(header(&here).id, other);
+
+    // Spatiand stopped between the two files: the recovery record is back and the header is not yet. The
+    // question stands when it starts again, and each vault still opens where it did.
+    std::fs::write(here.shared().join("recovery.json"), serde_json::to_vec(&mine["recovery"]).unwrap()).unwrap();
+    let one_again = one.restarted(&here);
+    assert_eq!(status(&one_again).other_vault.map(|o| o.id), Some(other.clone()));
+    assert_eq!(titles(&open(&one_again, next_conn()).entries), ["one.com"]);
+
+    answer::<Value>(ask(&one_again, next_conn(), keep(&other)));
+    assert_eq!(one.guard.last_reason(), "keep this vault on your linked devices");
+    assert_eq!(*one.guard.lingers.lock().unwrap().last().unwrap(), 0);
+    assert_eq!(serde_json::to_value(header(&here)).unwrap(), mine["header"]);
+    assert!(status(&one_again).other_vault.is_none());
+    assert_eq!(entry_files(&here), entries, "no entry of either is touched");
+    // As a build from before reads the folder: its files are what they always were.
+    let vault = Vault::open_shared(&here.shared(), &here.local("a new device")).unwrap();
+    assert!(vault.recover(&one.recovery).is_ok() && vault.recover(&two.recovery).is_err());
+
+    // It travels: the other device has the question now, and its own vault still.
+    meet(&here, &there);
+    assert_eq!(header(&there).id, header(&here).id);
+    let two_again = two.restarted(&there);
+    let arrived = status(&two_again).other_vault.expect("the kept one");
+    assert_eq!((arrived.id.as_str(), arrived.by.as_str()), (header(&here).id.as_str(), "darkPhoenix"));
+    assert_eq!(titles(&open(&two_again, next_conn()).entries), ["two.org"]);
+    // Moved there with the one's code: both open one vault, and what each saves the other reads.
+    answer::<Value>(ask(&two_again, next_conn(), Request::VaultMove { other: arrived.id, code: one.recovery.clone() }));
+    save(&two_again, "both.com", "pw");
+    meet(&here, &there);
+    assert_eq!(titles(&open(&one_again, next_conn()).entries), ["both.com", "one.com"]);
+    assert_eq!(titles(&open(&two_again, next_conn()).entries), ["both.com", "one.com"]);
+    assert!(status(&one_again).other_vault.is_none() && status(&two_again).other_vault.is_none());
+    let conn = next_conn();
+    let session = open(&one_again, conn).session;
+    assert_eq!(answer::<DevicesAnswer>(ask(&one_again, conn, Request::Devices { session })).holders.len(), 2);
+    assert_eq!(entry_files(&here).len(), 3, "the other vault's entry is there still");
+}
+
+/// Move to the other: joined with its recovery code as any device joins, the old vault's entries left
+/// where they are, and what opens them with the old code kept in the device's own folder.
+#[test]
+fn moving_to_the_other_vault_joins_it_with_its_code() {
+    let _turn = one_at_a_time();
+    let (here, there, one, two) = linked();
+    let other = status(&one.service).other_vault.unwrap().id;
+    let (mine, entries) = (std::fs::read(here.local("darkPhoenix").join("own-vault.json")).unwrap(), entry_files(&here));
+    let conn = next_conn();
+    let session = open(&one.service, conn).session;
+    let into = |code: &str| Request::VaultMove { other: other.clone(), code: code.into() };
+
+    // Its own code, no code, a no at the sensor, another vault than was shown: nothing has moved.
+    assert_eq!(code(ask(&one.service, conn, into(&one.recovery))), Code::NoMatch);
+    assert_eq!(code(ask(&one.service, conn, into("no code"))), Code::BadRequest);
+    one.guard.no_touch.store(true, SeqCst);
+    assert_eq!(code(ask(&one.service, conn, into(&two.recovery))), Code::TouchIdUnavailable);
+    one.guard.no_touch.store(false, SeqCst);
+    assert_eq!(code(ask(&one.service, conn, Request::VaultMove { other: "0123456789abcdef".into(), code: two.recovery.clone() })), Code::Stale);
+    assert_eq!(std::fs::read(here.local("darkPhoenix").join("own-vault.json")).unwrap(), mine);
+    assert_eq!(answer::<ListAnswer>(ask(&one.service, conn, Request::List { session: session.clone() })).entries.len(), 1);
+
+    answer::<Value>(ask(&one.service, conn, into(&two.recovery.to_lowercase())));
+    assert_eq!(code(ask(&one.service, conn, Request::List { session })), Code::BadSession, "what was open was the vault before");
+    assert!(status(&one.service).other_vault.is_none());
+    assert_eq!(titles(&open(&one.service, next_conn()).entries), ["two.org"]);
+    assert_eq!(entry_files(&here), entries, "no entry of either is touched");
+    save(&one.service, "both.com", "pw");
+    meet(&here, &there);
+    assert_eq!(titles(&open(&two.service, next_conn()).entries), ["both.com", "two.org"]);
+    // Set aside, private, and what it needs to open the entries left behind with its own code.
+    let old: Value = serde_json::from_slice(&mine).unwrap();
+    let aside = here.local("darkPhoenix").join(format!("left-vault-{}.json", old["header"]["id"].as_str().unwrap()));
+    assert_eq!(std::fs::read(&aside).unwrap(), mine);
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&aside).unwrap().permissions()) & 0o777, 0o600);
+    let back = Place::new("back");
+    std::fs::create_dir_all(back.shared()).unwrap();
+    for (name, part) in [("vault.json", "header"), ("recovery.json", "recovery")] {
+        std::fs::write(back.shared().join(name), serde_json::to_vec(&old[part]).unwrap()).unwrap();
+    }
+    for (file, bytes) in entry_files(&here) {
+        std::fs::create_dir_all(back.shared().join("entries")).unwrap();
+        std::fs::write(back.shared().join("entries").join(file.file_name().unwrap()), bytes).unwrap();
+    }
+    let vault = Vault::open(&back.shared(), &back.local("x")).unwrap();
+    let key = vault.recover(&one.recovery).unwrap();
+    assert_eq!(vault.entries(&key).unwrap().iter().map(|e| e.password.as_str()).collect::<Vec<_>>(), ["one-pw"]);
+}
+
+/// A move broken off after the sensor's new key was kept and before this device's copy said so: started
+/// again, the device opens the vault it moved to, and the old copy is set aside, not lost.
+#[test]
+fn a_move_broken_off_in_the_middle_is_a_move() {
+    let _turn = one_at_a_time();
+    let (here, _there, one, two) = linked();
+    let other = status(&one.service).other_vault.unwrap().id;
+    let own = here.local("darkPhoenix").join("own-vault.json");
+    let before = std::fs::read(&own).unwrap();
+    answer::<Value>(ask(&one.service, next_conn(), Request::VaultMove { other: other.clone(), code: two.recovery.clone() }));
+    let aside = walk(&here.local("darkPhoenix")).into_iter().find(|f| f.file_name().unwrap().to_string_lossy().starts_with("left-vault-")).unwrap();
+    std::fs::remove_file(&aside).unwrap();
+    std::fs::write(&own, &before).unwrap();
+    let again = one.restarted(&here);
+    let now = status(&again);
+    assert!(now.opens_here && now.other_vault.is_none());
+    assert_eq!(titles(&open(&again, next_conn()).entries), ["two.org"]);
+    assert_eq!(std::fs::read(&aside).unwrap(), before);
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&own).unwrap()).unwrap()["header"]["id"], other.as_str());
+}
+
+/// The first start of a build that keeps an own copy, over a vault a build before set up: the copy is
+/// made then, asking nobody, and nothing of the vault is written. Whatever of another vault has come by
+/// then -- the link may go after any file -- this one opens.
+#[test]
+fn the_first_start_over_a_vault_from_before_keeps_a_copy_of_it() {
+    let _turn = one_at_a_time();
+    let there = Place::new("two");
+    for most in 0.. {
+        let here = Place::new("old");
+        let mac = first(&here, "darkPhoenix");
+        let own = here.local("darkPhoenix").join("own-vault.json");
+        assert!(own.is_file(), "made as the service starts");
+        // As it was left by a build that kept none.
+        std::fs::remove_file(&own).unwrap();
+        let files = walk(&here.shared()).into_iter().map(|f| (f.clone(), std::fs::read(&f).unwrap())).collect::<Vec<_>>();
+        let me = Me { fp: mac.identity.fingerprint().to_string(), name: "darkPhoenix".into() };
+        let service = Service::new(Mode::Approver(mac.guard.clone()), me, here.shared(), here.local("darkPhoenix"));
+        assert_eq!(mac.guard.unlocks(), 0);
+        let kept: Value = serde_json::from_slice(&std::fs::read(&own).unwrap()).unwrap();
+        for (name, part) in [("vault.json", "header"), ("recovery.json", "recovery")] {
+            assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(here.shared().join(name)).unwrap()).unwrap(), kept[part], "{name}");
+        }
+        assert_eq!(walk(&here.shared()).into_iter().map(|f| (f.clone(), std::fs::read(&f).unwrap())).collect::<Vec<_>>(), files);
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        if !there.shared().join("vault.json").exists() {
+            save(&apart(&there, "studioMac").service, "two.org", "two-pw");
+        }
+        // The newer files, whatever this round's own are by now.
+        let ahead = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        for file in walk(&there.shared()) {
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(ahead).unwrap();
+        }
+        let copy = Place::new("copy");
+        meet(&there, &copy);
+        let whole = meet_until(&here, &copy, most) < most;
+        // Opened twice, with the finger: what was brought up to date at the first is right at the second.
+        for _ in 0..2 {
+            assert!(open(&service, next_conn()).entries.is_empty(), "{most} files in");
+            assert_eq!(status(&service).other_vault.is_some(), header(&here).id != kept["header"]["id"].as_str().unwrap());
+            let vault = Vault::open(&here.shared(), &here.local("darkPhoenix")).unwrap();
+            assert_eq!(vault.recover(&mac.recovery).unwrap().bytes(), mac.key.bytes(), "{most} files in");
+        }
+        if whole {
+            assert!(most > 3, "each file in its turn");
+            break;
+        }
+    }
+}
+
+/// Another vault whose keys were changed says of its first change of keys what this one's would say. It
+/// is not taken for this vault's -- nobody lets go of anything -- and both go on changing keys, here
+/// while the question stands.
+#[test]
+fn another_vaults_change_of_keys_is_not_this_ones() {
+    let _turn = one_at_a_time();
+    let (here, there) = (Place::new("one"), Place::new("two"));
+    let one = apart(&here, "darkPhoenix");
+    let phone = next(&here, "Pixel", holders::ANDROID);
+    add_by(&one.service, &phone);
+    save(&one.service, "one.com", "one-pw");
+    open(&phone.service, next_conn());
+    let two = apart(&there, "studioMac");
+    let tablet = next(&there, "Tablet", holders::ANDROID);
+    add_by(&two.service, &tablet);
+    save(&two.service, "two.org", "two-pw");
+    let removed = |service: &Service, fp: String| {
+        let conn = next_conn();
+        let session = open(service, conn).session;
+        answer::<ForgetAnswer>(ask(service, conn, Request::ForgetDevice { session, fp, recovery_code: None }))
+    };
+    let done = removed(&two.service, tablet.identity.fingerprint().to_string());
+    assert!(done.rekeyed && done.recovery_code.is_empty());
+    meet(&here, &there);
+
+    // The holders of the one, both, whether or not they had opened it since the start.
+    for holder in [&one.service, &phone.service] {
+        assert!(status(holder).opens_here && status(holder).other_vault.is_some());
+        assert_eq!(titles(&open(holder, next_conn()).entries), ["one.com"]);
+    }
+    assert_eq!(titles(&open(&two.service, next_conn()).entries), ["two.org"]);
+    // Its keys changed as well, in the same folder, while the question stands.
+    let done = removed(&one.service, phone.identity.fingerprint().to_string());
+    assert!(done.rekeyed && done.recovery_code.is_empty(), "{done:?}");
+    assert!(!status(&phone.service).opens_here, "removed from the one, and it holds no other");
+    assert_eq!(titles(&open(&one.service, next_conn()).entries), ["one.com"]);
+    answer::<Value>(ask(&one.service, next_conn(), Request::Recover { code: one.recovery.clone() }));
+    assert_eq!(header(&here).id, header(&there).id, "the folder names the other still");
+    meet(&here, &there);
+    assert_eq!(titles(&open(&two.service, next_conn()).entries), ["two.org"]);
+    answer::<Value>(ask(&two.service, next_conn(), Request::Recover { code: two.recovery.clone() }));
+
+    // Kept, with the newer keys: a new device joins it with the same code.
+    let other = status(&one.service).other_vault.unwrap().id;
+    answer::<Value>(ask(&one.service, next_conn(), Request::VaultKeep { other }));
+    let new = next(&here, "Air", holders::MAC);
+    answer::<Value>(ask(&new.service, next_conn(), Request::Recover { code: one.recovery.clone() }));
+    assert_eq!(titles(&open(&new.service, next_conn()).entries), ["one.com"]);
+    // And the other's holder moves to it, past its own vault's change of keys.
+    meet(&here, &there);
+    let other = status(&two.service).other_vault.unwrap().id;
+    answer::<Value>(ask(&two.service, next_conn(), Request::VaultMove { other, code: one.recovery.clone() }));
+    assert_eq!(titles(&open(&two.service, next_conn()).entries), ["one.com"]);
 }
 
 /// A P-256 key from random bytes (all but a few in 2^32 are one).

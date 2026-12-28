@@ -44,7 +44,7 @@ impl Request {
         match self {
             Request::Put { entry, .. } => entry.wipe(),
             Request::Save { password, .. } => password.zeroize(),
-            Request::Recover { code } | Request::RecoverySaved { code } => code.zeroize(),
+            Request::Recover { code } | Request::RecoverySaved { code } | Request::VaultMove { code, .. } => code.zeroize(),
             Request::ForgetDevice { recovery_code: Some(code), .. } => code.zeroize(),
             _ => {}
         }
@@ -340,6 +340,19 @@ pub enum Request {
         session: String,
         fp: String,
     },
+    /// On a holder, when another vault has arrived ([`StatusAnswer::other_vault`], `other` its id):
+    /// keep this one. Its header and recovery record are put back in the synced folder, to travel to
+    /// every linked device. Asks for a new touch. Answers `{}`.
+    VaultKeep {
+        other: String,
+    },
+    /// The same: move to the other vault with *its* recovery code, as a device joins a vault with one.
+    /// Asks for the sensor to be set up for it. This device opens the vault it held no more. Answers
+    /// `{}`.
+    VaultMove {
+        other: String,
+        code: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -416,6 +429,24 @@ pub struct StatusAnswer {
     /// While this machine waits to be added as a holder: the six digits it shows.
     #[serde(default)]
     pub request_code: String,
+    /// Another vault has arrived from a linked device, and the synced folder names it. This machine
+    /// goes on opening its own until the person chooses ([`Request::VaultKeep`],
+    /// [`Request::VaultMove`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_vault: Option<OtherVault>,
+}
+
+/// A vault set up apart from the one this machine holds, on a device linked with it since.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OtherVault {
+    /// [`Code::AnotherVault`].
+    pub code: Code,
+    pub message: String,
+    /// Which vault it is: 16 hex characters.
+    pub id: String,
+    /// The device it was set up on, by the name its record there has; empty where there is none.
+    pub by: String,
+    pub created: u64,
 }
 
 /// A device that opens the vault with its own biometrics.
@@ -672,6 +703,9 @@ pub enum Code {
     Failed,
     /// The entry changed (or went) since the change being saved was begun: read it again.
     Stale,
+    /// Another vault than this device's has arrived, and which of the two it is to open is the person's
+    /// to choose ([`StatusAnswer::other_vault`]).
+    AnotherVault,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -855,6 +889,8 @@ mod tests {
             Request::HolderRequest { name: "n".into() },
             Request::HolderApprove { session: s(), fp: "f".into(), code: "123456".into() },
             Request::HolderRefuse { session: s(), fp: "f".into() },
+            Request::VaultKeep { other: "0123456789abcdef".into() },
+            Request::VaultMove { other: "0123456789abcdef".into(), code: "c".into() },
         ];
         for request in requests {
             let shown = format!("{request:?}");

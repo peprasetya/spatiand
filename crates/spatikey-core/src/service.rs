@@ -29,7 +29,7 @@ use crate::remote::Asker;
 use crate::vault::{self, TouchDevice, TouchId, Vault, VaultKey};
 use crate::wire::{
     Asking, Choice, ChoicesAnswer, Code, Device, DevicesAnswer, Envelope, Field, FillAnswer, FindAnswer, ForgetAnswer, GetAnswer, Holder,
-    HolderAnswer, IdAnswer, KeyAnswer, ListAnswer, Login, OpenAnswer, PasskeyCreate, PasskeyGet, Refusal, Reply, Request, RevealAnswer,
+    HolderAnswer, IdAnswer, KeyAnswer, ListAnswer, Login, OpenAnswer, OtherVault, PasskeyCreate, PasskeyGet, Refusal, Reply, Request, RevealAnswer,
     Settings, SettingsAnswer, SetupAnswer, StatusAnswer, TargetAnswer, TotpAnswer, Who,
 };
 use crate::{b64, holders, site, totp, webauthn};
@@ -181,6 +181,11 @@ impl Service {
             cards: Mutex::default(),
         });
         if approver {
+            // A vault held since before there were own copies: this device's is made now, before the
+            // synced folder can name another.
+            if let Ok(vault) = Vault::open(&service.shared, &service.local) {
+                keep_own(&vault);
+            }
             sweep_in_background(Arc::downgrade(&service));
         }
         service
@@ -228,6 +233,8 @@ impl Service {
             | Request::Recover { .. }
             | Request::RecoverySaved { .. }
             | Request::HolderRequest { .. }
+            | Request::VaultKeep { .. }
+            | Request::VaultMove { .. }
             | Request::Target => true,
             Request::Find
             | Request::PairWith { .. }
@@ -369,6 +376,9 @@ impl Service {
             Request::HolderApprove { .. } | Request::HolderRefuse { .. } if elsewhere => {
                 Err(refuse(Code::NotHere, format!("devices are added or turned down in SpatiKey on {} itself", self.me.name)))
             }
+            Request::VaultKeep { .. } | Request::VaultMove { .. } if elsewhere => {
+                Err(refuse(Code::NotHere, format!("which vault {} opens is chosen in SpatiKey on it itself", self.me.name)))
+            }
             Request::HolderRequest { name } => self.holder_request(guard, &name),
             Request::HolderApprove { session, fp, code } => self.holder_approve(guard, conn, &who, &session, &fp, &code),
             Request::HolderRefuse { session, fp } => self.holder_refuse(conn, &session, &fp),
@@ -395,6 +405,8 @@ impl Service {
             Request::Target => target(),
             Request::RecoveryNew { session } => self.recovery_new(conn, &who, &session),
             Request::Recover { code } => self.recover(guard, Zeroizing::new(code)),
+            Request::VaultKeep { other } => self.vault_keep(guard, &who, &other),
+            Request::VaultMove { other, code } => self.vault_move(guard, &other, Zeroizing::new(code)),
             Request::RecoverySaved { code } => self.recovery_saved(Zeroizing::new(code)),
             Request::Devices { session } => self.devices(conn, &session),
             Request::ForgetDevice { session, fp, recovery_code } => {
@@ -433,6 +445,7 @@ impl Service {
             holders: opened.as_ref().map(holders_of).unwrap_or_default(),
             kind: guard.kind().to_string(),
             request_code,
+            other_vault: opened.as_ref().and_then(other_vault),
         }
     }
 
@@ -457,7 +470,18 @@ impl Service {
     /// * the vault's keys changed without it (it was not among the holders the new keys were
     ///   wrapped to, and entries are sealed under them already): the half is let go, as a removed
     ///   one is, for the device to be added again.
+    ///
+    /// A half there is comes with this device's own copy of which vault it is of
+    /// ([`Vault::keep_own`]).
     fn half(&self, guard: &dyn Guard, vault: &Vault) -> Option<TouchId> {
+        let half = self.half_now(guard, vault);
+        if half.is_some() {
+            keep_own(vault);
+        }
+        half
+    }
+
+    fn half_now(&self, guard: &dyn Guard, vault: &Vault) -> Option<TouchId> {
         let record = vault.touch_device(&self.me.fp);
         if let Some(touch) = vault.touch_id() {
             if !record.as_ref().is_some_and(|r| r.removed) {
@@ -1151,7 +1175,31 @@ impl Service {
 
     fn recover(&self, guard: &dyn Guard, code: Zeroizing<String>) -> Result<Value, Refusal> {
         let vault = self.vault()?;
-        crate::recovery::canonical(&code).map(Zeroizing::new).map_err(|e| refuse(Code::BadRequest, e))?;
+        let what = match guard.kind() {
+            holders::MAC => "set Touch ID up again",
+            _ => "open SpatiKey with your fingerprint",
+        };
+        let set_up = self.set_up_with_code(guard, &vault, &code, what);
+        // The code of the vault that arrived, while this device holds its own: said as what it is.
+        if set_up.as_ref().is_err_and(|refusal| refusal.code == Code::NoMatch)
+            && vault.other().is_some()
+            && Vault::open_shared(&self.shared, &self.local).is_ok_and(|other| other.recover(&code).is_ok())
+        {
+            return Err(refuse(
+                Code::AnotherVault,
+                "that is the recovery code of the vault that arrived from another device, not of the one this device opens: choose which of the two it is to open first",
+            ));
+        }
+        set_up?;
+        log::info!("spatikey: this device opens vault {} again, set up from the recovery code", vault.id());
+        nothing()
+    }
+
+    /// Set this device's sensor up for `vault` with its recovery code: the key the code gives wrapped to
+    /// a new key of the sensor's, and this device a holder. Nothing is changed before the code has opened
+    /// the vault and the sensor has said yes.
+    fn set_up_with_code(&self, guard: &dyn Guard, vault: &Vault, code: &Zeroizing<String>, what: &str) -> Result<(), Refusal> {
+        crate::recovery::canonical(code).map(Zeroizing::new).map_err(|e| refuse(Code::BadRequest, e))?;
         if !vault.has_recovery() {
             return Err(refuse(Code::Failed, "this vault has no recovery code"));
         }
@@ -1161,30 +1209,63 @@ impl Service {
                 format!("{} cannot be used on this device now", holders::sensor(guard.kind())),
             ));
         }
-        let key = vault.recover(&code).map_err(wrong_code)?;
+        let (key, record) = vault.recover_newest(code).map_err(wrong_code)?;
         let _prompt = lock(&self.prompt);
-        let what = match guard.kind() {
-            holders::MAC => "set Touch ID up again",
-            _ => "open SpatiKey with your fingerprint",
-        };
         let touch = self.with_card(&ByGuard(guard), what, || guard.enroll(&key), |touch| touch.as_ref().err())?;
-        self.enrolled(&vault, touch, "", guard.kind(), &key)?;
+        self.enrolled(vault, touch, "", guard.kind(), &key)?;
+        // Which vault this device holds, with the very record the code opened.
+        if let Err(e) = vault.set_own(Some(record)) {
+            log::warn!("spatikey: this device's own copy of its vault could not be written: {e}");
+        }
         // With the newest key in hand: whatever a change of keys left to do.
         let _writing = lock(&self.writing);
         if let Err(e) = vault.settle(&key, &self.me.fp) {
             log::warn!("spatikey: could not finish what the vault's change of keys left to do: {e}");
         }
-        log::info!("spatikey: this device opens vault {} again, set up from the recovery code", vault.id());
+        Ok(())
+    }
+
+    /// Another vault has arrived, and the person keeps this one: its header and its recovery record go
+    /// back into the synced folder, to travel. With a new touch, whatever one that lasts would cover:
+    /// what goes to every linked device is a vault this one has just opened. The other's entries stay
+    /// where they are.
+    fn vault_keep(&self, guard: &dyn Guard, who: &Who, other: &str) -> Result<Value, Refusal> {
+        let vault = self.vault()?;
+        arrived(&vault, other)?;
+        let key = self.unlock_lingering(guard, &vault, who, "keep this vault on your linked devices", 0)?;
+        let _writing = lock(&self.writing);
+        // Still that one, now that the finger has come.
+        arrived(&vault, other)?;
+        vault.put_back(&key, &self.me.fp).map_err(failed)?;
+        log::info!("spatikey: vault {} kept, in place of vault {other} that arrived from another device", vault.id());
+        nothing()
+    }
+
+    /// The same, and the person moves to the other vault, with its recovery code: this device joins it as
+    /// any device does with a code. The vault it held is opened here no more; its entries stay where they
+    /// are, and what opens it with its own code is set aside in this device's own folder.
+    fn vault_move(&self, guard: &dyn Guard, other: &str, code: Zeroizing<String>) -> Result<Value, Refusal> {
+        arrived(&self.vault()?, other)?;
+        let vault = Vault::open_shared(&self.shared, &self.local).map_err(failed)?;
+        if vault.id() != other {
+            return Err(another_since());
+        }
+        self.set_up_with_code(guard, &vault, &code, "open the vault from your other device")?;
+        // What is open here was the vault before.
+        lock(&self.sessions).retain(|_, session| session.vault == vault.id());
+        log::info!("spatikey: this device has moved to vault {}", vault.id());
         nothing()
     }
 
     fn devices(&self, conn: ConnId, token: &str) -> Result<Value, Refusal> {
         let vault = self.vault()?;
         let key = self.session(conn, token, &vault)?;
-        let touch_ids = vault
-            .touch_devices()
-            .into_iter()
+        // Another vault's holders, whose records came with it, are not this one's to show or remove.
+        let mine: Vec<TouchDevice> = vault.touch_devices().into_iter().filter(|d| !vault.is_foreign(&key, d)).collect();
+        let touch_ids = mine
+            .iter()
             .filter(|d| d.kind == holders::MAC)
+            .cloned()
             .map(|d| Device { fp: d.device, name: d.name, added: d.added })
             .collect();
         let requests = vault
@@ -1198,8 +1279,9 @@ impl Service {
                 made: a.made,
             })
             .collect();
-        let removal_new_code = vault.removal_makes_new_code(&key);
-        answer(DevicesAnswer { allowed: self.allowed(), touch_ids, holders: holders_of(&vault), requests, removal_new_code })
+        let removal_new_code = vault.removal_makes_new_code(&key, &self.me.fp);
+        let holders = mine.into_iter().map(holder_of).collect();
+        answer(DevicesAnswer { allowed: self.allowed(), touch_ids, holders, requests, removal_new_code })
     }
 
     /// Remove a device: from those that may ask, and from the holders. **A holder removed is new
@@ -1214,7 +1296,7 @@ impl Service {
         recovery_code: Option<Zeroizing<String>>,
     ) -> Result<Value, Refusal> {
         let vault = self.vault()?;
-        self.session(conn, token, &vault)?;
+        let now = self.session(conn, token, &vault)?;
         if fp.eq_ignore_ascii_case(&self.me.fp) {
             return Err(refuse(
                 Code::BadRequest,
@@ -1224,7 +1306,10 @@ impl Service {
         let mut done = ForgetAnswer::default();
         // A holder goes only with a new touch here, whatever the session covers: it is a device
         // that opens every password.
-        if let Some(holder) = vault.touch_devices().into_iter().find(|d| d.device.eq_ignore_ascii_case(fp)) {
+        // A holder of another vault, whose record came with it, is none of this one's.
+        let record = vault.touch_devices().into_iter().find(|d| d.device.eq_ignore_ascii_case(fp));
+        let foreign = record.as_ref().is_some_and(|d| vault.is_foreign(&now, d));
+        if let Some(holder) = record.filter(|_| !foreign) {
             // Before the touch: a code that is not one is refused without asking anybody.
             if let Some(code) = &recovery_code {
                 crate::recovery::canonical(code).map(Zeroizing::new).map_err(|e| refuse(Code::BadRequest, e))?;
@@ -1284,7 +1369,7 @@ impl Service {
             after("writing the allowed list", vault::write_json(&self.local.join("allowed.json"), &allowed))?;
             forgot = true;
         }
-        if vault.touch_devices().iter().any(|d| d.device.eq_ignore_ascii_case(fp)) {
+        if !foreign && vault.touch_devices().iter().any(|d| d.device.eq_ignore_ascii_case(fp)) {
             after("burying its record", vault.remove_touch_device(fp))?;
             forgot = true;
         }
@@ -1544,11 +1629,16 @@ impl Service {
                     holders: opened.as_ref().map(holders_of).unwrap_or_default(),
                     kind: String::new(),
                     request_code: String::new(),
+                    other_vault: None,
                 });
             }
             // Nothing is made here that is kept until seen.
             Request::RecoverySaved { .. } => return nothing(),
-            Request::Setup { .. } | Request::Recover { .. } | Request::HolderRequest { .. } => {
+            Request::Setup { .. }
+            | Request::Recover { .. }
+            | Request::HolderRequest { .. }
+            | Request::VaultKeep { .. }
+            | Request::VaultMove { .. } => {
                 return Err(refuse(
                     Code::NotHere,
                     "this device has no fingerprint reader of its own to open SpatiKey with: it asks a device that has",
@@ -1852,7 +1942,50 @@ pub fn holder_card(kind: &str, name: &str, what: &str) -> String {
 
 /// The holders of `vault`, as the protocol has them.
 fn holders_of(vault: &Vault) -> Vec<Holder> {
-    vault.touch_devices().into_iter().map(|d| Holder { fp: d.device, name: d.name, kind: d.kind, added: d.added }).collect()
+    vault.holders_known().into_iter().map(holder_of).collect()
+}
+
+fn holder_of(device: TouchDevice) -> Holder {
+    Holder { fp: device.device, name: device.name, kind: device.kind, added: device.added }
+}
+
+/// The vault that has arrived from a linked device, as the protocol has it: `vault` is the one this
+/// device holds, and the synced folder names another.
+fn other_vault(vault: &Vault) -> Option<OtherVault> {
+    let other = vault.other()?;
+    // Whoever set it up: its record came with the vault.
+    let by = vault
+        .touch_devices()
+        .into_iter()
+        .find(|d| !other.by.is_empty() && d.device.to_ascii_lowercase().starts_with(&other.by.to_ascii_lowercase()))
+        .map(|d| shown(&d.name))
+        .unwrap_or_default();
+    let from = if by.is_empty() { "a linked device".to_string() } else { by.clone() };
+    let message = format!(
+        "another vault has arrived from {from}; this device goes on opening its own, until you choose to keep this one or to move to the other"
+    );
+    Some(OtherVault { code: Code::AnotherVault, message, id: other.id, by, created: other.created })
+}
+
+/// The vault the person chose about, `other`, is the one that has arrived.
+fn arrived(vault: &Vault, other: &str) -> Result<(), Refusal> {
+    match vault.other() {
+        None => Err(refuse(Code::Stale, "there is no other vault here: this device opens the one there is")),
+        Some(there) if there.id != other => Err(another_since()),
+        Some(_) => Ok(()),
+    }
+}
+
+fn another_since() -> Refusal {
+    refuse(Code::Stale, "yet another vault has arrived since: look at it again")
+}
+
+/// This device's own copy of the vault it holds, made if there is none. What fails is logged: the vault
+/// opens all the same.
+fn keep_own(vault: &Vault) {
+    if let Err(e) = vault.keep_own() {
+        log::warn!("spatikey: this device's own copy of its vault could not be written: {e}");
+    }
 }
 
 /// Whether a refusal is the finger not coming -- cancelled, not in time, Touch ID not there --

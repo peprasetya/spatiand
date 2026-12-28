@@ -7,10 +7,10 @@ use std::time::Instant;
 use spatiand_app::ui::{draw_icon, look, theme, Button, Color, Icon, Input, List, Painter, Rect};
 use spatiand_app::{Gl, Key};
 use spatikey_core::entry::{Entry, Summary};
-use spatikey_core::wire::{Code, DevicesAnswer, Field, Found, Refusal, Settings, StatusAnswer, TargetAnswer};
+use spatikey_core::wire::{Code, DevicesAnswer, Field, Found, OtherVault, Refusal, Settings, StatusAnswer, TargetAnswer};
 use zeroize::Zeroizing;
 
-use crate::locked::{Away, Join, Locked, Pair, Recover, SetUp, ShowCode};
+use crate::locked::{Away, Join, Locked, Pair, Recover, SetUp, ShowCode, TwoVaults};
 use crate::open::{Edit, EntryPage, ListPage, SettingsPage};
 
 /// What the window knows, lent to the screen each time it is drawn or touched.
@@ -132,6 +132,14 @@ pub fn holders_named(status: &StatusAnswer) -> String {
     }
 }
 
+/// Whose the vault is that has arrived from a linked device: the device it was set up on, by name.
+pub fn maker(other: &OtherVault) -> String {
+    match other.by.trim() {
+        "" => "a linked device".into(),
+        by => by.into(),
+    }
+}
+
 /// What the buddy asked for, for the window to do.
 pub enum Want {
     Nothing,
@@ -171,6 +179,13 @@ pub enum Want {
     Approve { fp: String, code: String },
     /// Turn its request down.
     TurnDown(String),
+    /// Another vault has arrived: the screen where one of the two is chosen.
+    OtherVault,
+    /// Keep this one, now that the vault of this id has arrived.
+    KeepVault(String),
+    /// The screen that takes the recovery code of the vault of this id, to move to it.
+    MovePage(String),
+    MoveVault { other: String, code: Zeroizing<String> },
 }
 
 /// The screen being shown: one at a time.
@@ -185,6 +200,8 @@ pub enum Screen {
     Join(Join),
     Pair(Pair),
     Locked(Locked),
+    /// Another vault has arrived from a linked device: which of the two this one is to open.
+    TwoVaults(TwoVaults),
     List(ListPage),
     Entry(EntryPage),
     Edit(Edit),
@@ -207,6 +224,7 @@ impl Screen {
             Screen::Join(screen) => screen.draw(p, gl, view),
             Screen::Pair(screen) => screen.draw(p, gl, view),
             Screen::Locked(screen) => screen.draw(p, gl, view),
+            Screen::TwoVaults(screen) => screen.draw(p, gl, view),
             Screen::List(screen) => screen.draw(p, gl, view),
             Screen::Entry(screen) => screen.draw(p, gl, view),
             Screen::Edit(screen) => screen.draw(p, gl, view),
@@ -224,6 +242,7 @@ impl Screen {
             Screen::Join(screen) => screen.input(input, view),
             Screen::Pair(screen) => screen.input(input, view),
             Screen::Locked(screen) => screen.input(input, view),
+            Screen::TwoVaults(screen) => screen.input(input, view),
             Screen::List(screen) => screen.input(input, view),
             Screen::Entry(screen) => screen.input(input, view),
             Screen::Edit(screen) => screen.input(input, view),
@@ -418,6 +437,7 @@ pub fn meaning(refusal: &Refusal, mac: &str, here: Option<&str>, there: &str) ->
         Code::Timeout => format!("{theirs} did not answer in time."),
         Code::Failed => with_said("Something went wrong in SpatiKey"),
         Code::Stale => "That entry was changed or deleted on another device since this change was begun.".into(),
+        Code::AnotherVault => "That is for the other vault, the one that has arrived from a linked device. Choose first which of the two this device is to open.".into(),
     }
 }
 
@@ -477,6 +497,7 @@ mod tests {
         let codes = [
             Code::NoVault, Code::VaultExists, Code::Denied, Code::TouchIdUnavailable, Code::FingerprintsChanged, Code::NoApprover, Code::NotReachable,
             Code::NotSameLan, Code::NoMatch, Code::Excluded, Code::BadRequest, Code::BadSession, Code::NotHere, Code::Timeout, Code::Failed, Code::Stale,
+            Code::AnotherVault,
         ];
         for code in codes {
             for here in [Some("mac-touch-id"), Some("android-biometric"), None] {

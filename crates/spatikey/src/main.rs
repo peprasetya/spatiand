@@ -37,7 +37,7 @@ use spatikey_core::wire::{
 use zeroize::Zeroizing;
 
 use ask::{Answer, Asked, Asker, Trouble};
-use locked::{After, Away, Join, Locked, Pair, Recover, SetUp, ShowCode, Stage};
+use locked::{After, Away, Join, Locked, Pair, Recover, SetUp, ShowCode, Stage, TwoVaults};
 use open::{Current, Edit, EntryPage, ListPage, SettingsPage};
 use ui::{Screen, View, Want};
 
@@ -292,6 +292,11 @@ impl SpatiKey {
         self.set_screen(Screen::Settings(SettingsPage::new()));
         self.ask(Asked::Devices, Request::Devices { session: session.clone() });
         self.ask(Asked::Settings, Request::Settings { session, set: None });
+        // Whether another vault has arrived since: on a holder alone, where it is said and where the
+        // answer is at once (a device that asks another first looks for it on the network).
+        if self.status.opens_here {
+            self.ask(Asked::Status { route: false }, Request::Status);
+        }
     }
 
     fn want(&mut self, want: Want) {
@@ -372,6 +377,16 @@ impl SpatiKey {
             Want::Recover(code) => {
                 let words = format!("{} on this device", ui::sensor(&self.status.kind));
                 self.ask_waiting(Asked::Recover, Request::Recover { code: code.to_string() }, words);
+            }
+            Want::OtherVault => self.set_screen(Screen::TwoVaults(TwoVaults::new(self.session.is_some()))),
+            Want::MovePage(other) => self.set_screen(Screen::Recover(Recover::moving(other))),
+            Want::KeepVault(other) => {
+                let words = format!("{} on this device", ui::sensor(&self.status.kind));
+                self.ask_waiting(Asked::KeepVault, Request::VaultKeep { other }, words);
+            }
+            Want::MoveVault { other, code } => {
+                let words = format!("{} on this device", ui::sensor(&self.status.kind));
+                self.ask_waiting(Asked::MoveVault, Request::VaultMove { other, code: code.to_string() }, words);
             }
             Want::Find => self.ask_waiting(Asked::Find, Request::Find, "Looking for Macs on this network\u{2026}"),
             Want::PairWith(mac) => {
@@ -617,6 +632,22 @@ impl SpatiKey {
                     self.route();
                 }
             }
+            Asked::KeepVault => {
+                self.status.other_vault = None;
+                self.say("Kept: this vault goes back to every device you have linked.");
+                match self.session {
+                    Some(_) => self.show_settings(),
+                    None => self.route(),
+                }
+            }
+            Asked::MoveVault => {
+                self.status.other_vault = None;
+                // What was open was the vault before, and the service has closed it.
+                self.forget_open();
+                self.fingers_changed = false;
+                self.say("Moved: this device opens the other vault now.");
+                self.route();
+            }
             Asked::Devices => self.devices = read::<DevicesAnswer>(value),
             Asked::Forget => {
                 // A holder removed is new keys for the vault. Where its record of the recovery
@@ -790,7 +821,20 @@ impl SpatiKey {
                 self.trouble = Some(format!("That is not this vault\u{2019}s recovery code. Check it against \u{201C}SpatiKey recovery\u{201D} in {}.", ui::keeper()));
                 return;
             }
-            Asked::Recover if refusal.code == Code::BadRequest => {
+            Asked::MoveVault if refusal.code == Code::NoMatch => {
+                self.said = None;
+                self.trouble = Some("That is not the other vault\u{2019}s recovery code. If it is lost, make a new one in SpatiKey on the device that vault came from.".into());
+                return;
+            }
+            // Yet another has arrived, or there is none any more: the choice as it stands now.
+            Asked::KeepVault | Asked::MoveVault if refusal.code == Code::Stale => {
+                self.said = None;
+                self.trouble = Some("The vaults have changed since this was shown: look again.".into());
+                self.set_screen(Screen::TwoVaults(TwoVaults::new(self.session.is_some())));
+                self.ask(Asked::Status { route: false }, Request::Status);
+                return;
+            }
+            Asked::Recover | Asked::MoveVault if refusal.code == Code::BadRequest => {
                 let why = if refusal.message.trim().is_empty() { String::new() } else { format!(": {}", refusal.message.trim()) };
                 self.said = None;
                 self.trouble = Some(format!("That is not a recovery code{why}. Check it against \u{201C}SpatiKey recovery\u{201D} in {}.", ui::keeper()));

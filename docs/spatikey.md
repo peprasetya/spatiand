@@ -91,6 +91,10 @@ local/spatikey/touch-id.json           this holder's key (a blob only its own Se
                                        the vault key
 local/spatikey/follow.json             which of the vault's keys this holder is at: the change's
                                        name, its wrap of that key, and a proof only that key makes
+local/spatikey/own-vault.json          (a holder) its own copy of vault.json and recovery.json, and the
+                                       public keys of the vault's holders: which vault it holds,
+                                       whatever the synced folder names ("2026-12-28", at the end)
+local/spatikey/left-vault-<id>.json    the same of a vault this device held and moved from
 local/spatikey/asking.json             while this device waits to be added: its key's blob
 local/spatikey/settings.json           how long a touch lasts; how long an open SpatiKey stays open
 local/spatikey/allowed.json            (a holder) devices allowed to ask it, by fingerprint and name
@@ -191,10 +195,11 @@ only a socket that is this user's alone, served by this user's process.
 | `pair_commit`, `pair_reveal`, `pair_agree` | (between devices) a pairing's three steps, "Pairing" below; `pair`, the way before 2026-12-04, is refused | the owner's Allow, and the device's yes |
 | `holder_request` | (a device with biometrics that does not hold the vault) make its key, ask to be added; the six digits | no |
 | `holder_approve`, `holder_refuse` | (a holder) add a device that asked, if it shows the digits given; or turn it down | session and a new touch / session |
+| `vault_keep`, `vault_move` | (a holder, when another vault has arrived from a linked device) keep this one: put it back in the synced folder; or move to the other, with its recovery code | a new touch / the code |
 | `settings` | how long a touch lasts (0, 60 or 300 s); how long SpatiKey stays open (default 300 s) | session |
 
-From another device, `recovery_new`, `forget_device`, `holder_approve`, `holder_refuse` and a change
-of `settings` are refused: they are done on the holder itself ("What a paired device may do", below).
+From another device, `recovery_new`, `forget_device`, `holder_approve`, `holder_refuse`, `vault_keep`,
+`vault_move` and a change of `settings` are refused: they are done on the holder itself ("What a paired device may do", below).
 
 **A touch, and how long it lasts.** By default every use asks. The setting lets one touch cover
 what follows within 60 or 300 seconds, by keeping the evaluated `LAContext` alive that long. An
@@ -838,3 +843,74 @@ be opened. The owner: **"raise the limit"**.
 older holder is sent none: a vault that large opens on a device only when both ends have this, as it
 opened on neither before. Smaller answers are as they were. On one machine the window and the service
 are of one build.
+
+## 2026-12-28: each holder keeps its own vault
+
+Two Macs each set SpatiKey up, and were linked afterwards. `vault.json` is one file, the newest
+winning, so the newer vault's took the older's place on both: the first Mac said it was not set up,
+refused its own recovery code, and its entries no longer opened. The fix proposed was that each holder
+keep its own copy of the vault's header and recovery record and refuse to change vault without asking;
+the owner: **"yes, i follow your fix"**.
+
+**A holder goes by its own copy** (`local/spatikey/own-vault.json`, `crates/spatikey-core/src/vault/own.rs`):
+the header, the recovery record, and the public keys of the vault's holders as it last knew them. It is
+written when the vault is set up here, when this device joins one (added by a holder, or by the
+recovery code), when the recovery code changes -- here, or on another holder, which is noticed at the
+next unlock -- and the first time a build with this starts over a vault it holds, asking nobody. It
+counts while this device's half (`touch-id.json`) is of the same vault.
+
+**When the synced `vault.json` names another vault, nothing changes.** The holder goes on opening its
+own: its entries, its recovery code, what is open, what is saved, for its own programs and for the
+devices that ask it. The other vault's entries are left alone, unreadable here, and never deleted; and
+neither `vault.json` nor `recovery.json`, the other's now, is written. It says so: `status` answers
+`other_vault` -- the code `another_vault`, words, the vault's id, the device it was set up on and when --
+and SpatiKey's window says it on the locked screen ("Choose a vault") and first in its settings. Two
+things can be done, both only on that holder itself, and nothing is done until one is chosen:
+
+* **Keep this vault** (`vault_keep`, with a new touch): this holder's recovery record and header are put
+  back in the synced folder, newer than what is there, and so travel to every linked device. The other
+  vault's holder is then asked the same in its turn.
+* **Move to the other** (`vault_move`, with *that* vault's recovery code): this device joins it as any
+  device joins a vault with a code, and opens its own no more. What was open is closed.
+
+Neither deletes an entry, and neither carries one over. What is only in the vault that is left stays in
+the folder, sealed; the header and recovery record that open it with its own code are set aside in this
+device's folder (`left-vault-<id>.json`). There is no button that opens such a vault again: putting the
+two parts back by hand as `vault.json` and `recovery.json` does. Broken off in the middle, a keep is
+asked again and a move is finished at the next start.
+
+**Two vaults' files in one folder.** The files' format is unchanged, and two of them do not say whose
+they are; both could have undone the above, and are told apart by what the holder knows:
+
+* A change of keys (`chain/`) that follows from the vault's *first* key reads the same for both vaults:
+  a holder took the other's for one it had been left out of, and let its own half go. One of this
+  vault's has a wrap for a holder this device knew, since whoever makes one keeps itself in it.
+* `recovery.json` names no vault. It is taken over into the holder's copy only when it is this vault's
+  for certain: it names a change of keys only this vault has, or the folder names this vault and holds
+  no record of another's holder (`devices/` is sent before it). Where that cannot be told -- a new code
+  was made on this vault's *other* holder while another vault's holder has its record in the folder --
+  this device's copy stands, either code opens the vault here, and removing a holder makes a new
+  recovery code, said beforehand, rather than carry the wrong one over.
+
+The devices that open SpatiKey are listed, and can be removed, only as this vault's: a record sealed
+under none of its keys is the other vault's.
+
+**Devices that hold nothing** (the Deck, the Beam Pro) are as they were: they ask a holder, and are
+answered from the vault that holder holds. They show nothing of the other vault. Paired with holders of
+both, they are answered by whichever answers, from its own.
+
+**An older build beside a newer one.** An older holder follows the newer `vault.json`, as before: one
+that held the vault now replaced says it is not set up and asks for the recovery code of the vault that
+is there. So keeping a vault here makes an older build that held the other ask for this one's code, and
+until both are updated the choice is best made on the one that is. What a holder lost *before* it had
+this build does not come back with it: the folder names the other vault already, and there is no copy.
+If "Move to the other" refuses a code that is right, `recovery.json` in the folder is not that vault's
+(this one's code was changed after the other was set up): a new recovery code made on that vault's own
+device puts its record there.
+
+Checked on deepmagpie, with software holders: `tests/holders.rs` (two vaults set up through the service,
+each with its own copy of the folder, met as the synchroniser meets them; both choices; stopped in the
+middle of each; the first start over a vault from before, with the link going after each file in turn;
+the other vault's keys changed, and this one's while the question stands), `vault/own_tests.rs`, and the
+window in the snapshot room, on made-up vaults (`--demo=two-vaults`) and over two set up by
+`examples/soft-service`. **Not checked:** a real Touch ID, two real devices with the real synchroniser.

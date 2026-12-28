@@ -52,6 +52,10 @@ pub enum Asked {
     Approve,
     /// Turning its request down.
     TurnDown,
+    /// Another vault has arrived: this one put back.
+    KeepVault,
+    /// The same: moved to the other.
+    MoveVault,
 }
 
 impl Asked {
@@ -83,7 +87,9 @@ impl Asked {
             | Asked::Find
             | Asked::PairWith(_)
             | Asked::PairConfirm(_)
-            | Asked::HolderRequest => false,
+            | Asked::HolderRequest
+            | Asked::KeepVault
+            | Asked::MoveVault => false,
         }
     }
 }
@@ -222,6 +228,8 @@ pub fn op(request: &Request) -> &'static str {
         Request::HolderRequest { .. } => "holder_request",
         Request::HolderApprove { .. } => "holder_approve",
         Request::HolderRefuse { .. } => "holder_refuse",
+        Request::VaultKeep { .. } => "vault_keep",
+        Request::VaultMove { .. } => "vault_move",
     }
 }
 

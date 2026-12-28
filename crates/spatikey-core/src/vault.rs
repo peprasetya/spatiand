@@ -3,7 +3,8 @@
 //! Everything under `apps/spatikey` is synced to every linked Spatiand, deepmagpie included, so
 //! nothing there is readable or alterable without the vault key: each entry is sealed with
 //! ChaCha20-Poly1305 under a key derived from it, bound by its associated data to its own name
-//! and its own vault. What is this Mac's alone (its Touch ID half) is in `local/spatikey`.
+//! and its own vault. What is this Mac's alone -- its Touch ID half, its own copy of which vault it
+//! holds (`own`) -- is in `local/spatikey`.
 
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -21,6 +22,7 @@ use zeroize::Zeroizing;
 use crate::b64;
 use crate::entry::{Entry, Summary};
 
+mod own;
 mod rekey;
 pub use rekey::{Follow, Half, RecoveryPlan, Rekey, RekeyHolder, Rekeyed, Successor, REKEYED, RIVALS};
 pub(crate) use rekey::Ring;
@@ -166,6 +168,9 @@ pub struct Vault {
     shared: PathBuf,
     local: PathBuf,
     header: Header,
+    /// The public keys of the vault's holders as this device knew them, from its own copy; empty where
+    /// it keeps none ([`own`]).
+    known: Vec<String>,
 }
 
 impl Vault {
@@ -203,24 +208,24 @@ impl Vault {
         let bytes = serde_json::to_vec(&header).map_err(|e| e.to_string())?;
         write_synced(&shared.join("vault.json"), &bytes).map_err(|e| format!("could not write vault.json: {e}"))?;
         log::info!("spatikey: made vault {}", header.id);
-        Ok(Vault { shared: shared.to_path_buf(), local: local.to_path_buf(), header })
+        Ok(Vault { shared: shared.to_path_buf(), local: local.to_path_buf(), header, known: Vec::new() })
     }
 
+    /// The vault there is in `shared` -- or, on a holder, the one it holds, by its own copy, whatever
+    /// `shared` names now ([`Vault::other`]).
     pub fn open(shared: &Path, local: &Path) -> Result<Vault, String> {
-        let path = shared.join("vault.json");
-        let bytes = std::fs::read(&path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "there is no vault".to_string(),
-            _ => format!("{}: {e}", path.display()),
-        })?;
-        let header: Header =
-            serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a vault's: {e}", path.display()))?;
-        if header.v != 1 {
-            return Err(format!("a vault of version {}; this SpatiKey reads version 1", header.v));
+        let mut vault = Vault::open_shared(shared, local)?;
+        if let Some(own) = own::read(local) {
+            vault.header = own.header;
+            vault.known = own.holders;
         }
-        if !is_hex(&header.id, 16) {
-            return Err(format!("{} names its vault with something other than 16 hex digits", path.display()));
-        }
-        Ok(Vault { shared: shared.to_path_buf(), local: local.to_path_buf(), header })
+        Ok(vault)
+    }
+
+    /// The vault `shared` names, whichever this device holds.
+    pub fn open_shared(shared: &Path, local: &Path) -> Result<Vault, String> {
+        let header = read_header(shared)?;
+        Ok(Vault { shared: shared.to_path_buf(), local: local.to_path_buf(), header, known: Vec::new() })
     }
 
     pub fn header(&self) -> &Header {
@@ -236,12 +241,13 @@ impl Vault {
         self.generation_of(key).is_some()
     }
 
-    /// Every live entry, decrypted. One that does not open (damaged, altered, another vault's)
-    /// is skipped and logged by its id only. One sealed under a key newer than `key` is not
+    /// Every live entry, decrypted. Those that do not open (damaged, altered, another vault's)
+    /// are skipped, their number logged, and in the log's detail their ids only. One sealed under a key newer than `key` is not
     /// skipped: the whole asking fails with [`REKEYED`], for the vault to be opened again.
     pub fn entries(&self, key: &VaultKey) -> Result<Vec<Entry>, String> {
         let keys = self.ring(key)?;
         let mut found: Vec<Entry> = Vec::new();
+        let mut shut = 0;
         for id in self.entry_ids()? {
             match self.open_file(&keys, &id) {
                 Ok(entry) if entry.deleted => {}
@@ -250,8 +256,14 @@ impl Vault {
                     found.iter_mut().for_each(Entry::wipe);
                     return Err(e);
                 }
-                Err(e) => log::warn!("spatikey: entry {id} does not open ({e}); left out"),
+                Err(e) => {
+                    shut += 1;
+                    log::debug!("spatikey: entry {id} does not open ({e}); left out");
+                }
             }
+        }
+        if shut > 0 {
+            log::warn!("spatikey: {shut} entries do not open with vault {}'s keys (another vault's, or damaged); left out", self.header.id);
         }
         found.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
         Ok(found)
@@ -493,13 +505,24 @@ impl Vault {
         // Version 2: wrapped to a key of the code's own, so that a new vault key can be wrapped
         // to the same code by a holder that does not know it.
         let record = crate::recovery::wrap_to_code(key, &code, self.id(), &generation, cost)?;
+        // While the synced folder names another vault, `recovery.json` is that one's: this one's is
+        // kept here, and goes there if the person puts this vault back.
+        if self.other().is_some() {
+            self.set_own(Some(record))?;
+            return Ok(code);
+        }
         write_json(&self.shared.join("recovery.json"), &record)?;
+        if self.touch_id().is_some() {
+            if let Err(e) = self.set_own(Some(record)) {
+                log::warn!("spatikey: this device's own copy of its vault could not be written: {e}");
+            }
+        }
         Ok(code)
     }
 
     /// The vault key -- the newest, where the keys were changed -- from the recovery code.
     pub fn recover(&self, code: &str) -> Result<VaultKey, String> {
-        self.recover_newest(code)
+        self.recover_newest(code).map(|(key, _)| key)
     }
 
     fn entry_path(&self, id: &str) -> PathBuf {
@@ -532,6 +555,23 @@ impl Vault {
         })?;
         self.open_in_ring(keys, id, &bytes)
     }
+}
+
+/// `vault.json`, read.
+fn read_header(shared: &Path) -> Result<Header, String> {
+    let path = shared.join("vault.json");
+    let bytes = std::fs::read(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "there is no vault".to_string(),
+        _ => format!("{}: {e}", path.display()),
+    })?;
+    let header: Header = serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a vault's: {e}", path.display()))?;
+    if header.v != 1 {
+        return Err(format!("a vault of version {}; this SpatiKey reads version 1", header.v));
+    }
+    if !is_hex(&header.id, 16) {
+        return Err(format!("{} names its vault with something other than 16 hex digits", path.display()));
+    }
+    Ok(header)
 }
 
 /// One vault key's entry key, ready to seal and open with, the vault it is for, which of the

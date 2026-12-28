@@ -11,6 +11,8 @@
 //! --demo=new-mac    a Mac the vault has reached, whose Touch ID has no key to it yet
 //! --demo=fingers    a Mac whose enrolled fingers changed since its key was made
 //! --demo=away       no service at all: Spatiand is not running
+//! --demo=two-vaults a Mac that holds its vault while another's has arrived from a linked one (its
+//!                   recovery code is the one below, `FIRST_CODE`)
 //! ```
 
 use std::time::Duration;
@@ -19,7 +21,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use spatikey_core::entry::{Entry, Kind, Passkey, Totp};
 use spatikey_core::wire::{
-    Approver, Asking, Code, Device, DevicesAnswer, FindAnswer, ForgetAnswer, Found, GetAnswer, Holder, IdAnswer, ListAnswer, OpenAnswer, PairAnswer, Refusal,
+    Approver, Asking, Code, Device, DevicesAnswer, FindAnswer, ForgetAnswer, Found, GetAnswer, Holder, IdAnswer, ListAnswer, OpenAnswer, OtherVault, PairAnswer, Refusal,
     Request, SettingsAnswer, SetupAnswer, StatusAnswer, TargetAnswer, TotpAnswer,
 };
 
@@ -64,6 +66,8 @@ pub struct Fake {
     phone_added: bool,
     /// (A new Mac) it asked to be added.
     requested: bool,
+    /// Another vault has arrived, until one of the two is chosen.
+    other: bool,
 }
 
 impl Fake {
@@ -87,11 +91,12 @@ impl Fake {
             phone_asking: matches!(scenario, "" | "mac"),
             phone_added: false,
             requested: false,
+            other: scenario == "two-vaults",
         };
         if scenario == "setup" {
             fake.entries.clear();
         }
-        if !matches!(scenario, "" | "mac" | "setup" | "deck" | "new-mac" | "fingers" | "away") {
+        if !matches!(scenario, "" | "mac" | "setup" | "deck" | "new-mac" | "fingers" | "away" | "two-vaults") {
             log::warn!("--demo={scenario}: not a demo there is; showing the Mac's");
         }
         fake
@@ -108,6 +113,13 @@ impl Fake {
             holders: if self.vault { self.holders() } else { Vec::new() },
             kind: if self.mac { "mac-touch-id".into() } else { String::new() },
             request_code: if self.requested && !self.touch_here { ASKING_CODE.into() } else { String::new() },
+            other_vault: self.other.then(|| OtherVault {
+                code: Code::AnotherVault,
+                message: String::new(),
+                id: "0123456789abcdef".into(),
+                by: STUDIO.0.into(),
+                created: spatikey_core::now_ms().saturating_sub(2 * 86_400_000),
+            }),
         }
     }
 
@@ -246,7 +258,6 @@ impl Service for Fake {
             }
             Request::Recover { code } => {
                 std::thread::sleep(Duration::from_millis(900));
-                let plain = |c: &str| c.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect::<String>();
                 if plain(&code) != plain(self.code) {
                     return Err(refused(Code::NoMatch, "that is not this vault's recovery code"));
                 }
@@ -301,6 +312,20 @@ impl Service for Fake {
                 self.allowed.retain(|d| d.fp != fp);
                 ok(ForgetAnswer::default())
             }
+            Request::VaultKeep { .. } => {
+                self.touch()?;
+                self.other = false;
+                ok(json!({}))
+            }
+            Request::VaultMove { code, .. } => {
+                if plain(&code) != plain(FIRST_CODE) {
+                    return Err(refused(Code::NoMatch, "that is not this vault's recovery code"));
+                }
+                self.touch()?;
+                self.other = false;
+                self.session = None;
+                ok(json!({}))
+            }
             Request::RecoverySaved { .. } => ok(json!({})),
             Request::Settings { session, set } => {
                 self.session(&session)?;
@@ -338,6 +363,11 @@ impl Service for Fake {
             _ => Err(refused(Code::NotHere, "not in the demo")),
         }
     }
+}
+
+/// A recovery code as it is compared: its letters and digits, in capitals.
+fn plain(code: &str) -> String {
+    code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
 }
 
 fn ok(answer: impl Serialize) -> Result<Value, Trouble> {
