@@ -950,15 +950,22 @@ impl Desk {
                 });
             }
             Some(Gesture::Reshaping { index, handle, .. }) => {
-                let (i, handle) = (*index, *handle);
+                let (i, held) = (*index, handle);
+                let handle = *held;
                 self.markup.adjust(|marks| {
                     if let Some(note) = marks.notes.get_mut(i) {
+                        let across = note.shape.across_from(handle);
                         let to = match (&note.shape, handle) {
                             (Shape::Arrow { from, .. }, Handle::To) if even => snapped(*from, at),
                             (Shape::Arrow { to, .. }, Handle::From) if even => snapped(*to, at),
                             _ => at,
                         };
                         note.shape = note.shape.with_handle(handle, to, even);
+                        // Taken past the corner across from it the shape turns over, and the hand
+                        // has another of its corners: the one across from where that one still is.
+                        if let Some(across) = across {
+                            *held = note.shape.corner_across_from(across).unwrap_or(handle);
+                        }
                     }
                 });
             }
@@ -1743,6 +1750,38 @@ mod tests {
         desk.undo();
         assert_eq!(desk.markup.marks().notes.len(), 1);
         assert!(desk.words_for_speech().starts_with("Markup is on, with the pen tool, in blue 2, thick."), "{}", desk.words_for_speech());
+    }
+
+    /// A box's corner taken past the one across from it, a little at a time as a hand does: that
+    /// one stays, and the box turns over. (It shrank to the last of the hand's steps instead.)
+    #[test]
+    fn a_corner_dragged_past_the_one_across_from_it_turns_the_box_over() {
+        for (tool, shift) in [(Tool::Box, false), (Tool::Circle, false), (Tool::Box, true)] {
+            let mut desk = picture();
+            desk.choose(tool);
+            drag(&mut desk, &[(500.0, 500.0), (600.0, 560.0), (700.0, 600.0)]);
+            // On the page, half the window's scale: (800, 600) to (1200, 800).
+            assert_eq!(desk.markup.marks().notes[0].shape.bounds(), Area::new(800.0, 600.0, 1200.0, 800.0));
+            // Its foot's right corner, up and left past its top left, and back over to the right.
+            at(&mut desk, 700.0, 600.0);
+            desk.input(&Input::Press { pressed: true, modifiers: Modifiers { shift, ..Default::default() } }, &PLACED);
+            for (to, plain) in [((400.0, 420.0), Area::new(600.0, 440.0, 800.0, 600.0)), ((560.0, 450.0), Area::new(800.0, 500.0, 920.0, 600.0))] {
+                let from = desk.pointer;
+                for step in 1..=40 {
+                    let t = step as f32 / 40.0;
+                    at(&mut desk, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                }
+                let now = desk.markup.marks().notes[0].shape.bounds();
+                assert!(now.corners().contains(&(800.0, 600.0)), "{tool:?}: the corner across stays: {now:?}");
+                if !shift {
+                    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+                    assert!(near(now.x0, plain.x0) && near(now.y0, plain.y0) && near(now.x1, plain.x1) && near(now.y1, plain.y1), "{tool:?}: {now:?}");
+                }
+            }
+            press(&mut desk, false);
+            desk.undo();
+            assert_eq!(desk.markup.marks().notes[0].shape.bounds(), Area::new(800.0, 600.0, 1200.0, 800.0), "one step");
+        }
     }
 
     #[test]

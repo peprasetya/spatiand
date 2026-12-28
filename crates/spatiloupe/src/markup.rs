@@ -591,6 +591,22 @@ impl Shape {
         }
     }
 
+    /// The corner across from the corner `handle` is, which stays where it is as that one is moved.
+    pub fn across_from(&self, handle: Handle) -> Option<Point> {
+        match (self, handle) {
+            (Shape::Box(a) | Shape::Oval(a), Handle::Corner(i)) => Some(a.corners()[(i as usize + 2) % 4]),
+            _ => None,
+        }
+    }
+
+    /// The corner across from `still`, one of its corners, or the nearest to it.
+    pub fn corner_across_from(&self, still: Point) -> Option<Handle> {
+        let (Shape::Box(a) | Shape::Oval(a)) = self else { return None };
+        let c = a.corners();
+        let far = |i: usize| (c[(i + 2) % 4].0 - still.0).hypot(c[(i + 2) % 4].1 - still.1);
+        (0..4).min_by(|&i, &j| far(i).total_cmp(&far(j))).map(|i| Handle::Corner(i as u8))
+    }
+
     /// The shape with `handle` taken to `to`; `even` keeps a box square and an oval round, the
     /// corner across from the handle staying where it is.
     pub fn with_handle(&self, handle: Handle, to: Point, even: bool) -> Shape {
