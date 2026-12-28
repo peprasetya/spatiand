@@ -89,11 +89,18 @@ final class PairingUI {
         waiting = nil
     }
 
+    /// **Shown from the run loop, not from inside a block of the main queue**, which is where what a
+    /// host or a device says arrives: that queue runs one block at a time, so with the alert up
+    /// nothing more was heard of either -- a device just paired with this Mac was not greeted
+    /// until somebody pressed OK here.
     static func alert(_ title: String, _ text: String) {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = text
-        alert.runModal()
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = text
+            alert.runModal()
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 }
