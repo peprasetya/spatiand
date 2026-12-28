@@ -435,21 +435,29 @@ mod tests {
         let mut player = Player::over(Some(client.clone()));
         let hears = |player: &mut Player, slot, made: &PipeWire, from: &str, to: &str, level: i16| {
             player.feed(slot, &[level; 2 * ms(10)], 2);
-            for ear in ["FL", "FR"] {
-                made.join(&format!("{from}:output_{ear}"), &format!("{to}:playback_{ear}"));
-            }
+            // The stream it had before goes by the same name, and is ended by the connection's own thread, some time after
+            // it is let go of: joined once, it may be that one, and the new one is never heard. So it is joined until it
+            // is heard, as a session manager joins whatever stream comes.
+            let join = || for ear in ["FL", "FR"] {
+                let _ = made.run("pw-link").args([format!("{from}:output_{ear}"), format!("{to}:playback_{ear}")]).status().expect("pw-link");
+            };
             let (_, heard, _) = sinks.iter().find(|(name, ..)| name == to).expect("one of them");
             lock(heard).clear();
             let end = Instant::now() + LONG;
             let level = f32::from(level) / 32768.0;
             while !lock(heard).contains(&level) {
                 assert!(Instant::now() < end, "{from} is not heard at {to}");
+                join();
                 player.feed(slot, &[(level * 32768.0) as i16; 2 * ms(10)], 2);
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(!lock(heard).contains(&(9000.0 / 32768.0)), "what has passed is heard at {to}");
         };
         hears(&mut player, Some(7), &made, "spatiand.remote", &sink_name(7), 1000);
+        // As the connection's thread may be late with that, and now is.
+        let late = |state| if state == State::There { std::thread::sleep(Duration::from_millis(300)) };
+        let _late = client.plays(&Wish { name: "late", properties: &[("node.name", "late")], rate: RATE as u32, positions: &positions(Layout::Stereo) }, |out: &mut [f32]| out.fill(0.0), late);
+        std::thread::sleep(Duration::from_millis(100));
         hears(&mut player, None, &made, "spatiand.remote", "glasses", 2000);
         RECORDING.store(1, Ordering::Relaxed);
         hears(&mut player, None, &made, "spatiand.remote.surround", SURROUND_SINK, 3000);

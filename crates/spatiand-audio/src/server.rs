@@ -1120,7 +1120,8 @@ mod tests {
         for unlinked in [true, false] {
             let app = client.plays(&Wish { name: "app", properties: &properties, rate: 48_000, positions: &positions(Layout::Stereo) }, |out: &mut [f32]| out.fill(0.5), |_| {});
             let ears = ["FL", "FR"].map(|ear| (format!("app:output_{ear}"), format!("spatiand.window.7:playback_{ear}")));
-            ears.iter().for_each(|(from, to)| made.join(from, to));
+            // Again and again, as the one before it goes by the same name and may be there still.
+            let join = || ears.iter().for_each(|(from, to)| _ = made.run("pw-link").args([from, to]).status().expect("pw-link"));
             let until = |what: &str, is: &dyn Fn(Status) -> bool| {
                 let end = std::time::Instant::now() + LONG;
                 while !is(engine.status(7).expect("it has a sink")) {
@@ -1128,7 +1129,10 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
             };
-            until("heard", &|now| now.peak == 0.5 && now.sounding == Some(Layout::Stereo));
+            until("heard", &|now| {
+                join();
+                now.peak == 0.5 && now.sounding == Some(Layout::Stereo)
+            });
             // As one that is paused is, and one that has ended.
             if unlinked {
                 ears.iter().for_each(|(from, to)| assert!(made.run("pw-link").args(["-d", from, to]).status().unwrap().success()));
