@@ -218,6 +218,16 @@ fn iso_neutral(block: &[u8]) -> Option<[f32; 3]> {
     Some([one(0), one(1), one(2)])
 }
 
+/// Whether `jpeg`, a second image in a JPEG, is itself an HDR gain map, of any kind: by what its
+/// own XMP or its ISO 21496-1 block says it is.
+pub fn is_one(jpeg: &[u8]) -> bool {
+    segments(jpeg).into_iter().any(|(m, r)| {
+        let body = &jpeg[r];
+        let said = |what: &[u8]| body.windows(what.len()).any(|w| w == what);
+        m == 0xE2 && body.starts_with(ISO) || m == 0xE1 && body.starts_with(XMP) && (said(HDRGM.as_bytes()) || said(b"hdrgainmap"))
+    })
+}
+
 /// What `bytes`, a JPEG, holds of a gain map.
 pub fn find(bytes: &[u8]) -> Found {
     let primary = segments(bytes);
@@ -495,8 +505,14 @@ pub(crate) mod tests {
     /// The same, or (`apple`) with Apple's own gain map before ISO 21496-1: its XMP naming it an
     /// auxiliary image, its meaning in the maker notes, no `hdrgm` and no ISO block.
     pub fn made(w: u32, h: u32, exif: Option<Vec<u8>>, apple: bool) -> Vec<u8> {
+        with_map_of(w, h, exif, apple, 4)
+    }
+
+    /// The same, its gain map one of `share` the picture's size each way: 1, as large as it, as
+    /// some that write Ultra HDR make it.
+    pub fn with_map_of(w: u32, h: u32, exif: Option<Vec<u8>>, apple: bool, share: u32) -> Vec<u8> {
         let picture = image::RgbImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgb([200, 200, 200]) } else { image::Rgb([90, 90, 90]) });
-        let (gw, gh) = (w / 4, h / 4);
+        let (gw, gh) = (w / share, h / share);
         let map = image::GrayImage::from_fn(gw, gh, |x, _| image::Luma([(40 + x * 200 / gw.max(1)) as u8]));
         let mut gain = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut gain, 100).write_image(map.as_raw(), gw, gh, image::ExtendedColorType::L8).unwrap();
@@ -589,6 +605,17 @@ pub(crate) mod tests {
         let mut broken = file.clone();
         broken[mpf_at.start..mpf_at.start + 4].copy_from_slice(b"XYZ\0");
         assert!(matches!(find(&broken), Found::Lost(_)));
+    }
+
+    #[test]
+    fn a_gain_map_as_large_as_its_picture_is_not_the_right_eye() {
+        for (apple, hdr) in [(false, true), (true, false)] {
+            let file = with_map_of(64, 48, None, apple, 1);
+            let (second, _) = crate::stereo::mpo_second(&file).expect("a second image");
+            assert!(is_one(second));
+            let picture = crate::picture::read_bytes(std::path::Path::new("PXL_1.jpg"), &file, 256).unwrap();
+            assert_eq!((picture.eyes, picture.right.is_none(), picture.saves.hdr), (crate::stereo::Eyes::Mono, true, Some(hdr)));
+        }
     }
 
     /// A camera's account saying only to turn the picture a quarter clockwise (6).

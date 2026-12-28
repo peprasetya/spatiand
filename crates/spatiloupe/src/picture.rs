@@ -396,7 +396,8 @@ fn read_bytes_as(path: &Path, bytes: &[u8], largest: u32, may_move: bool) -> Res
     }
     // A second image after the first: a stereo camera's MPO, and some phones' JPEGs.
     if matches!(kind.as_str(), "mpo" | "jpg" | "jpeg") {
-        if let Some((second, what)) = stereo::mpo_second(bytes) {
+        // (Not an HDR layer, whatever its size: some write it as large as the picture.)
+        if let Some((second, what)) = stereo::mpo_second(bytes).filter(|(second, _)| !crate::gainmap::is_one(second)) {
             let size = ImageReader::with_format(Cursor::new(second), image::ImageFormat::Jpeg).into_dimensions().ok();
             if size.is_some_and(|size| other_eye(what, size, picture.original)) {
                 if let Ok(right) = image::load_from_memory_with_format(second, image::ImageFormat::Jpeg) {
