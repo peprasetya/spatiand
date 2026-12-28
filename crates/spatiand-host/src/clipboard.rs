@@ -134,7 +134,9 @@ impl Clipboard {
         let mime_types = clipboard::offered(mime_types);
         self.mine = Some(Mine::X11(mime_types.clone()));
         self.theirs = None;
-        let fetch = match (clipboard::best_text(&mime_types), xwm) {
+        // A password copied in a password manager is announced without its text, which is not
+        // read here either: only a paste fetches it.
+        let fetch = match (text_to_carry(&mime_types), xwm) {
             (Some(mime), Some(xwm)) => read_from_x11(xwm, &mime, loop_handle),
             _ => None,
         };
@@ -171,11 +173,8 @@ impl Clipboard {
                     held.text.as_ref().map_or("fetched on paste".into(), |t| format!("{} characters carried", t.chars().count()))
                 );
                 let _ = told.send(held.clone());
-                let _ = out.send(ToSession::Control(HostMessage::Clipboard(Wire::Offer {
-                    mime_types: held.mime_types,
-                    text: held.text,
-                    bytes: held.bytes,
-                })));
+                // `offer` is the one place an announcement is made: it leaves a password's text out.
+                let _ = out.send(ToSession::Control(HostMessage::Clipboard(held.offer())));
             })
             .ok();
     }
@@ -377,8 +376,8 @@ impl Clipboard {
     /// finished, and give up on pastes nobody answered.
     pub fn pump(&mut self, seat: &smithay::input::Seat<Host>, out: &UnboundedSender<ToSession>) {
         if let Some(mime_types) = self.pending.take() {
-            let fetch = clipboard::best_text(&mime_types)
-                .and_then(|mime| read_from_wayland(seat, &mime));
+            // Not a password's, as in `copied_here_by_x11`.
+            let fetch = text_to_carry(&mime_types).and_then(|mime| read_from_wayland(seat, &mime));
             self.announce(mime_types, fetch, out);
         }
         if let Some((_, notes)) = &self.notes {
@@ -416,6 +415,13 @@ impl Clipboard {
         self.announced = None;
         self.waiting.clear();
     }
+}
+
+/// The form of a copy made here whose text is read at once, to go with the announcement: none for
+/// a password copied in a password manager ([`clipboard::is_password`]), which is read only when
+/// something pastes it, so that it is neither sent to every linked device nor counted in the log.
+fn text_to_carry(mime_types: &[String]) -> Option<String> {
+    clipboard::best_text(mime_types).filter(|_| !clipboard::is_password(mime_types))
 }
 
 /// Claim the X11 clipboard on an application's behalf, so X11 clients can paste what a Wayland
@@ -595,6 +601,35 @@ mod tests {
         board.arrived("image/png", b"bytes".to_vec());
         for read in pipes {
             assert_eq!(pasted(read), b"bytes");
+        }
+    }
+
+    #[test]
+    fn a_password_copied_here_is_announced_without_its_text_which_is_not_read() {
+        let plain = vec!["text/plain;charset=utf-8".to_string()];
+        let password = vec!["text/plain;charset=utf-8".to_string(), clipboard::PASSWORD_HINT.to_string()];
+        assert!(text_to_carry(&plain).is_some(), "any other text is read to go with the announcement");
+        assert_eq!(text_to_carry(&password), None, "a password's is not read");
+        // And if it were read all the same, it would not be sent.
+        let mut board = Clipboard::new();
+        let (out, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (text, fetch) = std::sync::mpsc::channel();
+        text.send(b"hunter2".to_vec()).unwrap();
+        board.announce(password.clone(), Some(fetch), &out);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let said = loop {
+            match sent.try_recv() {
+                Ok(ToSession::Control(HostMessage::Clipboard(said))) => break said,
+                _ if std::time::Instant::now() > until => panic!("nothing was announced"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        match said {
+            Wire::Offer { mime_types, text, bytes } => {
+                assert_eq!(mime_types, password, "it is announced as any copy, with what marks it");
+                assert_eq!((text, bytes), (None, 0), "without its text, and without its length");
+            }
+            other => panic!("not an announcement: {other:?}"),
         }
     }
 
