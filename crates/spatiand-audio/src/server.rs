@@ -23,7 +23,7 @@
 //! A window's audio arrives when its app produces some; the glasses ask for audio when the
 //! sound card's clock says so. Two callbacks, two schedules, neither allowed to wait for the
 //! other. [`crate::ring`] sits between them and absorbs the difference, at a cost of one
-//! buffer's worth of delay.
+//! buffer's worth of delay; and no more than that is ever in hand for long ([`crate::cushion`]).
 //!
 //! ## What runs where
 //!
@@ -53,6 +53,7 @@ use spatiand_pipewire::{position, Client, Fills, Options, Pieces, State, Stream,
 
 pub use crate::head::Head;
 pub use crate::player::Player;
+use crate::cushion::{Cushion, FROM_HERE_MS};
 use crate::player::{beside, play_beside, RECORDING};
 use crate::render::{Binaural, Directness};
 use crate::ring::Ring;
@@ -477,6 +478,9 @@ struct SlotState {
     /// Bumped every time the app hands over audio, so the output side can tell a window whose
     /// app has gone quiet from one whose sound is not arriving fast enough.
     fed: AtomicU32,
+    /// How many frames of it that last was.
+    cycle: AtomicU32,
+    rate: usize,
     /// Whether PipeWire has handed over any sound of its app yet, with anything here to render it or nothing.
     #[cfg(test)]
     given: AtomicBool,
@@ -486,7 +490,7 @@ struct SlotState {
 }
 
 impl SlotState {
-    fn new(directness: Directness) -> SlotState {
+    fn new(directness: Directness, rate: u32) -> SlotState {
         SlotState {
             queue: Ring::new(QUEUE_FRAMES * 2),
             aim: Mutex::new(Left { new: false, this: (Vec::new(), 0.0) }),
@@ -502,6 +506,8 @@ impl SlotState {
             starved: AtomicU32::new(0),
             starved_said: AtomicU32::new(0),
             fed: AtomicU32::new(0),
+            cycle: AtomicU32::new(0),
+            rate: rate as usize,
             #[cfg(test)]
             given: AtomicBool::new(false),
             bed: Mutex::new(None),
@@ -534,6 +540,15 @@ impl SlotState {
         let directness = lock(&self.directness).this;
         let render = Binaural::new(layout, Box::new(head), directness, rate);
         *lock(&self.render) = Left { new: true, this: Some(render) };
+    }
+
+    /// More of its sound is to be heard, as it was rendered in one go.
+    fn is_given(&self, sound: &[f32]) {
+        self.fed.fetch_add(1, Ordering::Relaxed);
+        self.cycle.store(sound.len() as u32 / 2, Ordering::Relaxed);
+        if self.queue.write(sound) > 0 {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn status(&self) -> Status {
@@ -683,7 +698,7 @@ impl Engine {
         if kept.nodes.contains_key(&slot) {
             return;
         }
-        let state = Arc::new(SlotState::new(kept.directness));
+        let state = Arc::new(SlotState::new(kept.directness, self.rate));
         // Before anything plays into it, or the beginning of that would be lost.
         self.head.renders(&state, width.layout());
         let node = kept.nodes.entry(slot).or_insert(Node {
@@ -860,10 +875,7 @@ impl Renders {
                 render.render_bed(input, output);
                 bed.write(output);
             }
-            state.fed.fetch_add(1, Ordering::Relaxed);
-            if state.queue.write(output) > 0 {
-                state.dropped.fetch_add(1, Ordering::Relaxed);
-            }
+            state.is_given(output);
         }
         state.peak.store(render.peak().to_bits(), Ordering::Relaxed);
         state.sounding.store(render.sounding_layout().map(layout_code).unwrap_or(0), Ordering::Relaxed);
@@ -932,21 +944,38 @@ fn open_sink(client: &Client, slot: Slot, rate: u32, head: Arc<TheHead>, width: 
 fn open_out(client: &Client, slot: Slot, rate: u32, state: Arc<SlotState>) -> Stream {
     let name = format!("{}.out", sink_name(slot));
     let properties = [("media.role", "Music"), ("node.name", name.as_str()), ("node.description", "Spatiand window, placed")];
-    // The value of `SlotState::fed` at the last output cycle, so this one can tell whether
-    // the app has produced anything since. A queue that runs dry while nothing is being put
-    // into it is a silent window, not a fault.
-    let mut last_fed = 0;
-    let fill = move |out: &mut [f32]| {
+    client.plays(&Wish { name: &name, properties: &properties, rate, positions: &positions(Layout::Stereo) }, Placed { state, last_fed: 0 }, failed(name.clone()))
+}
+
+/// What the output is given of a window's sound.
+struct Placed {
+    state: Arc<SlotState>,
+    /// The value of `SlotState::fed` at the last output cycle, so this one can tell whether
+    /// the app has produced anything since. A queue that runs dry while nothing is being put
+    /// into it is a silent window, not a fault.
+    last_fed: u32,
+}
+
+impl Fills<f32> for Placed {
+    fn fill(&mut self, out: &mut [f32]) {
+        let state = &self.state;
+        // The two sides may be run by two sound cards, and an output may stand still: the application's by the
+        // microphone's card, say, and the output by the glasses'. What gathers here by that would put the sound off
+        // for as long as it plays.
+        let (here, asked) = (state.queue.available() / 2, out.len() / 2);
+        let at_a_time = asked.max(state.cycle.load(Ordering::Relaxed) as usize);
+        let cushion = Cushion::of(FROM_HERE_MS, state.rate);
+        let too_old = Cushion { ahead: cushion.ahead.max(at_a_time), most: cushion.most + 2 * at_a_time }.too_old(here);
+        state.queue.skip(too_old * 2);
         // Short reads come back as silence rather than as a stall: making the
         // sound card wait would take out every other window's audio too.
         let short = state.queue.read(out);
         let fed = state.fed.load(Ordering::Relaxed);
-        if short > 0 && fed != last_fed {
+        if short > 0 && fed != self.last_fed {
             state.starved.fetch_add(1, Ordering::Relaxed);
         }
-        last_fed = fed;
-    };
-    client.plays(&Wish { name: &name, properties: &properties, rate, positions: &positions(Layout::Stereo) }, fill, failed(name.clone()))
+        self.last_fed = fed;
+    }
 }
 
 /// The sink every window's surround stream plays into, which hands the mix to `into`.
@@ -1062,6 +1091,70 @@ mod tests {
         assert!(lock(&ears.0).iter().all(|sample| sample.abs() < 1e-3), "muted");
     }
 
+    /// A window's sound, of which each frame says which it is, from one, handed over so many at a time and asked for so
+    /// many at a time, for so many seconds, by a clock that is faster than the output's by so many parts in a million.
+    /// How many frames are left out at a time, and how much later than it came the last of it is heard, at
+    /// the most.
+    fn queued(cycle: usize, asks: usize, faster: usize, seconds: usize, stands: std::ops::Range<usize>) -> (Vec<usize>, usize) {
+        // Counted round, as a sample is exact only so far.
+        const ROUND: usize = 8_000_000;
+        let state = Arc::new(SlotState::new(Directness::PLAIN, 48_000));
+        let mut plays = Placed { state: state.clone(), last_fed: 0 };
+        let (mut sent, mut last, mut jumps, mut latest) = (0usize, 0usize, Vec::new(), 0);
+        let mut out = vec![0.0; asks * 2];
+        for now in (0..seconds * 48_000).step_by(asks) {
+            while sent + cycle <= now + (now as u64 * faster as u64 / 1_000_000) as usize {
+                let sound: Vec<f32> = (sent + 1..=sent + cycle).flat_map(|n| [(n % ROUND + 1) as f32; 2]).collect();
+                state.is_given(&sound);
+                sent += cycle;
+            }
+            if stands.contains(&now) {
+                continue;
+            }
+            plays.fill(&mut out);
+            for frame in out.chunks_exact(2) {
+                assert_eq!(frame[0], frame[1]);
+                if frame[0] != 0.0 {
+                    let on = (frame[0] as usize - 1 + ROUND - last % ROUND) % ROUND;
+                    if on != 1 {
+                        jumps.push(on - 1);
+                    }
+                    last += on;
+                }
+            }
+            latest = latest.max(sent - last);
+        }
+        (jumps, latest)
+    }
+
+    #[test]
+    fn a_windows_sound_is_whole_however_much_is_handed_over_and_asked_for_at_a_time() {
+        for cycle in [64, 256, 480, 1024, 2048, 4096] {
+            for asks in [64, 256, 480, 1024, 2048, 4096] {
+                let (jumps, latest) = queued(cycle, asks, 0, 10, 0..0);
+                assert_eq!(jumps, [], "{cycle} at a time, and {asks}");
+                assert!(latest <= cycle.max(asks) + cycle, "{latest} frames late, {cycle} at a time, and {asks}");
+            }
+        }
+    }
+
+    /// The application's side is run by one sound card and the output's is another, as where the room listens through
+    /// the Deck's microphone and is heard in the glasses.
+    #[test]
+    fn a_windows_sound_does_not_fall_behind_its_picture_for_a_clock_that_is_faster_or_an_output_that_stood_still() {
+        for (cycle, asks) in [(256, 256), (1024, 1024), (1024, 256), (2048, 1024)] {
+            // By a thousandth, for six minutes: as by a ten-thousandth, which such clocks are, in an hour.
+            let (jumps, latest) = queued(cycle, asks, 1000, 360, 0..0);
+            assert!(latest <= 5_760 + 2 * cycle.max(asks), "{} ms late, {cycle} at a time, and {asks}", latest / 48);
+            assert!(jumps.len() <= 6, "cut {} times, {cycle} at a time, and {asks}", jumps.len());
+            // Its output stood still for a third of a second.
+            let (jumps, _) = queued(cycle, asks, 0, 4, 48_000..64_000);
+            assert_eq!(jumps.len(), 1, "{jumps:?}");
+            let left = 16_000 - jumps[0];
+            assert!(left <= 1_440 + 2 * cycle.max(asks), "it is {} ms late from then on, {cycle} at a time, and {asks}", left / 48);
+        }
+    }
+
     /// What a window's first sound, of which the first tenth of a second is loud, comes to: how long after it was first
     /// asked for the first of it is heard, how much of that tenth, and how much of the sound was asked for before
     /// PipeWire handed any of it over, in milliseconds.
@@ -1113,7 +1206,7 @@ mod tests {
 
     #[test]
     fn what_renders_a_sound_anew_is_told_where_it_is_with_its_first_cycle() {
-        let state = Arc::new(SlotState::new(Directness::SPATIAL));
+        let state = Arc::new(SlotState::new(Directness::SPATIAL, 48_000));
         let mut renders = Renders::of(state.clone());
         let stage = crate::stage::Stage { yaw: 90f64.to_radians(), pitch: 0.0, half_width: 14f64.to_radians() };
         *lock(&state.aim) = Left { new: true, this: (crate::stage::place(Layout::Stereo, &stage, glam::DQuat::IDENTITY), 90f64.to_radians()) };
