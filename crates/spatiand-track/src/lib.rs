@@ -15,6 +15,7 @@ pub mod hard_iron;
 pub mod memory;
 pub mod smoothing;
 pub mod tracker;
+pub mod wear;
 
 pub use axis::{AxisMap, CURRENT_VERSION as AXIS_MAP_VERSION};
 pub use hard_iron::{FitState, HardIron};
@@ -23,6 +24,7 @@ pub use calibration::{Phase, PhaseCollector};
 pub use compass::{Ask, CompassState, Unclear};
 pub use smoothing::{Hold, OneEuroFilter, PoseSmoother, Steadiness, Steady, SteadyView};
 pub use tracker::{AnchorShown, Euler, HeadTracker, MagneticStatus, TrackerConfig};
+pub use wear::{Change as WearChange, Off, Wear, LIES_AFTER};
 
 /// How far ahead to predict, in seconds. One frame at 72 Hz — the refresh the glasses run at
 /// in stereo mode.
