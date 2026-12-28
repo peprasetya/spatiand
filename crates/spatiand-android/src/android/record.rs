@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::gles::{ffi, GlesRenderer};
+use spatiand_audio::film::FilmSound;
 use spatiand_audio::ring::Ring;
 
 use super::record_codec::{self as codec, Coded};
@@ -44,8 +45,6 @@ pub const BITS_PER_SECOND: u32 = 40_000_000;
 const RATE: u32 = 48_000;
 /// Two seconds of sound waiting in each track, at most.
 const RING_SECONDS: usize = 2;
-/// How far a track may lag the clock before the gap is written as silence.
-const LAG: Duration = Duration::from_millis(150);
 
 /// Start or stop a recording at the next frame, as the settings' Record row does: for a test,
 /// and for a platform's own way of asking.
@@ -93,15 +92,22 @@ impl Drop for Writing {
     }
 }
 
-/// One sound track: where it comes from, and how much of it has been written.
+/// One sound track.
 struct Sound {
     title: &'static str,
     channels: usize,
-    ring: Arc<Ring>,
-    /// Frames written, which is also the track's clock.
-    frames: u64,
-    /// What was last written was silence for a stretch with nothing in it.
-    silent: bool,
+    kept: FilmSound,
+}
+
+impl Sound {
+    fn of(title: &'static str, channels: usize, ring: Arc<Ring>) -> Sound {
+        Sound { title, channels, kept: FilmSound::of(ring, channels, RATE) }
+    }
+
+    /// Write what has come of it, and the silence before it: see [`FilmSound`].
+    fn goes_on(&mut self, w: &mut super::mkv::Writer, track: usize, now: Duration, ended: bool) -> std::io::Result<()> {
+        self.kept.goes_on(now, ended, |at, samples| w.audio(track, (at as u64 * 1000 / RATE as u64) as i64, samples))
+    }
 }
 
 /// A recording in progress.
@@ -181,18 +187,12 @@ impl Recorder {
         };
         let own = ring(2);
         let sounds = if window.is_some() {
-            vec![Sound { title: "This window's sound (binaural stereo, as heard from where the window is)", channels: 2, ring: own.clone(), frames: 0, silent: false }]
+            vec![Sound::of("This window's sound (binaural stereo, as heard from where the window is)", 2, own.clone())]
         } else {
             vec![
-            Sound { title: "What you heard (binaural stereo, after the HRTF)", channels: 2, ring: heard.clone(), frames: 0, silent: false },
-            Sound {
-                title: "Surround 7.1.4, before the HRTF (FL FR FC LFE BL BR SL SR TFL TFR TBL TBR)",
-                channels: spatiand_audio::server::SURROUND_CHANNELS,
-                ring: surround.clone(),
-                frames: 0,
-                silent: false,
-            },
-            Sound { title: "Microphone", channels: 1, ring: mic, frames: 0, silent: false },
+            Sound::of("What you heard (binaural stereo, after the HRTF)", 2, heard.clone()),
+            Sound::of("Surround 7.1.4, before the HRTF (FL FR FC LFE BL BR SL SR TFL TFR TBL TBR)", spatiand_audio::server::SURROUND_CHANNELS, surround.clone()),
+            Sound::of("Microphone", 1, mic),
             ]
         };
 
@@ -433,9 +433,8 @@ fn record(
         // --- sound ---
         if let Some(w) = writer.as_mut() {
             let now = if stopping { ended_at } else { started.elapsed() };
-            let clock = if stopping { ended_at } else { now.saturating_sub(LAG) };
             for (i, sound) in sounds.iter_mut().enumerate() {
-                pump(w, i + 2, sound, clock, now, stopping).map_err(|e| e.to_string())?;
+                sound.goes_on(w, i + 2, now, stopping).map_err(|e| e.to_string())?;
             }
         }
 
@@ -452,55 +451,11 @@ fn record(
         return Err("nothing was recorded".into());
     };
     for (i, sound) in sounds.iter_mut().enumerate() {
-        pump(&mut w, i + 2, sound, ended_at, ended_at, true).map_err(|e| e.to_string())?;
+        sound.goes_on(&mut w, i + 2, ended_at, true).map_err(|e| e.to_string())?;
     }
     w.finish(ended_at.as_millis() as i64).map_err(|e| e.to_string())?;
     drop(video);
     Ok(ended_at.as_secs_f64())
-}
-
-/// Write what one track's ring holds, in blocks of at least 20 ms, and silence for any stretch
-/// the clock has passed with nothing in it -- a microphone that started late, an output that
-/// played nothing -- so every track stays with the picture.
-///
-/// **Sound that comes again after such a stretch is put where it began**, `now` less what is
-/// waiting of it, and not where the silence so far ends (`clock`, [`LAG`] behind `now`), which
-/// put it up to that much early.
-fn pump(w: &mut super::mkv::Writer, track: usize, sound: &mut Sound, clock: Duration, now: Duration, all: bool) -> std::io::Result<()> {
-    let block = RATE as usize / 50;
-    let waiting = (sound.ring.available() / sound.channels) as u64;
-    if sound.silent && waiting > 0 {
-        let begun = ((now.as_secs_f64() * RATE as f64) as u64).saturating_sub(waiting);
-        while sound.frames < begun {
-            let frames = ((begun - sound.frames) as usize).min(RATE as usize / 5);
-            let ms = (sound.frames * 1000 / RATE as u64) as i64;
-            w.audio(track, ms, &vec![0f32; frames * sound.channels])?;
-            sound.frames += frames as u64;
-        }
-        sound.silent = false;
-    }
-    loop {
-        let waiting = sound.ring.available() / sound.channels;
-        if waiting == 0 || (waiting < block && !all) {
-            break;
-        }
-        let frames = waiting.min(RATE as usize / 5);
-        let mut samples = vec![0f32; frames * sound.channels];
-        sound.ring.read(&mut samples);
-        let ms = (sound.frames * 1000 / RATE as u64) as i64;
-        w.audio(track, ms, &samples)?;
-        sound.frames += frames as u64;
-        sound.silent = false;
-    }
-    let due = (clock.as_secs_f64() * RATE as f64) as u64;
-    while sound.frames < due {
-        let frames = ((due - sound.frames) as usize).min(RATE as usize / 5);
-        let ms = (sound.frames * 1000 / RATE as u64) as i64;
-        w.audio(track, ms, &vec![0f32; frames * sound.channels])?;
-        sound.frames += frames as u64;
-        sound.silent = true;
-    }
-    Ok(())
 }
 
 fn stamp() -> String {

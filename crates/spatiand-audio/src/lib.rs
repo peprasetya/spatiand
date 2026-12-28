@@ -20,6 +20,7 @@
 
 pub mod cushion;
 pub mod ears;
+pub mod film;
 pub mod head;
 pub mod hrtf;
 #[cfg(all(feature = "server", target_os = "linux"))]
