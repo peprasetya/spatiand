@@ -85,9 +85,8 @@ final class Room {
         sp_microphone_allowed(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
         listApplications()
         watchApplications()
-        if let uid = Settings.audioOutputUID, let device = AudioDevices.outputs().first(where: { $0.uid == uid }) {
-            sp_audio_output(Int32(bitPattern: device.id))
-        }
+        applyOutput()
+        _ = AudioEvents.shared.subscribe { [weak self] in self?.applyOutput() }
         // The Mac's own key repeat (System Settings, Keyboard), for the room's applications.
         let delayMs = Int(NSEvent.keyRepeatDelay * 1000)
         let rate = Int((1.0 / max(NSEvent.keyRepeatInterval, 0.01)).rounded())
@@ -103,6 +102,15 @@ final class Room {
         }
         pasteboard.start()
         pasteboard.connected = true
+    }
+
+    /// The output chosen for Spatiand's sound, told to the room: as it starts, as another is chosen, and
+    /// as the Mac's devices come and go. **One that is not here is the Mac's own output** until it is
+    /// again -- unplugged, the room went on playing into nothing. (Told the same again it does nothing.)
+    func applyOutput() {
+        let uid = Settings.audioOutputUID ?? ""
+        let device = uid.isEmpty ? nil : AudioDevices.outputs().first(where: { $0.uid == uid })
+        sp_audio_output(Int32(bitPattern: device?.id ?? 0))
     }
 
     /// Start the room: the session, then somewhere for it to draw. From 2D mode, the session

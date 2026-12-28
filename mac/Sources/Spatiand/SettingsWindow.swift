@@ -145,7 +145,7 @@ struct SettingsView: View {
                     Text("Same as this Mac").tag("")
                     ForEach(AudioDevices.outputs(), id: \.uid) { Text($0.name).tag($0.uid) }
                 }
-                .onChange(of: output) { _ in AudioOut.shared.applyDevice() }
+                .onChange(of: output) { _ in AudioOut.shared.applyDevice(); Room.shared.applyOutput() }
             }
             Section {
                 Toggle("A Mac application\u{2019}s sound comes from its window", isOn: $soundPlacement)
