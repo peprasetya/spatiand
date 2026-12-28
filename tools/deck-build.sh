@@ -7,6 +7,10 @@
 # to everything built in one go, and the host's settings window (eframe) asks for the system's
 # libwayland-client, which the room and the applications must not be given -- see
 # tools/check-own-wayland.sh, which is run on them at the end.
+#
+# FFmpeg is not built here but by third_party/ffmpeg/build.sh linux, once, in the same container (the
+# command is in it, under "linux)"): it needs what the Deck has only in ~/spatiand-build. Where its
+# version or its patches have changed since, the build below stops and says so.
 set -e
 cd "$(dirname "$0")/.."
 # The room and the applications: the same list as the release's (tools/make-release.sh).

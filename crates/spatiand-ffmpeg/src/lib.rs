@@ -13,6 +13,10 @@ use std::sync::OnceLock;
 
 pub use rsmpeg::ffi;
 
+/// Asked by `build.rs`, which has it from the same file; here for its tests.
+#[cfg(test)]
+mod stamp;
+
 /// Which FFmpeg this program runs, in words, when it is the one it was compiled for; else why
 /// FFmpeg must not be used. Asked wherever a decoder or an encoder is made or a file is opened,
 /// which then fails with that answer. Found out and logged once in a program, however often it is

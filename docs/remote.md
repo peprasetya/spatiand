@@ -1556,7 +1556,11 @@ libraries of the FFmpeg that was named where cargo has the linker look first, so
 be set. And its `usable` is asked before a decoder or an encoder is made or a film opened: an
 FFmpeg of another major version than the program was compiled for is not used, and the log says
 once which two they are and which files were loaded; else it says once which FFmpeg the program
-runs, as `spatiand-host --check` does. A program started by hand still has to be told where that
+runs, as `spatiand-host --check` does. Since 2026-12-28 its build script also refuses an FFmpeg of
+Spatiand's that was built with other patches than the tree's (`third_party/ffmpeg/patches`; the
+build stops and says what to run): `tools/install-host-here.sh` and `tools/make-host-release.sh`
+stop there until `third_party/ffmpeg/build.sh linux` has been run in the 22.04 root. The system's
+own FFmpeg is asked nothing. A program started by hand still has to be told where that
 FFmpeg is (`LD_LIBRARY_PATH`, its `lib/`); one that `cargo run` or `cargo test` starts is told by
 cargo.
 

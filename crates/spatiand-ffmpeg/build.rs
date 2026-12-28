@@ -16,18 +16,28 @@
 //! or an rpath to start. Only what `cargo run` and `cargo test` start is told by cargo itself,
 //! which puts such a folder on the loader's path.
 //!
+//! And one that Spatiand built (third_party/ffmpeg) is linked only if it has this tree's patches
+//! (`src/stamp.rs`): each of them puts right something that ends a program or keeps it from
+//! working, and what is built here counts on them.
+//!
 //! With neither variable set there is nothing to do: the system's FFmpeg, headers and libraries.
 
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::{env, fs};
+
+#[path = "src/stamp.rs"]
+mod stamp;
 
 /// What `rusty_ffmpeg` has the linker look for.
 const LIBRARIES: [&str; 7] = ["avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale"];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/stamp.rs");
     let Some(named) = named() else { return };
+    has_the_patches(&named);
     let ours = PathBuf::from(env::var_os("OUT_DIR").expect("cargo gives one")).join("ffmpeg");
     let _ = fs::remove_dir_all(&ours);
     fs::create_dir_all(&ours).expect("a folder of our own");
@@ -46,6 +56,25 @@ fn main() {
         }
     }
     println!("cargo:rustc-link-search=native={}", ours.display());
+}
+
+/// Stops the build at an FFmpeg of Spatiand's in `folder` that has other patches than this tree's.
+fn has_the_patches(folder: &Path) {
+    let beside = folder.join("../.version");
+    // Only where there is one: cargo runs this again at every build for a file that is not there.
+    if beside.exists() {
+        println!("cargo:rerun-if-changed={}", beside.display());
+    }
+    let ffmpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/ffmpeg");
+    println!("cargo:rerun-if-changed={}", ffmpeg.join("build.sh").display());
+    println!("cargo:rerun-if-changed={}", ffmpeg.join("patches/ffmpeg").display());
+    // The script that puts them in the stamp says what they are.
+    let said = Command::new("sh").arg(ffmpeg.join("build.sh")).arg("patches").output().expect("sh, for third_party/ffmpeg/build.sh patches");
+    let patches = String::from_utf8_lossy(&said.stdout).trim().to_string();
+    assert!(said.status.success() && !patches.is_empty(), "third_party/ffmpeg/build.sh patches: {}", String::from_utf8_lossy(&said.stderr));
+    if let Err(why) = stamp::fits(folder, fs::read_to_string(&beside).ok().as_deref(), &patches) {
+        panic!("{why}");
+    }
 }
 
 /// The folder of the libraries of the FFmpeg this build is pointed at, found as `rusty_ffmpeg`
