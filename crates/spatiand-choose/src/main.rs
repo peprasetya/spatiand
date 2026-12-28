@@ -24,7 +24,8 @@
 //!   disk (`own::base`), the window saying how far it has come, with a
 //!   Cancel that stops it; then their paths there are written. A fetch is taken away a day later,
 //!   by the next chooser to start (`own.rs`);
-//! - **saved** to a remote -- Replace asked first where the name is taken there, as here -- the
+//! - **saved** to a remote -- Replace asked first where the name is taken there, as here, and where
+//!   the folder that a web page's files are saved into (`page_files`) is there already -- the
 //!   path written is one in `.../spatiand-choose/outbox/`, in a folder of its own for this save,
 //!   and a sender is started on its own (`spatiand-choose --send`, `send.rs`), which waits for the
 //!   program to have written the file there and moves it to the remote.
@@ -205,6 +206,8 @@ enum Listed {
 enum Looking {
     /// Saving under this name: whether it is taken there.
     Save(Place),
+    /// Saving a web page under this name, `taken` or not: whether the folder for its files is there.
+    Files { page: Place, taken: bool },
     /// A path typed: whether it is a folder, a file, or nothing.
     Typed(Place),
     /// A path typed to save under, where nothing is: whether its folder is there.
@@ -214,7 +217,7 @@ enum Looking {
 impl Looking {
     fn place(&self) -> &Place {
         match self {
-            Looking::Save(p) | Looking::Typed(p) | Looking::Into(p) => p,
+            Looking::Save(p) | Looking::Files { page: p, .. } | Looking::Typed(p) | Looking::Into(p) => p,
         }
     }
 }
@@ -600,6 +603,51 @@ impl Chooser {
         self.looking = Some((self.asked, looking));
     }
 
+    /// Whether what is saved is a web page with its files, which the browser writes into a folder
+    /// beside it. The program does not say so, but SpatiMesh asks so for nothing else: its kinds are
+    /// a page's three (`save_package_file_picker.cc`), html alone, one mhtml file, and html with
+    /// its files, so html is there twice. On the phone Chromium has not the last, and no folder.
+    fn saves_a_page_with_its_files(&self) -> bool {
+        let kinds = |wanted: &str| self.ask.accept.iter().filter(|kind| *kind == wanted).count();
+        self.ask.mode == Mode::Save && kinds("mhtml") > 0 && kinds("html") > 1
+    }
+
+    /// The folder a page's files go into, saved as `page`: Chromium's name for it
+    /// (`save_package.cc`), which the page's links are written with.
+    fn files_of(page: &Place) -> Option<Place> {
+        let name = page.name();
+        let stem = Path::new(&name).file_stem()?.to_string_lossy().into_owned();
+        Some(page.parent()?.join(&format!("{stem}_files")))
+    }
+
+    /// Asked before anything is written over: `place` is `taken`, or the folder for the page's files
+    /// is there (`files`), or both, which is one question. The files go into that folder beside what
+    /// is in it. Not kept beside it under another name, as a copy is: the page finds them by this one;
+    /// both are kept by saving the page under another name. (Said without its name: a page's is
+    /// its title, and the line would end before what to press.)
+    fn ask_to_replace(&mut self, place: Place, taken: bool, files: bool) {
+        self.said = Some(match (taken, files) {
+            (true, true) => "The page and the folder for its files are here already: press Replace to write over them.".into(),
+            (false, true) => "The folder for this page's files is here already: press Replace to write over what is in it.".into(),
+            _ => format!("{} is here already: press Replace to write over it.", self.field.text.trim()),
+        });
+        self.replacing = Some(place);
+    }
+
+    /// Saving to a remote under a name that has been looked for there: asked about if it is `taken`,
+    /// a page's folder looked for first; sent if there is nothing to ask.
+    fn save_there(&mut self, place: Place, taken: bool) -> Option<Vec<PathBuf>> {
+        if let Some(files) = Self::files_of(&place).filter(|_| self.saves_a_page_with_its_files()) {
+            self.look(files, Looking::Files { page: place, taken });
+            return None;
+        }
+        if taken {
+            self.ask_to_replace(place, true, false);
+            return None;
+        }
+        self.send_to(place)
+    }
+
     /// What the name typed to save under stands for, here.
     fn save_place(&self) -> Option<Place> {
         let name = self.field.text.trim();
@@ -666,12 +714,16 @@ impl Chooser {
                     self.go(place);
                     return None;
                 }
-                if path.exists() && self.replacing.as_ref() != Some(&place) {
-                    self.said = Some(format!("{name} is here already: press Replace to write over it."));
-                    self.replacing = Some(place);
-                    return None;
+                let path = path.clone();
+                if self.replacing.as_ref() != Some(&place) {
+                    let files = Self::files_of(&place).filter(|_| self.saves_a_page_with_its_files());
+                    let files = files.is_some_and(|f| matches!(f, Place::Local(folder) if folder.is_dir()));
+                    if path.exists() || files {
+                        self.ask_to_replace(place, path.exists(), files);
+                        return None;
+                    }
                 }
-                Some(vec![path.clone()])
+                Some(vec![path])
             }
             _ if !self.chosen.is_empty() => self.finish(self.chosen.clone(), false),
             _ => match self.targets.get(self.list.cursor).cloned() {
@@ -751,17 +803,20 @@ impl Chooser {
         let saving = self.ask.mode == Mode::Save;
         match (looking, found) {
             // Typed on since: the answer is for another name.
-            (Looking::Save(place), _) if self.save_place().as_ref() != Some(&place) => None,
+            (Looking::Save(place) | Looking::Files { page: place, .. }, _) if self.save_place().as_ref() != Some(&place) => None,
             (Looking::Save(place), Some(true)) => {
                 self.go(place);
                 None
             }
-            (Looking::Save(place), Some(false)) => {
-                self.said = Some(format!("{} is here already: press Replace to write over it.", self.field.text.trim()));
-                self.replacing = Some(place);
-                None
+            (Looking::Save(place), found) => self.save_there(place, found.is_some()),
+            (Looking::Files { page, taken }, found) => {
+                let files = found == Some(true);
+                if taken || files {
+                    self.ask_to_replace(page, taken, files);
+                    return None;
+                }
+                self.send_to(page)
             }
-            (Looking::Save(place), None) => self.send_to(place),
             (Looking::Typed(place), Some(true)) => {
                 self.go(place);
                 if saving {
@@ -796,7 +851,7 @@ impl Chooser {
                     self.set_dir(folder);
                 }
                 self.field.set(place.name());
-                self.send_to(place)
+                self.save_there(place, false)
             }
             (Looking::Into(place), _) => {
                 self.said = Some(format!("Nothing is at {}.", place.parent().unwrap_or(place).shown()));
@@ -1722,6 +1777,90 @@ mod tests {
         assert_eq!(settle(&mut c, "the look", |c| c.looking.is_none()), None);
         assert_eq!(c.said, None);
         assert_eq!(sent.lock().unwrap().len(), 2, "nothing sent for a name no longer typed");
+    }
+
+    /// A page's Save as, as SpatiMesh asks for one on Linux and the Mac: the kinds of its three ways.
+    fn page(dir: Place) -> Ask {
+        let accept = ["html", "htm", "mhtml", "htm", "html"].map(String::from).to_vec();
+        Ask { mode: Mode::Save, title: String::new(), dir, name: "page.html".into(), accept, null: false }
+    }
+
+    #[test]
+    fn a_page_whose_folder_is_there_in_the_remote_is_asked_about_before_anything_is_sent() {
+        let (dir, _gone) = with_remote_files("page-remote");
+        let docs = dir.join("remote/Docs");
+        std::fs::create_dir_all(docs.join("page_files")).unwrap();
+        std::fs::write(docs.join("page_files/style.css"), b"another page's").unwrap();
+        let sent: Arc<Mutex<Vec<(PathBuf, Place)>>> = Default::default();
+        let nothing_done = || {
+            assert_eq!(*sent.lock().unwrap(), vec![], "nothing is sent before the answer");
+            assert!(!std::fs::read_dir(dir.join("base/outbox")).is_ok_and(|mut kept| kept.next().is_some()), "nor a place given to write it in");
+            assert_eq!(std::fs::read(docs.join("page_files/style.css")).unwrap(), b"another page's");
+        };
+        let asked = |c: &mut Chooser, name: &str, said: &str| {
+            c.field.set(name.to_string());
+            // (As a key typed does.)
+            c.replacing = None;
+            assert_eq!(c.enter(false), None);
+            assert_eq!(settle(c, "the looks", |c| c.looking.is_none()), None);
+            assert_eq!((c.said.as_deref(), c.ok_label()), (Some(said), "Replace".to_string()));
+            nothing_done();
+        };
+        const FOLDER: &str = "The folder for this page's files is here already: press Replace to write over what is in it.";
+        let mut c = with_remote(page(Place::remote("Fake", "Docs")), &dir, fake(&dir), sent.clone());
+        settle(&mut c, "the remotes", |c| matches!(c.known, Known::Got(_)));
+        asked(&mut c, "page.html", FOLDER);
+        // With no ending, which the browser gives it; and as a place typed.
+        asked(&mut c, "page", FOLDER);
+        c.go(Place::remote("Fake", ""));
+        asked(&mut c, "Fake:Docs/page.html", FOLDER);
+        // The page there as well: one question for both.
+        std::fs::write(docs.join("page.html"), b"another page").unwrap();
+        asked(&mut c, "page.html", "The page and the folder for its files are here already: press Replace to write over them.");
+        assert_eq!(std::fs::read(docs.join("page.html")).unwrap(), b"another page");
+        // Another name, whose folder is not there: saved. And with Replace said, saved.
+        c.field.set("page 2.html".to_string());
+        assert_eq!(c.ok(), None);
+        assert_eq!(settle(&mut c, "the looks", |_| false).unwrap().len(), 1);
+        asked_again(&mut c);
+        assert_eq!(c.ok().expect("asked no more").len(), 1);
+        let to: Vec<Place> = sent.lock().unwrap().iter().map(|(_, to)| to.clone()).collect();
+        assert_eq!(to, [Place::remote("Fake", "Docs/page 2.html"), Place::remote("Fake", "Docs/page.html")]);
+        // A download of the same name has no folder, and the phone's pages have none either.
+        std::fs::remove_file(docs.join("page.html")).unwrap();
+        for kinds in [vec!["html"], vec!["html", "htm", "mhtml"]] {
+            let mut c = with_remote(Ask { accept: kinds.into_iter().map(String::from).collect(), ..page(Place::remote("Fake", "Docs")) }, &dir, fake(&dir), sent.clone());
+            assert_eq!(c.ok(), None);
+            assert!(settle(&mut c, "the look", |_| false).is_some());
+        }
+
+        fn asked_again(c: &mut Chooser) {
+            c.field.set("page.html".to_string());
+            c.replacing = None;
+            assert_eq!(c.ok(), None);
+            assert_eq!(settle(c, "the looks", |c| c.looking.is_none()), None);
+            assert!(c.said.is_some() && c.replacing.is_some());
+        }
+    }
+
+    #[test]
+    fn a_page_whose_folder_is_there_on_this_machine_is_asked_about() {
+        let dir = scratch("page-local");
+        std::fs::create_dir_all(dir.join("page_files")).unwrap();
+        let mut c = chooser(page(local(dir.clone())));
+        assert_eq!(c.ok(), None);
+        assert_eq!(c.said.as_deref(), Some("The folder for this page's files is here already: press Replace to write over what is in it."));
+        assert_eq!(c.ok(), Some(vec![dir.join("page.html")]), "told, and Replace pressed");
+        std::fs::write(dir.join("page.html"), b"x").unwrap();
+        c.replacing = None;
+        assert_eq!(c.ok(), None);
+        assert_eq!(c.said.as_deref(), Some("The page and the folder for its files are here already: press Replace to write over them."));
+        // Saved under another name, and a picture's own save: nothing to ask.
+        c.field.set("page 2.html".to_string());
+        assert_eq!(c.ok(), Some(vec![dir.join("page 2.html")]));
+        std::fs::remove_file(dir.join("page.html")).unwrap();
+        assert_eq!(chooser(ask(Mode::Save, &dir)).ok(), Some(vec![dir.join("page.html")]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

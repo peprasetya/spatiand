@@ -319,6 +319,16 @@ Its libc++ is linked in whole (`android-libc/0011`) and it finds its resources b
     goes beside it), trying again four times over three minutes, and says so on the room's card ("Saved report.pdf
     in Drive:Documents"). What it could not move stays where it is for a week, and its log,
     `.../spatiand-choose/send.log`, says where.
+  - **A page's folder is asked about (2026-12-28).** A web page saved with its files has them in a folder beside it,
+    `<name>_files`, by which its links find them. Where one of that name was there already the files went into it,
+    over those of the same names, unasked; in a folder of this machine, where Chromium writes it itself, as well. The
+    owner: **"add the asking"**. The chooser looks for it before anything is given to Chromium, and says "The folder
+    for this page's files is here already: press Replace to write over what is in it" (or, the page there too, one
+    question for both). Replace: the files go in, and what else is in it stays. Cancel, or Escape: nothing is
+    written, the page neither. There is no "keep both", as a folder by another name is not the one the page names:
+    saving the page under another name keeps both. The chooser is not told that a page is saved: it knows by the kinds
+    Chromium asks for (a page's three ways, html among them twice). The phone's Chromium saves no page with its files.
+    Known limit: a name with a character that Chromium changes (`a:b`) is looked for as it was typed.
   - **A page's file is kept in step (2026-12-05).** A page's File System Access write keeps the file's handle and
     writes it again where it was chosen -- SpatiMesh's PDF viewer at every Save after a Save as... into a remote, a
     web editor at every save of its own -- and the API writes only a file that is there: moved away, the next Save

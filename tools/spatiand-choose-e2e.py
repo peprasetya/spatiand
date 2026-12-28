@@ -21,6 +21,10 @@ Chromium runs it, what it writes kept:
                the outbox's path written; a browser's download written beside it in parts and
                renamed; the sender moves it on, the remote has it byte for byte, and the
                sender's notice is on the room's card
+    page       a web page's save, asked for as SpatiMesh does, where the folder for its files
+               (`page_files`) is in the remote already: asked before anything is written, and by
+               Escape nothing is; Replace, and the page and its files are moved there, the file of
+               the same name written over and the other let be
     unreached  no storage service to be had: one quiet line, and this machine's files as ever
 
     tools/spatiand-choose-e2e.py <spatiand-storage> [target/debug] [out-folder]
@@ -298,6 +302,44 @@ def main():
         record_path = os.path.join(own_root, "sent", os.path.basename(os.path.dirname(saved)) + ".json") if saved else ""
         record = json.load(open(record_path)) if record_path and os.path.exists(record_path) else {}
         check(f"save: a record of where it went, for the browser ({record})", record.get("in") == "scratch:Docs" and record.get("to") == "scratch:Docs/report.pdf")
+
+        # A web page with its files, whose folder is there already: asked, and by Escape nothing done.
+        there = os.path.join(remote, "Docs", "page_files")
+        os.makedirs(there)
+        open(os.path.join(there, "style.css"), "w").write("another page's")
+        open(os.path.join(there, "mine.txt"), "w").write("put there by hand")
+
+        def folder_as_it_is():
+            return {n: open(os.path.join(there, n)).read() for n in sorted(os.listdir(there))}
+        before = folder_as_it_is()
+        page = ["--mode", "save", "--dir", "scratch:Docs", "--name", "page.html", "--accept", "html,htm,mhtml,htm,html"]
+        outbox = set(os.listdir(outbox_root)) if os.path.isdir(outbox_root) else set()
+        code, lines = run("page-cancelled", page, ["wait:3", "window:Save as", "key:28", "wait:2", f"dump:{shot('page-asked')}", "key:1", "wait:2"])
+        check(f"page: asked, and Escape is a cancel (exit {code}, {lines})", code == "1" and lines == [])
+        now = set(os.listdir(outbox_root)) if os.path.isdir(outbox_root) else set()
+        check(f"page: nothing on its way, and the remote as it was ({now - outbox}, {folder_as_it_is()})",
+              now == outbox and folder_as_it_is() == before and not os.path.exists(os.path.join(remote, "Docs", "page.html")))
+
+        def browser_saves_a_page():
+            for _ in range(300):
+                if os.path.exists(os.path.join(work, "page.code")):
+                    break
+                time.sleep(0.1)
+            chosen = open(os.path.join(work, "page.out")).read().splitlines()
+            if len(chosen) != 1:
+                return
+            files = os.path.join(os.path.dirname(chosen[0]), "page_files")
+            os.makedirs(files)
+            open(os.path.join(files, "style.css"), "w").write("this page's")
+            open(chosen[0], "w").write('<link rel="stylesheet" href="page_files/style.css">')
+            for _ in range(200):
+                if not os.path.exists(os.path.dirname(chosen[0])):
+                    break
+                time.sleep(0.1)
+        code, lines = run("page", page, ["wait:3", "window:Save as", "key:28", "wait:2", "key:28", "wait:14"], during=browser_saves_a_page)
+        check(f"page: Replace, and a path in the outbox given (exit {code}, {lines})", code == "0" and len(lines) == 1 and lines[0].startswith(outbox_root + "/"))
+        check(f"page: the page there, and its files in the folder beside what else is in it ({folder_as_it_is()})",
+              os.path.exists(os.path.join(remote, "Docs", "page.html")) and folder_as_it_is() == {"mine.txt": "put there by hand", "style.css": "this page's"})
 
         # No service to be had: a runtime folder of its own with none in it, and none installed.
         lonely = tempfile.mkdtemp(prefix="spc-", dir="/tmp")
