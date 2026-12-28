@@ -1,5 +1,5 @@
 #!/bin/sh
-# tools/check-carried-libraries.sh <package folder> [library Java loads]...
+# tools/check-carried-libraries.sh <package folder> [library loaded by a name no file has whole]...
 #
 # The owner's rule (2026-11-26): one copy of every library that the browser, the applications and
 # the room can share. Run by the scripts that make the packages, on the package as it will be
@@ -10,7 +10,9 @@
 #     makes the same check there);
 #   - a library is there as two files (links to one file are the way to have it in two places);
 #   - a library is there that no other file of the package names, neither as one it needs nor as
-#     one it opens by name. What Java loads by a name without lib and .so is said by the caller.
+#     one it opens by name. What is loaded by a name that no file has whole is said by the caller:
+#     what Java loads without lib and .so, and a name a program makes at run time (Chromium's
+#     libqt%d_shim.so).
 #
 # It cannot see a library built into a program. READELF names another readelf (the NDK's, on a Mac).
 set -eu

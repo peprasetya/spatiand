@@ -154,7 +154,10 @@ chmod 755 "$P"/lib/lib*.so.*
 # The browser's own place for them (patch 0003's $ORIGIN/ffmpeg), pointing at the one copy.
 mkdir "$P/lib/spatimesh/ffmpeg"
 for l in "$P"/lib/lib*.so.*; do ln -s "../../$(basename "$l")" "$P/lib/spatimesh/ffmpeg/"; done
-sh tools/check-carried-libraries.sh "$P" || die "the package breaks the rule of one copy of every library, above"
+# Chromium makes the name of its Qt shim at run time (libqt%d_shim.so, --qt-version), so no file has
+# either name whole: said here. (run.sh asks for Qt 6 alone since 2026-12-11; whether the Qt 5 one
+# is still to be carried is the owner's to say.)
+sh tools/check-carried-libraries.sh "$P" libqt5_shim.so libqt6_shim.so || die "the package breaks the rule of one copy of every library, above"
 
 # What the installer runs, and what is run after it: the same scripts as a development checkout's,
 # which know the release's layout (bin, lib, tools and assets side by side).
