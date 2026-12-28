@@ -16,6 +16,11 @@ import ScreenCaptureKit
 final class MacAudio: NSObject, SCStreamOutput, SCStreamDelegate {
     let bundle: String
     private var stream: SCStream?
+    /// **Invalidated, maybe before `start` is done**, as a window's capture may be (`MacCapture`):
+    /// starting takes hundreds of milliseconds, and one let go of meanwhile had no stream yet to
+    /// stop, so the sound was captured on with nobody to hear it. Under `life`, with `stream`.
+    private var ended = false
+    private let life = NSLock()
     private let queue = DispatchQueue(label: "spatiand.macaudio", qos: .userInteractive)
     /// Interleaved 16-bit stereo, at 48 kHz, off the capture's queue.
     var onSound: ((Data) -> Void)?
@@ -49,13 +54,25 @@ final class MacAudio: NSObject, SCStreamOutput, SCStreamDelegate {
         let s = SCStream(filter: filter, configuration: config, delegate: self)
         try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
         try await s.startCapture()
+        guard adopt(s) else { try? await s.stopCapture(); return }
+    }
+
+    /// The stream just started, kept unless this was invalidated meanwhile.
+    private func adopt(_ s: SCStream) -> Bool {
+        life.lock(); defer { life.unlock() }
+        if ended { return false }
         stream = s
+        return true
     }
 
     func invalidate() {
+        life.lock()
+        ended = true
         let s = stream
         stream = nil
-        onSound = nil
+        life.unlock()
+        // (On the queue that reads it.)
+        queue.async { [self] in onSound = nil }
         onEnded = nil
         Task { try? await s?.stopCapture() }
     }
