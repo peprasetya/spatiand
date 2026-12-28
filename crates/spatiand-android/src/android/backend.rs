@@ -552,7 +552,17 @@ pub fn run(
             crate::heard::been_round();
             continue;
         };
-        away = false;
+        if std::mem::replace(&mut away, false) {
+            for code in forget_unseen(&mut controller, tracker.orientation()) {
+                // As the frame loop hands on a key let go of: the menu's where it went down in one.
+                let now = started.elapsed().as_millis() as u32;
+                let down = crate::media_keys::of(code).is_some()
+                    || runtime.state.seat.get_keyboard().is_some_and(|k| k.pressed_keys().contains(&smithay::input::keyboard::Keycode::new(code + 8)));
+                if !menu_keys.key(&mut shell, code, false, &mut pointed_events) && down {
+                    send_key_state(&mut runtime.state, code, false, now);
+                }
+            }
+        }
         phone_filled = None;
         if !remotes_started && !null_stands_in {
             // Said before they are connected to: each is told as it is, not that nobody has
@@ -2892,6 +2902,23 @@ impl SettingWatch {
     fn changed(&self) -> bool {
         self.changed.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
+}
+
+/// **What was pressed and typed while there was no room to see it in is not done as it comes
+/// back.** The app goes on handing over the phone's buttons, its keyboards and its pads with no
+/// glasses, and nothing read them then: all of it waited, and was done in the first frame there was
+/// -- every word typed at the phone meanwhile into whatever window had the keys, every press of a
+/// button, a menu opened by each. Only what is let go of counts: a key held as the glasses went
+/// comes up. Gives back the keys let go of meanwhile.
+fn forget_unseen(controller: &mut Controller, head: DQuat) -> Vec<u32> {
+    controller.poll(head);
+    let _ = (controller.take_wheel(), controller.take_pinch());
+    super::pads::settle();
+    let let_go = |typed| match typed {
+        Typed::Key { code, pressed: false } => Some(code),
+        _ => None,
+    };
+    controller.take_keys().into_iter().filter_map(let_go).collect()
 }
 
 /// Draw the phone's touch area: its ground, or the window being shown on it, as large as fits
