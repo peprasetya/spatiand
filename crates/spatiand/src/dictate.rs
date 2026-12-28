@@ -746,7 +746,9 @@ fn field_for(hint: ContentHint, purpose: ContentPurpose) -> Field {
         ContentPurpose::Password | ContentPurpose::Pin => Field::Secret,
         // A password shown by its eye; and every field of a window that is to remember nothing.
         _ if hint.intersects(ContentHint::HiddenText | ContentHint::SensitiveData) => Field::Secret,
-        ContentPurpose::Digits | ContentPurpose::Number => Field::Numbers,
+        // A telephone's field too (`type="tel"`): many a page's box for a one-time code is one, and a
+        // telephone number said as its digits is wanted as them ("+62 812" is left as it was heard).
+        ContentPurpose::Digits | ContentPurpose::Number | ContentPurpose::Phone => Field::Numbers,
         _ => Field::Text,
     }
 }
@@ -1470,6 +1472,8 @@ mod heard_tests {
         }
         assert_eq!(field_for(Hint::Spellcheck, Purpose::Number), Field::Numbers);
         assert_eq!(field_for(Hint::None, Purpose::Digits), Field::Numbers);
+        assert_eq!(field_for(Hint::None, Purpose::Phone), Field::Numbers);
+        assert_eq!(field_for(Hint::SensitiveData, Purpose::Phone), Field::Secret);
         assert_eq!(field_for(Hint::Spellcheck, Purpose::Email), Field::Text);
     }
 

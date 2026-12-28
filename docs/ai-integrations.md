@@ -1001,7 +1001,8 @@ leaves it holding memory until it is stopped (`POST /hemera/api/models/stop {"na
   content type (`dictate::field_of`: purpose `password` or `pin`, hint `hidden_text` or
   `sensitive_data`), which SpatiMesh says of every field of a page -- of every one in an Incognito
   window `sensitive_data`, so nothing said there is kept either. A field for a number (`number`,
-  `digits`) has the digits alone too, but for a sign or a decimal mark ("3.5"), and is otherwise like
+  `digits`) or a telephone's (`phone`, a page's `type="tel"`, which many a box for a one-time code is)
+  has the digits alone too, but for a sign or a decimal mark ("3.5", "+62 812"), and is otherwise like
   any. A code's field that a page makes of ordinary text (`inputmode=numeric`) says nothing of it. The room's own
   applications have no text input, so SpatiKey's fields are not known; nor are those of a Mac's, a
   phone's or a host's windows, nor on the desktops with no room.

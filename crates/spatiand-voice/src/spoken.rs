@@ -399,6 +399,14 @@ mod tests {
         for (heard, typed) in [("1,250,000", "1250000"), ("1.250.000.", "1250000"), ("1,250", "1250"), ("1, 2, 3.", "123"), ("1,2,3", "123"), ("12 500", "12500"), ("tujuh", "7"), ("42.", "42")] {
             assert_eq!(number_alone(heard).as_deref(), Some(typed), "{heard:?}");
         }
+        // A telephone's field, which is taken as a number's (the room's `field_for`): a one-time code
+        // and a telephone number are their digits, one with its country's sign is as it was heard.
+        for (heard, typed) in [("1, 2, 3, 4, 5, 6.", "123456"), ("123-456", "123456"), ("0812-3456-7890.", "081234567890"), ("0812 3456 7890", "081234567890"), ("nol delapan satu dua", "0812")] {
+            assert_eq!(number_alone(heard).as_deref(), Some(typed), "{heard:?}");
+        }
+        for heard in ["+62 812 3456 7890", "Plus 62 812", "Call 0812"] {
+            assert_eq!(number_alone(heard), None, "{heard:?}");
+        }
     }
 
     #[test]
