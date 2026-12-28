@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::Remembered;
 use crate::hard_iron::Layout;
-use crate::{FitState, HeadTracker};
+use crate::{FitState, HeadTracker, Wear};
 
 const LOG_EVERY: Duration = Duration::from_secs(30);
 const SAVE_EVERY: Duration = Duration::from_secs(60);
@@ -93,14 +93,15 @@ impl SensorMemory {
         self.saved = remembered;
     }
 
-    /// Once a frame. Logs now and then, and saves what changed at most once a minute.
-    pub fn tick(&mut self, tracker: &HeadTracker) {
+    /// Once a frame. Logs now and then, with the stillest second `wear` has had since, and saves
+    /// what changed at most once a minute.
+    pub fn tick(&mut self, tracker: &HeadTracker, wear: &mut Wear) {
         if !tracker.has_samples() {
             return;
         }
         if self.last_log.elapsed() >= LOG_EVERY {
             self.last_log = Instant::now();
-            log::info!("{}", describe(tracker));
+            log::info!("{}{}", describe(tracker), stillest(wear));
         }
         let Some(device) = self.device.as_deref() else {
             return;
@@ -219,6 +220,13 @@ fn describe(tracker: &HeadTracker) -> String {
         bias.z,
         tracker.magnetometer_reads()
     )
+}
+
+/// How still the glasses were at their stillest since the last line, for telling from the log how far
+/// a worn head stays from what counts as lying ([`crate::wear`]).
+fn stillest(wear: &mut Wear) -> String {
+    let Some(second) = wear.stillest() else { return String::new() };
+    format!("; stillest second {:.3} deg/s, {:.2} mg", second.gyro_dps, second.accel_mg)
 }
 
 #[cfg(test)]

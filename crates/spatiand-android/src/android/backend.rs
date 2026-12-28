@@ -328,6 +328,8 @@ pub fn run(
     let mut compass: Option<Compass> = None;
     let mut tracker = HeadTracker::new(stored.unwrap_or(AxisMap::XREAL_AIR), TrackerConfig::default());
     let mut sensor_memory = spatiand_track::SensorMemory::new();
+    // Whether the glasses are on a head, which dictation stops by, as on the Deck.
+    let mut wear = spatiand_track::Wear::default();
     let mut awaiting_app_id: Vec<(usize, Instant, Option<u32>)> = Vec::new();
     // Asked once per pair of glasses, when they are opened: the display then goes away and
     // comes back double-width, which is a rebuild.
@@ -380,6 +382,7 @@ pub fn run(
                     log::info!("headset: {}", info.name);
                     settle_axes(&info, stored, &mut tracker, &mut calibration);
                     sensor_memory.restore(&info.name, &mut tracker);
+                    dictation.glasses(wear.forget());
                     had_headset = true;
                     stereo_asked = false;
                     hmd = Some(x);
@@ -1214,7 +1217,7 @@ pub fn run(
                 *shared.status.lock().unwrap() = "the glasses went quiet; unplug and replug them".into();
                 break;
             }
-            sensor_memory.tick(&tracker);
+            sensor_memory.tick(&tracker, &mut wear);
             let mut lost = false;
             if let Some(x) = hmd.as_mut() {
                 while let Ok(Some(event)) = x.poll(Duration::ZERO) {
@@ -1225,6 +1228,7 @@ pub fn run(
                                 c.feed(&sample);
                             }
                             tracker.integrate(&sample);
+                            dictation.glasses(wear.sample(&sample));
                             controls.glasses_gyro(tracker.axes().apply(sample.gyro) - tracker.gyro_bias());
                         }
                         HmdEvent::Button { button, pressed: true } => match button {
@@ -1237,6 +1241,7 @@ pub fn run(
                             lost = true;
                             break;
                         }
+                        HmdEvent::Worn(worn) => dictation.glasses(wear.sensor(worn)),
                         _ => {}
                     }
                 }

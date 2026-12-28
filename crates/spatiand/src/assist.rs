@@ -539,6 +539,12 @@ fn mic_used(source: u64, by: Option<String>) {
     }
 }
 
+/// Whether `by` is among those that have the microphone: a test's, which shares [`MIC`] with others.
+#[cfg(test)]
+pub fn microphone_is_with(by: &str) -> bool {
+    MIC.lock().unwrap().using.iter().any(|(_, who)| who == by)
+}
+
 /// **Whether anybody has the microphone, for the mark in the room's status bar**
 /// (`crate::status::with_microphone`): an application on a host above all, which nothing in the
 /// room said (the owner, 2026-12-28: "make the fix"), another application here, the room's

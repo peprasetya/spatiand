@@ -513,6 +513,8 @@ pub fn run(
     );
     // The gyro offset and the magnetometer's own field, from last time and for next time.
     let mut sensor_memory = spatiand_track::SensorMemory::new();
+    // Whether the glasses are on a head, which dictation stops by.
+    let mut wear = spatiand_track::Wear::default();
     // Windows that arrived before their app id was set, still to be matched to a sink.
     let mut awaiting_app_id: Vec<(usize, Option<u32>, std::time::Instant)> = Vec::new();
     // Raw samples to a file, when the session environment asks: see `imu_record`.
@@ -575,6 +577,7 @@ pub fn run(
                 log::info!("headset: {}", h.info().name);
                 settle_axes(h.info(), stored, &mut tracker, &mut calibration);
                 sensor_memory.restore(&h.info().name, &mut tracker);
+                dictation.glasses(wear.forget());
                 // Once, here, rather than on the sidecar's poll: an MCU exchange blocks for up
                 // to 1.5 s waiting for its ack, and the render loop cannot afford that twice a
                 // second. A headset that will not answer simply has no slider.
@@ -2005,7 +2008,7 @@ pub fn run(
                 }
             }
 
-            sensor_memory.tick(&tracker);
+            sensor_memory.tick(&tracker, &mut wear);
             if let Some(x) = hmd.as_mut() {
                 while let Ok(Some(event)) = x.poll(Duration::ZERO) {
                     match event {
@@ -2020,6 +2023,7 @@ pub fn run(
                                 c.feed(&sample);
                             }
                             tracker.integrate(&sample);
+                            dictation.glasses(wear.sample(&sample));
                             // The head's own rotation, for a layout that aims with the glasses:
                             // in the tracker's frame, with its bias taken out, so a still head
                             // reads still.
@@ -2056,6 +2060,7 @@ pub fn run(
                         // goes, as it does for glasses that will not report one: a control
                         // that visibly does nothing is worse than none.
                         HmdEvent::BrightnessFailed => levels.glasses = None,
+                        HmdEvent::Worn(worn) => dictation.glasses(wear.sensor(worn)),
                         _ => {}
                     }
                 }

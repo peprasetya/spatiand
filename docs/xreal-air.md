@@ -342,7 +342,9 @@ held to the sensor gave `01` and lit the panel. **Taken off, the glasses darken 
 and light it again when worn; the host's display stays connected and its frames go on being
 taken, so nothing on the host shows it but this event. A sensor that misreads on a face is
 therefore a black picture in the middle of use: on 2026-11-11 the log has thirteen `00`s in
-twenty minutes before the picture went black. The driver passes it on as `HmdEvent::Worn`.
+twenty minutes before the picture went black. The driver passes it on as `HmdEvent::Worn`. The
+room's dictation stops by it, or by the motion sensor lying still (`spatiand_track::Wear`,
+docs/ai-integrations.md).
 `W_SLEEP_TIME` (`0x1E`) may be how long the panel waits; its payload is not known and it has not
 been written.
 
@@ -888,7 +890,7 @@ What `spatiand-track` does now (`hard_iron.rs`, `tracker.rs`):
   itself as well as the heading.
 - Bias and offset are kept in `~/.config/spatiand/sensors.toml`, per device name and axis map.
 - Every 30 s the session log says what the anchor is doing: `tracker: bias …; magnetometer …;
-  yaw anchor …`.
+  yaw anchor …; stillest second …` (the last for telling a worn head from glasses that lie).
 
 In simulation (scripted head, 0.25 G offset, swapped axes, a remembered bias 0.15 deg/s off):
 yaw holds within 1° over twelve minutes of looking around and under 2° while reading; the same

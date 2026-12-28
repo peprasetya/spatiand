@@ -985,8 +985,20 @@ leaves it holding memory until it is stopped (`POST /hemera/api/models/stop {"na
   when another window has come to the front before they are answered.
 - **No room on show, no microphone**: the glasses unplugged, or giving no picture, dictation stops
   (`Dictation::no_room`, said by each room loop on every turn it draws no room), and is not started
-  again by itself. The glasses taken off and left plugged in are not noticed: their wear sensor is
-  not read.
+  again by itself.
+- **The glasses off a head, no microphone** (the owner: "can dictation turned off when the glass
+  off, reliable?"). They are off when their own wear sensor says so *or* when they lie still
+  (`spatiand_track::Wear`), as the sensor alone has been wrong both ways: every second for ten
+  seconds the gyro scatters under 0.12 deg/s and the accelerometer under 1.8 mg. Over 1,500 seconds
+  worn the stillest read 0.32 and 3.3; lying they read down to 0.03 and 0.7. Dictation stops as with no
+  room on show (`Dictation::glasses`), the card says which it was -- "taken off", "laid down" --, again
+  as they are put on, and it is not started again by itself. Started by hand with them off it goes on, until they
+  are taken off or laid down *again*: a push at the table and ten still seconds are that too. Counted
+  in the samples that come anyway, no timer; the Deck, the phone and the Mac's room alike. The log says
+  each going off and on with its reason, and the tracker's line every 30 s the stillest second since
+  the last. **Not known**: a head on a pillow or a headrest, another person's head; and glasses on a
+  table that is typed on may never be still, where only their sensor closes it. Nothing else -- the
+  assistant's ears, a sound -- goes by it.
 - **While it is open the card says so**, whatever else it says ("Dictation (listening) -- type into
   the terminal?") and with a menu of the room's open. Nothing in the room says that a *host's*
   application has the microphone (only SpatiPal's window does, while it is open): not built.

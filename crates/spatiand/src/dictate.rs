@@ -20,8 +20,13 @@ pub struct Dictation {
     /// no longer has the focus.
     review: Option<Waiting>,
     trouble: Option<(String, Instant)>,
-    /// It was stopped as the room went from view ([`Dictation::no_room`]), which is yet to be said.
-    stopped_unseen: bool,
+    /// It was stopped by no key, and why is yet to be said ([`Dictation::no_room`],
+    /// [`Dictation::glasses`]).
+    stopped: Option<&'static str>,
+    /// The glasses are off, and nobody reads the card in them ([`Dictation::glasses`]).
+    glasses_off: bool,
+    /// Said on the card as the glasses went off, and to be said again as they are on: nobody saw it.
+    unread: Option<&'static str>,
     /// The buddy's last phrases, which steer how the next is written. Kept for as long as the
     /// room runs, and nowhere else.
     recent: Vec<String>,
@@ -48,8 +53,9 @@ struct Here {
     /// window is behind it.
     shell: bool,
     window: Option<usize>,
-    /// How often the room has gone from view while something was being dictated: what was said
-    /// before is not typed by itself when it is back, however much later that is.
+    /// How often the room has gone from view, or the glasses been taken off, while something was
+    /// being dictated: what was said before is not typed by itself when it is back, however much
+    /// later that is.
     gone: u32,
 }
 
@@ -82,6 +88,8 @@ struct Running {
     /// it records, the room's assistant has none of it, and is told so (`assist::MicTaken`): what
     /// is dictated is for the window it is typed into.
     microphone: Option<(Microphone, crate::assist::MicTaken)>,
+    /// When the key began it.
+    began: Instant,
     /// Whether a phrase is being heard right now, for the card.
     hearing: bool,
     writing: usize,
@@ -92,7 +100,7 @@ const TROUBLE_FOR: Duration = Duration::from_secs(8);
 
 impl Default for Dictation {
     fn default() -> Self {
-        Dictation { running: None, review: None, trouble: None, stopped_unseen: false, recent: Vec::new(), typed: false, here: Here::default(), asking: None, typed_there: None, learning: None }
+        Dictation { running: None, review: None, trouble: None, stopped: None, glasses_off: false, unread: None, recent: Vec::new(), typed: false, here: Here::default(), asking: None, typed_there: None, learning: None }
     }
 }
 
@@ -137,13 +145,63 @@ impl Dictation {
     /// and typed into the window in front the moment they were back (2026-12-28). It is not
     /// opened again by itself.
     pub fn no_room(&mut self) {
-        let Some(running) = &mut self.running else { return };
-        self.here.gone = self.here.gone.wrapping_add(1);
-        if running.microphone.take().is_some() {
-            running.voice.stop();
-            self.stopped_unseen = true;
+        if self.close() {
+            self.stopped = Some("Stopped listening when the room was no longer on show");
             log::info!("dictation: stopped listening: no room is on show");
         }
+    }
+
+    /// **What the glasses' samples or their wear sensor changed** (`spatiand_track::Wear`), told by a
+    /// room loop as it comes: the glasses went off a head, or are on one again.
+    ///
+    /// Off, the microphone is closed as with no room on show, and not opened again by itself: whoever
+    /// took them off is not dictating, and what is said by them was typed into the window in front
+    /// (the owner, 2026-12-28: "can dictation turned off when the glass off, reliable?"). With the
+    /// glasses off it may be started by hand all the same -- on the table, into the window last in
+    /// front -- and then only their being laid down *again*, or taken off again, closes it.
+    pub fn glasses(&mut self, changed: Option<spatiand_track::WearChange>) {
+        use spatiand_track::{Off, WearChange, LIES_AFTER};
+        match changed {
+            None => {}
+            Some(WearChange::Off(why)) => {
+                self.glasses_off = true;
+                // Begun since they were last moved: begun with them lying there.
+                if why == Off::Lying && self.running.as_ref().is_some_and(|r| r.began.elapsed() < LIES_AFTER) {
+                    return;
+                }
+                if self.close() {
+                    let said = match why {
+                        Off::Sensor => "Stopped listening when the glasses were taken off",
+                        Off::Lying => "Stopped listening when the glasses were laid down",
+                    };
+                    self.stopped = Some(said);
+                    self.unread = Some(said);
+                    log::info!("dictation: stopped listening: the glasses are off");
+                }
+            }
+            Some(WearChange::On) => {
+                self.glasses_off = false;
+                // On the card from now, for as long as if it had only just been said.
+                if let Some(said) = self.unread.take() {
+                    self.stopped = Some(said);
+                }
+                if let Some(waiting) = &mut self.review {
+                    waiting.since = Instant::now();
+                }
+            }
+        }
+    }
+
+    /// Nobody is there to see that it listens, or what it types: the microphone is closed, and what
+    /// was said is offered on the card, not typed. Whether it was open.
+    fn close(&mut self) -> bool {
+        let Some(running) = &mut self.running else { return false };
+        self.here.gone = self.here.gone.wrapping_add(1);
+        let was_open = running.microphone.take().is_some();
+        if was_open {
+            running.voice.stop();
+        }
+        was_open
     }
 
     /// The mic key was pressed: start listening, or stop.
@@ -171,10 +229,11 @@ impl Dictation {
         let feeder = voice.feeder();
         match Microphone::open(spatiand_voice::RATE, Box::new(move |samples: &[i16]| feeder.feed(samples))) {
             Ok(microphone) => {
-                self.running = Some(Running { voice, microphone: Some((microphone, crate::assist::MicTaken::new("dictation"))), hearing: false, writing: 0 });
+                self.running = Some(Running { voice, microphone: Some((microphone, crate::assist::MicTaken::new("dictation"))), began: Instant::now(), hearing: false, writing: 0 });
                 self.typed = false;
                 self.here = here;
                 self.trouble = None;
+                self.unread = None;
                 // What waited from before is let go: this is another beginning.
                 self.review = None;
             }
@@ -293,12 +352,13 @@ impl Dictation {
                 Err(_) => {}
             }
         }
-        if std::mem::take(&mut self.stopped_unseen) {
-            self.trouble = Some(("Stopped listening when the room was no longer on show".into(), Instant::now()));
+        if let Some(said) = self.stopped.take() {
+            self.trouble = Some((said.into(), Instant::now()));
         }
         let here = Place::of(&self.here);
-        // Not for ever: what was said to a window left since is soon no longer meant.
-        if self.review.as_ref().is_some_and(|w| !w.terminal && w.since.elapsed() > ELSEWHERE_FOR) {
+        // Not for ever: what was said to a window left since is soon no longer meant. But for as long
+        // as the glasses are off: nobody has seen it offered.
+        if !self.glasses_off && self.review.as_ref().is_some_and(|w| !w.terminal && w.since.elapsed() > ELSEWHERE_FOR) {
             self.review = None;
         }
         let running = self.running.as_mut()?;
@@ -896,6 +956,132 @@ mod heard_tests {
         assert!(dictation.notice().contains("two"), "{}", dictation.notice());
         dictation.review = None;
         assert!(dictation.notice().contains("Stopped listening"), "{}", dictation.notice());
+    }
+
+    /// `seconds` of the motion sensor's samples, as a room loop hands them on: as on a head, or as
+    /// they lie.
+    fn glasses(dictation: &mut Dictation, wear: &mut spatiand_track::Wear, seconds: u32, on_a_head: bool) {
+        let (gyro, accel) = if on_a_head { (0.4, 0.004) } else { (0.03, 0.0008) };
+        for i in 0..seconds * 1000 {
+            let way = if i / 20 % 2 == 0 { glam::DVec3::X } else { glam::DVec3::NEG_X };
+            dictation.glasses(wear.sample(&spatiand_hmd::ImuSample {
+                timestamp_ns: 0,
+                gyro: way * gyro,
+                accel: glam::DVec3::Z + way * accel,
+                mag: glam::DVec3::ZERO,
+                temperature_c: None,
+            }));
+        }
+    }
+
+    /// The dictation under way was begun so much earlier than it was.
+    fn begun_earlier(dictation: &mut Dictation, by: Duration) {
+        let running = dictation.running.as_mut().unwrap();
+        running.began = running.began.checked_sub(by).unwrap();
+    }
+
+    #[test]
+    fn with_the_glasses_taken_off_the_microphone_is_closed_and_the_card_says_so() {
+        let whisper = Whisper::new(&["one", "two", "three", "four"], Duration::from_millis(300));
+        let _one = made_up(&whisper.address, 4);
+        let mut dictation = Dictation::default();
+        let mut wear = spatiand_track::Wear::default();
+        dictation.toggle(into("a letter"), Some(1));
+        assert!(crate::assist::microphone_is_with("dictation"));
+        turns(&mut dictation, 6.0, |_, typed| typed.len() == 1);
+        // Worn, it goes on; off by their own sensor, in the middle of a phrase, it does not.
+        glasses(&mut dictation, &mut wear, 30, true);
+        dictation.glasses(wear.sensor(true));
+        turns(&mut dictation, 1.2, |_, _| false);
+        assert_eq!(dictation.look(), Dictating::Listening);
+        dictation.glasses(wear.sensor(false));
+        assert_eq!(dictation.look(), Dictating::Finishing);
+        assert!(!crate::assist::microphone_is_with("dictation"), "the status bar's mark is left");
+        // The loop has its turns all the while: the glasses are plugged in.
+        let typed = turns(&mut dictation, 5.0, |_, _| false);
+        assert_eq!(typed, Vec::<String>::new(), "typed with the glasses off");
+        assert!(whisper.heard() <= 2, "{} phrases heard, two of them with the glasses off", whisper.heard());
+        assert_eq!(dictation.look(), Dictating::Off);
+        // What was being said then is offered for as long as they are off, and from when they are on.
+        let long_ago = Instant::now().checked_sub(ELSEWHERE_FOR * 2).unwrap();
+        dictation.review.as_mut().unwrap().since = long_ago;
+        dictation.trouble.as_mut().unwrap().1 = long_ago;
+        turns(&mut dictation, 0.1, |_, _| false);
+        assert!(dictation.notice().contains("two"), "{}", dictation.notice());
+        dictation.glasses(wear.sensor(true));
+        let typed = turns(&mut dictation, 1.0, |_, _| false);
+        assert_eq!((typed, dictation.look()), (Vec::new(), Dictating::Off), "it began by itself");
+        assert!(dictation.notice().contains("two"), "{}", dictation.notice());
+        // And that it stopped is said to who wears them now, once.
+        assert_eq!(dictation.take_review().as_deref(), Some("two"));
+        assert!(dictation.notice().contains("glasses were taken off"), "{}", dictation.notice());
+        dictation.trouble = None;
+        dictation.glasses(wear.sensor(false));
+        dictation.glasses(wear.sensor(true));
+        turns(&mut dictation, 0.1, |_, _| false);
+        assert_eq!(dictation.notice(), "");
+    }
+
+    #[test]
+    fn with_the_glasses_laid_down_the_microphone_is_closed_whatever_their_sensor_says() {
+        let whisper = Whisper::new(&[], Duration::ZERO);
+        let _one = made_up(&whisper.address, 0);
+        for sensor in [None, Some(true), Some(false)] {
+            let mut dictation = Dictation::default();
+            let mut wear = spatiand_track::Wear::default();
+            // Their sensor may have had them off, wrongly, since before dictation began.
+            if let Some(worn) = sensor {
+                dictation.glasses(wear.sensor(worn));
+            }
+            dictation.toggle(into("a letter"), Some(1));
+            begun_earlier(&mut dictation, Duration::from_secs(60));
+            glasses(&mut dictation, &mut wear, 30, true);
+            glasses(&mut dictation, &mut wear, 9, false);
+            assert_eq!(dictation.look(), Dictating::Listening, "{sensor:?}");
+            glasses(&mut dictation, &mut wear, 1, false);
+            assert_ne!(dictation.look(), Dictating::Listening, "{sensor:?}");
+            turns(&mut dictation, 2.0, |d, _| d.look() == Dictating::Off);
+            assert!(dictation.notice().contains("glasses were laid down"), "{}", dictation.notice());
+            // Picked up again, it is not begun by itself.
+            glasses(&mut dictation, &mut wear, 5, true);
+            turns(&mut dictation, 0.1, |_, _| false);
+            assert_eq!(dictation.look(), Dictating::Off, "{sensor:?}");
+        }
+    }
+
+    #[test]
+    fn begun_by_hand_with_the_glasses_off_it_listens_until_they_go_off_again() {
+        let whisper = Whisper::new(&[], Duration::ZERO);
+        let _one = made_up(&whisper.address, 0);
+        let mut dictation = Dictation::default();
+        let mut wear = spatiand_track::Wear::default();
+        // On the table, before it is known that they lie there and after; and their sensor late.
+        glasses(&mut dictation, &mut wear, 4, false);
+        dictation.toggle(into("a letter"), Some(1));
+        glasses(&mut dictation, &mut wear, 60, false);
+        assert_eq!(dictation.look(), Dictating::Listening);
+        dictation.toggle(Description::default(), None);
+        turns(&mut dictation, 2.0, |d, _| d.look() == Dictating::Off);
+        dictation.toggle(into("a letter"), Some(1));
+        begun_earlier(&mut dictation, Duration::from_secs(60));
+        glasses(&mut dictation, &mut wear, 60, false);
+        dictation.glasses(wear.sensor(false));
+        assert_eq!(dictation.look(), Dictating::Listening);
+        // Taken up and laid down again: closed.
+        glasses(&mut dictation, &mut wear, 3, true);
+        assert_eq!(dictation.look(), Dictating::Listening);
+        glasses(&mut dictation, &mut wear, 10, false);
+        assert_ne!(dictation.look(), Dictating::Listening);
+        turns(&mut dictation, 2.0, |d, _| d.look() == Dictating::Off);
+        // With their sensor's word alone: put on in between, and taken off again.
+        glasses(&mut dictation, &mut wear, 1, true);
+        dictation.toggle(into("a letter"), Some(1));
+        dictation.glasses(wear.sensor(false));
+        assert_eq!(dictation.look(), Dictating::Listening);
+        dictation.glasses(wear.sensor(true));
+        assert_eq!(dictation.look(), Dictating::Listening);
+        dictation.glasses(wear.sensor(false));
+        assert_ne!(dictation.look(), Dictating::Listening);
     }
 
     #[test]
