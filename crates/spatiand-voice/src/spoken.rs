@@ -310,12 +310,15 @@ pub fn number_alone(heard: &str) -> Option<String> {
         return None;
     }
     // The marks with no space beside them: one of a kind several times over separates thousands, or
-    // the digits themselves; the only one, or the last after another kind, only before three digits.
+    // the digits themselves. The only one separates thousands only before three digits and after up to
+    // three, of which the first is no nought ("0.125", "1234.567"); the last after another kind never.
     let marks: Vec<usize> = (1..text.len()).filter(|&at| matches!(text[at], '.' | ',') && digit(at - 1) && digit(at + 1)).collect();
     if let Some(&last) = marks.last() {
-        let several = marks.len() > 1 && marks.iter().all(|&at| text[at] == text[last]);
+        let one_kind = marks.iter().all(|&at| text[at] == text[last]);
         let after = text[last + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
-        if !several && after != 3 {
+        let before = text[..last].iter().rev().take_while(|c| c.is_ascii_digit()).count();
+        let thousands = after == 3 && before <= 3 && text[last - before] != '0';
+        if !one_kind || marks.len() == 1 && !thousands {
             return None;
         }
     }
@@ -386,7 +389,11 @@ mod tests {
 
     #[test]
     fn a_number_keeps_its_sign_and_its_decimal_mark() {
-        for heard in ["3.5", "3,5", "0.25.", "-12", "\u{2212}12", "1,250.50", "1.250,5", ".5", "minus twelve"] {
+        for heard in [
+            "3.5", "3,5", "0.25.", "-12", "\u{2212}12", "1,250.50", "1.250,5", ".5", "minus twelve",
+            // Three decimals, where no thousands can be meant.
+            "0.125", "0,125", "1234.567", "1,250.125", "1.250,125", "1,250,000.125",
+        ] {
             assert_eq!(number_alone(heard), None, "{heard:?}");
         }
         for (heard, typed) in [("1,250,000", "1250000"), ("1.250.000.", "1250000"), ("1,250", "1250"), ("1, 2, 3.", "123"), ("1,2,3", "123"), ("12 500", "12500"), ("tujuh", "7"), ("42.", "42")] {
