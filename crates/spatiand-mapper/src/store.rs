@@ -139,6 +139,12 @@ impl Store {
 
     /// Written beside the destination and renamed over it, so a crash mid-write leaves the old
     /// layout rather than half a file.
+    ///
+    /// **A layout there that cannot be read is kept**, beside it with `.unread` on its name. One
+    /// is written by hand with a slip in it, or by another of the paired machines whose Spatiand is
+    /// newer and has an action this one does not know. The application is played with the default
+    /// then ([`Self::load`]), the editor opens on that, and the first change saved put it over the
+    /// owner's own -- on every machine that shares the folder.
     pub fn save(&self, app: &AppKey, layout: &Layout) -> std::io::Result<()> {
         std::fs::create_dir_all(self.dir())?;
         let text = toml::to_string_pretty(layout)
@@ -146,6 +152,11 @@ impl Store {
         let path = self.path(app);
         let temporary = path.with_extension("toml.new");
         std::fs::write(&temporary, text)?;
+        if std::fs::read(&path).is_ok_and(|there| !readable(&there)) {
+            let kept = path.with_extension("toml.unread");
+            std::fs::rename(&path, &kept)?;
+            log::warn!("the layout that could not be read is kept as {}", kept.display());
+        }
         std::fs::rename(&temporary, &path)
     }
 
@@ -191,6 +202,11 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// Whether a layout's file is one.
+fn readable(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| toml::from_str::<Layout>(text).is_ok())
 }
 
 /// A stored layout's file name, as the application a person would recognise.
@@ -330,6 +346,28 @@ mod tests {
         assert_eq!(store.layout_for(&app).1, false);
         let _ = std::fs::remove_dir_all(&own);
         let _ = std::fs::remove_dir_all(&shared);
+    }
+
+    #[test]
+    fn a_layout_that_cannot_be_read_is_not_written_over() {
+        let store = Store::new(scratch("unread"));
+        let app = AppKey::Steam(9);
+        // As a newer Spatiand on another machine may write it: an action this one has not.
+        let newer = toml::to_string_pretty(&templates::gamepad()).unwrap()
+            + "\n[[sets.controls.buttons.r4.activators]]\nactions = [{ type = \"teleport\" }]\n";
+        std::fs::create_dir_all(store.dir()).unwrap();
+        std::fs::write(store.path(&app), &newer).unwrap();
+        assert_eq!(store.load(&app), None);
+        // The editor, opened on the default, saves.
+        store.save(&app, &templates::gamepad()).unwrap();
+        assert_eq!(store.load(&app), Some(templates::gamepad()));
+        let kept = store.dir().join("steam-9.toml.unread");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), newer, "the owner's layout is gone");
+        // One that can be read is saved over as ever, and what was kept stays, offered to nobody.
+        store.save(&app, &templates::desktop()).unwrap();
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), newer);
+        assert!(store.saved_except(&AppKey::Steam(1)).len() == 1);
+        let _ = std::fs::remove_dir_all(store.dir());
     }
 
     #[test]
