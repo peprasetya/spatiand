@@ -190,6 +190,8 @@ struct Voice {
     /// heights behind -- are heard through the head alone: folded, a side and a rear are the
     /// same left ear, and a 7.1 film's sides and rears could not be told apart.
     front: bool,
+    /// Nothing comes in this block, and there is nothing left of what came before it.
+    rests: bool,
 }
 
 impl Voice {
@@ -206,6 +208,7 @@ impl Voice {
             bed_was: [0.0; 12],
             lfe: channel == Channel::Lfe,
             front: channel.is_front_stage() || channel == Channel::Lfe,
+            rests: true,
         }
     }
 
@@ -506,6 +509,9 @@ impl Binaural {
                 }
             }
             *peak = loudest;
+            // By what came before this block: with the first that is silent the last of the sound is still to come
+            // out. Left in there, it was missing at the sound's end and was heard as the next one began.
+            self.voices[c].rests = loudest == 0.0 && self.quiet_for[c] >= taps;
             if loudest > 0.0 {
                 self.quiet_for[c] = 0;
             } else {
@@ -524,10 +530,10 @@ impl Binaural {
 
             let (mut wet_l, mut wet_r) = (0.0f32, 0.0f32);
             let (mut dry_l, mut dry_r) = (0.0f32, 0.0f32);
-            for ((c, voice), &x) in self.voices.iter_mut().enumerate().zip(frame.iter()) {
+            for (voice, &x) in self.voices.iter_mut().zip(frame.iter()) {
                 // A channel silent for longer than its own filter has nothing left in the
                 // delay line to come out, so there is nothing to compute.
-                if self.quiet_for[c] >= taps {
+                if voice.rests {
                     continue;
                 }
                 let x = if x.is_finite() { x } else { 0.0 };
@@ -860,6 +866,99 @@ mod tests {
             }
             let heard = run(&mut b, &[0.0; 64]).into_iter().filter(|ears| ears.0 != 0.0).count();
             assert_eq!(heard, if paused { 0 } else { 32 });
+        }
+    }
+
+    #[test]
+    fn a_sound_that_ends_in_the_middle_of_a_block_is_heard_to_its_end_and_not_again() {
+        // A player that has nothing to say goes on handing over silence, a graph's cycle at a time: longer than
+        // the head's answer is.
+        struct Echo;
+        impl Spatialise for Echo {
+            fn ears_into(&self, _: DVec3, out: &mut Ears) {
+                out.blank(64);
+                (out.left[0], out.right[0], out.left[60], out.right[60]) = (1.0, 1.0, 0.5, 0.5);
+            }
+            fn taps(&self) -> usize {
+                64
+            }
+        }
+        for cycle in [64, 480, 1024] {
+            let mut b = Binaural::new(Layout::Stereo, Box::new(Echo), Directness::SPATIAL, RATE);
+            b.aim(&ahead(), 0.0);
+            let mut all: Vec<f32> = run(&mut b, &vec![0.1; cycle * 2]).iter().map(|ears| ears.0).collect();
+            for _ in 0..4 {
+                all.extend(run(&mut b, &vec![0.0; cycle * 2]).iter().map(|ears| ears.0));
+            }
+            let end = all[cycle..].iter().take_while(|sample| **sample != 0.0).count();
+            assert_eq!(end, 60, "of its last echo, {cycle} frames at a time");
+            assert!(all[cycle + 60..].iter().all(|sample| *sample == 0.0));
+            // The next is as quiet as it is, and nothing of the one before is in it.
+            let next = run(&mut b, &vec![0.001; cycle * 2]);
+            let loudest = next.iter().fold(0.0f32, |loud, ears| loud.max(ears.0.abs()));
+            assert!(loudest < 0.004, "{loudest} is heard of a sound of 0.001 on both sides, {cycle} frames at a time");
+        }
+    }
+
+    /// Made-up sounds from made-up places, by every head there is: what goes in changes slowly, and so does what
+    /// comes out, whatever is done to the window meanwhile.
+    #[test]
+    fn nothing_that_is_done_to_a_window_is_a_click_or_a_burst() {
+        let mut heads: Vec<Box<dyn Fn() -> Box<dyn Spatialise>>> = vec![Box::new(|| Box::new(crate::Panner::new(RATE)))];
+        if let Ok(measured) = crate::hrtf::Hrtf::system(RATE) {
+            let measured: std::sync::Arc<dyn Spatialise> = std::sync::Arc::new(measured);
+            heads.push(Box::new(move || Box::new(measured.clone())));
+        }
+        for (which, head) in heads.iter().enumerate() {
+            for seed in 0..4u64 {
+                let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 1;
+                let mut draw = |of: f64| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    (state >> 11) as f64 / (1u64 << 53) as f64 * of
+                };
+                let layouts = [Layout::Mono, Layout::Stereo, Layout::Surround51, Layout::Surround71, Layout::Surround514, Layout::Surround714];
+                let layout = layouts[draw(6.0) as usize];
+                let mut b = Binaural::new(layout, head(), Directness::default(), RATE);
+                let (mut at, mut last, mut level, mut to) = (0usize, (0.0f32, 0.0f32), 0.0f32, 0.25f32);
+                let (mut loud, mut jump, mut before) = (0.0f32, 0.0f32, 0.0f32);
+                for block in 0..200 {
+                    let frames = [48, 256, 480, 1024][draw(4.0) as usize];
+                    if draw(3.0) < 1.0 || block == 0 {
+                        let stage = Stage { yaw: draw(7.0) - 3.5, pitch: draw(3.0) - 1.5, half_width: draw(1.6) };
+                        let turned = glam::DQuat::from_axis_angle(DVec3::Z, draw(6.3));
+                        b.aim(&place(layout, &stage, turned), draw(3.2));
+                    }
+                    if draw(20.0) < 1.0 {
+                        b.set_muted(draw(2.0) < 1.0);
+                    }
+                    if draw(20.0) < 1.0 {
+                        b.set_gain(draw(2.0) as f32);
+                    }
+                    // It fades away and comes again, itself without a click.
+                    if draw(6.0) < 1.0 {
+                        to = if to == 0.0 { 0.25 } else { 0.0 };
+                    }
+                    let input: Vec<f32> = (0..frames)
+                        .flat_map(|_| {
+                            at += 1;
+                            level = if (to - level).abs() < 0.0006 { to } else { level + (to - level).signum() * 0.0005 };
+                            let sample = (at as f32 * 0.02).sin() * level;
+                            jump = jump.max((sample - before).abs());
+                            before = sample;
+                            std::iter::repeat_n(sample, layout.count())
+                        })
+                        .collect();
+                    for (n, ears) in run(&mut b, &input).into_iter().enumerate() {
+                        assert!(ears.0.is_finite() && ears.1.is_finite(), "head {which}, seed {seed}, block {block}, frame {n}: {ears:?}");
+                        loud = loud.max((ears.0 - last.0).abs()).max((ears.1 - last.1).abs());
+                        // The input goes by 0.005 a sample; twice as loud, of up to twelve channels at once.
+                        assert!(loud < 0.08, "head {which}, seed {seed}, block {block}, frame {n}, {layout:?}: {last:?} and then {ears:?}");
+                        last = ears;
+                    }
+                }
+            }
         }
     }
 
