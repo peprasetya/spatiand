@@ -289,6 +289,41 @@ fn select_to<T>(term: &mut Term<T>, col: u16, row: u16, right: bool) {
     }
 }
 
+/// How many lines are kept above the screen: the emulator's own number.
+const KEPT: usize = 10_000;
+
+/// How far up the lines kept the view is, as last left: the emulator, with the view scrolled up,
+/// moves it up by every line scrolled in **any part** of the screen (`Grid::scroll_up` of
+/// alacritty_terminal 0.26), and only a line that leaves the screen at its top is kept. A
+/// program scrolling under a line it holds at the top, or deleting lines, took the view off the
+/// text being read, and past the top of what is kept: there the next look at the screen ended the
+/// tab. **A workaround**: the proper cure is `region.start == 0` asked in that function, in a
+/// copy of the crate of our own or in a release of it.
+#[derive(Default)]
+struct View {
+    offset: usize,
+    kept: usize,
+}
+
+impl View {
+    /// The terminal as just locked, with the view put back where the lines kept since it was last
+    /// seen have it: before anything is done by where the view is. With as many lines kept as are
+    /// ([`KEPT`]) what was kept since cannot be counted, and the view is only held to be on them.
+    fn settle<T: EventListener>(&mut self, term: &mut Term<T>) {
+        let (offset, kept) = (term.grid().display_offset(), term.grid().history_size());
+        let most = if self.offset > 0 && kept < KEPT { self.offset + kept.saturating_sub(self.kept) } else { kept };
+        if offset > most.min(kept) {
+            term.scroll_display(Scroll::Delta(most.min(kept) as i32 - offset as i32));
+        }
+        self.seen(term);
+    }
+
+    /// The view as it is now: after it was moved, or the terminal's size changed.
+    fn seen<T>(&mut self, term: &Term<T>) {
+        (self.offset, self.kept) = (term.grid().display_offset(), term.grid().history_size());
+    }
+}
+
 pub fn run() -> io::Result<()> {
     let mut input = io::stdin();
     let output = Arc::new(Mutex::new(io::stdout()));
@@ -303,7 +338,7 @@ pub fn run() -> io::Result<()> {
     let (events, heard) = channel();
     let listener = Listener(events.clone());
     let size = Size { cols: cols as usize, rows: rows as usize };
-    let term = Arc::new(FairMutex::new(Term::new(Config::default(), &size, listener.clone())));
+    let term = Arc::new(FairMutex::new(Term::new(Config { scrolling_history: KEPT, ..Config::default() }, &size, listener.clone())));
     let home = std::env::var_os("SPATIQUILL_FOLDER").or_else(|| std::env::var_os("HOME")).map(std::path::PathBuf::from);
     // Where this tab starts is not the shell's to pass on: a `spatiquill` started from it would
     // open in this folder rather than its own. Taken out before the terminal (and any thread
@@ -361,6 +396,12 @@ pub fn run() -> io::Result<()> {
         let mut out = reading_output.lock().unwrap();
         wire::send(&mut *out, &message.encode()).is_ok()
     };
+    let mut view = View::default();
+    let shown = |view: &mut View| {
+        let mut term = reading_term.lock();
+        view.settle(&mut term);
+        snapshot(&term)
+    };
     loop {
         // A screen at most every eight milliseconds, however fast the program writes.
         let owed = dirty.then(|| last_sent + Duration::from_millis(8));
@@ -374,6 +415,7 @@ pub fn run() -> io::Result<()> {
                 match message {
                     ToTab::Key { key, code, text, shift, control, alt, command, copy_first } => {
                         let mut term = reading_term.lock();
+                        view.settle(&mut term);
                         // Control-C with something selected: a copy, and the program hears nothing.
                         // The selection goes, so a second Control-C is the interrupt.
                         if copy_first {
@@ -403,6 +445,7 @@ pub fn run() -> io::Result<()> {
                         // Typing brings the view back down to where the typing is.
                         if term.grid().display_offset() != 0 {
                             term.scroll_display(Scroll::Bottom);
+                            view.seen(&term);
                         }
                         term.selection = None;
                         drop(term);
@@ -417,6 +460,7 @@ pub fn run() -> io::Result<()> {
                         // A paste is typing: the view comes down to the prompt it goes into.
                         if term.grid().display_offset() != 0 {
                             term.scroll_display(Scroll::Bottom);
+                            view.seen(&term);
                         }
                         drop(term);
                         let bytes = crate::keys::paste_bytes(&text, bracketed, &crate::proc::acted_on(master));
@@ -429,16 +473,22 @@ pub fn run() -> io::Result<()> {
                         // The cell's size kept for a program asking the text area's size in pixels.
                         (cell_w, cell_h) = (w, h);
                         let size = WindowSize { num_lines: rows.max(1), num_cols: cols.max(2), cell_width: w, cell_height: h };
-                        reading_term.lock().resize(Size { cols: size.num_cols as usize, rows: size.num_lines as usize });
+                        let mut term = reading_term.lock();
+                        view.settle(&mut term);
+                        term.resize(Size { cols: size.num_cols as usize, rows: size.num_lines as usize });
+                        view.seen(&term);
+                        drop(term);
                         let _ = loop_tx.send(Msg::Resize(size));
                     }
                     ToTab::Scroll(lines) => {
                         let mut term = reading_term.lock();
+                        view.settle(&mut term);
                         if lines == i32::MIN {
                             term.scroll_display(Scroll::Bottom);
                         } else {
                             term.scroll_display(Scroll::Delta(lines));
                         }
+                        view.seen(&term);
                     }
                     ToTab::Mouse { button, pressed, motion, col, row } => {
                         let mode = *reading_term.lock().mode();
@@ -455,6 +505,7 @@ pub fn run() -> io::Result<()> {
                     }
                     ToTab::Select(range) => {
                         let mut term = reading_term.lock();
+                        view.settle(&mut term);
                         let offset = term.grid().display_offset() as i32;
                         term.selection = range.map(|((c0, r0), (c1, r1))| {
                             let at = |c: u16, r: u16| Point::new(Line(r as i32 - offset), Column(c as usize));
@@ -464,8 +515,16 @@ pub fn run() -> io::Result<()> {
                             selection
                         });
                     }
-                    ToTab::SelectFrom { col, row, right } => select_from(&mut reading_term.lock(), col, row, right),
-                    ToTab::SelectTo { col, row, right } => select_to(&mut reading_term.lock(), col, row, right),
+                    ToTab::SelectFrom { col, row, right } => {
+                        let mut term = reading_term.lock();
+                        view.settle(&mut term);
+                        select_from(&mut term, col, row, right);
+                    }
+                    ToTab::SelectTo { col, row, right } => {
+                        let mut term = reading_term.lock();
+                        view.settle(&mut term);
+                        select_to(&mut term, col, row, right);
+                    }
                     ToTab::Copy => {
                         let text = reading_term.lock().selection_to_string().unwrap_or_default();
                         if !send(FromTab::Copied(text)) {
@@ -547,7 +606,7 @@ pub fn run() -> io::Result<()> {
                 Event::ChildExit(status) => {
                     // What was last on the screen is sent first, so that a shell's last words
                     // are seen even though the tab is going.
-                    let screen = snapshot(&reading_term.lock());
+                    let screen = shown(&mut view);
                     let _ = send(FromTab::Screen(screen));
                     let _ = send(FromTab::Exited(status.code().unwrap_or(-1)));
                     return Ok(());
@@ -561,7 +620,7 @@ pub fn run() -> io::Result<()> {
             // is `ChildExit`, heard before this): the tab ends as one that crashed, which is
             // how its window then shows it, with what was last on its screen.
             Ok(Heard::Ended { panicked }) => {
-                let screen = snapshot(&reading_term.lock());
+                let screen = shown(&mut view);
                 let _ = send(FromTab::Screen(screen));
                 let why = if panicked { "the emulator panicked" } else { "the terminal could no longer be read" };
                 return Err(io::Error::other(why));
@@ -615,7 +674,7 @@ pub fn run() -> io::Result<()> {
             }
         }
         if dirty && last_sent.elapsed() >= Duration::from_millis(8) {
-            let screen = snapshot(&reading_term.lock());
+            let screen = shown(&mut view);
             dirty = false;
             if last_screen.as_ref() != Some(&screen) {
                 last_sent = Instant::now();

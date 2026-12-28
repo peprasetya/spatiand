@@ -309,3 +309,32 @@ fn a_pasted_control_c_runs_nothing() {
     tab.key('\r', false);
     assert!(tab.hear(LONG, |t| t.shows("alive-5")), "{:?}", tab.screen);
 }
+
+/// The view a little up the lines kept, and a program that scrolls a part of the screen under a
+/// line it keeps at the top (a build with its state in the first row): the text read stays where
+/// it is, and the tab goes on. (Each line scrolled there moved the view one further up, though no
+/// line had been added to what is kept: past its top, into rows that are none, and the tab ended
+/// with its shell.)
+#[test]
+fn a_part_of_the_screen_scrolled_leaves_the_view_where_it_is() {
+    let mut tab = Tab::start("region", "/bin/sh", &[]);
+    assert!(tab.hear(LONG, |t| t.title() == "~"));
+    let script = "i=0; while [ $i -lt 60 ]; do echo line-$i.; i=$((i+1)); done\n\
+        while [ ! -e go ]; do sleep 0.1; done\n\
+        printf '\\033[2;24r\\033[24;1H'; i=0; while [ $i -lt 2000 ]; do echo; i=$((i+1)); done\n\
+        printf '\\033[r\\033[24;1Hregion-%s' over; touch over; sleep 1\n";
+    std::fs::write(tab.home.join("region.sh"), script).unwrap();
+    tab.paste(b"sh region.sh\n");
+    assert!(tab.hear(LONG, |t| t.shows("line-59.")), "{:?}", tab.screen);
+    tab.tell(b'S', &5i32.to_le_bytes());
+    assert!(tab.hear(LONG, |t| !t.shows("line-59.") && t.shows("line-50.")), "{:?}", tab.screen);
+    let (home, before) = (tab.home.clone(), tab.screen[0].clone());
+    std::fs::write(home.join("go"), b"").unwrap();
+    assert!(tab.hear(LONG, |_| home.join("over").exists()), "the program did not come to its end");
+    tab.hear(Duration::from_millis(400), |_| false);
+    assert_eq!(tab.child.try_wait().unwrap(), None, "the tab has ended");
+    assert_eq!(tab.screen[0], before);
+    // And down at the foot the program's end is there.
+    tab.tell(b'S', &i32::MIN.to_le_bytes());
+    assert!(tab.hear(LONG, |t| t.shows("region-over")), "{:?}", tab.screen);
+}
