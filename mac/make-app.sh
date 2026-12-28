@@ -121,7 +121,11 @@ elif [ -n "${SPATIAND_SPATIMESH_APP:-}" ]; then
   spatimesh="$SPATIAND_SPATIMESH_APP"
   [ -d "$spatimesh" ] || { echo "no SpatiMesh at $spatimesh" >&2; exit 1; }
 else
-  for candidate in "$HOME/Developer/spatiand-chromium-mac/chromium/src/out/mac-ozone/SpatiMesh.app" \
+  # First where third_party/chromium/mac/ozbuild.sh builds it (its W), so that a new SpatiMesh is the
+  # one carried; until 2026-12-29 only a folder of an older name was looked in, which no longer is
+  # there, and without SPATIAND_SPATIMESH_APP the installed SpatiMesh was carried on.
+  for candidate in "${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-chromium}/chromium/src/out/mac-ozone/SpatiMesh.app" \
+      "$HOME/Developer/spatiand-chromium-mac/chromium/src/out/mac-ozone/SpatiMesh.app" \
       "$HOME/Developer/SpatiMesh.app" "$HOME/Applications/Spatiand.app/Contents/Helpers/SpatiMesh.app"; do
     if [ -d "$candidate" ]; then spatimesh="$candidate"; break; fi
   done
