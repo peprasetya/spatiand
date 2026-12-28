@@ -2422,7 +2422,10 @@ pub fn run(
                             recorder = Some(r);
                             shell.set_recording(true);
                         }
-                        Err(e) => log::warn!("could not start recording: {e}"),
+                        Err(e) => {
+                            log::warn!("could not start recording: {e}");
+                            crate::remote::room_word(format!("The room could not be recorded: {e}."));
+                        }
                     },
                 }
             }
