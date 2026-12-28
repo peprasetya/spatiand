@@ -654,15 +654,52 @@ fn drawing_options(folder: Option<&Path>) -> (resvg::usvg::Options, resvg::usvg:
     (options, resolvers)
 }
 
+/// How much stack a drawing is read and drawn on: its groups are gone into one inside another, as
+/// deep as its reader lets them be (1024), and on a thread's usual two megabytes a drawing of nine
+/// hundred ended the program, from a folder's tile as well. Only what is used of it is memory.
+const DRAWING_STACK: usize = 256 << 20;
+
+/// The most a drawing's groups may hold at once as they are drawn, one inside another.
+const LAYER_BYTES: u64 = 1 << 30;
+
+/// How many pictures of the whole a group holds at once, at the deepest: one for each group in
+/// it that is drawn by itself first -- see-through, clipped, masked, blurred.
+fn layers(group: &resvg::usvg::Group) -> u64 {
+    let own = if group.should_isolate() { 1 + group.clip_path().is_some() as u64 + 2 * group.mask().is_some() as u64 + 2 * !group.filters().is_empty() as u64 } else { 0 };
+    let inside = group.children().iter().map(|node| match node {
+        resvg::usvg::Node::Group(group) => layers(group),
+        resvg::usvg::Node::Image(image) => match image.kind() {
+            resvg::usvg::ImageKind::SVG(tree) => 1 + layers(tree.root()),
+            _ => 0,
+        },
+        _ => 0,
+    });
+    own + inside.max().unwrap_or(0)
+}
+
+/// How long a side a drawing whose groups hold so many pictures of the whole is drawn at, asked
+/// for `largest`: one of many see-through groups inside one another is drawn smaller. (A few
+/// kilobytes of them asked for tens of gigabytes.)
+fn side_for(largest: u32, layers: u64) -> u32 {
+    largest.min(((LAYER_BYTES / 4 / layers.max(1)) as f64).sqrt() as u32).max(1)
+}
+
 /// An SVG, drawn so its longer side is `largest`, or its own size if that is smaller and it
 /// has one worth keeping. `folder` is where the pictures it names are.
 fn drawn(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, String> {
+    std::thread::scope(|scope| {
+        let drawing = std::thread::Builder::new().name("drawing".into()).stack_size(DRAWING_STACK).spawn_scoped(scope, || drawn_here(bytes, largest, folder));
+        drawing.map_err(|e| e.to_string())?.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn drawn_here(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, String> {
     let (options, resolvers) = drawing_options(folder);
     let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|e| e.to_string())?;
     let size = tree.size();
     let longest = size.width().max(size.height()).max(1.0);
     // Drawn generously: a drawing is as sharp as it is drawn, and it is drawn once.
-    let largest = largest.clamp(1, 4096);
+    let largest = side_for(largest.clamp(1, 4096), layers(tree.root()));
     let scale = largest as f32 / longest;
     // No side longer than asked, whatever the drawing says its size is: one that says it is
     // thirty million across, with no floor under the scale, is drawn as small as the rest, not
@@ -884,6 +921,29 @@ mod tests {
         let small = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
         let picture = drawn(small, 400, None).unwrap();
         assert_eq!((picture.width, picture.height, picture.original), (400, 200, (40, 20)));
+    }
+
+    #[test]
+    fn a_drawing_of_groups_a_thousand_deep_is_drawn_and_does_not_end_the_program() {
+        let nested = |open: &str, n: usize| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">{}<rect width="9" height="9" fill="#ff0000"/>{}</svg>"##, open.repeat(n), "</g>".repeat(n));
+        // On a thread of the usual stack, as the tiles are made on.
+        let read = |svg: String, largest: u32| std::thread::spawn(move || drawn(svg.as_bytes(), largest, None)).join().unwrap();
+        for n in [400, 900, 1000] {
+            let picture = read(nested("<g>", n), 64).unwrap();
+            assert_eq!((picture.width, &picture.rgba[..4]), (64, &[255, 0, 0, 255][..]), "{n}");
+        }
+        // Deeper than its reader goes: said so.
+        assert!(read(nested("<g>", 5000), 64).is_err());
+        // See-through groups in one another, each a picture as large as the whole while it is drawn:
+        // as large as they fit in, and an ordinary drawing's few as large as ever.
+        let tree = |svg: &str| {
+            let (options, resolvers) = drawing_options(None);
+            layers(resvg::usvg::Tree::from_data(svg.as_bytes(), &options, &resolvers).unwrap().root())
+        };
+        assert_eq!((tree(&nested("<g>", 50)), tree(&nested(r#"<g opacity=".9">"#, 50))), (0, 50));
+        assert_eq!((side_for(4096, 0), side_for(4096, 12), side_for(360, 1000)), (4096, 4096, 360));
+        assert!(side_for(4096, 300) as u64 * side_for(4096, 300) as u64 * 4 * 300 <= LAYER_BYTES && side_for(4096, 300) > 900);
+        assert_eq!(read(nested(r#"<g opacity=".999">"#, 300), 64).unwrap().width, 64);
     }
 
     #[test]
