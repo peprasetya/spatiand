@@ -379,6 +379,28 @@ fn selected<T: EventListener>(term: &Term<T>) -> Option<String> {
     Some(term.bounds_to_string(range.start, end))
 }
 
+/// The most marks of no width (accents, joiners, selectors) a letter keeps, and is copied with:
+/// more than any writing has, of which the screen shows sixteen (`snapshot`).
+const MARKS_MOST: usize = 64;
+
+/// Take off the screen's letters the marks past [`MARKS_MOST`]: the emulator puts each mark a
+/// program writes on the letter before it, without end. Looked for at each screen sent, which is
+/// often enough that a letter is gone up the lines kept with no more than what was written since.
+fn thin_marks<T>(term: &mut Term<T>) {
+    let (rows, cols) = (term.screen_lines(), term.columns());
+    for row in 0..rows {
+        for col in 0..cols {
+            let cell = &mut term.grid_mut()[Line(row as i32)][Column(col)];
+            let Some(marks) = cell.zerowidth().filter(|marks| marks.len() > MARKS_MOST) else { continue };
+            let kept = marks[..MARKS_MOST].to_vec();
+            let (c, flags) = (cell.c, cell.flags);
+            cell.clear_wide();
+            (cell.c, cell.flags) = (c, flags);
+            kept.into_iter().for_each(|mark| cell.push_zerowidth(mark));
+        }
+    }
+}
+
 /// How many lines are kept above the screen: the emulator's own number.
 const KEPT: usize = 10_000;
 
@@ -493,6 +515,7 @@ pub fn run() -> io::Result<()> {
     let shown = |view: &mut View| {
         let mut term = reading_term.lock();
         view.settle(&mut term);
+        thin_marks(&mut term);
         snapshot(&term)
     };
     loop {
@@ -846,6 +869,23 @@ mod tests {
         assert_eq!(screen.marks_at(1), None);
         assert_eq!(screen.marks_at(2), Some("\u{fe0f}"));
         assert_eq!(screen.marks.len(), 2);
+    }
+
+    #[test]
+    fn marks_without_end_are_not_all_kept() {
+        let (events, _heard) = channel();
+        let mut term = Term::new(Config::default(), &Size { cols: 6, rows: 2 }, Listener::new(events));
+        let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, format!("e\u{301}\u{65e5}{}x", "\u{302}".repeat(5000)).as_bytes());
+        let before = snapshot(&term);
+        thin_marks(&mut term);
+        // Shown as it was, wide as it was, and kept with as many as are kept.
+        assert_eq!(snapshot(&term), before);
+        assert_eq!(term.grid()[Line(0)][Column(1)].zerowidth().map(<[char]>::len), Some(MARKS_MOST));
+        assert_eq!(term.grid()[Line(0)][Column(0)].zerowidth(), Some(&['\u{301}'][..]));
+        select_from(&mut term, 0, 0, false);
+        select_to(&mut term, 3, 0, true);
+        assert_eq!(selected(&term).unwrap(), format!("e\u{301}\u{65e5}{}x", "\u{302}".repeat(MARKS_MOST)));
     }
 
     #[test]

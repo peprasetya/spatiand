@@ -345,15 +345,16 @@ fn a_part_of_the_screen_scrolled_leaves_the_view_where_it_is() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_program_that_writes_without_end_does_not_fill_the_memory() {
-    let cases: [(&str, &str); 6] = [
+    let cases: [(&str, &str); 7] = [
         ("text", "yes"),
         ("bells", "tr '\\0' '\\007' </dev/zero"),
         ("titles", "yes \"$(printf '\\033]0;a title of a program\\007')\""),
         ("copies", "yes \"$(printf '\\033]52;c;aGVsbG8gdGhlcmUsIGhlbGxvIHRoZXJl\\007')\""),
         // A link of four thousand letters for each letter shown.
         ("links", "yes \"$(printf '\\033]8;;http://%s\\007x' $(head -c 4000 /dev/zero | tr '\\0' a))\" | tr -d '\\n'"),
-        // A string that never ends.
+        // A string that never ends, and marks of no width on one letter.
         ("string", "printf '\\033]1337;File='; yes aaaaaaaaaaaaaaaaaaaaaaaa | tr -d '\\n'"),
+        ("marks", "printf e; yes \"$(printf '\\314\\201\\314\\201\\314\\201\\314\\201\\314\\201\\314\\201')\" | tr -d '\\n'"),
     ];
     let mut grown = Vec::new();
     for (name, program) in cases {
