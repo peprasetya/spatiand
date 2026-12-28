@@ -390,6 +390,10 @@ impl Audio {
         }
         self.widths.remove(&slot);
         if let Some(engine) = &self.engine {
+            // What still plays when its window has gone is as loud as it was there (`crate::heard`).
+            if let Some(was) = engine.status(slot) {
+                crate::heard::closes(&spatiand_audio::server::sink_name(slot), was.muted, was.gain);
+            }
             engine.close(slot);
         }
     }

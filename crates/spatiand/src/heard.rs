@@ -13,6 +13,13 @@
 //!
 //! **What comes from a window that has closed is not heard**: a host's is still on its way then, and an
 //! application ends a little after its window. One that goes on for half a second is heard as it comes.
+//!
+//! **But as loud as its window was.** Whoever muted a window has muted what sounds in it, and closing it is not to
+//! bring that back, in both ears at its full volume: it stays muted, and what was turned down stays turned down, for
+//! as long as that sound goes on. (The owner, 2026-12-28.) It has no end but the sound's own: the next that comes
+//! under its name is another. Nor does it outlast a window: one that the name gets has a setting of its own.
+//! (A host's application has one for as long as the link lasts, and no host says that an application has ended
+//! ([`spatiand_stream::control::HostMessage::Exited`]): started again there, it is quiet until a window of it opens.)
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -22,6 +29,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 struct Room {
     /// The sink of each window that has one, by the name its sound comes under.
     sinks: HashMap<String, String>,
+    /// How loud a window was as it closed, by its sink, for those that were muted (0) or turned down: until each
+    /// sound that was there has looked, which one that pauses does when it goes on. No sink is numbered again.
+    left: HashMap<String, f32>,
     /// How often it has been round its windows.
     rounds: u64,
     kept: handed::Kept,
@@ -47,6 +57,7 @@ impl Room {
 pub fn begins() {
     let mut room = room();
     room.sinks.clear();
+    room.left.clear();
     let before = std::mem::take(&mut room.kept);
     drop(room);
     before.let_go();
@@ -57,6 +68,15 @@ pub fn say(sinks: HashMap<String, String>) {
     let mut room = room();
     room.sinks = sinks;
     room.kept.look_again();
+}
+
+/// The window that has this sink closes, muted or so loud. This is said before [`say`] leaves its sink out. (One that
+/// was turned up is no reason for its sound to be louder than it comes.)
+pub fn closes(sink: &str, muted: bool, gain: f32) {
+    let level = if muted { 0.0 } else { gain };
+    if level < 1.0 {
+        room().left.insert(sink.to_string(), level);
+    }
 }
 
 /// The room has been round its windows, those among them that have opened since the last time, and has said which
@@ -80,15 +100,15 @@ pub fn slot_of(name: &str) -> Option<spatiand_audio::server::Slot> {
 }
 
 /// Where a sound is heard.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Place {
     /// At the window that has this sink.
     At(String),
-    /// As it comes: it has no window.
-    Nowhere,
+    /// It has no window: as it comes, which is 1, or as loud as its last one was.
+    Nowhere(f32),
     /// Not to be said yet: the room may not have seen its window.
     NotYet,
-    /// Nowhere at all: its window has closed.
+    /// Nowhere at all: its window has closed, just now or muted.
     Closed,
 }
 
@@ -100,6 +120,10 @@ struct Name {
     since: Option<u64>,
     /// Whether the sound has had a window, under this name or one before it.
     had_one: bool,
+    /// The sink of the window it is at, until it is seen that there is none any more.
+    at: Option<String>,
+    /// How loud that was as it closed, where it was muted or turned down.
+    left: Option<f32>,
     /// How much of the sound has come with no window for it, in frames.
     without: usize,
 }
@@ -123,17 +147,22 @@ impl Name {
         let room = room();
         if let Some(sink) = room.sink_of(&self.name) {
             (self.since, self.had_one, self.without) = (None, true, 0);
+            (self.at, self.left) = (Some(sink.clone()), None);
             return Place::At(sink.clone());
+        }
+        if let Some(sink) = self.at.take() {
+            self.left = room.left.get(&sink).copied();
         }
         // When the name came the room may have been on its way round, and past the window: that one is not enough.
         if self.since.is_some_and(|since| room.rounds < since + 2) {
             return Place::NotYet;
         }
         self.without += frames;
-        if self.had_one && self.without <= CLOSING {
+        let level = self.left.unwrap_or(1.0);
+        if level == 0.0 || self.had_one && self.without <= CLOSING {
             Place::Closed
         } else {
-            Place::Nowhere
+            Place::Nowhere(level)
         }
     }
 }
@@ -241,7 +270,12 @@ mod handed {
                     return false;
                 }
                 Place::At(sink) => engine::slot_of_sink(&sink),
-                Place::Nowhere => None,
+                Place::Nowhere(level) => {
+                    if level < 1.0 {
+                        self.pieces.iter_mut().for_each(|sample| *sample = (f32::from(*sample) * level) as i16);
+                    }
+                    None
+                }
             };
             self.player.feed(slot, &self.pieces, self.channels);
             self.pieces.clear();
@@ -252,7 +286,9 @@ mod handed {
             let name = &self.name.name;
             match place {
                 Place::At(sink) => log::info!("sound from {name} is placed through slot {}", engine::slot_of_sink(sink).unwrap_or(0)),
-                Place::Nowhere => log::info!("sound from {name} has no window, and is heard as it comes"),
+                Place::Nowhere(1.0) => log::info!("sound from {name} has no window, and is heard as it comes"),
+                Place::Nowhere(level) => log::info!("sound from {name} has no window any more, and is as loud as there: {level:.2}"),
+                Place::Closed if self.name.left == Some(0.0) => log::info!("sound from {name} is not heard: its window was muted as it closed"),
                 Place::Closed => log::info!("sound from {name} is not heard: its window has closed"),
                 Place::NotYet => {}
             }
@@ -395,7 +431,10 @@ pub mod tests {
 
         fn closes(&mut self, name: &str) {
             let sink = self.sinks.remove(name).unwrap();
-            self.engine.close(engine::slot_of_sink(&sink).unwrap());
+            let slot = engine::slot_of_sink(&sink).unwrap();
+            let was = self.engine.status(slot).unwrap();
+            super::closes(&sink, was.muted, was.gain);
+            self.engine.close(slot);
             self.unsaid = true;
         }
 
@@ -671,6 +710,85 @@ pub mod tests {
         windows.goes_round();
         tab.feed("spatiand.window.3", &PIECE, 2);
         assert_eq!(heard().1, 480);
+    }
+
+    /// So much of it that its window is not closing any more, and what is heard of the next piece.
+    fn goes_on(sound: &Sound, name: &str) -> (f32, usize) {
+        for _ in 0..50 {
+            sound.feed(name, &PIECE, 2);
+        }
+        assert_eq!(heard(), (0.0, 0), "it was still on its way");
+        sound.feed(name, &PIECE, 2);
+        heard()
+    }
+
+    #[test]
+    fn what_goes_on_after_its_window_has_closed_is_as_loud_as_it_was_there() {
+        // Whatever hands it over: a host's application, one of Spatiand's own, one of the phone's or the Mac's.
+        for name in ["remote.host.player", "id.prasetya.spatiand.film", "remote.android.player"] {
+            let key = if name.starts_with("id.") { format!("own:{name}") } else { name.to_string() };
+            for (muted, gain, after) in [(true, 1.0, 0.0), (true, 0.5, 0.0), (false, 0.0, 0.0), (false, 0.5, LOUD * 0.5), (false, 1.0, LOUD), (false, 3.0, LOUD)] {
+                let what = format!("{name}, muted {muted}, volume {gain}");
+                let mut windows = Windows::none();
+                let sound = Sound::new(Player::local());
+                windows.opens(&key, 1, gain);
+                windows.engine.set_muted(1, muted);
+                windows.goes_round();
+                sound.feed(name, &PIECE, 2);
+                heard();
+                windows.closes(&key);
+                windows.goes_round();
+                let of = |level: f32| (level, if level > 0.0 { 480 } else { 0 });
+                assert_eq!(goes_on(&sound, name), of(after), "{what}");
+                // Ten seconds later, and also after it has paused.
+                for _ in 0..1000 {
+                    sound.feed(name, &PIECE, 2);
+                }
+                heard();
+                sound.feed(name, &PIECE, 2);
+                assert_eq!(heard(), of(after), "{what}, later");
+
+                // The next that comes under that name is another, with no window as it was before.
+                drop(sound);
+                let next = Sound::new(Player::local());
+                next.feed(name, &PIECE, 2);
+                goes_round_as_asked(&mut windows);
+                until("nothing of it waits", || next.is_handed_on());
+                assert_eq!(heard(), (LOUD, 480), "{what}, the next");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sound_muted_as_its_window_closed_is_as_its_next_window_is() {
+        let mut windows = Windows::none();
+        let (sound, tab) = (Sound::new(Player::local()), Sound::new(Player::local()));
+        windows.opens("remote.host.player", 1, 1.0);
+        windows.opens("wl:7:1", 2, 1.0);
+        windows.engine.set_muted(1, true);
+        windows.engine.set_muted(2, true);
+        windows.goes_round();
+        sound.feed("remote.host.player", &PIECE, 2);
+        tab.feed("spatiand.window.2", &PIECE, 2);
+        windows.closes("remote.host.player");
+        windows.closes("wl:7:1");
+        windows.goes_round();
+        heard();
+        assert_eq!(goes_on(&sound, "remote.host.player"), (0.0, 0));
+        // A tab of SpatiMesh's is the same sound under its own name.
+        tab.feed("spatimesh-chromium", &PIECE, 2);
+        goes_round_as_asked(&mut windows);
+        until("nothing of it waits", || tab.is_handed_on());
+        assert_eq!(goes_on(&tab, "spatimesh-chromium"), (0.0, 0));
+
+        // The window that comes is not muted, and nor is what is left without one when that has closed.
+        windows.opens("remote.host.player", 3, 1.0);
+        windows.goes_round();
+        sound.feed("remote.host.player", &PIECE, 2);
+        assert_eq!((windows.came(3), heard().1), (LOUD, 480));
+        windows.closes("remote.host.player");
+        windows.goes_round();
+        assert_eq!(goes_on(&sound, "remote.host.player"), (LOUD, 480));
     }
 
     #[test]

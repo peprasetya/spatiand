@@ -818,7 +818,9 @@ or as its window had been before:
 - *After a pause*: 30 to 40 ms as loud as before the pause, where its window had been muted or turned down
   meanwhile, and so for a sound that went on to another window. It is as its window is from the first sample.
 - *After its window has closed*: what still came of it. Half a second of that is not heard now; an application
-  that plays on without a window is heard as it comes after it.
+  that plays on without a window is heard as it comes after it -- as loud as its window was, since 2026-12-28:
+  one that was muted as it closed stays muted, and one turned down stays so, until that sound ends or gets a
+  window again. (The owner's answer; it came back in both ears at its full volume.)
 - *In a session begun again in the same process*, as the phone's can be: its windows have the numbers of the
   last one's, which were muted still as those had been, or took a sound of this device's for a host's, 150 ms
   late. Nothing of a session is left to the next.
