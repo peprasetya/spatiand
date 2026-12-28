@@ -49,6 +49,19 @@ pub fn from_android(code: i32) -> Option<u32> {
         55 => 51,  // COMMA
         56 => 52,  // PERIOD
         76 => 53,  // SLASH
+        // The number pad. Its digits and its point as the row's: Android says whether Num Lock is on
+        // and the app hands them over only then (MainActivity), where the room's own Num Lock, off
+        // until its key is pressed, would make arrows of them.
+        144 => 11, // NUMPAD_0
+        145..=153 => (code - 145 + 2) as u32,
+        154 => 98,  // NUMPAD_DIVIDE
+        155 => 55,  // NUMPAD_MULTIPLY
+        156 => 74,  // NUMPAD_SUBTRACT
+        157 => 78,  // NUMPAD_ADD
+        158 => 52,  // NUMPAD_DOT
+        159 => 51,  // NUMPAD_COMMA
+        160 => 96,  // NUMPAD_ENTER
+        161 => 117, // NUMPAD_EQUALS
         131..=140 => (code - 131 + 59) as u32, // F1..F10 are 59..68
         141 => 87, // F11
         142 => 88, // F12
@@ -67,7 +80,7 @@ pub fn from_android(code: i32) -> Option<u32> {
 
 /// Android's `KeyEvent` code for an evdev code: [`from_android`] read the other way, for keys
 /// the room sends an Android app's window (`apps`).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub fn to_android(code: u32) -> Option<i32> {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<u32, i32>> = std::sync::OnceLock::new();
     TABLE
@@ -134,4 +147,23 @@ pub fn from_char(c: char) -> Option<(u32, bool)> {
         ')' => (11, true),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_pad_types_what_is_on_it() {
+        // KeyEvent.KEYCODE_NUMPAD_0 is 144 ... KEYCODE_NUMPAD_9 is 153.
+        for (digit, code) in ('0'..='9').zip(144..) {
+            assert_eq!(from_android(code), from_char(digit).map(|(key, _)| key), "NUMPAD_{digit}");
+        }
+        assert_eq!(from_android(158), from_char('.').map(|(key, _)| key));
+        // Its other keys are its own, both ways; its digits come back as the row's.
+        for (android, evdev) in [(154, 98), (155, 55), (156, 74), (157, 78), (160, 96), (161, 117)] {
+            assert_eq!((from_android(android), to_android(evdev)), (Some(evdev), Some(android)));
+        }
+        assert_eq!((to_android(2), to_android(11), to_android(52)), (Some(8), Some(7), Some(56)));
+    }
 }

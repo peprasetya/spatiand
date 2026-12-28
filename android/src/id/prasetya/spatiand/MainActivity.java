@@ -655,6 +655,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     boolean padSeen, padKeySeen;
+    /** The number pad's digits that went down as digits. */
+    final java.util.Set<Integer> numpadDown = new java.util.HashSet<>();
 
     /** A gamepad's keys go to its pad; a keyboard's to the session, except the phone's own. */
     @Override
@@ -672,8 +674,16 @@ public class MainActivity extends Activity implements SensorEventListener {
         boolean system = code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN
                 || code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_HOME
                 || code == 206 /* KEYCODE_3D_MODE: the orange key, the framework's */;
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (code >= KeyEvent.KEYCODE_NUMPAD_0 && code <= KeyEvent.KEYCODE_NUMPAD_9
+                || code == KeyEvent.KEYCODE_NUMPAD_DOT) {
+            // With Num Lock off Android itself makes these arrows, Home, End..., and says those
+            // next; let go of as it went down, whatever Num Lock is by then.
+            if (down && e.isNumLockOn()) numpadDown.add(code);
+            else if (down || !numpadDown.remove(code)) system = true;
+        }
         if (!system && e.getAction() != KeyEvent.ACTION_MULTIPLE
-                && Native.key(code, e.getAction() == KeyEvent.ACTION_DOWN)) {
+                && Native.key(code, down)) {
             return true;
         }
         return super.dispatchKeyEvent(e);
