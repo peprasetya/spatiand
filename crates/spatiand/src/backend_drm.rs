@@ -227,7 +227,7 @@ pub fn run(
     // When we last got as far as polling the headset. See [`POLL_STALL_FORGIVENESS`].
     let mut last_poll_attempt = std::time::Instant::now();
     let mut status_text = String::new();
-    // What the clock's colour says of the compass, read when the clock is.
+    // The compass, for the mark before the clock, read when the clock is.
     let mut compass_shown = spatiand_track::AnchorShown::NoCompass;
     let mut controller = spatiand_input::DeckController::open();
     if controller.is_none() {
@@ -2273,8 +2273,8 @@ pub fn run(
                 compass_shown = crate::compass::shown(&tracker, hmd.as_ref().map(|h| h.info().name.as_str()));
             }
             let low = crate::low_battery::is_low(crate::low_battery::last());
-            let status_shown = crate::status::with_microphone(&status_text, crate::assist::microphone_in_use());
-            scene.sync_status(&mut renderer, &mut text, &status_shown, low, compass_shown, ppd)?;
+            let status_shown = crate::status::with_marks(&status_text, crate::assist::microphone_in_use(), compass_shown);
+            scene.sync_status(&mut renderer, &mut text, &status_shown, low, ppd)?;
             // The volume, while a change of it is on show (`crate::volume_shown`): told by the
             // mixer's thread.
             scene.sync_volume(&mut renderer, &mut text, crate::volume_shown::shown(), ppd)?;

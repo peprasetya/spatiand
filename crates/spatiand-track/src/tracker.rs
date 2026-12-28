@@ -1083,9 +1083,10 @@ impl HeadTracker {
         true
     }
 
-    /// Whether the anchor is holding, for the log and the clock's colour, from whether it worked on
-    /// each sample: most of the last seconds say so. A field at the edge of what is let through
-    /// passes one sample and not the next, a reading in some hundreds is empty, and neither is news.
+    /// Whether the anchor is holding, for the log and the mark before the clock, from whether it
+    /// worked on each sample: most of the last seconds say so. A field at the edge of what is let
+    /// through passes one sample and not the next, a reading in some hundreds is empty, and neither
+    /// is news.
     fn note_anchor(&mut self, working: bool, dt: f64) {
         let now = if working { 1.0 } else { 0.0 };
         self.mag_working += (now - self.mag_working) * (dt / ANCHOR_SHOWN_S).min(1.0);
@@ -1145,7 +1146,7 @@ impl HeadTracker {
         }
     }
 
-    /// Whether the compass is in use, for the clock's colour.
+    /// Whether the compass is in use, for the mark before the clock.
     pub fn anchor_shown(&self) -> AnchorShown {
         self.magnetic_status().shown(self.has_magnetometer())
     }

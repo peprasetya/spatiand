@@ -1,5 +1,5 @@
-//! The persistent status readout: time, battery, whether something has the microphone, and how
-//! the session is doing.
+//! The persistent status readout: time, battery, whether something has the microphone, whether the
+//! compass is still being fitted, and how the session is doing.
 //!
 //! Head-locked in the upper right, small, and only to be looked at -- it is not pointed at -- because the two things it carries are the two things you
 //! look up mid-task without wanting to leave what you are doing — what time it is, and whether
@@ -11,6 +11,9 @@
 
 #[cfg(not(any(target_os = "macos", target_os = "android")))]
 use std::path::Path;
+
+use spatiand_render::symbols::Symbol;
+use spatiand_track::AnchorShown;
 
 /// Local wall-clock time as `HH:MM`.
 ///
@@ -245,15 +248,24 @@ pub fn line_with(battery: Option<Battery>) -> String {
     parts.join("  ")
 }
 
-/// The status line as it is shown: with the microphone before it while somebody has it
-/// (`crate::assist::microphone_in_use`), the symbol of the keyboard's dictation key, drawn and not
-/// taken from a font (`spatiand_render::symbols`). Before the clock, because the bar stands by its
-/// right end: the time and the charge stay where they are.
-pub fn with_microphone(line: &str, in_use: bool) -> std::borrow::Cow<'_, str> {
-    if in_use {
-        format!("{}  {line}", spatiand_render::symbols::Symbol::Mic.char()).into()
-    } else {
-        line.into()
+/// The status line as it is shown: with the room's marks before it, drawn and not taken from a font
+/// (`spatiand_render::symbols`). Before the clock, because the bar stands by its right end: the
+/// time and the charge stay where they are.
+///
+/// * The microphone, while somebody has it (`crate::assist::microphone_in_use`): the symbol of the
+///   keyboard's dictation key.
+/// * Then, directly before the time, a magnet crossed out while the glasses have a compass that
+///   does not hold the room yet, or not just now (`crate::compass::shown`). Once it holds there is
+///   no mark. The owner, 2026-12-28: "when the compass is not fit, add icon of magnet being crossed.
+///   At the side of the clock. If already fit, then just normal. No need an icon." Nor is there one
+///   with no compass at all: nothing is being measured then, and the mark would never go.
+pub fn with_marks(line: &str, microphone: bool, compass: AnchorShown) -> std::borrow::Cow<'_, str> {
+    let (mic, magnet) = (Symbol::Mic.char(), Symbol::MagnetCrossed.char());
+    match (microphone, compass == AnchorShown::NotYet) {
+        (false, false) => line.into(),
+        (true, false) => format!("{mic}  {line}").into(),
+        (false, true) => format!("{magnet}  {line}").into(),
+        (true, true) => format!("{mic}  {magnet}  {line}").into(),
     }
 }
 
@@ -357,6 +369,26 @@ mod tests {
         assert_eq!(line_with(Some(b)), format!("{}  100%\u{26a1}", clock()));
         assert!(line_with(Some(b)).chars().count() <= 14);
         assert_eq!(line_with(None), clock());
+    }
+
+    #[test]
+    fn a_crossed_magnet_stands_before_the_time_only_while_the_compass_is_not_fit() {
+        use AnchorShown::{Holding, NoCompass, NotYet};
+        let line = "14:05  82%";
+        let magnet = Symbol::MagnetCrossed.char();
+        for (microphone, compass, shown) in [
+            (false, Holding, line.to_string()),
+            (false, NoCompass, line.to_string()),
+            (false, NotYet, format!("{magnet}  {line}")),
+            (true, Holding, format!("\u{1F3A4}  {line}")),
+            (true, NoCompass, format!("\u{1F3A4}  {line}")),
+            (true, NotYet, format!("\u{1F3A4}  {magnet}  {line}")),
+        ] {
+            let bar = with_marks(line, microphone, compass);
+            assert_eq!(bar, shown, "{microphone} {compass:?}");
+            // The time and the charge are its right end, by which the bar stands.
+            assert!(bar.ends_with(line));
+        }
     }
 
     #[test]

@@ -255,8 +255,10 @@ Every colour is a function of `ui::theme`, which answers for dark or light:
   wide in `theme::mark()`'s blue (no colour when muted), the percent at the notice card's size.
   The status bar is warm (`look::trouble()`'s colour) and its charge marked "6%!" while the
   battery is low and going down. A microphone stands before the clock while an application, on a host
-  or here, or the room's dictation has the microphone (`status::with_microphone`); the bar stands by
-  its right end, so the clock does not move for it.
+  or here, or the room's dictation has the microphone, and directly before the time a crossed-out
+  magnet while the glasses' compass does not hold the room yet (`status::with_marks`); the bar stands
+  by its right end, so the clock does not move for them. A state is a mark in the line, not a colour
+  of the glass, which is warm for a low battery and otherwise plain.
 
 ### 15. Keyboard
 

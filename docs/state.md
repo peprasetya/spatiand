@@ -459,12 +459,20 @@ their USB goes). How the waiting screen is left is unchanged. `SPATIAND_SNAPSHOT
 photographs the pill and the card, with `SPATIAND_VIEW=waiting SPATIAND_VIEW_MISSING=lost` the
 screen.
 
-**The compass, in the clock's colour (2026-12-26, all three).** The status pill's glass is green
-while the yaw anchor holds the heading, amber while the glasses have a magnetometer and it does
-not (still measuring their own field, just handled, a field that makes no sense), and as it always
-was with no compass at all; a low battery's warm glass comes before either. Read with the clock,
-once a second (`crate::compass::shown`, `HeadTracker::anchor_shown`), by the same rule as the
-log's "yaw anchor holding". `SPATIAND_SNAPSHOT_COMPASS=holding|notyet` photographs it.
+**The compass, as a mark before the clock (2026-12-28, all three).** While the glasses have a
+magnetometer and the yaw anchor does not hold the heading (still measuring their own field, just
+handled, a field that makes no sense), a crossed-out magnet stands directly before the time, after
+the microphone's mark if that is there too. Once it holds there is no mark, and none with no
+compass at all. The owner: "when the compass is not fit, add icon of magnet being crossed ... If
+already fit, then just normal." The pill's glass, which said it in green and amber from 2026-12-26,
+is plain again whatever the compass does, and warm for a low battery. The mark is the room's own
+drawing, a horseshoe tilted with its poles apart (`Symbol::MagnetCrossed` in `spatiand-render`, on a
+private-use character, so that a magnet somebody writes is not crossed out), put there by
+`status::with_marks`. Read with the clock, once a
+second (`crate::compass::shown`, `HeadTracker::anchor_shown`), by the same rule as the log's "yaw
+anchor holding". `SPATIAND_SNAPSHOT_COMPASS=holding|notyet` photographs it, with
+`SPATIAND_SNAPSHOT_MICROPHONE=1` beside the microphone's. Seen in the snapshot room, not yet in
+glasses.
 
 **Tooling.** `SPATIAND_BACKEND=snapshot` renders a frame to a PNG from a render node, with no
 display, session or headset, and can host a real Wayland client while doing it. Almost every

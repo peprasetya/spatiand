@@ -923,7 +923,7 @@ mod tests {
         }
     }
 
-    /// What the clock's colour says is what the anchor does: each of these stayed or flickered green.
+    /// What is shown by the clock is what the anchor does: each of these stayed or flickered "holding".
     #[test]
     fn it_does_not_say_it_holds_when_it_does_not() {
         let still = |head: &mut Head, seconds: f64| {

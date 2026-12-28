@@ -908,7 +908,7 @@ to a host for its application or to hemera for SpatiPal, never to both.
   not built.
 - **The room shows it** (2026-12-28): while anybody has the microphone by that one answer, a
   microphone stands before the clock in the status bar, the symbol of the keyboard's dictation key
-  (`status::with_microphone`, `assist::microphone_in_use`). Nothing in the room had said that a
+  (`status::with_marks`, `assist::microphone_in_use`). Nothing in the room had said that a
   host's application was given it, only SpatiPal's window; the owner: **"make the fix"**. The
   assistant's own listening is not in the answer and has no mark: its window says so. The bar is one
   code in the Deck's room, the phone's and the Mac's, and is drawn anew as the answer changes, which

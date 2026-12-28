@@ -546,7 +546,7 @@ pub fn microphone_is_with(by: &str) -> bool {
 }
 
 /// **Whether anybody has the microphone, for the mark in the room's status bar**
-/// (`crate::status::with_microphone`): an application on a host above all, which nothing in the
+/// (`crate::status::with_marks`): an application on a host above all, which nothing in the
 /// room said (the owner, 2026-12-28: "make the fix"), another application here, the room's
 /// dictation, a page of SpatiMesh's. The assistant's own listening is not in it: its window says so.
 ///
@@ -3135,8 +3135,8 @@ mod tests {
 
     #[test]
     fn the_status_bar_marks_the_microphone_while_anybody_has_it_and_is_as_it_was_after() {
-        use crate::status::with_microphone;
-        let bar = |join: &MicJoin| with_microphone("14:05  82%", join.by().is_some()).into_owned();
+        use crate::status::with_marks;
+        let bar = |join: &MicJoin| with_marks("14:05  82%", join.by().is_some(), spatiand_track::AnchorShown::Holding).into_owned();
         let mut join = MicJoin::new();
         assert_eq!(bar(&join), "14:05  82%");
         join.set(HOST, Some("littleOtter".into()));

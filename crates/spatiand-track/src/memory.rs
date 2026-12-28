@@ -236,7 +236,7 @@ mod tests {
     use glam::DVec3;
 
     #[test]
-    fn the_clock_s_colour_says_what_the_log_says_of_the_anchor() {
+    fn the_clock_s_mark_says_what_the_log_says_of_the_anchor() {
         use crate::{AnchorShown, AxisMap, MagneticStatus, TrackerConfig};
         let fit = HardIron { axes: [(1, 1.0), (0, 1.0), (2, -1.0)], offset: DVec3::new(1.0, 2.0, -4.0) };
         let new = HeadTracker::new(AxisMap::IDENTITY, TrackerConfig::default());

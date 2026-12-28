@@ -105,9 +105,11 @@
 //! SPATIAND_VIEW_MISSING=lost` -- glasses that were there and went -- the waiting screen names
 //! it too.
 //!
-//! `SPATIAND_SNAPSHOT_COMPASS=holding|notyet` draws the status pill in the colour it has while the
-//! glasses' compass holds the room (green), or does not yet (amber); a picture has no glasses, so
-//! without it the pill is as with none.
+//! `SPATIAND_SNAPSHOT_COMPASS=holding|notyet` draws the status pill as it is while the glasses'
+//! compass holds the room (no mark), or does not yet (a crossed-out magnet before the time); a
+//! picture has no glasses, so without it the pill is as with none (no mark).
+//! `SPATIAND_SNAPSHOT_MICROPHONE=1` draws it as it is while somebody has the microphone, which
+//! otherwise takes a session: an application that records, a host's, or dictation.
 //!
 //! `SPATIAND_SNAPSHOT_VOLUME=<percent>[,muted]` draws the volume indicator as it is just after
 //! the volume changed to that (`crate::volume_shown`), which otherwise takes a sound server and
@@ -127,13 +129,19 @@ fn snapshot_battery() -> Option<crate::status::Battery> {
     Some(crate::status::Battery { percent: percent.min(100), charging })
 }
 
-/// What the pill's colour says of the compass: `SPATIAND_SNAPSHOT_COMPASS`, else that there is none.
+/// The compass, for the pill's mark: `SPATIAND_SNAPSHOT_COMPASS`, else that there is none.
 fn snapshot_compass() -> spatiand_track::AnchorShown {
     match std::env::var("SPATIAND_SNAPSHOT_COMPASS").as_deref() {
         Ok("holding") => spatiand_track::AnchorShown::Holding,
         Ok("notyet") => spatiand_track::AnchorShown::NotYet,
         _ => spatiand_track::AnchorShown::NoCompass,
     }
+}
+
+/// Whether somebody has the microphone, for the pill's mark: so by `SPATIAND_SNAPSHOT_MICROPHONE=1`,
+/// else as it is.
+fn snapshot_microphone() -> bool {
+    std::env::var("SPATIAND_SNAPSHOT_MICROPHONE").as_deref() == Ok("1") || crate::assist::microphone_in_use()
 }
 
 /// The volume indicator to draw: `SPATIAND_SNAPSHOT_VOLUME`, told to an indicator of this
@@ -1488,9 +1496,8 @@ pub fn run(
     scene.sync_status(
         &mut renderer,
         &mut text,
-        &crate::status::with_microphone(&crate::status::line_with(battery), crate::assist::microphone_in_use()),
+        &crate::status::with_marks(&crate::status::line_with(battery), snapshot_microphone(), snapshot_compass()),
         crate::low_battery::is_low(battery),
-        snapshot_compass(),
         ppd,
     )?;
     scene.sync_volume(&mut renderer, &mut text, snapshot_volume(), ppd)?;
@@ -3459,8 +3466,8 @@ impl Session {
         }
         let battery = crate::low_battery::look_with(snapshot_battery());
         let status = crate::status::line_with(battery);
-        let status = crate::status::with_microphone(&status, crate::assist::microphone_in_use());
-        room.scene.sync_status(room.renderer, room.text, &status, crate::low_battery::is_low(battery), snapshot_compass(), ppd)?;
+        let status = crate::status::with_marks(&status, snapshot_microphone(), snapshot_compass());
+        room.scene.sync_status(room.renderer, room.text, &status, crate::low_battery::is_low(battery), ppd)?;
         let head = self.head();
         // No pointer drawn over a room that draws its own (`set_cursor_drawn`), where the ray is
         // on no window, as every room loop leaves it out (`PointerState::room_draws_cursor`).

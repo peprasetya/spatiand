@@ -139,10 +139,10 @@ pub fn offer(tracker: &HeadTracker, glasses: Option<&str>, prefs: &mut Prefs, sh
     }
 }
 
-/// What the clock's colour is to say of the compass: read by the frame loops when they read the
-/// clock and the battery, once a second. `glasses` is the name of the glasses that are open.
-/// Without any there is no compass, whatever the tracker still knows of the last ones; nor with
-/// the headset that is not there, whose readings are made up.
+/// What the mark before the clock is to say of the compass (`crate::status::with_marks`): read by
+/// the frame loops when they read the clock and the battery, once a second. `glasses` is the name
+/// of the glasses that are open. Without any there is no compass, whatever the tracker still knows
+/// of the last ones; nor with the headset that is not there, whose readings are made up.
 pub fn shown(tracker: &HeadTracker, glasses: Option<&str>) -> AnchorShown {
     match glasses {
         Some(name) if name != spatiand_hmd::NullHmd::NAME => tracker.anchor_shown(),
