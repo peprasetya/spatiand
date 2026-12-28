@@ -102,8 +102,9 @@ impl Unread {
     /// what is written there is taken.
     fn goes(&mut self, master: i32, long: usize) -> bool {
         let mut room = libc::pollfd { fd: master, events: libc::POLLOUT, revents: 0 };
-        // SAFETY: one descriptor, as it says, and no wait.
-        if unsafe { libc::poll(&mut room, 1, 0) } == 1 && room.revents & libc::POLLOUT != 0 {
+        // SAFETY: one descriptor, as it says, and no wait. (Nothing is held back for any answer but
+        // "not now": a system whose `poll` knows no terminals, as a Mac's once did not, says so.)
+        if unsafe { libc::poll(&mut room, 1, 0) } != 0 {
             self.0 = 0;
         }
         let goes = self.0 + long <= UNREAD_MOST;
