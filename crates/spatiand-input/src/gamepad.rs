@@ -201,8 +201,11 @@ fn has_pad_buttons(bitmap: &str) -> bool {
     })
 }
 
+const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
+/// The kernel's queue for this reader ran over, and what was in it is lost.
+const SYN_DROPPED: u16 = 3;
 
 const BTN_LEFT: u16 = 0x110;
 const BTN_TOUCH: u16 = 0x14A;
@@ -224,6 +227,11 @@ const BTN_DPAD_UP: u16 = 0x220;
 const BTN_DPAD_DOWN: u16 = 0x221;
 const BTN_DPAD_LEFT: u16 = 0x222;
 const BTN_DPAD_RIGHT: u16 = 0x223;
+/// Every button [`Gamepad::key`] reads.
+const PAD_KEYS: [u16; 17] = [
+    BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR, BTN_TL2, BTN_TR2, BTN_SELECT, BTN_START, BTN_MODE,
+    BTN_THUMBL, BTN_THUMBR, BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT,
+];
 
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
@@ -241,6 +249,40 @@ const EVIOCGRAB: u64 = 0x4004_4590;
 
 fn eviocgabs(axis: u16) -> u64 {
     (2 << 30) | (24 << 16) | ((b'E' as u64) << 8) | (0x40 + axis as u64)
+}
+
+/// A bit for every key code there is.
+type KeyBits = [u8; 96];
+
+/// `EVIOCGKEY`: which keys are down now.
+fn eviocgkey() -> u64 {
+    (2 << 30) | ((std::mem::size_of::<KeyBits>() as u64) << 16) | ((b'E' as u64) << 8) | 0x18
+}
+
+/// The keys down on a node now. None of them, where it will not say: a button let go of too early
+/// is pressed again, and one held for ever is not let go of.
+fn keys_now(fd: &OwnedFd) -> KeyBits {
+    let mut bits: KeyBits = [0; 96];
+    if unsafe { libc::ioctl(fd.as_raw_fd(), eviocgkey() as _, bits.as_mut_ptr()) } < 0 {
+        return [0; 96];
+    }
+    bits
+}
+
+fn is_down(bits: &KeyBits, code: u16) -> bool {
+    bits[code as usize / 8] & (1 << (code % 8)) != 0
+}
+
+/// Where one absolute axis is now.
+fn abs_now(fd: &OwnedFd, axis: u16) -> Option<i32> {
+    let mut info = [0i32; 6];
+    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), eviocgabs(axis) as _, info.as_mut_ptr()) };
+    (rc >= 0).then_some(info[0])
+}
+
+/// Whether the kernel dropped events of these: what was held may have been let go of unheard.
+fn some_lost(events: &[(u16, u16, i32)]) -> bool {
+    events.iter().any(|(kind, code, _)| (*kind, *code) == (EV_SYN, SYN_DROPPED))
 }
 
 /// An input node opened for reading, grabbed so nothing else sees it.
@@ -393,12 +435,20 @@ impl Gamepad {
         let Some(events) = drain(&self.fd) else {
             return false;
         };
+        let lost = some_lost(&events);
         for (kind, code, value) in events {
             match kind {
                 EV_KEY => self.key(code, value != 0),
                 EV_ABS => self.axis(code, value),
                 _ => {}
             }
+        }
+        if lost {
+            log::debug!("{}: events were lost; asking it what is held", self.node.name);
+            let keys = keys_now(&self.fd);
+            let axes: Vec<(u16, i32)> =
+                self.ranges.keys().filter_map(|axis| Some((*axis, abs_now(&self.fd, *axis)?))).collect();
+            self.as_it_is(&keys, &axes);
         }
         // A part that goes quiet for good is dropped on its own; the pad goes on without it.
         if let Some(touch) = &self.touch {
@@ -408,6 +458,7 @@ impl Gamepad {
                     let scale = |v: i32, (lo, hi): (i32, i32)| {
                         ((v - lo) as f32 / (hi - lo).max(1) as f32) * 2.0 - 1.0
                     };
+                    let lost = some_lost(&events);
                     for (kind, code, value) in events {
                         match (kind, code) {
                             (EV_KEY, BTN_TOUCH) => pad.touched = value != 0,
@@ -416,6 +467,15 @@ impl Gamepad {
                             // Rows run down the pad, and +y is up.
                             (EV_ABS, ABS_Y) => pad.y = -scale(value, touch.y),
                             _ => {}
+                        }
+                    }
+                    if lost {
+                        let keys = keys_now(&touch.fd);
+                        pad.touched = is_down(&keys, BTN_TOUCH);
+                        pad.clicked = is_down(&keys, BTN_LEFT);
+                        if let (Some(x), Some(y)) = (abs_now(&touch.fd, ABS_X), abs_now(&touch.fd, ABS_Y)) {
+                            pad.x = scale(x, touch.x);
+                            pad.y = -scale(y, touch.y);
                         }
                     }
                 }
@@ -446,6 +506,28 @@ impl Gamepad {
             }
         }
         true
+    }
+
+    /// Everything on the pad itself as it says that it is now, whatever was heard before.
+    ///
+    /// Its queue in the kernel holds a tenth of a second or so of a stick on the move, and a room
+    /// held up for longer was told that some was lost ([`SYN_DROPPED`]) and took no notice: a
+    /// button let go of meanwhile stayed down until it was pressed again, and a stick let go of
+    /// stayed over.
+    fn as_it_is(&mut self, keys: &KeyBits, axes: &[(u16, i32)]) {
+        self.state = GamepadState {
+            touchpad: self.state.touchpad,
+            gyro: self.state.gyro,
+            ..GamepadState::default()
+        };
+        for code in PAD_KEYS {
+            if is_down(keys, code) {
+                self.key(code, true);
+            }
+        }
+        for (axis, value) in axes {
+            self.axis(*axis, *value);
+        }
     }
 
     fn key(&mut self, code: u16, down: bool) {
@@ -690,8 +772,88 @@ H: Handlers=mouse4 event25"#;
         assert!(parse_joysticks(&blind).iter().all(|n| n.touchpad.is_none()));
     }
 
+    /// A pad whose node is a pipe: what is written into it is read as the kernel's events.
+    fn piped(vendor: u16) -> (Gamepad, std::fs::File) {
+        let (reader, writer) = pipe();
+        let node = JoystickNode {
+            name: "a pad".into(),
+            vendor,
+            product: 0,
+            event: "event0".into(),
+            touchpad: None,
+            motion: None,
+        };
+        let stick = (-32768, 32767);
+        let pad = Gamepad {
+            by_label: false,
+            node,
+            fd: reader,
+            touch: None,
+            motion: None,
+            ranges: [(ABS_X, stick), (ABS_Y, stick), (ABS_RX, stick), (ABS_RY, stick), (ABS_Z, (0, 255)), (ABS_RZ, (0, 255))].into(),
+            right_stick: (ABS_RX, ABS_RY),
+            triggers: (ABS_Z, ABS_RZ),
+            state: GamepadState::default(),
+        };
+        (pad, writer)
+    }
+
+    fn pipe() -> (OwnedFd, std::fs::File) {
+        let mut ends = [0; 2];
+        assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) }, 0);
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), std::fs::File::from_raw_fd(ends[1])) }
+    }
+
+    fn say(to: &mut std::fs::File, events: &[(u16, u16, i32)]) {
+        use std::io::Write;
+        for (kind, code, value) in events {
+            let mut e = [0u8; 24];
+            e[16..18].copy_from_slice(&kind.to_le_bytes());
+            e[18..20].copy_from_slice(&code.to_le_bytes());
+            e[20..24].copy_from_slice(&value.to_le_bytes());
+            to.write_all(&e).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_button_let_go_of_among_lost_events_is_let_go_of() {
+        let (mut pad, mut events) = piped(0x054C);
+        say(&mut events, &[(EV_KEY, BTN_SOUTH, 1), (EV_ABS, ABS_X, 32767), (EV_SYN, 0, 0)]);
+        assert!(pad.read());
+        assert!(pad.state.a && pad.state.left_stick.0 > 0.99);
+        // The room was held up, the button and the stick were let go of, and the queue ran over: this
+        // node cannot be asked what it reads now, so nothing is held.
+        say(&mut events, &[(EV_SYN, SYN_DROPPED, 0), (EV_ABS, ABS_Y, 0), (EV_SYN, 0, 0)]);
+        assert!(pad.read());
+        assert_eq!(pad.state, GamepadState::default());
+
+        // One that says what it reads now is read as that: A let go of, B pressed meanwhile, the
+        // left stick back in the middle and the right trigger all the way.
+        pad.state.a = true;
+        pad.state.left_stick = (1.0, 0.0);
+        let mut keys: KeyBits = [0; 96];
+        keys[BTN_EAST as usize / 8] |= 1 << (BTN_EAST % 8);
+        pad.as_it_is(&keys, &[(ABS_X, 0), (ABS_Y, 0), (ABS_RZ, 255)]);
+        assert!(!pad.state.a && pad.state.b && pad.state.r2);
+        assert!(pad.state.left_stick.0.abs() < 0.001 && pad.state.right_trigger == 1.0);
+    }
+
+    #[test]
+    fn a_thumb_lifted_from_the_touchpad_among_lost_events_is_lifted() {
+        let (mut pad, _main) = piped(0x054C);
+        let (fd, mut events) = pipe();
+        pad.touch = Some(TouchpadPart { fd, x: (0, 1919), y: (0, 941) });
+        say(&mut events, &[(EV_KEY, BTN_TOUCH, 1), (EV_KEY, BTN_LEFT, 1), (EV_ABS, ABS_X, 1919), (EV_SYN, 0, 0)]);
+        assert!(pad.read());
+        assert!(pad.state.touchpad.is_some_and(|t| t.touched && t.clicked && t.x == 1.0));
+        say(&mut events, &[(EV_SYN, SYN_DROPPED, 0), (EV_SYN, 0, 0)]);
+        assert!(pad.read());
+        assert!(pad.state.touchpad.is_some_and(|t| !t.touched && !t.clicked));
+    }
+
     #[test]
     fn the_absinfo_ioctl_reads_the_right_axis() {
+        assert_eq!(eviocgkey(), 0x8060_4518);
         assert_eq!(eviocgabs(ABS_X), 0x8018_4540);
         assert_eq!(eviocgabs(ABS_HAT0Y), 0x8018_4551);
     }
