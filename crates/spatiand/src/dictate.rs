@@ -409,6 +409,11 @@ impl Dictation {
     }
 }
 
+/// Whether a [`Dictation::notice`] has words that pressing it types.
+pub fn to_be_typed(notice: &str) -> bool {
+    notice.split_once('\n').is_some_and(|(asks, _)| asks.starts_with("Dictation") && asks.ends_with('?'))
+}
+
 /// What the desktop's dictation is told, from wherever its switch is.
 #[cfg(not(target_os = "android"))]
 pub enum Asked {

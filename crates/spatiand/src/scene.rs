@@ -2293,13 +2293,7 @@ impl Scene {
             return Ok(());
         }
         self.notice_text = wanted.to_string();
-        // A card about a third of the view wide at most; what does not fit wraps, and what
-        // would wrap for ever is cut, since it is a glance and not a page.
-        let shortened: String = if wanted.chars().count() > 160 {
-            wanted.chars().take(157).chain("...".chars()).collect()
-        } else {
-            wanted.to_string()
-        };
+        let shortened = on_the_card(wanted);
         let image = (!shortened.is_empty())
             .then(|| text.render(&shortened, px_per_degree * 0.62, (px_per_degree * 12.0) as u32, [232, 238, 255, 255]));
         let old = self.notice.take();
@@ -6004,8 +5998,30 @@ fn status_glass(low: bool, compass: spatiand_track::AnchorShown) -> Glass {
     }
 }
 
+/// A notice as it is shown: a card about a third of the view wide at most; what does not fit
+/// wraps, and what would wrap for ever is cut, since it is a glance and not a page. But words that
+/// are typed when it is pressed are shown whole (the longest phrase dictation cuts is some 450
+/// letters): the end of a command was typed into the terminal unseen, and it waits on the card to
+/// be seen first.
+fn on_the_card(wanted: &str) -> String {
+    let most = if crate::dictate::to_be_typed(wanted) { 900 } else { 160 };
+    if wanted.chars().count() > most {
+        wanted.chars().take(most - 3).chain("...".chars()).collect()
+    } else {
+        wanted.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn words_that_a_press_of_the_card_types_are_shown_to_their_end() {
+        let words = format!("cd /srv/{} and then rm -r it", "folder/".repeat(40));
+        let card = format!("Dictation \u{2014} type into the terminal?\n{words}");
+        assert_eq!(super::on_the_card(&card), card);
+        assert_eq!(super::on_the_card(&words).chars().count(), 160, "a glance");
+    }
+
 
     #[test]
     fn raised_caps_of_an_emoji_page_turned_away_from_are_let_go_of() {
