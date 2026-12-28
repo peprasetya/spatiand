@@ -8,7 +8,8 @@
 //
 //  A password copied in a password manager, which marks it, is announced as any other copy but
 //  without its text: that is read, and sent, when something pastes it. (The owner, 2026-12-28:
-//  "announce such copy".)
+//  "announce such copy".) One copied on the other end is here as a promise, asked for when
+//  something on this Mac pastes it: whichever end this Mac is.
 //
 //  Text and PNG images. Anything else is announced by neither end.
 
@@ -29,15 +30,11 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
     /// The change of the pasteboard that was a secret, offered without its text: what a paste is
     /// given while it is still the pasteboard's last.
     private var offeredSecret: Int?
-    /// The change that was this end promising a secret there (`promisesSecrets`).
+    /// The change that was this end promising a secret there (`promiseSecret`).
     private var promised: Int?
     /// The secret asked for of the other end, and a paste here that waits for it.
     private var secretAsked = false
     private var secretCame: String?
-    /// This Mac is the host: a secret of the session's is on its pasteboard as a promise, fetched
-    /// when something here pastes and not before. For the session's own Mac it is fetched when it
-    /// is announced, as on the Beam Pro.
-    var promisesSecrets = false
 
     /// Say something to the host.
     var send: (([String: Any]) -> Void)?
@@ -142,18 +139,15 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
             let types = (offer["mime_types"] as? [String]) ?? []
             let secret = types.contains { $0.lowercased() == secretHint.lowercased() }
             secretAsked = false
-            if secret, promisesSecrets {
-                // Also when an older session sent it with its text, which is then not looked at.
+            if secret {
+                // Also when an older one sent it with its text, which is then not looked at.
                 promiseSecret()
             } else if let text = offer["text"] as? String {
                 // Already what is there: writing it again would only tell the next end it changed, and two
                 // ends of one pasteboard (a client and a host on one Mac) would pass it back and forth for ever.
-                // (Not looked at while it is a promise of this end's: that would fetch it.)
-                if board.changeCount != promised, board.string(forType: .string) == text { return }
-                putText(text, secret: secret)
-            } else if secret {
-                secretAsked = true
-                send?(["Clipboard": ["Want": ["mime_type": "text/plain;charset=utf-8"]]])
+                // (Not looked at while it is a secret: a promise, this end's or another's of this app, would be fetched for it.)
+                if board.types?.contains(concealed) != true, board.string(forType: .string) == text { return }
+                put { board.setString(text, forType: .string) }
             } else if types.contains(where: { $0.lowercased() == "image/png" }),
                       ((offer["bytes"] as? NSNumber)?.intValue ?? Int.max) <= eagerImage {
                 send?(["Clipboard": ["Want": ["mime_type": "image/png"]]])
@@ -163,12 +157,7 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         } else if secretAsked, let data = body["Data"] as? [String: Any],
                   (data["mime_type"] as? String)?.lowercased().hasPrefix("text/plain") == true {
             secretAsked = false
-            let text = (data["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
-            if promisesSecrets {
-                secretCame = text
-            } else if !text.isEmpty {
-                putText(text, secret: true)
-            }
+            secretCame = (data["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) } ?? ""
         } else if let data = body["Data"] as? [String: Any], let mime = data["mime_type"] as? String,
                   mime.lowercased() == "image/png", let encoded = data["bytes"] as? String,
                   let png = Data(base64Encoded: encoded) {
@@ -197,20 +186,9 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         send?(["Clipboard": ["Data": ["mime_type": mime, "bytes": bytes.base64EncodedString()]]])
     }
 
-    private func putText(_ text: String, secret: Bool) {
-        put {
-            let written = board.setString(text, forType: .string)
-            if secret {
-                board.setData(Data(), forType: concealed)
-                board.setData(Data(), forType: fromSession)
-            }
-            return written
-        }
-    }
+    // MARK: a secret of the other end's
 
-    // MARK: a secret of the session's, on a host
-
-    /// On the pasteboard as a promise: its text is asked of the session when something pastes.
+    /// On the pasteboard as a promise: its text is asked of the other end when something pastes.
     private func promiseSecret() {
         let item = NSPasteboardItem()
         item.setDataProvider(self, forTypes: [.string])

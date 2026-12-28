@@ -114,6 +114,32 @@ enum LocalTests {
         let given = ((said.last?["Clipboard"] as? [String: Any])?["Data"] as? [String: Any])
         check("and given to a paste",
               (given?["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { String(data: $0, encoding: .utf8) } == "made up")
+        // One copied on the other end: promised, and asked for when something pastes it -- another program, as every
+        // paste of it is. The answer comes through the main queue, as the room's and a host's do.
+        let password: [String: Any] = ["Offer": ["mime_types": ["text/plain;charset=utf-8", "x-kde-passwordManagerHint"], "text": NSNull(), "bytes": 0]]
+        said.removeAll()
+        sync.send = { message in
+            said.append(message)
+            DispatchQueue.main.async {
+                sync.fromHost(["Data": ["mime_type": "text/plain;charset=utf-8", "bytes": Data("made up too".utf8).base64EncodedString()]])
+            }
+        }
+        sync.fromHost(password)
+        check("a host's password is promised, and not asked for", said.isEmpty && board.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
+        let paste = Process(), pasted = Pipe()
+        paste.executableURL = URL(fileURLWithPath: "/usr/bin/pbpaste")
+        paste.standardOutput = pasted
+        var text = "(pbpaste did not start)"
+        if (try? paste.run()) != nil {
+            while paste.isRunning { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            text = String(decoding: pasted.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        check("and asked for once by a paste, which is given it", text == "made up too" && said.count == 1)
+        // A newer copy takes its place, and the promise is not fetched for that, whichever of this app's ends puts it there.
+        sync.fromHost(password)
+        said.removeAll()
+        ClipboardSync().fromHost(["Offer": ["mime_types": ["text/plain;charset=utf-8"], "text": "newer", "bytes": 5]])
+        check("a newer copy takes its place", said.isEmpty && board.string(forType: .string) == "newer")
 
         // --- hot keys: whether the chords can be had here is a fact about this Mac, not a pass/fail
         let keys = Hotkeys()

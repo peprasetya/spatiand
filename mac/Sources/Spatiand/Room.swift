@@ -255,6 +255,8 @@ final class Room {
         guard running, !stopping else { return }
         stopping = true
         defer { stopping = false }
+        // Nobody is left to ask for a password promised on the pasteboard: a paste of it ends at once.
+        pasteboard.connected = false
         stopSoundLooks()
         unwatchApplications()
         Notices.shared.stop(for: .room)
