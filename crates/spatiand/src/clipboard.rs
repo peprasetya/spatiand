@@ -963,6 +963,27 @@ mod tests {
         assert!(pasted(read) == picture, "the paste was cut off at what the pipe holds");
     }
 
+    /// What the Mac that is the room's own relies on (mac/Sources/Spatiand/Clipboard.swift): it is a
+    /// peer as a host is, and asks for a password only as something there pastes it.
+    #[test]
+    fn a_password_a_host_holds_is_asked_of_it_with_every_paste_and_kept_nowhere() {
+        const TEXT: &str = "text/plain;charset=utf-8";
+        let mut board = Board::new();
+        board.owner = Some(Owner::Host("workshop".into()));
+        let held = Held { mime_types: vec![TEXT.into(), clipboard::PASSWORD_HINT.into()], text: None, bytes: 0 };
+        board.held = Some(held.clone());
+        let to = |host: &str, what: Wire| Some(vec![Say::Just { host: host.into(), what }]);
+        for word in ["made up", "another"] {
+            assert_eq!(board.host_wants_from_a_host("mac", TEXT), to("workshop", Wire::Want { mime_type: TEXT.into() }));
+            let answer = to("mac", Wire::Data { mime_type: TEXT.into(), bytes: word.into() });
+            assert_eq!(Some(board.arrived(TEXT, word.into())), answer);
+            assert_eq!((board.held.as_ref(), board.asked.len()), (Some(&held), 0));
+        }
+        // The host gone, there is nobody to ask: `host_wants` ends the paste empty at once.
+        board.host_left("workshop");
+        assert_eq!(board.host_wants_from_a_host("mac", TEXT), None);
+    }
+
     #[test]
     fn a_host_pastes_what_another_host_holds() {
         let data = |host: &str, mime_type: &str, bytes: &[u8]| Say::Just {

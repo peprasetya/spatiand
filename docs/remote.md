@@ -1314,9 +1314,12 @@ such copy"**. So:
 - one a host sends with its text is pasted here at once and announced to the other hosts without it;
 - a copy so marked on the phone or the Mac is offered in the same way, unread until something pastes
   it. It was kept from the room before (d701ba7);
-- the clipboard of the room's own phone or Mac asks for a password copied elsewhere as soon as it is
-  announced, and has it marked secret: Android's cannot wait for a paste. A Mac that is the *host* has
-  it as a promise, which asks when something there pastes.
+- the clipboard of the room's own phone asks for a password copied elsewhere as soon as it is
+  announced, and has it marked secret: Android's cannot wait for a paste. A Mac, the room's own as well
+  as one that is the *host*, has it as a promise, which asks when something there pastes and gives
+  nothing after 5 s; a newer copy, there or elsewhere, takes the promise's place. (The room's own Mac
+  asked at once too, until the owner was asked the same day: "I follow your suggestion".) macOS keeps
+  what a paste was given on the pasteboard until the next copy, so it is asked for once.
 
 Tests: `clipboard.rs` in the room and in `spatiand-stream`, `local_board.rs`, and `state.rs` with an
 application that copies. The Mac's Swift and the phone's Java were not run on a device. The host's half

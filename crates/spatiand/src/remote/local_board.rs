@@ -16,7 +16,8 @@
 //! * text the session marks secret -- offered with [`SECRET_HINT`], as a password manager
 //!   copies it -- is put there as secret ([`Put::Secret`]: on Android, marked sensitive, so the
 //!   phone does not show it in its clipboard preview). Its text does not come with its offer; it
-//!   is asked for at once, as a picture's is, since this clipboard is the session's own machine's;
+//!   is asked for at once, as a picture's is, since Android's clipboard cannot wait for a paste.
+//!   (Here alone the Mac's differs: its pasteboard can, and asks when something pastes.);
 //! * what the platform marks secret on its own clipboard (a password manager's copy) is offered
 //!   with that hint and **without its text, which is not even read** ([`Board::copied_secret`]):
 //!   the platform is asked for it when something pastes ([`Board::asks_secret`]), and gives what
@@ -339,6 +340,15 @@ mod tests {
             let (put, _) = board.said(Clipboard::Data { mime_type: TEXT.into(), bytes: password.into() });
             assert_eq!(put, Some(Put::Secret(password.into())));
         }
+    }
+
+    /// The Mac's end, which no compiler here reads: it is read as text, as `heard`'s tests read the rooms.
+    #[test]
+    fn the_mac_asks_for_a_password_when_something_pastes_it_and_not_as_it_is_offered() {
+        let swift = include_str!("../../../../mac/Sources/Spatiand/Clipboard.swift");
+        let (before, pastes) = swift.split_once("provideDataForType type:").expect("the promise");
+        let asks = r#"["Want": ["mime_type": "text/plain"#;
+        assert_eq!((before.matches(asks).count(), pastes.matches(asks).count()), (0, 1));
     }
 
     #[test]
