@@ -351,6 +351,15 @@ impl Shown {
         self.clamp(area);
     }
 
+    /// The room for it is another size, the window's or the tools': zoomed in, it is over that
+    /// room again, and no further out than fitted to it.
+    fn resettle(&mut self, area: Rect) {
+        if self.zoom.is_some() {
+            let stage = self.stage(area);
+            self.zoom_by(1.0, area, stage.x + stage.w * 0.5, stage.y + stage.h * 0.5);
+        }
+    }
+
     /// Keep the picture over the window: zoomed in, its edge never comes inside the window.
     fn clamp(&mut self, area: Rect) {
         let placed = self.placed(area);
@@ -823,7 +832,10 @@ impl View {
         let marks = self.desk.as_ref().map(|d| d.markup.marks());
         match &mut self.doc {
             Doc::Picture(shown) => {
-                shown.head = head;
+                if shown.head != head {
+                    shown.head = head;
+                    shown.resettle(self.bounds);
+                }
                 let turns = marks.map_or(shown.orientation, |m| m.turns);
                 if turns != shown.orientation {
                     // Undone or done again: the picture turned back, or on, with its marks.
@@ -1354,6 +1366,9 @@ impl View {
     /// The window's size, which everything here is laid out in.
     pub fn set_size(&mut self, size: (u32, u32)) {
         self.bounds = Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        if let Doc::Picture(shown) = &mut self.doc {
+            shown.resettle(self.bounds);
+        }
         self.stir();
     }
 
@@ -3107,6 +3122,51 @@ mod tests {
         // A large picture is still fitted to the window as it was.
         let large = Shown::new(picture(4000, 3000));
         assert!((large.placed(all).w - fit_width(stage(all), 4.0 / 3.0)).abs() < 0.01);
+    }
+
+    /// The window made larger, or the tools put away, with a picture zoomed in and at its edge: its
+    /// edge was left inside the window, a band of nothing beside it; and one no larger than it is
+    /// fitted was still taken for zoomed, and did not slide to the next.
+    #[test]
+    fn a_zoomed_picture_is_over_the_window_again_when_the_window_grows() {
+        let covers = |view: &View| {
+            let Doc::Picture(shown) = &view.doc else { unreachable!() };
+            let (at, room) = (shown.placed(view.bounds), shown.stage(view.bounds));
+            let (e, wide, tall) = (0.5, at.w > room.w, at.h > room.h);
+            assert!(!wide || at.x <= room.x + e && at.right() >= room.right() - e, "{at:?} {room:?}");
+            assert!(!tall || at.y <= room.y + e && at.bottom() >= room.bottom() - e, "{at:?} {room:?}");
+        };
+        let mut view = viewing(3, 1);
+        view.set_size((700, 600));
+        view.toggle_zoom();
+        assert!(zoom(&view).is_some());
+        for _ in 0..20 {
+            view.input(&Input::Scroll { dx: 100.0, dy: 0.0 });
+            view.input(&key(Key::Down, ""));
+        }
+        covers(&view);
+        view.set_size((1900, 1300));
+        covers(&view);
+        // With the tools out there is less room; put away, more.
+        let mut view = viewing(3, 1);
+        view.toggle_markup();
+        view.toggle_zoom();
+        view.input(&key(Key::Down, ""));
+        for _ in 0..30 {
+            if let Doc::Picture(shown) = &mut view.doc {
+                shown.centre.1 += 0.05;
+                shown.clamp(view.bounds);
+            }
+        }
+        view.toggle_markup();
+        covers(&view);
+        // Larger than the picture zoomed: it is fitted, and a swipe is to the next again.
+        let mut view = viewing(3, 1);
+        view.set_size((500, 400));
+        view.input(&key(Key::Char('='), "+"));
+        assert!(zoom(&view).is_some() && !view.slides());
+        view.set_size((3000, 2000));
+        assert!(zoom(&view).is_none() && view.slides());
     }
 
     /// A picture of no size (a GIF or a Radiance HDR may say it is 0 by 0) is not one: shown, it
