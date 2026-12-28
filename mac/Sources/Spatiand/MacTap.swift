@@ -23,6 +23,8 @@ final class MacTap {
     private var procID: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "spatiand.mactap", qos: .userInteractive)
     private var processes: Set<AudioObjectID> = []
+    /// The output the sound is read through (`start`), by its UID.
+    private var through = ""
     /// Interleaved stereo floats at the device's rate, from the audio thread.
     var onSound: (([Float], Double) -> Void)?
     private(set) var running = false
@@ -114,6 +116,7 @@ final class MacTap {
 
         // The tap is read through a private aggregate device that has it in its tap list.
         let output = Self.defaultOutputUID()
+        through = output
         let spec: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Spatiand \(bundle)",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
@@ -216,8 +219,12 @@ final class MacTap {
     }
 
     /// Whether more of the application's processes are playing now than when the tap was made: a browser opening a
-    /// tab's helper. The tap is then made again, with them in it.
-    func needsRefresh() -> Bool { excluding == nil ? !Set(processObjects()).isSubset(of: processes) : Set(processObjects()) != processes }
+    /// tab's helper. The tap is then made again, with them in it. **And when the Mac's output is another device**:
+    /// the tap is read through the one there was, and with that one gone (headphones unplugged) nothing came.
+    func needsRefresh() -> Bool {
+        if Self.defaultOutputUID() != through { return true }
+        return excluding == nil ? !Set(processObjects()).isSubset(of: processes) : Set(processObjects()) != processes
+    }
 
     /// How many streams of sound a device takes in, itself: a microphone's.
     private static func inputStreams(ofDeviceWithUID uid: String) -> Int {
