@@ -331,6 +331,17 @@ fn drain(fd: &OwnedFd) -> Option<Vec<(u16, u16, i32)>> {
     }
 }
 
+/// Whether a pad of this maker's says X and Y by their names, and not by where they are.
+///
+/// The kernel has one number for X and for the top button, and one for Y and for the left one
+/// (`BTN_X` *is* `BTN_NORTH`), though X is on the left of every pad made like an Xbox's. Its
+/// drivers for Sony's and Nintendo's pads mean the places. Its driver for every maker's pads made
+/// like an Xbox's (xpad), and what it makes of a plain HID pad's buttons, mean the names. Only
+/// Microsoft's own were read so, and X and Y were each other on every other maker's.
+fn names_x_and_y(vendor: u16) -> bool {
+    !matches!(vendor, 0x054C | 0x057E)
+}
+
 /// The touchpad part of a pad.
 struct TouchpadPart {
     fd: OwnedFd,
@@ -355,8 +366,7 @@ struct Gamepad {
     /// pads put the right stick on Z/RZ and the triggers on GAS/BRAKE.
     right_stick: (u16, u16),
     triggers: (u16, u16),
-    /// xpad reports the Xbox X and Y under the codes the kernel's layout document assigns to
-    /// the top and left buttons the other way round, so Microsoft's pads are read by label.
+    /// Whether X and Y come as X and Y rather than as top and left. See [`names_x_and_y`].
     by_label: bool,
     state: GamepadState,
 }
@@ -412,7 +422,7 @@ impl Gamepad {
             ..GamepadState::default()
         };
         Ok(Self {
-            by_label: node.vendor == 0x045E,
+            by_label: names_x_and_y(node.vendor),
             node,
             fd,
             touch,
@@ -798,7 +808,7 @@ H: Handlers=mouse4 event25"#;
         };
         let stick = (-32768, 32767);
         let pad = Gamepad {
-            by_label: false,
+            by_label: names_x_and_y(vendor),
             node,
             fd: reader,
             touch: None,
@@ -849,6 +859,26 @@ H: Handlers=mouse4 event25"#;
         pad.as_it_is(&keys, &[(ABS_X, 0), (ABS_Y, 0), (ABS_RZ, 255)]);
         assert!(!pad.state.a && pad.state.b && pad.state.r2);
         assert!(pad.state.left_stick.0.abs() < 0.001 && pad.state.right_trigger == 1.0);
+    }
+
+    #[test]
+    fn x_and_y_are_x_and_y_on_every_makers_pad() {
+        // xpad says BTN_X (0x133) for the button named X and BTN_Y (0x134) for the one named Y,
+        // whoever made the pad: Microsoft, Logitech (F310), 8BitDo, Razer.
+        for vendor in [0x045E, 0x046D, 0x2DC8, 0x1532] {
+            let (mut pad, mut events) = piped(vendor);
+            say(&mut events, &[(EV_KEY, 0x133, 1), (EV_SYN, 0, 0)]);
+            assert!(pad.read());
+            assert!(pad.state.x && !pad.state.y, "{vendor:#06x}: X is not X");
+        }
+        // Sony's and Nintendo's drivers mean the top button by the same number: triangle, which is
+        // where Y is.
+        for vendor in [0x054C, 0x057E] {
+            let (mut pad, mut events) = piped(vendor);
+            say(&mut events, &[(EV_KEY, 0x133, 1), (EV_SYN, 0, 0)]);
+            assert!(pad.read());
+            assert!(pad.state.y && !pad.state.x, "{vendor:#06x}: the top button is not the top one");
+        }
     }
 
     #[test]
