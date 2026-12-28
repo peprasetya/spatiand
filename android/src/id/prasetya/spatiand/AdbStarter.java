@@ -399,7 +399,10 @@ final class AdbStarter {
         prefs(c).edit().putBoolean("paired", true).apply();
         Log.i(TAG, "paired with Wireless debugging");
         tell(c, "Spatiand is paired", "Starting Spatiand's helper…", null);
-        startNow(c, false);
+        // On a thread of its own: this one is the receiver's (Typed), which Android gives ten
+        // seconds and then ends the app for not answering. Pairing is done in those; a helper that
+        // does not come is waited for fifteen, and the room and its windows went with the wait.
+        start(c, false);
     }
 
     // --- the glasses, from XREAL's Nebula ---
