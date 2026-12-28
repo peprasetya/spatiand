@@ -1082,7 +1082,17 @@ final class MacHost {
                 if onSharedScreen(s.info) {
                     print("host: \(s.info.app) has the session's keys; it is on a screen the session is shown, so the Mac's front window is left as it is until it is pressed")
                 } else {
-                    NSRunningApplication(processIdentifier: s.info.pid)?.activate()
+                    let info = s.info
+                    NSRunningApplication(processIdentifier: info.pid)?.activate()
+                    // **And that window of it**, as in the room (`RoomWindows.raise`): the keys go to the
+                    // application, which gives them to whichever of its windows is in front -- with two of
+                    // them shown, what was typed into one arrived in the other. Not when it is in front
+                    // already, which would close a list it has open.
+                    MacInput.real.async {
+                        guard info.display == nil, MacWindows.frontWindow() != info.windowID, let window = MacWindows.axWindow(info) else { return }
+                        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+                        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    }
                 }
             }
         case "WantKeyframe":
