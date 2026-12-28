@@ -693,7 +693,26 @@ fn drawn(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, S
     })
 }
 
+/// The most a packed drawing (SVGZ) may unpack to.
+const DRAWING_BYTES: u64 = 256 << 20;
+
+/// A drawing's text: as it is, or unpacked, where it is packed -- by us, up to `most`: its reader
+/// unpacks one however long it is, a megabyte of it a gigabyte.
+fn unpacked(bytes: &[u8], most: u64) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    use std::io::Read;
+    if !bytes.starts_with(&[0x1F, 0x8B]) {
+        return Ok(bytes.into());
+    }
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(bytes).take(most + 1).read_to_end(&mut text).map_err(|e| e.to_string())?;
+    if text.len() as u64 > most {
+        return Err("it unpacks to more than SpatiLoupe reads".into());
+    }
+    Ok(text.into())
+}
+
 fn drawn_here(bytes: &[u8], largest: u32, folder: Option<&Path>) -> Result<Picture, String> {
+    let bytes = &*unpacked(bytes, DRAWING_BYTES)?;
     let (options, resolvers) = drawing_options(folder);
     let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|e| e.to_string())?;
     let size = tree.size();
@@ -921,6 +940,22 @@ mod tests {
         let small = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
         let picture = drawn(small, 400, None).unwrap();
         assert_eq!((picture.width, picture.height, picture.original), (400, 200, (40, 20)));
+    }
+
+    #[test]
+    fn a_packed_drawing_is_drawn_and_not_unpacked_without_end() {
+        let packed = |text: &str| {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+            std::io::Write::write_all(&mut out, text.as_bytes()).unwrap();
+            out.finish().unwrap()
+        };
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#ff0000"/></svg>"##;
+        assert_eq!(drawn(&packed(svg), 200, None).map(|p| (p.width, p.height)), Ok((200, 100)));
+        let long = packed(&(svg.to_string() + &" ".repeat(100_000)));
+        assert!(long.len() < 1000);
+        assert!(unpacked(&long, 100_000).is_err_and(|e| e.contains("more than SpatiLoupe reads")));
+        assert_eq!(unpacked(&long, 200_000).map(|t| t.len()), Ok(svg.len() + 100_000));
+        assert!(unpacked(&long[..long.len() / 2], 200_000).is_err());
     }
 
     #[test]
