@@ -153,7 +153,8 @@ Pass 13 links; from there each fault was found by running it (`tools/spatimesh-m
 snapshot room on littleotter: no glasses, no screen, no unlocked Mac needed):
 
 - FFmpeg and the OpenSSL it links are put in the framework's `Libraries` after every build
-  (`third_party/chromium/mac/ozbuild.sh`).
+  (`third_party/chromium/mac/ozbuild.sh`). (Since 2026-12-28 as links, for a run from the build
+  folder only: the app carries one FFmpeg, see **FFmpeg** below.)
 - The global-shortcut listener answers none on the Mac (the Ozone one fell off its end and trapped).
 - `fullscreen.allowed` is registered on the Linux UI (BrowserCommandController reads it).
 - The renderer's request for Cocoa's text-input host is taken and let go (it ended the renderer).
@@ -439,13 +440,40 @@ the room too.
   the feature off), the unexportable keys page and the web app notification recovery controller
   built for the Linux UI too.
 
-**FFmpeg.** One build of Spatiand's FFmpeg for the Mac, `third_party/ffmpeg/out/mac` of the
-Spatiand checkout, against **this month's tree's BoringSSL** (`third_party/ffmpeg/versions.sh`
-names `~/Developer/spatimesh-mac-159`): `mac/make-app.sh` puts it in Spatiand.app's
-`Contents/Frameworks` for SpatiReel, SpatiLoupe and SpatiShelf, and `mac/ozbuild.sh` stages the
-same build into the tree (`third_party/spatiand_ffmpeg`, by its stamp) and into SpatiMesh's
-framework `Libraries`. SpatiMesh still carries its own copy there (one copy for both is the larger
-unification, not done). Built again each month after the tree moves.
+**FFmpeg: one, and SpatiMesh loads it.** Spatiand.app carries one FFmpeg, in its
+`Contents/Frameworks` (`mac/make-app.sh`, from `third_party/ffmpeg/out/mac` of the Spatiand
+checkout), and SpatiReel, SpatiLoupe, SpatiShelf **and SpatiMesh** load that file: the owner's rule
+of 2026-11-26, one copy of every library the apps can share. For SpatiMesh that takes three things,
+each of which `third_party/chromium/mac/ozbuild.sh` does or checks:
+
+1. **The exchange.** `python3 build/linux/unbundle/replace_gn_files.py --system-libraries ffmpeg`
+   puts the port's `build/linux/unbundle/ffmpeg.gn` in the place of `third_party/ffmpeg/BUILD.gn`,
+   so that Chromium compiles against Spatiand's FFmpeg (`third_party/spatiand_ffmpeg`, staged by
+   its stamp) and links its libraries by name. It is a state of the tree, not a commit: **a tree
+   that is moved or made again has Chromium's own FFmpeg back.** `ozbuild.sh` makes the exchange
+   whenever it is not there. Linux and Android have had this in `third_party/chromium/build.sh`.
+2. **Where it looks.** The framework's search paths (`ffmpeg.gn`): first
+   `@loader_path/../../../../../../../Frameworks`, which from
+   `Spatiand.app/Contents/Helpers/SpatiMesh.app/Contents/Frameworks/SpatiMesh
+   Framework.framework/Versions/<version>/` is `Spatiand.app/Contents/Frameworks`; then
+   `@loader_path/Libraries` and `@loader_path/ffmpeg`, for a SpatiMesh.app run from the build
+   folder, where `ozbuild.sh` leaves **links** to the staged build, never copies.
+3. **The checks.** A build whose framework does not name `@rpath/libavcodec` or lacks that first
+   search path fails, however well it compiled; `mac/make-app.sh` takes the links out of the
+   SpatiMesh it carries, refuses one that would not load the app's FFmpeg, and refuses an app
+   with more or fewer than one `libavcodec` in it.
+
+What went wrong before (found 2026-12-28, by the owner's question): the exchange was made by hand
+on the 159 tree (12-09) and was undone when the tree moved to 160 (12-17). From then SpatiMesh on
+the Mac ran **Chromium's own FFmpeg, built into its framework**, while a copy of Spatiand's sat
+unused in the framework's `Libraries` and another in the app: two copies of the files and a third
+FFmpeg in use. `ldd`-like checks did not show it, because the copies were there; what shows it is
+what the program names (`otool -L`) and imports (`nm -u`). After any move of the tree, look at
+both.
+
+FFmpeg itself is independent of the Chromium SpatiMesh is on: built on the newest BoringSSL at
+hand, the same commit on the Deck, the phone and the Mac (`third_party/ffmpeg/versions.sh`; on the
+Mac a copy of deepmagpie's checkout in `~/Developer/spatiand-boringssl`).
 
 **Tested on 159** (snapshot room; `spatimesh-159/logs/mac-test2.txt` and the first round in
 `mac-carry.log`): start, pages, 21 Settings pages, H.264/HEVC/VP9/AV1 on VideoToolbox (AV1 claimed:

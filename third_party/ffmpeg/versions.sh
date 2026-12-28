@@ -52,8 +52,16 @@ MESON_URL=https://github.com/mesonbuild/meson/releases/download/$MESON_VERSION/m
 #   tar -C <copy> -cf - .git | ssh deck@steamdeck 'rm -rf ~/spatiand-build/boringssl && mkdir -p ~/spatiand-build/boringssl && tar -x -C ~/spatiand-build/boringssl && git -C ~/spatiand-build/boringssl checkout -f HEAD'
 # (the same commit, so the same stamp). Read only: the tree is never written to. Apache 2.0, as
 # OpenSSL 3 was: FFmpeg is LGPL version 3 (--enable-version3) with it.
+# The owner, 2026-12-28: FFmpeg is independent of the Chromium SpatiMesh is on, and is built on
+# the newest BoringSSL at hand, the same commit on every platform. The Mac's tree may hold an
+# older one than deepmagpie's (it did that day: 3344f50b against a7477f17), so the Mac, like the
+# Deck, takes a copy of deepmagpie's checkout when there is one, ~/Developer/spatiand-boringssl,
+# made the same way; without it, its tree's. One FFmpeg is in Spatiand.app and SpatiMesh loads
+# that one (mac/make-app.sh): built on another commit by a default here, it would not be the
+# build SpatiMesh was compiled against (third_party/chromium/mac/ozbuild.sh stages it by stamp).
 case "$(uname -s)" in
-Darwin) BORINGSSL_SRC=${SPATIAND_BORINGSSL:-$HOME/Developer/spatimesh-mac-chromium/chromium/src/third_party/boringssl/src} ;;
+Darwin) BORINGSSL_SRC=${SPATIAND_BORINGSSL:-$HOME/Developer/spatiand-boringssl}
+    [ -n "${SPATIAND_BORINGSSL:-}" ] || [ -d "$BORINGSSL_SRC" ] || BORINGSSL_SRC=$HOME/Developer/spatimesh-mac-chromium/chromium/src/third_party/boringssl/src ;;
 *) BORINGSSL_SRC=${SPATIAND_BORINGSSL:-/media/shared/Linux/App/spatimesh-chromium/chromium/src/third_party/boringssl/src}
     [ -n "${SPATIAND_BORINGSSL:-}" ] || [ -d "$BORINGSSL_SRC" ] || BORINGSSL_SRC=$HOME/spatiand-build/boringssl ;;
 esac

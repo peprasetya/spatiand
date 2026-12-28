@@ -131,7 +131,25 @@ if [ -n "$spatimesh" ]; then
   mkdir -p "$app/Contents/Helpers"
   ditto --noextattr --norsrc "$spatimesh" "$app/Contents/Helpers/SpatiMesh.app"
   echo "SpatiMesh carried from $spatimesh"
+  # **One FFmpeg in the app** (the owner, 2026-12-28: "I already asked multiple times to make one
+  # FFmpeg"): SpatiMesh links the libraries in Contents/Frameworks above, as SpatiReel does, and
+  # carries none of its own. Until that day it carried a second copy in its framework's Libraries,
+  # and since its move to Chromium 160 did not even use it: Chromium's own FFmpeg was built into it
+  # (third_party/chromium/mac/ozbuild.sh says how). So: what its build left in Libraries for a
+  # SpatiMesh run on its own is taken out, and a SpatiMesh that would not load the app's is refused.
+  mesh="$app/Contents/Helpers/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current"
+  rm -f "$mesh"/Libraries/libav*.dylib "$mesh"/Libraries/libsw*.dylib
+  otool -L "$mesh/SpatiMesh Framework" | grep -q '@rpath/libavcodec\.' || {
+    echo "the SpatiMesh at $spatimesh has an FFmpeg of its own built in, not Spatiand's: build it with third_party/chromium/mac/ozbuild.sh" >&2
+    exit 1
+  }
+  otool -l "$mesh/SpatiMesh Framework" | grep -q 'path @loader_path/../../../../../../../Frameworks ' || {
+    echo "the SpatiMesh at $spatimesh does not look for FFmpeg in Spatiand.app's Contents/Frameworks: build it with third_party/chromium/mac/ozbuild.sh" >&2
+    exit 1
+  }
 fi
+copies=$(find "$app" -name 'libavcodec*.dylib' | wc -l | tr -d ' ')
+[ "$copies" = 1 ] || { echo "the app would carry $copies copies of FFmpeg's libavcodec: one, in Contents/Frameworks, is the rule" >&2; exit 1; }
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

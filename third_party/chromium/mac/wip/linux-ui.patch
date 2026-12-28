@@ -149,6 +149,28 @@ index 6e45f4c226..c23686aa04 100644
    pkg_config("libffi") {
      packages = [ "libffi" ]
    }
+diff --git a/build/linux/unbundle/ffmpeg.gn b/build/linux/unbundle/ffmpeg.gn
+index ca8f63c820..79c74086f8 100644
+--- a/build/linux/unbundle/ffmpeg.gn
++++ b/build/linux/unbundle/ffmpeg.gn
+@@ -24,11 +24,14 @@ config("system_ffmpeg") {
+ # reach one: these go to everything that depends on FFmpeg, however far up.
+ config("system_ffmpeg_link") {
+   if (is_mac) {
+-    # A Mac: the libraries in the app beside the framework that links them, or, for a program
+-    # built and run here, in ffmpeg/ beside it.
++    # A Mac: the one FFmpeg Spatiand.app carries, in its Contents/Frameworks -- seven folders up
++    # from the binary of the framework that links it, inside Contents/Helpers/SpatiMesh.app --
++    # which SpatiReel and the other applications link too. Then, for a SpatiMesh.app run on its
++    # own from the build's folder, the links in the framework's Libraries (mac/ozbuild.sh), and
++    # for a program built and run here, ffmpeg/ beside it.
+     ldflags = [
++      "-Wl,-rpath,@loader_path/../../../../../../../Frameworks",
+       "-Wl,-rpath,@loader_path/Libraries",
+-      "-Wl,-rpath,@loader_path/../../../../Frameworks",
+       "-Wl,-rpath,@loader_path/ffmpeg",
+     ]
+   } else {
 diff --git a/cc/input/scroll_utils.h b/cc/input/scroll_utils.h
 index a17440e163..86137bfbfb 100644
 --- a/cc/input/scroll_utils.h

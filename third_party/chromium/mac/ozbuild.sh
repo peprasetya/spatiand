@@ -9,11 +9,22 @@ W=${SPATIMESH_MAC:-$HOME/Developer/spatimesh-mac-chromium}
 cd "$W/chromium/src" || exit 1
 export PATH="$W/depot_tools:$PWD/third_party/cpython3/host/bin:$PATH" DEPOT_TOOLS_UPDATE=0 DEPOT_TOOLS_METRICS=0
 echo "start $(date)"
-# Spatiand's FFmpeg (third_party/ffmpeg, `build.sh mac`), staged where patch 0003 looks for it, as
-# build.sh's build_mac does: the same build Spatiand.app carries in Contents/Frameworks for its own
-# applications (mac/make-app.sh), so SpatiMesh and SpatiReel run the same FFmpeg. Its https is the
-# BoringSSL of this tree (third_party/ffmpeg/versions.sh names the tree), so it is built again each
-# month after the tree moves; staged again whenever its stamp (.version) is another.
+# **ONE FFmpeg on this Mac, as on the Deck and the Beam Pro** (the owner, 2026-12-28: "I already asked
+# multiple times to make one FFmpeg"): SpatiMesh links the libraries Spatiand.app carries in its
+# Contents/Frameworks for its own applications (mac/make-app.sh), and carries none of its own. Three
+# things make that so, and each was once missing here:
+# - Chromium's own FFmpeg is exchanged for Spatiand's in the tree (below: replace_gn_files.py, as
+#   build.sh does for Linux and the Beam Pro). That is a change to the tree and not a patch: moving
+#   the tree to a new Chromium undoes it (third_party/ffmpeg is fetched anew). It was made by hand
+#   on 2026-12-09 and lost at the move to 160 on 12-17; until 12-28 SpatiMesh here ran Chromium's
+#   FFmpeg, built into its framework, with Spatiand's lying unused beside it.
+# - The framework looks for the libraries in Spatiand.app's Contents/Frameworks (the port's change
+#   to build/linux/unbundle/ffmpeg.gn: seven folders up from the framework's binary).
+# - No copy goes into the framework's Libraries: links only, for a SpatiMesh.app run from this
+#   folder on its own (the rigs), which mac/make-app.sh takes out of the one it carries.
+# What is staged here is what it is compiled and linked against (third_party/ffmpeg, `build.sh mac`,
+# the same build as the app's); staged again whenever its stamp (.version) is another. Its https is
+# BoringSSL built inside its own libraries, which meets no other and need not be this tree's.
 F=${SPATIAND_FFMPEG:-$HOME/Developer/Spatiand/third_party/ffmpeg/out/mac}; S=third_party/spatiand_ffmpeg
 if [ -f "$F/.version" ] && { [ ! -f "$S/.version" ] || ! cmp -s "$F/.version" "$S/.version"; }; then
     rm -rf "$S"; mkdir -p "$S/lib"
@@ -22,8 +33,16 @@ if [ -f "$F/.version" ] && { [ ! -f "$S/.version" ] || ! cmp -s "$F/.version" "$
     cp "$F/.version" "$S/.version"
     echo "staged FFmpeg: $(cat $S/.version)"
 fi
-grep -q "boringssl $(git -C third_party/boringssl/src rev-parse HEAD)" "$S/.version" ||
-    echo "warning: the staged FFmpeg's BoringSSL is not this tree's: $(cat $S/.version)"
+[ -f "$S/.version" ] || { echo "no FFmpeg staged at $S, and none built at $F (third_party/ffmpeg/build.sh mac)"; exit 1; }
+# Chromium's FFmpeg for Spatiand's. Made again when the file is Chromium's own once more, and copied
+# again when the port has changed the one it is exchanged for.
+if ! grep -q spatiand_ffmpeg third_party/ffmpeg/BUILD.gn; then
+    python3 build/linux/unbundle/replace_gn_files.py --system-libraries ffmpeg || exit 1
+    echo "Chromium's FFmpeg exchanged for Spatiand's (third_party/ffmpeg/BUILD.gn)"
+elif ! cmp -s build/linux/unbundle/ffmpeg.gn third_party/ffmpeg/BUILD.gn; then
+    cp build/linux/unbundle/ffmpeg.gn third_party/ffmpeg/BUILD.gn
+    echo "third_party/ffmpeg/BUILD.gn brought to build/linux/unbundle/ffmpeg.gn"
+fi
 # Programs built here and run during the build find it beside them (mac/0001).
 mkdir -p out/mac-ozone
 ln -sfn ../../third_party/spatiand_ffmpeg/lib out/mac-ozone/ffmpeg
@@ -45,12 +64,25 @@ fi
 # -remote_jobs is refused without a remote service ("no reapi address"): SISO_LIMITS sets it.
 SISO_LIMITS=local=${JOBS:-10},remote=${JOBS:-10},step=$((${JOBS:-10}*2)) nice -n 10 python3 ../../depot_tools/siso.py ninja -C out/mac-ozone -k 0 -local_jobs ${JOBS:-10} chrome --offline
 rc=$?
-# Spatiand's FFmpeg, in the framework's Libraries, where its rpath looks (mac/0001); its https
-# is BoringSSL's, inside its own libraries (third_party/ffmpeg). The bundle step makes that folder
+# For a SpatiMesh.app run from this folder on its own: links to the staged FFmpeg in the framework's
+# Libraries, the second place it looks. Links, never copies: the app carries one FFmpeg, and
+# mac/make-app.sh takes these out of the SpatiMesh it carries. The bundle step makes that folder
 # again on every build.
-L="out/mac-ozone/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current/Libraries"
+V="out/mac-ozone/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current"
+L="$V/Libraries"
 if [ -d "$L" ]; then
-  cp -a third_party/spatiand_ffmpeg/lib/*.dylib "$L/"
+  rm -f "$L"/libav*.dylib "$L"/libsw*.dylib
+  for lib in third_party/spatiand_ffmpeg/lib/lib*.[0-9]*.dylib; do
+    case "$lib" in *.*.*.*.dylib) continue ;; esac   # libavcodec.63.dylib, the name that is asked for
+    ln -sfn "$PWD/$lib" "$L/$(basename "$lib")"
+  done
+fi
+# A SpatiMesh with an FFmpeg of its own built in is a failed build, however well it compiled.
+if [ $rc = 0 ] && [ -f "$V/SpatiMesh Framework" ]; then
+  otool -L "$V/SpatiMesh Framework" | grep -q '@rpath/libavcodec\.' ||
+    { echo "FAILED: SpatiMesh's framework does not load FFmpeg from a library: Chromium's own is built into it"; rc=1; }
+  otool -l "$V/SpatiMesh Framework" | grep -q 'path @loader_path/../../../../../../../Frameworks ' ||
+    { echo "FAILED: SpatiMesh's framework does not look for FFmpeg in Spatiand.app's Contents/Frameworks"; rc=1; }
 fi
 # Chromium's hyphenation dictionaries (patch 0058) and a page's default faces with their licence
 # (patch 0059), in the framework's Resources, where the browser (base::DIR_ASSETS) and each renderer

@@ -6,7 +6,12 @@
 OUT=$1; WAIT=${2:-30}; shift 2
 SRC=$HOME/Developer/spatimesh-mac-chromium/chromium/src
 L="$SRC/out/mac-ozone/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current/Libraries"
-[ -e "$L/libavcodec.63.dylib" ] || cp -a $SRC/third_party/spatiand_ffmpeg/lib/*.dylib "$L/"
+# FFmpeg: the build leaves LINKS there to the one staged build (third_party/chromium/mac/ozbuild.sh).
+# A tree built before that gets the same links here, never a copy: Spatiand carries one FFmpeg.
+ls "$L"/libavcodec.*.dylib >/dev/null 2>&1 || for lib in "$SRC"/third_party/spatiand_ffmpeg/lib/lib*.[0-9]*.dylib; do
+  case $lib in *.*.*.*.dylib) continue ;; esac
+  ln -sfn "$lib" "$L/$(basename "$lib")"
+done
 mkdir -p /tmp/smtest/rt /tmp/smtest/apps /tmp/smtest/config; chmod 700 /tmp/smtest/rt
 echo "${SOFT:+--disable-gpu} $@" > /tmp/smtest/flags
 pkill -f "user-data-dir=/tmp/smtest/profile" 2>/dev/null
