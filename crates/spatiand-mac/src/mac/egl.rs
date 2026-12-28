@@ -40,14 +40,14 @@ fn find_angle() {
 }
 
 /// Load ANGLE now, on the calling thread: `sp_begin`, on the app's main thread, before the
-/// session's thread exists. ANGLE carries Chromium's allocator shim, which takes over the
+/// session's thread exists. An ANGLE may carry Chromium's allocator shim, which takes over the
 /// process's default malloc zone when the library is loaded. Loaded first by the session's
 /// thread (Smithay's `make_sure_egl_is_loaded`, then ANGLE's own lazy load of libGLESv2 on the
 /// first EGL call) while the main thread was making the glasses' window, AppKit freed a block
 /// through the shim mid-swap and the app trapped in `TryFreeDefaultFallbackToFindZoneAndFree`
-/// (2026-11-18). Loaded here, the swap is over before the two can race. Workaround: the proper
-/// cure is an ANGLE built without the shim (`use_allocator_shim=false`,
-/// `use_partition_alloc_as_malloc=false`); fetch-angle.sh copies SpatiMesh's, which has it.
+/// (2026-11-18). Loaded here, the swap is over before the two can race. Since 2026-12-29 the
+/// app's ANGLE, SpatiMesh's, is built without the shim (docs/mac.md) and this is a precaution:
+/// for one that mac/fetch-angle.sh copied from another application, which may have it.
 pub fn load_early() {
     find_angle();
     if let Err(e) = ffi::make_sure_egl_is_loaded() {

@@ -255,9 +255,8 @@ Listed because finding out by hitting them is worse.
   * **Deinterlacing of hardware frames is a shader blend** (MediaCodec on the
     Beam Pro, VideoToolbox on the Mac), a workaround; VA-API and software use
     FFmpeg's filters. Raw AV1 (`.obu`) cannot be seeked.
-  * **SpatiMesh does not show a film's own subtitle tracks.** The Mac's start-up race with
-    ANGLE is worked round, not cured. What waits for the next Chromium build is
-    listed in `third_party/chromium/patches/README.md`.
+  * **SpatiMesh does not show a film's own subtitle tracks.** What waits for the next
+    Chromium build is listed in `third_party/chromium/patches/README.md`.
   * **Other glasses.** The device table lists the XREAL Air, Air 2, Air 2 Pro and
     Air 2 Ultra; only the first-generation Air has been seen working. The traits
     and a null backend exist so that other headsets are a table entry rather

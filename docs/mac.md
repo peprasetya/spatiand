@@ -40,8 +40,13 @@ the Deck's code, not a likeness of it.
   runs (X11 sockets, DRM sync files, a sealed keymap file, the external-image shader):
   patch 0003 of `third_party/smithay`, the one Smithay every platform builds
   (`third_party/smithay/PATCHES.md`); until 2026-12-01 the Mac had a copy of its own.
-* **ANGLE** is the GLES driver. `mac/fetch-angle.sh` copies a universal (Intel + Apple Silicon)
-  build from an installed Electron application into `mac/vendor/angle` (not committed).
+* **ANGLE** is the GLES driver, and the app carries one: the two libraries SpatiMesh's build makes
+  (`libEGL.dylib`, `libGLESv2.dylib`, of the revision its Chromium names), in `Contents/Frameworks`,
+  loaded by the room, the applications and SpatiMesh (docs/spatimesh-mac-port.md, "ANGLE: one").
+  `mac/make-app.sh` takes them out of the SpatiMesh it carries and refuses an app with more or
+  fewer than one of each. A room run from a checkout finds ANGLE in `mac/vendor/angle` (not
+  committed), where `mac/fetch-angle.sh` puts links to SpatiMesh's build; only on a Mac where
+  SpatiMesh was never built does it copy an installed Electron application's.
   `mac/xkbcommon/build.sh` builds libxkbcommon for both architectures.
 * **Pictures** are `IOSurface`s bound as textures with no copy (`mac/remote_video.rs`), behind
   the same placeholder-and-token handover Android uses: a host's window decoded by VideoToolbox
@@ -65,9 +70,12 @@ the Deck's code, not a likeness of it.
    window, AppKit freed a block through the shim mid-swap and the app trapped at start
    (`TryFreeDefaultFallbackToFindZoneAndFree`, 2026-11-18, intermittent). `sp_begin` now loads
    libEGL and libGLESv2 on the main thread before the session's thread starts
-   (`egl::load_early`). **Workaround**: the proper cure is an ANGLE built without the shim
-   (`use_allocator_shim=false use_partition_alloc_as_malloc=false` in its GN args);
-   `fetch-angle.sh` copies SpatiMesh's ANGLE, which has it.
+   (`egl::load_early`). That was a workaround; **since 2026-12-29 the app's ANGLE has no shim**:
+   it came with PartitionAlloc, which only ANGLE's own checked pointers used, and SpatiMesh's
+   build for the Mac now makes ANGLE without it (`build_overrides/angle.gni`, in the port), as
+   ANGLE's own release builds are. Its malloc is the program's: macOS's in the room, SpatiMesh's
+   in SpatiMesh. `ozbuild.sh` fails a build whose ANGLE has the shim. `load_early` stays, as a
+   precaution for an ANGLE copied from another application, which may have it.
 
 ## Building and looking at it without glasses
 
@@ -507,8 +515,8 @@ test.
   the host are one identity, and the paired list had come to name the Mac itself, dialled it every
   second and been refused. A host paired again under another name or address replaces its entry.
 * **SpatiKey's lasting touch** is let go when the Mac locks, sleeps or changes user (9f782e1).
-* **Open:** the start-up race with ANGLE's allocator shim is worked round by loading it early;
-  the proper cure is an ANGLE built without the shim. `sp_pointer_speed` and `sp_key_evdev`,
+* The start-up race with ANGLE's allocator shim was worked round by loading it early; cured on
+  2026-12-29 by an ANGLE built without the shim (point 4 above). `sp_pointer_speed` and `sp_key_evdev`,
   which the app no longer called, are gone from the library (9bca750).
 
 ## 2026-12-09: the Mac hunt's fixes -- compiled on littleotter, NOT YET TRIED on the machine

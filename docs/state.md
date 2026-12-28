@@ -233,9 +233,6 @@ the doc of its area says so, and that holds here.
 
 **Open, and not hidden:**
 
-* The Mac's start-up race (ANGLE's allocator shim taking over `malloc` while AppKit makes the
-  glasses' window) is worked round by loading ANGLE early; the proper cure is an ANGLE built
-  without the shim (docs/mac.md).
 * Deinterlacing of MediaCodec and VideoToolbox frames is a shader blend, a workaround; the proper
   one is FFmpeg with Metal on the Mac. VA-API and software use FFmpeg's own filters.
 * A protocol flag marking a window secret is wanted: today the assistant is kept from SpatiKey's

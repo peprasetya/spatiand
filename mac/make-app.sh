@@ -5,7 +5,8 @@ set -e
 cd "$(dirname "$0")"
 # Built once (and again for a new release, third_party/xkbcommon/source.sh): it returns at once.
 xkbcommon/build.sh
-[ -f vendor/angle/libEGL.dylib ] || ./fetch-angle.sh
+# The ANGLE a room run from this checkout loads (the snapshot room); the app's comes with SpatiMesh.
+./fetch-angle.sh || echo "note: no ANGLE in vendor/angle; a room run from this checkout will find none"
 (cd ../crates/spatiand-mac && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release)
 rm -f .build/release/Spatiand
 SPATIAND_CORE=release swift build -c release
@@ -97,10 +98,9 @@ if microphone/build.sh; then
 else
   echo "warning: the microphone device did not build; applications on this Mac will hear nothing of a device's buddy"
 fi
-# What the compositor draws with and types with: ANGLE (OpenGL ES on Metal) beside the program,
-# and the keyboard layouts libxkbcommon reads.
+# What the compositor types with: the keyboard layouts libxkbcommon reads. (What it draws with,
+# ANGLE, comes with SpatiMesh, below.)
 mkdir -p "$app/Contents/Frameworks" "$app/Contents/Resources"
-cp vendor/angle/libEGL.dylib vendor/angle/libGLESv2.dylib "$app/Contents/Frameworks/"
 cp -R xkbcommon/out/xkb "$app/Contents/Resources/xkb"
 cp Resources/Spatiand.icns "$app/Contents/Resources/Spatiand.icns"
 # What the launcher shows for this Mac and for another computer: looked up as a Linux desktop
@@ -151,7 +151,41 @@ if [ -n "$spatimesh" ]; then
     echo "the SpatiMesh at $spatimesh does not look for FFmpeg in Spatiand.app's Contents/Frameworks: build it with third_party/chromium/mac/ozbuild.sh" >&2
     exit 1
   }
+  # **One ANGLE in the app** (the owner, 2026-12-29: "one source for all, fix one for all"): OpenGL ES
+  # on Metal, which the room, the applications' own drawing and SpatiMesh all draw with. SpatiMesh's
+  # build makes it, as two libraries in its framework's Libraries; they are moved beside FFmpeg in
+  # Contents/Frameworks, the one place every one of them looks in (crates/spatiand-mac/src/mac/egl.rs,
+  # crates/spatiand-app/src/gl, and SpatiMesh's ui/gl/init/gl_initializer_mac.cc). Until that day the
+  # room had a copy made once from Chromium 157 and SpatiMesh its own of 160, built into it.
+  if strings -a "$mesh/SpatiMesh Framework" | grep -q 'ANGLE .*git hash'; then
+    echo "the SpatiMesh at $spatimesh has an ANGLE of its own built in: build it with third_party/chromium/mac/ozbuild.sh" >&2
+    exit 1
+  fi
+  if [ -f "$mesh/Libraries/libEGL.dylib" ] && [ -f "$mesh/Libraries/libGLESv2.dylib" ]; then
+    mv "$mesh/Libraries/libEGL.dylib" "$mesh/Libraries/libGLESv2.dylib" "$app/Contents/Frameworks/"
+  else
+    # A SpatiMesh taken out of a Spatiand.app (the installed one, carried on): its ANGLE is in that app.
+    angle="$spatimesh/../../Frameworks"
+    [ -f "$angle/libEGL.dylib" ] && [ -f "$angle/libGLESv2.dylib" ] || {
+      echo "the SpatiMesh at $spatimesh has no ANGLE with it (libEGL.dylib, libGLESv2.dylib)" >&2
+      exit 1
+    }
+    cp "$angle/libEGL.dylib" "$angle/libGLESv2.dylib" "$app/Contents/Frameworks/"
+  fi
+  # ANGLE looks for the Vulkan loader and SwiftShader -- SpatiMesh's drawing in software, when the GPU's
+  # fails -- in its own folder and in Libraries in it: they stay in SpatiMesh's, named here by a link.
+  ln -sfn "../Helpers/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current/Libraries" \
+    "$app/Contents/Frameworks/Libraries"
+else
+  # An app without SpatiMesh, asked for: its room still needs ANGLE (fetch-angle.sh says whose).
+  ./fetch-angle.sh
+  cp -L vendor/angle/libEGL.dylib vendor/angle/libGLESv2.dylib "$app/Contents/Frameworks/"
 fi
+for lib in libEGL libGLESv2; do
+  copies=$(find "$app" -type f -name "$lib.dylib" | wc -l | tr -d ' ')
+  [ "$copies" = 1 ] && [ -f "$app/Contents/Frameworks/$lib.dylib" ] ||
+    { echo "the app would carry $copies copies of ANGLE's $lib: one, in Contents/Frameworks, is the rule" >&2; exit 1; }
+done
 copies=$(find "$app" -name 'libavcodec*.dylib' | wc -l | tr -d ' ')
 [ "$copies" = 1 ] || { echo "the app would carry $copies copies of FFmpeg's libavcodec: one, in Contents/Frameworks, is the rule" >&2; exit 1; }
 # The same of every other library, by its name: one file in the app, wherever it is in it.
