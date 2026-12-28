@@ -243,7 +243,8 @@ pub fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus
         bare.text.clear();
         let prompt = whisper_prompt(&bare, &chosen.names, &[], "");
         let again = hemera.transcribe_words(&settings.transcription_model, phrase, RATE, settings.whisper_language(), &prompt)?;
-        log::info!("dictation: {:?} is in the prompt already; heard without it, {:?}", heard.text, again.text);
+        // (Never what was said: a log is kept, and read by others than the buddy.)
+        log::info!("dictation: a phrase of {} words was in the prompt already; asked again without it, {}", words_of(&heard.text).len(), if again.text == heard.text { "it is the same" } else { "it is another" });
         heard = again;
     }
     // A cough or a noise written down as a word ("*ahem*", "[music]") is not typed, nor kept.
@@ -332,7 +333,10 @@ fn cleanup(hemera: &Hemera, settings: &VoiceSettings, focus: &Description, heard
     let (most, wait) = if thinking { (4096, CLEANUP_THINKING_WAIT) } else { (160, CLEANUP_WAIT) };
     let answer = hemera.complete_thinking(&settings.cleanup_model, &[Message::system(system), Message::user(user)], most, wait, &settings.cleanup_effort)?;
     let known = words_of(&format!("{} {} {} {}", tail_lines(&focus.text, 15), focus.directory, focus.commands.join(" "), focus.vocabulary.join(" ")));
-    typed_line(&answer, heard, ruled, &known).ok_or_else(|| format!("the model's answer did not look like the phrase: {answer:?}"))
+    typed_line(&answer, heard, ruled, &known).ok_or_else(|| {
+        log::debug!("dictation: the small model answered {answer:?}");
+        "the model's answer did not look like the phrase".to_string()
+    })
 }
 
 /// The line of the model's `answer` to type: the first that is made of what was said.

@@ -17,7 +17,7 @@ probabilities (`verbose_json`). Every request it is sent is written to the out-f
     -  the hand: "Passion" made "Zorbiand" in the window
     B  dictated again in the same window ("Then nothing else happened today."): the room reads
        the window, sees the word put right and learns it -- its log says
-       `glossary: learnt "Zorbiand" from a correction by hand`, and the glossary file has
+       `glossary: learnt a name of 8 letters from a correction by hand`, and the glossary file has
        `zorbiand`, heard as `passion`, source `corrected`
     C  "Passion is up again." (" Passion" at 0.40): typed "Zorbiand is up again." -- the name
        is in the window's title and text, so it fits
@@ -332,8 +332,8 @@ def main():
           bool(a_typed) and "I restarted Passion on the deck and it works." in a_typed[0], a_typed[:1] or a_text)
     check("the hand's edit was applied before B's look", "at" in hand and not os.path.exists(edit) and "I restarted Zorbiand on the deck and it works." in final,
           f"hand={hand}, edit left={os.path.exists(edit)}")
-    learnt = [l for l in room_log.splitlines() if 'glossary: learnt "Zorbiand" from a correction by hand' in l]
-    check("B: the room's log says glossary: learnt \"Zorbiand\" from a correction by hand", len(learnt) == 1, f"{len(learnt)} such lines")
+    learnt = [l for l in room_log.splitlines() if "glossary: learnt a name of 8 letters from a correction by hand" in l]
+    check("B: the room's log says glossary: learnt a name of 8 letters from a correction by hand", len(learnt) == 1, f"{len(learnt)} such lines")
     term = (book.get("terms") or {}).get("zorbiand") or {}
     check("B: the glossary has zorbiand, heard as passion, source corrected",
           "passion" in (term.get("heard_as") or {}) and "corrected" in (term.get("sources") or []), json.dumps(term)[:300])

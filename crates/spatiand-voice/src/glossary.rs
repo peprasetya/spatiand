@@ -639,7 +639,7 @@ pub fn learn_from_edit(folder: &Path, own: &[String], typed: &[String], shown: &
     let store = Store::new(folder);
     learnt.retain(|(heard, word)| match store.teach(word, Some(heard), CORRECTED) {
         Ok(()) => {
-            log::info!("glossary: learnt {word:?} from a correction by hand (written as {} letters before)", heard.chars().count());
+            log::info!("glossary: learnt a name of {} letters from a correction by hand (written as {} before)", word.chars().count(), heard.chars().count());
             true
         }
         Err(why) => {

@@ -108,7 +108,7 @@ impl Card {
         apply(&mut settings, &action, shell.ai().offered());
         match settings.save(&folder) {
             Ok(()) => {
-                log::info!("ai: {action:?} kept");
+                log::info!("ai: {} kept", kind(&action));
                 shell.set_ai_note(None);
                 shell.set_ai(view_in(&settings, &folder));
                 // Another hemera has other models: asked again.
@@ -117,7 +117,7 @@ impl Card {
                 }
             }
             Err(why) => {
-                log::warn!("ai: {action:?} not kept: {why}");
+                log::warn!("ai: {} not kept: {why}", kind(&action));
                 shell.set_ai_note(Some(format!("The change could not be kept ({why}).")));
                 shell.set_ai(view_in(&AiSettings::load(&folder), &folder));
             }
@@ -191,6 +191,11 @@ pub fn forget_learnt(folder: &Path, action: &AiAction) -> Option<Result<(), Stri
 fn view_in(settings: &AiSettings, folder: &Path) -> AiView {
     let (learnt, gathered) = learnt_of(&Glossary::load(folder));
     AiView { learnt, gathered, hosts: hosts_known(), ..view_of(settings) }
+}
+
+/// Which change it is, for the log: not what was typed -- a word of the buddy's is theirs.
+fn kind(action: &AiAction) -> String {
+    format!("{action:?}").chars().take_while(|c| c.is_alphanumeric()).collect()
 }
 
 /// The words dictation learnt by itself, the latest first, and how many more were only gathered.
@@ -286,6 +291,12 @@ fn offered_by(address: &str) -> Offered {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_names_a_change_and_not_what_was_typed() {
+        assert_eq!(kind(&AiAction::AddWord("my secret".into())), "AddWord");
+        assert_eq!(kind(&AiAction::UnlearnHeard { word: "a".into(), heard: "b".into() }), "UnlearnHeard");
+    }
 
     #[test]
     fn every_change_on_the_card_lands_where_the_apps_read_it() {
