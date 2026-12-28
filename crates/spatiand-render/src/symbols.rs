@@ -1,6 +1,6 @@
 //! The room's own symbols: drawn here, not looked up in a font.
 //!
-//! Four characters the room sets as controls and marks are emoji, and an emoji is a different
+//! Four of the characters the room sets as controls and marks are emoji, and an emoji is a different
 //! thing on every platform. The microphone on the keyboard's dictation key, the speaker and
 //! the silenced speaker on its sound toggle (and before a playing window's title), and the
 //! battery's charging bolt. Measured through this renderer on 2026-11-09, by
@@ -16,6 +16,9 @@
 //!
 //! Drawn from one outline each, they are the same picture in the text's own colour on every
 //! platform, set and sized like the glyphs around them. Plain shapes, not anyone's icon set.
+//!
+//! The fifth, the crossed-out magnet before the clock, is no emoji and stands for a character of
+//! the room's own ([`Symbol::MagnetCrossed`]).
 //!
 //! [`crate::TextRenderer`] does the substitution: every string it renders gets these, so a
 //! caller just writes the character.
@@ -33,11 +36,19 @@ pub enum Symbol {
     Silenced,
     /// U+26A1 HIGH VOLTAGE SIGN: the battery is charging.
     Charging,
+    /// A magnet crossed out: the glasses' compass does not hold the room yet, or not just now.
+    ///
+    /// **U+FF9F2, a private-use character, and not U+1F9F2 MAGNET.** The others are drawn for
+    /// their own emoji, which is right wherever it is met; a magnet in a page's title or a chat
+    /// would come out crossed out. This one nobody writes: it is in plane 15 beyond what the
+    /// icon fonts of terminals use there (Nerd Fonts, from U+F0001 to U+F1AF0), and not in plane 16,
+    /// where Apple's symbols are and the names SpatiShelf cannot read as text.
+    MagnetCrossed,
 }
 
 impl Symbol {
     /// Every symbol, for tests and for anyone listing what is drawn.
-    pub const ALL: [Symbol; 4] = [Symbol::Mic, Symbol::Speaker, Symbol::Silenced, Symbol::Charging];
+    pub const ALL: [Symbol; 5] = [Symbol::Mic, Symbol::Speaker, Symbol::Silenced, Symbol::Charging, Symbol::MagnetCrossed];
 
     /// The symbol a character stands for, if it is one of these.
     pub fn of(c: char) -> Option<Symbol> {
@@ -46,6 +57,7 @@ impl Symbol {
             '\u{1F50A}' => Some(Symbol::Speaker),
             '\u{1F507}' => Some(Symbol::Silenced),
             '\u{26A1}' => Some(Symbol::Charging),
+            '\u{FF9F2}' => Some(Symbol::MagnetCrossed),
             _ => None,
         }
     }
@@ -57,6 +69,7 @@ impl Symbol {
             Symbol::Speaker => '\u{1F50A}',
             Symbol::Silenced => '\u{1F507}',
             Symbol::Charging => '\u{26A1}',
+            Symbol::MagnetCrossed => '\u{FF9F2}',
         }
     }
 
@@ -90,6 +103,21 @@ impl Symbol {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">"##,
                 r##"<path d="M13.5 2L4.5 13.5H11L9.5 22l10-12H13z" fill="#fff" stroke="#fff" "##,
                 r##"stroke-width="1" stroke-linejoin="round"/></svg>"##,
+            ),
+            // A horseshoe turned an eighth to the right, its two poles set apart from it: upright it
+            // was read as a letter U (the owner, 2026-12-28: "show it more as magnet rather than
+            // U"). The mask cuts a gap on both sides of the stroke, so that it reads where it
+            // crosses the solid arms.
+            Symbol::MagnetCrossed => concat!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">"##,
+                r##"<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">"##,
+                r##"<rect width="24" height="24" fill="#fff"/>"##,
+                r##"<path d="M3 3L21 21" stroke="#000" stroke-width="3.8" stroke-linecap="round"/></mask>"##,
+                r##"<g mask="url(#m)"><g transform="rotate(45 12 12)">"##,
+                r##"<path d="M6.8 8v5.5a5.2 5.2 0 0 0 10.4 0V8" fill="none" stroke="#fff" stroke-width="4.4"/>"##,
+                r##"<path d="M4.6 3.2h4.4v3.1h-4.4zM15 3.2h4.4v3.1h-4.4z" fill="#fff"/></g></g>"##,
+                r##"<path d="M3 3L21 21" fill="none" stroke="#fff" stroke-width="2.0" stroke-linecap="round"/>"##,
+                r##"</svg>"##,
             ),
         }
     }
@@ -193,6 +221,38 @@ mod tests {
                 assert_ne!(drawn[i], drawn[j], "{:?} and {:?} look the same", Symbol::ALL[i], Symbol::ALL[j]);
             }
         }
+    }
+
+    #[test]
+    fn the_crossed_magnet_has_its_bend_its_two_poles_and_a_stroke_cut_clear_of_them() {
+        // At the clock's size the gaps are what tells a magnet from a blob: those before the poles,
+        // and the mask's on both sides of the stroke, which a renderer without masks would fill.
+        let size = 240usize;
+        let cov = Symbol::MagnetCrossed.coverage(size as u32).expect("drawn");
+        // Asked as the magnet stands before its eighth of a turn: arms up, the stroke level.
+        let at = |x: f32, y: f32| {
+            let (dx, dy) = ((x - 12.0) * std::f32::consts::FRAC_1_SQRT_2, (y - 12.0) * std::f32::consts::FRAC_1_SQRT_2);
+            cov[((12.0 + dx + dy) * 10.0) as usize * size + ((12.0 + dx - dy) * 10.0) as usize]
+        };
+        assert!(at(12.0, 18.7) > 200, "the bend");
+        assert!(at(12.0, 12.0) > 200, "the stroke");
+        for arm in [6.8, 17.2] {
+            assert!(at(arm, 4.7) > 200, "the pole at {arm}");
+            assert!(at(arm, 7.15) < 60, "the gap before the pole at {arm}");
+            assert!(at(arm, 9.0) > 200 && at(arm, 14.6) > 200, "the arm at {arm}, on both sides of the stroke");
+            assert!(at(arm, 10.55) < 60 && at(arm, 13.45) < 60, "the stroke is cut clear of the arm at {arm}");
+        }
+    }
+
+    #[test]
+    fn a_magnet_somebody_wrote_is_left_to_the_fonts() {
+        // U+1F9F2 in a page's title is a magnet, not the room's mark.
+        assert_eq!(Symbol::of('\u{1F9F2}'), None);
+        assert!(stand_ins("\u{1F9F2} Fridge magnets").is_none());
+        let c = Symbol::MagnetCrossed.char() as u32;
+        assert!((0xF0000..=0xFFFFD).contains(&c), "a private-use character");
+        let (shaped, marks) = stand_ins(&format!("{}  14:05", Symbol::MagnetCrossed.char())).unwrap();
+        assert_eq!((shaped.as_str(), marks), ("@  14:05", vec![(0, Symbol::MagnetCrossed)]));
     }
 
     #[test]
