@@ -20,6 +20,8 @@ pub struct Dictation {
     /// no longer has the focus.
     review: Option<Waiting>,
     trouble: Option<(String, Instant)>,
+    /// It was stopped as the room went from view ([`Dictation::no_room`]), which is yet to be said.
+    stopped_unseen: bool,
     /// The buddy's last phrases, which steer how the next is written. Kept for as long as the
     /// room runs, and nowhere else.
     recent: Vec<String>,
@@ -46,6 +48,9 @@ struct Here {
     /// window is behind it.
     shell: bool,
     window: Option<usize>,
+    /// How often the room has gone from view while something was being dictated: what was said
+    /// before is not typed by itself when it is back, however much later that is.
+    gone: u32,
 }
 
 /// What waits on the card.
@@ -87,7 +92,7 @@ const TROUBLE_FOR: Duration = Duration::from_secs(8);
 
 impl Default for Dictation {
     fn default() -> Self {
-        Dictation { running: None, review: None, trouble: None, recent: Vec::new(), typed: false, here: Here::default(), asking: None, typed_there: None, learning: None }
+        Dictation { running: None, review: None, trouble: None, stopped_unseen: false, recent: Vec::new(), typed: false, here: Here::default(), asking: None, typed_there: None, learning: None }
     }
 }
 
@@ -104,7 +109,7 @@ impl Dictation {
             let folder = spatiand_sync::default_folders().0;
             let _ = std::thread::Builder::new().name("glossary-titles".into()).spawn(move || spatiand_voice::glossary::gather_titles(&folder, &windows));
         }
-        self.start_or_stop(focus.clone(), Here { shell, window });
+        self.start_or_stop(focus.clone(), Here { shell, window, ..self.here });
         self.asking = answer.filter(|_| self.running.is_some()).map(|rx| (focus, rx, Instant::now()));
     }
 
@@ -112,7 +117,7 @@ impl Dictation {
     /// after the key has stopped it, and is typed only where it was said. While listening the
     /// window's own account of itself is asked for, only when the focus has moved.
     pub fn follow(&mut self, state: &crate::state::Spatiand, shell: bool) {
-        let here = Here { shell, window: state.layout.focused_id() };
+        let here = Here { shell, window: state.layout.focused_id(), ..self.here };
         if here == self.here {
             return;
         }
@@ -122,13 +127,28 @@ impl Dictation {
             return;
         }
         let (focus, window, answer) = if shell { (Description::default(), here.window, None) } else { focus_of(state, true) };
-        self.now_at(focus.clone(), Here { shell, window });
+        self.now_at(focus.clone(), Here { shell, window, ..self.here });
         self.asking = answer.map(|rx| (focus, rx, Instant::now()));
+    }
+
+    /// **No room is on show** -- the glasses unplugged, or giving no picture --: a room loop says
+    /// so on each turn it draws none. The microphone is closed: its key and its card are seen
+    /// nowhere, and what was said to whoever is by, the glasses on a table, was sent to be written
+    /// and typed into the window in front the moment they were back (2026-12-28). It is not
+    /// opened again by itself.
+    pub fn no_room(&mut self) {
+        let Some(running) = &mut self.running else { return };
+        self.here.gone = self.here.gone.wrapping_add(1);
+        if running.microphone.take().is_some() {
+            running.voice.stop();
+            self.stopped_unseen = true;
+            log::info!("dictation: stopped listening: no room is on show");
+        }
     }
 
     /// The mic key was pressed: start listening, or stop.
     pub fn toggle(&mut self, focus: Description, window: Option<usize>) {
-        self.start_or_stop(focus, Here { shell: false, window });
+        self.start_or_stop(focus, Here { shell: false, window, ..self.here });
     }
 
     fn start_or_stop(&mut self, focus: Description, here: Here) {
@@ -169,7 +189,7 @@ impl Dictation {
     /// Focus moved: the next phrase is written for the new window.
     #[cfg(not(target_os = "android"))]
     pub fn focus_changed(&mut self, focus: Description, window: Option<usize>) {
-        self.now_at(focus, Here { shell: false, window });
+        self.now_at(focus, Here { shell: false, window, ..self.here });
     }
 
     fn now_at(&mut self, focus: Description, here: Here) {
@@ -193,7 +213,7 @@ impl Dictation {
 
     /// Dictation typed `text` into the window it is in.
     fn note_typed(&mut self, text: &str) {
-        let Here { shell: false, window: Some(window) } = self.here else { return };
+        let Here { shell: false, window: Some(window), .. } = self.here else { return };
         if self.typed_there.as_ref().is_none_or(|(there, _)| *there != window) {
             self.typed_there = Some((window, Vec::new()));
         }
@@ -272,6 +292,9 @@ impl Dictation {
                 Err(std::sync::mpsc::TryRecvError::Empty) if asked.elapsed() > Duration::from_secs(2) => self.asking = None,
                 Err(_) => {}
             }
+        }
+        if std::mem::take(&mut self.stopped_unseen) {
+            self.trouble = Some(("Stopped listening when the room was no longer on show".into(), Instant::now()));
         }
         let here = Place::of(&self.here);
         // Not for ever: what was said to a window left since is soon no longer meant.
@@ -812,6 +835,30 @@ mod heard_tests {
         assert!(dictation.notice().contains("are you alone now"), "{}", dictation.notice());
         assert!(dictation.owns_notice());
         assert_eq!(dictation.take_review().as_deref(), Some("are you alone now"));
+    }
+
+    #[test]
+    fn with_no_room_on_show_the_microphone_is_closed() {
+        let whisper = Whisper::new(&["one", "two", "three", "four"], Duration::from_millis(300));
+        let _one = made_up(&whisper.address, 4);
+        let mut dictation = Dictation::default();
+        dictation.toggle(into("a letter"), Some(1));
+        turns(&mut dictation, 6.0, |_, typed| typed.len() == 1);
+        // The glasses go in the middle of a phrase, and are back seven seconds later: the loop has
+        // had no turn of dictation's meanwhile (the phone's and the Mac's with no glasses).
+        std::thread::sleep(Duration::from_millis(1200));
+        for _ in 0..70 {
+            dictation.no_room();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(whisper.heard() <= 2, "{} phrases heard, two of them with no room on show", whisper.heard());
+        let typed = turns(&mut dictation, 1.0, |_, _| false);
+        assert_eq!(typed, Vec::<String>::new(), "typed as the glasses came back");
+        assert_eq!(dictation.look(), Dictating::Off);
+        // What was being said then is offered; and that it stopped is said.
+        assert!(dictation.notice().contains("two"), "{}", dictation.notice());
+        dictation.review = None;
+        assert!(dictation.notice().contains("Stopped listening"), "{}", dictation.notice());
     }
 
     #[test]

@@ -613,6 +613,7 @@ pub fn run(
         let glasses_on_usb = spatiand_hmd::is_present();
         let Some((connector_info, crtc, mode)) = pick_output(&drm, glasses_on_usb) else {
             log::warn!("no usable connector right now; waiting for one");
+            dictation.no_room();
             std::thread::sleep(Duration::from_millis(500));
             event_loop.dispatch(Some(Duration::from_millis(50)), runtime)?;
             // No window has a place here for its sound.
@@ -669,6 +670,7 @@ pub fn run(
             Err(e) => {
                 // Almost always "the display just went away". Retry rather than quit.
                 log::warn!("could not create a surface ({e}); retrying");
+                dictation.no_room();
                 std::thread::sleep(Duration::from_millis(500));
                 // Nor has any here.
                 crate::heard::been_round();
@@ -1141,6 +1143,10 @@ pub fn run(
             } else {
                 None
             };
+            // The waiting screen is no room: nothing on it would say that the microphone is open.
+            if missing.is_some() {
+                dictation.no_room();
+            }
 
             // Always `None`: the two-thumb move-and-scale gesture is computed below and then
             // discarded, so the code that reads this never runs.
@@ -3528,9 +3534,11 @@ pub fn run(
                     }
 
                     // Dictation follows the focus, and types what was said into it.
-                    dictation.follow(&runtime.state, shell.wants_text());
-                    if let Some(said) = dictation.tick() {
-                        type_text(&mut runtime.state, &mut shell, &said, time_ms);
+                    if missing.is_none() {
+                        dictation.follow(&runtime.state, shell.wants_text());
+                        if let Some(said) = dictation.tick() {
+                            type_text(&mut runtime.state, &mut shell, &said, time_ms);
+                        }
                     }
                     // The assistant's questions and actions (`crate::assist`); what needs the shell is
                     // done next frame, as a pointer's is.
@@ -3821,9 +3829,11 @@ pub fn run(
                     // was said was never typed, SpatiKey never typed, and the assistant was never
                     // answered. (Never so on the Deck, whose controller is always there: its turn
                     // is the pads' part above, as it was.)
-                    dictation.follow(&runtime.state, shell.wants_text());
-                    if let Some(said) = dictation.tick() {
-                        type_text(&mut runtime.state, &mut shell, &said, time_ms);
+                    if missing.is_none() {
+                        dictation.follow(&runtime.state, shell.wants_text());
+                        if let Some(said) = dictation.tick() {
+                            type_text(&mut runtime.state, &mut shell, &said, time_ms);
+                        }
                     }
                     pointed_events.extend(runtime.state.own_launches.get_or_insert_with(Vec::new).drain(..).map(ShellEvent::LaunchOwn));
                     pointed_events.extend(crate::assist::serve(&mut runtime.state, Some(&shell), &windows, &mut renderer, time_ms, crate::assist::Shown { sight: Some(crate::assist::Sight { orientation, stereo }), menu: false }, &scene));

@@ -457,6 +457,8 @@ pub fn run(
                 super::screen_show(false);
             }
             let came = !std::mem::replace(&mut away, true);
+            // Nor does anything say here that the microphone is open.
+            dictation.no_room();
             // Nowhere to draw the world. Keep the clients answered and the panel drawn -- and on
             // a Mac in 2D mode, the windows shown on its desktop (`super::desk_tick`). The panel
             // only when there is something new to fill (its window new, or the room's last
@@ -625,6 +627,10 @@ pub fn run(
             } else {
                 None
             };
+            // The waiting screen is no room: nothing on it would say that the microphone is open.
+            if missing.is_some() {
+                dictation.no_room();
+            }
             let two_handed: Option<spatiand_input::GestureDelta> = None;
             // A picture asked for from outside the room (the Mac's `kill -USR1`): the buddy's
             // kind, of the room with its menus put away.
@@ -2165,9 +2171,11 @@ pub fn run(
                     }
 
                     // Dictation follows the focus, and types what was said into it.
-                    dictation.follow(&runtime.state, shell.wants_text());
-                    if let Some(said) = dictation.tick() {
-                        type_text(&mut runtime.state, &mut shell, &said, time_ms);
+                    if missing.is_none() {
+                        dictation.follow(&runtime.state, shell.wants_text());
+                        if let Some(said) = dictation.tick() {
+                            type_text(&mut runtime.state, &mut shell, &said, time_ms);
+                        }
                     }
                     // The assistant's questions and actions (`crate::assist`); what needs the shell is
                     // done next frame, as a pointer's is.
