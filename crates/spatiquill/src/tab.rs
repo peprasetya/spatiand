@@ -519,6 +519,8 @@ pub fn run() -> io::Result<()> {
     // What the window is to hear of besides the screen.
     let mut news = Said::default();
     let mut unread = Unread::default();
+    // The Control-C held now has copied what was selected.
+    let mut copied_by_held = false;
     // The title the program set, if it set one; the tab is named by what is running otherwise.
     let mut set_title = false;
     let mut named = String::new();
@@ -556,14 +558,20 @@ pub fn run() -> io::Result<()> {
             Ok(Heard::Asked(message)) => {
                 dirty = true;
                 match message {
-                    ToTab::Key { key, code, text, shift, control, alt, command, copy_first } => {
+                    ToTab::Key { key, code, text, shift, control, alt, command, copy_first, repeat } => {
+                        copied_by_held &= repeat;
                         let mut term = reading_term.lock();
                         view.settle(&mut term);
                         // Control-C with something selected: a copy, and the program hears nothing.
-                        // The selection goes, so a second Control-C is the interrupt.
+                        // The selection goes, so a second Control-C is the interrupt -- pressed again:
+                        // the same one still held copied, and interrupted the program after it.
                         if copy_first {
+                            if copied_by_held {
+                                continue;
+                            }
                             if let Some(selected) = selected(&term).filter(|s| !s.is_empty()) {
                                 term.selection = None;
+                                copied_by_held = true;
                                 drop(term);
                                 if !send(FromTab::Copied(selected)) {
                                     return Ok(());

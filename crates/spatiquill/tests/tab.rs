@@ -17,6 +17,7 @@ enum Said {
     Folder(String, Vec<String>),
     Bell,
     Exited(i32),
+    Copied(String),
     Other(u8),
 }
 
@@ -30,6 +31,7 @@ struct Tab {
     titles: Vec<String>,
     folder: Option<(String, Vec<String>)>,
     exited: Option<i32>,
+    copied: Vec<String>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> usize {
@@ -66,6 +68,7 @@ fn decode(tag: u8, b: &[u8]) -> Said {
             at += 4;
             Said::Folder(folder, (0..n).map(|_| text_at(b, &mut at)).collect())
         }
+        b'C' => Said::Copied(text_at(b, &mut 0)),
         b'B' => Said::Bell,
         b'E' => Said::Exited(u32_at(b, 0) as i32),
         other => Said::Other(other),
@@ -103,7 +106,7 @@ impl Tab {
                 return;
             }
         });
-        let mut tab = Tab { child, stdin, said, home, screen: Vec::new(), titles: Vec::new(), folder: None, exited: None };
+        let mut tab = Tab { child, stdin, said, home, screen: Vec::new(), titles: Vec::new(), folder: None, exited: None, copied: Vec::new() };
         tab.tell(b'R', &[80u16.to_le_bytes(), 24u16.to_le_bytes(), 12u16.to_le_bytes(), 26u16.to_le_bytes()].concat());
         tab
     }
@@ -120,8 +123,12 @@ impl Tab {
 
     /// A key that is a character, with Control held or not, as `ToTab::Key`.
     fn key(&mut self, c: char, control: bool) {
+        self.key_with(c, (control as u8) << 1);
+    }
+
+    fn key_with(&mut self, c: char, held: u8) {
         let text = c.to_string();
-        let body = [&[15u8][..], &0u32.to_le_bytes(), &[(control as u8) << 1], &(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
+        let body = [&[15u8][..], &0u32.to_le_bytes(), &[held], &(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
         self.tell(b'K', &body);
     }
 
@@ -136,6 +143,7 @@ impl Tab {
                 Ok(Said::Screen(rows)) => self.screen = rows,
                 Ok(Said::Title(title)) => self.titles.push(title),
                 Ok(Said::Folder(folder, names)) => self.folder = Some((folder, names)),
+                Ok(Said::Copied(text)) => self.copied.push(text),
                 Ok(Said::Exited(code)) => self.exited = Some(code),
                 Ok(_) => {}
                 Err(_) => return done(self),
@@ -308,6 +316,30 @@ fn a_pasted_control_c_runs_nothing() {
     tab.paste(b"echo alive-$((2+3))");
     tab.key('\r', false);
     assert!(tab.hear(LONG, |t| t.shows("alive-5")), "{:?}", tab.screen);
+}
+
+/// Control-C with something selected copies it, and held a little long still only copies: its
+/// repeats interrupted the program that was running.
+#[test]
+fn a_control_c_held_that_copied_does_not_interrupt() {
+    const CONTROL_C: u8 = 2 | 8; // Control held, and the copy asked for first
+    const REPEAT: u8 = 32;
+    let mut tab = Tab::start("held", "/bin/sh", &[]);
+    assert!(tab.hear(LONG, |t| t.title() == "~"));
+    std::fs::write(tab.home.join("held.sh"), "trap 'echo interrupted; exit' INT\necho pick-this\nwhile :; do sleep 0.1; done\n").unwrap();
+    tab.paste(b"clear; sh held.sh\n");
+    assert!(tab.hear(LONG, |t| t.screen.first().is_some_and(|row| row == "pick-this")), "{:?}", tab.screen);
+    tab.tell(b'Y', &[0, 0, 0, 0, 0]);
+    tab.tell(b'Z', &[8, 0, 0, 0, 1]);
+    tab.key_with('c', CONTROL_C);
+    (0..20).for_each(|_| tab.key_with('c', CONTROL_C | REPEAT));
+    assert!(tab.hear(LONG, |t| !t.copied.is_empty()));
+    tab.hear(Duration::from_millis(700), |_| false);
+    assert_eq!(tab.copied, ["pick-this"]);
+    assert!(!tab.shows("interrupted"), "{:?}", tab.screen);
+    // Pressed again it is the interrupt.
+    tab.key_with('c', CONTROL_C);
+    assert!(tab.hear(LONG, |t| t.shows("interrupted")), "{:?}", tab.screen);
 }
 
 /// The view a little up the lines kept, and a program that scrolls a part of the screen under a
