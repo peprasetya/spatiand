@@ -405,7 +405,18 @@ final class SpatiKeyGuard {
             defer { timer.invalidate() }
             return alert.runModal() == .alertFirstButtonReturn
         }
-        return Thread.isMainThread ? ask() : DispatchQueue.main.sync(execute: ask)
+        if Thread.isMainThread { return ask() }
+        // By the run loop, not `DispatchQueue.main.sync`: the main queue runs one block at a time, and
+        // for as long as the alert was up the app heard nothing else that comes to it.
+        var allowed = false
+        let answered = DispatchSemaphore(value: 0)
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+            allowed = ask()
+            answered.signal()
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+        answered.wait()
+        return allowed
     }
 
     // MARK: a touch that covers what follows
