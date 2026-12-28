@@ -363,7 +363,11 @@ impl Dictation {
 
     /// What the notice card says: a terminal's text waiting, trouble, or that the room is
     /// listening. Empty for nothing.
+    ///
+    /// **Whatever it says, it says that the microphone is open while it is**: the keyboard, whose key
+    /// shows it too, may be put away, and a command waiting on the card hid it (2026-12-28).
     pub fn notice(&self) -> String {
+        let dictation = if self.look() == Dictating::Listening { "Dictation (listening)" } else { "Dictation" };
         if let Some(waiting) = &self.review {
             // What pressing it does, as things are now: it is typed where the focus is.
             let asked = match (waiting.place == Place::of(&self.here), waiting.terminal) {
@@ -371,11 +375,11 @@ impl Dictation {
                 (true, false) => "type it here?",
                 (false, _) => "said to another window: type it here?",
             };
-            return format!("Dictation \u{2014} {asked}\n{}", waiting.text);
+            return format!("{dictation} \u{2014} {asked}\n{}", waiting.text);
         }
         if let Some((why, at)) = &self.trouble {
             if at.elapsed() < TROUBLE_FOR {
-                return format!("Dictation\n{why}");
+                return format!("{dictation}\n{why}");
             }
         }
         match &self.running {
@@ -886,5 +890,22 @@ mod heard_tests {
         turns(&mut dictation, 1.0, |_, _| false);
         assert_eq!(dictation.look(), Dictating::Listening);
         assert!(dictation.notice().contains("Listening"), "{}", dictation.notice());
+    }
+
+    #[test]
+    fn a_card_never_hides_that_the_microphone_is_open() {
+        let whisper = Whisper::new(&["ls"], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 1);
+        let mut dictation = Dictation::default();
+        dictation.toggle(Description { kind: "terminal".into(), ..into("spatiquill") }, Some(1));
+        turns(&mut dictation, 8.0, |d, _| d.review.is_some());
+        assert_eq!(dictation.look(), Dictating::Listening);
+        assert!(dictation.notice().contains("ls") && dictation.notice().to_lowercase().contains("listening"), "{}", dictation.notice());
+        dictation.trouble = Some(("hemera could not be reached".into(), Instant::now()));
+        dictation.review = None;
+        assert!(dictation.notice().to_lowercase().contains("listening"), "{}", dictation.notice());
+        // Stopped, it says so no more.
+        dictation.toggle(Description::default(), None);
+        assert!(!dictation.notice().to_lowercase().contains("listening"), "{}", dictation.notice());
     }
 }
