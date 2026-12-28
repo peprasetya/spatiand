@@ -112,6 +112,8 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_begin(_env: *mut JNIEnv,
         if result.is_err() {
             log::error!("the session died; see the panic above");
         }
+        // No game's stop comes any more: the pads' motors run until told.
+        super::pads::set_rumble(0, 0);
         shared.running.store(false, Ordering::SeqCst);
     });
     if let Err(e) = started {

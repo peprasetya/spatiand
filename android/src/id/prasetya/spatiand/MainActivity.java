@@ -842,7 +842,13 @@ public class MainActivity extends Activity implements SensorEventListener {
         t.start();
     }
 
-    /** A game's rumble, played on every pad that has motors. On the UI thread. */
+    /**
+     * A game's rumble, played on every pad that has motors, **until it is told otherwise**: the
+     * room says it when it changes (spatiand-pad's poll_rumble), as to the Deck's motors, and one
+     * held for longer than half a second stopped after that half second. The stop comes with the
+     * game's own, with its host gone, and as the glasses go; onDestroy stops it too. On the UI
+     * thread.
+     */
     void rumble(long r) {
         int strong = (int) ((r >> 16) & 0xffff), weak = (int) (r & 0xffff);
         int amplitude = Math.max(strong, weak) / 257;
@@ -853,8 +859,8 @@ public class MainActivity extends Activity implements SensorEventListener {
             if (amplitude == 0) {
                 motors.cancel();
             } else {
-                motors.vibrate(CombinedVibration.createParallel(
-                        VibrationEffect.createOneShot(500, Math.max(1, Math.min(255, amplitude)))));
+                motors.vibrate(CombinedVibration.createParallel(VibrationEffect.createWaveform(
+                        new long[] {1000}, new int[] {Math.max(1, Math.min(255, amplitude))}, 0)));
             }
         }
     }
@@ -1130,6 +1136,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             soundWatcher = null;
         }
         getSystemService(InputManager.class).unregisterInputDeviceListener(padsListener);
+        rumble(0);
         // Each pad's gyro stops reporting to an activity that is gone.
         for (Map.Entry<Integer, SensorEventListener> pad : padGyros.entrySet()) {
             InputDevice d = InputDevice.getDevice(pad.getKey());

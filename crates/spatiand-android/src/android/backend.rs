@@ -463,6 +463,10 @@ pub fn run(
                 super::screen_show(false);
             }
             let came = !std::mem::replace(&mut away, true);
+            // Nor is a game's rumble read here, its stop among it: the motors run until told.
+            if came {
+                super::pads::set_rumble(0, 0);
+            }
             // Nor does anything say here that the microphone is open.
             dictation.no_room();
             // Nowhere to draw the world. Keep the clients answered and the panel drawn -- and on
