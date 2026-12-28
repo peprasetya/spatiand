@@ -1248,7 +1248,8 @@ final class MacHost {
         switch kind {
         case "Motion":
             guard let x = (fields["x"] as? NSNumber)?.doubleValue, let y = (fields["y"] as? NSNumber)?.doubleValue else { return }
-            let type: CGEventType = pressedDown ? (pressedButton == .right ? .rightMouseDragged : .leftMouseDragged) : .mouseMoved
+            let dragged: CGEventType = pressedButton == .right ? .rightMouseDragged : (pressedButton == .center ? .otherMouseDragged : .leftMouseDragged)
+            let type: CGEventType = pressedDown ? dragged : .mouseMoved
             let point = s.capture.screenPoint(x: x, y: y)
             let (down, button) = (pressedDown, pressedButton)
             // The session says where the pointer is every frame, moved or not. Said again it is
