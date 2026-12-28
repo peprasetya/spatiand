@@ -33,6 +33,8 @@ pub enum Event {
     /// where the focus was as it was said, which is where it is meant for -- it is written a second
     /// or two later, and the focus may be elsewhere by then.
     Text { text: String, review: bool, place: Place },
+    /// The phrase being written was no words after all -- a cough, a noise.
+    Nothing,
     /// Something went wrong with one phrase; dictation carries on.
     Trouble(String),
     /// Stopped, and everything heard has been written.
@@ -167,7 +169,9 @@ impl Dictation {
                             kept.drain(..over);
                             let _ = events_out.send(Event::Text { text, review: focus.is_terminal(), place });
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            let _ = events_out.send(Event::Nothing);
+                        }
                         Err(why) => {
                             let _ = events_out.send(Event::Trouble(why));
                         }

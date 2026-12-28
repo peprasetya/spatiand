@@ -328,6 +328,7 @@ impl Dictation {
                         typed_now.push(text);
                     }
                 }
+                spatiand_voice::Event::Nothing => running.writing = running.writing.saturating_sub(1),
                 spatiand_voice::Event::Trouble(why) => {
                     running.writing = running.writing.saturating_sub(1);
                     log::warn!("dictation: {why}");
@@ -873,5 +874,17 @@ mod heard_tests {
         let typed = turns(&mut dictation, 3.5, |d, _| d.owns_notice() && d.notice().contains("reboot"));
         assert_eq!(typed, Vec::<String>::new(), "a terminal's words typed into the chat");
         assert!(dictation.notice().contains("reboot"), "{}", dictation.notice());
+    }
+
+    #[test]
+    fn a_sound_that_was_no_words_leaves_the_card_saying_that_the_room_listens() {
+        let whisper = Whisper::new(&["*ahem*"], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 1);
+        let mut dictation = Dictation::default();
+        dictation.toggle(into("a letter"), Some(1));
+        turns(&mut dictation, 6.0, |_, _| whisper.heard() == 1);
+        turns(&mut dictation, 1.0, |_, _| false);
+        assert_eq!(dictation.look(), Dictating::Listening);
+        assert!(dictation.notice().contains("Listening"), "{}", dictation.notice());
     }
 }
