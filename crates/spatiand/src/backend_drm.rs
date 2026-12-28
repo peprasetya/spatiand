@@ -2497,6 +2497,9 @@ pub fn run(
                     pads.get_or_insert_with(Default::default).right_pad = spatiand_input::Pad { clicked: false, ..pad };
                 }
             }
+            // (Not under a menu, which has let go of everything by itself.)
+            let held = !menu_has_pointer && (right_was_down || left_was_down || !face_down.is_empty());
+            pads = still_held(pads, held);
             if let Some(key) = volume_repeat.due(std::time::Instant::now()) {
                 mixer.send(crate::volume_keys::Change::Key(key));
             }
@@ -5264,6 +5267,17 @@ impl LeaveHold {
     }
 }
 
+/// The pads this frame, with a press of theirs `held` when they were last read.
+///
+/// On a PC with no controls of the machine's own there are pads only while a PlayStation pad's
+/// touchpad has a thumb on it, or a mouse's cursor shows. The thumb lifted as its press came up --
+/// a quick click, whose release is told a frame after its press -- or the pad gone altogether,
+/// there were none any more, and nothing was let go of: the window went on dragging, the button
+/// down until the next touch. So pads that hold nothing, for the frame that lets go.
+fn still_held(pads: Option<spatiand_input::ControllerState>, held: bool) -> Option<spatiand_input::ControllerState> {
+    pads.or_else(|| held.then(Default::default))
+}
+
 /// How far a point on a quad is from the quad's middle, in the quad's own units.
 ///
 /// The measurement a keyboard resize is driven by: the ratio of this now to this when the frame
@@ -5302,6 +5316,45 @@ mod tests {
             v: 0.5,
             point: DVec3::ZERO,
         }
+    }
+
+    /// The frames of a quick click on a PlayStation pad's touchpad on a PC, as the loop takes them:
+    /// what it presses and lets go of.
+    fn a_quick_click(still_held: impl Fn(Option<spatiand_input::ControllerState>, bool) -> Option<spatiand_input::ControllerState>) -> Vec<bool> {
+        let thumb = |clicked: bool| {
+            let mut state = spatiand_input::ControllerState::default();
+            state.right_pad = spatiand_input::Pad { touched: true, clicked, ..Default::default() };
+            Some(state)
+        };
+        let start = std::time::Instant::now();
+        let mut clicks = spatiand_input::PadClicks::default();
+        let mut was_down = false;
+        let mut told = Vec::new();
+        // On, pressed for 28 ms, let go of, and off the pad with that.
+        for (frame, pads) in [thumb(false), thumb(true), thumb(true), thumb(false), None, None, None].into_iter().enumerate() {
+            let Some(p) = still_held(pads, was_down) else {
+                clicks.forget();
+                continue;
+            };
+            let now = start + Duration::from_millis(14 * frame as u64);
+            let down = clicks.update(&p.left_pad, false, &p.right_pad, p.right_pad.clicked, true, now).right;
+            if down != was_down {
+                told.push(down);
+            }
+            was_down = down;
+        }
+        told
+    }
+
+    #[test]
+    fn a_click_whose_pad_goes_with_it_comes_up() {
+        assert_eq!(a_quick_click(|pads, _| pads), [true], "as it was: down, and never up");
+        assert_eq!(a_quick_click(still_held), [true, false]);
+        // Pads that are there are as they are, and none are made up with nothing held.
+        assert_eq!(still_held(None, false), None);
+        let mut there = spatiand_input::ControllerState::default();
+        there.right_pad.touched = true;
+        assert_eq!(still_held(Some(there), true), Some(there));
     }
 
     #[test]
