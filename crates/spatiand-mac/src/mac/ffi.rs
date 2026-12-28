@@ -701,6 +701,11 @@ fn desktop_dictation() -> &'static std::sync::mpsc::Sender<crate::dictate::Asked
         let (ask, asked) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             crate::dictate::on_a_desktop(asked, |said| {
+                // What may be only a noise is offered in the room and on the Deck's desktop: the app
+                // has no notification for it here (MacDictation.swift), so it is not typed.
+                if matches!(said, crate::dictate::Said::Noise(_)) {
+                    return;
+                }
                 DICTATION_SAID.lock().unwrap().push_back(said);
                 // The app is woken to take it (`sp_dictation_on_said`), not left to look for it.
                 let wake = *DICTATION_WAKE.lock().unwrap();
@@ -745,6 +750,8 @@ pub unsafe extern "C" fn sp_dictation_next(kind: *mut i32) -> *mut c_char {
     use crate::dictate::Said;
     let Some(said) = DICTATION_SAID.lock().unwrap().pop_front() else { return std::ptr::null_mut() };
     let (number, words) = match said {
+        // (Never put there: `desktop_dictation`.)
+        Said::Noise(_) => return std::ptr::null_mut(),
         Said::Text(words) => (1, words),
         Said::Review(words) => (2, words),
         Said::Trouble(words) => (3, words),

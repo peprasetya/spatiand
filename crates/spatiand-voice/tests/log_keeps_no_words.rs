@@ -74,7 +74,7 @@ fn nothing_said_is_written_to_the_log() {
     let recent = vec!["My doctor said yesterday.".to_string()];
     let terminal = Description { kind: "terminal".into(), ..Default::default() };
     let written = dictation::write(&hemera, &settings, &mut terms, &terminal, &recent, &[0; 16_000]).unwrap();
-    assert_eq!(written.map(|(_, text)| text).as_deref(), Some("my doctor said yesterday"));
+    assert!(matches!(&written, dictation::Written::Words { text, .. } if text == "my doctor said yesterday"), "{written:?}");
     // A word put right by hand in a window.
     let folder = std::env::temp_dir().join(format!("spatiand-log-words-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("apps")).unwrap();

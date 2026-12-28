@@ -983,6 +983,13 @@ leaves it holding memory until it is stopped (`POST /hemera/api/models/stop {"na
   started again, or pressed), and what was said to a terminal waits there wherever the focus went.
   On the desktops the same, on the Mac's card and the Deck's notification, which are asked again
   when another window has come to the front before they are answered.
+- **A whole phrase Whisper writes for a noise is offered, not typed** ("Thank you.", "Bye", "Terima
+  kasih", "you": `phrases::is_hallucination`), since they are said too: the card has it ("may be only
+  noise: type it here?") for thirty seconds, until the next phrase that is typed, or pressed. Another
+  such phrase takes its place; words that wait there for certain -- a command, what was said to
+  another window -- keep it. On the Deck's desktop a notification that goes by itself after as long.
+  Not on the Mac's desktop, whose app has no card for it (it is dropped, as before). SpatiPal's ears
+  are as they were.
 - **No room on show, no microphone**: the glasses unplugged, or giving no picture, dictation stops
   (`Dictation::no_room`, said by each room loop on every turn it draws no room), and is not started
   again by itself.

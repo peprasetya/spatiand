@@ -16,8 +16,8 @@ use crate::listen::Microphone;
 
 pub struct Dictation {
     running: Option<Running>,
-    /// Text waiting for the card to be pressed: a terminal's, or what was said to a window that
-    /// no longer has the focus.
+    /// Text waiting for the card to be pressed: a terminal's, what was said to a window that no
+    /// longer has the focus, or what is more often a noise than said.
     review: Option<Waiting>,
     trouble: Option<(String, Instant)>,
     /// It was stopped by no key, and why is yet to be said ([`Dictation::no_room`],
@@ -66,11 +66,15 @@ struct Waiting {
     place: Place,
     /// It is a terminal's: looked at before it is typed there too.
     terminal: bool,
+    /// The whole of it is words Whisper writes for a noise ("Thank you."): not typed by itself, but
+    /// they are said too (the owner, 2026-12-28).
+    noise: bool,
     since: Instant,
 }
 
-/// How long what was said to another window is offered. (A terminal's waits until it is pressed.)
-const ELSEWHERE_FOR: Duration = Duration::from_secs(30);
+/// How long what was said to another window, or may be only a noise, is offered. (A terminal's waits
+/// until it is pressed.)
+pub const ELSEWHERE_FOR: Duration = Duration::from_secs(30);
 
 /// A phrase dictation typed, and how often the window has been looked at since.
 struct Typed {
@@ -377,15 +381,26 @@ impl Dictation {
                         }
                         // One at a time on the card: the newest is what was just said. But for what
                         // was said to a window since left, all of which it was to have.
-                        let before = self.review.take().filter(|w| place != here && !review && w.place == place && !w.terminal);
+                        let before = self.review.take().filter(|w| place != here && !review && w.place == place && !w.terminal && !w.noise);
                         let text = before.map(|w| format!("{} {text}", w.text)).unwrap_or(text);
-                        self.review = Some(Waiting { text, place, terminal: review, since: Instant::now() });
+                        self.review = Some(Waiting { text, place, terminal: review, noise: false, since: Instant::now() });
                     } else {
+                        // What is said next was said: what came before it was the noise.
+                        self.review = self.review.take().filter(|w| !w.noise);
                         if self.typed || !out.is_empty() {
                             out.push(' ');
                         }
                         out.push_str(&text);
                         typed_now.push(text);
+                    }
+                }
+                spatiand_voice::Event::Noise { text, place } => {
+                    running.writing = running.writing.saturating_sub(1);
+                    // Words that wait there were said for certain: they stay.
+                    let offered = self.review.as_ref().is_none_or(|w| w.noise);
+                    log::info!("dictation: a phrase that is more often a noise: not typed{}", if offered { ", but offered on the card" } else { "" });
+                    if offered {
+                        self.review = Some(Waiting { text, place, terminal: false, noise: true, since: Instant::now() });
                     }
                 }
                 spatiand_voice::Event::Nothing => running.writing = running.writing.saturating_sub(1),
@@ -431,6 +446,7 @@ impl Dictation {
         if let Some(waiting) = &self.review {
             // What pressing it does, as things are now: it is typed where the focus is.
             let asked = match (waiting.place == Place::of(&self.here), waiting.terminal) {
+                _ if waiting.noise => "may be only noise: type it here?",
                 (true, true) => "type into the terminal?",
                 (true, false) => "type it here?",
                 (false, _) => "said to another window: type it here?",
@@ -458,9 +474,15 @@ impl Dictation {
 
     /// The card was pressed: the text waiting there, to be typed where the focus is.
     pub fn take_review(&mut self) -> Option<String> {
-        let text = self.review.take()?.text;
-        self.note_typed(&text);
-        Some(text)
+        let waiting = self.review.take()?;
+        self.note_typed(&waiting.text);
+        // A phrase like the others where it was said, only later: with a space before it, if it is
+        // not the first there, and one before the next.
+        if waiting.noise && waiting.place == Place::of(&self.here) {
+            let apart = if std::mem::replace(&mut self.typed, true) { " " } else { "" };
+            return Some(format!("{apart}{}", waiting.text));
+        }
+        Some(waiting.text)
     }
 
     /// Whether pressing the card is dictation's business.
@@ -492,6 +514,9 @@ pub enum Said {
     Review(String),
     /// Said to a window that is no longer in front: typed only if its owner says so.
     Elsewhere(String),
+    /// More often a noise than said ("Thank you."): typed only if its owner says so, and offered for
+    /// no longer than [`ELSEWHERE_FOR`], or until more is said that is typed or offered.
+    Noise(String),
     Trouble(String),
     /// The microphone would not open: it is not listening, whatever it was told.
     Refused(String),
@@ -537,7 +562,11 @@ pub fn on_a_desktop(asked: std::sync::mpsc::Receiver<Asked>, mut say: impl FnMut
             say(Said::Text(text));
         }
         if let Some(waiting) = dictation.review.take() {
-            if waiting.place == Place::of(&dictation.here) {
+            if waiting.noise {
+                // (Apart from what is typed there already, as a phrase typed by itself is.)
+                let apart = if dictation.typed && waiting.place == Place::of(&dictation.here) { " " } else { "" };
+                say(Said::Noise(format!("{apart}{}", waiting.text)));
+            } else if waiting.place == Place::of(&dictation.here) {
                 dictation.note_typed(&waiting.text);
                 say(Said::Review(waiting.text));
             } else {
@@ -935,6 +964,22 @@ mod heard_tests {
     }
 
     #[test]
+    fn on_a_desktop_too_what_may_be_only_a_noise_is_offered() {
+        let whisper = Whisper::new(&["here it is.", "Thank you."], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 2);
+        let (ask, asked) = std::sync::mpsc::channel();
+        let (say, said) = std::sync::mpsc::channel();
+        let listens = std::thread::spawn(move || on_a_desktop(asked, move |what| drop(say.send(what))));
+        ask.send(Asked::Focus(into("a letter"), 7)).unwrap();
+        ask.send(Asked::Listen(true)).unwrap();
+        assert!(matches!(said.recv_timeout(Duration::from_secs(8)), Ok(Said::Text(words)) if words == "here it is."));
+        assert!(matches!(said.recv_timeout(Duration::from_secs(8)), Ok(Said::Noise(words)) if words == " Thank you."));
+        drop(ask);
+        listens.join().unwrap();
+        assert!(said.try_recv().is_err());
+    }
+
+    #[test]
     fn with_no_room_on_show_the_microphone_is_closed() {
         let whisper = Whisper::new(&["one", "two", "three", "four"], Duration::from_millis(300));
         let _one = made_up(&whisper.address, 4);
@@ -1108,6 +1153,84 @@ mod heard_tests {
         turns(&mut dictation, 1.0, |_, _| false);
         assert_eq!(dictation.look(), Dictating::Listening);
         assert!(dictation.notice().contains("Listening"), "{}", dictation.notice());
+    }
+
+    #[test]
+    fn a_whole_phrase_the_room_often_hears_in_noise_is_offered_and_not_typed() {
+        for said in ["Thank you.", "Bye", "Terima kasih", "you"] {
+            let whisper = Whisper::new(&[said], Duration::from_millis(50));
+            let _one = made_up(&whisper.address, 1);
+            let mut dictation = Dictation::default();
+            dictation.toggle(into("a letter"), Some(1));
+            let typed = turns(&mut dictation, 4.0, |d, _| d.notice().ends_with(&format!("\n{said}")));
+            assert_eq!(typed, Vec::<String>::new());
+            let card = dictation.notice();
+            assert!(card.ends_with(&format!("\n{said}")) && card.contains("noise") && to_be_typed(&card), "{card}");
+            // The microphone is open still, and the card says so.
+            assert_eq!(dictation.look(), Dictating::Listening);
+            assert!(card.contains("listening"), "{card}");
+            // Pressed, it is typed, once.
+            assert!(dictation.owns_notice());
+            assert_eq!(dictation.take_review().as_deref(), Some(said));
+            assert_eq!(dictation.take_review(), None);
+            assert!(!dictation.notice().contains("noise"), "{}", dictation.notice());
+        }
+    }
+
+    #[test]
+    fn what_was_offered_as_noise_goes_after_half_a_minute() {
+        let whisper = Whisper::new(&["Thank you."], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 1);
+        let mut dictation = Dictation::default();
+        // Into a terminal too, where a command waits for as long as it takes.
+        dictation.toggle(Description { kind: "terminal".into(), ..into("spatiquill") }, Some(1));
+        turns(&mut dictation, 4.0, |d, _| d.owns_notice() && d.notice().contains("Thank you"));
+        assert!(dictation.notice().ends_with("\nThank you"), "{}", dictation.notice());
+        let waiting = dictation.review.as_mut().unwrap();
+        waiting.since = waiting.since.checked_sub(ELSEWHERE_FOR).unwrap();
+        turns(&mut dictation, 0.1, |_, _| false);
+        assert!(dictation.review.is_none());
+        assert_eq!(dictation.take_review(), None);
+    }
+
+    #[test]
+    fn a_phrase_that_is_typed_or_another_dropped_one_takes_the_offers_place() {
+        let whisper = Whisper::new(&["you", "Bye", "see you at nine"], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 3);
+        let mut dictation = Dictation::default();
+        dictation.toggle(into("a letter"), Some(1));
+        turns(&mut dictation, 4.0, |d, _| d.notice().ends_with("\nyou"));
+        assert!(dictation.notice().ends_with("\nyou"), "{}", dictation.notice());
+        turns(&mut dictation, 4.0, |d, _| d.notice().contains("Bye"));
+        assert!(dictation.notice().ends_with("\nBye"), "{}", dictation.notice());
+        let typed = turns(&mut dictation, 4.0, |_, typed| typed.len() == 1);
+        assert_eq!(typed, ["see you at nine"]);
+        assert!(dictation.review.is_none(), "{}", dictation.notice());
+    }
+
+    #[test]
+    fn a_noise_never_takes_the_place_of_words_that_wait() {
+        let whisper = Whisper::new(&["reboot", "Thank you."], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 2);
+        let mut dictation = Dictation::default();
+        dictation.toggle(Description { kind: "terminal".into(), ..into("spatiquill") }, Some(1));
+        turns(&mut dictation, 8.0, |_, _| whisper.heard() == 2);
+        turns(&mut dictation, 0.5, |_, _| false);
+        assert_eq!(dictation.take_review().as_deref(), Some("reboot"));
+        assert_eq!(dictation.take_review(), None);
+    }
+
+    /// Pressed after something was typed there, it is a phrase like the others: a space before it.
+    #[test]
+    fn a_dropped_phrase_that_is_pressed_stands_apart_from_what_was_typed() {
+        let whisper = Whisper::new(&["the file is there.", "Thank you.", "See you."], Duration::from_millis(50));
+        let _one = made_up(&whisper.address, 3);
+        let mut dictation = Dictation::default();
+        dictation.toggle(into("a letter"), Some(1));
+        let mut typed = turns(&mut dictation, 8.0, |d, _| d.owns_notice() && d.notice().contains("Thank you."));
+        typed.extend(dictation.take_review());
+        typed.extend(turns(&mut dictation, 4.0, |_, typed| typed.len() == 1));
+        assert_eq!(typed.concat(), "the file is there. Thank you. See you.");
     }
 
     #[test]

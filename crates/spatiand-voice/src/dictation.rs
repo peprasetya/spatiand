@@ -33,6 +33,9 @@ pub enum Event {
     /// where the focus was as it was said, which is where it is meant for -- it is written a second
     /// or two later, and the focus may be elsewhere by then.
     Text { text: String, review: bool, place: Place },
+    /// The whole of a phrase was words Whisper writes for a noise ([`is_hallucination`]: "Thank
+    /// you."), which are not typed by themselves; `text` is what to type if they were said.
+    Noise { text: String, place: Place },
     /// The phrase being written was no words after all -- a cough, a noise.
     Nothing,
     /// Something went wrong with one phrase; dictation carries on.
@@ -176,14 +179,17 @@ impl Dictation {
                     };
                     let mine = writer_recent.lock().unwrap().clone();
                     match write(&hemera, &settings, &mut terms, &focus, &mine, &phrase) {
-                        Ok(Some((heard, text))) => {
+                        Ok(Written::Words { heard, text }) => {
                             let mut kept = writer_recent.lock().unwrap();
                             kept.push(heard);
                             let over = kept.len().saturating_sub(RECENT_KEPT);
                             kept.drain(..over);
                             let _ = events_out.send(Event::Text { text, review: focus.is_terminal(), place });
                         }
-                        Ok(None) => {
+                        Ok(Written::Noise(text)) => {
+                            let _ = events_out.send(Event::Noise { text, place });
+                        }
+                        Ok(Written::Nothing) => {
                             let _ = events_out.send(Event::Nothing);
                         }
                         Err(why) => {
@@ -223,9 +229,19 @@ impl Dictation {
     }
 }
 
-/// One phrase: what was heard (for steering the next), and what to type. `None` for nothing said.
-/// (Public for the rig that measures it, `tests/terms_rig.rs`.)
-pub fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus: &Description, recent: &[String], phrase: &[i16]) -> Result<Option<(String, String)>, String> {
+/// What came of one phrase.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Written {
+    /// What was heard (for steering the next), and what to type.
+    Words { heard: String, text: String },
+    /// All of it is words Whisper writes for a noise ([`is_hallucination`]), as they would be typed.
+    Noise(String),
+    /// Nothing was said.
+    Nothing,
+}
+
+/// One phrase written. (Public for `tests/log_keeps_no_words.rs`.)
+pub fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus: &Description, recent: &[String], phrase: &[i16]) -> Result<Written, String> {
     // The names that fit what has focus: the best of them in the prompt, all of them for
     // putting right what comes back (`glossary.rs`).
     let chosen = terms.choose(settings, focus, recent);
@@ -250,11 +266,12 @@ pub fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus
     // A cough or a noise written down as a word ("*ahem*", "[music]") is not typed, nor kept.
     let text = without_sounds(&heard.text);
     if is_hallucination(&text) {
-        return Ok(None);
+        let said = if focus.is_terminal() { spoken::for_terminal(&text) } else { text.trim().to_string() };
+        return Ok(if words_of(&said).is_empty() { Written::Nothing } else { Written::Noise(said) });
     }
     let heard = terms.put_right(hemera, settings, &chosen, &text, &heard);
     if !focus.is_terminal() {
-        return Ok(Some((heard.clone(), heard)));
+        return Ok(Written::Words { text: heard.clone(), heard });
     }
     let ruled = spoken::for_terminal(&heard);
     let text = match cleanup(hemera, settings, focus, &heard, &ruled) {
@@ -265,7 +282,7 @@ pub fn write(hemera: &Hemera, settings: &VoiceSettings, terms: &mut Terms, focus
         }
     };
     log::debug!("dictation: heard {heard:?}, by the rules {ruled:?}, typed {text:?}");
-    Ok(Some((heard, text)))
+    Ok(Written::Words { heard, text })
 }
 
 /// Whether what was heard is words the prompt already had, in a row: an earlier phrase, some of

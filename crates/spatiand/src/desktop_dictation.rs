@@ -42,18 +42,32 @@ pub fn run() -> Result<(), String> {
     follow_the_front_window(ask.clone(), front.clone())?;
     let _ = ask.send(Asked::Listen(true));
     std::thread::spawn(move || {
-        let offer = |heading: &'static str, words: String| {
+        let offer = |heading: &'static str, words: String, ask: Box<dyn Fn(&str, &str) -> bool + Send>| {
             let (keyboard, front) = (keyboard.clone(), front.clone());
             std::thread::spawn(move || {
-                if agreed(heading, &words, || front.load(Ordering::Relaxed), ask_whether) {
+                if agreed(heading, &words, || front.load(Ordering::Relaxed), ask) {
                     keyboard.lock().unwrap().type_text(&words);
                 }
             });
         };
+        let maybe_noise = Passing::default();
         dictate::on_a_desktop(asked, |said| match said {
-            Said::Text(words) => keyboard.lock().unwrap().type_text(&words),
-            Said::Review(words) => offer("Type into the terminal?", words),
-            Said::Elsewhere(words) => offer("Said to another window. Type it here?", words),
+            Said::Text(words) => {
+                maybe_noise.withdraw();
+                keyboard.lock().unwrap().type_text(&words);
+            }
+            Said::Review(words) => {
+                maybe_noise.withdraw();
+                offer("Type into the terminal?", words, Box::new(ask_whether));
+            }
+            Said::Elsewhere(words) => {
+                maybe_noise.withdraw();
+                offer("Said to another window. Type it here?", words, Box::new(ask_whether));
+            }
+            Said::Noise(words) => {
+                let (this, asks) = (maybe_noise.withdraw(), maybe_noise.clone());
+                offer("May be only noise. Type it here?", words, Box::new(move |heading, words| asks.ask("notify-send", this, heading, words.trim())));
+            }
             Said::Trouble(why) => notify(&why),
             Said::Refused(why) => {
                 notify(&why);
@@ -93,6 +107,55 @@ fn ask_whether(heading: &str, words: &str) -> bool {
         .args([heading, words])
         .output();
     answer.is_ok_and(|a| String::from_utf8_lossy(&a.stdout).trim() == "type")
+}
+
+/// The notification that offers what may be only a noise: there for as long as the room's card would
+/// offer it, and one at a time -- a noise is heard again and again, and one that stayed until it was
+/// answered, as the others do, would soon be a pile of them.
+#[derive(Clone, Default)]
+struct Passing(Arc<Mutex<(u64, Option<u32>)>>);
+
+impl Passing {
+    /// The one that is up is no longer meant: taken away. What the next is to be asked as.
+    fn withdraw(&self) -> u64 {
+        let mut up = self.0.lock().unwrap();
+        up.0 += 1;
+        if let Some(asks) = up.1.take() {
+            // SAFETY: a signal to a child of this process's that has not been waited for (`ask`).
+            // At an interrupt notify-send closes what it shows, and ends.
+            unsafe { libc::kill(asks as libc::pid_t, libc::SIGINT) };
+        }
+        up.0
+    }
+
+    /// Ask, with `notify_send`, unless the asking has been withdrawn since; whether the answer was to
+    /// type it. Until it is answered, withdrawn or gone by itself.
+    fn ask(&self, notify_send: &str, this: u64, heading: &str, words: &str) -> bool {
+        use std::io::Read;
+        let mut child = {
+            let mut up = self.0.lock().unwrap();
+            if up.0 != this {
+                return false;
+            }
+            let asks = Command::new(notify_send)
+                .args(["-a", "Dictation", "-t", &dictate::ELSEWHERE_FOR.as_millis().to_string(), "-w", "-A", "type=Type", "-A", "discard=Discard"])
+                .args([heading, words])
+                .stdout(Stdio::piped())
+                .spawn();
+            let Ok(child) = asks else { return false };
+            up.1 = Some(child.id());
+            child
+        };
+        let mut answer = String::new();
+        let _ = child.stdout.take().unwrap().read_to_string(&mut answer);
+        let mut up = self.0.lock().unwrap();
+        if up.0 == this {
+            up.1 = None;
+        }
+        drop(up);
+        let _ = child.wait();
+        answer.trim() == "type"
+    }
 }
 
 fn follow_the_front_window(ask: Sender<Asked>, front: Arc<AtomicU64>) -> Result<(), String> {
@@ -286,6 +349,41 @@ impl Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_may_be_only_a_noise_is_asked_about_until_more_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("spatiand-desktop-noise-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // Two that stand in for notify-send: one whose button is pressed at once, one nobody answers.
+        let program = |name: &str, does: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{does}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let said = folder.join("said");
+        let pressed = program("pressed", &format!("echo \"$@\" > {}; echo type", said.display()));
+        let ignored = program("ignored", "exec sleep 20");
+        let offers = Passing::default();
+        let this = offers.withdraw();
+        assert!(offers.ask(&pressed, this, "May be only noise. Type it here?", "Bye"));
+        let said = std::fs::read_to_string(said).unwrap();
+        assert!(said.contains("-t 30000") && said.trim_end().ends_with("Type it here? Bye"), "{said}");
+        // Up, and more is said: it goes at once, and is not typed.
+        let this = offers.withdraw();
+        let (asks, started) = (offers.clone(), std::time::Instant::now());
+        let up = std::thread::spawn(move || asks.ask(&ignored, this, "", "Bye"));
+        while offers.0.lock().unwrap().1.is_none() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        offers.withdraw();
+        assert!(!up.join().unwrap());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // Withdrawn before it was up at all: never asked.
+        assert!(!offers.ask(&pressed, this, "", "Bye"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn words_agreed_to_for_one_window_are_not_typed_into_another() {
