@@ -126,12 +126,12 @@ final class AdbStarter {
         NsdManager nsd = c.getSystemService(NsdManager.class);
         Set<String> mine = ownAddresses();
         CompletableFuture<Integer> found = new CompletableFuture<>();
-        java.util.List<NsdManager.ServiceInfoCallback> watching =
-                java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        // Under its own lock with whether the search is over (`found`): what it is told of a moment
+        // after it was stopped is not watched, or nothing would ever take that watch away.
+        java.util.List<NsdManager.ServiceInfoCallback> watching = new java.util.ArrayList<>();
         NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
             @Override
             public void onServiceFound(NsdServiceInfo service) {
-                if (found.isDone()) return;
                 NsdManager.ServiceInfoCallback watch = new NsdManager.ServiceInfoCallback() {
                     @Override
                     public void onServiceUpdated(NsdServiceInfo resolved) {
@@ -149,11 +149,14 @@ final class AdbStarter {
                     @Override
                     public void onServiceInfoCallbackUnregistered() {}
                 };
-                try {
-                    nsd.registerServiceInfoCallback(service, DISCOVERY, watch);
-                    watching.add(watch);
-                } catch (IllegalArgumentException refused) {
-                    Log.w(TAG, "could not look up " + service.getServiceName() + ": " + refused);
+                synchronized (watching) {
+                    if (found.isDone()) return;
+                    try {
+                        nsd.registerServiceInfoCallback(service, DISCOVERY, watch);
+                        watching.add(watch);
+                    } catch (IllegalArgumentException refused) {
+                        Log.w(TAG, "could not look up " + service.getServiceName() + ": " + refused);
+                    }
                 }
             }
 
@@ -186,6 +189,8 @@ final class AdbStarter {
                 // Stopped by its failure.
             }
             synchronized (watching) {
+                // Over, also when nothing was found in time.
+                found.complete(-1);
                 for (NsdManager.ServiceInfoCallback watch : watching) {
                     try {
                         nsd.unregisterServiceInfoCallback(watch);
