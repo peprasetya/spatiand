@@ -80,7 +80,15 @@ enum NotificationReminder {
             let muted = muted(from: from)
             DispatchQueue.main.async {
                 guard !done, !Settings.mirroringReminderDeclined else { stop(); return }
-                if muted { remind(); return }
+                if muted {
+                    // **Not inside this block of the main queue**: that queue runs one block at a
+                    // time, and nothing that came to it would be heard until the alert was answered
+                    // -- a device using this Mac could press and type nothing, and nobody is at the
+                    // Mac to answer it.
+                    CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) { remind() }
+                    CFRunLoopWakeUp(CFRunLoopGetMain())
+                    return
+                }
                 clean += 1
                 schedule(after: delay(afterClean: clean))
             }
