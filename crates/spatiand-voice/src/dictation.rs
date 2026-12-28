@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::context::{tail_words, whisper_prompt, Description};
 use crate::hemera::{Hemera, Message};
-use crate::phrases::{is_hallucination, without_sounds, Phrases};
+use crate::phrases::{is_hallucination, without_sounds, Cut, Phrases};
 use crate::settings::VoiceSettings;
 use crate::glossary::Terms;
 use crate::{spoken, RATE};
@@ -29,13 +29,32 @@ pub enum Event {
     Level { meter: f32, hearing: bool },
     /// A phrase was heard and hemera is writing it.
     Writing,
-    /// Text to type. `review`: show it first and let the buddy type it (a terminal's).
-    Text { text: String, review: bool },
+    /// Text to type. `review`: show it first and let the buddy type it (a terminal's). `place`:
+    /// where the focus was as it was said, which is where it is meant for -- it is written a second
+    /// or two later, and the focus may be elsewhere by then.
+    Text { text: String, review: bool, place: Place },
     /// Something went wrong with one phrase; dictation carries on.
     Trouble(String),
     /// Stopped, and everything heard has been written.
     Done,
 }
+
+/// Where the focus is, by whatever tells one such place from another for whoever listens (the
+/// room's window, the desktop's).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Place(u64);
+
+impl Place {
+    pub fn of(what: &impl std::hash::Hash) -> Place {
+        use std::hash::Hasher;
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        what.hash(&mut hash);
+        Place(hash.finish())
+    }
+}
+
+/// What a phrase is said into: what is there, and where that is.
+type Into = (Description, Place);
 
 enum Input {
     Samples(Vec<i16>),
@@ -46,7 +65,7 @@ enum Input {
 pub struct Dictation {
     input: Sender<Input>,
     events: Receiver<Event>,
-    focus: Arc<Mutex<Description>>,
+    focus: Arc<Mutex<Into>>,
     recent: Arc<Mutex<Vec<String>>>,
 }
 
@@ -69,28 +88,39 @@ const CLEANUP_WAIT: Duration = Duration::from_secs(4);
 const CLEANUP_THINKING_WAIT: Duration = Duration::from_secs(30);
 
 impl Dictation {
-    /// Start listening for phrases said into `focus`. `recent` is the buddy's last phrases from
-    /// before, which steer how a mixed sentence is written.
-    pub fn start(settings: VoiceSettings, focus: Description, recent: Vec<String>) -> Dictation {
+    /// Start listening for phrases said into `focus`, which is at `place`. `recent` is the buddy's
+    /// last phrases from before, which steer how a mixed sentence is written.
+    pub fn start(settings: VoiceSettings, focus: Description, place: Place, recent: Vec<String>) -> Dictation {
         let (input, samples) = mpsc::channel::<Input>();
-        let (phrases_out, phrases_in) = mpsc::channel::<Option<Vec<i16>>>();
+        let (phrases_out, phrases_in) = mpsc::channel::<Option<(Vec<i16>, Into)>>();
         let (events_out, events) = mpsc::channel::<Event>();
-        let focus = Arc::new(Mutex::new(focus));
+        let focus = Arc::new(Mutex::new((focus, place)));
         let recent = Arc::new(Mutex::new(recent));
 
-        let level_events = events_out.clone();
+        let (level_events, cutter_focus) = (events_out.clone(), focus.clone());
         let pause = settings.pause_ms;
         std::thread::Builder::new()
             .name("dictation-cut".into())
             .spawn(move || {
                 let mut cutter = Phrases::new(RATE, pause);
                 let mut told = Instant::now();
+                // **A phrase is for what had the focus as it was begun.** It ends only a pause after
+                // its last word, and is written a second or two later still: a window chosen
+                // meanwhile was given it, and a command said to a terminal was typed, unseen, into
+                // the chat gone to (2026-12-28).
+                let mut into = Into::default();
                 while let Ok(input) = samples.recv() {
                     match input {
                         Input::Samples(s) => {
-                            for phrase in cutter.feed(&s) {
-                                let _ = level_events.send(Event::Writing);
-                                let _ = phrases_out.send(Some(phrase));
+                            for cut in cutter.listen(&s) {
+                                match cut {
+                                    Cut::Began => into = cutter_focus.lock().unwrap().clone(),
+                                    Cut::Phrase(phrase) => {
+                                        let _ = level_events.send(Event::Writing);
+                                        let _ = phrases_out.send(Some((phrase, into.clone())));
+                                    }
+                                    Cut::Draft(_) | Cut::Resumed | Cut::Dropped => {}
+                                }
                             }
                             if told.elapsed() >= Duration::from_millis(50) {
                                 told = Instant::now();
@@ -102,7 +132,7 @@ impl Dictation {
                 }
                 if let Some(last) = cutter.flush() {
                     let _ = level_events.send(Event::Writing);
-                    let _ = phrases_out.send(Some(last));
+                    let _ = phrases_out.send(Some((last, into)));
                 }
                 let _ = phrases_out.send(None);
             })
@@ -121,8 +151,13 @@ impl Dictation {
                     return;
                 }
                 let mut terms = Terms::open(&settings);
-                while let Ok(Some(phrase)) = phrases_in.recv() {
-                    let focus = writer_focus.lock().unwrap().clone();
+                while let Ok(Some((phrase, (said_into, place)))) = phrases_in.recv() {
+                    // As it is there now, if the focus still is: a window says what is in it a
+                    // moment after it is asked.
+                    let focus = match writer_focus.lock().unwrap().clone() {
+                        (now, still) if still == place => now,
+                        _ => said_into,
+                    };
                     let mine = writer_recent.lock().unwrap().clone();
                     match write(&hemera, &settings, &mut terms, &focus, &mine, &phrase) {
                         Ok(Some((heard, text))) => {
@@ -130,7 +165,7 @@ impl Dictation {
                             kept.push(heard);
                             let over = kept.len().saturating_sub(RECENT_KEPT);
                             kept.drain(..over);
-                            let _ = events_out.send(Event::Text { text, review: focus.is_terminal() });
+                            let _ = events_out.send(Event::Text { text, review: focus.is_terminal(), place });
                         }
                         Ok(None) => {}
                         Err(why) => {
@@ -149,9 +184,9 @@ impl Dictation {
         Feeder(self.input.clone())
     }
 
-    /// What has focus now: the next phrase is steered by it.
-    pub fn set_focus(&self, focus: Description) {
-        *self.focus.lock().unwrap() = focus;
+    /// What has focus now, and where: a phrase begun from now on is for it.
+    pub fn set_focus(&self, focus: Description, place: Place) {
+        *self.focus.lock().unwrap() = (focus, place);
     }
 
     /// Stop listening. What was being said is still written; [`Event::Done`] follows it.
@@ -380,7 +415,7 @@ mod tests {
     fn with_no_hemera_dictation_says_so_once_and_is_done() {
         use crate::{context::Description, settings::VoiceSettings, Dictation, Event};
         let settings = VoiceSettings { hemera: String::new(), ..VoiceSettings::default() };
-        let dictation = Dictation::start(settings, Description::default(), Vec::new());
+        let dictation = Dictation::start(settings, Description::default(), Default::default(), Vec::new());
         // Something said into it: nothing is asked about it, and no trouble said for it.
         dictation.feeder().feed(&[9000i16; 16_000]);
         let started = std::time::Instant::now();

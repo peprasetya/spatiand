@@ -15,6 +15,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -37,15 +38,22 @@ pub fn run() -> Result<(), String> {
     let desktop = crate::spatikey::desktop_connection()?;
     let keyboard = Arc::new(Mutex::new(Typist::default()));
     let (ask, asked) = mpsc::channel();
-    follow_the_front_window(ask.clone())?;
+    let front = Arc::new(AtomicU64::new(0));
+    follow_the_front_window(ask.clone(), front.clone())?;
     let _ = ask.send(Asked::Listen(true));
     std::thread::spawn(move || {
-        dictate::on_a_desktop(asked, move |said| match said {
+        let offer = |heading: &'static str, words: String| {
+            let (keyboard, front) = (keyboard.clone(), front.clone());
+            std::thread::spawn(move || {
+                if agreed(heading, &words, || front.load(Ordering::Relaxed), ask_whether) {
+                    keyboard.lock().unwrap().type_text(&words);
+                }
+            });
+        };
+        dictate::on_a_desktop(asked, |said| match said {
             Said::Text(words) => keyboard.lock().unwrap().type_text(&words),
-            Said::Review(words) => {
-                let keyboard = keyboard.clone();
-                std::thread::spawn(move || review(&keyboard, &words));
-            }
+            Said::Review(words) => offer("Type into the terminal?", words),
+            Said::Elsewhere(words) => offer("Said to another window. Type it here?", words),
             Said::Trouble(why) => notify(&why),
             Said::Refused(why) => {
                 notify(&why);
@@ -61,18 +69,33 @@ fn notify(words: &str) {
     let _ = Command::new("notify-send").args(["-a", "Dictation", "Dictation", words]).status();
 }
 
-/// A terminal's words: typed if its owner says so, where a misheard `rm` can be seen first.
-fn review(keyboard: &Mutex<Typist>, words: &str) {
-    let answer = Command::new("notify-send")
-        .args(["-a", "Dictation", "-u", "critical", "-w", "-A", "type=Type", "-A", "discard=Discard"])
-        .args(["Type into the terminal?", words])
-        .output();
-    if answer.is_ok_and(|a| String::from_utf8_lossy(&a.stdout).trim() == "type") {
-        keyboard.lock().unwrap().type_text(words);
+/// Whether words that wait are to be typed: a terminal's, where a misheard `rm` can be seen first,
+/// or what was said to another window. **Where the owner agreed to**: the notification stays until
+/// it is answered, and by then another window may be in `front` -- a command agreed to for a
+/// terminal was typed into the chat in front of it. Then it is asked again, for the one there now.
+fn agreed(heading: &str, words: &str, front: impl Fn() -> u64, ask: impl Fn(&str, &str) -> bool) -> bool {
+    let (mut heading, mut meant) = (heading, front());
+    loop {
+        if !ask(heading, words) {
+            return false;
+        }
+        let now = front();
+        if now == meant {
+            return true;
+        }
+        (heading, meant) = ("Another window is in front now. Type it there?", now);
     }
 }
 
-fn follow_the_front_window(ask: Sender<Asked>) -> Result<(), String> {
+fn ask_whether(heading: &str, words: &str) -> bool {
+    let answer = Command::new("notify-send")
+        .args(["-a", "Dictation", "-u", "critical", "-w", "-A", "type=Type", "-A", "discard=Discard"])
+        .args([heading, words])
+        .output();
+    answer.is_ok_and(|a| String::from_utf8_lossy(&a.stdout).trim() == "type")
+}
+
+fn follow_the_front_window(ask: Sender<Asked>, front: Arc<AtomicU64>) -> Result<(), String> {
     let mut monitor = Command::new("dbus-monitor")
         .args(["--session", "interface=id.prasetya.spatiand.Dictation"])
         .stdout(Stdio::piped())
@@ -90,6 +113,7 @@ fn follow_the_front_window(ask: Sender<Asked>) -> Result<(), String> {
                 said.push(words.to_string());
                 if let [class, caption, id] = said.as_slice() {
                     log::info!("dictation: {class} is in front");
+                    front.store(number_of(id), Ordering::Relaxed);
                     let _ = ask.send(Asked::Focus(described(class, caption), number_of(id)));
                 }
             }
@@ -256,5 +280,27 @@ impl Keyboard {
         if let Err(e) = self.device.write_all(bytes) {
             log::warn!("dictation: the keyboard refused a key: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_agreed_to_for_one_window_are_not_typed_into_another() {
+        let front = AtomicU64::new(1);
+        let asked = Mutex::new(Vec::new());
+        // Agreed to at once: typed. Not: not.
+        assert!(agreed("Type into the terminal?", "rm x", || front.load(Ordering::Relaxed), |_, _| true));
+        assert!(!agreed("Type into the terminal?", "rm x", || front.load(Ordering::Relaxed), |_, _| false));
+        // Another window came to the front before the answer: asked for that one, and not wanted there.
+        let answers = |heading: &str, _: &str| {
+            asked.lock().unwrap().push(heading.to_string());
+            front.store(2, Ordering::Relaxed);
+            asked.lock().unwrap().len() == 1
+        };
+        assert!(!agreed("Type into the terminal?", "rm x", || front.load(Ordering::Relaxed), answers));
+        assert_eq!(*asked.lock().unwrap(), ["Type into the terminal?", "Another window is in front now. Type it there?"]);
     }
 }

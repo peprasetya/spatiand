@@ -1056,7 +1056,7 @@ pub fn run(
                                 let (focus, id) = crate::dictate::describe_focus(&runtime.state);
                                 log::info!("dictate: into {:?} ({})", focus.app, if focus.is_terminal() { "a terminal" } else { "not a terminal" });
                                 let _ = id;
-                                dictation.press(&runtime.state);
+                                dictation.press(&runtime.state, false);
                                 let seconds = std::fs::read(path)
                                     .ok()
                                     .and_then(|b| spatiand_voice::hemera::read_wav(&b))
@@ -1257,6 +1257,7 @@ pub fn run(
                                         event => log::info!("assist: the shell would be asked {event:?}"),
                                     }
                                 }
+                                dictation.follow(&runtime.state, false);
                                 if let Some(said) = dictation.tick() {
                                     log::info!("dictate: typing {said:?}");
                                     act_scripted(&mut runtime.state, &windows, &Scripted::Type(crate::dictate::plain_punctuation(&said)), &mut pointer_at);

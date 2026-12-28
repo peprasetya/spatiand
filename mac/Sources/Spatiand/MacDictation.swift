@@ -33,6 +33,10 @@ final class MacDictation {
     }
 
     private(set) var listening = false
+    /// When it last stopped listening: its last phrase is written a little after, and typed only
+    /// where it was said, so what comes to the front is still told for a minute.
+    private var stopped = Date.distantPast
+    private var writing: Bool { listening || Date().timeIntervalSince(stopped) < 60 }
     private let typing = DispatchQueue(label: "spatiand.dictation.typing", qos: .userInitiated)
     private let card = DictationCard()
 
@@ -50,7 +54,7 @@ final class MacDictation {
         ) { [weak self] _ in
             // (And whether the microphone has been allowed meanwhile, in System Settings.)
             self?.apply()
-            if self?.listening == true { self?.tellFocus() }
+            if self?.writing == true { self?.tellFocus() }
         }
         if enabled { allowThenApply() }
         drain()
@@ -90,7 +94,7 @@ final class MacDictation {
             && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         guard wanted != listening else { return }
         listening = wanted
-        if wanted { tellFocus() }
+        if wanted { tellFocus() } else { stopped = Date() }
         sp_dictation_listen(wanted)
         print("dictation: \(wanted ? "listening" : "not listening")")
         onListening?(wanted)
@@ -116,11 +120,25 @@ final class MacDictation {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     if self?.listening == true { self?.tellFocus() }
                 }
-            case 2: card.show(said, heading: "Type into the terminal?") { [weak self] in self?.type(said) }
+            case 2: offer(said, heading: "Type into the terminal?")
+            case 5: offer(said, heading: "Said to another window. Type it here?")
             case 4:
                 enabled = false
                 card.show(said)
             default: card.show(said)
+            }
+        }
+    }
+
+    /// Words that wait on the card: typed where the buddy agreed to. The card stays until it is
+    /// answered, and another application may be in front by then: it is asked again, for that one.
+    private func offer(_ said: String, heading: String) {
+        let meant = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        card.show(said, heading: heading) { [weak self] in
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == meant {
+                self?.type(said)
+            } else {
+                self?.offer(said, heading: "Another window is in front now. Type it there?")
             }
         }
     }

@@ -72,7 +72,7 @@ fn quiet(ms: u32, seed: &mut u32) -> Vec<i16> {
 fn dictate(focus: Description, phrases: &[&str]) -> Vec<(String, bool)> {
     let _ = env_logger::builder().is_test(true).filter_module("spatiand_voice", log::LevelFilter::Debug).try_init();
     let said: Vec<Vec<i16>> = phrases.iter().map(|p| say(p)).collect();
-    let d = Dictation::start(settings(), focus, Vec::new());
+    let d = Dictation::start(settings(), focus, Default::default(), Vec::new());
     let feed = d.feeder();
     let mut seed = 11;
     let mut stream = quiet(600, &mut seed);
@@ -91,7 +91,7 @@ fn dictate(focus: Description, phrases: &[&str]) -> Vec<(String, bool)> {
     'wait: while Instant::now() < until {
         for e in d.events() {
             match e {
-                Event::Text { text, review } => out.push((text, review)),
+                Event::Text { text, review, .. } => out.push((text, review)),
                 Event::Trouble(why) => panic!("{why}"),
                 Event::Done => break 'wait,
                 _ => {}

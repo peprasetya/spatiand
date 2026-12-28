@@ -1445,7 +1445,7 @@ pub fn run(
                         Some(spatiand_shell::Intent::ToggleSwitcher)
                     }
                     Effect::Dictate => {
-                        dictation.press(&runtime.state);
+                        dictation.press(&runtime.state, shell.wants_text());
                         None
                     }
                     Effect::Nothing => None,
@@ -3488,7 +3488,7 @@ pub fn run(
                                         clicks.play();
                                     }
                                     if key.role == spatiand_shell::keyboard::Role::Dictate {
-                                        dictation.press(&runtime.state);
+                                        dictation.press(&runtime.state, shell.wants_text());
                                     } else if crate::input_map::press_emoji(&mut runtime.state, &mut shell, &mut keyboard, &mut prefs, key, time_ms) {
                                         // An emoji: typed as the text it is.
                                     } else if let Some(stroke) = keyboard.press(key) {
@@ -3528,7 +3528,7 @@ pub fn run(
                     }
 
                     // Dictation follows the focus, and types what was said into it.
-                    dictation.follow(&runtime.state);
+                    dictation.follow(&runtime.state, shell.wants_text());
                     if let Some(said) = dictation.tick() {
                         type_text(&mut runtime.state, &mut shell, &said, time_ms);
                     }
@@ -3821,7 +3821,7 @@ pub fn run(
                     // was said was never typed, SpatiKey never typed, and the assistant was never
                     // answered. (Never so on the Deck, whose controller is always there: its turn
                     // is the pads' part above, as it was.)
-                    dictation.follow(&runtime.state);
+                    dictation.follow(&runtime.state, shell.wants_text());
                     if let Some(said) = dictation.tick() {
                         type_text(&mut runtime.state, &mut shell, &said, time_ms);
                     }
@@ -4330,7 +4330,7 @@ pub fn run(
                                         clicks.play();
                                     }
                                     if key.role == spatiand_shell::keyboard::Role::Dictate {
-                                        dictation.press(&runtime.state);
+                                        dictation.press(&runtime.state, shell.wants_text());
                                     } else if crate::input_map::press_emoji(&mut runtime.state, &mut shell, &mut keyboard, &mut prefs, key, time_ms) {
                                         // An emoji: typed as the text it is.
                                     } else if let Some(stroke) = keyboard.press(key) {

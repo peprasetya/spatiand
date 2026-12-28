@@ -749,6 +749,7 @@ pub unsafe extern "C" fn sp_dictation_next(kind: *mut i32) -> *mut c_char {
         Said::Review(words) => (2, words),
         Said::Trouble(words) => (3, words),
         Said::Refused(words) => (4, words),
+        Said::Elsewhere(words) => (5, words),
     };
     *kind = number;
     CString::new(words.replace('\0', "")).unwrap_or_default().into_raw()

@@ -10,22 +10,23 @@
 use std::time::{Duration, Instant};
 
 use spatiand_shell::keyboard::Dictating;
-use spatiand_voice::{Description, VoiceSettings};
+use spatiand_voice::{Description, Place, VoiceSettings};
 
 use crate::listen::Microphone;
 
 pub struct Dictation {
     running: Option<Running>,
-    /// A terminal's text, waiting for the card to be pressed.
-    review: Option<String>,
+    /// Text waiting for the card to be pressed: a terminal's, or what was said to a window that
+    /// no longer has the focus.
+    review: Option<Waiting>,
     trouble: Option<(String, Instant)>,
     /// The buddy's last phrases, which steer how the next is written. Kept for as long as the
     /// room runs, and nowhere else.
     recent: Vec<String>,
     /// Whether this dictation has typed anything: the next phrase then needs a space before it.
     typed: bool,
-    /// The window the dictation started in.
-    window: Option<usize>,
+    /// Where what is typed goes now.
+    here: Here,
     /// What the room knows of the focused window by itself, while the window's own account of
     /// itself is awaited (`xr::ask_description`).
     asking: Option<(Description, std::sync::mpsc::Receiver<String>, Instant)>,
@@ -37,6 +38,28 @@ pub struct Dictation {
     /// A look for corrections under way: what it learnt, by what was typed for it.
     learning: Option<std::sync::mpsc::Receiver<Vec<String>>>,
 }
+
+/// Where dictation types: the window with the keyboard, or a field of the room's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Here {
+    /// A field of the room's own is asking for text (`Shell::wants_text`): it has the keys, whatever
+    /// window is behind it.
+    shell: bool,
+    window: Option<usize>,
+}
+
+/// What waits on the card.
+struct Waiting {
+    text: String,
+    /// Where it was said to.
+    place: Place,
+    /// It is a terminal's: looked at before it is typed there too.
+    terminal: bool,
+    since: Instant,
+}
+
+/// How long what was said to another window is offered. (A terminal's waits until it is pressed.)
+const ELSEWHERE_FOR: Duration = Duration::from_secs(30);
 
 /// A phrase dictation typed, and how often the window has been looked at since.
 struct Typed {
@@ -64,14 +87,15 @@ const TROUBLE_FOR: Duration = Duration::from_secs(8);
 
 impl Default for Dictation {
     fn default() -> Self {
-        Dictation { running: None, review: None, trouble: None, recent: Vec::new(), typed: false, window: None, asking: None, typed_there: None, learning: None }
+        Dictation { running: None, review: None, trouble: None, recent: Vec::new(), typed: false, here: Here::default(), asking: None, typed_there: None, learning: None }
     }
 }
 
 impl Dictation {
-    /// The mic key was pressed: start listening into what has focus, or stop.
-    pub fn press(&mut self, state: &crate::state::Spatiand) {
-        let (focus, window, answer) = focus_of(state, true);
+    /// The mic key was pressed: start listening into what has focus, or stop. `shell`: a field of
+    /// the room's own asks for text, and is what has it.
+    pub fn press(&mut self, state: &crate::state::Spatiand, shell: bool) {
+        let (focus, window, answer) = if shell { Default::default() } else { focus_of(state, true) };
         if self.running.is_none() {
             // The names in the titles of the room's windows are names the buddy may say: into
             // the glossary, off this thread (a file or two read and written).
@@ -80,23 +104,34 @@ impl Dictation {
             let folder = spatiand_sync::default_folders().0;
             let _ = std::thread::Builder::new().name("glossary-titles".into()).spawn(move || spatiand_voice::glossary::gather_titles(&folder, &windows));
         }
-        self.toggle(focus.clone(), window);
+        self.start_or_stop(focus.clone(), Here { shell, window });
         self.asking = answer.filter(|_| self.running.is_some()).map(|rx| (focus, rx, Instant::now()));
     }
 
-    /// Follow the focus while listening: the window's own account of itself is asked for only
-    /// when the focus has moved.
-    pub fn follow(&mut self, state: &crate::state::Spatiand) {
-        if self.look() != Dictating::Listening || state.layout.focused_id() == self.window {
+    /// Follow the focus, before every [`Dictation::tick`]: the last phrase is still being written
+    /// after the key has stopped it, and is typed only where it was said. While listening the
+    /// window's own account of itself is asked for, only when the focus has moved.
+    pub fn follow(&mut self, state: &crate::state::Spatiand, shell: bool) {
+        let here = Here { shell, window: state.layout.focused_id() };
+        if here == self.here {
             return;
         }
-        let (focus, window, answer) = focus_of(state, true);
-        self.focus_changed(focus.clone(), window);
+        if self.look() != Dictating::Listening {
+            self.here = here;
+            self.typed = false;
+            return;
+        }
+        let (focus, window, answer) = if shell { (Description::default(), here.window, None) } else { focus_of(state, true) };
+        self.now_at(focus.clone(), Here { shell, window });
         self.asking = answer.map(|rx| (focus, rx, Instant::now()));
     }
 
     /// The mic key was pressed: start listening, or stop.
     pub fn toggle(&mut self, focus: Description, window: Option<usize>) {
+        self.start_or_stop(focus, Here { shell: false, window });
+    }
+
+    fn start_or_stop(&mut self, focus: Description, here: Here) {
         if let Some(running) = &mut self.running {
             if running.microphone.take().is_some() {
                 running.voice.stop();
@@ -112,14 +147,16 @@ impl Dictation {
             return;
         }
         log::info!("dictation: listening for {} ({}, {:?})", focus.app, focus.kind, focus.title);
-        let voice = spatiand_voice::Dictation::start(settings, focus, self.recent.clone());
+        let voice = spatiand_voice::Dictation::start(settings, focus, Place::of(&here), self.recent.clone());
         let feeder = voice.feeder();
         match Microphone::open(spatiand_voice::RATE, Box::new(move |samples: &[i16]| feeder.feed(samples))) {
             Ok(microphone) => {
                 self.running = Some(Running { voice, microphone: Some((microphone, crate::assist::MicTaken::new("dictation"))), hearing: false, writing: 0 });
                 self.typed = false;
-                self.window = window;
+                self.here = here;
                 self.trouble = None;
+                // What waited from before is let go: this is another beginning.
+                self.review = None;
             }
             Err(why) => {
                 voice.stop();
@@ -129,13 +166,18 @@ impl Dictation {
         }
     }
 
-    /// Focus moved while listening: the next phrase is written for the new window.
+    /// Focus moved: the next phrase is written for the new window.
+    #[cfg(not(target_os = "android"))]
     pub fn focus_changed(&mut self, focus: Description, window: Option<usize>) {
-        if let Some(running) = &self.running {
-            if window != self.window {
-                self.window = window;
-                self.typed = false;
-                running.voice.set_focus(focus);
+        self.now_at(focus, Here { shell: false, window });
+    }
+
+    fn now_at(&mut self, focus: Description, here: Here) {
+        if here != self.here {
+            self.here = here;
+            self.typed = false;
+            if let Some(running) = &self.running {
+                running.voice.set_focus(focus, Place::of(&here));
             }
         }
     }
@@ -145,13 +187,13 @@ impl Dictation {
     fn refresh_focus(&mut self, focus: Description) {
         self.look_for_corrections(&focus.text);
         if let Some(running) = &self.running {
-            running.voice.set_focus(focus);
+            running.voice.set_focus(focus, Place::of(&self.here));
         }
     }
 
     /// Dictation typed `text` into the window it is in.
     fn note_typed(&mut self, text: &str) {
-        let Some(window) = self.window else { return };
+        let Here { shell: false, window: Some(window) } = self.here else { return };
         if self.typed_there.as_ref().is_none_or(|(there, _)| *there != window) {
             self.typed_there = Some((window, Vec::new()));
         }
@@ -168,7 +210,7 @@ impl Dictation {
     /// thread, which draws the room.
     fn look_for_corrections(&mut self, shown: &str) {
         let Some((there, typed)) = &mut self.typed_there else { return };
-        if Some(*there) != self.window || typed.is_empty() || shown.trim().is_empty() {
+        if Some(*there) != self.here.window || typed.is_empty() || shown.trim().is_empty() {
             return;
         }
         let phrases: Vec<String> = typed.iter().map(|t| t.text.clone()).collect();
@@ -222,7 +264,7 @@ impl Dictation {
                             told.vocabulary.len(),
                             told.commands.len()
                         );
-                        running.voice.set_focus(told);
+                        running.voice.set_focus(told, Place::of(&self.here));
                     }
                     self.asking = None;
                 }
@@ -230,6 +272,11 @@ impl Dictation {
                 Err(std::sync::mpsc::TryRecvError::Empty) if asked.elapsed() > Duration::from_secs(2) => self.asking = None,
                 Err(_) => {}
             }
+        }
+        let here = Place::of(&self.here);
+        // Not for ever: what was said to a window left since is soon no longer meant.
+        if self.review.as_ref().is_some_and(|w| !w.terminal && w.since.elapsed() > ELSEWHERE_FOR) {
+            self.review = None;
         }
         let running = self.running.as_mut()?;
         let mut out = String::new();
@@ -239,11 +286,17 @@ impl Dictation {
             match event {
                 spatiand_voice::Event::Level { hearing, .. } => running.hearing = hearing,
                 spatiand_voice::Event::Writing => running.writing += 1,
-                spatiand_voice::Event::Text { text, review } => {
+                spatiand_voice::Event::Text { text, review, place } => {
                     running.writing = running.writing.saturating_sub(1);
-                    if review {
-                        // One at a time on the card: the newest is what was just said.
-                        self.review = Some(text);
+                    if review || place != here {
+                        if place != here {
+                            log::info!("dictation: the focus has moved since it was said: not typed, but offered on the card");
+                        }
+                        // One at a time on the card: the newest is what was just said. But for what
+                        // was said to a window since left, all of which it was to have.
+                        let before = self.review.take().filter(|w| place != here && !review && w.place == place && !w.terminal);
+                        let text = before.map(|w| format!("{} {text}", w.text)).unwrap_or(text);
+                        self.review = Some(Waiting { text, place, terminal: review, since: Instant::now() });
                     } else {
                         if self.typed || !out.is_empty() {
                             out.push(' ');
@@ -287,8 +340,14 @@ impl Dictation {
     /// What the notice card says: a terminal's text waiting, trouble, or that the room is
     /// listening. Empty for nothing.
     pub fn notice(&self) -> String {
-        if let Some(text) = &self.review {
-            return format!("Dictation \u{2014} type into the terminal?\n{text}");
+        if let Some(waiting) = &self.review {
+            // What pressing it does, as things are now: it is typed where the focus is.
+            let asked = match (waiting.place == Place::of(&self.here), waiting.terminal) {
+                (true, true) => "type into the terminal?",
+                (true, false) => "type it here?",
+                (false, _) => "said to another window: type it here?",
+            };
+            return format!("Dictation \u{2014} {asked}\n{}", waiting.text);
         }
         if let Some((why, at)) = &self.trouble {
             if at.elapsed() < TROUBLE_FOR {
@@ -309,9 +368,9 @@ impl Dictation {
         }
     }
 
-    /// The card was pressed: a terminal's text waiting there, to be typed.
+    /// The card was pressed: the text waiting there, to be typed where the focus is.
     pub fn take_review(&mut self) -> Option<String> {
-        let text = self.review.take()?;
+        let text = self.review.take()?.text;
         self.note_typed(&text);
         Some(text)
     }
@@ -338,6 +397,8 @@ pub enum Said {
     Text(String),
     /// A terminal's, for its owner to look at first.
     Review(String),
+    /// Said to a window that is no longer in front: typed only if its owner says so.
+    Elsewhere(String),
     Trouble(String),
     /// The microphone would not open: it is not listening, whatever it was told.
     Refused(String),
@@ -382,8 +443,13 @@ pub fn on_a_desktop(asked: std::sync::mpsc::Receiver<Asked>, mut say: impl FnMut
         if let Some(text) = dictation.tick() {
             say(Said::Text(text));
         }
-        if let Some(text) = dictation.take_review() {
-            say(Said::Review(text));
+        if let Some(waiting) = dictation.review.take() {
+            if waiting.place == Place::of(&dictation.here) {
+                dictation.note_typed(&waiting.text);
+                say(Said::Review(waiting.text));
+            } else {
+                say(Said::Elsewhere(waiting.text));
+            }
         }
         if let Some((why, at)) = &dictation.trouble {
             if last_trouble != Some(*at) {
@@ -605,5 +671,160 @@ mod tests {
         assert!(is_terminal("remote.deepmagpie.org.gnome.Ptyxis"));
         assert!(!is_terminal("spatimesh"));
         assert!(!is_terminal("remote.darkphoenix.com.apple.Safari"));
+    }
+}
+
+/// Dictation driven whole: a sound of the test's own for the microphone, a stand-in for hemera on
+/// this machine's loopback, and the room's calls as its loops make them.
+#[cfg(test)]
+mod heard_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    /// The settings and the microphone are the process's: one of these tests at a time.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    /// What the stand-in was sent, and what it answers with, phrase by phrase ("" once it has no more).
+    #[derive(Clone, Default)]
+    struct Whisper {
+        address: String,
+        phrases: Arc<AtomicUsize>,
+        answers: Arc<Mutex<std::collections::VecDeque<String>>>,
+        /// How long each answer takes.
+        takes: Duration,
+    }
+
+    impl Whisper {
+        fn new(answers: &[&str], takes: Duration) -> Whisper {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let whisper = Whisper {
+                address: format!("http://{}", listener.local_addr().unwrap()),
+                answers: Arc::new(Mutex::new(answers.iter().map(|a| a.to_string()).collect())),
+                takes,
+                ..Default::default()
+            };
+            let serves = whisper.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let serves = serves.clone();
+                    std::thread::spawn(move || serves.serve(stream));
+                }
+            });
+            whisper
+        }
+
+        fn serve(&self, mut stream: std::net::TcpStream) {
+            let mut bytes = Vec::new();
+            let mut buffer = [0u8; 65536];
+            loop {
+                let head = loop {
+                    if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                    match stream.read(&mut buffer) {
+                        Ok(n) if n > 0 => bytes.extend_from_slice(&buffer[..n]),
+                        _ => return,
+                    }
+                };
+                let said = String::from_utf8_lossy(&bytes[..head]).to_lowercase();
+                let length: usize = said.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|l| l.trim().parse().ok()).unwrap_or(0);
+                while bytes.len() < head + length {
+                    match stream.read(&mut buffer) {
+                        Ok(n) if n > 0 => bytes.extend_from_slice(&buffer[..n]),
+                        _ => return,
+                    }
+                }
+                bytes.drain(..head + length);
+                let (code, answer) = if said.contains("/audio/transcriptions") {
+                    self.phrases.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(self.takes);
+                    let text = self.answers.lock().unwrap().pop_front().unwrap_or_default();
+                    ("200 OK", serde_json::json!({ "text": text }).to_string())
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                };
+                if stream.write_all(format!("HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}", answer.len()).as_bytes()).is_err() {
+                    return;
+                }
+            }
+        }
+
+        fn heard(&self) -> usize {
+            self.phrases.load(Ordering::SeqCst)
+        }
+    }
+
+    /// The settings name `hemera`, in a folder of the test's own; the microphone is `phrases` sounds
+    /// that move as a voice does, a second each, with a pause after each that ends a phrase.
+    fn made_up(hemera: &str, phrases: usize) -> MutexGuard<'static, ()> {
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("spatiand-dictate-heard-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("SPATIAND_APPS_CONFIG", &root);
+        let folder = spatiand_sync::default_folders().0;
+        assert!(folder.starts_with(&root), "{folder:?}");
+        let mut settings = spatiand_ai::AiSettings::default();
+        settings.hemera = hemera.to_string();
+        settings.save(&folder).unwrap();
+        let mut pcm: Vec<i16> = Vec::new();
+        for _ in 0..phrases {
+            for i in 0..16_000 {
+                let gain = [1.0, 0.45, 0.8, 0.3][i / 320 % 4];
+                pcm.push((((i % 80) as f32 / 40.0 - 1.0) * 9000.0 * gain) as i16);
+            }
+            pcm.extend((0..24_000).map(|i| (i * 7 % 31) as i16 - 15));
+        }
+        let wav = root.join("voice.wav");
+        std::fs::write(&wav, spatiand_voice::hemera::wav(&pcm, 16_000)).unwrap();
+        std::env::set_var("SPATIAND_LISTEN_WAV", &wav);
+        one
+    }
+
+    fn into(app: &str) -> Description {
+        Description::titled(app, app)
+    }
+
+    /// The room's turns until `done`, what each gave to be typed: `(while the focus was, text)`.
+    fn turns(dictation: &mut Dictation, most: f32, mut done: impl FnMut(&Dictation, &[String]) -> bool) -> Vec<String> {
+        let began = Instant::now();
+        let mut typed = Vec::new();
+        while !done(dictation, &typed) && began.elapsed().as_secs_f32() < most {
+            typed.extend(dictation.tick());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        typed
+    }
+
+    #[test]
+    fn words_said_to_one_window_are_never_typed_into_another() {
+        let whisper = Whisper::new(&["are you alone now"], Duration::from_millis(600));
+        let _one = made_up(&whisper.address, 1);
+        let mut dictation = Dictation::default();
+        dictation.toggle(into("a chat"), Some(1));
+        // Said in the chat; and while it is being written, another window is chosen.
+        turns(&mut dictation, 6.0, |_, _| whisper.heard() == 1);
+        dictation.focus_changed(into("a letter"), Some(2));
+        let typed = turns(&mut dictation, 2.0, |_, _| false);
+        assert_eq!(typed, Vec::<String>::new(), "typed into the letter");
+        // Not lost: the card has it, says what it is, and types it where the buddy is if pressed.
+        assert!(dictation.notice().contains("are you alone now"), "{}", dictation.notice());
+        assert!(dictation.owns_notice());
+        assert_eq!(dictation.take_review().as_deref(), Some("are you alone now"));
+    }
+
+    #[test]
+    fn a_command_said_to_a_terminal_waits_on_the_card_wherever_the_focus_went() {
+        let whisper = Whisper::new(&["reboot"], Duration::from_millis(100));
+        let _one = made_up(&whisper.address, 1);
+        let mut dictation = Dictation::default();
+        dictation.toggle(Description { kind: "terminal".into(), ..into("spatiquill") }, Some(1));
+        // The focus goes to a chat while the phrase is still being heard.
+        turns(&mut dictation, 6.0, |d, _| d.notice().contains("Hearing"));
+        dictation.focus_changed(into("a chat"), Some(2));
+        let typed = turns(&mut dictation, 3.5, |d, _| d.owns_notice() && d.notice().contains("reboot"));
+        assert_eq!(typed, Vec::<String>::new(), "a terminal's words typed into the chat");
+        assert!(dictation.notice().contains("reboot"), "{}", dictation.notice());
     }
 }

@@ -174,7 +174,8 @@ void sp_microphone_allowed(bool allowed);
 
 // Dictation with no glasses on, into the front window of the Mac. sp_dictation_next gives what it
 // has said, oldest first, or NULL: kind 1, words to type; 2, a terminal's, to be looked at first;
-// 3, trouble with one phrase; 4, the microphone would not open and it has stopped listening.
+// 3, trouble with one phrase; 4, the microphone would not open and it has stopped listening;
+// 5, words said to an application that is no longer in front: typed only if the buddy says so.
 void sp_dictation_listen(bool on);
 void sp_dictation_focus(int32_t pid, const char *description);
 char *sp_dictation_next(int32_t *kind);
