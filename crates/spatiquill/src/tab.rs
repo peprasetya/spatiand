@@ -289,6 +289,19 @@ fn select_to<T>(term: &mut Term<T>, col: u16, row: u16, right: bool) {
     }
 }
 
+/// What is selected, as text; `None` for nothing. The emulator's own (`selection_to_string` of
+/// alacritty_terminal 0.26) is wrong where the selection ends at the end of a row that a wide
+/// character did not fit in and went on to the next: it adds the first character of the row
+/// **above**. So the cell left empty there is left out of what it is asked for.
+fn selected<T: EventListener>(term: &Term<T>) -> Option<String> {
+    let range = term.selection.as_ref()?.to_range(term)?;
+    let mut end = range.end;
+    if end.column.0 > 0 && term.grid()[end].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+        end.column -= 1;
+    }
+    Some(term.bounds_to_string(range.start, end))
+}
+
 /// How many lines are kept above the screen: the emulator's own number.
 const KEPT: usize = 10_000;
 
@@ -419,7 +432,7 @@ pub fn run() -> io::Result<()> {
                         // Control-C with something selected: a copy, and the program hears nothing.
                         // The selection goes, so a second Control-C is the interrupt.
                         if copy_first {
-                            if let Some(selected) = term.selection_to_string().filter(|s| !s.is_empty()) {
+                            if let Some(selected) = selected(&term).filter(|s| !s.is_empty()) {
                                 term.selection = None;
                                 drop(term);
                                 if !send(FromTab::Copied(selected)) {
@@ -526,7 +539,7 @@ pub fn run() -> io::Result<()> {
                         select_to(&mut term, col, row, right);
                     }
                     ToTab::Copy => {
-                        let text = reading_term.lock().selection_to_string().unwrap_or_default();
+                        let text = selected(&reading_term.lock()).unwrap_or_default();
                         if !send(FromTab::Copied(text)) {
                             return Ok(());
                         }
@@ -760,11 +773,123 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_ends_where_a_wide_character_did_not_fit_is_what_is_selected() {
+        let (events, _heard) = channel();
+        let mut term = Term::new(Config::default(), &Size { cols: 5, rows: 4 }, Listener(events));
+        let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        // Two characters two cells wide fit in five cells, and the third goes on the next row.
+        parser.advance(&mut term, "$ ls\r\n\u{65e5}\u{672c}\u{8a9e}.".as_bytes());
+        select_from(&mut term, 0, 1, false);
+        select_to(&mut term, 4, 1, true);
+        // (It was those two and the "$" of the row above.)
+        assert_eq!(selected(&term).as_deref(), Some("\u{65e5}\u{672c}"));
+        // On over the next row it is one line, whole.
+        select_to(&mut term, 2, 2, true);
+        assert_eq!(selected(&term).as_deref(), Some("\u{65e5}\u{672c}\u{8a9e}."));
+        select_to(&mut term, 0, 1, false);
+        assert_eq!(selected(&term), None);
+    }
+
+    #[test]
     fn a_program_that_asked_for_the_mouse_hears_it_in_its_own_form() {
         let sgr = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
         assert_eq!(mouse_report(sgr, 0, true, false, 4, 2).unwrap(), b"\x1b[<0;5;3M");
         assert_eq!(mouse_report(sgr, 0, false, false, 4, 2).unwrap(), b"\x1b[<0;5;3m");
         assert_eq!(mouse_report(TermMode::MOUSE_REPORT_CLICK, 0, true, false, 0, 0).unwrap(), vec![0x1b, b'[', b'M', 32, 33, 33]);
         assert!(mouse_report(TermMode::empty(), 0, true, false, 0, 0).is_none());
+    }
+
+    /// Numbers that look random and are the same for the same seed (SplitMix64).
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.roll() % n as u64) as usize
+        }
+        fn one<'a, T: ?Sized>(&mut self, of: &[&'a T]) -> &'a T {
+            of[self.below(of.len())]
+        }
+    }
+
+    /// Something a program could write: bytes of no meaning, or a sequence that is well formed
+    /// and as far out as it can be asked for.
+    fn written(dice: &mut Dice, out: &mut Vec<u8>) {
+        const NUMBERS: &[&str] = &["", "0", "1", "2", "3", "7", "8", "23", "24", "25", "79", "80", "81", "255", "9999", "32767", "32768", "65535", "65536", "2147483647", "2147483648", "4294967296", "99999999999999999999", "38;5;300", "38:2::1:2:3", "48;2;999;0;1", "?25", "?6"];
+        const MODES: &[&str] = &["1", "3", "4", "5", "6", "7", "9", "12", "20", "25", "47", "1000", "1002", "1003", "1004", "1005", "1006", "1007", "1042", "1047", "1048", "1049", "2004", "2026", "65535"];
+        const TEXT: &[&str] = &["a", "Z", " ", "\t", "\t\t", "\r\n", "\n", "\r", "\x08", "\x07", "\x0b", "\x0c", "\x0e", "\x0f", "\u{65e5}", "\u{1f600}", "\u{1f468}\u{200d}\u{1f469}", "e\u{301}", "\u{301}", "\u{fe0f}", "\u{200b}", "\u{202e}", "\u{ad}", "\u{3000}", "\u{10ffff}", "word word word word"];
+        const STRINGS: &[&str] = &["0;title", "2;", "4;1;?", "4;256;?;300;red", "4;1;rgb:ff/00/00", "8;;http://a.b/c", "8;id=x;file:///etc/passwd", "8;;", "10;?", "11;?;?;?", "12;?", "50;CursorShape=1", "52;c;aGVsbG8=", "52;c;?", "52;;!!", "104", "104;1;999", "110", "112", "1337;File=:AAAA", ""];
+        match dice.below(16) {
+            0 | 1 => (0..dice.below(24)).for_each(|_| out.push(dice.roll() as u8)),
+            2..=5 => (0..1 + dice.below(6)).for_each(|_| out.extend_from_slice(dice.one(TEXT).as_bytes())),
+            6 => out.extend(dice.one(TEXT).repeat(1 + dice.below(300)).bytes()),
+            7..=10 => {
+                // Every final byte there is, with none to twenty numbers and the marks between.
+                out.extend_from_slice(b"\x1b[");
+                out.extend_from_slice(dice.one(&["", "", "", "?", ">", "=", "<"]).as_bytes());
+                let numbers: Vec<&str> = (0..if dice.below(8) == 0 { 20 } else { dice.below(4) }).map(|_| dice.one(NUMBERS)).collect();
+                out.extend_from_slice(numbers.join(dice.one(&[";", ":"])).as_bytes());
+                out.extend_from_slice(dice.one(&["", "", "", "", " ", "!", "$", "'", "\"", "\x18", "\x1b"]).as_bytes());
+                out.push(b'@' + dice.below(63) as u8);
+            }
+            11 | 12 => out.extend_from_slice(format!("\x1b[{}{}{}", dice.one(&["?", "?", ""]), dice.one(MODES), dice.one(&["h", "l", "$p"])).as_bytes()),
+            13 => out.extend_from_slice(format!("\x1b{}", dice.one(&["7", "8", "D", "E", "H", "M", "Z", "c", "=", ">", "#8", "(0", "(B", ")0", "*B", "n", "o", "\\", "P1$r", "_x", "^x", "X"])).as_bytes()),
+            14 => out.extend_from_slice(format!("\x1b]{}{}", dice.one(STRINGS), dice.one(&["\x07", "\x1b\\", "\x18", ""])).as_bytes()),
+            _ => out.extend_from_slice(format!("\x1b[{};{}r\x1b[{};{}H", dice.one(NUMBERS), dice.one(NUMBERS), dice.one(NUMBERS), dice.one(NUMBERS)).as_bytes()),
+        }
+    }
+
+    /// **Nothing a program writes ends the tab.** Four hundred things a program could write to each
+    /// of forty screens, of every size, with the window resized, the view scrolled and text
+    /// selected and copied meanwhile, as the tab's loop does each. `SPATIQUILL_FUZZ` is how many
+    /// screens are gone through, for a longer run (6000 were, 2026-12-29).
+    #[test]
+    fn nothing_a_program_writes_ends_the_tab() {
+        let screens: u64 = std::env::var("SPATIQUILL_FUZZ").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
+        for seed in 0..screens {
+            let mut dice = Dice(seed);
+            let size = |dice: &mut Dice| Size { cols: dice.one(&[&2usize, &3, &9, &80, &81, &300]).to_owned(), rows: dice.one(&[&1usize, &2, &3, &24, &60]).to_owned() };
+            let (events, heard) = channel();
+            let mut term = Term::new(Config { scrolling_history: *dice.one(&[&0, &5, &200]), ..Config::default() }, &size(&mut dice), Listener(events));
+            let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+            let mut view = View::default();
+            for step in 0..400 {
+                let mut bytes = Vec::new();
+                written(&mut dice, &mut bytes);
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    parser.advance(&mut term, &bytes);
+                    view.settle(&mut term);
+                    // (The window asks for no cell it does not show.)
+                    let row = dice.below(term.screen_lines()) as u16;
+                    match dice.below(24) {
+                        0 => term.resize(size(&mut dice)),
+                        1 => term.scroll_display(Scroll::Delta(dice.below(400) as i32 - 200)),
+                        2 => select_from(&mut term, dice.below(400) as u16, row, dice.below(2) == 0),
+                        3 | 4 => select_to(&mut term, dice.below(400) as u16, row, dice.below(2) == 0),
+                        5 => parser.stop_sync(&mut term),
+                        6 => drop(selected(&term)),
+                        _ => {}
+                    }
+                    view.seen(&term);
+                    // The second half of a wide character left alone in the first column, and the
+                    // cursor on it: the emulator counts one column before it, which a build with
+                    // overflow checks panics at (as released, the cursor is not drawn).
+                    let at = term.grid().cursor.point;
+                    if at.column.0 == 0 && term.grid()[at].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                        return;
+                    }
+                    let screen = snapshot(&term);
+                    assert_eq!(screen.cells.len(), screen.cols as usize * screen.rows as usize);
+                }));
+                assert!(done.is_ok(), "seed {seed}, step {step}: {:?}", String::from_utf8_lossy(&bytes));
+                heard.try_iter().for_each(drop);
+            }
+        }
     }
 }
