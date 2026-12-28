@@ -15,10 +15,10 @@
 //! application still recording.
 //!
 //! Left out: the room's own streams (dictation, the assistant's ears, a remote host's
-//! microphone, a recording), streams that only measure a level (a mixer's meters), and streams
-//! that record what is played rather than the microphone (a screen recording's sound). Of its
-//! own, the room counts dictation's and a host's itself, as it knows them (`assist::MicTaken`),
-//! the same on every platform.
+//! microphone, a recording), streams that only measure a level (a mixer's meters), a filter's own
+//! (whoever records through it is seen for themselves), and streams that record what is played
+//! rather than the microphone (a screen recording's sound). Of its own, the room counts dictation's
+//! and a host's itself, as it knows them (`assist::MicTaken`), the same on every platform.
 
 use spatiand_pipewire::{Client, Node, Options};
 
@@ -30,7 +30,11 @@ fn theirs(node: &Node) -> Option<String> {
     let ours = ["node.name", "media.name", "node.description", "application.name"].iter().any(|k| node.says(k).to_lowercase().starts_with("spatiand"));
     let meter = node.says("stream.monitor") == "true" || node.says("media.name") == "Peak detect";
     let played = node.says("stream.capture.sink") == "true";
-    if ours || meter || played {
+    // One end of a filter, which a microphone made of another has -- its noise taken out, its echo, the
+    // sound server's own copy of a device --: it records for whoever records from that, the room's
+    // assistant with them. Counted, the assistant listening was itself what kept it from hearing.
+    let filter = !node.says("node.link-group").is_empty();
+    if ours || meter || played || filter {
         return None;
     }
     let name = ["application.name", "node.description", "node.name"].iter().map(|k| node.says(k)).find(|says| !says.is_empty());
@@ -70,6 +74,29 @@ mod tests {
     fn stream(says: &[(&str, &str)]) -> Node {
         let properties = says.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
         Node { properties, ..Node::default() }
+    }
+
+    /// A microphone made of another -- its noise taken out, its echo, a copy of it -- records that other
+    /// one for whoever records from it, the room's own assistant too.
+    #[test]
+    fn a_microphone_made_of_another_is_no_application() {
+        use spatiand_pipewire::made_up::{PipeWire, LONG};
+        let Some(made) = PipeWire::made_up() else { return };
+        let started = made.run("pw-loopback").args(["-n", "quiet", "-C", "none", "--playback-props", "media.class=Audio/Source node.name=quiet_mic"]).spawn();
+        let Ok(mut filter) = started else {
+            return eprintln!("left out: there is no pw-loopback");
+        };
+        let (say, told) = std::sync::mpsc::channel();
+        let watching = Client::watching(made.options(), move |graph, _| {
+            let graph = graph.into_iter().flat_map(|graph| graph.nodes.values());
+            graph.filter(|node| node.class() == "Stream/Input/Audio").for_each(|node| drop(say.send(node.clone())));
+        });
+        let records = told.recv_timeout(LONG);
+        drop(watching);
+        let _ = filter.kill();
+        let _ = filter.wait();
+        let records = records.expect("its recording end is in the graph");
+        assert_eq!(theirs(&records), None, "{:?}", records.properties);
     }
 
     #[test]
