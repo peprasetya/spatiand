@@ -149,6 +149,11 @@ impl Wanted {
     }
 }
 
+/// How much stack icons are read and drawn on: a drawing's groups are gone into one inside another,
+/// as deep as its reader lets them be (1024), and on a thread's usual two megabytes one of a few
+/// hundred ended the room. Only what is used of it is memory. (SpatiLoupe's `DRAWING_STACK`.)
+const STACK: usize = 256 << 20;
+
 /// Icons found and rasterised on a thread of their own. See the module notes for why.
 ///
 /// In the order asked for, so whatever is on screen can be asked for first and arrive first.
@@ -165,9 +170,15 @@ impl Loader {
         let (done, from) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("icons".into())
+            .stack_size(STACK)
             .spawn(move || {
                 while let Ok((wanted, size)) = jobs.recv() {
-                    let image = wanted.load(size);
+                    // One that its reader panics on has no picture; the next has its own.
+                    let load = std::panic::AssertUnwindSafe(|| wanted.load(size));
+                    let image = std::panic::catch_unwind(load).unwrap_or_else(|_| {
+                        log::warn!("{wanted:?}: its icon could not be drawn");
+                        None
+                    });
                     if done.send((wanted, image)).is_err() {
                         return;
                     }
@@ -193,8 +204,7 @@ impl Loader {
             Some(to) => to.send((wanted, size)).err().map(|e| e.0),
             None => Some((wanted, size)),
         };
-        // A thread that has gone -- resvg panicked on a malformed file -- still leaves every
-        // app with its icon, just the slow way.
+        // With no thread every app still has its icon, just the slow way.
         if let Some((wanted, size)) = unsent {
             let image = wanted.load(size);
             self.ready.push((wanted, image));
@@ -308,6 +318,20 @@ mod tests {
         // for good, instead of waiting for it for the rest of the session.
         assert_eq!(answers[1].0, absent);
         assert!(answers[1].1.is_none());
+    }
+
+    #[test]
+    fn a_drawing_of_groups_in_groups_does_not_end_the_room() {
+        let dir = std::env::temp_dir().join(format!("spatiand-icon-deep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("deep.svg");
+        let (open, close) = (r#"<g opacity="0.999">"#.repeat(900), "</g>".repeat(900));
+        std::fs::write(&path, format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{open}<rect width="10" height="10"/>{close}</svg>"##)).unwrap();
+        let mut loader = Loader::start();
+        loader.request(Wanted::Named(path.display().to_string()), 16);
+        let answers = collect(&mut loader, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(answers[0].1.is_some());
     }
 
     #[test]
