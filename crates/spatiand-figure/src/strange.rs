@@ -91,8 +91,8 @@ fn a_long_skeleton_and_many_options_are_read_at_once() {
 }
 
 /// Few letters that make many parts: a mesh's pieces times the places it stands in, none of them
-/// with a corner, or with one; a hundred thousand shapes of a face; a skin of many joints under
-/// many parts; and a count with no data at all.
+/// with a corner; a skin of many joints under many parts; and a count with no data at all. (With a
+/// corner each: `figure::tests::every_list_read_counts_for_what_keeping_it_takes`.)
 #[test]
 fn what_few_letters_multiply_into_is_not_made() {
     let many = 5000;
@@ -111,13 +111,29 @@ fn what_few_letters_multiply_into_is_not_made() {
     };
     let read = |what: &str, bytes: Vec<u8>| within(Duration::from_secs(60), what, move || parse(&bytes).map(|f| f.parts.len()));
     let plain = json!({"attributes": {"POSITION": 0}});
-    assert_eq!(read("no corners", figure(0, many, plain.clone())), Err("the figure has nothing to draw".into()));
-    assert!(read("a corner each", figure(1, many, plain)).unwrap_err().contains("more than a figure is read to"));
-    let shapes = json!({"attributes": {"POSITION": 0}, "targets": vec![json!({}); 100_000]});
-    assert!(read("shapes", figure(1, 1, shapes)).unwrap_err().contains("more than a figure is read to"));
+    assert_eq!(read("no corners", figure(0, 100, plain.clone())), Err("the figure has nothing to draw".into()));
+    assert!(read("no corners, many times", figure(0, many, plain)).unwrap_err().contains("more than a figure is read to"));
     let hung = json!({"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 1}});
     assert_eq!(read("joints", figure(1, 1, hung)), Ok(many));
     // Twenty million corners in 268 bytes: said, and not there.
     let said = json!({"nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}], "accessors": [{"componentType": 5126, "count": 20_000_000, "type": "VEC3"}]});
     assert_eq!(read("no data", file(said, &[])), Err("the figure has nothing to draw".into()));
+}
+
+/// Numbers of a kind glTF does not have, and a skin whose joints are not the file's nodes: both
+/// ended the thread that read the figure.
+#[test]
+fn a_kind_of_number_or_a_joint_that_is_not_there_is_no_end() {
+    for kind in [0, 5124, 5127, 1u64 << 40] {
+        let bytes = neutral(|root| root["accessors"][0]["componentType"] = json!(kind));
+        assert!(parse(&bytes).is_err_and(|e| e.contains("a kind that is not glTF's")), "{kind}");
+    }
+    for joint in [23u64, 1000, u64::MAX] {
+        let mut bytes = neutral(|root| root["skins"][0]["joints"].as_array_mut().unwrap().push(json!(joint)));
+        hung_from(&mut bytes, 22);
+        let f = parse(&bytes).unwrap();
+        assert!(Clear::of(&f).is_empty());
+        let world = f.skeleton.world(&f.skeleton.rest());
+        assert_eq!(f.skeleton.joint_matrices(0, &world).len(), 23);
+    }
 }

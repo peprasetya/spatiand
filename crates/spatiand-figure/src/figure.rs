@@ -492,6 +492,8 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
         let m = to_room * world[n];
         let normal_m = Mat3::from_mat4(m).inverse().transpose();
         for primitive in meshes.get(mesh).and_then(|m| m.get("primitives")).and_then(Value::as_array).into_iter().flatten() {
+            // (Looked at in every place its mesh stands in: counted, if nothing comes of it.)
+            gltf.take(0, 0)?;
             if primitive.get("mode").and_then(Value::as_u64).unwrap_or(4) != 4 {
                 continue;
             }
@@ -903,7 +905,7 @@ impl Gltf<'_> {
         let count = a.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
         let kind = a.get("componentType").and_then(Value::as_u64).unwrap_or(5126);
         let normalized = a.get("normalized").and_then(Value::as_bool).unwrap_or(false);
-        let size = component_size(kind);
+        let size = component_size(kind).ok_or("numbers of a kind that is not glTF's")?;
         let mut out = match a.get("bufferView").and_then(Value::as_u64) {
             Some(view) => {
                 let (bytes, stride) = self.view(view as usize)?;
@@ -935,7 +937,7 @@ impl Gltf<'_> {
             let (index_bytes, index_offset) = part("indices")?;
             let (value_bytes, value_offset) = part("values")?;
             let index_kind = sparse.pointer("/indices/componentType").and_then(Value::as_u64).unwrap_or(5125);
-            let index_size = component_size(index_kind);
+            let index_size = component_size(index_kind).ok_or("numbers of a kind that is not glTF's")?;
             for k in 0..n {
                 let at = index_offset + k * index_size;
                 let i = component(index_kind, false, index_bytes.get(at..at + index_size).ok_or("sparse indices run past their data")?) as usize;
@@ -989,12 +991,14 @@ impl Gltf<'_> {
     }
 }
 
-/// How many bytes a glTF component type takes.
-fn component_size(kind: u64) -> usize {
+/// How many bytes a glTF component type takes; `None` for a number that is none of them, which a
+/// file may say as well.
+fn component_size(kind: u64) -> Option<usize> {
     match kind {
-        5126 | 5125 => 4,
-        5123 | 5122 => 2,
-        _ => 1,
+        5126 | 5125 => Some(4),
+        5123 | 5122 => Some(2),
+        5121 | 5120 => Some(1),
+        _ => None,
     }
 }
 
@@ -1353,6 +1357,15 @@ mod tests {
         let many = text(&good, first, r#"{"componentType":5126,"count":2000000,"type":"VEC3","sparse":{"count":0,"indices":{"bufferView":0},"values":{"bufferView":0}}}"#);
         let many = text(&many, r#"{"mesh":0,"translation":[0,1,0]}"#, &nodes);
         assert!(parse(&many).is_err_and(|e| e.contains("more than a figure is read to")));
+    }
+
+    /// Lists of a number or none are millions of lists before they are a gigabyte of numbers.
+    #[test]
+    fn every_list_read_counts_for_what_keeping_it_takes() {
+        let gltf = Gltf { root: &Value::Null, bin: &[], taken: Default::default() };
+        let lists = (0..).take_while(|_| gltf.take(0, 3).is_ok()).count();
+        assert_eq!(lists, MOST_NUMBERS / EACH_LIST);
+        assert!(gltf.zeros(1, 1).unwrap_err().contains("more than a figure is read to"));
     }
 
     /// Many textures of one picture: decoded once, and each as it was.

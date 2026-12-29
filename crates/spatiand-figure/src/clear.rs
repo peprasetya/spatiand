@@ -143,11 +143,12 @@ fn one(figure: &Figure, s: &Skeleton, rest: &[Mat4], k: usize, body: &Body) -> O
     let head = *body.neck.last()?;
     let trunk = body.spine.get(body.spine.len() / 2).copied().unwrap_or(body.hips);
     // The surfaces, at rest, in the file's frame: each point by what it hangs from the most.
+    // (A joint a skin names may be no node of the file's.)
     let of_node = |mut node: usize| loop {
         if let Some(on) = on(body, node) {
             return on;
         }
-        match s.nodes[node].parent {
+        match s.nodes.get(node).and_then(|n| n.parent) {
             Some(p) => node = p,
             None => return On::Other,
         }
