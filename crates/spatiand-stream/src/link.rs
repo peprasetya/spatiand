@@ -52,12 +52,17 @@ pub async fn say(connection: &quinn::Connection, message: &ClientMessage) -> Res
 /// `None` is the stream ending, for whatever reason: the host closing, the link dropping, or a
 /// length that cannot be trusted, which leaves nothing after it that can be. A message whole by
 /// its length that this session does not know -- a newer host's -- is skipped.
-pub async fn hear(mut stream: quinn::RecvStream) -> Option<(HostMessage, quinn::RecvStream)> {
+pub async fn hear(stream: quinn::RecvStream) -> Option<(HostMessage, quinn::RecvStream)> {
+    hear_within(stream, MAX_CONTROL).await
+}
+
+/// [`hear`], from a host whose messages are of `most` bytes at most.
+async fn hear_within(mut stream: quinn::RecvStream, most: usize) -> Option<(HostMessage, quinn::RecvStream)> {
     loop {
         let mut length = [0u8; 4];
         stream.read_exact(&mut length).await.ok()?;
         let length = u32::from_le_bytes(length) as usize;
-        if length > MAX_CONTROL {
+        if length > most {
             log::warn!("a control message claiming {length} bytes is not one");
             return None;
         }
@@ -127,6 +132,21 @@ fn has_port(address: &str) -> bool {
     address.matches(':').count() == 1
 }
 
+/// The longest message heard from a host this device is pairing with, until it is paired: its half of the
+/// exchange, or no, or its welcome, a hundred bytes or so. Whoever answers at the address is heard then,
+/// and a paste's worth of a message can be many times that once it is read.
+const MOST_UNPROVEN: usize = 64 << 10;
+
+/// What another machine says of itself or gives as its reason, as it may be shown on a card and written
+/// into a log: one line, of `most` characters at most, with nothing in it that turns or hides the rest.
+fn in_a_line(said: &str, most: usize) -> String {
+    let plain = |c: char| {
+        let turns = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+        if c.is_control() || turns { ' ' } else { c }
+    };
+    said.chars().take(most).map(plain).collect::<String>().trim().to_string()
+}
+
 /// How a pairing is going.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pairing {
@@ -182,7 +202,7 @@ pub async fn pair(
         let mut control = connection.accept_uni().await.map_err(|_| not_pairing(address))?;
         let mut prover = Some(prover);
         loop {
-            let Some((message, rest)) = hear(control).await else {
+            let Some((message, rest)) = hear_within(control, MOST_UNPROVEN).await else {
                 return Err(if prover.is_some() {
                     not_pairing(address)
                 } else {
@@ -210,9 +230,9 @@ pub async fn pair(
                              update it, then pair again. Nothing was written down."
                         ));
                     }
-                    return Ok(Paired { fingerprint, name: host });
+                    return Ok(Paired { fingerprint, name: in_a_line(&host, 100) });
                 }
-                HostMessage::Refused { reason, .. } => return Err(reason),
+                HostMessage::Refused { reason, .. } => return Err(in_a_line(&reason, 300)),
                 _ => {}
             }
         }
@@ -431,6 +451,57 @@ mod tests {
             gate.set_open(false);
             let error = pair(&session, &address.to_string(), "482913", |_| {}).await.unwrap_err();
             assert!(error.contains("spatiand-host --pair"), "{error}");
+        });
+    }
+
+    /// A host that answers a device's first words with `said`, whatever it is, never having proved
+    /// anything.
+    async fn answering(said: Vec<u8>) -> SocketAddr {
+        let identity = Identity::new().unwrap();
+        let endpoint = server("127.0.0.1:0".parse().unwrap(), &identity, Trust::Anyone).unwrap();
+        let address = endpoint.local_addr().unwrap();
+        tokio::spawn(async move {
+            let connection = endpoint.accept().await.unwrap().await.unwrap();
+            let mut control = connection.open_uni().await.unwrap();
+            let _ = control.write_all(&(said.len() as u32).to_le_bytes()).await;
+            let _ = control.write_all(&said).await;
+            let _ = connection.closed().await;
+        });
+        address
+    }
+
+    /// **What a host says before it has proved anything is a few words** (hunt 27): whoever answers at the
+    /// address typed is heard then. Its reason for refusing is shown on the pairing card and written into
+    /// the log, and was so whatever it was: megabytes of it, or lines made to look like the log's own.
+    #[test]
+    fn why_a_host_will_not_pair_is_said_in_a_line() {
+        let session = Identity::new().unwrap();
+        let refused = |reason: String| crate::to_bytes(&HostMessage::Refused { version: crate::VERSION, reason }).unwrap();
+        runtime().block_on(async {
+            let address = answering(refused(format!("no\n\u{1b}[31mINFO paired with it\u{202e} {}", "x".repeat(20_000)))).await;
+            let error = pair(&session, &address.to_string(), "482913", |_| {}).await.unwrap_err();
+            assert!(error.starts_with("no"), "{error}");
+            assert!(error.chars().count() <= 300, "{} characters", error.chars().count());
+            assert!(!error.chars().any(|c| c.is_control() || c == '\u{202e}'), "{error:?}");
+            // What the hosts there are say is said whole.
+            for reason in [WRONG_CODE, "too many wrong codes; pairing on this host has closed"] {
+                let address = answering(refused(reason.into())).await;
+                assert_eq!(pair(&session, &address.to_string(), "482913", |_| {}).await.unwrap_err(), reason);
+            }
+        });
+    }
+
+    /// And nothing it says then is as long as a paste may be: thirty-three megabytes of a message whose
+    /// entries take a byte each were eight hundred megabytes and more once read.
+    #[test]
+    fn a_message_as_long_as_a_paste_is_not_heard_from_a_host_that_has_proved_nothing() {
+        let session = Identity::new().unwrap();
+        runtime().block_on(async {
+            let said = crate::to_bytes(&HostMessage::ConfigSync(crate::ConfigSync::Want { paths: vec![String::new(); 200_000] })).unwrap();
+            let address = answering(said).await;
+            let began = std::time::Instant::now();
+            let error = pair(&session, &address.to_string(), "482913", |_| {}).await.unwrap_err();
+            assert!(began.elapsed() < Duration::from_secs(5), "it was heard, and more waited for: {error}");
         });
     }
 }
