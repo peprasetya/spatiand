@@ -1971,8 +1971,8 @@ pub struct OnShow {
 
 /// The windows in view, from the left eye: the part of each inside its field (a grid of points
 /// on the window, each projected), and how much of the view each fills in front of the others
-/// (a grid of rays from the eye, each finding the nearest window). Hidden windows are not drawn,
-/// so are not here.
+/// (a grid of rays from the eye, each finding the window drawn on top there). Hidden windows are not
+/// drawn, so are not here.
 pub fn on_show(quads: &[spatiand_render::Quad], sight: &Sight) -> Vec<OnShow> {
     use glam::{DVec3, Vec4};
     let eye = spatiand_render::eye_for(spatiand_render::EyeSide::Left, sight.orientation, DVec3::ZERO, &sight.stereo);
@@ -1987,7 +1987,7 @@ pub fn on_show(quads: &[spatiand_render::Quad], sight: &Sight) -> Vec<OnShow> {
             let (x, y) = (2.0 * i as f64 / across as f64 - 1.0, 1.0 - 2.0 * j as f64 / down as f64);
             let direction = (sight.orientation * DVec3::new(1.0, -x * tx, y * ty)).normalize();
             let ray = spatiand_render::Ray { origin: eye.position, direction };
-            if let Some((k, _)) = spatiand_render::pick(&ray, quads) {
+            if let Some(k) = drawn_on_top(&ray, quads) {
                 hits[k] += 1;
                 if i == across / 2 && j == down / 2 {
                     centre = Some(k);
@@ -2024,6 +2024,16 @@ pub fn on_show(quads: &[spatiand_render::Quad], sight: &Sight) -> Vec<OnShow> {
         out.push(OnShow { quad: k, part, share: hits[k] as f32 / total, centre: centre == Some(k) });
     }
     out
+}
+
+/// Which of the windows a ray is on is the one drawn on top there: by the order they are drawn in
+/// (`crate::pointer::drawn_order`), told here from their quads -- one that is flat is pinned to the
+/// glass, and a bent one's radius is its distance.
+fn drawn_on_top(ray: &spatiand_render::Ray, quads: &[spatiand_render::Quad]) -> Option<usize> {
+    let nearness = |k: usize| quads[k].bend.map_or(f64::INFINITY, |bend| -bend.radius);
+    (0..quads.len())
+        .filter(|&k| spatiand_render::intersect_quad(ray, &quads[k]).is_some())
+        .max_by(|&a, &b| nearness(a).total_cmp(&nearness(b)).then(a.cmp(&b)))
 }
 
 /// The point of a window at `u` across and `v` down (fractions from its top left), in the room:
@@ -3001,6 +3011,20 @@ mod tests {
         let far = shown.iter().find(|s| s.quad == 0);
         let near = shown.iter().find(|s| s.quad == 1).unwrap();
         assert!(near.centre && far.is_none_or(|f| f.share < near.share / 3.0), "{shown:?}");
+    }
+
+    #[test]
+    fn of_windows_at_one_distance_or_pinned_the_one_drawn_on_top_is_the_one_looked_at() {
+        // At one distance, the later in the list is drawn over the earlier, whichever that is.
+        for yaws in [[2.0, -2.0], [-2.0, 2.0]] {
+            let quads = yaws.map(|yaw| window(yaw, 0.0, 2.2, 1.1, 1.6));
+            let shown = on_show(&quads, &ahead());
+            assert!(shown.iter().find(|s| s.quad == 1).is_some_and(|s| s.centre), "{shown:?}");
+        }
+        // One pinned to the glass is drawn over one brought nearer than it.
+        let pinned = spatiand_render::Quad { bend: None, ..window(0.0, 0.0, 1.6, 0.3, 1.6) };
+        let shown = on_show(&[pinned, window(0.0, 0.0, 1.0, 1.1, 1.6)], &ahead());
+        assert!(shown.iter().find(|s| s.quad == 0).is_some_and(|s| s.centre), "{shown:?}");
     }
 
     #[test]

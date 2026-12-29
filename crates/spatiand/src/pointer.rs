@@ -37,7 +37,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 use smithay::wayland::pointer_constraints::with_pointer_constraint;
 
-use spatiand_render::ray::{intersect_plane, pick, Quad, Ray};
+use spatiand_render::ray::{intersect_plane, Quad, Ray};
 use spatiand_render::Hit;
 
 use crate::scene::WindowQuad;
@@ -956,51 +956,62 @@ pub fn focus_pressed(state: &mut Spatiand, aim: &Aim, windows: &[WindowQuad], on
     }
 }
 
+/// **The order windows are drawn in**, by their places in the list: the furthest first, so that the
+/// nearest is on top, and of two at one distance the one later in the list, which is the one raised
+/// last. Those pinned to the glass go last, whatever their distance: they are the buddy's view, not
+/// the room's, and a window dragged in front of one in the room must not paint over it.
+///
+/// One order for the drawing (`Scene::draw_windows`) and for the pointer ([`aim`]), or a press lands
+/// on another window than the one seen under the pointer.
+pub fn drawn_order<'a>(placements: impl Iterator<Item = &'a crate::window::Placement>) -> Vec<usize> {
+    let mut order: Vec<(usize, &crate::window::Placement)> = placements.enumerate().collect();
+    order.sort_by(|(_, a), (_, b)| a.pip.cmp(&b.pip).then(b.radius.total_cmp(&a.radius)));
+    order.into_iter().map(|(index, _)| index).collect()
+}
+
 /// Cast a ray and work out what it means.
 pub fn aim(ray: Ray, windows: &[WindowQuad]) -> Aim {
-    let quads: Vec<Quad> = windows
-        .iter()
-        .map(|w| quad_of(w.pixels, &w.placement))
-        .collect();
-    let hit = pick(&ray, &quads);
-
-    // Menus are tested separately and win outright.
+    // **What is drawn on top there**, asked in the order the windows are drawn, last first
+    // ([`drawn_order`]): of two windows on the ray, not the one the ray meets first. The two are
+    // the same for windows at distances of their own, and part company where the press then went to
+    // a window behind the one seen: a window pinned to the glass is drawn over every other, however
+    // near one was brought, and two at one distance are met at one distance, a rounding apart.
+    //
+    // Menus are tested with their window, before its quad, and win outright.
     //
     // They need their own quads because a popup routinely hangs off the edge of the window
     // that opened it — a context menu near the bottom of a page, a dropdown wider than the
     // control it belongs to — and those parts are outside the window's quad entirely. Testing
     // only the window would leave the overhanging half of every menu visible and dead.
     //
-    // Nearest wins among popups, which is what makes a submenu sitting on top of its parent
-    // menu take the click: each nesting level is drawn a step closer to the viewer.
+    // The last of a window's is drawn over the others -- a submenu over its menu, a menu over the
+    // page inside the window (`crate::embed`) -- and is asked first: by distance they cannot be told
+    // apart, all being tested in the window's own plane, and the press on a menu went to the page
+    // under it.
+    //
+    // Not through another window in front of it: a menu is there for a moment, but a subsurface
+    // for as long as its window likes, and a browser behind this window would otherwise take the
+    // clicks that land on its status bubble.
+    let mut hit: Option<(usize, Hit)> = None;
     let mut popup: Option<(usize, usize, Hit)> = None;
-    for (w, window) in windows.iter().enumerate() {
-        for (p, quad) in window.popups.iter().enumerate() {
-            let Some(h) = spatiand_render::ray::intersect_quad(
-                &ray,
-                &popup_quad(window.pixels, &window.placement, quad.offset, quad.pixels),
-            ) else {
-                continue;
-            };
-            // Not through another window in front of it: a menu is there for a moment, but a
-            // subsurface for as long as its window likes, and a browser behind this window would
-            // otherwise take the clicks that land on its status bubble. A little slack, as a
-            // popup is tested in its window's plane and its window may be the one hit.
-            if hit.as_ref().is_some_and(|(index, front)| *index != w && h.distance > front.distance + BEHIND_SLACK_M) {
-                continue;
-            }
-            // Only where it takes the pointer: past that, what is behind it does.
-            if quad.input.as_ref().is_some_and(|region| {
-                !region.contains(((h.u * quad.pixels.0 as f64) as i32, (h.v * quad.pixels.1 as f64) as i32))
-            }) {
-                continue;
-            }
-            if popup
-                .as_ref()
-                .map_or(true, |(_, _, best)| h.distance < best.distance)
-            {
-                popup = Some((w, p, h));
-            }
+    for w in drawn_order(windows.iter().map(|w| &w.placement)).into_iter().rev() {
+        let window = &windows[w];
+        if popup.is_none() {
+            popup = window.popups.iter().enumerate().rev().find_map(|(p, quad)| {
+                let h = spatiand_render::ray::intersect_quad(
+                    &ray,
+                    &popup_quad(window.pixels, &window.placement, quad.offset, quad.pixels),
+                )?;
+                // Only where it takes the pointer: past that, what is behind it does.
+                let takes = quad.input.as_ref().is_none_or(|region| {
+                    region.contains(((h.u * quad.pixels.0 as f64) as i32, (h.v * quad.pixels.1 as f64) as i32))
+                });
+                takes.then_some((w, p, h))
+            });
+        }
+        if let Some(h) = spatiand_render::ray::intersect_quad(&ray, &quad_of(window.pixels, &window.placement)) {
+            hit = Some((w, h));
+            break;
         }
     }
 
@@ -1056,9 +1067,6 @@ fn grant_constraint(
         }
     });
 }
-
-/// How far behind the window the ray hit a popup of another window counts as behind it.
-const BEHIND_SLACK_M: f64 = 0.01;
 
 /// The quad an open popup occupies, on its parent window's plane.
 ///
@@ -2912,5 +2920,109 @@ mod tests {
         let bar_height = content_height * Frame::of(PIXELS, &placement(0.0)).bar;
         let angular = 2.0 * (bar_height / 2.0 / p.radius).atan().to_degrees();
         assert!(angular > 2.0, "title bar is only {angular} deg tall");
+    }
+}
+
+/// **What a ray is on is what is drawn there**: the same windows in the same order for the drawing
+/// (`Scene::draw_windows`) and for the pointer ([`aim`]).
+#[cfg(test)]
+mod drawn_and_pressed {
+    use super::*;
+    use crate::scene::PopupQuad;
+    use crate::state::away_tests::{room, shown_window, Client, Room as TestRoom};
+    use crate::window::Placement;
+
+    /// Windows of made-up clients, as the scene collects them: each at `placement`, with nothing
+    /// open. In the order the room has them, the last raised last.
+    pub(super) fn windows(room: &mut TestRoom, clients: &mut Vec<Client>, placements: &[(Placement, (u32, u32))]) -> Vec<WindowQuad> {
+        use smithay::wayland::seat::WaylandFocus;
+        placements
+            .iter()
+            .enumerate()
+            .map(|(id, (placement, pixels))| {
+                let mut client = Client::new(room);
+                let (_, _, _, window) = shown_window(room, &mut client, 6);
+                clients.push(client);
+                let surface = window.wl_surface().unwrap().into_owned();
+                WindowQuad {
+                    window, surface, texture: 0, external: false, pixels: *pixels, origin: (0, 0), buffer: *pixels,
+                    crop: [0.0, 1.0, 0.0, 1.0], placement: *placement, focused: false, title: None, icon: None,
+                    close_hot: false, id: Some(id), more_hot: false, mark: None, mark_hot: false, more_open: false,
+                    on_screen: false, aimed: false, sound: None, mute_hot: false, has_menu: false, menu_hot: false,
+                    popups: Vec::new(), xr: Default::default(), fade: 1.0,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn popup(of: &WindowQuad, offset: (i32, i32), pixels: (u32, u32)) -> PopupQuad {
+        PopupQuad {
+            surface: of.surface.clone(), texture: 0, external: false, offset, pixels, crop: [0.0, 1.0, 0.0, 1.0],
+            opaque: true, input: None, within: (0, 0),
+        }
+    }
+
+    fn eye() -> glam::DVec3 {
+        crate::scene::eye_centre(glam::DQuat::IDENTITY, &spatiand_render::StereoConfig::default())
+    }
+
+    fn at(yaw_deg: f64, pitch_deg: f64) -> Ray {
+        let direction = glam::DQuat::from_rotation_z(yaw_deg.to_radians()) * glam::DQuat::from_rotation_y(-pitch_deg.to_radians()) * glam::DVec3::X;
+        Ray { origin: eye(), direction }
+    }
+
+    #[test]
+    fn a_press_on_a_pinned_window_is_not_the_nearer_window_s_behind_it() {
+        // A window in the room brought near, and one pinned to the glass over its corner: drawn on
+        // top whatever its distance.
+        let view = crate::pip::view_of(&spatiand_render::StereoConfig::default());
+        let pose = spatiand_render::pip::pose(glam::DQuat::IDENTITY, &view, Default::default(), Default::default(), 1.6, 0);
+        let pinned = Placement { yaw: pose.yaw, pitch: pose.pitch, radius: pose.radius, width: pose.width, facing: Some(pose.facing), pip: true };
+        let near = Placement { radius: 1.0, ..Placement::default() };
+        let mut room = room();
+        let windows = windows(&mut room, &mut Vec::new(), &[(pinned, (1280, 800)), (near, (1280, 800))]);
+        let towards = pose.position() - eye();
+        let aim = aim(Ray { origin: eye(), direction: towards.normalize() }, &windows);
+        assert_eq!(aim.window(), Some(0), "the press went to the window behind the one drawn there");
+    }
+
+    #[test]
+    fn of_two_windows_at_one_distance_the_one_raised_last_has_the_press() {
+        let p = |yaw: f64, pitch: f64| Placement { yaw, pitch, ..Placement::default() };
+        let mut room = room();
+        let mut wrong = 0;
+        for (a, b) in [(p(0.1, 0.0), p(-0.1, 0.0)), (p(-0.1, 0.0), p(0.1, 0.0)), (p(0.1, 0.05), p(-0.1, -0.05)), (p(0.1, -0.05), p(-0.1, 0.05))] {
+            let windows = windows(&mut room, &mut Vec::new(), &[(a, (1280, 800)), (b, (1280, 800))]);
+            for i in -40..=40 {
+                let ray = at(i as f64 * 0.1, i as f64 * 0.07);
+                assert!(windows.iter().all(|w| intersect_quad(&ray, w)), "on both");
+                wrong += usize::from(aim(ray, &windows).window() != Some(1));
+            }
+        }
+        assert_eq!(wrong, 0, "of 324 presses, on the window under the one drawn there");
+    }
+
+    fn intersect_quad(ray: &Ray, window: &WindowQuad) -> bool {
+        spatiand_render::intersect_quad(ray, &quad_of(window.pixels, &window.placement)).is_some()
+    }
+
+    #[test]
+    fn a_menu_drawn_over_a_page_inside_the_window_has_the_press() {
+        // The page fills the window (`crate::embed`), a menu hangs over it, and its submenu over
+        // that: all in the window's own plane, each drawn over the one before.
+        let mut room = room();
+        let mut wrong = 0;
+        for yaw in [0.0, 0.3, 1.1, -2.0] {
+            let mut all = windows(&mut room, &mut Vec::new(), &[(Placement { yaw, ..Placement::default() }, (1280, 800))]);
+            all[0].popups = vec![popup(&all[0], (0, 0), (1280, 800)), popup(&all[0], (300, 200), (500, 400)), popup(&all[0], (600, 250), (400, 300))];
+            for i in 0..200 {
+                let (x, y) = (610.0 + (i % 20) as f64 * 9.0, 260.0 + (i / 20) as f64 * 28.0);
+                let quad = popup_quad((1280, 800), &all[0].placement, (0, 0), (1280, 800));
+                let point = quad.centre + quad.orientation * crate::window::on_cylinder(quad.bend.unwrap().radius, (0.5 - x / 1280.0) * quad.width, (0.5 - y / 800.0) * quad.height).0;
+                let ray = Ray { origin: eye(), direction: (point - eye()).normalize() };
+                wrong += usize::from(aim(ray, &all).popup.map(|(_, p, _)| p) != Some(2));
+            }
+        }
+        assert_eq!(wrong, 0, "of 800 presses on the submenu, told to something drawn under it");
     }
 }

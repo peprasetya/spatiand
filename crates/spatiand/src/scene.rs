@@ -2715,22 +2715,10 @@ impl Scene {
     /// # Safety
     /// Context must be current.
     pub unsafe fn draw_windows(&self, gl: &ffi::Gles2, eye: &Eye, windows: &[WindowQuad]) {
-        let mut order: Vec<&WindowQuad> = windows.iter().collect();
-        // Furthest first. Everything here is a flat quad at a known distance, so a plain sort
-        // is exact and costs nothing -- see the note at the top about there being no depth
-        // buffer.
-        //
-        // Windows pinned to the glass go last, whatever their distance: they are the buddy's
-        // view, not the room's, and a window dragged in front of one in the room must not
-        // paint over it.
-        order.sort_by(|a, b| {
-            a.placement
-                .pip
-                .cmp(&b.placement.pip)
-                .then(b.placement.radius.total_cmp(&a.placement.radius))
-        });
-
-        for window in order {
+        // Furthest first, and the pinned last. Everything here is a flat quad at a known distance, so
+        // a plain sort is exact and costs nothing -- see the note at the top about there being no
+        // depth buffer. The pointer asks for the same order (`pointer::aim`).
+        for window in crate::pointer::drawn_order(windows.iter().map(|w| &w.placement)).into_iter().map(|index| &windows[index]) {
             // Faded all the way out. Skipped rather than drawn at zero: a transport bar that
             // has got out of the way should cost nothing, and there is no blend of alpha zero
             // that is cheaper than not drawing. It is still hit-tested, which is what makes it
