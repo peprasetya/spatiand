@@ -301,10 +301,52 @@ fn unique() -> String {
     format!("{}-{nanos}", std::process::id())
 }
 
+/// Put right what an install left that never ended -- the session left, or the power gone, in the
+/// middle of it: the package half unpacked, which nobody sees and may be of gigabytes, is removed;
+/// a version moved aside for a newer one that did not come goes back. Those of a process that is
+/// running are its own.
+fn tidy(dir: &Path) {
+    // As they are named: `.install-<process>-<time>`, `.old-<id>-<process>-<time>` ([`unique`]).
+    let mut left: Vec<(u128, u32, Option<String>, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let (rest, old) = name.strip_prefix(".old-").map(|r| (r, true)).or_else(|| name.strip_prefix(".install-").map(|r| (r, false)))?;
+            let mut parts = rest.rsplitn(3, '-');
+            let (time, process, id) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next());
+            Some((time, process, id.filter(|id| old && check_id(id).is_ok()).map(str::to_string), entry.path()))
+        })
+        .filter(|(_, process, _, path)| !still_at_it(*process, path))
+        .collect();
+    // The latest first: of two versions moved aside it is that one that goes back.
+    left.sort_by_key(|(time, ..)| std::cmp::Reverse(*time));
+    for (_, _, id, path) in left {
+        let target = id.map(|id| dir.join(id));
+        let back = target.is_some_and(|target| !target.exists() && std::fs::rename(&path, target).is_ok());
+        if !back {
+            log::info!("removing {}, left by an install that did not end", path.display());
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Whether the process that made `path` may still be using it: it is running, or, where a system
+/// does not say (the Mac), it was made within the day.
+fn still_at_it(process: u32, path: &Path) -> bool {
+    if process == std::process::id() || Path::new("/proc").join(process.to_string()).exists() {
+        return true;
+    }
+    let lately = || std::fs::symlink_metadata(path).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_none_or(|ago| ago.as_secs() < 86400);
+    !Path::new("/proc/self").exists() && lately()
+}
+
 /// The package unpacked (or the folder copied) beside the installed applications -- on the same
 /// file system, so putting it in place is a rename.
 fn stage(dir: &Path, source: &Path) -> Result<Staging, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    tidy(dir);
     let staging = Staging(dir.join(format!(".install-{}", unique())));
     std::fs::create_dir(&staging.0).map_err(|e| format!("{}: {e}", staging.0.display()))?;
     if source.is_dir() {
@@ -705,6 +747,30 @@ mod tests {
             uninstall_from(&apps, "quake").unwrap();
             assert!(!apps.join("quake").exists());
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_an_install_that_never_ended_left_is_put_right() {
+        let dir = temp("left");
+        let apps = dir.join("apps");
+        let pkg = package(&dir, "", &[(MANIFEST, MANIFEST_TEXT), ("bin/run.sh", "one")]);
+        install_into(&apps, &pkg).unwrap();
+        // No process has this number: one past the most there can be.
+        let gone = 1u32 << 23;
+        // Ended between the old version's move aside and the new one's into its place.
+        std::fs::rename(apps.join("quake"), apps.join(format!(".old-quake-{gone}-17"))).unwrap();
+        // And others: one unpacking, one that had replaced its application, one still at it, and
+        // a folder of somebody else's.
+        for (name, file) in [(format!(".install-{gone}-18"), "half"), (format!(".old-quake-{gone}-16"), "older"), (format!(".install-{}-19", std::process::id()), "at it"), (".install-notes".into(), "mine")] {
+            std::fs::create_dir(apps.join(&name)).unwrap();
+            std::fs::write(apps.join(&name).join(file), "x").unwrap();
+        }
+        inspect_in(&apps, &pkg).unwrap();
+        assert_eq!(std::fs::read_to_string(apps.join("quake/bin/run.sh")).ok().as_deref(), Some("one"), "the application is back, the last there was");
+        let mut left: Vec<String> = std::fs::read_dir(&apps).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, [format!(".install-{}-19", std::process::id()), ".install-notes".into(), "quake".into()]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
