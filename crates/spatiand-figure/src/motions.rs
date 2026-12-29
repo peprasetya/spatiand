@@ -201,7 +201,7 @@ fn pack(json: &[u8], folder: &Path) -> Result<Vec<u8>, String> {
         pad(&mut bin);
         starts.push(bin.len());
         if let Some(uri) = buffer.get("uri").and_then(Value::as_str) {
-            let data = fetch(uri, folder)?;
+            let data = fetch(uri, folder, MOST_GLTF_BYTES.saturating_sub(bin.len() as u64))?;
             bin.extend_from_slice(&data);
         }
         if bin.len() as u64 > MOST_GLTF_BYTES {
@@ -225,8 +225,8 @@ fn pack(json: &[u8], folder: &Path) -> Result<Vec<u8>, String> {
         for image in images {
             let Some(uri) = image.get("uri").and_then(Value::as_str).map(str::to_string) else { continue };
             // A picture that cannot be fetched is a white one (the figure reader's), not no figure.
-            let Ok(data) = fetch(&uri, folder) else { continue };
-            // (Nor are they more, all together, than one file may be.)
+            // (Nor are they more, all together, than one file may be: one too many is not read.)
+            let Ok(data) = fetch(&uri, folder, MOST_GLTF_BYTES.saturating_sub(bin.len() as u64)) else { continue };
             if (bin.len() + data.len()) as u64 > MOST_GLTF_BYTES {
                 continue;
             }
@@ -272,8 +272,9 @@ pub fn glb(json: &[u8], bin: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a `.gltf` names: a `data:` address's bytes, or a file in its own folder.
-fn fetch(uri: &str, folder: &Path) -> Result<Vec<u8>, String> {
+/// What a `.gltf` names: a `data:` address's bytes, or a file in its own folder, of no more than
+/// `most` bytes.
+fn fetch(uri: &str, folder: &Path, most: u64) -> Result<Vec<u8>, String> {
     if let Some(rest) = uri.strip_prefix("data:") {
         let (_, data) = rest.split_once(";base64,").ok_or("a data address that is not base64")?;
         return base64(data);
@@ -283,9 +284,19 @@ fn fetch(uri: &str, folder: &Path) -> Result<Vec<u8>, String> {
     if relative.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
         return Err(format!("it names {name}, outside its own folder"));
     }
-    let path = folder.join(relative);
-    let size = std::fs::metadata(&path).map_err(|e| format!("{name}: {e}"))?.len();
-    if size > MOST_GLTF_BYTES {
+    // Where it is in truth: a link beside the file may lead to a key in the home folder, and what
+    // is no file (a pipe, a device) is waited for without end.
+    let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
+    let own = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
+    let path = folder.join(relative).canonicalize().map_err(|e| format!("{name}: {e}"))?;
+    if !path.starts_with(&own) {
+        return Err(format!("it names {name}, outside its own folder"));
+    }
+    let meta = std::fs::metadata(&path).map_err(|e| format!("{name}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("it names {name}, which is not a file"));
+    }
+    if meta.len() > most {
         return Err(format!("{name} is too large"));
     }
     std::fs::read(&path).map_err(|e| format!("{name}: {e}"))
@@ -407,8 +418,8 @@ mod tests {
         assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
         assert_eq!(unescape("my%20figure.bin"), "my figure.bin");
         let dir = std::env::temp_dir();
-        assert!(fetch("../secret.bin", &dir).unwrap_err().contains("outside"));
-        assert!(fetch("/etc/passwd", &dir).unwrap_err().contains("outside"));
+        assert!(fetch("../secret.bin", &dir, 9).unwrap_err().contains("outside"));
+        assert!(fetch("/etc/passwd", &dir, 9).unwrap_err().contains("outside"));
     }
 
     /// A description that is no object, a view that is a number, an offset past every number: each
@@ -425,6 +436,30 @@ mod tests {
             let packed = pack(text.as_bytes(), &dir).unwrap();
             assert!(figure::parse(&packed).is_err(), "{views}");
         }
+    }
+
+    /// What a `.gltf` names is a file, in its own folder: not one a link beside it leads to, nor a
+    /// pipe, which has no end.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_folder_and_a_pipe_are_not_opened() {
+        let dir = std::env::temp_dir().join(format!("spatiand-figure-beside-{}", std::process::id()));
+        let own = dir.join("own");
+        std::fs::create_dir_all(own.join("parts")).unwrap();
+        std::fs::write(dir.join("secret.bin"), b"secret").unwrap();
+        std::fs::write(own.join("parts/a.bin"), b"mine").unwrap();
+        std::os::unix::fs::symlink(dir.join("secret.bin"), own.join("out.bin")).unwrap();
+        std::os::unix::fs::symlink("parts/a.bin", own.join("in.bin")).unwrap();
+        let pipe = std::process::Command::new("mkfifo").arg(own.join("pipe.bin")).status().is_ok_and(|s| s.success());
+        assert!(fetch("out.bin", &own, 99).unwrap_err().contains("outside"));
+        assert_eq!(fetch("in.bin", &own, 99).unwrap(), b"mine");
+        assert_eq!(fetch("parts/a.bin", &own, 4).unwrap(), b"mine");
+        assert!(fetch("parts/a.bin", &own, 3).unwrap_err().contains("too large"));
+        assert!(fetch("parts", &own, 99).unwrap_err().contains("not a file"));
+        if pipe {
+            assert!(fetch("pipe.bin", &own, 99).unwrap_err().contains("not a file"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // FBX made by Blender (tools/motion_samples_fbx.py): Mixamo's skeleton, its bones turned at
