@@ -1360,7 +1360,9 @@ impl Spatiand {
     /// his view, or put away, it comes before him as a window chosen from the list of windows
     /// does: turned to where he looks, then shown, which puts it in front of what is there. The
     /// keyboard goes to it either way. One that has the keyboard already is left alone:
-    /// applications call the window being used at every turn.
+    /// applications call the window being used at every turn. So is where a window stands while
+    /// something is dragged: SpatiMesh calls the window a dragged tab comes onto, which is under
+    /// the pointer then, and one moved from there takes the place the tab is let go of with it.
     pub fn call_window(&mut self, window: &smithay::desktop::Window) {
         if Self::is_environment(window) || crate::embed::is_guest_window(self, window) {
             return;
@@ -1369,7 +1371,7 @@ impl Spatiand {
         if self.layout.is_focused(window) && !hidden {
             return;
         }
-        let stays = self.layout.is_pinned(window) || (!hidden && self.in_view(window));
+        let stays = self.layout.is_pinned(window) || (!hidden && (self.dragging || self.in_view(window)));
         if !stays {
             if let Some(mut placement) = self.layout.get(window) {
                 (placement.yaw, placement.pitch) = (self.spawn_yaw, crate::window::clamp_pitch(self.layout.view_pitch));
@@ -3408,6 +3410,30 @@ pub(crate) mod away_tests {
         assert!(room.state.layout.is_focused(&window2), "the keyboard is on it");
         let now = room.state.layout.get(&window2).expect("its place");
         assert_eq!((now.yaw, now.pitch), (placement.yaw, placement.pitch), "in his view: not moved from where it stood");
+    }
+
+    /// A tab of SpatiMesh dragged onto the window beside: Chromium calls that window with the
+    /// button still held, and it was turned to where he looks, from under the pointer.
+    #[test]
+    fn a_window_called_while_something_is_dragged_stays_where_it_stands() {
+        let mut room = room();
+        let (mut client, [(first, window1), (second, window2)], _kept) = two_of_one_application(&mut room);
+        let mut placement = room.state.layout.get(&window2).expect("its place");
+        placement.yaw = room.state.spawn_yaw + 30f64.to_radians();
+        room.state.layout.set(&window2, placement);
+        room.state.dragging = true;
+        let serial = client.seen.entered;
+        call(&mut room, &mut client, &first, serial, &second);
+        assert!(room.state.layout.is_focused(&window2), "the keyboard is on it");
+        assert_eq!(room.state.layout.get(&window2).map(|p| p.yaw), Some(placement.yaw), "under the pointer still");
+        // Let go of: called again from the other, it comes before him.
+        room.state.dragging = false;
+        room.state.focus_window(&window1);
+        room.state.settle_keyboard_focus();
+        turn(&mut room, &mut client);
+        let serial = client.seen.entered;
+        call(&mut room, &mut client, &first, serial, &second);
+        assert_eq!(room.state.layout.get(&window2).map(|p| p.yaw), Some(room.state.spawn_yaw), "where he looks");
     }
 
     #[test]
