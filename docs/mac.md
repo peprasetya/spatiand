@@ -162,6 +162,13 @@ check that no worktree on the Mac holds uncommitted fixes the build would leave 
   Checked: such a panel (a plain `CFUserNotification`) is listed and captured alone. Not checked:
   a click answering it from the glasses, and typing into SecurityAgent, which keeps its keyboard
   to itself.
+* **Which of the Mac's windows are windows** (2026-12-29, `MacWindowRule`): by macOS's own level of
+  each, whoever's it is; no program is named. Ordinary windows as before; **a dialog** (the modal
+  panel's level, 8), and a tool panel or anything else that floats (levels 1 to 19) that
+  Accessibility calls a window, are windows of the room's and come out before the window they belong
+  to; lists and other pop-ups at the menus' level hang by the window they lie over, or the nearest,
+  and are in its picture; the Dock, the menu bar and its extras, notifications, the wallpaper,
+  overlays of a whole screen and tooltips are nothing. See "2026-12-29: dialogs and drop-downs".
 * **A Mac window in the room stays where the pointer can use all of it** (2026-12-08; built and installed on
   littleotter at bc4474a0, NOT YET SEEN WORKING: the virtual screen was on show in the room then, and a
   window on it is left alone): a window that is not Spatiand's own lives on a screen of the Mac's (the virtual one, on a
@@ -660,6 +667,9 @@ when run from the bundle. **The ones marked ✋ move the Mac's real pointer.**
 |---|---|
 | `--selftest-pointer` ✋ | points at and clicks a window of its own, sweeps, drags, resizes it; `--popup` clicks in a bubble hung beside it; `--menu` presses the middle item of a real menu hung past its edge |
 | `--selftest-beside [--host] [--quiet] [--hold s]` | a window of its own that hangs bubbles past each edge, a card as a tooltip is and (not with `--quiet`, a menu takes the keys) a real menu beside itself, a picture of the room at each (`SPATIAND_SCREENSHOTS`, or the test's folder in `$TMPDIR/spatiand-beside`); `--host` the long way, through this Mac's host on a port and an identity of the test's own |
+| `--selftest-list <bundle id or pid>` | what each window of one program is to the room -- a window, a part of which, or not shown and why -- by number, level and size; never a title or a picture, and nothing is done to the program. Started by `open`, as `tools/mac-window-test/run.sh` does: a program started from ssh is not let see the screen |
+| `--selftest-window-mode com.example.… [--for s]` | the room's own handling of a made-up program's windows with no room: what comes out and before what, what is in each picture, what goes. `tools/mac-window-test/run.sh` has the program |
+| `--selftest-window-rule` | the rule's cases (`MacWindowRule.cases`): nothing is looked at |
 | `--selftest-child [--goes] [--tab]` | a window with something beside it, which then goes; or with a second tab chosen |
 | `--selftest-terminal-tabs <title>` | switches the tabs of a real Terminal window |
 | `--selftest-menu <App>` | opens an application's menus as a list, and one level of them |
@@ -761,6 +771,43 @@ been at 21:42 and were gone by the build's end).
     the settings while a window is being recorded says to stop that first, and the other way
     round; Show on screen where the Mac has a screen that is not the glasses': that window on it,
     the mark takes it off, and the settings' row says the same.
+
+## 2026-12-29: dialogs and drop-downs
+
+The owner: "some windows from the Mac maybe like because the function press certain times show the
+dictation window in Mac, and that window is not appear in the room. Another case, Bamboo Studio have
+some windows, child windows, that not appear ... leading me every time I use the Bamboo Studio, I
+have to open in virtual screen mode."
+
+Only level 0 was listed. Bambu Studio's dialogs are at level 8 -- AppKit puts every modal dialog
+there, so it was every program's -- and its drop-downs are windows of their own at level 101, as
+wxWidgets makes them.
+
+**What a capture holds**, measured with `tools/mac-window-test` on macOS 27.2.1: ScreenCaptureKit's
+picture of a window is of the window and its *children* on the Mac, and of nothing else. A pop-up
+that is no child was in no picture, even wholly over the window; and a dialog that *is* a child, when
+captured, came with its parent, both made small enough for the dialog's size.
+
+| | |
+|---|---|
+| The rule | `MacWindowRule.place` (level, size, opacity, whose), a pure function with its cases beside it; `MacWindows.list`, `ordinary` and `hung` ask it |
+| A dialog or panel | out at once, before its window (`RoomWindows.comeOut`, `sp_window_show_before`): its parent on the Mac, else of its program's windows in the room the one it lies over or is nearest to, else the window with the keys. Gone when it is put away on the Mac, though its program keeps it. One open before the room began comes with its window |
+| A pop-up | part of its window's picture, not a window: the room gives a new window the keys, and a list goes away when its window loses them. While one hangs there, `MacCapture.gather` captures the display with only those windows in it, each where it is; the picture, the part of it that is the window and where a press goes are then as for a window with its children |
+| The system's text input | an input method's candidates, dictation's bubble, a held key's accents: hang by the window that has the keys. Known by where the program is (an "Input Methods" folder, the system's TextInput programs) |
+| "Do you want to enable Dictation?" | a panel of `DictationIM` at level 8 (its own code sets that): a dialog like any other. **Not seen in the room**: nothing starts dictation in a test |
+| A child that is a window of its own | left out of its parent's picture, and captured without it |
+| This Mac as a host | the same list and capture; a window whose kind is not known at its first look is asked again (`MacHost.apply`), where it was passed over for good |
+
+**Workarounds.** Which windows are children is the window server's word through a call in no header
+(`SLSWindowIteratorGetParentID`); without it what hangs is captured by the display as well, and a
+child dialog is in its parent's picture again. No public call says it. macOS does not change a
+capture of a window into one of a display, so a second is started and takes over (about 0.3 s from a
+list's opening to its picture).
+
+**Not cured.** The Mac's screen has the panel over its window where the room has them apart: a press on
+the part of the window it covers *there* presses the panel (for a modal dialog the window takes none
+anyway). A window on two displays, or partly off one, is captured without the pop-ups that are not
+its children.
 
 ## 2026-12-15: a window keeps its size with something beside it
 

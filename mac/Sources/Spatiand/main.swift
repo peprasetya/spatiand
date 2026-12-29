@@ -588,6 +588,13 @@ if let data = try? JSONSerialization.data(withJSONObject: Array(CommandLine.argu
    let text = String(data: data, encoding: .utf8), sp_roster_command_line(text) != 0 {
     exit(0)
 }
+// What the list decides for one program's windows, and what a capture holds: no room is made (`MacWindowTests`).
+if CommandLine.arguments.contains("--selftest-window-rule") { exit(MacWindowRule.check() == 0 ? 0 : 1) }
+for (mode, body) in [("--selftest-list", MacWindowTests.list), ("--selftest-window-mode", MacWindowTests.windowMode)] {
+    if let at = CommandLine.arguments.firstIndex(of: mode), let named = CommandLine.arguments.dropFirst(at + 1).first {
+        MacWindowTests.run { await body(named) }
+    }
+}
 if CommandLine.arguments.contains("--selftest") {
     print("outputs:")
     let current = AudioDevices.systemDefault()
