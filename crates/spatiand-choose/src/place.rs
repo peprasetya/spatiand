@@ -64,9 +64,9 @@ impl Place {
         remotes.iter().any(|r| r.name == remote).then(|| Place::remote(&remote, &path))
     }
 
-    /// Read back from [`Place::shown`]: a path of this machine starts with a slash.
+    /// Read back from [`Place::shown`], letter for letter -- a folder's name may end in a space, and
+    /// without it is another folder: a path of this machine starts with a slash.
     pub fn parse(text: &str) -> Option<Place> {
-        let text = text.trim();
         if text.starts_with('/') {
             return Some(Place::Local(PathBuf::from(text)));
         }
@@ -93,7 +93,8 @@ mod tests {
         assert_eq!(Place::Local("/".into()).parent(), None);
         assert_eq!(Place::Local("/".into()).name(), "/");
         assert_eq!(Place::Local("/home/a".into()).join("b.txt"), Place::Local("/home/a/b.txt".into()));
-        for place in [photos, top, Place::Local("/home/a b/c:d.txt".into())] {
+        let spaced = Place::remote("Drive", "Reports ");
+        for place in [photos, top, spaced, Place::Local("/home/a b/c:d.txt".into()), Place::Local("/home/a ".into())] {
             assert_eq!(Place::parse(&place.shown()), Some(place.clone()), "read back as written");
         }
     }

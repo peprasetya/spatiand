@@ -145,7 +145,8 @@ pub fn mark_stands_for(folder: &std::path::Path, remote: &str, path: &str) -> st
 /// The remote's folder `folder` stands for, as [`mark_stands_for`] wrote it: `None` for a folder
 /// not marked so, or marked with anything but a remote's place.
 pub fn stands_for(folder: &std::path::Path) -> Option<(String, String)> {
-    virtual_place(std::fs::read_to_string(folder.join(STANDS_FOR_FILE)).ok()?.trim())
+    // As it was written: a folder's name may end in a space.
+    virtual_place(&std::fs::read_to_string(folder.join(STANDS_FOR_FILE)).ok()?)
 }
 
 /// A place written `remote:path`, split: `None` for a path on this machine. A name that is
