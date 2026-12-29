@@ -152,7 +152,7 @@ glasses):
   * Fedora 43: the installer stops, FFmpeg wanting `libbz2.so.1.0`, which Fedora
     names `libbz2.so.1`.
   * Arch, current: the installer stops, that package wanting OpenSSL 3. Packages
-    after it carry BoringSSL inside FFmpeg and want none.
+    after it carry BoringSSL and want none.
   * A system without libwayland-server and libwayland-client: that package's room
     stops with `NoWaylandLib`, which the installer's check cannot see. Packages
     after it carry their own Wayland code (tools/check-own-wayland.sh).

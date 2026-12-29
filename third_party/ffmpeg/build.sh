@@ -15,21 +15,26 @@
 # none of the libraries that would make it GPL (x264, x265). It is linked dynamically, so Spatiand's own code stays MIT; the libraries go
 # beside the programs, with the notice (third_party/NOTICES.md says where the source is).
 #
-# **https by BoringSSL** (the owner, 2026-11-26: "what if ffmpeg use boringssl?"), SpatiMesh's
-# own, read from the source of its Chromium (versions.sh) and built here, inside libavformat, once
-# (patches/ffmpeg/0004), with its names hidden there: nothing is needed beside FFmpeg for it, and it meets no
-# other TLS library in a process -- the BoringSSL inside SpatiMesh, the Deck's OpenSSL.
+# **https by BoringSSL** (the owner, 2026-11-26: "what if ffmpeg use boringssl?"), from the source of
+# SpatiMesh's Chromium (versions.sh): the one shared file that every Rust program of Spatiand's loads
+# too (the owner, 2026-12-29: "one source for all, fix one for all"), which ../boringssl/build.sh
+# makes and this has it make first. libavformat alone asks for it (patches/ffmpeg/0004), by a name with
+# its commit in it, and every C name in it has a prefix: it meets no other TLS library in a process --
+# the BoringSSL inside SpatiMesh, the Deck's OpenSSL. Until that day it was built into libavformat.
 #
 # **bzip2** (Matroska tracks packed with it) inside libavformat, and inside libavcodec **JPEG XL**
 # pictures by **libjxl's decoder** (with Highway and Brotli, which it is made of) and AV1 stills
-# by **dav1d**, each built here from its own release (versions.sh), static, its names hidden, as
-# BoringSSL is: nothing new beside FFmpeg, on every platform alike. No JPEG XL encoder: Spatiand
+# by **dav1d**, each built here from its own release (versions.sh), static, its names hidden:
+# nothing new beside FFmpeg, on every platform alike. No JPEG XL encoder: Spatiand
 # writes none. The build needs CMake (BoringSSL, libjxl), ninja and python3 3.10 or later (Meson,
 # fetched here, for dav1d), and on x86 nasm (FFmpeg's and dav1d's assembly).
 #
 # Lands in third_party/ffmpeg/out/<platform>: include/ and lib/pkgconfig/ for the bindings,
-# lib/ for the app, share/<library>/LICENSE for the licences. FFmpeg's source is kept in src/, so a
-# rebuild does not fetch it again; our own changes go in patches/ffmpeg as numbered files and are
+# lib/ for the app, share/<library>/LICENSE for the licences, and boringssl/, the BoringSSL it was built
+# with, whole (its file is in lib/ too, by a link): what a Rust program built with this FFmpeg is built
+# with (../boringssl/rust/bssl-sys/build.rs). SPATIAND_FFMPEG_WORK names a folder for src/, build/ and
+# out/ in place of this one: a build beside the one in use, or a work tree's into the checkout that has
+# them. FFmpeg's source is kept in src/, so a rebuild does not fetch it again; our own changes go in patches/ffmpeg as numbered files and are
 # applied in order -- a new version is a changed number in versions.sh and those re-applied.
 #
 # **A patch added, changed or taken away is a rebuild**, on every machine, by itself, wherever this
@@ -41,7 +46,8 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/versions.sh"
-src=$here/src
+work=${SPATIAND_FFMPEG_WORK:-$here}
+src=$work/src
 patches=$here/patches/ffmpeg
 patched=$(cat "$patches"/*.patch | cksum | cut -d' ' -f1)
 if [ "${1:-}" = patches ]; then
@@ -142,18 +148,10 @@ if [ "${1:-}" = fetch ]; then
     exit 0
 fi
 platform=${1:?mac, android, linux, fetch or patches}
-out=$here/out/$platform
-# Which BoringSSL: its checkout's commit, and a checksum of whatever is changed in it and not
-# committed, so that the stamp names what was built and another one is a rebuild.
-top=$(git -C "$BORINGSSL_SRC" rev-parse --show-toplevel 2>/dev/null || true)
-if [ -z "$top" ] || [ "$top" != "$(cd "$BORINGSSL_SRC" && pwd -P)" ]; then
-    echo "no git checkout of BoringSSL at $BORINGSSL_SRC: SpatiMesh's Chromium tree has one, or SPATIAND_BORINGSSL names another (versions.sh)" >&2
-    exit 1
-fi
-boringssl=$(git -C "$BORINGSSL_SRC" rev-parse HEAD)
-[ -z "$(git -C "$BORINGSSL_SRC" status --porcelain --untracked-files=no)" ] ||
-    boringssl="$boringssl+$(git -C "$BORINGSSL_SRC" diff HEAD | cksum | cut -d' ' -f1)"
-stamp="ffmpeg $FFMPEG_VERSION boringssl $boringssl bzip2 $BZIP2_VERSION jxl $JXL_VERSION highway $HIGHWAY_VERSION brotli $BROTLI_VERSION dav1d $DAV1D_VERSION"
+out=$work/out/$platform
+# Which BoringSSL: the one the Rust programs' crates are of, which its own script holds the source to.
+read -r boringssl _ < "$here/../boringssl/rust/COMMIT"
+stamp="ffmpeg $FFMPEG_VERSION shared-boringssl $boringssl bzip2 $BZIP2_VERSION jxl $JXL_VERSION highway $HIGHWAY_VERSION brotli $BROTLI_VERSION dav1d $DAV1D_VERSION"
 # For Android, also the NDK it is built with (android/ndk.sh): another one is a rebuild.
 if [ "$platform" = android ]; then
     . "$here/../../android/ndk.sh"
@@ -181,9 +179,13 @@ fetch_bzip2
 fetch_jxl
 fetch_dav1d
 
+# The one shared BoringSSL first, before anything that is there is taken away: its script refuses a
+# source of another commit than the Rust programs' crates are of.
+SPATIAND_BORINGSSL_OUT=$work/build/boringssl-$platform sh "$here/../boringssl/build.sh" "$platform"
 rm -rf "$out"
 mkdir -p "$out"
-build=$here/build/$platform
+mv "$work/build/boringssl-$platform" "$out/boringssl"
+build=$work/build/$platform
 rm -rf "$build"
 mkdir -p "$build"
 
@@ -196,34 +198,19 @@ common="--prefix=$out --enable-shared --disable-static --disable-programs --disa
     --disable-debug --disable-indevs --disable-outdevs --enable-pic --disable-autodetect
     --enable-version3 --enable-openssl --enable-zlib"
 
-# BoringSSL as SpatiMesh's Chromium builds it, without C++ exceptions or RTTI; static, its code
-# position-independent, to go inside FFmpeg's shared libraries; its names hidden (BoringSSL's own
-# default). Its C++ then asks the C++ runtime only for operator delete and a throw of
-# out_of_range, which each platform below has its own C++ library give. Built in the build
-# folder; the tree it is read from is not written to.
-build_boringssl() { # [CMake arguments for the platform]
-    CXXFLAGS="-fno-exceptions -fno-rtti" cmake -S "$BORINGSSL_SRC" -B "$build/boringssl" \
-        $(command -v ninja >/dev/null && echo -GNinja) -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-        -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@"
-    cmake --build "$build/boringssl" --target ssl crypto -j "$jobs"
-}
-# What FFmpeg's configure asks pkg-config for as openssl: BoringSSL's folder first, where there
-# are its archives and nothing else, then the C++ runtime. (By their paths the archives come
-# before what needs them in configure's test, which then finds nothing in them.) Its version is
-# that of the OpenSSL whose API BoringSSL keeps (its OPENSSL_VERSION_NUMBER).
-openssl_pc() { # C++ runtime
-    mkdir -p "$build/pkgconfig"
-    cat > "$build/pkgconfig/openssl.pc" <<EOF
+# What FFmpeg's configure asks pkg-config for as openssl: the one shared BoringSSL. BORINGSSL_PREFIX is what has its headers call every function by the name it
+# has there. Its version is that of the OpenSSL whose API BoringSSL keeps (its OPENSSL_VERSION_NUMBER).
+mkdir -p "$build/pkgconfig"
+cat > "$build/pkgconfig/openssl.pc" <<EOF
 Name: openssl
-Description: BoringSSL $boringssl, SpatiMesh's
+Description: BoringSSL $boringssl, Spatiand's
 Version: 1.1.1
-Cflags: -I$BORINGSSL_SRC/include
-Libs: -L$build/boringssl -lssl -lcrypto $*
+Cflags: -I$out/boringssl/include -DBORINGSSL_PREFIX=spatiand
+Libs: -L$out/boringssl/lib -lspatiand_boringssl
 EOF
-}
 
 # bzip2's library alone, static and position-independent, its names hidden, to go inside
-# libavformat as BoringSSL does: its seven files, by the platform's own compiler. Where a system
+# libavformat: its seven files, by the platform's own compiler. Where a system
 # has a libbz2 of its own, FFmpeg's configure finds this one first by its folder.
 build_bzip2() { # compiler, archiver, [flags]
     cc=$1; ar=$2; shift 2
@@ -239,8 +226,8 @@ bzip2="--enable-bzlib --extra-cflags=-I$build/bzip2 --extra-ldflags=-L$build/bzi
 
 # libjxl's decoder (its jxl_dec: no encoder, and no colour management, which FFmpeg does not ask
 # of it) and its thread pool, with Highway and Brotli's decoder from the folders beside it, by
-# libjxl's own CMake: static, position-independent, every name hidden, to go inside libavcodec
-# as BoringSSL goes inside libavformat. Nothing of it is installed: FFmpeg's configure asks
+# libjxl's own CMake: static, position-independent, every name hidden, to go inside libavcodec.
+# Nothing of it is installed: FFmpeg's configure asks
 # pkg-config for libjxl and libjxl_threads, and is told of the archives where they were built,
 # then the C++ runtime (libjxl is C++ without exceptions or RTTI, of its own choice).
 build_jxl() { # C++ runtime, [CMake arguments for the platform]
@@ -298,9 +285,6 @@ case $platform in
 mac)
     min=14.0
     flags="-mmacosx-version-min=$min"
-    # BoringSSL for this Mac's processor and macOS 14 on; for its C++, the system's libc++.
-    build_boringssl -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DCMAKE_OSX_ARCHITECTURES="$(uname -m)"
-    openssl_pc -lc++
     build_bzip2 cc ar $flags
     build_jxl -lc++ -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DCMAKE_OSX_ARCHITECTURES="$(uname -m)"
     build_dav1d "$flags" -Dc_link_args="$flags"
@@ -315,12 +299,8 @@ android)
     HOST_TAG=$(case "$(uname -s)" in (Darwin) echo darwin-x86_64 ;; (*) echo linux-x86_64 ;; esac)
     TOOLS=$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin
     API=34
-    # BoringSSL by the NDK's own CMake toolchain, inside FFmpeg's own libraries as everything here
-    # is: an APK carries only files named lib*.so. For its C++, the NDK's static libc++, inside
-    # them too and hidden as BoringSSL is: Android has no libc++ for an app to share.
-    build_boringssl -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-        -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API
-    openssl_pc -lc++_static -lc++abi
+    # For libjxl's C++, the NDK's static libc++, inside FFmpeg's own libraries and hidden: Android has
+    # no libc++ for an app to share.
     build_bzip2 "$TOOLS/aarch64-linux-android$API-clang" "$TOOLS/llvm-ar"
     build_jxl "-lc++_static -lc++abi" -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$API
@@ -347,7 +327,7 @@ EOF
     ;;
 linux)
     # The system's libva and Opus (the voice sent to a host is Opus, and FFmpeg's own encoder is
-    # experimental), and its C++ runtime (libstdc++, libgcc_s) for BoringSSL's: each a library
+    # experimental), and its C++ runtime (libstdc++, libgcc_s) for libjxl's: each a library
     # every Linux the Deck or CI is has already. On deepmagpie, for SpatiMesh, built inside the
     # Ubuntu 22.04 root its Chromium is built in (third_party/chromium/build.sh), whose programs
     # load it while they build: one built on deepmagpie itself asks for its glibc, 2.43. On the
@@ -362,8 +342,6 @@ linux)
     # earlier builds (and a build as deck could not remove it), and to whose git the copy, made by
     # deck, is someone else's: hence safe.directory, or git refuses it and nothing is built
     # (found 2026-12-11).
-    build_boringssl
-    openssl_pc -lstdc++
     build_bzip2 "${CC:-cc}" ar
     build_jxl -lstdc++
     build_dav1d ""
@@ -378,11 +356,11 @@ linux)
 *) echo "no such platform: $platform" >&2; exit 1 ;;
 esac
 # Said loudly if it ever comes out otherwise: Spatiand does not ship a GPL FFmpeg; and its https
-# is the BoringSSL built here, where configure would take an OpenSSL of the system's, unasked,
+# is the BoringSSL of Spatiand's, where configure would take an OpenSSL of the system's, unasked,
 # if it did not find that one (it did so on deepmagpie, 2026-11-27, and said nothing).
 grep -q '^#define CONFIG_GPL 0' "$build/config.h" && grep -q '^#define CONFIG_NONFREE 0' "$build/config.h" \
     || { echo "FFmpeg was configured GPL or nonfree; refusing" >&2; exit 1; }
-grep -qF -- "-L$build/boringssl " "$build/ffbuild/config.mak" \
+grep -qF -- "-lspatiand_boringssl" "$build/ffbuild/config.mak" \
     || { echo "FFmpeg was configured with an OpenSSL of the system's, not the BoringSSL built here; refusing" >&2; exit 1; }
 grep -qF -- "-L$build/bzip2" "$build/ffbuild/config.mak" && grep -q '^#define CONFIG_BZLIB 1' "$build/config.h" \
     || { echo "FFmpeg was configured without the bzip2 built here; refusing" >&2; exit 1; }
@@ -398,15 +376,25 @@ grep -qF -- "-L$build/dav1d/src " "$build/ffbuild/config.mak" && grep -q '^#defi
     || { echo "FFmpeg was configured without the dav1d built here; refusing" >&2; exit 1; }
 make -C "$build" -j"$jobs"
 make -C "$build" install
-# And if a name of BoringSSL's is ever exported from FFmpeg's libraries, where it could meet
-# another TLS library's in a process.
+# And if it ever comes out with a BoringSSL of its own, or on another's: libavformat, and no other of
+# the seven, asks for the one shared file, and none asks for an OpenSSL or holds BoringSSL's own code
+# (its source files' names stay in it, stripped or not) or exports its names.
 case $platform in
-mac) exported() { nm -gU "$out"/lib/lib*.dylib; }; needed() { otool -L "$out"/lib/lib*.dylib; } ;;
-android) exported() { "$TOOLS/llvm-nm" -D --defined-only "$out"/lib/lib*.so; }
-    needed() { "$TOOLS/llvm-readelf" -d "$out"/lib/lib*.so | grep NEEDED; } ;;
-*) exported() { nm -D --defined-only "$out"/lib/lib*.so; }; needed() { readelf -d "$out"/lib/lib*.so | grep NEEDED; } ;;
+mac) exported() { nm -gU "$out"/lib/libav*.dylib "$out"/lib/libsw*.dylib; }; needed() { otool -L "$1"; } ;;
+android) exported() { "$TOOLS/llvm-nm" -D --defined-only "$out"/lib/libav*.so "$out"/lib/libsw*.so; }
+    needed() { "$TOOLS/llvm-readelf" -d "$1" | grep NEEDED; } ;;
+*) exported() { nm -D --defined-only "$out"/lib/libav*.so "$out"/lib/libsw*.so; }; needed() { readelf -d "$1" | grep NEEDED; } ;;
 esac
-if exported | grep -E ' _?(SSL|BIO|EVP|X509|PEM|ASN1|RAND|ERR|BN|EC|RSA|CRYPTO|OPENSSL|CBS|CBB)_|bssl'; then
+for lib in "$out"/lib/libav* "$out"/lib/libsw*; do
+    [ -f "$lib" ] || continue
+    asks=no; ! needed "$lib" | grep -q libspatiand_boringssl_ || asks=yes
+    case ${lib##*/} in (libavformat.*) should=yes ;; (*) should=no ;; esac
+    if [ $asks != $should ] || needed "$lib" | grep -E 'lib(ssl|crypto)\.' >&2 || grep -aq 'crypto/fipsmodule' "$lib"; then
+        echo "$lib is not on the one shared BoringSSL (asks for it: $asks), or holds one of its own; refusing" >&2
+        exit 1
+    fi
+done
+if exported | grep -E ' _?(SSL|BIO|EVP|X509|PEM|ASN1|RAND|ERR|BN|EC|RSA|CRYPTO|OPENSSL|CBS|CBB)_|bssl|spatiand_'; then
     echo "BoringSSL's names are exported from FFmpeg's libraries; refusing" >&2
     exit 1
 fi
@@ -417,12 +405,16 @@ if exported | grep -E ' _?(Jxl|Brotli|dav1d_|_Z[A-Za-z0-9_]*(3hwy|3jxl|5jpegxl))
     echo "libjxl's, Highway's, Brotli's or dav1d's names are exported from FFmpeg's libraries; refusing" >&2
     exit 1
 fi
-if needed | grep -iE 'jxl|brotli|hwy|highway|dav1d'; then
-    echo "FFmpeg's libraries ask for a libjxl, Brotli, Highway or dav1d beside them; refusing" >&2
-    exit 1
-fi
+for lib in "$out"/lib/libav* "$out"/lib/libsw*; do
+    if [ -f "$lib" ] && needed "$lib" | grep -iE 'jxl|brotli|hwy|highway|dav1d'; then
+        echo "$lib asks for a libjxl, Brotli, Highway or dav1d beside it; refusing" >&2
+        exit 1
+    fi
+done
+# BoringSSL's file beside them, by the name it is loaded by: whatever finds FFmpeg's libraries finds it.
+for file in "$out"/boringssl/lib/libspatiand_boringssl_*; do ln -s "../boringssl/lib/${file##*/}" "$out/lib/"; done
 mkdir -p "$out/share/boringssl"
-cp "$BORINGSSL_SRC/LICENSE" "$out/share/boringssl/LICENSE"
+cp "$out/boringssl/share/boringssl/LICENSE" "$out/share/boringssl/LICENSE"
 mkdir -p "$out/share/bzip2"
 cp "$src/bzip2-$BZIP2_VERSION/LICENSE" "$out/share/bzip2/LICENSE"
 mkdir -p "$out/share/libjxl" "$out/share/highway" "$out/share/brotli"

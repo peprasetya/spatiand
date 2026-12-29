@@ -145,6 +145,8 @@ build_android() {
     rm -rf "$staged"; mkdir -p "$staged/lib"
     cp -a "$ffmpeg/include" "$staged/"
     cp -a "$ffmpeg"/lib/libav*.so* "$ffmpeg"/lib/libsw*.so* "$staged/lib/"
+    # The one shared BoringSSL that libavformat asks for, itself and not the link to it.
+    cp -L "$ffmpeg"/lib/libspatiand_boringssl_*.so "$staged/lib/"
     # Android's libc at API 24, which Termux's changes are written for, and what Chromium takes from
     # a Linux system that Android has not got: xkbcommon, the compositor's own (android/xkbcommon,
     # whose shared library the APK carries), and the rest from android-libc/deps.sh, below.
@@ -315,6 +317,7 @@ build_mac() {
     rm -rf "$staged"; mkdir -p "$staged/lib"
     cp -a "$ffmpeg/include" "$staged/"
     cp -a "$ffmpeg"/lib/libav*.dylib "$ffmpeg"/lib/libsw*.dylib "$staged/lib/"
+    cp -L "$ffmpeg"/lib/libspatiand_boringssl_*.dylib "$staged/lib/"
     inside bash -s <<'EOF'
 set -e
 cd $CR/chromium/src
@@ -357,7 +360,7 @@ build() {
     # (SPATIAND_FFMPEG). Built on the host it needs the host's glibc (2.43 since 2026-11-13: acosf,
     # atan2f, log10f), and code_cache_generator, a program of Chromium's built and run inside the
     # root during the build, loads it and would not start. Its TLS is BoringSSL from this tree
-    # (third_party/ffmpeg/versions.sh), read only; a build with the same stamp is not done again.
+    # (third_party/boringssl), read only; a build with the same stamp is not done again.
     if [ -z "${SPATIAND_FFMPEG:-}" ]; then
         repo=$(cd "$here/../.." && pwd)
         boringssl=$work/chromium/src/third_party/boringssl/src
@@ -380,6 +383,8 @@ build() {
     rm -rf "$staged"; mkdir -p "$staged/lib"
     cp -a "$ffmpeg/include" "$staged/"
     cp -a "$ffmpeg"/lib/libav*.so* "$ffmpeg"/lib/libsw*.so* "$staged/lib/"
+    # The one shared BoringSSL that libavformat asks for, itself and not the link to it.
+    cp -L "$ffmpeg"/lib/libspatiand_boringssl_*.so "$staged/lib/"
     inside bash -s <<'EOF'
 set -e
 cd /cr/chromium/src

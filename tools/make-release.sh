@@ -20,6 +20,8 @@
 # dist/spatiand-<version>-steamdeck.tar.gz and its .sha256. What goes in besides this tree, each
 # from where the Deck's own build has it unless named:
 #
+#   SPATIAND_DIST, SPATIAND_TARGET  where the package is written (dist), and where it is built
+#                       (target/steamdeck)
 #   SPATIAND_VERSION    the version: today's date
 #   SPATIAND_COMMIT     the commit this is (git's, where this is a checkout)
 #   SPATIAND_FFMPEG     Spatiand's FFmpeg, `third_party/ffmpeg/build.sh linux`'s out/linux
@@ -37,10 +39,10 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 VERSION="${SPATIAND_VERSION:-$(date +%Y-%m-%d)}"
 NAME="spatiand-$VERSION-steamdeck"
-DIST="$REPO/dist"
+DIST="${SPATIAND_DIST:-$REPO/dist}"
 OUT="$DIST/$NAME"
 P="$OUT/spatiand"
-TARGET="$REPO/target/steamdeck"
+TARGET="${SPATIAND_TARGET:-$REPO/target/steamdeck}"
 
 die() { echo "!! $*" >&2; exit 1; }
 # The first of these folders that exists, else the first.
@@ -73,9 +75,10 @@ case "$FFMPEG_LICENCE" in
     *) die "FFmpeg at $FFMPEG says its licence is '$FFMPEG_LICENCE', not LGPL version 3 or later" ;;
 esac
 [ -f "$FFMPEG_SOURCE/COPYING.LGPLv3" ] || die "no FFmpeg source at $FFMPEG_SOURCE, for its licence; set SPATIAND_FFMPEG_SOURCE"
-# The BoringSSL inside FFmpeg's libraries: its licence, and the commit it was built from, come with them.
-[ -f "$FFMPEG/share/boringssl/LICENSE" ] || die "no BoringSSL licence in $FFMPEG/share/boringssl: an FFmpeg built before its https was BoringSSL's? third_party/ffmpeg/build.sh linux"
-BORINGSSL_REVISION=$(sed -n 's/.* boringssl \([^ ]*\).*/\1/p' "$FFMPEG/.version")
+# The shared BoringSSL that FFmpeg was built with, and the programs are built with too: its licence, and
+# the commit it was built from.
+[ -f "$FFMPEG/share/boringssl/LICENSE" ] && [ -d "$FFMPEG/boringssl" ] || die "no shared BoringSSL in $FFMPEG/boringssl: an FFmpeg built before it was shared? third_party/ffmpeg/build.sh linux"
+BORINGSSL_REVISION=$(sed -n 's/.* shared-boringssl \([^ ]*\).*/\1/p' "$FFMPEG/.version")
 [ -x "$CHROMIUM/spatimesh" ] && [ -f "$CHROMIUM/run.sh" ] || die "no SpatiMesh at $CHROMIUM: third_party/chromium/build.sh's package, or set SPATIAND_CHROMIUM"
 # Read, not run: the container has not the libraries a browser needs.
 grep -qaF "$CHROMIUM_VERSION" "$CHROMIUM/spatimesh" ||
@@ -138,22 +141,22 @@ if [ "${SPATIAND_STRIP:-1}" != 0 ]; then
     strip --strip-unneeded "$P/lib/spatimesh/spatimesh" "$P/lib/spatimesh/chrome_crashpad_handler"
 fi
 
-# FFmpeg's libraries that the programs and the browser load, and the ones those load in turn,
-# under the names they are loaded by.
-needed() { readelf -d "$@" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(lib\(av\|sw\)[^]]*\)\]/\1/p' | sort -u; }
+# FFmpeg's libraries that the programs and the browser load, with the one BoringSSL that they and the
+# programs load, and the ones those load in turn, under the names they are loaded by.
+needed() { readelf -d "$@" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(lib\(av\|sw\|spatiand_boringssl_\)[^]]*\)\]/\1/p' | sort -u; }
 want=$(needed "$P"/bin/* "$P/lib/spatimesh/spatimesh")
 while :; do
     for soname in $want; do
         [ -f "$P/lib/$soname" ] || cp -L "$FFMPEG/lib/$soname" "$P/lib/$soname" || die "no $soname in $FFMPEG/lib"
     done
-    more=$(needed "$P"/lib/lib*.so.*)
+    more=$(needed "$P"/lib/lib*.so*)
     [ -z "$(comm -13 <(echo "$want") <(echo "$more"))" ] && break
     want=$(sort -u <(echo "$want") <(echo "$more"))
 done
-chmod 755 "$P"/lib/lib*.so.*
+chmod 755 "$P"/lib/lib*.so*
 # The browser's own place for them (patch 0003's $ORIGIN/ffmpeg), pointing at the one copy.
 mkdir "$P/lib/spatimesh/ffmpeg"
-for l in "$P"/lib/lib*.so.*; do ln -s "../../$(basename "$l")" "$P/lib/spatimesh/ffmpeg/"; done
+for l in "$P"/lib/lib*.so*; do ln -s "../../$(basename "$l")" "$P/lib/spatimesh/ffmpeg/"; done
 # Chromium makes the name of its Qt shim at run time (libqt%d_shim.so, --qt-version), so no file has
 # either name whole: said here. (run.sh asks for Qt 6 alone since 2026-12-11; whether the Qt 5 one
 # is still to be carried is the owner's to say.)
@@ -215,8 +218,8 @@ FFmpeg $FFMPEG_VERSION -- spatiand/lib/libav*.so.*, libsw*.so.*
     third_party/ffmpeg/patches/ffmpeg (its TLS code on BoringSSL; two later changes of FFmpeg's own
     to its streaming playlists; its random bytes from the kernel, not from the TLS library), by third_party/ffmpeg/build.sh, configured as:
         $FFMPEG_CONFIGURATION
-    without --enable-gpl or --enable-nonfree; --enable-version3 because the BoringSSL built into
-    it is under the Apache licence, which is compatible with LGPL 3, not 2.1. Its zlib, Opus,
+    without --enable-gpl or --enable-nonfree; --enable-version3 because the BoringSSL it does https
+    with is under the Apache licence, which is compatible with LGPL 3, not 2.1. Its zlib, Opus,
     libva, libdrm and C++ runtime are SteamOS's own, not carried here.
 
 bzip2 $BZIP2_VERSION -- inside libavformat.so.*, for Matroska tracks packed with it
@@ -232,8 +235,10 @@ libjxl $JXL_VERSION, its decoder -- inside libavcodec.so.*, for JPEG XL pictures
 dav1d $DAV1D_VERSION -- inside libavcodec.so.*, for AV1 still pictures (AVIF); no film is played with it
     BSD 2-clause (licences/dav1d-LICENSE.txt). $DAV1D_URL
 
-BoringSSL -- inside FFmpeg's libavformat.so.*, for its https
-    Apache 2.0 (licences/BoringSSL-LICENSE.txt). SpatiMesh's own, built from commit
+BoringSSL -- spatiand/lib/libspatiand_boringssl_*.so, one file: the TLS and the cryptography of every
+Rust program in spatiand/bin, and FFmpeg's https
+    Apache 2.0 (licences/BoringSSL-LICENSE.txt). SpatiMesh's own source, built by
+    third_party/boringssl/build.sh, every name in it with a prefix, from commit
     $BORINGSSL_REVISION of its Chromium's third_party/boringssl/src: the revision that
     Chromium's DEPS names (https://boringssl.googlesource.com/boringssl), with SpatiMesh's patch
     to it (third_party/chromium/patches/sub/boringssl) committed on it.
@@ -263,7 +268,8 @@ The storage service -- spatiand/bin/spatiand-storage
 Rust crates compiled into Spatiand's programs -- spatiand/bin/*
     The crates below, each under the licence it declares (where it offers a choice, "OR", under
     any one of them), from crates.io as Cargo.lock pins them, with rsmpeg patched
-    (third_party/rsmpeg, MIT). Their licence texts: licences/rust-crates.txt.
+    (third_party/rsmpeg, MIT), and BoringSSL's own three, bssl-*, from its tree
+    (third_party/boringssl/rust). Their licence texts: licences/rust-crates.txt.
 
 Not carried, but used where SteamOS has them: libmysofa and its default.sofa (the room's spatial
 sound), PipeWire, Mesa, libinput, libseat, xkbcommon and the rest that ldd lists.
@@ -306,6 +312,10 @@ FFmpeg $FFMPEG_VERSION (spatiand/lib/libav*, libsw*)
     https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz with third_party/ffmpeg/patches,
     built by third_party/ffmpeg/build.sh linux (versions in third_party/ffmpeg/versions.sh), configured as:
         $FFMPEG_CONFIGURATION
+
+BoringSSL (spatiand/lib/libspatiand_boringssl_*)
+    https://boringssl.googlesource.com/boringssl with SpatiMesh's patch (THIRD-PARTY.txt says which
+    commit), built by third_party/boringssl/build.sh linux.
 
 SpatiMesh (spatiand/lib/spatimesh) -- GPL-3.0, so this is its corresponding source
     Chromium $CHROMIUM_VERSION: https://chromium.googlesource.com/chromium/src/+/refs/tags/$CHROMIUM_VERSION
@@ -352,5 +362,5 @@ compress=$(command -v pigz || command -v gzip)
 tar --owner=0 --group=0 --numeric-owner --sort=name -cf - "$NAME" | "$compress" -9 > "$NAME.tar.gz"
 sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
 echo
-echo "wrote dist/$NAME.tar.gz ($(du -h "$NAME.tar.gz" | cut -f1), unpacked $(du -sh "$NAME" | cut -f1))"
+echo "wrote $DIST/$NAME.tar.gz ($(du -h "$NAME.tar.gz" | cut -f1), unpacked $(du -sh "$NAME" | cut -f1))"
 cat "$NAME.tar.gz.sha256"

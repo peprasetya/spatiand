@@ -16,7 +16,7 @@
 # starts on nothing older. Built there it asks for 2.35.
 #
 # **What it carries, and what it asks the system for.** FFmpeg is Spatiand's own, the one every
-# platform has (lib/). The GPU's libraries -- libgbm, libva, libdrm -- with xkbcommon and Opus
+# platform has (lib/), and so is BoringSSL, one file that the host and FFmpeg both load. The GPU's libraries -- libgbm, libva, libdrm -- with xkbcommon and Opus
 # are the system's wherever it has them: a GPU's driver is loaded by the libva that came with
 # it. A machine with no GPU has none of them, and is still worth being a host (it keeps settings
 # in step), so the root's copies of each go in lib/fallback, one folder a library, and the
@@ -87,7 +87,9 @@ for encoder in hevc_vaapi scale_vaapi; do
         die "FFmpeg at $FFMPEG has no $encoder: the host could send no pictures"
 done
 [ -f "$FFMPEG_SOURCE/COPYING.LGPLv3" ] || die "no FFmpeg source at $FFMPEG_SOURCE for its licence text: set SPATIAND_FFMPEG_SOURCE"
-BORINGSSL_REVISION=$(sed -n 's/.* boringssl \([^ ]*\).*/\1/p' "$FFMPEG/.version")
+# The shared BoringSSL it was built with, which the host is built with too (rust/bssl-sys/build.rs).
+[ -d "$FFMPEG/boringssl" ] || die "no shared BoringSSL in $FFMPEG/boringssl: an FFmpeg built before it was shared? third_party/ffmpeg/build.sh linux in the root"
+BORINGSSL_REVISION=$(sed -n 's/.* shared-boringssl \([^ ]*\).*/\1/p' "$FFMPEG/.version")
 
 # A command inside the root: this tree and FFmpeg where they are here, this machine's Rust, and
 # nothing else of this machine's. Its home is a scratch folder on this machine's disk
@@ -138,20 +140,20 @@ install -m 755 crates/spatiand-host/dist/spatiand-host.sh "$P/spatiand-host.sh"
 install -m 644 crates/spatiand-host/dist/spatiand-host.service "$P/spatiand-host.service"
 install -m 755 tools/uninstall-host.sh "$P/uninstall.sh"
 
-# FFmpeg's libraries that the host loads, and the ones those load in turn, under the names they
-# are loaded by.
-needed() { readelf -d "$@" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(lib\(av\|sw\)[^]]*\)\]/\1/p' | sort -u; }
+# FFmpeg's libraries that the host loads, with the one BoringSSL that it and they load, and the ones
+# those load in turn, under the names they are loaded by.
+needed() { readelf -d "$@" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(lib\(av\|sw\|spatiand_boringssl_\)[^]]*\)\]/\1/p' | sort -u; }
 want=$(needed "$P"/bin/*)
 while :; do
     for soname in $want; do
         [ -f "$P/lib/$soname" ] || cp -L "$FFMPEG/lib/$soname" "$P/lib/$soname" || die "no $soname in $FFMPEG/lib"
     done
-    more=$(needed "$P"/lib/lib*.so.*)
+    more=$(needed "$P"/lib/lib*.so*)
     [ -z "$(comm -13 <(echo "$want") <(echo "$more"))" ] && break
     want=$(sort -u <(echo "$want") <(echo "$more"))
 done
-chmod 755 "$P"/lib/lib*.so.*
-ASKS=$( (echo "$ASKS"; objdump -T "$P"/lib/lib*.so.* | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//') | sort -uV | tail -1)
+chmod 755 "$P"/lib/lib*.so*
+ASKS=$( (echo "$ASKS"; objdump -T "$P"/lib/lib*.so* | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//') | sort -uV | tail -1)
 
 # Everything else the host loads, as the root's loader finds it, less glibc's own -- which is the
 # system's or nothing runs at all -- into lib/fallback/<name>/<name>, with the notice of the
@@ -209,11 +211,14 @@ platform, NOTICES.md.
 FFmpeg $FFMPEG_VERSION -- spatiand-host/lib/libav*.so.*, libsw*.so.*
     LGPL version 3 or later (licences/FFmpeg-COPYING.LGPLv3). Built without --enable-gpl and
     without --enable-nonfree; linked dynamically, so you may replace these files with your own
-    build of FFmpeg. Inside them, BoringSSL (Apache 2.0 and others: licences/BoringSSL-LICENSE.txt)
-    and, where licences/bzip2-LICENSE.txt is present, bzip2; where licences/libjxl-LICENSE.txt
+    build of FFmpeg. Inside them, where licences/bzip2-LICENSE.txt is present, bzip2; where licences/libjxl-LICENSE.txt
     is, libjxl's decoder (BSD 3-clause, with libjxl-PATENTS.txt) with Highway (BSD 3-clause:
     highway-LICENSE.txt) and Brotli's decoder (MIT: brotli-LICENSE.txt); where
     licences/dav1d-LICENSE.txt is, dav1d (BSD 2-clause).
+
+BoringSSL -- spatiand-host/lib/libspatiand_boringssl_*.so, one file: the TLS and the cryptography of the
+host's programs, and FFmpeg's https
+    Apache 2.0 (licences/BoringSSL-LICENSE.txt).
 
 Libraries of $ROOT_NAME -- spatiand-host/lib/fallback/
     Used only on a computer that has not got its own (spatiand-host.sh says how). Unchanged, as
@@ -224,8 +229,8 @@ $(sed 's/^/    /' "$TARGET/fallback.list")
 
 Rust crates in the programs: crate, version, licence
     Each under the licence it declares (where it offers a choice, "OR", under any one of them),
-    from crates.io as Cargo.lock pins them, with rsmpeg patched (third_party/rsmpeg, MIT). Their
-    licence texts: licences/rust-crates.txt.
+    from crates.io as Cargo.lock pins them, with rsmpeg patched (third_party/rsmpeg, MIT), and
+    BoringSSL's own three, bssl-*, from its tree (third_party/boringssl/rust). Their licence texts: licences/rust-crates.txt.
 
 $(cat "$TARGET/rust-crates.list")
 EOT
@@ -247,9 +252,13 @@ The programs (spatiand-host/bin: spatiand-host, spatiand-host-config, spatiand-h
 
 FFmpeg $FFMPEG_VERSION (spatiand-host/lib/libav*, libsw*)
     https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz with third_party/ffmpeg/patches,
-    built by third_party/ffmpeg/build.sh linux (versions in third_party/ffmpeg/versions.sh) on
-    BoringSSL $BORINGSSL_REVISION (https://boringssl.googlesource.com/boringssl), configured as:
+    built by third_party/ffmpeg/build.sh linux (versions in third_party/ffmpeg/versions.sh), configured as:
         $FFMPEG_CONFIGURATION
+
+BoringSSL (spatiand-host/lib/libspatiand_boringssl_*)
+    https://boringssl.googlesource.com/boringssl with SpatiMesh's patch to it
+    (third_party/chromium/patches/sub/boringssl), commit $BORINGSSL_REVISION,
+    built by third_party/boringssl/build.sh linux.
 
 The system's libraries carried for a computer without them (spatiand-host/lib/fallback)
     $ROOT_NAME's own files, unchanged: THIRD-PARTY.txt lists each with its package and version.

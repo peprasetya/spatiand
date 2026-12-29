@@ -42,8 +42,9 @@ DAV1D_URL=https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VERSION/dav1d
 MESON_VERSION=1.12.1
 MESON_SHA=ab0a6ca09f8ef70c564c8241fb5a23957886a0b53fb58412b5e07eaf07dba743
 MESON_URL=https://github.com/mesonbuild/meson/releases/download/$MESON_VERSION/meson-$MESON_VERSION.tar.gz
-# TLS for FFmpeg's own https (streaming playlists): BoringSSL. Its source is read from the checkout
-# that lies in the tree SpatiMesh is built from on deepmagpie, so that there is one TLS library's
+# TLS: BoringSSL, for FFmpeg's own https (streaming playlists) and, since 2026-12-29, for every Rust
+# program of Spatiand's: one shared file, which third_party/boringssl/build.sh makes. Its source is
+# read from the checkout that lies in the tree SpatiMesh is built from on deepmagpie, so that there is one TLS library's
 # source and not two; but FFmpeg does not follow what a Chromium pins (the owner, 2026-12-28,
 # below): it is built on the newest commit at hand, the same on every platform, and the build's
 # stamp names it. The checkout is deepmagpie's for Linux and the Beam Pro, a copy of it on the Mac,
@@ -51,8 +52,9 @@ MESON_URL=https://github.com/mesonbuild/meson/releases/download/$MESON_VERSION/m
 # deepmagpie's checkout, ~/spatiand-build/boringssl, made again at each month's build:
 #   git clone --depth 1 file://<deepmagpie's tree>/third_party/boringssl/src <copy>
 #   tar -C <copy> -cf - .git | ssh deck@steamdeck 'rm -rf ~/spatiand-build/boringssl && mkdir -p ~/spatiand-build/boringssl && tar -x -C ~/spatiand-build/boringssl && git -C ~/spatiand-build/boringssl checkout -f HEAD'
-# (the same commit, so the same stamp). Read only: the tree is never written to. Apache 2.0, as
-# OpenSSL 3 was: FFmpeg is LGPL version 3 (--enable-version3) with it.
+# (the same commit, so the same stamp). A new commit there is taken into this tree by one command,
+# third_party/boringssl/take-rust.sh: until then nothing is built from it, and it is said why. Read
+# only: the tree is never written to. Apache 2.0, as OpenSSL 3 was: FFmpeg is LGPL version 3 (--enable-version3) with it.
 # The owner, 2026-12-28: FFmpeg is independent of the Chromium SpatiMesh is on, and is built on
 # the newest BoringSSL at hand, the same commit on every platform. The Mac's tree may hold an
 # older one than deepmagpie's (it did that day: 3344f50b against a7477f17), so the Mac, like the

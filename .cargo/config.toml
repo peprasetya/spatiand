@@ -1,12 +1,15 @@
 # Where a Mac program finds the FFmpeg Spatiand carries (third_party/ffmpeg): beside it in the app
 # (Contents/Frameworks), or -- run from the build folder, as the tests and the snapshot room run
 # them -- in third_party/ffmpeg/out/mac, two or three folders up from target/<profile>[/deps].
-# Relative to the program, so the same on any checkout.
+# Relative to the program, so the same on any checkout. The one shared BoringSSL is found there too, by a
+# link beside FFmpeg's libraries (third_party/ffmpeg/build.sh).
 [target.'cfg(target_os = "macos")']
 rustflags = [
     "-C", "link-arg=-Wl,-rpath,@executable_path/../Frameworks",
     "-C", "link-arg=-Wl,-rpath,@executable_path/../../third_party/ffmpeg/out/mac/lib",
     "-C", "link-arg=-Wl,-rpath,@executable_path/../../../third_party/ffmpeg/out/mac/lib",
+    # The room run on its own (the snapshot room), from crates/spatiand-mac/target/<profile>.
+    "-C", "link-arg=-Wl,-rpath,@executable_path/../../../../third_party/ffmpeg/out/mac/lib",
     # Where this Cargo (1.100 on littleotter) puts a test: target/debug/build/<package>/<hash>/out,
     # six folders down. Without it no test of a program that links FFmpeg started on the Mac.
     "-C", "link-arg=-Wl,-rpath,@executable_path/../../../../../../third_party/ffmpeg/out/mac/lib",

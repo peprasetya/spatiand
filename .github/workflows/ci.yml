@@ -12,7 +12,9 @@
 # go with it, the room would be given what the host's settings window asks for
 # (tools/check-own-wayland.sh). Its release is made on deepmagpie (tools/make-host-release.sh).
 # It and the media crates bind the FFmpeg Spatiand ships (third_party/ffmpeg), which Ubuntu has
-# not got: the linux job builds it once (tools/ci-deps.sh ffmpeg) and keeps it. The Mac's ANGLE comes from
+# not got: the linux job builds it once (tools/ci-deps.sh ffmpeg) and keeps it. With it is built the one
+# shared BoringSSL that every Rust program loads (third_party/boringssl); the android and mac jobs, which
+# have no FFmpeg where their Rust is built, build that alone. The Mac's ANGLE comes from
 # an installed Electron app and is not in the repository, so the Mac job builds the app but does
 # not package or run it. SpatiMesh is Chromium (third_party/chromium, docs/spatimesh.md), built on
 # deepmagpie and the Mac mini, not here.
@@ -43,13 +45,13 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: third_party/ffmpeg/out/linux
-          key: ffmpeg-${{ hashFiles('third_party/ffmpeg/versions.sh', 'third_party/ffmpeg/build.sh', 'third_party/ffmpeg/patches/**', 'third_party/chromium/build.sh', 'third_party/chromium/patches/sub/boringssl/**') }}-ubuntu-24.04
+          key: ffmpeg-${{ hashFiles('third_party/ffmpeg/versions.sh', 'third_party/ffmpeg/build.sh', 'third_party/ffmpeg/patches/**', 'third_party/boringssl/build.sh', 'third_party/boringssl/rust/COMMIT', 'third_party/chromium/build.sh', 'third_party/chromium/patches/sub/boringssl/**') }}-ubuntu-24.04
       - run: tools/ci-deps.sh linux ffmpeg
       - if: steps.ffmpeg.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: third_party/ffmpeg/out/linux
-          key: ffmpeg-${{ hashFiles('third_party/ffmpeg/versions.sh', 'third_party/ffmpeg/build.sh', 'third_party/ffmpeg/patches/**', 'third_party/chromium/build.sh', 'third_party/chromium/patches/sub/boringssl/**') }}-ubuntu-24.04
+          key: ffmpeg-${{ hashFiles('third_party/ffmpeg/versions.sh', 'third_party/ffmpeg/build.sh', 'third_party/ffmpeg/patches/**', 'third_party/boringssl/build.sh', 'third_party/boringssl/rust/COMMIT', 'third_party/chromium/build.sh', 'third_party/chromium/patches/sub/boringssl/**') }}-ubuntu-24.04
       - uses: Swatinem/rust-cache@v2
       - run: . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null; cargo check --workspace --exclude spatiand-host --exclude spatiand-android --locked
       - run: . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null; cargo test --workspace --exclude spatiand-host --exclude spatiand-android --locked
@@ -62,12 +64,15 @@ jobs:
           . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null
           cargo test -p spatiand-host --locked
           cargo test -p spatiand-host-open --locked
+          # (The tests alone leave no program to look at.)
+          cargo build -p spatiand-host --locked
           sh tools/check-own-wayland.sh target/debug/spatiand-host
           cargo check -p spatiand-host-config --locked
           for script in tools/install-host.sh tools/uninstall-host.sh tools/get-spatiand-host.sh crates/spatiand-host/dist/spatiand-host.sh; do
             sh -n "$script"
           done
           bash -n tools/make-host-release.sh
+          for script in third_party/boringssl/build.sh third_party/boringssl/take-rust.sh; do sh -n "$script"; done
       # Dragging between windows, in the compositor drawing in software: SpatiShelf to SpatiShelf,
       # the button held from one window to the next; the dragged thing's card in the room.
       # Photographed after each step and the photographs checked. Onto SpatiMesh's tabs too where
@@ -96,6 +101,7 @@ jobs:
         run: |
           . ~/.spatiand-ci-env
           . "$HOME/.cargo/env" 2>/dev/null || true
+          third_party/boringssl/build.sh android
           cd android
           xkbcommon/build.sh
           cd ../crates/spatiand-android
@@ -136,6 +142,9 @@ jobs:
           workspaces: crates/spatiand-mac
       - name: libxkbcommon
         run: mac/xkbcommon/build.sh
+      # The one shared BoringSSL, which the Rust half and the app load: with the image's own CMake.
+      - name: BoringSSL
+        run: tools/ci-deps.sh boringssl && . ~/.spatiand-ci-env && third_party/boringssl/build.sh mac
       - name: The Rust half
         run: cd crates/spatiand-mac && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked
       - name: The app

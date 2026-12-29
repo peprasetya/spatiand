@@ -7,7 +7,8 @@ software below, each under its own licence. This file goes inside every build (o
 | What | Version | Licence | Where its source is |
 |---|---|---|---|
 | **FFmpeg** (libavcodec, libavformat, libavutil, libavfilter, libavdevice, libswscale, libswresample) | 9.1 | **LGPL 3.0 or later** (`COPYING.LGPLv3`) | https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz, built by `third_party/ffmpeg/build.sh` (its configure line is there) with the patches in `third_party/ffmpeg/patches/ffmpeg/` (its TLS code on BoringSSL; two changes of FFmpeg's own, newer than 9.1, to its streaming playlists; its random bytes from the kernel, not from the TLS library) |
-| **BoringSSL** (libssl, libcrypto), inside FFmpeg's libavformat, for its https | the revision SpatiMesh's Chromium pins; each build names the commit it was built from (`third_party/ffmpeg/out/<platform>/.version`) | Apache 2.0 (`BoringSSL-LICENSE.txt`) | https://boringssl.googlesource.com/boringssl at the `boringssl_revision` of that Chromium's `DEPS`, with SpatiMesh's own patch to it (`third_party/chromium/patches/sub/boringssl/`): the checkout in SpatiMesh's Chromium tree, built by `third_party/ffmpeg/build.sh` |
+| **BoringSSL** (libssl, libcrypto), as one shared library, `libspatiand_boringssl_<commit>`: the TLS and the cryptography of every Rust program of Spatiand's, and FFmpeg's https. Its names have a prefix (`BORINGSSL_PREFIX`), its code is unchanged | the revision SpatiMesh's Chromium pins, with SpatiMesh's own patch to it; the file's name and `third_party/boringssl/rust/COMMIT` say which commit | Apache 2.0 (`BoringSSL-LICENSE.txt`) | https://boringssl.googlesource.com/boringssl at the `boringssl_revision` of that Chromium's `DEPS`, with `third_party/chromium/patches/sub/boringssl/`: the checkout in SpatiMesh's Chromium tree, built by `third_party/boringssl/build.sh` |
+| BoringSSL's own Rust crates (bssl-sys, bssl-crypto, bssl-rustls-adapters), compiled into the programs | the same commit | Apache 2.0 | `third_party/boringssl/rust/` in Spatiand's repository, from that checkout's `rust/`; its README says what differs |
 | **bzip2** (libbz2), inside libavformat, for Matroska tracks packed with it | 1.0.8 | bzip2's own, BSD-like (`bzip2-LICENSE.txt`) | https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz, built by `third_party/ffmpeg/build.sh` |
 | **libjxl**, its decoder (libjxl_dec, libjxl_threads), inside libavcodec, for JPEG XL pictures | 0.13.0 | BSD 3-clause, with a patent grant (`libjxl-LICENSE.txt`, `libjxl-PATENTS.txt`) | https://github.com/libjxl/libjxl/archive/refs/tags/v0.13.0.tar.gz, built by `third_party/ffmpeg/build.sh` |
 | **Highway** (libhwy), inside libavcodec, libjxl's vector code | 1.2.0, the one libjxl 0.13.0 pins | Apache 2.0 or BSD 3-clause at one's choice: taken as BSD 3-clause (`highway-LICENSE.txt`) | https://github.com/google/highway/releases/download/1.2.0/highway-1.2.0.tar.gz, built by `third_party/ffmpeg/build.sh` |
@@ -24,7 +25,7 @@ software below, each under its own licence. This file goes inside every build (o
 **FFmpeg is LGPL, and linked dynamically**: the FFmpeg libraries in the app are ordinary shared
 libraries that can be replaced with a build of one's own of the same version. It is configured
 without `--enable-gpl` and without `--enable-nonfree`, and with `--enable-version3` because
-BoringSSL, built into its libraries, is under the Apache licence, which is compatible with LGPL 3,
+BoringSSL, which it does https with, is under the Apache licence, which is compatible with LGPL 3,
 not 2.1. The build refuses to finish if FFmpeg ever comes out GPL or non-free.
 
 ## The English word list (SCOWL)

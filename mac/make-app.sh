@@ -7,6 +7,14 @@ cd "$(dirname "$0")"
 xkbcommon/build.sh
 # The ANGLE a room run from this checkout loads (the snapshot room); the app's comes with SpatiMesh.
 ./fetch-angle.sh || echo "note: no ANGLE in vendor/angle; a room run from this checkout will find none"
+# The FFmpeg the app carries (third_party/ffmpeg: the same version on every platform, LGPL), and with it,
+# in its folder, the one shared BoringSSL (third_party/boringssl), which every Rust program is built with,
+# the room below among them, and loads.
+../third_party/ffmpeg/build.sh mac
+FFMPEG=$(cd ../third_party/ffmpeg/out/mac && pwd)
+export SPATIAND_BORINGSSL_OUT="$FFMPEG/boringssl"
+# bindgen, which makes the bindings to both, wants to be told where libclang is.
+export LIBCLANG_PATH="${LIBCLANG_PATH:-/Library/Developer/CommandLineTools/usr/lib}"
 (cd ../crates/spatiand-mac && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release)
 rm -f .build/release/Spatiand
 SPATIAND_CORE=release swift build -c release
@@ -20,17 +28,16 @@ mkdir -p "$app/Contents/MacOS"
 cp .build/release/Spatiand "$app/Contents/MacOS/Spatiand"
 # Spatiand's own applications, each a program beside the app's, which is where the launcher
 # looks for them (crates/spatiand/src/own.rs). SpatiReel, SpatiLoupe and SpatiShelf (and SpatiMesh,
-# below, through its framework) link **the FFmpeg the app carries** (third_party/ffmpeg: the same version on every platform,
-# LGPL), not one the Mac happens to have: it is in Contents/Frameworks, found by the programs'
-# own search path (.cargo/config.toml). bindgen wants to be told where libclang is. Each is built on its own, so that
-# one that does not build leaves the others.
-../third_party/ffmpeg/build.sh mac
-FFMPEG=$(cd ../third_party/ffmpeg/out/mac && pwd)
+# below, through its framework) link **the FFmpeg the app carries**, not one the Mac happens to have:
+# it is in Contents/Frameworks, found by the programs' own search path (.cargo/config.toml). Each is
+# built on its own, so that one that does not build leaves the others.
 mkdir -p "$app/Contents/Frameworks"
 for lib in "$FFMPEG"/lib/lib*.[0-9]*.dylib; do
   case "$lib" in *.*.*.*.dylib) continue ;; esac   # libavcodec.63.dylib, not libavcodec.63.1.102.dylib
   cp "$lib" "$app/Contents/Frameworks/"
 done
+# The one BoringSSL, by the name it is loaded by: the room's, the applications', FFmpeg's.
+cp "$FFMPEG"/boringssl/lib/libspatiand_boringssl_*.dylib "$app/Contents/Frameworks/"
 # And what the licences ask to go with them.
 mkdir -p "$app/Contents/Resources/licences"
 cp ../third_party/NOTICES.md "$app/Contents/Resources/licences/"
@@ -46,8 +53,7 @@ cp "$FFMPEG/share/dav1d/LICENSE" "$app/Contents/Resources/licences/dav1d-LICENSE
 cp Resources/hrtf/NOTICE.txt "$app/Contents/Resources/licences/mysofa-NOTICE.txt" 2>/dev/null || true
 OWN="spatireel spatiloupe spatiquill spatishelf spatipal spatikey spatiand-choose"
 for own in $OWN; do
-  if (cd .. && LIBCLANG_PATH="${LIBCLANG_PATH:-/Library/Developer/CommandLineTools/usr/lib}" \
-      FFMPEG_PKG_CONFIG_PATH="$FFMPEG/lib/pkgconfig" \
+  if (cd .. && FFMPEG_PKG_CONFIG_PATH="$FFMPEG/lib/pkgconfig" \
       MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p "$own"); then
     cp "../target/release/$own" "$app/Contents/MacOS/$own"
   else
@@ -142,7 +148,7 @@ if [ -n "$spatimesh" ]; then
   # (third_party/chromium/mac/ozbuild.sh says how). So: what its build left in Libraries for a
   # SpatiMesh run on its own is taken out, and a SpatiMesh that would not load the app's is refused.
   mesh="$app/Contents/Helpers/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current"
-  rm -f "$mesh"/Libraries/libav*.dylib "$mesh"/Libraries/libsw*.dylib
+  rm -f "$mesh"/Libraries/libav*.dylib "$mesh"/Libraries/libsw*.dylib "$mesh"/Libraries/libspatiand_boringssl_*.dylib
   otool -L "$mesh/SpatiMesh Framework" | grep -q '@rpath/libavcodec\.' || {
     echo "the SpatiMesh at $spatimesh has an FFmpeg of its own built in, not Spatiand's: build it with third_party/chromium/mac/ozbuild.sh" >&2
     exit 1

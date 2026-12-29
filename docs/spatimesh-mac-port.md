@@ -473,7 +473,10 @@ both.
 
 FFmpeg itself is independent of the Chromium SpatiMesh is on: built on the newest BoringSSL at
 hand, the same commit on the Deck, the phone and the Mac (`third_party/ffmpeg/versions.sh`; on the
-Mac a copy of deepmagpie's checkout in `~/Developer/spatiand-boringssl`).
+Mac a copy of deepmagpie's checkout in `~/Developer/spatiand-boringssl`). Since 2026-12-29 that is one
+shared library, `libspatiand_boringssl_<commit>.dylib` beside FFmpeg's in `Contents/Frameworks`, which
+the room and the applications load too; SpatiMesh loads it through libavformat, and does not meet
+it: its names have a prefix (`third_party/boringssl/build.sh`).
 
 **ANGLE: one, and SpatiMesh loads it.** The room, the applications and SpatiMesh draw with OpenGL ES
 through ANGLE on Metal, and since 2026-12-29 through the same two files, `libEGL.dylib` and

@@ -5,7 +5,9 @@
 # environment -- so they cannot drift apart.
 #
 #   tools/ci-deps.sh linux             the Deck's compositor and every crate that builds on Linux
-#   tools/ci-deps.sh ffmpeg            FFmpeg as Spatiand ships it (third_party/ffmpeg), which Ubuntu has not got
+#   tools/ci-deps.sh ffmpeg            FFmpeg as Spatiand ships it (third_party/ffmpeg), which Ubuntu has not got,
+#                                      and with it the one shared BoringSSL every program loads
+#   tools/ci-deps.sh boringssl         BoringSSL's source alone, for third_party/boringssl/build.sh: also on a Mac
 #   tools/ci-deps.sh android           the Beam Pro: Rust target, cargo-ndk, SDK, NDK
 #   tools/ci-deps.sh linux ffmpeg android     all of it
 #
@@ -51,10 +53,11 @@ linux() {
 
 android() {
     apt_update_once
-    # CMake for the BoringSSL and the libjxl that android/build.sh builds into FFmpeg for Android;
-    # ninja and python3 (3.10 or later) for the Meson that builds its dav1d.
+    # CMake for the shared BoringSSL, and the libjxl that android/build.sh builds into FFmpeg for Android;
+    # ninja and python3 (3.10 or later) for the Meson that builds its dav1d; libclang for the bindings
+    # to BoringSSL and FFmpeg.
     $SUDO apt-get install -y -qq --no-install-recommends \
-        build-essential pkg-config clang curl ca-certificates unzip git make cmake ninja-build python3 xz-utils openjdk-17-jdk-headless
+        build-essential pkg-config clang libclang-dev curl ca-certificates unzip git make cmake ninja-build python3 xz-utils openjdk-17-jdk-headless
     boringssl
     rust
     rustup target add aarch64-linux-android
@@ -84,13 +87,13 @@ export PATH=\"\$HOME/.cargo/bin:\$PATH\"
     echo "Android: . ~/.spatiand-ci-env first"
 }
 
-# BoringSSL, which FFmpeg's https is built with: SpatiMesh's own, read from the source of its
-# Chromium (third_party/ffmpeg/versions.sh). Where there is no Chromium tree, as here, the same
-# source: the revision named by the DEPS of the Chromium third_party/chromium/build.sh pins, with
-# SpatiMesh's own patch to it (third_party/chromium/patches/sub/boringssl) committed on it. Dated
-# as the patch is dated, so that every run makes the same commit, which FFmpeg's stamp names (and
-# a cached FFmpeg is still the one it asks for); for Chromium 157 that is the very commit of
-# deepmagpie's tree.
+# BoringSSL, one for the Rust programs and FFmpeg's https (third_party/boringssl): SpatiMesh's own, read from
+# the source of its Chromium (third_party/ffmpeg/versions.sh). Where there is no Chromium tree, as
+# here, the same source: the revision named by the DEPS of the Chromium third_party/chromium/build.sh
+# pins, with SpatiMesh's own patch to it (third_party/chromium/patches/sub/boringssl) committed on it.
+# That commit has another number than deepmagpie's tree has (it is dated otherwise), and the same files:
+# those are what third_party/boringssl/build.sh holds a source to (rust/COMMIT). Where it is not the
+# same source, a Chromium pinned anew without take-rust.sh, that script says so.
 boringssl() {
     [ -z "${BORINGSSL_FETCHED:-}" ] || return 0
     BORINGSSL_FETCHED=1
@@ -116,7 +119,8 @@ boringssl() {
 
 # FFmpeg: the version Spatiand ships everywhere (third_party/ffmpeg/versions.sh), built by the same
 # script that builds it for the Deck, into third_party/ffmpeg/out/linux -- which CI keeps between runs.
-# Its https is the BoringSSL above, built with CMake, inside it: no OpenSSL of the system's.
+# Its https is the BoringSSL above, built with CMake, the one shared file, in its folder and beside its
+# libraries: no OpenSSL of the system's. The Rust programs are built with that file and find it there.
 ffmpeg() {
     apt_update_once
     $SUDO apt-get install -y -qq --no-install-recommends build-essential pkg-config nasm curl xz-utils \
@@ -136,6 +140,7 @@ ENV_LINES=""
 for target in "$@"; do
     case "$target" in
         linux) linux ;;
+        boringssl) boringssl ;;
         ffmpeg) ffmpeg ;;
         android) android ;;
         *) echo "unknown target: $target" >&2; exit 1 ;;

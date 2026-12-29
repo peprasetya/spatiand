@@ -18,7 +18,8 @@
 //!
 //! And one that Spatiand built (third_party/ffmpeg) is linked only if it has this tree's patches
 //! (`src/stamp.rs`): each of them puts right something that ends a program or keeps it from
-//! working, and what is built here counts on them.
+//! working, and what is built here counts on them. And only if it loads the BoringSSL this tree's
+//! programs load.
 //!
 //! With neither variable set there is nothing to do: the system's FFmpeg, headers and libraries.
 
@@ -60,7 +61,8 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", ours.display());
 }
 
-/// Stops the build at an FFmpeg of Spatiand's in `folder` that has other patches than this tree's.
+/// Stops the build at an FFmpeg of Spatiand's in `folder` that has other patches than this tree's, or
+/// another BoringSSL.
 fn has_the_patches(folder: &Path) {
     let beside = folder.join("../.version");
     // Only where there is one: cargo runs this again at every build for a file that is not there.
@@ -74,8 +76,11 @@ fn has_the_patches(folder: &Path) {
     let said = Command::new("sh").arg(ffmpeg.join("build.sh")).arg("patches").output().expect("sh, for third_party/ffmpeg/build.sh patches");
     let patches = String::from_utf8_lossy(&said.stdout).trim().to_string();
     assert!(said.status.success() && !patches.is_empty(), "third_party/ffmpeg/build.sh patches: {}", String::from_utf8_lossy(&said.stderr));
+    let boringssl = ffmpeg.join("../boringssl/rust/COMMIT");
+    println!("cargo:rerun-if-changed={}", boringssl.display());
+    let boringssl = fs::read_to_string(&boringssl).expect("which BoringSSL this tree is on");
     let stamp = fs::read_to_string(&beside).ok();
-    if let Err(why) = stamp::fits(folder, stamp.as_deref(), &patches) {
+    if let Err(why) = stamp::fits(folder, stamp.as_deref(), &patches, boringssl.split_whitespace().next().unwrap_or("?")) {
         panic!("{why}");
     }
     // One of Spatiand's that came through that has them; one that is not Spatiand's has no stamp, and none.

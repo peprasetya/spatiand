@@ -24,12 +24,14 @@ echo "start $(date)"
 #   folder on its own (the rigs), which mac/make-app.sh takes out of the one it carries.
 # What is staged here is what it is compiled and linked against (third_party/ffmpeg, `build.sh mac`,
 # the same build as the app's); staged again whenever its stamp (.version) is another. Its https is
-# BoringSSL built inside its own libraries, which meets no other and need not be this tree's.
+# Spatiand's one shared BoringSSL (third_party/boringssl), a library beside FFmpeg's, every name in it with
+# a prefix: it does not meet the BoringSSL built into SpatiMesh, and need not be this tree's.
 F=${SPATIAND_FFMPEG:-$HOME/Developer/Spatiand/third_party/ffmpeg/out/mac}; S=third_party/spatiand_ffmpeg
 if [ -f "$F/.version" ] && { [ ! -f "$S/.version" ] || ! cmp -s "$F/.version" "$S/.version"; }; then
     rm -rf "$S"; mkdir -p "$S/lib"
     cp -a "$F/include" "$S/"
     cp -a "$F"/lib/libav*.dylib "$F"/lib/libsw*.dylib "$S/lib/"
+    cp -L "$F"/lib/libspatiand_boringssl_*.dylib "$S/lib/"   # which libavformat asks for: the file, not the link
     cp "$F/.version" "$S/.version"
     echo "staged FFmpeg: $(cat $S/.version)"
 fi
@@ -88,8 +90,8 @@ rc=$?
 V="out/mac-ozone/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current"
 L="$V/Libraries"
 if [ -d "$L" ]; then
-  rm -f "$L"/libav*.dylib "$L"/libsw*.dylib
-  for lib in third_party/spatiand_ffmpeg/lib/lib*.[0-9]*.dylib; do
+  rm -f "$L"/libav*.dylib "$L"/libsw*.dylib "$L"/libspatiand_boringssl_*.dylib
+  for lib in third_party/spatiand_ffmpeg/lib/lib*.[0-9]*.dylib third_party/spatiand_ffmpeg/lib/libspatiand_boringssl_*.dylib; do
     case "$lib" in *.*.*.*.dylib) continue ;; esac   # libavcodec.63.dylib, the name that is asked for
     ln -sfn "$PWD/$lib" "$L/$(basename "$lib")"
   done

@@ -6,7 +6,9 @@
 #
 # The Rust half is crates/spatiand-android, built with the rustup toolchain in ~/.cargo/bin
 # (Homebrew's rust has no Android targets). Java libraries come from libs/fetch.sh. The NDK for
-# every native piece is named once, in ndk.sh (SPATIAND_NDK to build with another).
+# every native piece is named once, in ndk.sh (SPATIAND_NDK to build with another). What is made --
+# the APK and what it is put together from -- is written here, or in the folder SPATIAND_ANDROID_OUT
+# names; Rust's in the tree's target, or in CARGO_TARGET_DIR.
 set -eu
 cd "$(dirname "$0")"
 # The SDK where Android Studio puts it: ~/Library/Android/sdk on a Mac, ~/Android/Sdk on Linux.
@@ -19,24 +21,31 @@ JAR=$SDK/platforms/android-37.2/android.jar
 NDK=$SPATIAND_NDK
 # The NDK's tools are in a folder named for the machine building: a Mac's or Linux's.
 HOST_TAG=$(case "$(uname -s)" in (Darwin) echo darwin-x86_64 ;; (*) echo linux-x86_64 ;; esac)
-OUT=build
+PLACE=${SPATIAND_ANDROID_OUT:-.}
+mkdir -p "$PLACE"
+OUT=${SPATIAND_ANDROID_OUT:+$SPATIAND_ANDROID_OUT/}build
+APK=$PLACE/spatiand.apk
+TARGET=${CARGO_TARGET_DIR:-$(cd .. && pwd)/target}
+
+# FFmpeg as Spatiand ships it on every platform (third_party/ffmpeg), built here once for Android with
+# MediaCodec in it; and in its folder the one shared BoringSSL (third_party/boringssl), which every
+# Rust program below is built with and loads.
+../third_party/ffmpeg/build.sh android
+FF=$(cd "${SPATIAND_FFMPEG_WORK:-../third_party/ffmpeg}/out/android" && pwd)
+export SPATIAND_BORINGSSL_OUT=$FF/boringssl
+[ "$(uname -s)" = Darwin ] && export LIBCLANG_PATH=${LIBCLANG_PATH:-/Library/Developer/CommandLineTools/usr/lib}
 
 # --- Rust ---
 # The compositor's keyboard needs libxkbcommon, which Android has not got: built here, once.
 xkbcommon/build.sh
 PATH=$HOME/.cargo/bin:$PATH ANDROID_NDK_HOME=$NDK \
     RUSTFLAGS="-L native=$(pwd)/xkbcommon/out" \
-    cargo ndk -t arm64-v8a -P 34 -o jniLibs build --release -p spatiand-android
+    cargo ndk -t arm64-v8a -P 34 -o "$PLACE/jniLibs" build --release -p spatiand-android
 
 # Spatiand's own applications (docs/spatiand-apps.md): programs of their own, carried in the
 # APK's library folder as lib<name>.so -- the only name Android extracts there -- and started
-# by the compositor (crates/spatiand/src/own.rs). Four decode with FFmpeg -- the one Spatiand
-# ships on every platform (third_party/ffmpeg), built here once for Android with MediaCodec in
-# it; SpatiLoupe's PDFs are shown by SpatiMesh's viewer, in SpatiLoupe's window; SpatiShelf
-# reaches remotes through the storage service, which is Go and built for Android from this Mac.
-../third_party/ffmpeg/build.sh android
-FF=$(cd ../third_party/ffmpeg/out/android && pwd)
-[ "$(uname -s)" = Darwin ] && export LIBCLANG_PATH=${LIBCLANG_PATH:-/Library/Developer/CommandLineTools/usr/lib}
+# by the compositor (crates/spatiand/src/own.rs). Four decode with FFmpeg; SpatiLoupe's PDFs are
+# shown by SpatiMesh's viewer, in SpatiLoupe's window; SpatiShelf reaches remotes through the storage service, which is Go and built for Android from this Mac.
 # bindgen's clang (FFmpeg's bindings) is told the API, as cargo-ndk's -P: since r30 the NDK's headers
 # refuse a target without one ("Unversioned target triples are not supported"), and cargo-ndk 4.1.2
 # gives bindgen only the sysroot, in BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android. bindgen reads
@@ -47,8 +56,8 @@ PATH=$HOME/.cargo/bin:$PATH ANDROID_NDK_HOME=$NDK \
     RUSTFLAGS="-L native=$(pwd)/xkbcommon/out -L native=$FF/lib -C link-arg=-lc++abi" \
     env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android34 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
     cargo ndk -t arm64-v8a -P 34 build --release -p spatireel -p spatiloupe -p spatiquill -p spatishelf -p spatipal -p spatikey -p spatiand-choose
-STORAGE=$(pwd)/$OUT-storage
-mkdir -p "$STORAGE"
+mkdir -p "$OUT-storage"
+STORAGE=$(cd "$OUT-storage" && pwd)
 # Go where these machines keep it, for a build started from a shell that has not read a profile.
 for d in "$HOME/Developer/go/bin" "$HOME/.local/go/bin" /usr/local/go/bin; do
     [ -x "$d/go" ] && PATH="$d:$PATH"
@@ -84,7 +93,7 @@ cp -R ../mac/icons $OUT/assets/icons
 . ../third_party/ffmpeg/versions.sh
 mkdir -p $OUT/assets/licences
 cp ../third_party/NOTICES.md $OUT/assets/licences/
-cp "../third_party/ffmpeg/src/ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv3" $OUT/assets/licences/
+cp "$FF/../../src/ffmpeg-$FFMPEG_VERSION/COPYING.LGPLv3" $OUT/assets/licences/
 cp "$FF/share/boringssl/LICENSE" $OUT/assets/licences/BoringSSL-LICENSE.txt
 cp "$FF/share/bzip2/LICENSE" $OUT/assets/licences/bzip2-LICENSE.txt
 cp "$FF/share/libjxl/LICENSE" $OUT/assets/licences/libjxl-LICENSE.txt
@@ -141,16 +150,18 @@ javac --release 17 -Xlint:-options -classpath "$JAR:$CLASSPATH" -d $OUT/classes 
 $BT/d8 --release --min-api 34 --lib $JAR --output $OUT/dex $(find $OUT/classes -name '*.class')
 
 # --- the APK ---
-cp jniLibs/arm64-v8a/libspatiand.so eglshim/out/libeglshim.so mysofa/out/libmysofa.so $OUT/apk/lib/arm64-v8a/
+cp "$PLACE/jniLibs/arm64-v8a/libspatiand.so" eglshim/out/libeglshim.so mysofa/out/libmysofa.so $OUT/apk/lib/arm64-v8a/
 for own in spatireel spatiloupe spatiquill spatishelf spatipal spatikey; do
-    cp ../target/aarch64-linux-android/release/$own $OUT/apk/lib/arm64-v8a/lib$own.so
+    cp "$TARGET/aarch64-linux-android/release/$own" $OUT/apk/lib/arm64-v8a/lib$own.so
 done
 # The file chooser SpatiMesh's Chromium asks (crates/spatiand-choose): not one of the launcher's.
-cp ../target/aarch64-linux-android/release/spatiand-choose $OUT/apk/lib/arm64-v8a/libspatiand-choose.so
+cp "$TARGET/aarch64-linux-android/release/spatiand-choose" $OUT/apk/lib/arm64-v8a/libspatiand-choose.so
 # Not libavdevice: nothing here loads it (rsmpeg links it, and the linker leaves it out).
 for lib in avcodec avfilter avformat avutil swresample swscale; do
     cp "$FF/lib/lib$lib.so" $OUT/apk/lib/arm64-v8a/
 done
+# The shared BoringSSL, by the one name it is loaded by.
+cp "$FF"/boringssl/lib/libspatiand_boringssl_*.so $OUT/apk/lib/arm64-v8a/
 [ -f "$STORAGE/libspatiand-storage.so" ] && cp "$STORAGE/libspatiand-storage.so" $OUT/apk/lib/arm64-v8a/
 if [ -f "$CR/spatimesh" ]; then
     cp "$CR/spatimesh" $OUT/apk/lib/arm64-v8a/libspatimesh_chromium.so
@@ -164,8 +175,8 @@ if [ -f "$CR/spatimesh" ]; then
 fi
 # One copy of every library, SpatiMesh on Spatiand's FFmpeg, and nothing that nobody loads. The two
 # named are loaded by Java (Native.java).
-READELF=$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf \
-    sh ../tools/check-carried-libraries.sh $OUT/apk/lib/arm64-v8a libspatiand.so libeglshim.so
+export READELF=$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf
+sh ../tools/check-carried-libraries.sh $OUT/apk/lib/arm64-v8a libspatiand.so libeglshim.so
 cp $OUT/dex/classes.dex $OUT/apk/
 (cd $OUT/apk && zip -qr ../base.apk classes.dex lib)
 $BT/zipalign -f -p 4 $OUT/base.apk $OUT/aligned.apk
@@ -185,14 +196,14 @@ if [ -n "${SPATIAND_RELEASE_KEY:-}" ]; then
     pass=${SPATIAND_RELEASE_KEY_PASS:-$(dirname "$SPATIAND_RELEASE_KEY")/.spatiand-release-pass}
     [ -f "$SPATIAND_RELEASE_KEY" ] && [ -f "$pass" ] || { echo "!! no release key at $SPATIAND_RELEASE_KEY (or its password at $pass)" >&2; exit 1; }
     $BT/apksigner sign --ks "$SPATIAND_RELEASE_KEY" --ks-pass "file:$pass" \
-        --out spatiand.apk $OUT/aligned.apk
-    $BT/apksigner verify spatiand.apk
+        --out "$APK" $OUT/aligned.apk
+    $BT/apksigner verify "$APK"
 else
     $BT/apksigner sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android \
-        --out spatiand.apk $OUT/aligned.apk 2>/dev/null
+        --out "$APK" $OUT/aligned.apk 2>/dev/null
 fi
-echo "built $(pwd)/spatiand.apk"
+echo "built $(cd "$PLACE" && pwd)/spatiand.apk"
 
 if [ "${1:-}" = install ]; then
-    adb ${ANDROID_SERIAL:+-s "$ANDROID_SERIAL"} install -r spatiand.apk
+    adb ${ANDROID_SERIAL:+-s "$ANDROID_SERIAL"} install -r "$APK"
 fi

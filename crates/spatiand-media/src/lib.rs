@@ -40,7 +40,7 @@ pub use sound::{SoundGroup, Stream};
 pub mod still;
 
 /// **Where the trusted certificates are, for FFmpeg's own https** (a streaming playlist, a film
-/// the app's own fetching left to FFmpeg). The BoringSSL inside Spatiand's FFmpeg looks only in
+/// the app's own fetching left to FFmpeg). The BoringSSL that Spatiand's FFmpeg is on looks only in
 /// /etc/ssl, which Android has not got (and the OpenSSL before it looked in its own build folder,
 /// and so trusted nobody: Apple's own test stream was refused, "certificate verify failed"). The
 /// system's list is named instead, unless one is set already; BoringSSL reads SSL_CERT_FILE too.

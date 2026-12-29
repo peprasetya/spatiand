@@ -119,15 +119,17 @@ if $running && $restart; then
     esac
 fi
 
-# What it would load, and -- where it runs from this install -- what it has loaded: FFmpeg from
-# the package's own lib/, or this install has not done what it is for.
-would="$(LD_TRACE_LOADED_OBJECTS=1 "$dest/bin/spatiand-host" 2>/dev/null | awk '$1 ~ /^libavcodec\.so/ {print $3}')"
-# The loader names it by the program's folder, bin/../lib: said plainly, to compare.
-[ -z "$would" ] || would="$(realpath -m "$would")"
-case "$would" in
-    "$dest"/lib/*) ;;
-    *) die "the installed host would load FFmpeg from '${would:-nowhere}', not from $dest/lib" ;;
-esac
+# What it would load, and -- where it runs from this install -- what it has loaded: FFmpeg, and the
+# one BoringSSL, from the package's own lib/, or this install has not done what it is for.
+for library in libavcodec.so libspatiand_boringssl_; do
+    would="$(LD_TRACE_LOADED_OBJECTS=1 "$dest/bin/spatiand-host" 2>/dev/null | awk -v is="$library" 'index($1, is) == 1 {print $3}')"
+    # The loader names it by the program's folder, bin/../lib: said plainly, to compare.
+    [ -z "$would" ] || would="$(realpath -m "$would")"
+    case "$would" in
+        "$dest"/lib/*) ;;
+        *) die "the installed host would load $library... from '${would:-nowhere}', not from $dest/lib" ;;
+    esac
+done
 pid=
 if command -v systemctl >/dev/null 2>&1; then
     # A host just started has not loaded everything at once; one that is not there at all is
