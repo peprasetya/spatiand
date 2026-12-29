@@ -66,6 +66,8 @@ SpatiandOS; that is far off and not a goal here.
 - Tabs, each its own process.
 - A tab can be dragged out into a new window, into another SpatiQuill window, or along the bar
   to reorder.
+- A program writes the clipboard only from the tab in use, and never reads it; a paste that a shell
+  would run as it arrives is asked about first ("2026-12-29" below).
 
 ### SpatiShelf — file manager
 - Works like Finder/Explorer, **with tabs, each its own process**.
@@ -771,7 +773,8 @@ runs `pbcopy`/`wl-copy`/`wl-paste`, and `SPATIQUILL_CLIPBOARD` is gone.
   flow control is off (`stty -ixon`); on the other screen Control-V is the program's. A literal
   Control-C with something selected is a second Control-C (the first copied and cleared it).
 * Pastes are bracketed when the program asked for it (`keys::paste_bytes`; Escapes taken out), and
-  bring the view down to the prompt. Whether something is selected is the tab's to say: Control-C
+  bring the view down to the prompt. (Where it did not, a paste with a line end is asked about
+  since 2026-12-29: below.) Whether something is selected is the tab's to say: Control-C
   goes to the tab as a key marked `copy_first`, and the tab copies or sends the key. Control, Shift
   or Command pressed on their own send nothing and no longer clear the selection (pressing Control
   for Control-C cleared what it was to copy).
@@ -905,7 +908,8 @@ left out are the other bytes the driver itself acts on **as it is set at that mo
 makes signals, stop and start while it does flow control, a Mac's second suspend -- or whatever
 `stty` has made them. Left in: every other control character (a form feed in a source file is
 pasted), and everything in a paste that is not bracketed, which is typing and always was. A dropped
-file's path goes the same way.
+file's path goes the same way. (Since 2026-12-29 a paste that is typing is asked about first where a
+line of it would run, and a control character in a dropped file's name is written out: below.)
 
 **Nothing in the background** (the owner, 2026-12-08: "I just do not like something run in
 background").
@@ -980,6 +984,81 @@ The window's 186 are its cursor's nineteen blinks, each a picture drawn and hand
 **Not tried:** the Mac and the Beam Pro (not built there; the Mac's one line of its own here is the
 second suspend character); the glasses; a mount that has really stopped answering; a shell outside
 the list (the rule is unit-tested); the pointer's fewer drawings counted in a room (read only).
+
+## 2026-12-29: SpatiQuill after a second hunt -- the clipboard from the tab in use, and a question before a paste that runs
+
+Two things the hunt left for the owner, and his word on both the same day ("Clipboard and multi line
+paste, i follow your suggestions"). One code for the Deck, the phone and the Mac.
+
+**The clipboard is written from the tab in use, and from no other.** Any program in a terminal can
+put a text on the clipboard with OSC 52 (tmux and vim copy so, over ssh as well), and one in a tab
+nobody was looking at could put its own text under the next paste. Now:
+
+- The tab decides (`tab.rs`, `InUse`), by what the window tells it of having the keys
+  (`ToTab::Focus`): **on show in the window that has the keys**. From any other the write is dropped,
+  and not kept for when the tab is in use again. The tab's log says so, with how many bytes and never
+  what -- the first after a tab was last in use, and no other until then: a program that writes them
+  without end would fill the disk with the log.
+- It is the keys that say. A menu or a question over the terminal changes nothing, nor does the
+  pointer (in the glasses it may be on another window while the keys are here). A tab being dragged is
+  the one on show in its window until it is in another; there it is in use when that window has the
+  keys.
+- What a person copies -- a selection with the keys or the menu -- is copied as before. What is on
+  the clipboard is told to no program, as before.
+- The window keeps what it told by the tab (`focus_news`), not by the window: the last tab of a
+  window moved to another took its window with it and was never told that it had not the keys.
+- Nothing new between a window and its tabs. While an update is under an open window (on a Mac, whose
+  new tabs are the program as it is on the disk) a new tab keeps the rule in an old window; an old tab
+  in a new window writes as it did.
+
+**A paste that would run is asked about.** A shell that asked for bracketed paste (bash, zsh, fish)
+takes a paste as text, whatever is in it, and nothing changes there. `sh` and Android's shell have not
+asked: to them it is typing, and every line that ends is run. There, before a text with a line end is
+pasted, the window asks: "Paste 3 lines? The program here takes them as typed, and a shell runs each
+as it arrives." -- **Cancel**, lit, and **Paste** (`ui::Confirm::careful`, as before closing with a
+program running: the arrows and Tab, Return, Escape, or a press on either).
+
+- **One line with its line end** runs at once as well, and is asked about. A text of one line without
+  one is typed as before: it is run by Return and nothing else.
+- By what is in front (`Screen::bracketed`), not by what it is: `cat`, or an editor that has not
+  asked, takes a paste as typing too, and is asked about alike. So is bash while a program that has
+  not asked runs in it.
+- **Something dropped** goes the same way. A file's name is quoted and its control characters are
+  written out, so it has no line end and is never asked about; a text dropped is a paste. Dropped
+  while another question is up, one that would ask is not taken.
+- Yes pastes what was asked about, though the clipboard may hold another text by then, into the tab
+  it was asked of. The question goes with its tab, if the shell ends or the tab moves away, and with
+  the closing of its window; nothing is pasted then.
+- Whether the program has asked comes with every screen the tab sends (a bit of the byte that says
+  what the mouse is for), so the window knows it before a key is pressed, however much is being
+  written: 9 ms after it was written while `yes` wrote on, in a test. What this leaves: a paste within
+  those few milliseconds of Return (the shell has just handed the terminal to a program) is taken as
+  the last screen had it. An old window reads nothing of the bit and asks nothing; a new window asks
+  of an old tab whatever runs there.
+
+**What the hunt itself cured** (first pass over all of `crates/spatiquill`, the same day; all
+but the last with a test):
+
+| What happened | Now |
+|---|---|
+| With the view scrolled up, a program scrolling a part of the screen (a build with its state in the first row) moved the view past the top of what is kept, and the tab ended with its shell | the view stays on the text read (`tab.rs`, `View`). *A workaround of alacritty_terminal 0.26's `Grid::scroll_up`; proper: `region.start == 0` asked there* |
+| Bells, titles and copies written without end were all kept waiting: 4.7 GB in three seconds of `tr '\0' '\a' </dev/zero` | one of each waits, and goes with the next screen (`Said`) |
+| A string that never ends, a link of thousands of letters, marks of no width piled on one letter, questions whose answers are never read: memory without end | a string is kept no longer than one that is meant and a link's address not at all (`sieve.rs`), 64 marks a letter, 64 KB of answers unread |
+| Control-D held a moment too long ended a tab's shell, then the next tab's, and SpatiQuill with the last | a key held goes on in the tab it was pressed in and in no other (`goes_on`) |
+| Control-C held with something selected copied, then interrupted the program | held it only copies; pressed again it is the interrupt |
+| A Control-C in the name of a dropped file broke off its quotes in `sh`, and what followed in the name could run | control characters in a name are written out (`$'\003'`, `quoted`) |
+| A shell started where nothing says the locale (an application a Mac starts) took a letter with an accent for two | `LC_CTYPE` says UTF-8 where nothing else does (`characters`) |
+| `$SHELL` missing from the disk: every tab ended as it began | `/bin/sh`, which says so first |
+| A copy ending where a wide character did not fit had the first character of the row above added | what is selected |
+| The log named the programs a question before closing was about | how many |
+
+**Tried on deepmagpie.** `tools/spatiquill-e2e.py` has two cases for the two rules, bash and `sh` in
+the test room with no network: `copies` (the tab in use, a tab behind another, the tab on show of a
+window behind another, each looked at again once in use) and `asks` (bash, `sh`; Return, Escape, Tab
+and Return, the pointer; one line with its end and one without; the window closed under the
+question). The pictures of the question at 1920 by 1080 were looked at. With the build of before,
+the writes of all tabs landed and every paste into `sh` ran at once. **Not tried:** the Deck, the phone (whose
+shell is the one this is for) and the Mac, type-checked only; the pads; the glasses.
 
 ## 2026-12-09: SpatiPal after a hunt -- a yes to what was shown, arguments that will not do, closes that are asked, and nothing on a timer
 
