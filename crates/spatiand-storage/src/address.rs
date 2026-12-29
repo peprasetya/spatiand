@@ -850,4 +850,75 @@ mod tests {
         assert!(said.starts_with("The server at 10.0.0.5:4455 could not be opened:"), "{said}");
         assert_eq!(scrub("nothing of the kind"), "nothing of the kind");
     }
+
+    /// A connection string read as rclone reads one (`fs/fspath`): the kind, its settings and
+    /// the path.
+    fn connection(text: &str) -> (String, Vec<(String, String)>, String) {
+        let mut chars = text.strip_prefix(':').unwrap().chars().peekable();
+        let mut kind = String::new();
+        while let Some(c) = chars.next_if(|c| !matches!(c, ',' | ':')) {
+            kind.push(c);
+        }
+        let mut settings = Vec::new();
+        while chars.next_if_eq(&',').is_some() {
+            let (mut key, mut value) = (String::new(), String::new());
+            while let Some(c) = chars.next_if(|c| *c != '=') {
+                key.push(c);
+            }
+            chars.next();
+            if let Some(quote) = chars.next_if(|c| matches!(c, '"' | '\'')) {
+                loop {
+                    let c = chars.next().expect("the quote's end");
+                    if c == quote && chars.next_if_eq(&quote).is_none() {
+                        break;
+                    }
+                    value.push(c);
+                }
+            } else {
+                while let Some(c) = chars.next_if(|c| !matches!(c, ',' | ':')) {
+                    value.push(c);
+                }
+            }
+            settings.push((key, value));
+        }
+        assert_eq!(chars.next(), Some(':'), "{text}");
+        (kind, settings, chars.collect())
+    }
+
+    /// Whatever the names, the password and the folders are made of: written with their odd
+    /// characters escaped they are read as they were, what is kept for rclone says the same, the
+    /// password is not in what is shown, and no folder leads up out of the share.
+    #[test]
+    fn an_address_is_read_as_it_was_meant() {
+        let mut at = 0x5eed_0a24u64;
+        let mut next = |below: usize| {
+            at ^= at << 13;
+            at ^= at >> 7;
+            at ^= at << 17;
+            (at >> 11) as usize % below
+        };
+        const ODD: &[&str] = &["a", "Q", "7", ":", " ", "%", "%41", "..", ".", "\\", "?", "#", "@", ",", "=", "\"", "'", "\u{e9}", "[", "]", ";", "/", "$"];
+        // (A folder's name has no / in it. Written %2F there it is one between two folders, and `..%2F` is
+        // then a way up that is not refused: hunt 24, described.)
+        let mut word = |most: usize, but: &str| -> String {
+            (0..1 + next(most)).map(|_| ODD[next(ODD.len())]).filter(|c| !but.contains(c)).collect()
+        };
+        for _ in 0..200_000 {
+            let (user, password) = (word(4, ";\\"), format!("{}ZZ", word(5, "")));
+            let folders: Vec<String> = (0..1 + word(2, "").len() % 3).map(|_| word(3, "/")).collect();
+            let text = format!("smb://{}:{}@nas/{}", escape(&user), escape(&password), folders.iter().map(|f| escape(f)).collect::<Vec<_>>().join("/"));
+            let Ok(a) = Address::parse(&text) else {
+                assert!(folders.iter().any(|f| f == "..") || folders.iter().all(|f| f.is_empty() || f == "."), "{text}");
+                continue;
+            };
+            assert!(!a.path.split('/').any(|p| p == ".." || p == "."), "{text} leads to {}", a.path);
+            assert_eq!((a.host.as_str(), a.password.as_deref()), ("nas", Some(password.as_str())), "{text}");
+            assert_eq!(a.user.as_deref().unwrap_or(""), user, "{text}");
+            assert!(!a.shown().contains("ZZ") && !format!("{a:?}").contains("ZZ"), "{text}");
+            let (kind, settings, path) = connection(&a.target(Some("b2Jz")));
+            let of = |key: &str| settings.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+            assert_eq!((kind.as_str(), of("host"), of("pass"), path.as_str()), ("smb", Some("nas"), Some("b2Jz"), a.path.as_str()), "{text}");
+            assert_eq!(of("user"), Some(if user.is_empty() { "guest" } else { &user }), "{text}");
+        }
+    }
 }

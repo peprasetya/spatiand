@@ -578,6 +578,156 @@ fn every_format_offered_can_be_had() {
     unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
 }
 
+/// A game's whole life with a room, many times over: its pictures are shown, for the head they
+/// were drawn for; a room that keeps them all costs it frames and not its loop; the window closed
+/// stops it; and nothing of it is left -- no image, no descriptor, no thread.
+#[test]
+fn a_game_comes_and_goes_and_leaves_nothing() {
+    let room = Room::open();
+    let instance = instance(0, VULKAN);
+    let Some(gpu) = Gpu::open(instance) else { return };
+    let held = |what: &str| std::fs::read_dir(format!("/proc/self/{what}")).unwrap().count();
+    let mut first = (0, 0);
+    for n in 0..30 {
+        room.head(0.1 * n as f32);
+        let session = gpu.session(instance);
+        let images = SESSIONS.get(session.into_raw()).unwrap().vk.as_ref().unwrap().alive.clone();
+        let game = Game::begin(instance, session, (320, 180));
+        room.manner.keeps_pictures.store(n % 2 == 1, std::sync::atomic::Ordering::Release);
+        let before = room.told.lock().unwrap().pictures.len();
+        if !game.shows() {
+            return;
+        }
+        for k in 1..8 {
+            room.head(0.1 * n as f32);
+            game.draw();
+            assert_eq!(game.frame().0, R::SUCCESS);
+            // Each as it is shown, but in a room that keeps them, where three are all there are.
+            let shown = if n % 2 == 1 { (k + 1).min(3) } else { k + 1 };
+            assert!(room.is_told(|told| told.pictures.len() == before + shown), "game {n}: not {shown} pictures shown");
+        }
+        {
+            let told = room.told.lock().unwrap();
+            assert_eq!(told.pictures.last(), Some(&(640, 180)));
+            let (token, [x, _, z, w]) = *told.frame_poses.last().unwrap();
+            assert!(token == 1 && x.abs() < 5 && z.abs() < 5 && w > 0, "{token} {x} {z} {w}");
+        }
+        states(instance);
+        room.manner.close.store(true, std::sync::atomic::Ordering::Release);
+        assert!(until(|| states(instance).last() == Some(&xr::SessionState::STOPPING)));
+        assert_eq!(images.load(std::sync::atomic::Ordering::SeqCst), 6);
+        unsafe {
+            assert_eq!(xr_call!(instance, EndSession(session)), R::SUCCESS);
+            assert_eq!(xr_call!(instance, DestroySession(session)), R::SUCCESS);
+        }
+        assert_eq!(images.load(std::sync::atomic::Ordering::SeqCst), 0);
+        std::thread::sleep(Duration::from_millis(50));
+        let now = (held("fd"), held("task"));
+        if n == 1 {
+            first = now;
+        }
+        assert!(n < 2 || (now.0 <= first.0 && now.1 <= first.1), "after {n} games: {now:?} descriptors and threads, {first:?} at first");
+    }
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}
+
+/// The calls of a frame loop in every order but the right one, by handles that were, are and never
+/// have been: refused or done, and the game goes on.
+#[test]
+fn calls_in_any_order_end_nothing() {
+    let room = Room::open();
+    let i = instance(1, VULKAN);
+    let Some(gpu) = Gpu::open(i) else { return };
+    room.head(0.0);
+    let mut at = 0x5eed_0b24u64;
+    let mut next = |below: usize| {
+        at ^= at << 13;
+        at ^= at >> 7;
+        at ^= at << 17;
+        (at >> 11) as usize % below
+    };
+    let set = action_set(i, "play");
+    let jump = action(i, set, "jump", xr::ActionType::BOOLEAN_INPUT);
+    let (mut sessions, mut chains, mut spaces) = (vec![gpu.session(i)], vec![xr::Swapchain::from_raw(7)], vec![xr::Space::from_raw(0)]);
+    let mut said = std::collections::BTreeMap::<String, usize>::new();
+    let now = || xr::Time::from_nanos(crate::time::now_ns());
+    for step in 0..4000 {
+        room.head(0.0);
+        let s = sessions[next(sessions.len())];
+        let c = chains[next(chains.len())];
+        let (a, b) = (spaces[next(spaces.len())], spaces[next(spaces.len())]);
+        let (name, result) = unsafe {
+            match next(24) {
+                0 if step % 20 == 0 => {
+                    sessions.push(gpu.session(i));
+                    ("session", R::SUCCESS)
+                }
+                1 if step % 7 == 0 => ("destroy session", xr_call!(i, DestroySession(s))),
+                2 => {
+                    let begin = xr::SessionBeginInfo { ty: xr::StructureType::SESSION_BEGIN_INFO, next: std::ptr::null(), primary_view_configuration_type: xr::ViewConfigurationType::PRIMARY_STEREO };
+                    ("begin session", xr_call!(i, BeginSession(s, &begin)))
+                }
+                3 if step % 5 == 0 => ("exit", xr_call!(i, RequestExitSession(s))),
+                4 => ("end session", xr_call!(i, EndSession(s))),
+                5 | 6 => {
+                    let info = swapchain_info(vk::Format::B8G8R8A8_UNORM, 64 + next(64) as u32, 64);
+                    let mut out = xr::Swapchain::from_raw(0);
+                    let r = xr_call!(i, CreateSwapchain(s, &info, &mut out));
+                    if r == R::SUCCESS {
+                        chains.push(out);
+                    }
+                    ("swapchain", r)
+                }
+                7 if step % 3 == 0 => ("destroy swapchain", xr_call!(i, DestroySwapchain(c))),
+                8 | 9 => ("acquire", xr_call!(i, AcquireSwapchainImage(c, std::ptr::null(), &mut 0))),
+                10 | 11 => ("wait image", xr_call!(i, WaitSwapchainImage(c, std::ptr::null()))),
+                12 | 13 => ("release", xr_call!(i, ReleaseSwapchainImage(c, std::ptr::null()))),
+                14 | 15 => ("wait", xr_call!(i, WaitFrame(s, std::ptr::null(), &mut std::mem::zeroed()))),
+                16 | 17 => ("begin", xr_call!(i, BeginFrame(s, std::ptr::null()))),
+                18 | 19 => {
+                    let mut quad: xr::CompositionLayerQuad = std::mem::zeroed();
+                    quad.ty = xr::StructureType::COMPOSITION_LAYER_QUAD;
+                    quad.space = a;
+                    quad.sub_image.swapchain = c;
+                    quad.sub_image.image_rect.extent = xr::Extent2Di { width: 1 + next(64) as i32, height: 64 };
+                    quad.pose = posef();
+                    quad.pose.position.z = -1.0;
+                    quad.size = xr::Extent2Df { width: next(3) as f32, height: 1.0 };
+                    let layers = [&quad as *const _ as *const xr::CompositionLayerBaseHeader; 2];
+                    let end = xr::FrameEndInfo {
+                        ty: xr::StructureType::FRAME_END_INFO,
+                        next: std::ptr::null(),
+                        display_time: now(),
+                        environment_blend_mode: xr::EnvironmentBlendMode::OPAQUE,
+                        layer_count: next(3) as u32,
+                        layers: layers.as_ptr(),
+                    };
+                    ("end", xr_call!(i, EndFrame(s, &end)))
+                }
+                20 => {
+                    let info = xr::ReferenceSpaceCreateInfo { ty: xr::StructureType::REFERENCE_SPACE_CREATE_INFO, next: std::ptr::null(), reference_space_type: xr::ReferenceSpaceType::STAGE, pose_in_reference_space: posef() };
+                    let mut out = xr::Space::from_raw(0);
+                    let r = xr_call!(i, CreateReferenceSpace(s, &info, &mut out));
+                    if r == R::SUCCESS {
+                        spaces.push(out);
+                    }
+                    ("space", r)
+                }
+                21 => ("locate", xr_call!(i, LocateSpace(a, b, now(), &mut std::mem::zeroed()))),
+                22 => ("sync", sync(i, s, &[set])),
+                _ => ("read", xr_call!(i, GetActionStateBoolean(s, &state_info(jump), &mut std::mem::zeroed()))),
+            }
+        };
+        *said.entry(format!("{name}: {result:?}")).or_default() += 1;
+        // (`xrEndFrame` fails so where this machine's Vulkan has no memory to show a room.)
+        assert!(result != R::ERROR_VALIDATION_FAILURE && (result != R::ERROR_RUNTIME_FAILURE || name == "end"), "{name}: {result:?}");
+    }
+    eprintln!("{said:#?}");
+    assert!(said.keys().any(|k| k == "end: SUCCESS") && said.keys().any(|k| k == "end: ERROR_HANDLE_INVALID"), "{said:?}");
+    unsafe { assert_eq!(xr_call!(i, DestroyInstance(i)), R::SUCCESS) };
+    assert!(SWAPCHAINS.all().iter().all(|c| !sessions.iter().any(|s| s.into_raw() == c.session)));
+}
+
 /// The same life of a game that draws with OpenGL: shown, and gone with its textures, which it
 /// left to go with its session.
 #[test]
