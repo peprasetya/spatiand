@@ -1537,7 +1537,7 @@ pub fn run(
                         // keep its hands off the controller itself.
                         env.extend(crate::controls::Controls::launch_environment());
                         let exec = crate::controls::without_steam_input(&app.exec);
-                        match spatiand_platform::launch(&exec, &runtime.state.socket_name, &env)
+                        match spatiand_platform::launch_named(Some(&app.name), &exec, &runtime.state.socket_name, &env)
                         {
                             Ok(pid) => {
                                 if let Some((slot, _)) = claim {
@@ -1572,7 +1572,7 @@ pub fn run(
                             env.extend(crate::xwayland::client_environment(x_display));
                             env.extend(crate::controls::Controls::launch_environment());
                         }
-                        match spatiand_platform::launch(&app.exec, &runtime.state.socket_name, &env) {
+                        match spatiand_platform::launch_named(Some(&app.name), &app.exec, &runtime.state.socket_name, &env) {
                             Ok(pid) => {
                                 if let Some((slot, _)) = claim {
                                     spatial_audio.launched(pid, slot);

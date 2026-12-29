@@ -349,7 +349,7 @@ pub fn run(
                     }
                     ShellEvent::Launch(app) => {
                         if let Err(e) =
-                            spatiand_platform::launch(&app.exec, &runtime.state.socket_name, &[])
+                            spatiand_platform::launch_named(Some(&app.name), &app.exec, &runtime.state.socket_name, &[])
                         {
                             log::warn!("could not launch {}: {e}", app.name);
                         }

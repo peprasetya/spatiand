@@ -23,18 +23,33 @@ use std::process::Child as Started;
 
 /// How soon after its start a program's failing end is one the buddy never saw begin.
 const AT_ONCE: Duration = Duration::from_secs(5);
-/// How long the room says that a program stopped as it started.
+/// How long the room says that a program stopped as it started, or did not start.
 const SAID_FOR: Duration = Duration::from_secs(12);
 
-/// The last program that stopped as it started, and when: [`ended_at_once`].
+/// What is said of the last program that stopped as it started, or did not start at all, and since
+/// when: [`ended_at_once`].
 static ENDED: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+fn say(what: String) {
+    *ENDED.lock().unwrap() = Some((what, Instant::now()));
+}
+
+/// What is said of a program that could not be started.
+fn did_not_start(known_as: &str, program: &str, why: &std::io::Error) -> String {
+    match why.kind() {
+        std::io::ErrorKind::NotFound => format!("{known_as} did not start:\n{program} is not there."),
+        std::io::ErrorKind::PermissionDenied => format!("{known_as} did not start:\n{program} may not be run."),
+        _ => format!("{known_as} did not start: {why}"),
+    }
+}
 
 /// Whether a program's end is to be told: it failed, and so soon that no window of its came.
 fn stopped_as_it_started(succeeded: bool, ran_for: Duration) -> bool {
     !succeeded && ran_for < AT_ONCE
 }
 
-/// What the room's card says of a program that stopped as it started, or nothing.
+/// What the room's card says of a program that stopped as it started, or that could not be started
+/// at all, or nothing.
 ///
 /// From the launcher such a program looks exactly like one that was never pressed: nothing
 /// comes, and the reason is a line in a log the buddy has no way to read with the glasses on.
@@ -43,14 +58,7 @@ fn stopped_as_it_started(succeeded: bool, ran_for: Duration) -> bool {
 pub fn ended_at_once() -> String {
     let mut ended = ENDED.lock().unwrap();
     match &*ended {
-        Some((name, at)) if at.elapsed() < SAID_FOR => {
-            // On Android the log is in the app's own files, which nobody can open.
-            if cfg!(target_os = "android") {
-                format!("{name} stopped as it started.")
-            } else {
-                format!("{name} stopped as it started. Why is in\n~/.local/share/spatiand-apps.log")
-            }
-        }
+        Some((what, at)) if at.elapsed() < SAID_FOR => what.clone(),
         Some(_) => {
             *ended = None;
             String::new()
@@ -371,8 +379,8 @@ pub fn launch(
     launch_named(None, exec, wayland_display, extra)
 }
 
-/// [`launch`], with the name the buddy knows the application by: what the room says stopped,
-/// where it stops as it starts ([`ended_at_once`]). Without one, the program's file name.
+/// [`launch`], with the name the buddy knows the application by: what the room says stopped or did
+/// not start, where that is what becomes of it ([`ended_at_once`]). Without one, the program's file name.
 pub fn launch_named(
     name: Option<&str>,
     exec: &str,
@@ -407,19 +415,22 @@ pub fn launch_named(
         command.env(key, value);
     }
     command.args(&args).env("WAYLAND_DISPLAY", wayland_display).env("XDG_SESSION_TYPE", "wayland");
-    let child = start(&mut command, log.as_ref()).map_err(|e| format!("could not start {program}: {e}"))?;
-
-    let pid = child.id();
-    prefer_as_oom_victim(pid);
-    log::info!("launched {program} (pid {pid})");
-    // After the OOM adjustment, not before: once reaped the pid is free to be reused, and the
-    // write would land on whatever took it.
     let known_as = name.map(str::to_string).unwrap_or_else(|| {
         std::path::Path::new(program)
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_else(|| program.clone())
     });
+    let child = start(&mut command, log.as_ref()).map_err(|e| {
+        say(did_not_start(&known_as, program, &e));
+        format!("could not start {program}: {e}")
+    })?;
+
+    let pid = child.id();
+    prefer_as_oom_victim(pid);
+    log::info!("launched {program} (pid {pid})");
+    // After the OOM adjustment, not before: once reaped the pid is free to be reused, and the
+    // write would land on whatever took it.
     reap_when_it_exits(child, program, known_as);
     Ok(pid)
 }
@@ -463,7 +474,9 @@ fn reap_when_it_exits(mut child: Started, program: &str, known_as: String) {
             Ok(status) => {
                 log::warn!("{name} (pid {pid}) exited: {status}");
                 if stopped_as_it_started(false, started.elapsed()) {
-                    *ENDED.lock().unwrap() = Some((known_as, Instant::now()));
+                    // On Android the log is in the app's own files, which nobody can open.
+                    let log = if cfg!(target_os = "android") { "" } else { " Why is in\n~/.local/share/spatiand-apps.log" };
+                    say(format!("{known_as} stopped as it started.{log}"));
                 }
             }
             Err(e) => log::warn!("could not wait for {name} (pid {pid}): {e}"),
@@ -535,6 +548,18 @@ mod tests {
             }
         }
         assert!(said.starts_with("Falsehood stopped as it started."), "{said:?}");
+    }
+
+    #[test]
+    fn the_room_says_of_a_program_that_is_not_there_that_it_did_not_start() {
+        // From the launcher it was as if nothing had been pressed. Again until it is the one said:
+        // the other tests here start programs that fail too.
+        let said = (0..50).map(|_| {
+            assert!(launch_named(Some("Old Game"), "/no/such/old-game --play", "wayland-none", &[]).is_err());
+            ended_at_once()
+        });
+        let said: Vec<String> = said.filter(|s| s.starts_with("Old Game")).collect();
+        assert_eq!(said.first().map(String::as_str), Some("Old Game did not start:\n/no/such/old-game is not there."));
     }
 
     fn flatpak_line(exec: &str, extra: &[(&str, &str)]) -> Vec<String> {
