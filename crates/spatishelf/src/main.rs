@@ -3882,6 +3882,18 @@ mod window_tests {
         let mut shelf = shelf(vec![vec![tab(1, "/a")]]);
         shelf.win.tabs[0].state = State::Ready;
         assert_eq!(shelf.next_wait(), None, "nothing due: no timeout at all");
+        // The tab's stand-in process (`cat`) says back what the tab asked of it at its start, a
+        // moment later: all of that is taken first. Where it came just before `hear` below, that
+        // was "something heard" -- one run of some dozens, and more of them on a busy machine.
+        let asked = proto::encode_to_tab(&ToTab::Go(Place::Local("/a".into()))).len();
+        let (mut said, began) = (0, Instant::now());
+        while said < asked {
+            assert!(began.elapsed() < Duration::from_secs(10), "the stand-in said {said} of {asked} bytes back");
+            match shelf.win.tabs[0].stdout.read(&mut [0u8; 4096]) {
+                Ok(n) => said += n,
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
         // Nothing heard from the tab: the window is not drawn again for it.
         shelf.win.dirty = false;
         shelf.hear();
