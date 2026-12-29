@@ -109,7 +109,8 @@ pub(super) const QUIET_AFTER: Duration = Duration::from_secs(3);
 const QUIET_CHECK: Duration = Duration::from_millis(250);
 
 /// What a remote window's title bar says: what the application calls it, and which computer
-/// it is on — a browser here and a browser there are otherwise indistinguishable.
+/// it is on — a browser here and a browser there are otherwise indistinguishable. Of a long title
+/// it is the title that is cut, not the computer's name after it.
 fn window_title(view: &Mutex<HostView>, app: &str, title: &str) -> String {
     let (host, name) = view
         .lock()
@@ -126,7 +127,10 @@ fn window_title(view: &Mutex<HostView>, app: &str, title: &str) -> String {
         title.trim().to_string()
     };
     match host {
-        Some(host) => format!("{what} — {host}"),
+        Some(host) => {
+            let host = format!(" — {host}");
+            client::cut(&what, client::STRING_MOST.saturating_sub(host.len())) + &host
+        }
         None => what,
     }
 }
@@ -1337,4 +1341,88 @@ fn as_the_host_expects(input: spatiand_stream::Input) -> spatiand_stream::Input 
         return spatiand_stream::Input::Key { code, pressed };
     }
     input
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::away_tests::{newest, own_client, own_turn, room};
+
+    fn said_by(name: &str) -> Mutex<HostView> {
+        Mutex::new(HostView { name: Some(name.into()), ..Default::default() })
+    }
+
+    /// The most the room's server is handed of anything a host calls something.
+    const MOST: usize = 1000;
+
+    /// A web page's title can be as long as the page likes, and a message to the room's server is
+    /// 4096 bytes: one that did not fit ended the client all of that host's windows are shown by.
+    #[test]
+    fn a_title_of_any_length_leaves_a_hosts_windows_where_they_are() {
+        let mut room = room();
+        let (mut client, mut queue) = own_client(&mut room);
+        let view = said_by("study");
+        let other = window_title(&view, "editor", "notes");
+        client.open(1, &super::super::app_id("study:1", "editor"), &other);
+        own_turn(&mut room, &mut client, &mut queue);
+        let first = newest(&room);
+        assert_eq!(room.state.title_of(&first).as_deref(), Some("notes \u{2014} study"));
+        // Characters of three bytes, of four, both off the beat of the bound, and of one byte.
+        let long = ["\u{8a9e}".repeat(1667), "\u{1f600}".repeat(1250), format!("a{}", "\u{8a9e}".repeat(1667)), format!("ab{}", "\u{1f600}".repeat(1250)), "x".repeat(5000)];
+        client.open(2, &super::super::app_id("study:1", "browser"), &window_title(&view, "browser", &long[0]));
+        own_turn(&mut room, &mut client, &mut queue);
+        let second = newest(&room);
+        // And each again as a window that is open is told of it, as a browser goes to another page.
+        for title in long.iter().chain(&long[..1]) {
+            client.retitle(2, &window_title(&view, "browser", title));
+            own_turn(&mut room, &mut client, &mut queue);
+            let shown = room.state.title_of(&second).expect("a title");
+            assert!(shown.len() <= MOST && shown.len() > MOST - 16, "{} bytes", shown.len());
+            let kept = shown.strip_suffix("\u{2026} \u{2014} study").expect("cut, and the host's name still there");
+            assert!(title.starts_with(kept));
+        }
+        client.retitle(2, &window_title(&view, "browser", "short"));
+        own_turn(&mut room, &mut client, &mut queue);
+        assert_eq!(room.state.title_of(&second).as_deref(), Some("short \u{2014} study"));
+        assert_eq!(room.state.space.elements().count(), 2, "both windows are there");
+        assert_eq!(room.state.title_of(&first).as_deref(), Some("notes \u{2014} study"));
+    }
+
+    #[test]
+    fn a_title_up_to_the_bound_is_whole_and_an_application_of_any_name_opens() {
+        let mut room = room();
+        let (mut client, mut queue) = own_client(&mut room);
+        client.open(1, "remote.study:1.editor", "");
+        own_turn(&mut room, &mut client, &mut queue);
+        let window = newest(&room);
+        for (length, whole) in [(0, true), (MOST - 1, true), (MOST, true), (MOST + 1, false)] {
+            let title = "x".repeat(length);
+            client.retitle(1, &title);
+            own_turn(&mut room, &mut client, &mut queue);
+            let shown = room.state.title_of(&window).unwrap_or_default();
+            assert_eq!(shown == title, whole, "{length} bytes");
+            assert!(shown.len() <= MOST);
+        }
+        client.open(2, &super::super::app_id("study:1", &"\u{8a9e}".repeat(1667)), "its window");
+        own_turn(&mut room, &mut client, &mut queue);
+        let second = newest(&room);
+        assert_eq!(room.state.title_of(&second).as_deref(), Some("its window"));
+        let id = room.state.app_id_of(&second).expect("its id");
+        assert!(id.starts_with("remote.study:1.\u{8a9e}") && id.len() <= MOST, "{} bytes", id.len());
+        assert_eq!(room.state.space.elements().count(), 2);
+    }
+
+    /// An X11 program may count the zero its title ends with, or have one within.
+    #[test]
+    fn a_title_with_a_zero_in_it_is_shown_without() {
+        let mut room = room();
+        let (mut client, mut queue) = own_client(&mut room);
+        client.open(1, "remote.study:1.ed\0itor", &window_title(&said_by("study"), "editor", "notes\0"));
+        own_turn(&mut room, &mut client, &mut queue);
+        let window = newest(&room);
+        assert_eq!(room.state.title_of(&window).as_deref(), Some("notes \u{2014} study"));
+        client.retitle(1, "one\0two");
+        own_turn(&mut room, &mut client, &mut queue);
+        assert_eq!(room.state.title_of(&window).as_deref(), Some("onetwo"));
+    }
 }

@@ -3757,7 +3757,7 @@ pub(crate) mod away_tests {
 
     /// The room's own client for a host's windows, the phone's and the Mac's
     /// (`crate::remote::client`), on a connection of the room's own, as `remote::session` makes it.
-    fn own_client(room: &mut Room) -> (crate::remote::client::Client, wayland_client::EventQueue<crate::remote::client::Client>) {
+    pub(crate) fn own_client(room: &mut Room) -> (crate::remote::client::Client, wayland_client::EventQueue<crate::remote::client::Client>) {
         let (server, stream) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
         room.display
             .handle()
@@ -3778,7 +3778,7 @@ pub(crate) mod away_tests {
     }
 
     /// What the room and its own client have to say to each other, a few times over.
-    fn own_turn(room: &mut Room, client: &mut crate::remote::client::Client, queue: &mut wayland_client::EventQueue<crate::remote::client::Client>) {
+    pub(crate) fn own_turn(room: &mut Room, client: &mut crate::remote::client::Client, queue: &mut wayland_client::EventQueue<crate::remote::client::Client>) {
         for _ in 0..4 {
             crate::remote::client::pump(client, queue).expect("the client's pump");
             room.display.dispatch_clients(&mut room.state).expect("the room's dispatch");

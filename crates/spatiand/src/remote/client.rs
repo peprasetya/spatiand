@@ -208,6 +208,54 @@ struct Placeholder {
     output: std::sync::Arc<spatiand_video::placeholder::Output>,
 }
 
+/// The most bytes of a title or of an application's name that go to the room's server: more than
+/// any bar shows.
+///
+/// A host's strings are as long as whatever runs there makes them -- a web page's title is the
+/// page's to choose -- and a Wayland message is 4096 bytes. One that does not fit is not sent short,
+/// it ends the connection, and with it every window of that host.
+pub(super) const STRING_MOST: usize = 1000;
+
+/// `said`, or as much of its beginning as fits in `most` bytes with an ellipsis after it, as the
+/// room's server can be handed it: ending between two characters as they are seen, and with no zero
+/// in it, which no Wayland string can carry (making the request of one ended the thread this is on;
+/// an X11 program may count the zero its title ends with).
+pub(super) fn cut(said: &str, most: usize) -> String {
+    let said: std::borrow::Cow<str> = if said.contains('\0') { said.replace('\0', "").into() } else { said.into() };
+    if said.len() <= most {
+        return said.into_owned();
+    }
+    const CUT: char = '\u{2026}';
+    let mut end = most.saturating_sub(CUT.len_utf8());
+    while !said.is_char_boundary(end) {
+        end -= 1;
+    }
+    // Not between a character and the accents, the joined ones or the skin tone after it. A few steps
+    // back at most: a pile of them longer than that is cut where it is.
+    let joined = |at: usize| said[at..].starts_with(joins) || said[..at].ends_with('\u{200d}');
+    let mut back = end;
+    for _ in 0..16 {
+        if !joined(back) {
+            end = back;
+            break;
+        }
+        let Some(before) = said[..back].chars().next_back() else { break };
+        back -= before.len_utf8();
+    }
+    format!("{}{CUT}", said[..end].trim_end())
+}
+
+/// Whether a character is drawn as part of the one before it: the common combining marks, the
+/// joiner, the variation selectors and the skin tones.
+fn joins(c: char) -> bool {
+    matches!(
+        c,
+        '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}'
+            | '\u{3099}' | '\u{309a}' | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}' | '\u{200d}'
+            | '\u{1f3fb}'..='\u{1f3ff}' | '\u{e0020}'..='\u{e01ef}'
+    )
+}
+
 /// Everything the client half owns.
 ///
 /// The event queue is deliberately **not** in here: dispatching hands the queue a mutable
@@ -366,8 +414,8 @@ impl Client {
         let toplevel = xdg.get_toplevel(&self.handle, id);
         // The application id is what the session keys a controller layout on, so a remote
         // application gets its own layout, per host. See `remote::app_id`.
-        toplevel.set_app_id(app_id.to_string());
-        toplevel.set_title(title.to_string());
+        toplevel.set_app_id(cut(app_id, STRING_MOST));
+        toplevel.set_title(cut(title, STRING_MOST));
         surface.commit();
         self.ids.insert(surface.clone(), id);
         self.windows.insert(
@@ -541,7 +589,7 @@ impl Client {
     /// A window's application renamed it — a browser moving to another page.
     pub fn retitle(&mut self, id: u32, title: &str) {
         if let Some(window) = self.windows.get(&id) {
-            window.toplevel.set_title(title.to_string());
+            window.toplevel.set_title(cut(title, STRING_MOST));
         }
     }
 
@@ -1490,7 +1538,30 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
 
 #[cfg(test)]
 mod tests {
-    use super::{held_modifiers, unpadded, Fitted, Part};
+    use super::{cut, held_modifiers, unpadded, Fitted, Part};
+
+    /// What is cut fits, is cut between two characters as they are seen, and says that it was.
+    #[test]
+    fn a_string_is_cut_between_two_characters() {
+        assert_eq!(cut("", 10), "");
+        assert_eq!(cut("0123456789", 10), "0123456789");
+        assert_eq!(cut("0123456789a", 10), "0123456\u{2026}");
+        assert_eq!(cut("01\0234\056789\0", 10), "0123456789", "what is left out is not counted");
+        // In the middle of a character of three bytes, or of four.
+        assert_eq!(cut("012345\u{8a9e}678", 10), "012345\u{2026}");
+        assert_eq!(cut("01234\u{1f600}678", 10), "01234\u{2026}");
+        // Not an e without its accent, a family without its child, nor a hand without its colour.
+        assert_eq!(cut("012345e\u{301}678", 10), "012345\u{2026}");
+        assert_eq!(cut("01\u{1f469}\u{200d}\u{1f467}678", 12), "01\u{2026}");
+        assert_eq!(cut("012\u{1f44b}\u{1f3fd}6789", 11), "012\u{2026}");
+        // No space before the ellipsis; and a pile of accents without an end is cut in it.
+        assert_eq!(cut("01234  789a", 10), "01234\u{2026}");
+        let piled = format!("e{}", "\u{301}".repeat(5000));
+        assert!(matches!(cut(&piled, 1000).len(), 990..=1000));
+        for most in 0..12 {
+            assert!(cut("0\u{8a9e}\u{1f600}\u{301}56789abc", most).len() <= most.max(3));
+        }
+    }
 
     /// A window with a card hung below it, as a Mac host says it: the window keeps its size,
     /// the card is beside it, and the pointer is told where it always was.
