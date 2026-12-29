@@ -1027,7 +1027,7 @@ impl Avatar {
             return;
         }
         let (own, read) = match &mut *chosen {
-            Chosen::Reading { own, rx, .. } => (*own, rx.try_recv().ok()),
+            Chosen::Reading { own, rx, .. } => (*own, came(rx)),
             Chosen::Read { own, result, .. } => (*own, result.take()),
             _ => return,
         };
@@ -1335,6 +1335,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_figure_whose_reading_broke_off_could_not_be_read() {
+        let (tx, rx) = std::sync::mpsc::channel::<Read>();
+        assert!(came(&rx).is_none(), "still being read");
+        tx.send(Err("no figure".into())).unwrap();
+        assert!(came(&rx).is_some_and(|r| r.is_err_and(|e| e == "no figure")));
+        // Its thread ended with nothing said: the room's own stands in, as for any that is not read.
+        drop(tx);
+        assert!(came(&rx).is_some_and(|r| r.is_err()));
+    }
+
+    #[test]
     fn a_body_with_no_animations_stands_at_ease() {
         // Its four arm parts read, each aimed down: none of the words is lost to a misreading.
         assert_eq!(super::AT_EASE.len(), 4);
@@ -1428,6 +1439,17 @@ enum Chosen {
 
 /// A figure, and what its arms are to be kept out of.
 type Read = Result<(crate::figure::Figure, spatiand_figure::clear::Clear), String>;
+
+/// What the thread that reads a figure has sent, if it has. One that ended with nothing said -- a
+/// file it could not bear, or that was never begun -- is one that could not be read: waited for,
+/// there was no figure, nor the room's own in its place.
+fn came(rx: &std::sync::mpsc::Receiver<Read>) -> Option<Read> {
+    match rx.try_recv() {
+        Ok(read) => Some(read),
+        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("reading it broke off".into())),
+    }
+}
 
 /// The room's own figure, in its log.
 const OWN: &str = "Spati";
