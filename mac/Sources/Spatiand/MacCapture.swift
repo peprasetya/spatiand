@@ -469,14 +469,49 @@ enum MacWindows {
     /// The windows worth offering: on screen and not Spatiand's own, and windows by
     /// `MacWindowRule`'s word -- ordinary ones, dialogs and tool panels, and macOS's questions,
     /// with the panels macOS puts up for Spatiand's own applications.
-    static func list() async -> [MacWindowInfo] {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return [] }
+    static func list() async -> [MacWindowInfo] { await listed().windows }
+
+    /// A question of macOS's that is on the Mac's screen and that no capture is given: see `listed`.
+    struct Unpictured: Equatable {
+        var id: CGWindowID
+        var bundle: String
+        var layer: Int
+        var size: CGSize
+    }
+
+    /// What the room says of such a question, as a notification is said: whose it is, then what
+    /// to do. Its own words are not known -- it is in no picture, and is not read.
+    static func words(for unpictured: Unpictured) -> String {
+        switch unpictured.bundle {
+        case "com.apple.LocalAuthentication.UIAgent", "com.apple.SecurityAgent":
+            return "macOS asks for Touch ID or your password\nIt keeps that question out of the room: answer it at the Mac"
+        default:
+            return "macOS asks something\nIt keeps that question out of the room: answer it at the Mac"
+        }
+    }
+
+    /// `list`, and with it **macOS's questions that are on the screen and in no capture**.
+    ///
+    /// The owner, 2026-12-29, of a sign-in that an application asked for while he was in the
+    /// glasses: "ask for mac touch id and the window never show in room, so I never know it
+    /// needed". The panel was there -- LocalAuthentication's, 260x221 at the screen saver's level,
+    /// which `MacWindowRule` takes -- and the room's log had no word of it, nor did the Mac's whole
+    /// screen shown in the room have it in its picture: ScreenCaptureKit had not given it. So
+    /// CoreGraphics' own list of what is on the screen, which names it, is read beside
+    /// ScreenCaptureKit's. A question in the first and not judged from the second is either given
+    /// without its program, and is then shown as any question is; or not given at all, and then it
+    /// can only be told of in words (`Unpictured`). Which of the two is said in the room's log.
+    static func listed() async -> (windows: [MacWindowInfo], unpictured: [Unpictured]) {
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return ([], []) }
         let mine = ProcessInfo.processInfo.processIdentifier
         // A test that closes and kills what it is shown is shown only its own application.
         let only = ProcessInfo.processInfo.environment["SPATIAND_TEST_ONLY_BUNDLE"]
-        let alpha = Dictionary(onScreen().map { ($0.id, $0.alpha) }, uniquingKeysWith: { first, _ in first })
-        return content.windows.compactMap { w in
+        let there = onScreen()
+        let alpha = Dictionary(there.map { ($0.id, $0.alpha) }, uniquingKeysWith: { first, _ in first })
+        var judged: Set<CGWindowID> = []
+        var windows: [MacWindowInfo] = content.windows.compactMap { w in
             guard let app = w.owningApplication, app.processID != mine, !app.applicationName.isEmpty, w.isOnScreen else { return nil }
+            judged.insert(w.windowID)
             if let only, app.bundleIdentifier != only { return nil }
             var info = MacWindowInfo(windowID: w.windowID, pid: app.processID, bundle: app.bundleIdentifier, app: app.applicationName,
                                      title: w.title ?? "", frame: w.frame, layer: w.windowLayer)
@@ -493,7 +528,28 @@ enum MacWindows {
             case .hung, .no: return nil
             }
         }
-        .sorted { ($0.app, $0.title) < ($1.app, $1.title) }
+        var unpictured: [Unpictured] = []
+        if only == nil {
+            let given = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+            var bundles: [pid_t: String] = [:]
+            // (Only what is above the ordinary windows and no higher than a question is put: the
+            // menu bar's extras are among them, a dozen or two, and each program is asked for once.)
+            for w in there where w.layer > 0 && w.layer <= MacWindowRule.screenSaver && w.pid != mine && w.alpha >= 0.01 && !judged.contains(w.id) {
+                if bundles[w.pid] == nil { bundles[w.pid] = NSRunningApplication(processIdentifier: w.pid)?.bundleIdentifier ?? "" }
+                let bundle = bundles[w.pid] ?? ""
+                guard isPrompt(bundle: bundle, layer: w.layer),
+                      case .asks = MacWindowRule.place(.init(layer: w.layer, size: w.frame.size, alpha: w.alpha, asker: true, own: false,
+                                                             textInput: false, coversScreen: coversScreen(w.frame))) else { continue }
+                if let window = given[w.id] {
+                    var info = MacWindowInfo(windowID: w.id, pid: w.pid, bundle: bundle, app: "macOS asks", title: window.title ?? "", frame: window.frame, layer: w.layer)
+                    info.prompt = true
+                    windows.append(info)
+                } else {
+                    unpictured.append(Unpictured(id: w.id, bundle: bundle, layer: w.layer, size: w.frame.size))
+                }
+            }
+        }
+        return (windows.sorted { ($0.app, $0.title) < ($1.app, $1.title) }, unpictured)
     }
 }
 

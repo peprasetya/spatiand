@@ -85,6 +85,8 @@ final class RoomWindows {
     private var seen: Set<CGWindowID> = []
     /// Windows that are not windows in their own right, so as not to ask about them again.
     private var passedOver: Set<CGWindowID> = []
+    /// macOS's questions that no capture is given, told of in words now (`rescan`).
+    private var unpictured: [CGWindowID] = []
     /// Windows whose kind could not be told yet, and when they were first seen: asked again
     /// each scan for a few seconds before being passed over.
     /// Whether it was a window opened while the room was going is kept with it: by the time
@@ -422,8 +424,21 @@ final class RoomWindows {
             // (`SPATIAND_TEST_NO_MAC_WINDOWS`: a test's room that is to have none of this Mac's
             // own -- the window it looks at comes to it from this Mac's host.)
             let none = ProcessInfo.processInfo.environment["SPATIAND_TEST_NO_MAC_WINDOWS"] != nil
-            let all = none ? [] : await MacWindows.list() + MacScreens.list(excluding: glasses)
+            let listed: (windows: [MacWindowInfo], unpictured: [MacWindows.Unpictured]) = none ? ([], []) : await MacWindows.listed()
+            let all = none ? [] : listed.windows + MacScreens.list(excluding: glasses)
             queue.async { [self] in
+                // **A question of macOS's that no capture is given is told of in words**, under the
+                // clock, for as long as it is on the Mac's screen (`MacWindows.listed`): it waits on
+                // an answer, and without them nobody in the glasses knows it is there.
+                let asks = listed.unpictured
+                if asks.map(\.id) != unpictured {
+                    for ask in asks where !unpictured.contains(ask.id) {
+                        print("windows: macOS asks something (\(ask.id)) that it gives to no capture: \(ask.bundle), \(Int(ask.size.width))x\(Int(ask.size.height)) at level \(ask.layer). Said in words under the clock")
+                    }
+                    if asks.isEmpty { print("windows: the question that no capture was given has gone") }
+                    unpictured = asks.map(\.id)
+                    Notices.shared.asks(asks.first.map(MacWindows.words(for:)) ?? "")
+                }
                 var broughtThisScan = 0
                 for found in all where !entries.values.contains(where: { $0.info.windowID == found.windowID }) && !passedOver.contains(found.windowID) {
                     // (Moved only if the room's pointer could not reach it: not one that is
@@ -882,6 +897,8 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
             seen.removeAll()
             passedOver.removeAll()
             untold.removeAll()
+            // (Said again by the room's next look, if it still waits: `Notices` has let go of it.)
+            unpictured.removeAll()
             // **And everything said of them.** Left as it was, the pointer was "inside a Mac
             // window" for good once the glasses came back (no window was left to say it had
             // gone: scrolls and pinches went to macOS, not the room), and a screen was "on show"

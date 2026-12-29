@@ -84,7 +84,8 @@ final class Notices {
     func stop(for reader: Reader) {
         readers.remove(reader)
         // The room's card goes with the room's reading, whoever else still reads.
-        if reader == .room { queue.async { [self] in if cardShown { sp_notice("") }; cardShown = false } }
+        // (What waited is forgotten with it: the room's next look at the windows says it again.)
+        if reader == .room { queue.async { [self] in if cardShown || !waiting.isEmpty { sp_notice("") }; cardShown = false; waiting = "" } }
         guard readers.isEmpty else { return }
         if let heard { WindowEvents.shared.cancel(heard) }
         heard = nil
@@ -172,14 +173,33 @@ final class Notices {
     private var seen: Set<String> = []
     private var since = Date.distantPast
 
-    /// Whether the room's card has words on it now (`sp_notice`).
+    /// Whether the room's card has a notification's words on it now (`sp_notice`).
     private var cardShown = false
+
+    /// **A question of macOS's that nothing can show** (`MacWindows.listed`): its words are on the
+    /// card for as long as it is on the Mac's screen -- not for a glance, as a notification's are,
+    /// and whether or not this Mac's notifications are shown: it waits on the person. A
+    /// notification that comes meanwhile has its glance, and these are back when that is over.
+    private var waiting = ""
+
+    func asks(_ words: String) {
+        queue.async { [self] in
+            guard words != waiting else { return }
+            waiting = words
+            if !cardShown { sp_notice(words) }
+        }
+    }
+
+    /// A notification's words off the card: what waits, if something does, is on it again.
+    private func cardCleared() {
+        if cardShown { sp_notice(waiting) }
+        cardShown = false
+    }
 
     private func look(on: Bool, room: Bool) {
         guard on else {
             // Turned off while one was on show: it goes, from the card and from the session.
-            if cardShown { sp_notice("") }
-            cardShown = false
+            cardCleared()
             if !shown.isEmpty { DispatchQueue.main.async { [self] in onShown?("") } }
             shown = ""
             banner = nil
@@ -211,8 +231,7 @@ final class Notices {
             // A glance's worth: the banner itself may stay on the Mac's screen much longer.
             shown = ""
             banner = nil
-            if cardShown { sp_notice("") }
-            cardShown = false
+            cardCleared()
             DispatchQueue.main.async { [self] in onShown?("") }
         }
     }
