@@ -17,7 +17,7 @@ use glam::{Mat4, Quat, Vec3};
 use spatiand_voice::figure::Body;
 use spatiand_voice::motion::Motion;
 
-use crate::figure::{Channel, Clip, Interpolation, Skeleton, Track};
+use crate::figure::{turn_of, Channel, Clip, Interpolation, Skeleton, Track};
 
 /// A figure's node onto one of the motion's joints: `from`/`to` say which way the motion's bone
 /// points at rest (from joint to joint), `start`/`end` the figure's (from node to node). Only a
@@ -85,10 +85,6 @@ fn parts(body: &Body, m: &Motion) -> Option<Vec<Part>> {
     Some(out)
 }
 
-fn rotation(m: Mat4) -> Quat {
-    m.to_scale_rotation_translation().1.normalize()
-}
-
 fn at(m: Mat4) -> Vec3 {
     m.w_axis.truncate()
 }
@@ -138,7 +134,7 @@ pub fn clip(skeleton: &Skeleton, m: &Motion, name: &str) -> Option<Clip> {
         for p in parts {
             let (fd, sd) = (fig_dir(p.start, p.end), smpl_dir(p.from, p.to));
             let to_t = if !p.limb || fd == Vec3::ZERO || sd == Vec3::ZERO { Quat::IDENTITY } else { Quat::from_rotation_arc(fd, sd) };
-            mapped.insert(p.node, (p.joint, (to_t * rotation(rest[p.node])).normalize()));
+            mapped.insert(p.node, (p.joint, (to_t * turn_of(&rest[p.node])).normalize()));
         }
         // The legs' length, the figure's over the motion's: how far the hips go for the motion's.
         let leg = |a: Vec3, b: Vec3, c: Vec3| (b - a).length() + (c - b).length();
@@ -191,7 +187,8 @@ pub fn clip(skeleton: &Skeleton, m: &Motion, name: &str) -> Option<Clip> {
                 moved = Vec3::new(kept.x, moved.y, kept.z);
             }
             let parent = skeleton.nodes[*node].parent.map(|p| rest[p]).unwrap_or(Mat4::IDENTITY);
-            let place = parent.inverse().transform_point3(at(rest[*node]) + moved);
+            // (Under a node of no size there is no way back to its own frame: it stays.)
+            let place = Some(parent.inverse().transform_point3(at(rest[*node]) + moved)).filter(|p| p.is_finite()).unwrap_or(rest_local[*node].t);
             places.get_mut(node).unwrap().extend_from_slice(&place.to_array());
         }
     }

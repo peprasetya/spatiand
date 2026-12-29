@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::clear::Clear;
-use crate::figure::{parse, parse_any, Figure};
+use crate::figure::{parse, parse_any, Figure, Moves};
 use crate::motions::glb;
 
 /// The neutral figure's file, its description changed.
@@ -96,9 +96,9 @@ fn a_long_skeleton_and_many_options_are_read_at_once() {
 #[test]
 fn what_few_letters_multiply_into_is_not_made() {
     let many = 5000;
-    let bin = [0u8; 16];
+    let bin = [0u8; 36];
     let figure = |count: usize, pieces: usize, piece: Value| {
-        let view = json!({"buffer": 0, "byteLength": 16});
+        let view = json!({"buffer": 0, "byteLength": 36});
         let four = json!({"bufferView": 0, "componentType": 5121, "count": count, "type": "VEC4"});
         file(
             json!({
@@ -114,7 +114,7 @@ fn what_few_letters_multiply_into_is_not_made() {
     assert_eq!(read("no corners", figure(0, 100, plain.clone())), Err("the figure has nothing to draw".into()));
     assert!(read("no corners, many times", figure(0, many, plain)).unwrap_err().contains("more than a figure is read to"));
     let hung = json!({"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 1}});
-    assert_eq!(read("joints", figure(1, 1, hung)), Ok(many));
+    assert_eq!(read("joints", figure(3, 1, hung)), Ok(many));
     // Twenty million corners in 268 bytes: said, and not there.
     let said = json!({"nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}], "accessors": [{"componentType": 5126, "count": 20_000_000, "type": "VEC3"}]});
     assert_eq!(read("no data", file(said, &[])), Err("the figure has nothing to draw".into()));
@@ -166,4 +166,85 @@ fn an_hour_of_many_nodes_or_tracks_is_refused_at_once() {
     }
     // Two seconds of twenty nodes are sampled (and are no person's).
     assert!(crate::motions::gltf_motion(&moving(20, 20, 2.0), 0).is_err_and(|e| !e.contains("longer")));
+}
+
+/// The numbers of a view of the neutral figure's, changed.
+fn numbers(figure: &mut [u8], accessor: usize, change: impl Fn(usize, &mut f32)) {
+    let (json, _) = crate::figure::chunks(figure).unwrap();
+    let from = 28 + json.len();
+    let root: Value = serde_json::from_slice(json).unwrap();
+    let view = &root["bufferViews"][accessor];
+    let (at, long) = (from + view["byteOffset"].as_u64().unwrap() as usize, view["byteLength"].as_u64().unwrap() as usize);
+    for (k, four) in figure[at..at + long].chunks_exact_mut(4).enumerate() {
+        let mut v = f32::from_le_bytes(four.try_into().unwrap());
+        change(k, &mut v);
+        four.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// Everything a figure is drawn by, at rest and with its arm's pose changed, is a number.
+fn all_numbers(f: &Figure) {
+    assert!(f.low.is_finite() && f.high.is_finite());
+    let s = &f.skeleton;
+    let mut local = s.rest();
+    for place in &mut local {
+        place.r = glam::Quat::from_rotation_z(0.3) * place.r;
+    }
+    Clear::of(f).apply(s, &mut local);
+    let world = s.world(&local);
+    assert!(world.iter().all(|m| m.is_finite()) && s.joint_matrices(0, &world).iter().all(|m| m.is_finite()));
+    for p in &f.parts {
+        let there = |v: &[[f32; 3]]| v.len() == p.positions.len() && v.iter().flatten().all(|v| v.is_finite());
+        assert!(there(&p.positions) && there(&p.normals) && p.targets.iter().all(|t| there(t)) && p.uvs.len() == p.positions.len());
+        assert!(p.indices.iter().all(|i| (*i as usize) < p.positions.len()));
+        if let Some((a, b)) = s.place(&p.moves, &world, &[(0, 1.0)]) {
+            assert!(there(&a) && there(&b));
+        }
+        if let Moves::Skin { local, .. } = &p.moves {
+            assert!(there(&local.positions) && there(&local.normals));
+        }
+    }
+}
+
+/// What is no number in a figure's file: the rest of it is drawn, none of it nowhere, and a
+/// triangle to a corner that is nowhere, or that the part has not, is left out.
+#[test]
+fn what_is_no_number_in_a_figure_is_left_out_of_it() {
+    let whole = crate::neutral::figure();
+    let read = |bytes: Vec<u8>| {
+        let f = parse(&bytes).unwrap();
+        all_numbers(&f);
+        f
+    };
+    // A turn of no length (some exporters write it) is no turn; all under the node was nowhere.
+    for (key, value) in [("rotation", json!([0, 0, 0, 0])), ("translation", json!([1e39, 0, 0])), ("scale", json!([1, 1e300, 1])), ("matrix", json!([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.95, 0, 1]))] {
+        let f = read(neutral(|root| root["nodes"][0][key] = value.clone()));
+        assert!(f.skeleton.nodes[0].rest.r == glam::Quat::IDENTITY, "{key}");
+        if key == "rotation" {
+            assert_eq!((f.low, f.high, f.parts[0].indices.len()), (whole.low, whole.high, whole.parts[0].indices.len()));
+        }
+    }
+    // Corners that are nowhere, normals, weights and the binding of a joint.
+    for bad in [f32::NAN, f32::INFINITY, -1e38] {
+        let mut bytes = crate::neutral::glb();
+        numbers(&mut bytes, 0, |k, v| if k % 3000 == 7 { *v = bad });
+        let f = read(bytes);
+        assert!(f.parts[0].indices.len() < whole.parts[0].indices.len() && f.parts[0].indices.len() > whole.parts[0].indices.len() * 9 / 10);
+        assert!((f.high - whole.high).length() < 1e-3, "its size is its own: {}", f.high);
+        for list in [1, 3, 5] {
+            let mut bytes = crate::neutral::glb();
+            numbers(&mut bytes, list, |k, v| if k % 170 == 0 { *v = bad });
+            read(bytes);
+        }
+        let mut bytes = crate::neutral::glb();
+        numbers(&mut bytes, 0, |_, v| *v = bad);
+        assert_eq!(parse(&bytes).map(|_| ()), Err("the figure has nothing to draw".into()));
+    }
+    // A triangle to a corner past the last.
+    let mut bytes = crate::neutral::glb();
+    numbers(&mut bytes, 4, |k, v| if k < 2 { *v = f32::from_bits(4_000_000_000) });
+    assert_eq!(read(bytes).parts[0].indices.len(), whole.parts[0].indices.len() - 3);
+    // One size upon another, until they are none.
+    let huge = neutral(|root| root["nodes"].as_array_mut().unwrap().iter_mut().for_each(|n| n["scale"] = json!([1e9, 1e9, 1e9])));
+    assert!(parse(&huge).is_err_and(|e| e.contains("no numbers")));
 }

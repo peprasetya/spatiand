@@ -12,7 +12,7 @@
 use glam::{Mat4, Quat, Vec3};
 use spatiand_voice::figure::Body;
 
-use crate::figure::{Figure, Moves, Skeleton, Trs};
+use crate::figure::{turn_of, Figure, Moves, Skeleton, Trs};
 
 /// Its head this much wider than its shoulders, or its arms are left alone. (A person's is about
 /// two thirds as wide; a chibi's twice.)
@@ -50,8 +50,7 @@ pub struct Clear {
 
 /// A node's place and turn, with no scale.
 fn frame(m: &Mat4) -> Mat4 {
-    let (_, r, t) = m.to_scale_rotation_translation();
-    Mat4::from_rotation_translation(r.normalize(), t)
+    Mat4::from_rotation_translation(turn_of(m), m.w_axis.truncate())
 }
 
 fn at(world: &[Mat4], node: usize) -> Vec3 {
@@ -229,9 +228,8 @@ fn turn(skeleton: &Skeleton, local: &mut [Trs], world: &mut Vec<Mat4>, node: usi
     if from == Vec3::ZERO || to == Vec3::ZERO {
         return;
     }
-    let rotation = |m: &Mat4| m.to_scale_rotation_translation().1.normalize();
-    let parent = skeleton.nodes[node].parent.map_or(Quat::IDENTITY, |p| rotation(&world[p]));
-    local[node].r = (parent.inverse() * Quat::from_rotation_arc(from, to) * rotation(&world[node])).normalize();
+    let parent = skeleton.nodes[node].parent.map_or(Quat::IDENTITY, |p| turn_of(&world[p]));
+    local[node].r = (parent.inverse() * Quat::from_rotation_arc(from, to) * turn_of(&world[node])).normalize();
     *world = skeleton.world(local);
 }
 

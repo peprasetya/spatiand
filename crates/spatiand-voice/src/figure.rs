@@ -339,7 +339,7 @@ fn node_matrix(node: &Value) -> Mat4 {
         return Mat4::from_cols_slice(&m);
     }
     let t = floats("translation").filter(|t| t.len() == 3).map(|t| Vec3::new(t[0], t[1], t[2])).unwrap_or(Vec3::ZERO);
-    let r = floats("rotation").filter(|r| r.len() == 4).map(|r| Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize()).unwrap_or(Quat::IDENTITY);
+    let r = floats("rotation").filter(|r| r.len() == 4).map(|r| Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize()).filter(|r| r.is_finite()).unwrap_or(Quat::IDENTITY);
     let s = floats("scale").filter(|s| s.len() == 3).map(|s| Vec3::new(s[0], s[1], s[2])).unwrap_or(Vec3::ONE);
     Mat4::from_scale_rotation_translation(s, r, t)
 }

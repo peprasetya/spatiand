@@ -75,6 +75,17 @@ pub struct Local {
     pub targets: Vec<Vec<[f32; 3]>>,
 }
 
+impl Local {
+    /// Every place in it a number ([`holds`]): one that is none stands at the first that is.
+    fn tame(&mut self) {
+        let somewhere = |v: &[f32; 3]| v.iter().all(|v| holds(*v));
+        if !self.positions.iter().all(somewhere) {
+            let stand = self.positions.iter().copied().find(somewhere).unwrap_or_default();
+            self.positions.iter_mut().filter(|v| !somewhere(v)).for_each(|v| *v = stand);
+        }
+    }
+}
+
 pub struct Material {
     /// Its name in small letters: a colour can be asked for a material by it (`hair`).
     pub name: String,
@@ -404,13 +415,37 @@ impl Track {
         match self.channel {
             Channel::Translation => place.t = Vec3::new(value[0], value[1], value[2]),
             Channel::Scale => place.s = Vec3::new(value[0], value[1], value[2]),
-            Channel::Rotation => place.r = quat(value).normalize(),
+            // (A key of no turn at all, 0 0 0 0, leaves it as it was.)
+            Channel::Rotation => place.r = Some(quat(value).normalize()).filter(|q| q.is_finite()).unwrap_or(place.r),
         }
     }
 }
 
 fn quat(v: [f32; 4]) -> Quat {
     Quat::from_xyzw(v[0], v[1], v[2], v[3])
+}
+
+/// Further than this, in whatever a file measures by, is no place in a figure: what is made of
+/// such numbers is no number at all.
+const FAR: f32 = 1e9;
+
+/// Whether a file's number is one a figure is made of: not NaN, nor without end, nor so large
+/// that what comes of it is.
+fn holds(v: f32) -> bool {
+    v.abs() <= FAR
+}
+
+/// A file's numbers with 0 for each that is none.
+fn held(mut all: Vec<f32>) -> Vec<f32> {
+    all.iter_mut().filter(|v| !holds(**v)).for_each(|v| *v = 0.0);
+    all
+}
+
+/// How a node is turned in the world, whatever its size: no turn for one of no size, whose matrix
+/// does not say.
+pub(crate) fn turn_of(m: &Mat4) -> Quat {
+    let r = m.to_scale_rotation_translation().1.normalize();
+    if r.is_finite() { r } else { Quat::IDENTITY }
 }
 
 /// Read a figure.
@@ -424,7 +459,7 @@ pub use spatiand_voice::figure::option_of;
 
 pub fn parse(bytes: &[u8]) -> Result<Figure, String> {
     let figure = parse_any(bytes)?;
-    if figure.parts.is_empty() {
+    if figure.parts.iter().all(|p| p.indices.is_empty()) {
         return Err("the figure has nothing to draw".into());
     }
     Ok(figure)
@@ -453,8 +488,11 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
     let clips = clips(&root, &gltf, node_list.len());
     let bodies = spatiand_voice::figure::bodies(&root);
     let facing = spatiand_voice::figure::facing(&root);
-    let skeleton = Skeleton { nodes, order, skins, clips, to_room, bodies, facing };
+    let mut skeleton = Skeleton { nodes, order, skins, clips, to_room, bodies, facing };
     let world = skeleton.world(&skeleton.rest());
+    if !world.iter().all(|m| m.is_finite()) {
+        return Err("its skeleton has places that are no numbers, one size upon another".into());
+    }
     // What an animation or a pose moves: the nodes it names -- a body's, every joint of its skins
     // -- and everything under them.
     let mut moved = vec![false; node_list.len()];
@@ -506,15 +544,15 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                 Some(a) => gltf.floats(a, width),
                 None => gltf.zeros(count, width),
             };
-            let normals = of_each("NORMAL", 3)?;
-            let uvs = of_each("TEXCOORD_0", 2)?;
+            let normals = held(of_each("NORMAL", 3)?);
+            let uvs = held(of_each("TEXCOORD_0", 2)?);
             // Colours painted on the vertices tint the material's. A VRM's are left alone, as its
             // own renderer (MToon) leaves them; and a set that does not fit is no colour at all.
             let colors = attr("COLOR_0")
                 .filter(|a| !vrm && gltf.count(*a) == count)
                 .and_then(|a| {
                     let width = if gltf.kind(a) == Some("VEC4") { 4 } else { 3 };
-                    let c = gltf.floats(a, width).ok()?;
+                    let c = held(gltf.floats(a, width).ok()?);
                     Some(c.chunks_exact(width).map(|c| [c[0], c[1], c[2], if width == 4 { c[3] } else { 1.0 }]).collect::<Vec<_>>())
                 })
                 .filter(|c| c.len() == count)
@@ -529,13 +567,13 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                     Some(a) => gltf.floats(a as usize, 3).or_else(|_| gltf.zeros(count, 3))?,
                     None => gltf.zeros(count, 3)?,
                 };
-                targets.push(moves.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect::<Vec<[f32; 3]>>());
+                targets.push(held(moves).chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect::<Vec<[f32; 3]>>());
             }
             let triples = |v: &[f32]| v.chunks_exact(3).map(|v| [v[0], v[1], v[2]]).collect::<Vec<[f32; 3]>>();
             let local = Local { positions: triples(&positions), normals: triples(&normals), targets };
             // A skin's joints and weights, when it has them both for every vertex.
             let skinning = skin.and_then(|s| {
-                let theirs = |name: &str| attr(name).filter(|a| gltf.count(*a) == count).and_then(|a| gltf.floats(a, 4).ok());
+                let theirs = |name: &str| attr(name).filter(|a| gltf.count(*a) == count).and_then(|a| gltf.floats(a, 4).ok().map(held));
                 let (joints, weights) = (theirs("JOINTS_0")?, theirs("WEIGHTS_0")?);
                 (joints.len() == count * 4 && weights.len() == count * 4).then(|| {
                     let joints: Vec<[u16; 4]> = joints.chunks_exact(4).map(|j| [j[0] as u16, j[1] as u16, j[2] as u16, j[3] as u16]).collect();
@@ -543,13 +581,15 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                     (s, joints, weights)
                 })
             });
-            let (rest_positions, rest_normals, rest_targets, moves) = match skinning {
+            // A corner that is nowhere -- its own place no number, or that of a joint it hangs from --
+            // is stood at one that is somewhere, and no triangle is drawn to it.
+            let (mut rest_positions, rest_normals, mut rest_targets, moves) = match skinning {
                 // Skinned: at rest it is where its skeleton at rest puts it -- which is not always
                 // where its vertices are (a mesh under a turned or scaled armature).
                 Some((s, joints, weights)) => {
                     let mats = at_rest.entry(s).or_insert_with(|| skeleton.joint_matrices(s, &world));
                     let (p, nn) = skinned(&local.positions, &local.normals, &joints, &weights, mats);
-                    let t = local.targets.iter().map(|moves| skinned_moves(moves, &joints, &weights, mats)).collect();
+                    let t: Vec<Vec<[f32; 3]>> = local.targets.iter().map(|moves| skinned_moves(moves, &joints, &weights, mats)).collect();
                     let moves = if skeleton.clips.is_empty() && skeleton.bodies.is_empty() { Moves::Still } else { Moves::Skin { skin: s, local, joints, weights } };
                     (p, nn, t, moves)
                 }
@@ -559,6 +599,26 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                     let t = local.targets.iter().map(|moves| moves.iter().map(|v| (Mat3::from_mat4(m) * Vec3::from(*v)).to_array()).collect()).collect();
                     let moves = if moved[n] { Moves::Node { node: n, local } } else { Moves::Still };
                     (p, nn, t, moves)
+                }
+            };
+            let somewhere = |v: &[f32; 3]| v.iter().all(|v| holds(*v));
+            let there: Vec<bool> = rest_positions.iter().map(somewhere).collect();
+            // Nor one to a corner the part does not have, which the graphics card would look for.
+            let indices: Vec<u32> = indices.chunks_exact(3).filter(|t| t.iter().all(|i| there.get(*i as usize) == Some(&true))).flatten().copied().collect();
+            if !there.iter().all(|t| *t) {
+                let stand = rest_positions.iter().copied().find(somewhere).unwrap_or_default();
+                rest_positions.iter_mut().filter(|v| !somewhere(v)).for_each(|v| *v = stand);
+            }
+            rest_targets.iter_mut().flat_map(|t: &mut Vec<[f32; 3]>| t).filter(|v| !somewhere(v)).for_each(|v| *v = [0.0; 3]);
+            let moves = match moves {
+                Moves::Still => Moves::Still,
+                Moves::Node { node, mut local } => {
+                    local.tame();
+                    Moves::Node { node, local }
+                }
+                Moves::Skin { skin, mut local, joints, weights } => {
+                    local.tame();
+                    Moves::Skin { skin, local, joints, weights }
                 }
             };
             parts.push(Part {
@@ -576,6 +636,8 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
             });
         }
     }
+    // A joint bound to its mesh by what are no numbers moves none of the corners drawn.
+    skeleton.skins.iter_mut().flat_map(|s| &mut s.inverse_bind).filter(|m| !m.is_finite()).for_each(|m| *m = Mat4::ZERO);
     let materials = root
         .get("materials")
         .and_then(Value::as_array)
@@ -586,13 +648,13 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                     let factor = pbr.and_then(|p| p.get("baseColorFactor")).and_then(Value::as_array);
                     let color = factor
                         .map(|f| {
-                            let c: Vec<f32> = f.iter().map(|x| x.as_f64().unwrap_or(1.0) as f32).collect();
+                            let c: Vec<f32> = f.iter().map(|x| x.as_f64().map(|x| x as f32).filter(|x| holds(*x)).unwrap_or(1.0)).collect();
                             [c.first().copied().unwrap_or(1.0), c.get(1).copied().unwrap_or(1.0), c.get(2).copied().unwrap_or(1.0), c.get(3).copied().unwrap_or(1.0)]
                         })
                         .unwrap_or([1.0; 4]);
                     let texture = pbr.and_then(|p| p.pointer("/baseColorTexture/index")).and_then(Value::as_u64).map(|t| t as usize);
                     let cutoff = match m.get("alphaMode").and_then(Value::as_str) {
-                        Some("MASK") => m.get("alphaCutoff").and_then(Value::as_f64).unwrap_or(0.5) as f32,
+                        Some("MASK") => m.get("alphaCutoff").and_then(Value::as_f64).map(|c| c as f32).filter(|c| holds(*c)).unwrap_or(0.5),
                         // Blended parts are drawn as cut out: the figure's picture is one layer.
                         Some("BLEND") => 0.5,
                         _ => 0.0,
@@ -685,7 +747,7 @@ fn skinned_moves(moves: &[[f32; 3]], joints: &[[u16; 4]], weights: &[[f32; 4]], 
             let mut m = Mat3::ZERO;
             if let (Some(j), Some(w)) = (joints.get(v), weights.get(v)) {
                 for k in 0..4 {
-                    if let Some(joint) = mats.get(j[k] as usize) {
+                    if let Some(joint) = mats.get(j[k] as usize).filter(|_| w[k] > 0.0) {
                         m += Mat3::from_mat4(*joint) * w[k];
                     }
                 }
@@ -736,7 +798,7 @@ fn clips(root: &Value, gltf: &Gltf, nodes: usize) -> Vec<Clip> {
             let (Some(input), Some(output)) = (sampler.get("input").and_then(Value::as_u64), sampler.get("output").and_then(Value::as_u64)) else { continue };
             let (Ok(times), Ok(values)) = (gltf.floats(input as usize, 1), gltf.floats(output as usize, kind.width())) else { continue };
             let per_key = kind.width() * if interpolation == Interpolation::CubicSpline { 3 } else { 1 };
-            if times.is_empty() || values.len() < times.len() * per_key || times.windows(2).any(|w| w[1] < w[0]) {
+            if times.is_empty() || values.len() < times.len() * per_key || times.windows(2).any(|w| w[1] < w[0]) || !times.iter().chain(&values).all(|v| holds(*v)) {
                 continue;
             }
             tracks.push(Track { node, channel: kind, interpolation, times, values });
@@ -754,14 +816,21 @@ fn clips(root: &Value, gltf: &Gltf, nodes: usize) -> Vec<Clip> {
 /// A node's own place: its matrix, or its translation, rotation and scale.
 fn local(node: &Value) -> Trs {
     let floats = |key: &str| node.get(key).and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect::<Vec<f32>>());
+    // What is no number, or a turn of no length (0 0 0 0, which some exporters write), says nothing:
+    // all that is under the node would be nowhere.
+    let sound = |t: Vec3, r: Quat, s: Vec3| {
+        let r = r.normalize();
+        let all = |v: Vec3| v.to_array().into_iter().all(holds);
+        Trs { t: if all(t) { t } else { Vec3::ZERO }, r: if r.is_finite() { r } else { Quat::IDENTITY }, s: if all(s) { s } else { Vec3::ONE } }
+    };
     if let Some(m) = floats("matrix").filter(|m| m.len() == 16) {
         let (s, r, t) = Mat4::from_cols_slice(&m).to_scale_rotation_translation();
-        return Trs { t, r: r.normalize(), s };
+        return sound(t, r, s);
     }
     let t = floats("translation").filter(|t| t.len() == 3).map(|t| Vec3::new(t[0], t[1], t[2])).unwrap_or(Vec3::ZERO);
-    let r = floats("rotation").filter(|r| r.len() == 4).map(|r| Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize()).unwrap_or(Quat::IDENTITY);
+    let r = floats("rotation").filter(|r| r.len() == 4).map(|r| Quat::from_xyzw(r[0], r[1], r[2], r[3])).unwrap_or(Quat::IDENTITY);
     let s = floats("scale").filter(|s| s.len() == 3).map(|s| Vec3::new(s[0], s[1], s[2])).unwrap_or(Vec3::ONE);
-    Trs { t, r, s }
+    sound(t, r, s)
 }
 
 /// The expressions a VRM names, as (mesh, target, weight 0..1), under VRM 1.0's names.
@@ -774,7 +843,7 @@ fn expressions(root: &Value) -> HashMap<String, Vec<(usize, usize, f32)>> {
                 let node = bind.get("node").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
                 let Some(mesh) = root.pointer(&format!("/nodes/{node}/mesh")).and_then(Value::as_u64) else { continue };
                 let index = bind.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let weight = bind.get("weight").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let weight = bind.get("weight").and_then(Value::as_f64).map(|w| w as f32).filter(|w| holds(*w)).unwrap_or(1.0);
                 out.entry(name.clone()).or_default().push((mesh as usize, index, weight));
             }
         }
@@ -797,7 +866,7 @@ fn expressions(root: &Value) -> HashMap<String, Vec<(usize, usize, f32)>> {
             for bind in group.get("binds").and_then(Value::as_array).into_iter().flatten() {
                 let mesh = bind.get("mesh").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
                 let index = bind.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let weight = bind.get("weight").and_then(Value::as_f64).unwrap_or(100.0) as f32 / 100.0;
+                let weight = bind.get("weight").and_then(Value::as_f64).map(|w| w as f32).filter(|w| holds(*w)).unwrap_or(100.0) / 100.0;
                 out.entry(name.to_string()).or_default().push((mesh, index, weight));
             }
         }
