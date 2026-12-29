@@ -8,11 +8,16 @@ description = "Spatiand's own adb client: pairing with an Android phone's Wirele
 
 [dependencies]
 log.workspace = true
-# adb's pairing is BoringSSL's SPAKE2 over edwards25519; dalek has the group, the rest is here.
-curve25519-dalek = "5"
-sha2 = "0.11"
-aws-lc-rs = "1"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+# adb is on BoringSSL, and so is this: TLS's cryptography, and SPAKE2, which nothing else has as
+# BoringSSL has it.
+spatiand-tls = { path = "../spatiand-tls", features = ["cert"] }
+bssl-sys.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["std"] }
 base64 = "0.23"
 num-bigint = "0.5"
+
+[dev-dependencies]
+# SPAKE2 written out (src/spake2/written_out.rs), as it was before BoringSSL's own was called: with it
+# the randomness can be given, so what was recorded can be replayed, and the two compared.
+curve25519-dalek = "5"
+sha2 = "0.11"

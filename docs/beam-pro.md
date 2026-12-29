@@ -216,8 +216,8 @@ its own, framed and moved like any other. What it takes:
     opens once the helper has come.
   - `crates/spatiand-adb` is adb's pairing (TLS 1.3, exported keying material, BoringSSL's
     SPAKE2, HKDF, AES-GCM, `PeerInfo`) and its TLS transport with the `exec:` service. Its
-    SPAKE2 is checked against BoringSSL itself, both roles (`agrees_with_boringssl`, a
-    BoringSSL peer built from Chromium's copy), and its public key against adb's own
+    SPAKE2 is BoringSSL's own since 2026-12-29, as adbd's is; the one written out here before it is kept
+    for the tests, which hold the two against each other in both roles, and its public key against adb's own
     `adbkey.pub` (`matches_adbs_own`).
 - **Text no key makes** -- an emoji, CJK, anything Android's virtual keyboard has no key for --
   is committed into the app's text field by **Spatiand's own input method** (`RoomInput.java`,

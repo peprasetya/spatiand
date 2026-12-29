@@ -33,7 +33,7 @@ env_logger.workspace = true
 libc = "0.2"
 # `net`: a sign-in's way back is carried to a port of this computer's loopback (`net::way_back`).
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "io-util", "net"] }
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio"] }
 # The VA-API encoders and Opus, and nothing else from it: the FFmpeg Spatiand ships, which the
 # release carries, because libavcodec has no opinion about the machine it runs on. libva is the
 # opposite and always comes from the system: it loads the GPU vendor's own driver, which belongs

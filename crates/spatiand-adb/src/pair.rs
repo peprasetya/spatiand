@@ -12,7 +12,8 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
+use spatiand_tls::crypto::aead::{Aead, Aes128Gcm};
+use spatiand_tls::crypto::hkdf::{HkdfSha256, Salt};
 
 use crate::key::AdbKey;
 use crate::spake2::{Role, Spake2};
@@ -45,14 +46,12 @@ pub fn pair(address: SocketAddr, code: &str, key: &AdbKey, name: &str) -> Result
         .map_err(|e| format!("no keying material: {e}"))?;
     let mut password = code.trim().as_bytes().to_vec();
     password.extend_from_slice(&exported);
-    let mut random = [0u8; 64];
-    aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut random).map_err(|_| "no randomness")?;
-    let spake = Spake2::new(Role::Alice, CLIENT_NAME, SERVER_NAME, &password, &random);
+    let mut spake = Spake2::new(Role::Alice, CLIENT_NAME, SERVER_NAME, &password);
 
     send(&mut tls, SPAKE2_MSG, &spake.message())?;
     let theirs = receive(&mut tls, SPAKE2_MSG)?;
     let shared = spake.finish(&theirs).ok_or("the phone's half of the exchange is not a point on the curve")?;
-    let mut cipher = Cipher::new(&shared)?;
+    let mut cipher = Cipher::new(&shared);
 
     let mut info = vec![0u8; PEER_INFO_SIZE];
     info[0] = RSA_PUBLIC_KEY;
@@ -61,7 +60,7 @@ pub fn pair(address: SocketAddr, code: &str, key: &AdbKey, name: &str) -> Result
         return Err("the public key is too long to send".into());
     }
     info[1..1 + public.len()].copy_from_slice(public.as_bytes());
-    send(&mut tls, PEER_INFO, &cipher.seal(info)?)
+    send(&mut tls, PEER_INFO, &cipher.seal(info))
         .map_err(|e| format!("{e} (was the code right?)"))?;
     let sealed = receive(&mut tls, PEER_INFO).map_err(|e| format!("the phone did not take the code: {e}"))?;
     let theirs = cipher.open(sealed).ok_or("the phone's answer could not be opened: the code was not the one it showed")?;
@@ -95,46 +94,32 @@ fn receive(tls: &mut impl Read, kind: u8) -> Result<Vec<u8>, String> {
 /// adb's `Aes128Gcm`: the key from HKDF-SHA256 over SPAKE2's (no salt), and each direction's
 /// nonce a counter from 0, little-endian, in the first eight of its twelve bytes.
 struct Cipher {
-    key: LessSafeKey,
+    key: Aes128Gcm,
     sealed: u64,
     opened: u64,
 }
 
 impl Cipher {
-    fn new(shared: &[u8]) -> Result<Cipher, String> {
-        struct Len(usize);
-        impl aws_lc_rs::hkdf::KeyType for Len {
-            fn len(&self) -> usize {
-                self.0
-            }
-        }
-        let mut key = [0u8; 16];
-        aws_lc_rs::hkdf::Salt::new(aws_lc_rs::hkdf::HKDF_SHA256, &[])
-            .extract(shared)
-            .expand(&[HKDF_INFO], Len(16))
-            .and_then(|okm| okm.fill(&mut key))
-            .map_err(|_| "HKDF failed")?;
-        let key = UnboundKey::new(&AES_128_GCM, &key).map_err(|_| "no AES key")?;
-        Ok(Cipher { key: LessSafeKey::new(key), sealed: 0, opened: 0 })
+    fn new(shared: &[u8]) -> Cipher {
+        let key = HkdfSha256::derive(shared, Salt::None, HKDF_INFO);
+        Cipher { key: Aes128Gcm::new(&key), sealed: 0, opened: 0 }
     }
 
-    fn nonce(counter: u64) -> Nonce {
+    fn nonce(counter: u64) -> [u8; 12] {
         let mut bytes = [0u8; 12];
         bytes[..8].copy_from_slice(&counter.to_le_bytes());
-        Nonce::assume_unique_for_key(bytes)
+        bytes
     }
 
-    fn seal(&mut self, mut plain: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn seal(&mut self, plain: Vec<u8>) -> Vec<u8> {
         let nonce = Cipher::nonce(self.sealed);
         self.sealed += 1;
-        self.key.seal_in_place_append_tag(nonce, Aad::empty(), &mut plain).map_err(|_| "could not seal")?;
-        Ok(plain)
+        self.key.seal(&nonce, &plain, &[])
     }
 
-    fn open(&mut self, mut sealed: Vec<u8>) -> Option<Vec<u8>> {
+    fn open(&mut self, sealed: Vec<u8>) -> Option<Vec<u8>> {
         let nonce = Cipher::nonce(self.opened);
         self.opened += 1;
-        let plain = self.key.open_in_place(nonce, Aad::empty(), &mut sealed).ok()?;
-        Some(plain.to_vec())
+        self.key.open(&nonce, &sealed, &[])
     }
 }

@@ -231,6 +231,11 @@ QUIC has TLS 1.3 in the protocol; there is no unencrypted mode and quinn will no
 one. That is convenient rather than a burden — the certificate *is* the identity pairing pins,
 so there is no separate authentication scheme to invent.
 
+What computes it is the one BoringSSL every program shares (`crates/spatiand-tls`; aws-lc until
+2026-12-29). An end of before and one of after reach each other both ways (`tools/old-and-new.py`), so
+a host and a device need not be updated together. QUIC's packet and header keys are ours there, as
+BoringSSL's provider for rustls has none: held to RFC 9001's own packets, byte for byte.
+
 ### Two things that cost time
 
 - **A QUIC endpoint must be created inside its runtime.** Building one before entering the

@@ -39,8 +39,7 @@
 
 use std::time::{Duration, Instant};
 
-use aws_lc_rs::hmac;
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use spatiand_tls::crypto::hmac::HmacSha256;
 use spake2::{Ed25519Group, Identity as SpakeIdentity, Password, Spake2};
 
 use crate::transport::Fingerprint;
@@ -65,16 +64,11 @@ const CLIENT_LABEL: &[u8] = b"spatiand pairing v2 device confirms";
 
 /// A fresh code: six decimal digits, uniformly drawn from the system's random source.
 pub fn fresh_code() -> Result<String, String> {
-    let random = SystemRandom::new();
     // The largest multiple of a million below 2^32: a draw above it is drawn again, so every
     // code is exactly as likely as every other.
     const LIMIT: u32 = 4_294_000_000;
     loop {
-        let mut bytes = [0u8; 4];
-        random
-            .fill(&mut bytes)
-            .map_err(|_| "this machine has no random numbers to make a pairing code with".to_string())?;
-        let n = u32::from_le_bytes(bytes);
+        let n = u32::from_le_bytes(spatiand_tls::crypto::rand_array());
         if n < LIMIT {
             return Ok(format!("{:06}", n % 1_000_000));
         }
@@ -109,23 +103,21 @@ fn spake_identities(client: &Fingerprint, host: &Fingerprint) -> (SpakeIdentity,
     (SpakeIdentity::new(&client.0), SpakeIdentity::new(&host.0))
 }
 
-fn confirmation(key: &[u8], label: &[u8], client: &Fingerprint, host: &Fingerprint) -> hmac::Tag {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
-    let mut context = hmac::Context::with_key(&key);
+fn confirmation(key: &[u8], label: &[u8], client: &Fingerprint, host: &Fingerprint) -> [u8; 32] {
+    let mut context = HmacSha256::new_from_slice(key);
     context.update(label);
     context.update(&client.0);
     context.update(&host.0);
-    context.sign()
+    context.digest()
 }
 
 /// Whether `tag` is the confirmation `key` makes under `label`, compared in constant time.
 fn confirms(key: &[u8], label: &[u8], client: &Fingerprint, host: &Fingerprint, tag: &[u8]) -> bool {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
-    let mut message = Vec::with_capacity(label.len() + 64);
-    message.extend_from_slice(label);
-    message.extend_from_slice(&client.0);
-    message.extend_from_slice(&host.0);
-    hmac::verify(&key, &message, tag).is_ok()
+    let mut context = HmacSha256::new_from_slice(key);
+    context.update(label);
+    context.update(&client.0);
+    context.update(&host.0);
+    context.verify_slice(tag).is_ok()
 }
 
 /// How a device's confirmation was taken.

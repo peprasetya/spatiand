@@ -1785,7 +1785,7 @@ fn refusal_of(e: &quinn::ConnectionError) -> Refusal {
 fn speaks_spatikey(connection: &quinn::Connection) -> bool {
     connection
         .handshake_data()
-        .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        .and_then(|data| data.downcast::<spatiand_tls::quic::HandshakeData>().ok())
         .is_some_and(|data| data.protocol.as_deref() == Some(ALPN))
 }
 

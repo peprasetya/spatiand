@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use bssl_crypto::ed25519::PrivateKey;
 use serde::{Deserialize, Serialize};
 
 const KEY_FILE: &str = "user.key";
@@ -90,8 +90,12 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn pair_of(seed: &[u8]) -> Option<Ed25519KeyPair> {
-    Ed25519KeyPair::from_seed_unchecked(seed).ok()
+fn pair_of(seed: &[u8]) -> Option<PrivateKey> {
+    Some(PrivateKey::from_seed(seed.try_into().ok()?))
+}
+
+fn signed_by(pair: &PrivateKey, text: &str, sig: &[u8]) -> bool {
+    sig.try_into().is_ok_and(|sig| pair.to_public().verify(text.as_bytes(), sig).is_ok())
 }
 
 fn sign(seed: &[u8], entry: &mut Entry) {
@@ -102,7 +106,7 @@ fn sign(seed: &[u8], entry: &mut Entry) {
 
 fn verifies(seed: &[u8], entry: &Entry) -> bool {
     let (Some(pair), Some(sig)) = (pair_of(seed), unhex(&entry.sig)) else { return false };
-    UnparsedPublicKey::new(&ED25519, pair.public_key().as_ref()).verify(entry.signed_text().as_bytes(), &sig).is_ok()
+    signed_by(&pair, &entry.signed_text(), &sig)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -150,9 +154,7 @@ impl Roster {
     }
 
     fn new_seed() -> Option<Vec<u8>> {
-        let mut seed = [0u8; 32];
-        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut seed).ok()?;
-        Some(seed.to_vec())
+        Some(bssl_crypto::rand_array::<32>().to_vec())
     }
 
     fn keep_key(&self, seed: &[u8]) -> std::io::Result<()> {
@@ -208,7 +210,7 @@ impl Roster {
     /// Whether this removal was signed with this key.
     fn removal_verifies(seed: &[u8], removal: &Removal) -> bool {
         let (Some(pair), Some(sig)) = (pair_of(seed), unhex(&removal.sig)) else { return false };
-        UnparsedPublicKey::new(&ED25519, pair.public_key().as_ref()).verify(removal.signed_text().as_bytes(), &sig).is_ok()
+        signed_by(&pair, &removal.signed_text(), &sig)
     }
 
     /// When this device was removed, if it was and has not been paired since.
@@ -543,6 +545,37 @@ mod tests {
                 continue;
             }
             std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+        }
+    }
+
+    /// A made-up roster as this crate wrote it on aws-lc-rs (2026-12-29, at 16711136): its signatures
+    /// are taken, and the ones made now are the same to the byte -- so a machine of before takes ours.
+    #[test]
+    fn a_roster_signed_by_the_library_before_is_known() {
+        let seed = unhex("9219605668bd9d932e116853534484927724f51d8af84ad97f662c90615bc3d5").unwrap();
+        let mut entry: Entry = serde_json::from_str(&format!(
+            r#"{{"fp": "{}", "name": "Steam Deck é", "address": "", "added_ms": 1798517217614, "removed_ms": 0,
+                "sig": "b00cddeb3c3596298d12260e568c47bd98c99bc0fa4b76a44da1711b196a3c2a351c28128ca9e6ddc762ac5cd99e1be09ffd344655659285d74b66a7d16f9e0c"}}"#,
+            "b2".repeat(32)
+        ))
+        .unwrap();
+        let was = entry.sig.clone();
+        assert!(verifies(&seed, &entry));
+        sign(&seed, &mut entry);
+        assert_eq!(entry.sig, was);
+        let removal: Removal = serde_json::from_str(&format!(
+            r#"{{"fp": "{}", "removed_ms": 1798517217657,
+                "sig": "39c4c85ad4a503987c073734decf1cfa5f5b2ab4ae58001610c913ec482214892c255e64b17d403bbee7c429e6f6a971454a38001bd0eec7c2e08a67bd18cb0f"}}"#,
+            "c3".repeat(32)
+        ))
+        .unwrap();
+        assert!(Roster::removal_verifies(&seed, &removal));
+        // Not for another device, nor for another time, nor by another key; nor what is no signature.
+        assert!(!Roster::removal_verifies(&seed, &Removal { removed_ms: 1, ..removal.clone() }));
+        assert!(!verifies(&seed, &Entry { name: "Steam Deck".into(), ..entry.clone() }));
+        assert!(!verifies(&[1; 32], &entry) && !verifies(&seed[..31], &entry));
+        for sig in ["", "00", &was[2..], &format!("{was}00")] {
+            assert!(!verifies(&seed, &Entry { sig: sig.to_string(), ..entry.clone() }));
         }
     }
 

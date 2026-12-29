@@ -4,6 +4,7 @@
 use base64::Engine;
 use num_bigint::BigUint;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use spatiand_tls::crypto::rsa;
 
 /// adb's keys are RSA, 2048 bits: the only kind adbd takes.
 const MODULUS_BYTES: usize = 256;
@@ -19,13 +20,14 @@ impl AdbKey {
     /// A 2048-bit RSA private key in PKCS#8 DER: what Java's `KeyPairGenerator` encodes, and
     /// what adb keeps (base64, as PEM) in `~/.android/adbkey`.
     pub fn from_pkcs8(der: &[u8]) -> Result<AdbKey, String> {
-        let pair = aws_lc_rs::rsa::KeyPair::from_pkcs8(der).map_err(|e| format!("not an RSA key adb can use: {e}"))?;
-        let parts = aws_lc_rs::rsa::PublicKeyComponents::<Vec<u8>>::from(aws_lc_rs::signature::KeyPair::public_key(&pair));
-        let modulus: Vec<u8> = parts.n.iter().copied().skip_while(|b| *b == 0).collect();
+        let key = rsa::PrivateKey::from_der_private_key_info(der).ok_or("not an RSA key adb can use")?;
+        let public = key.as_public().to_der_rsa_public_key();
+        let (n, e) = numbers(public.as_ref()).ok_or("not an RSA key adb can use")?;
+        let modulus: Vec<u8> = n.iter().copied().skip_while(|b| *b == 0).collect();
         if modulus.len() != MODULUS_BYTES {
             return Err(format!("adb's keys are 2048 bits; this one is {}", modulus.len() * 8));
         }
-        let exponent = parts.e.iter().fold(0u64, |e, b| e << 8 | *b as u64);
+        let exponent = e.iter().fold(0u64, |e, b| e << 8 | *b as u64);
         let exponent = u32::try_from(exponent).map_err(|_| "the key's exponent is too big for adb".to_string())?;
         Ok(AdbKey { pkcs8: der.to_vec(), modulus, exponent })
     }
@@ -67,13 +69,29 @@ impl AdbKey {
     /// in it: whether that is one it has paired with.
     pub(crate) fn certificate(&self) -> Result<(CertificateDer<'static>, PrivateKeyDer<'static>), String> {
         let private = PrivatePkcs8KeyDer::from(self.pkcs8.clone());
-        let pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&private, &rcgen::PKCS_RSA_SHA256)
-            .map_err(|e| format!("the key cannot sign a certificate: {e}"))?;
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
-        params.distinguished_name.push(rcgen::DnType::CommonName, "Spatiand");
-        let cert = params.self_signed(&pair).map_err(|e| format!("no certificate: {e}"))?;
-        Ok((cert.der().clone(), PrivateKeyDer::Pkcs8(private)))
+        let cert = spatiand_tls::cert::self_signed_rsa(&self.pkcs8, "Spatiand").map_err(|e| format!("no certificate: {e}"))?;
+        Ok((cert, PrivateKeyDer::Pkcs8(private)))
     }
+}
+
+/// The two numbers of a DER `RSAPublicKey`, big-endian: a sequence of the modulus and the exponent,
+/// as BoringSSL has just written it.
+fn numbers(der: &[u8]) -> Option<(&[u8], &[u8])> {
+    fn item(der: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+        let (&found, rest) = der.split_first()?;
+        let (&first, rest) = rest.split_first()?;
+        let (length, rest) = match first {
+            0..=0x7f => (first as usize, rest),
+            _ => {
+                let (bytes, rest) = rest.split_at_checked((first & 0x7f) as usize)?;
+                (bytes.iter().fold(0, |n, b| n << 8 | *b as usize), rest)
+            }
+        };
+        (found == tag).then(|| rest.split_at_checked(length))?
+    }
+    let (both, _) = item(der, 0x30)?;
+    let (n, rest) = item(both, 0x02)?;
+    Some((n, item(rest, 0x02)?.0))
 }
 
 fn little_endian(n: &BigUint, len: usize) -> Vec<u8> {

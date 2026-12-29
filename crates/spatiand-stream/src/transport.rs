@@ -37,13 +37,13 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use quinn::{ClientConfig, Endpoint, EndpointConfig, ServerConfig, TransportConfig};
+use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
-use sha2::{Digest, Sha256};
+use spatiand_tls::crypto::digest::Sha256;
+use spatiand_tls::quic;
 
 /// The name both ends use in their certificates.
 ///
@@ -58,9 +58,7 @@ pub struct Fingerprint(pub [u8; 32]);
 
 impl Fingerprint {
     pub fn of(cert: &CertificateDer<'_>) -> Fingerprint {
-        let mut hasher = Sha256::new();
-        hasher.update(cert.as_ref());
-        Fingerprint(hasher.finalize().into())
+        Fingerprint(Sha256::hash(cert.as_ref()))
     }
 
     /// Short enough to read out loud, long enough to mean something.
@@ -119,13 +117,11 @@ pub struct Identity {
 impl Identity {
     /// Make a new one.
     pub fn new() -> Result<Identity, String> {
-        let cert = rcgen::generate_simple_self_signed(vec![CERT_NAME.to_string()])
+        let (certificate, key) = spatiand_tls::cert::new_self_signed(CERT_NAME)
             .map_err(|e| format!("could not make a certificate: {e}"))?;
         Ok(Identity {
-            certificate: CertificateDer::from(cert.cert),
-            key: Arc::new(PrivateKeyDer::try_from(cert.signing_key.serialize_der()).map_err(
-                |e| format!("could not keep the new key: {e}"),
-            )?),
+            certificate,
+            key: Arc::new(PrivateKeyDer::Pkcs8(key.into())),
         })
     }
 
@@ -304,7 +300,7 @@ pub fn peer_fingerprint(connection: &quinn::Connection) -> Option<Fingerprint> {
 
 /// Listen for a session.
 pub fn server(bind: SocketAddr, identity: &Identity, trust: Trust) -> Result<Endpoint, String> {
-    Endpoint::server(server_config(identity, trust, &[], true)?, bind)
+    quic::server(server_config(identity, trust, &[], true)?, bind)
         .map_err(|e| format!("could not listen on {bind}: {e}"))
 }
 
@@ -321,7 +317,7 @@ pub fn server_with(
     alpn: &[&[u8]],
     migration: bool,
 ) -> Result<Endpoint, String> {
-    Endpoint::server(server_config(identity, trust, alpn, migration)?, bind)
+    quic::server(server_config(identity, trust, alpn, migration)?, bind)
         .map_err(|e| format!("could not listen on {bind}: {e}"))
 }
 
@@ -338,9 +334,7 @@ fn server_config(
             rule: Rule::Gate(gate),
         }),
     };
-    let mut crypto = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
+    let mut crypto = rustls::ServerConfig::builder_with_provider(spatiand_tls::provider())
     .with_protocol_versions(&[&rustls::version::TLS13])
     .map_err(|e| format!("TLS 1.3 is not available: {e}"))?
     .with_client_cert_verifier(verifier)
@@ -348,9 +342,7 @@ fn server_config(
     .map_err(|e| format!("could not use this host's certificate: {e}"))?;
     crypto.alpn_protocols = alpn.iter().map(|name| name.to_vec()).collect();
 
-    let mut config = ServerConfig::with_crypto(Arc::new(
-        QuicServerConfig::try_from(crypto).map_err(|e| format!("QUIC refused the TLS setup: {e}"))?,
-    ));
+    let mut config = quic::server_config(crypto).map_err(|e| format!("QUIC refused the TLS setup: {e}"))?;
     config.transport_config(transport_config());
     config.migration(migration);
     Ok(config)
@@ -404,8 +396,7 @@ pub fn client_on(
         return Err("a pinned connection needs a fingerprint to pin".into());
     }
     let config = client_config(identity, trusted, alpn)?;
-    let runtime = quinn::default_runtime().ok_or("no async runtime to run the connection on")?;
-    let mut endpoint = Endpoint::new(EndpointConfig::default(), None, socket, runtime)
+    let mut endpoint = quic::endpoint(None, socket)
         .map_err(|e| format!("could not use the socket: {e}"))?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
@@ -414,8 +405,8 @@ pub fn client_on(
 fn client_trusting(identity: &Identity, trusted: Vec<Fingerprint>) -> Result<Endpoint, String> {
     let config = client_config(identity, trusted, &[])?;
     // Any port; the host is the one that listens.
-    let mut endpoint = Endpoint::client("[::]:0".parse().expect("a valid address"))
-        .or_else(|_| Endpoint::client("0.0.0.0:0".parse().expect("a valid address")))
+    let mut endpoint = quic::client("[::]:0".parse().expect("a valid address"))
+        .or_else(|_| quic::client("0.0.0.0:0".parse().expect("a valid address")))
         .map_err(|e| format!("could not open a socket: {e}"))?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
@@ -426,9 +417,7 @@ fn client_config(
     trusted: Vec<Fingerprint>,
     alpn: &[&[u8]],
 ) -> Result<ClientConfig, String> {
-    let mut crypto = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
+    let mut crypto = rustls::ClientConfig::builder_with_provider(spatiand_tls::provider())
     .with_protocol_versions(&[&rustls::version::TLS13])
     .map_err(|e| format!("TLS 1.3 is not available: {e}"))?
     .dangerous()
@@ -437,9 +426,7 @@ fn client_config(
     .map_err(|e| format!("could not use this session's certificate: {e}"))?;
     crypto.alpn_protocols = alpn.iter().map(|name| name.to_vec()).collect();
 
-    let mut config = ClientConfig::new(Arc::new(
-        QuicClientConfig::try_from(crypto).map_err(|e| format!("QUIC refused the TLS setup: {e}"))?,
-    ));
+    let mut config = quic::client_config(crypto).map_err(|e| format!("QUIC refused the TLS setup: {e}"))?;
     config.transport_config(transport_config());
     Ok(config)
 }
@@ -520,12 +507,12 @@ impl ServerCertVerifier for Pinned {
             message,
             cert,
             dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
+            &spatiand_tls::provider().signature_verification_algorithms,
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
+        spatiand_tls::provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -566,12 +553,12 @@ impl ClientCertVerifier for Pinned {
             message,
             cert,
             dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
+            &spatiand_tls::provider().signature_verification_algorithms,
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
+        spatiand_tls::provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
