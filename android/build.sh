@@ -177,6 +177,9 @@ fi
 # named are loaded by Java (Native.java).
 export READELF=$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf
 sh ../tools/check-carried-libraries.sh $OUT/apk/lib/arm64-v8a libspatiand.so libeglshim.so
+# And one TLS library for the Rust programs and FFmpeg: that one.
+(cd $OUT/apk/lib/arm64-v8a && sh "$OLDPWD/../tools/check-own-tls.sh" libspatiand.so libspatireel.so libspatiloupe.so libspatiquill.so \
+    libspatishelf.so libspatipal.so libspatikey.so libspatiand-choose.so libav*.so libsw*.so)
 cp $OUT/dex/classes.dex $OUT/apk/
 (cd $OUT/apk && zip -qr ../base.apk classes.dex lib)
 $BT/zipalign -f -p 4 $OUT/base.apk $OUT/aligned.apk

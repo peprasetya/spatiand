@@ -67,12 +67,13 @@ jobs:
           # (The tests alone leave no program to look at.)
           cargo build -p spatiand-host --locked
           sh tools/check-own-wayland.sh target/debug/spatiand-host
+          sh tools/check-own-tls.sh target/debug/spatiand-host third_party/ffmpeg/out/linux/lib/libavformat.so
           cargo check -p spatiand-host-config --locked
           for script in tools/install-host.sh tools/uninstall-host.sh tools/get-spatiand-host.sh crates/spatiand-host/dist/spatiand-host.sh; do
             sh -n "$script"
           done
           bash -n tools/make-host-release.sh
-          for script in third_party/boringssl/build.sh third_party/boringssl/take-rust.sh; do sh -n "$script"; done
+          for script in third_party/boringssl/build.sh third_party/boringssl/take-rust.sh tools/check-own-tls.sh; do sh -n "$script"; done
       # Dragging between windows, in the compositor drawing in software: SpatiShelf to SpatiShelf,
       # the button held from one window to the next; the dragged thing's card in the room.
       # Photographed after each step and the photographs checked. Onto SpatiMesh's tabs too where
@@ -82,6 +83,7 @@ jobs:
           . ~/.spatiand-ci-env; . "$HOME/.cargo/env" 2>/dev/null
           cargo build -p spatiand -p spatishelf --locked
           sh tools/check-own-wayland.sh target/debug/spatiand target/debug/spatishelf
+          sh tools/check-own-tls.sh target/debug/spatiand target/debug/spatishelf third_party/ffmpeg/out/linux/lib/libavformat.so
           python3 -I tools/spatiand-dnd-e2e.py target/debug target/spatimesh-e2e/dnd
       - uses: actions/upload-artifact@v7
         if: always()

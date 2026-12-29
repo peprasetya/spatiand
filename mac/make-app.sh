@@ -204,6 +204,11 @@ copies=$(find "$app" -name 'libavcodec*.dylib' | wc -l | tr -d ' ')
 # The same of every other library, by its name: one file in the app, wherever it is in it.
 twice=$(find "$app" -type f -name '*.dylib' | sed 's|.*/||' | sort | uniq -d)
 [ -z "$twice" ] || { echo "the app would carry these more than once: $twice" >&2; exit 1; }
+# One TLS library for the room, the applications and FFmpeg: that one. (**Not run yet** on a Mac,
+# 2026-12-29: written on Linux with what else is here about it.)
+(cd "$app/Contents/MacOS" && sh "$OLDPWD/../tools/check-own-tls.sh" Spatiand $(for own in $OWN; do
+    [ "$own" = spatiand-storage ] || [ ! -f "$own" ] || echo "$own"; done) ../Frameworks/libav*.dylib ../Frameworks/libsw*.dylib) ||
+  { echo "a program is not on the one shared BoringSSL, above" >&2; exit 1; }
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

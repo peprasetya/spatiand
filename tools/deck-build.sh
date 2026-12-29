@@ -10,7 +10,9 @@
 #
 # FFmpeg is not built here but by third_party/ffmpeg/build.sh linux, once, in the same container (the
 # command is in it, under "linux)"): it needs what the Deck has only in ~/spatiand-build. Where its
-# version or its patches have changed since, the build below stops and says so.
+# version or its patches have changed since, the build below stops and says so. With it is built the one
+# shared BoringSSL (third_party/boringssl), in its folder: the programs are built with that one, and find
+# it as they find FFmpeg, in third_party/ffmpeg/out/linux/lib.
 set -e
 cd "$(dirname "$0")/.."
 # The room and the applications: the same list as the release's (tools/make-release.sh).
@@ -23,4 +25,5 @@ cargo build --release --workspace $rest
 programs=""
 for p in $OWN; do programs="$programs target/release/$p"; done
 sh tools/check-own-wayland.sh $programs
-echo "built; the room and the applications carry their own Wayland"
+sh tools/check-own-tls.sh $programs target/release/spatikey-host target/release/spatiand-host third_party/ffmpeg/out/linux/lib/libav*.so
+echo "built; the room and the applications carry their own Wayland, and share one BoringSSL"

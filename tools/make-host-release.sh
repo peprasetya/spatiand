@@ -153,6 +153,7 @@ while :; do
     want=$(sort -u <(echo "$want") <(echo "$more"))
 done
 chmod 755 "$P"/lib/lib*.so*
+( cd "$P/bin" && sh "$REPO/tools/check-own-tls.sh" $PACKAGES ../lib/lib*.so* ) || die "a program is not on the one shared BoringSSL, above"
 ASKS=$( (echo "$ASKS"; objdump -T "$P"/lib/lib*.so* | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//') | sort -uV | tail -1)
 
 # Everything else the host loads, as the root's loader finds it, less glibc's own -- which is the

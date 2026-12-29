@@ -154,6 +154,7 @@ while :; do
     want=$(sort -u <(echo "$want") <(echo "$more"))
 done
 chmod 755 "$P"/lib/lib*.so*
+( cd "$P/bin" && sh "$OLDPWD/tools/check-own-tls.sh" $PROGRAMS ../lib/lib*.so* ) || die "a program is not on the one shared BoringSSL, above"
 # The browser's own place for them (patch 0003's $ORIGIN/ffmpeg), pointing at the one copy.
 mkdir "$P/lib/spatimesh/ffmpeg"
 for l in "$P"/lib/lib*.so*; do ln -s "../../$(basename "$l")" "$P/lib/spatimesh/ffmpeg/"; done
