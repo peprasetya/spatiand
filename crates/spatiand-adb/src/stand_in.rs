@@ -181,6 +181,18 @@ fn an_answer_a_byte_at_a_time_ends_in_time() {
     assert!(began.elapsed() < within * 3, "{:?}", began.elapsed());
 }
 
+/// **What a command writes without end is not kept without end.**
+#[test]
+fn a_command_that_goes_on_writing_is_given_up_on() {
+    let at = listening(|socket| {
+        let (mut tls, open) = connected(socket);
+        let much = vec![b'y'; MAX_DATA as usize];
+        while write(&mut tls, WRTE, 5, open.arg0, &much).is_ok() {}
+    });
+    let said = Connection::connect(at, &key()).unwrap().exec("yes").unwrap_err();
+    assert!(said.contains("more than"), "{said}");
+}
+
 /// Both protocols' messages, changed by chance: an error or a message, and no memory by a length that
 /// was not sent. (`ANY_BYTES` of each, `ANY_SEED` for others.)
 #[test]

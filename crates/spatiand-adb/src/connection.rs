@@ -21,6 +21,8 @@ pub(crate) const OPEN: u32 = 0x4e45_504f;
 pub(crate) const OKAY: u32 = 0x5941_4b4f;
 pub(crate) const CLSE: u32 = 0x4553_4c43;
 pub(crate) const WRTE: u32 = 0x4554_5257;
+/// The most a command may write: what is asked here says a line or two.
+const MOST_OUTPUT: usize = 16 << 20;
 /// The protocol's version from which checksums are no longer looked at.
 const VERSION: u32 = 0x0100_0001;
 const STLS_VERSION: u32 = 0x0100_0000;
@@ -86,6 +88,10 @@ impl Connection {
                 OKAY => remote = m.arg0,
                 WRTE => {
                     remote = m.arg0;
+                    if output.len() + m.data.len() > MOST_OUTPUT {
+                        let _ = write(&mut self.tls, CLSE, local, remote, &[]);
+                        return Err(format!("the command wrote more than {} MB", MOST_OUTPUT >> 20));
+                    }
                     output.extend_from_slice(&m.data);
                     write(&mut self.tls, OKAY, local, remote, &[])?;
                 }
