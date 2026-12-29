@@ -174,6 +174,23 @@ pub fn split(path: &str) -> Option<(Hand, &str)> {
     Some((hand, rest))
 }
 
+/// What a binding path reads for an action of `kind`, or `None` if this pad has nothing for it.
+///
+/// An application may name an input and none of its parts, `.../input/a` or `.../input/trigger`:
+/// which part is meant is by the action, and is the runtime's to say. A button is what is
+/// clicked, and anything else how far it is moved.
+pub fn read_as(path: &str, kind: ActionType, pad: &PadState) -> Option<Value> {
+    let (_, name) = split(path)?;
+    let part = match name {
+        "trigger" | "squeeze" if kind != ActionType::BOOLEAN_INPUT => "/value",
+        "thumbstick" | "trackpad" if kind != ActionType::BOOLEAN_INPUT => "",
+        name if name.contains('/') => "",
+        "thumbrest" => "/touch",
+        _ => "/click",
+    };
+    read(&format!("{path}{part}"), pad).map(|value| value.of_kind(kind))
+}
+
 /// What a binding path reads from the pad, or `None` if this pad has nothing for it.
 ///
 /// A layout like a Touch controller's: the trigger is a trigger, the grip a bumper, the thumbstick
@@ -197,7 +214,7 @@ pub fn read(path: &str, pad: &PadState) -> Option<Value> {
         "trigger/value" => Value::Float(pad.trigger(hand)),
         "trigger/click" | "select/click" | "trigger" => Value::Bool(pad.trigger(hand) > 0.6),
         "trigger/touch" => Value::Bool(pad.trigger(hand) > 0.05),
-        "squeeze/value" => Value::Float(pad.button(bumper) as u32 as f32),
+        "squeeze/value" | "squeeze/force" => Value::Float(pad.button(bumper) as u32 as f32),
         "squeeze/click" | "grip/click" | "squeeze" => Value::Bool(pad.button(bumper)),
         "thumbstick" | "trackpad" => Value::Vec2(stick),
         "thumbstick/x" | "trackpad/x" => Value::Float(stick[0]),
@@ -222,9 +239,10 @@ pub fn read(path: &str, pad: &PadState) -> Option<Value> {
 /// Whether a binding path is for a hand's pose, and which of the two.
 pub fn pose_kind(name: &str) -> Option<&'static str> {
     match name {
-        "grip/pose" => Some("grip"),
-        "aim/pose" => Some("aim"),
-        "palm_ext/pose" => Some("grip"),
+        "grip/pose" | "grip" => Some("grip"),
+        "aim/pose" | "aim" => Some("aim"),
+        // The palm against the controller: OpenXR 1.1's name for it, and the extension's before it.
+        "grip_surface/pose" | "grip_surface" | "palm_ext/pose" | "palm_ext" => Some("grip"),
         _ => None,
     }
 }

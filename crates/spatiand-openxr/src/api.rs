@@ -1936,7 +1936,7 @@ pub unsafe extern "system" fn sync_actions(session: XrSession, info: *const open
 /// bindings give, for the hands asked about. In the action's own type, with whether the last sync
 /// changed it and since when it has been so.
 unsafe fn action_value(s: &Session, info: &openxr_sys::ActionStateGetInfo) -> Option<(crate::input::Value, bool, i64)> {
-    use crate::input::{read, split, Hand, Value};
+    use crate::input::{read_as, split, Hand, Value};
     let action = info.action.into_raw();
     let Action { set, name, kind, .. } = &*ACTIONS.get(action)?;
     let wanted = s
@@ -1963,7 +1963,7 @@ unsafe fn action_value(s: &Session, info: &openxr_sys::ActionStateGetInfo) -> Op
         if wanted.is_some_and(|w| w != hand) {
             continue;
         }
-        let Some(value) = read(&path, &input.state).map(|v| v.of_kind(*kind)) else { continue };
+        let Some(value) = read_as(&path, *kind, &input.state) else { continue };
         best = Some(match best {
             Some(old) if old.as_float() >= value.as_float() => old,
             _ => value,

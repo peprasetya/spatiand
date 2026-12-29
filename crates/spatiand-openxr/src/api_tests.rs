@@ -302,6 +302,39 @@ fn an_action_of_a_set_not_synced_is_not_active() {
     unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
 }
 
+/// A binding may name an input and leave the runtime to take the part of it that suits the
+/// action: `.../input/a` for a button, `.../input/trigger` for how far it is pulled. Such paths
+/// were taken as good and then read as nothing, or as all or nothing.
+#[test]
+fn an_input_named_whole_gives_the_part_an_action_wants() {
+    let instance = instance(1, &[]);
+    let set = action_set(instance, "play");
+    let jump = action(instance, set, "jump", xr::ActionType::BOOLEAN_INPUT);
+    let pull = action(instance, set, "pull", xr::ActionType::FLOAT_INPUT);
+    let step = action(instance, set, "step", xr::ActionType::BOOLEAN_INPUT);
+    suggest(
+        instance,
+        TOUCH,
+        &[(jump, "/user/hand/right/input/a"), (pull, "/user/hand/right/input/trigger"), (step, "/user/hand/left/input/thumbstick")],
+    );
+    let session = playing(instance, &[set]);
+    pad(session, |p| {
+        p.down.insert(BUTTON_A);
+        p.triggers[1] = 0.3;
+        p.sticks[1] = 1.0;
+    });
+    assert_eq!(sync(instance, session, &[set]), R::SUCCESS);
+    assert_eq!(boolean(instance, session, jump), (true, true, true));
+    unsafe {
+        let mut state: xr::ActionStateFloat = std::mem::zeroed();
+        state.ty = xr::StructureType::ACTION_STATE_FLOAT;
+        assert_eq!(xr_call!(instance, GetActionStateFloat(session, &state_info(pull), &mut state)), R::SUCCESS);
+        assert_eq!((bool::from(state.is_active), state.current_state), (true, 0.3), "a trigger pulled a third of the way");
+    }
+    assert_eq!(boolean(instance, session, step), (true, false, false), "a stick pushed is not a stick clicked");
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}
+
 /// What `call` says in a copy of this process, or the signal that ended the copy: a runtime that
 /// falls over takes the game with it, and would take the test.
 fn apart(call: impl FnOnce() -> R) -> Result<R, i32> {
