@@ -187,6 +187,9 @@ pub fn glb_bytes(path: &Path) -> Result<Vec<u8>, String> {
 /// A `.gltf`'s description and the files it names made one GLB.
 fn pack(json: &[u8], folder: &Path) -> Result<Vec<u8>, String> {
     let mut root: Value = serde_json::from_slice(json).map_err(|e| format!("its description is not JSON: {e}"))?;
+    if !root.is_object() {
+        return Err("it is JSON, but not a glTF's description".into());
+    }
     let mut bin: Vec<u8> = Vec::new();
     let mut starts = Vec::new();
     let pad = |bin: &mut Vec<u8>| {
@@ -206,12 +209,13 @@ fn pack(json: &[u8], folder: &Path) -> Result<Vec<u8>, String> {
         }
     }
     if let Some(views) = root.get_mut("bufferViews").and_then(Value::as_array_mut) {
-        for view in views {
+        // (A view that is no view is left as it is: what needs it says so.)
+        for view in views.iter_mut().filter(|v| v.is_object()) {
             let k = view.get("buffer").and_then(Value::as_u64).unwrap_or(0) as usize;
             let start = *starts.get(k).ok_or("a buffer view of a buffer that is not there")?;
             let offset = view.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
             view["buffer"] = json!(0);
-            view["byteOffset"] = json!(start + offset);
+            view["byteOffset"] = json!(start.saturating_add(offset));
         }
     }
     // Pictures named by files: put in as views of their own.
@@ -405,6 +409,22 @@ mod tests {
         let dir = std::env::temp_dir();
         assert!(fetch("../secret.bin", &dir).unwrap_err().contains("outside"));
         assert!(fetch("/etc/passwd", &dir).unwrap_err().contains("outside"));
+    }
+
+    /// A description that is no object, a view that is a number, an offset past every number: each
+    /// ended the thread that read it. (A buffer named and not there is said.)
+    #[test]
+    fn a_gltf_that_is_no_gltf_says_so() {
+        let dir = std::env::temp_dir();
+        for text in ["[]", "7", "\"x\"", "null", r#"[{"buffers": []}]"#] {
+            assert_eq!(pack(text.as_bytes(), &dir), Err("it is JSON, but not a glTF's description".into()), "{text}");
+        }
+        for views in ["[1]", r#"["x", [], null, true]"#, r#"[{"buffer": 1, "byteOffset": 18446744073709551615}]"#, "3"] {
+            let text = format!(r#"{{"bufferViews": {views}, "buffers": [{{"uri": "data:;base64,AAAA"}}, {{"uri": "data:;base64,AAAA"}}], "nodes": [{{"mesh": 0}}],
+                "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}}}]}}], "accessors": [{{"bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3"}}]}}"#);
+            let packed = pack(text.as_bytes(), &dir).unwrap();
+            assert!(figure::parse(&packed).is_err(), "{views}");
+        }
     }
 
     // FBX made by Blender (tools/motion_samples_fbx.py): Mixamo's skeleton, its bones turned at
