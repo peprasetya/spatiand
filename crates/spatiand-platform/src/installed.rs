@@ -357,8 +357,23 @@ fn unpack_capped(file: impl std::io::Read, dst: &Path, most_bytes: u64, most_ent
         if !entry.unpack_in(dst).map_err(|e| format!("{}: {e}", path.display()))? {
             return Err(format!("{} is outside the package", path.display()));
         }
+        // A folder that may not be written in is one nothing more can be unpacked into, and one
+        // that is never removed: not after looking, nor by a later version, nor on uninstalling.
+        if entry.header().entry_type() == EntryType::Directory {
+            writable(&dst.join(&path))?;
+        }
     }
     Ok(())
+}
+
+/// Make a folder one its owner can write in.
+fn writable(folder: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = std::fs::metadata(folder).map_err(|e| e.to_string())?.permissions();
+    if permissions.mode() & 0o700 == 0o700 {
+        return Ok(());
+    }
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(permissions.mode() | 0o700)).map_err(|e| format!("{}: {e}", folder.display()))
 }
 
 /// Whether a link at `at` (a path in the package) to `target` points inside the package.
@@ -651,6 +666,45 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         let said = unpack_capped(std::fs::File::open(&path).unwrap(), &out, 1 << 20, 100);
         assert!(said.is_err_and(|e| e.contains("more than")), "{:?}", std::fs::metadata(out.join("a")).map(|m| m.len()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A package of this manifest, its program and a folder of this mode with a file in it.
+    fn package_with_folder(dir: &Path, mode: u32) -> PathBuf {
+        let path = dir.join("folder.spatiapp");
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(std::fs::File::create(&path).unwrap(), flate2::Compression::fast()));
+        let mut add = |name: &str, kind, mode, text: &str| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(text.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            builder.append_data(&mut header, name, text.as_bytes()).unwrap();
+        };
+        add("data", tar::EntryType::Directory, mode, "");
+        add("data/map", tar::EntryType::Regular, 0o444, "map");
+        add("empty", tar::EntryType::Directory, mode, "");
+        add(MANIFEST, tar::EntryType::Regular, 0o444, MANIFEST_TEXT);
+        add("bin/run.sh", tar::EntryType::Regular, 0o444, "#!/bin/sh\n");
+        builder.into_inner().unwrap().finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn a_package_of_folders_nobody_may_write_in_installs_and_is_removed() {
+        let dir = temp("readonly");
+        let apps = dir.join("apps");
+        for mode in [0o555, 0o000] {
+            let pkg = package_with_folder(&dir, mode);
+            inspect_in(&apps, &pkg).unwrap();
+            assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 0, "nothing is left of having looked");
+            install_into(&apps, &pkg).unwrap();
+            install_into(&apps, &pkg).unwrap();
+            assert_eq!(std::fs::read_to_string(apps.join("quake/data/map")).unwrap(), "map");
+            assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 1, "nor of the version before");
+            uninstall_from(&apps, "quake").unwrap();
+            assert!(!apps.join("quake").exists());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
