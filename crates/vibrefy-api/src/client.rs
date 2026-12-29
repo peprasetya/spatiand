@@ -160,6 +160,7 @@ impl VibrefyClient {
             base_url,
             host,
             agent: ureq::Agent::config_builder()
+                .tls_config(spatiand_tls::https())
                 .timeout_connect(Some(Duration::from_secs(10)))
                 // Each read of the socket, not the whole answer: ureq 2's `timeout_read`.
                 .timeout_per_read(Some(Duration::from_secs(30)))

@@ -428,6 +428,7 @@ impl Remote {
         }
         let headers = headers(options)?;
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(spatiand_tls::https())
             .timeout_connect(Some(Duration::from_secs(10)))
             // Each read of the socket (ureq 2's `timeout_read`), never the whole answer: a film's
             // stretch is many megabytes over a slow line.

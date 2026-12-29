@@ -644,6 +644,7 @@ impl Storage {
 /// set would send these calls to 127.0.0.1 through it; and it follows ten redirects.
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        .tls_config(spatiand_tls::https())
         .timeout_connect(Some(Duration::from_secs(30)))
         .max_redirects(4)
         .proxy(None)

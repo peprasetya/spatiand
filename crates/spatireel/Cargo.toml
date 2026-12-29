@@ -22,7 +22,8 @@ env_logger.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The same client the Vibrefy crate uses, for Jellyfin, Emby and DLNA.
-ureq = { version = "3.6", features = ["json"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+spatiand-tls = { path = "../spatiand-tls", features = ["https"] }
 # Posters, as servers send them.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # What a DLNA server says is XML.

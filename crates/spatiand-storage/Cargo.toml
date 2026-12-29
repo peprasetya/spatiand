@@ -13,7 +13,8 @@ description = "How a Spatiand application reaches the storage service: rclone's 
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ureq = { version = "3.6", features = ["json"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+spatiand-tls = { path = "../spatiand-tls", features = ["https"] }
 base64 = "0.23"
 libc = "0.2"
 

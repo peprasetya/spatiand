@@ -14,7 +14,8 @@ spatiand-ai = { path = "../spatiand-ai" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
-ureq = { version = "3.6", features = ["json"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "json"] }
+spatiand-tls = { path = "../spatiand-tls", features = ["https"] }
 # NumPy's .npz archives inflated (crate::arrays): the pure-Rust inflater flate2 already brings.
 miniz_oxide = "0.9"
 

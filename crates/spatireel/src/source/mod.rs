@@ -31,6 +31,7 @@ use spatiand_media::VideoLayout;
 /// five); ureq 3 left to itself follows ten.
 fn agent(connect: Duration, read: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .tls_config(spatiand_tls::https())
         .timeout_connect(Some(connect))
         .timeout_per_read(Some(read))
         .max_redirects(4)
