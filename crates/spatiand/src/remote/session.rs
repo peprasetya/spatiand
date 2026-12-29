@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use spatiand_stream::link::{hear, resolve};
+use spatiand_stream::link::{hear, in_a_line, resolve};
 use spatiand_stream::video::{Arrival, Packet, Reassembler};
 use spatiand_stream::{ClientMessage, Codec, Fingerprint, HostMessage, Identity, WindowId};
 use spatiand_video::{Converter, Decoder};
@@ -133,6 +133,13 @@ fn window_title(view: &Mutex<HostView>, app: &str, title: &str) -> String {
         }
         None => what,
     }
+}
+
+/// What a host calls itself, as it goes on its windows' titles, its tab and into the log: as when it
+/// was paired with (`spatiand_stream::link::pair`), one line and no more of it than a name is. `None`
+/// for a host that calls itself nothing, which is known by its address.
+fn host_name(said: &str) -> Option<String> {
+    Some(in_a_line(said, 100)).filter(|name| !name.is_empty())
 }
 
 /// Why a connection ended.
@@ -502,6 +509,8 @@ async fn serve(
                             control = Box::pin(hear(rest));
                             match message {
                                 HostMessage::Welcome { version, host, reattached, reads_away: reads } => {
+                                    let name = host_name(&host);
+                                    let host = name.as_deref().unwrap_or(&config.host);
                                     // What is away already is said as the session attaches.
                                     reads_away = reads;
                                     away_due = reads;
@@ -521,7 +530,7 @@ async fn serve(
                                         if reattached { ", with windows already open" } else { "" }
                                     );
                                     if let Ok(mut v) = view.lock() {
-                                        v.name = Some(host);
+                                        v.name = name;
                                         v.link = Link::Online;
                                     }
                                 }
@@ -741,6 +750,7 @@ async fn serve(
                                     return Ended::Lost("the host is being stopped".into());
                                 }
                                 HostMessage::Refused { reason, .. } => {
+                                    let reason = in_a_line(&reason, 300);
                                     log::error!("remote: the host refused this session: {reason}");
                                     return Ended::Refused(reason);
                                 }
@@ -1410,6 +1420,20 @@ mod tests {
         let id = room.state.app_id_of(&second).expect("its id");
         assert!(id.starts_with("remote.study:1.\u{8a9e}") && id.len() <= MOST, "{} bytes", id.len());
         assert_eq!(room.state.space.elements().count(), 2);
+    }
+
+    #[test]
+    fn a_host_is_called_by_a_name_of_one_line() {
+        assert_eq!(host_name("study").as_deref(), Some("study"));
+        assert_eq!(host_name(" The study's Mac \u{8a9e} ").as_deref(), Some("The study's Mac \u{8a9e}"));
+        let long = host_name(&"st\nudy\u{202e} ".repeat(1000)).expect("a name");
+        assert!(long.starts_with("st udy") && long.chars().count() <= 100);
+        assert!(!long.chars().any(|c| c.is_control() || c == '\u{202e}'));
+        assert_eq!(host_name("\n\0"), None);
+        // And with the longest there is after it, in characters of four bytes, a title still has room.
+        let name = host_name(&"\u{1f600}".repeat(5000)).expect("a name");
+        let title = window_title(&said_by(&name), "browser", &"x".repeat(5000));
+        assert!(title.len() <= MOST && title.starts_with("xxxx") && title.ends_with(&name), "{} bytes", title.len());
     }
 
     /// An X11 program may count the zero its title ends with, or have one within.

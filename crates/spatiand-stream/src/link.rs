@@ -139,7 +139,7 @@ const MOST_UNPROVEN: usize = 64 << 10;
 
 /// What another machine says of itself or gives as its reason, as it may be shown on a card and written
 /// into a log: one line, of `most` characters at most, with nothing in it that turns or hides the rest.
-fn in_a_line(said: &str, most: usize) -> String {
+pub fn in_a_line(said: &str, most: usize) -> String {
     let plain = |c: char| {
         let turns = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
         if c.is_control() || turns { ' ' } else { c }
