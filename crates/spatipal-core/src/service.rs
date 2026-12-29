@@ -2503,6 +2503,10 @@ mod tests {
         assert_eq!(kept.said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["what time is it now please", "Ten past nine."]);
     }
 
+    /// How long the stand-in waits between the pieces of the answer that is let go, milliseconds:
+    /// the time its asker has to close the connection after the first.
+    const LET_GO_IN: u64 = 400;
+
     /// **A routed request that belongs in another chat leaves no trace** where it was asked: nothing
     /// of its turn is told, its question is kept nowhere and shown on no other device, its request
     /// to the model is let go at its first piece, and its device is told where it belongs -- to ask
@@ -2519,7 +2523,7 @@ mod tests {
                 router_says(300, &n)
             }
             None if last_said(body).contains("which temple") && !body.contains("Gladly.") => {
-                Reply::Events(std::iter::once((900, words("Kiyomizu-dera"))).chain((0..10).map(|_| (100, words(" first.")))).collect())
+                Reply::Events(std::iter::once((900, words("Kiyomizu-dera"))).chain((0..10).map(|_| (LET_GO_IN, words(" first.")))).collect())
             }
             None => Reply::Events(vec![(0, words("Kiyomizu-dera first."))]),
         });
@@ -2533,7 +2537,18 @@ mod tests {
         assert!(deck.told_within(Duration::from_millis(1500)).is_none());
         assert!(Chat::load(&everyday.id).is_none_or(|c| !c.said.iter().any(|s| s.text.contains("which temple"))));
         assert!(!mac.got.try_iter().any(|d| matches!(&d, Down::Chat(c) if c.id == everyday.id)), "the other device was shown the question");
-        let asked = heard.lock().unwrap().iter().find(|h| router_asked(&h.body).is_none() && h.body.contains("which temple")).cloned().unwrap();
+        // The stand-in looks whether it was let go before each further piece: by then the asker has
+        // had `LET_GO_IN` to do so, and the look is waited for, not hoped to be past (on a machine
+        // busy with builds 100 ms was not always enough, and the second piece was written too).
+        let asked = (0..100)
+            .find_map(|_| {
+                let found = heard.lock().unwrap().iter().find(|h| router_asked(&h.body).is_none() && h.body.contains("which temple")).cloned();
+                found.filter(|h| h.closed_at.is_some() || h.done).or_else(|| {
+                    std::thread::sleep(Duration::from_millis(50));
+                    None
+                })
+            })
+            .expect("the request was neither let go nor read to its end in five seconds");
         assert_eq!(asked.closed_at, Some(1), "{asked:?}");
         // Asked again in the topic, it is answered there.
         service.heard(deck.link, ask(2, &kyoto, "which temple should I see first there", &server));
