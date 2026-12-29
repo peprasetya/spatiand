@@ -189,6 +189,28 @@ pub fn paste_bytes(text: &[u8], bracketed: bool, acted_on: &[u8]) -> Vec<u8> {
     out
 }
 
+/// How many lines a text has that end, as [`paste_bytes`] ends them, and whether there is more
+/// after the last of them: pasted where a paste is typing, each that ends is run.
+pub fn lines(text: &[u8]) -> (usize, bool) {
+    let ends = (0..text.len()).filter(|&i| text[i] == b'\n' || text[i] == b'\r' && text.get(i + 1) != Some(&b'\n')).count();
+    (ends, text.last().is_some_and(|b| !b"\r\n".contains(b)))
+}
+
+/// What is asked before `text` is pasted where a paste is typing (the program has not asked for
+/// bracketed paste: sh, Android's shell), or `None` where nothing of it would run: no line of it
+/// ends. One line that ends is asked about as well: it runs as it arrives, like any other.
+pub fn paste_question(text: &[u8]) -> Option<String> {
+    match lines(text) {
+        (0, _) => None,
+        (1, false) => Some("Paste this line with its line end? The program here takes it as typed, and a shell runs it as it arrives.".into()),
+        (n, open) => Some(format!(
+            "Paste {} lines? The program here takes them as typed, and a shell runs each as it arrives{}.",
+            n + open as usize,
+            if open { ", but for the last, which has no line end" } else { "" }
+        )),
+    }
+}
+
 /// A key as a number, to cross from the window to the tab.
 pub fn number(key: Key) -> u8 {
     match key {
@@ -589,5 +611,24 @@ mod tests {
         // A lone Return stays one; bytes that are not UTF-8 go as they are.
         assert_eq!(paste_bytes(b"a\rb\r\n", false, &[]), b"a\rb\r");
         assert_eq!(paste_bytes(b"caf\xe9", true, &[]), b"\x1b[200~caf\xe9\x1b[201~");
+    }
+
+    #[test]
+    fn a_paste_is_asked_about_by_the_lines_that_would_run() {
+        assert_eq!(lines(b""), (0, false));
+        assert_eq!(lines(b"ls"), (0, true));
+        assert_eq!(lines(b"ls\n"), (1, false));
+        assert_eq!(lines(b"ls\r\npwd\rcd\n\nw"), (4, true));
+        // As many as Returns go to the program.
+        for text in [&b"a\n\r\r\n\n"[..], b"\r", b"\n\n", b"a\r\nb", b"\r\n\r\n", b"caf\xe9\n"] {
+            assert_eq!(lines(text).0, paste_bytes(text, false, &[]).iter().filter(|&&b| b == b'\r').count(), "{text:?}");
+        }
+        assert_eq!(paste_question(b""), None);
+        assert_eq!(paste_question(b"echo one; echo two"), None);
+        assert!(paste_question(b"ls\r\n").unwrap().starts_with("Paste this line with its line end? "));
+        let three = paste_question(b"echo one\necho two\r\necho three\n").unwrap();
+        assert!(three.starts_with("Paste 3 lines? ") && three.ends_with("runs each as it arrives."), "{three}");
+        let open = paste_question(b"echo one\necho two\necho three").unwrap();
+        assert!(open.starts_with("Paste 3 lines? ") && open.ends_with("but for the last, which has no line end."), "{open}");
     }
 }

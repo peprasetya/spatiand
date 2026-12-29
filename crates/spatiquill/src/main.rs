@@ -176,10 +176,25 @@ struct Win {
     /// opens the menu there, as the right button does (a head pointer has no right button).
     held: Option<(Instant, (f32, f32))>,
     menu: Option<Menu>,
-    /// A question over the window, and what a yes to it does: closing what has programs
-    /// running in it asks first, as Terminal on a Mac does.
-    /// With the programs it named, which a yes closes and no others.
-    asking: Option<(Confirm, Closing, Vec<String>)>,
+    /// A question over the window, and what a yes to it does.
+    asking: Option<(Confirm, Asked)>,
+}
+
+/// What a question is about, which a yes to it does.
+enum Asked {
+    /// Closing what has programs running in it, as Terminal on a Mac asks. With the programs it
+    /// named, which a yes closes and no others.
+    Close(Closing, Vec<String>),
+    /// Pasting what would run as it arrives (`keys::paste_question`) into this tab: the text that
+    /// was asked about, whatever the clipboard holds by the time of the yes.
+    Paste(u64, Vec<u8>),
+}
+
+impl Asked {
+    /// Whether it is about this tab alone, and goes when the tab does.
+    fn of_tab(&self, tab: u64) -> bool {
+        matches!(self, Asked::Close(Closing::Tab(t), _) | Asked::Paste(t, _) if *t == tab)
+    }
 }
 
 /// What is closed once a question is answered yes.
@@ -399,7 +414,7 @@ impl Quill {
         // (How many and not which: what a person runs is theirs, and not the log's.)
         log::info!("asking before {closing:?}: {} running", running.len());
         self.wins[w].menu = None;
-        self.wins[w].asking = Some((Confirm::careful(text, yes, "Cancel"), closing, running));
+        self.wins[w].asking = Some((Confirm::careful(text, yes, "Cancel"), Asked::Close(closing, running)));
         true
     }
 
@@ -456,6 +471,9 @@ impl Quill {
                 win.tabs.remove(at);
                 win.active = win.active.min(win.tabs.len().saturating_sub(1));
                 win.dirty = true;
+                if win.asking.as_ref().is_some_and(|(_, about)| about.of_tab(tab)) {
+                    win.asking = None;
+                }
             }
         }
         if let Some(win) = self.win(to) {
@@ -543,11 +561,11 @@ impl Quill {
             }
         }
         // A shell that has finished takes its tab with it, as in every terminal, and a question
-        // about closing that tab with it.
+        // about that tab with it.
         for id in ended {
             self.close_tab(id);
             for win in &mut self.wins {
-                if matches!(win.asking, Some((_, Closing::Tab(t), _)) if t == id) {
+                if win.asking.as_ref().is_some_and(|(_, about)| about.of_tab(id)) {
                     win.asking = None;
                 }
             }
@@ -637,17 +655,29 @@ impl Quill {
         // another Quit, or another close.
         if self.wins[w].asking.is_some() {
             if matches!(event, Event::Quit { .. } | Event::CloseRequested { .. }) {
-                return true;
+                if matches!(self.wins[w].asking, Some((_, Asked::Close(..)))) {
+                    return true;
+                }
+                // Closing what a paste was asked about: that is not pasted, and the closing asks
+                // what it has to.
+                self.wins[w].asking = None;
             }
+        }
+        if self.wins[w].asking.is_some() {
             if matches!(event, Event::Key { .. } | Event::Button { .. } | Event::Scroll { .. } | Event::PointerMoved { .. } | Event::PointerLeft { .. } | Event::Pinch { .. }) {
                 if let Event::PointerMoved { x, y, .. } = event {
                     self.wins[w].pointer = (x, y);
                 }
-                let answer = Input::of(&event, 1.0).and_then(|input| self.wins[w].asking.as_mut().and_then(|(c, _, _)| c.input(&input)));
+                let answer = Input::of(&event, 1.0).and_then(|input| self.wins[w].asking.as_mut().and_then(|(c, _)| c.input(&input)));
                 if let Some(yes) = answer {
-                    let (_, closing, asked) = self.wins[w].asking.take().unwrap();
-                    if yes {
-                        return self.ask_close_after(id, closing, &asked);
+                    match self.wins[w].asking.take().map(|(_, about)| about) {
+                        Some(Asked::Close(closing, asked)) if yes => return self.ask_close_after(id, closing, &asked),
+                        Some(Asked::Paste(tab, text)) if yes => {
+                            if let Some(t) = self.tabs.get_mut(&tab) {
+                                t.tell(&ToTab::Paste(text));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 return true;
@@ -709,9 +739,7 @@ impl Quill {
                     // Bytes as they come: a file's name need not be UTF-8, and is typed as its own.
                     let bytes = self.app.drop_data(form).unwrap_or_default();
                     let typed = if form == "text/uri-list" { paths_typed(&bytes) } else { bytes };
-                    if let Some(t) = self.active_tab(w).and_then(|t| self.tabs.get_mut(&t)).filter(|_| !typed.is_empty()) {
-                        t.tell(&ToTab::Paste(typed));
-                    }
+                    self.paste(w, typed);
                 }
                 self.app.finish_drop();
             }
@@ -953,11 +981,32 @@ impl Quill {
         }
     }
 
-    fn paste(&mut self, w: usize) {
-        let Some(text) = self.app.clipboard_text().filter(|t| !t.is_empty()) else { return };
-        if let Some(t) = self.active_tab(w).and_then(|t| self.tabs.get_mut(&t)) {
-            t.tell(&ToTab::Paste(text.into_bytes()));
+    fn paste_clipboard(&mut self, w: usize) {
+        if let Some(text) = self.app.clipboard_text() {
+            self.paste(w, text.into_bytes());
         }
+    }
+
+    /// Paste into the tab on show in a window; asked about first where the program there takes a
+    /// paste as typing and a line of it would run as it arrived (`keys::paste_question`). What is
+    /// dropped on the window goes the same way: a file's name has no line end, and never asks.
+    fn paste(&mut self, w: usize, text: Vec<u8>) {
+        let Some(tab) = self.active_tab(w) else { return };
+        let Some(t) = self.tabs.get_mut(&tab).filter(|t| matches!(t.state, TabState::Running) && !text.is_empty()) else { return };
+        let Some(question) = Some(&text).filter(|_| !t.screen.bracketed).and_then(|text| keys::paste_question(text)) else {
+            t.tell(&ToTab::Paste(text));
+            return;
+        };
+        // (Dropped under a question: that one has the window until it is answered.)
+        if self.wins[w].asking.is_some() {
+            return;
+        }
+        log::info!("asking before a paste of {} bytes", text.len());
+        self.wins[w].menu = None;
+        // Cancel lit: a Return typed on from what came before would run it all.
+        self.wins[w].asking = Some((Confirm::careful(question, "Paste", "Cancel"), Asked::Paste(tab, text)));
+        // The key that pasted, still held, does not ask again once this is answered.
+        self.typed_into = None;
     }
 
     /// A key pressed, or (`repeat`) still held and repeating.
@@ -987,7 +1036,7 @@ impl Quill {
             keys::Clip::Paste if !goes_on => return,
             keys::Clip::Paste => {
                 self.wins[w].selecting = None;
-                self.paste(w);
+                self.paste_clipboard(w);
                 return;
             }
             // The tab knows whether something is selected: it copies, or sends the key on.
@@ -1173,7 +1222,7 @@ impl Quill {
                         t.tell(&ToTab::Copy);
                     }
                 }
-                MenuItem::Paste => self.paste(w),
+                MenuItem::Paste => self.paste_clipboard(w),
                 MenuItem::SelectAll => {
                     if let Some(t) = tab.and_then(|t| self.tabs.get_mut(&t)) {
                         t.tell(&ToTab::SelectAll);
@@ -1290,7 +1339,7 @@ impl Quill {
                     look::glass(p, gl, pill, 20.0, 1.0);
                     p.label(gl, note, pill.inset(12.0), theme::FOOTER_EM * 0.85, look::trouble(), 0.5);
                 }
-                if let Some((confirm, _, _)) = win.asking.as_mut() {
+                if let Some((confirm, _)) = win.asking.as_mut() {
                     confirm.draw(p, gl, all);
                 }
                 p.end(gl);
@@ -1563,7 +1612,7 @@ fn focus_news(tabs: impl Iterator<Item = (u64, bool)>, in_use: &[u64]) -> Vec<(u
 
 #[cfg(test)]
 mod in_use_tests {
-    use super::focus_news;
+    use super::{focus_news, Asked, Closing};
 
     #[test]
     fn the_tab_in_use_is_told_and_the_one_that_was_first() {
@@ -1577,6 +1626,14 @@ mod in_use_tests {
         assert_eq!(news(&[(1, false), (2, true)], &[]), [(2, false)]);
         // Moved into one that has them it is still the one in use.
         assert_eq!(news(&[(2, true)], &[2]), []);
+    }
+
+    #[test]
+    fn a_question_about_a_tab_goes_with_it_and_no_other_does() {
+        assert!(Asked::Paste(3, b"ls\n".to_vec()).of_tab(3));
+        assert!(!Asked::Paste(3, b"ls\n".to_vec()).of_tab(4));
+        assert!(Asked::Close(Closing::Tab(3), Vec::new()).of_tab(3));
+        assert!(!Asked::Close(Closing::Window, Vec::new()).of_tab(3));
     }
 }
 
@@ -1755,6 +1812,10 @@ mod drop_tests {
         let list = b"file:///home/me/notes.txt\r\nfile:///home/me/My%20Files/it's.png\r\n";
         assert_eq!(paths_typed(list), b"/home/me/notes.txt '/home/me/My Files/it'\\''s.png' ");
         assert_eq!(paths_typed(b"# nothing\r\n"), b"");
+        // Typed and never asked about: no name has a line end in it as it is typed.
+        for list in [&list[..], b"file:///tmp/a%0Ab%0D\r\n", b"/tmp/a\rb\n"] {
+            assert_eq!(keys::paste_question(&paths_typed(list)), None);
+        }
     }
 
     #[test]

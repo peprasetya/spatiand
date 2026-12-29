@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 /// What a tab says, as far as these tests read it.
 #[derive(Debug, Clone, PartialEq)]
 enum Said {
-    /// The screen's rows as text.
-    Screen(Vec<String>),
+    /// The screen's rows as text, and whether the program asked for pastes between brackets.
+    Screen(Vec<String>, bool),
     Title(String),
     Folder(String, Vec<String>),
     Bell,
@@ -28,6 +28,7 @@ struct Tab {
     home: PathBuf,
     /// The last of each kind heard.
     screen: Vec<String>,
+    bracketed: bool,
     titles: Vec<String>,
     folder: Option<(String, Vec<String>)>,
     exited: Option<i32>,
@@ -58,7 +59,7 @@ fn decode(tag: u8, b: &[u8]) -> Said {
                     line.trim_end().to_string()
                 })
                 .collect();
-            Said::Screen(rows)
+            Said::Screen(rows, b[17] & 4 != 0)
         }
         b'T' => Said::Title(text_at(b, &mut 0)),
         b'D' => {
@@ -111,7 +112,7 @@ impl Tab {
                 return;
             }
         });
-        let mut tab = Tab { child, stdin, said, home, screen: Vec::new(), titles: Vec::new(), folder: None, exited: None, copied: Vec::new() };
+        let mut tab = Tab { child, stdin, said, home, screen: Vec::new(), bracketed: false, titles: Vec::new(), folder: None, exited: None, copied: Vec::new() };
         first.iter().for_each(|(tag, body)| tab.tell(*tag, body));
         tab.tell(b'R', &[80u16.to_le_bytes(), 24u16.to_le_bytes(), 12u16.to_le_bytes(), 26u16.to_le_bytes()].concat());
         tab
@@ -146,7 +147,7 @@ impl Tab {
                 return true;
             }
             match self.said.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                Ok(Said::Screen(rows)) => self.screen = rows,
+                Ok(Said::Screen(rows, bracketed)) => (self.screen, self.bracketed) = (rows, bracketed),
                 Ok(Said::Title(title)) => self.titles.push(title),
                 Ok(Said::Folder(folder, names)) => self.folder = Some((folder, names)),
                 Ok(Said::Copied(text)) => self.copied.push(text),
@@ -424,6 +425,28 @@ fn a_tab_told_it_has_the_keys_before_its_size_has_them() {
     assert!(tab.hear(LONG, |t| t.title() == "~"));
     tab.paste(b"printf '\\033]52;c;Zmlyc3Q=\\007'\n");
     assert!(tab.hear(LONG, |t| t.copied == ["first"]), "{:?}", tab.copied);
+}
+
+/// Whether a paste would be typing is said with the screen: by a shell that brackets pastes at its
+/// prompt it is not, by one that does not it is, and while a program writes without end the
+/// window hears of a change as soon as of any screen.
+#[test]
+fn whether_a_paste_is_typing_is_told_with_the_screen() {
+    let mut tab = Tab::start("bracketed", "/bin/sh", &[]);
+    assert!(tab.hear(LONG, |t| t.title() == "~" && t.shows("$")));
+    assert!(!tab.bracketed);
+    tab.paste(b"printf '\\033[?2004h'; sleep 1; printf '\\033[?2004l'\n");
+    assert!(tab.hear(LONG, |t| t.bracketed));
+    assert!(tab.hear(LONG, |t| !t.bracketed));
+    let flood = "yes writing-on & sleep 1; printf '\\033[?2004h'; : > on; sleep 1; kill $!\n";
+    std::fs::write(tab.home.join("flood.sh"), flood).unwrap();
+    tab.paste(b"sh flood.sh\n");
+    let on = tab.home.join("on");
+    assert!(tab.hear(LONG, |_| on.exists()));
+    let written = Instant::now();
+    assert!(tab.hear(LONG, |t| t.bracketed));
+    println!("told {:?} after it was written", written.elapsed());
+    assert!(written.elapsed() < Duration::from_millis(500), "{:?}", written.elapsed());
 }
 
 /// The view a little up the lines kept, and a program that scrolls a part of the screen under a

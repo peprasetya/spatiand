@@ -367,6 +367,7 @@ fn snapshot(term: &Term<Listener>) -> Screen {
         history: term.grid().history_size() as u32,
         mouse: content.mode.intersects(TermMode::MOUSE_MODE),
         alternate: content.mode.contains(TermMode::ALT_SCREEN),
+        bracketed: content.mode.contains(TermMode::BRACKETED_PASTE),
         cells,
         marks,
     }

@@ -53,6 +53,11 @@ pub struct Screen {
     /// The program wants the mouse (`TermMode::MOUSE_MODE`), or is on the other screen.
     pub mouse: bool,
     pub alternate: bool,
+    /// The program asked for pastes between brackets (`TermMode::BRACKETED_PASTE`): it takes one
+    /// as text. Where it did not, a pasted line is a typed one, and the window asks before it
+    /// pastes one. Told with the screen, so that the window knows it when it is to paste, however
+    /// much the program is writing. (A tab older than this says it never: it is asked about.)
+    pub bracketed: bool,
     pub cells: Vec<Cell>,
     /// The characters of no width of their own drawn with a cell's (combining accents, a
     /// variation selector, a joiner), by the cell's index, in its order. Kept apart from the
@@ -285,7 +290,7 @@ impl FromTab {
                 });
                 put_u32(&mut b, s.scrolled);
                 put_u32(&mut b, s.history);
-                b.push(s.mouse as u8 | (s.alternate as u8) << 1);
+                b.push(s.mouse as u8 | (s.alternate as u8) << 1 | (s.bracketed as u8) << 2);
                 b.reserve(s.cells.len() * 12);
                 for c in &s.cells {
                     put_u32(&mut b, c.c as u32);
@@ -359,7 +364,7 @@ impl FromTab {
                         marks.push((index, text));
                     }
                 }
-                FromTab::Screen(Screen { cols, rows, cursor: (cx, cy), cursor_shape, scrolled, history, mouse: m & 1 != 0, alternate: m & 2 != 0, cells, marks })
+                FromTab::Screen(Screen { cols, rows, cursor: (cx, cy), cursor_shape, scrolled, history, mouse: m & 1 != 0, alternate: m & 2 != 0, bracketed: m & 4 != 0, cells, marks })
             }
             b'T' => FromTab::Title(b.str()?),
             b'D' => {
@@ -447,6 +452,7 @@ mod tests {
             history: 40,
             mouse: true,
             alternate: false,
+            bracketed: true,
             cells: vec![Cell { c: '\u{1f600}', fg: [1, 2, 3], bg: [4, 5, 6], flags: flags::WIDE }, Cell { c: ' ', fg: [0; 3], bg: [0; 3], flags: flags::SPACER }],
             marks: vec![(0, "\u{fe0f}".into())],
         };

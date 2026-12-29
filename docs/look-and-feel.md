@@ -210,8 +210,8 @@ Every colour is a function of `ui::theme`, which answers for dark or light:
   ("Delete", "Quit", "Forget"), **the no is "Cancel"**; Escape is no; Return answers with the
   lit button; arrows and Tab go between the two; Space is not an answer.
 - **The safe answer is lit to begin with when the yes destroys or ends something** (delete,
-  empty, forget, remove, quit or close with work running): `ui::Confirm::careful(text, yes,
-  no)`. Every other question is `Confirm::new`, the yes lit (Decisions 1, settled so).
+  empty, forget, remove, quit or close with work running, paste what a shell would run as it
+  arrives): `ui::Confirm::careful(text, yes, no)`. Every other question is `Confirm::new`, the yes lit (Decisions 1, settled so).
 - **Changes not saved, before what holds them is let go of**: `ui::Confirm::three(text, "Save",
   "Don't save", "Cancel")`, as a Mac asks before a document is closed: Save lit (it loses
   nothing), Cancel beside it, Don't save apart at the far left; read with `Confirm::said`
