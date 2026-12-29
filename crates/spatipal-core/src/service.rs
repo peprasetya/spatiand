@@ -3748,6 +3748,12 @@ mod tests {
         while store::reminders().iter().any(|r| r.last_run == 0) && began.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(50));
         }
+        // The report is waited for, not hoped to be kept 300 ms after the run was noted (on a
+        // machine busy with builds it was not yet: 2026-12-29); then the 300 ms, in which
+        // nothing more may come.
+        while store::waiting().len() < 2 && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         std::thread::sleep(Duration::from_millis(300));
         let waits: Vec<_> = store::waiting().into_iter().map(|w| (w.kind, w.text)).collect();
         assert_eq!(waits, [("question".to_string(), "Shall I answer the bank?".to_string()), ("report".to_string(), "post: Two new letters.".to_string())]);

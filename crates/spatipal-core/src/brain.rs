@@ -6446,8 +6446,10 @@ pub(crate) mod turns {
         let (server, heard) = testing::stand_in_replies(|body| {
             let answer = |words: &str| testing::Reply::Events(vec![(0, words_event(words))]);
             if body.contains("Plan my trip to Kyoto") {
-                // Read for 600 ms, then written a piece at a time.
-                testing::Reply::Events(std::iter::once((600, words_event("Kyoto"))).chain((0..10).map(|_| (100, words_event(" in April")))).collect())
+                // Read for 600 ms, then written a piece at a time, 400 ms apart: the time its asker
+                // has to let it go after the first (100 ms was not always enough on a machine busy
+                // with builds, in the service's test of the same thing: 2026-12-29).
+                testing::Reply::Events(std::iter::once((600, words_event("Kyoto"))).chain((0..10).map(|_| (400, words_event(" in April")))).collect())
             } else if body.contains("Thanks.") {
                 answer("You're welcome.")
             } else {
