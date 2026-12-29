@@ -225,13 +225,16 @@ fn crc32(bytes: &[u8]) -> u32 {
 // --- TIFF, as it was read ---
 
 /// What of a TIFF is written back as it was: how it is compressed, its predictor, and the tags it
-/// holds besides its pixels -- its resolution, its profile, its XMP and its words.
+/// holds besides its pixels -- its resolution, its profile, its XMP and its words -- and what its
+/// alpha is, if it has one.
 pub struct TiffAsRead {
     compression: u16,
     predictor: u16,
     resolution: Option<(tiff::encoder::Rational, tiff::encoder::Rational, u16)>,
-    bytes: Vec<(tiff::tags::Tag, Vec<u8>)>,
-    words: Vec<(tiff::tags::Tag, String)>,
+    /// To the byte: read as text, a name with an accent in it (Latin-1, as scanners and older
+    /// programs write) or a copyright's second half (the editor's, after a nought) was lost.
+    tags: Vec<(tiff::tags::Tag, tiff::tags::ValueBuffer)>,
+    alpha: Option<tiff::tags::ValueBuffer>,
 }
 
 /// The tags that are its pixels' own (written again by the encoder for what is written), and those
@@ -272,7 +275,7 @@ pub fn tiff_as_read(bytes: &[u8]) -> Result<TiffAsRead, String> {
     // Every tag it has: its pixels', or one carried, or it is not written over.
     let ifd = d.ifd_pointer().ok_or("no directory")?;
     let directory = d.read_directory(ifd).map_err(|e| e.to_string())?;
-    let mut asread = TiffAsRead { compression, predictor, resolution: None, bytes: Vec::new(), words: Vec::new() };
+    let mut asread = TiffAsRead { compression, predictor, resolution: None, tags: Vec::new(), alpha: None };
     for (tag, _) in directory.iter() {
         let n = tag.to_u16();
         if !(TIFF_PIXELS.contains(&n) || TIFF_CARRIED.contains(&n) || n == 34675) {
@@ -291,21 +294,20 @@ pub fn tiff_as_read(bytes: &[u8]) -> Result<TiffAsRead, String> {
         let unit = d.find_tag_unsigned::<u16>(Tag::ResolutionUnit).ok().flatten().unwrap_or(2);
         asread.resolution = Some((x, y, unit));
     }
-    for n in [34675u16, 700] {
-        let tag = Tag::from_u16_exhaustive(n);
-        if let Ok(Some(value)) = d.find_tag(tag) {
-            if let Ok(v) = value.into_u8_vec() {
-                asread.bytes.push((tag, v));
-            }
+    let mut whole = |n: u16| -> Result<Option<tiff::tags::ValueBuffer>, String> {
+        let mut value = tiff::tags::ValueBuffer::empty(tiff::tags::Type::BYTE);
+        let found = d.read_directory_tags(&directory).find_tag_buf(Tag::from_u16_exhaustive(n), &mut value).map_err(|e| e.to_string())?;
+        value.set_byte_order(tiff::tags::ByteOrder::native());
+        Ok(found.map(|_| value))
+    };
+    for n in [34675u16, 700, 269, 270, 271, 272, 285, 305, 306, 315, 316, 33432] {
+        if let Some(value) = whole(n)? {
+            asread.tags.push((Tag::from_u16_exhaustive(n), value));
         }
     }
-    for n in [269u16, 270, 271, 272, 285, 305, 306, 315, 316, 33432] {
-        let tag = Tag::from_u16_exhaustive(n);
-        if let Ok(Some(value)) = d.find_tag(tag) {
-            if let Ok(text) = value.into_string() {
-                asread.words.push((tag, text));
-            }
-        }
+    asread.alpha = whole(338)?;
+    if asread.alpha.as_ref().is_some_and(|alpha| alpha.count() > 1) {
+        return Err("it has more channels than colours and alpha".into());
     }
     Ok(asread)
 }
@@ -331,11 +333,12 @@ pub fn tiff_bytes(image: &DynamicImage, asread: &TiffAsRead) -> Result<Vec<u8>, 
                 tiff.y_resolution(y.clone());
                 tiff.resolution_unit(tiff::tags::ResolutionUnit::from_u16(*unit).unwrap_or(tiff::tags::ResolutionUnit::Inch));
             }
-            for (tag, value) in &asread.bytes {
-                tiff.encoder().write_tag(*tag, &value[..]).map_err(|e| e.to_string())?;
+            for (tag, value) in &asread.tags {
+                tiff.encoder().write_tag_buf(*tag, value).map_err(|e| e.to_string())?;
             }
-            for (tag, text) in &asread.words {
-                tiff.encoder().write_tag(*tag, &text[..]).map_err(|e| e.to_string())?;
+            // What its fourth channel is: without it, one more channel of no said meaning.
+            if let Some(alpha) = asread.alpha.as_ref().filter(|_| <$kind as colortype::ColorType>::BITS_PER_SAMPLE.len() == 4) {
+                tiff.encoder().write_tag_buf(tiff::tags::Tag::ExtraSamples, alpha).map_err(|e| e.to_string())?;
             }
             tiff.write_data($data).map_err(|e| e.to_string())?;
         }};
@@ -754,6 +757,52 @@ mod tests {
         let DynamicImage::ImageRgb16(read) = image::open(&copy).unwrap() else { panic!("sixteen bits") };
         assert_eq!(read.get_pixel(1, 1).0, deep(1, 1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tiff_s_words_its_profile_and_what_its_alpha_is_are_written_back_to_the_byte() {
+        use tiff::decoder::Decoder;
+        use tiff::encoder::{colortype::RGBA16, TiffEncoder};
+        use tiff::tags::{ByteOrder, ExtraSamples, Tag, Type, ValueBuffer};
+        // As scanners and older programs write them: names in Latin-1, a copyright in two halves
+        // (the photographer's and the editor's), a profile.
+        struct Words(&'static [u8]);
+        impl tiff::encoder::TiffValue for Words {
+            const BYTE_LEN: u8 = 1;
+            const FIELD_TYPE: Type = Type::ASCII;
+            fn count(&self) -> usize {
+                self.0.len()
+            }
+            fn data(&self) -> std::borrow::Cow<'_, [u8]> {
+                self.0.into()
+            }
+        }
+        let (artist, copyright): (&[u8], &[u8]) = (b"Andr\xe9 M\xfcller\0", b"\xa9 2020 A. M\xfcller\0An editor\0");
+        let mut file = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut file).unwrap();
+        let mut image = encoder.new_image::<RGBA16>(8, 8).unwrap();
+        image.encoder().write_tag(Tag::Artist, Words(artist)).unwrap();
+        image.encoder().write_tag(Tag::from_u16_exhaustive(33432), Words(copyright)).unwrap();
+        image.encoder().write_tag(Tag::IccProfile, &[7u8; 3000][..]).unwrap();
+        image.encoder().write_tag(Tag::ExtraSamples, &[ExtraSamples::UnassociatedAlpha][..]).unwrap();
+        image.write_data(&[900u16; 8 * 8 * 4]).unwrap();
+        let bytes = file.into_inner();
+        let asread = tiff_as_read(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        let written = tiff_bytes(&image::load_from_memory(&bytes).unwrap(), &asread).unwrap();
+        let mut d = Decoder::new(Cursor::new(&written[..])).unwrap();
+        let at = d.ifd_pointer().unwrap();
+        let directory = d.read_directory(at).unwrap();
+        let mut tag = |tag: Tag| {
+            let mut value = ValueBuffer::empty(Type::BYTE);
+            d.read_directory_tags(&directory).find_tag_buf(tag, &mut value).unwrap().map(|_| {
+                value.set_byte_order(ByteOrder::native());
+                value.as_bytes().to_vec()
+            })
+        };
+        assert_eq!(tag(Tag::Artist).as_deref(), Some(artist));
+        assert_eq!(tag(Tag::from_u16_exhaustive(33432)).as_deref(), Some(copyright));
+        assert_eq!(tag(Tag::IccProfile).map(|v| v.len()), Some(3000));
+        assert_eq!(tag(Tag::ExtraSamples), Some(2u16.to_ne_bytes().to_vec()), "its fourth channel is alpha");
     }
 
     #[test]
