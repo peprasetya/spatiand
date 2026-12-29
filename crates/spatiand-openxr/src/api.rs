@@ -1209,8 +1209,14 @@ pub unsafe extern "system" fn create_swapchain(
     let Some(vkd) = &s.vk else {
         return R::ERROR_GRAPHICS_DEVICE_INVALID;
     };
-    if info.sample_count > 1 {
+    // Nothing here shows a cube, and an image of one face is not one.
+    if info.sample_count > 1 || info.face_count > 1 {
         return R::ERROR_FEATURE_UNSUPPORTED;
+    }
+    // What a driver does with a size it does not have is its own affair.
+    let (most, layers) = vkd.largest();
+    if info.width == 0 || info.height == 0 || info.width > most || info.height > most || info.array_size > layers {
+        return R::ERROR_VALIDATION_FAILURE;
     }
     if let Some(gl) = &s.gl {
         return create_gl_swapchain(&s, vkd, gl, info, out);

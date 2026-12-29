@@ -455,6 +455,13 @@ impl Vk {
         .is_ok()
     }
 
+    /// The widest and highest an image may be on this GPU, and the most layers it may have.
+    pub fn largest(&self) -> (u32, u32) {
+        // SAFETY: the physical device is this instance's.
+        let limits = unsafe { self.instance.get_physical_device_properties(self.physical) }.limits;
+        (limits.max_image_dimension2_d, limits.max_image_array_layers)
+    }
+
     fn memory_type(&self, bits: u32, wanted: vk::MemoryPropertyFlags) -> Option<u32> {
         (0..self.memory.memory_type_count).find(|&i| {
             bits & (1 << i) != 0

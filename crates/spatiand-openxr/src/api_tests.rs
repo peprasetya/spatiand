@@ -491,6 +491,38 @@ fn what_is_handed_in_wrongly_is_refused() {
     unsafe { assert_eq!(xr_call!(i, DestroyInstance(i)), R::SUCCESS) };
 }
 
+/// A swapchain that cannot be had is refused: one of six faces, for a cube, was made with one; one
+/// of no size, or of more than the GPU can make, was handed to its driver, and AMD's ends the game.
+#[test]
+fn a_swapchain_that_cannot_be_had_is_refused() {
+    let _none = no_room();
+    let instance = instance(0, VULKAN);
+    let Some(gpu) = Gpu::open(instance) else { return };
+    let session = gpu.session(instance);
+    let mut wrong = Vec::new();
+    let mut made = |what: &str, change: &dyn Fn(&mut xr::SwapchainCreateInfo), want: R| {
+        let mut info = swapchain_info(vk::Format::R8G8B8A8_SRGB, 64, 64);
+        change(&mut info);
+        let mut out = xr::Swapchain::from_raw(0);
+        let said = unsafe { xr_call!(instance, CreateSwapchain(session, &info, &mut out)) };
+        eprintln!("{what}: {said:?}");
+        if said != want {
+            wrong.push(format!("{what}: {said:?}"));
+        }
+    };
+    made("one", &|_| {}, R::SUCCESS);
+    made("a cube", &|i| i.face_count = 6, R::ERROR_FEATURE_UNSUPPORTED);
+    made("a width of nothing", &|i| i.width = 0, R::ERROR_VALIDATION_FAILURE);
+    made("a height of nothing", &|i| i.height = 0, R::ERROR_VALIDATION_FAILURE);
+    made("wider than the GPU can", &|i| i.width = 1 << 20, R::ERROR_VALIDATION_FAILURE);
+    made("as wide as can be written", &|i| i.width = u32::MAX, R::ERROR_VALIDATION_FAILURE);
+    made("more layers than the GPU can", &|i| i.array_size = 1 << 20, R::ERROR_VALIDATION_FAILURE);
+    made("a format never offered", &|i| i.format = 9999, R::ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
+    made("a format's number and more", &|i| i.format += 1 << 32, R::ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}
+
 /// Every format a game is offered is one this GPU makes: a game takes the first it knows.
 #[test]
 fn every_format_offered_can_be_had() {
