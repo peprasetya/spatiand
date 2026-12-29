@@ -191,6 +191,9 @@ void sp_dictation_free(char *words);
 void sp_window_open(uint32_t id, const char *bundle, const char *title, uint32_t width,
                     uint32_t height, bool hidden);
 void sp_window_show(uint32_t id);
+// The same, before another of these windows that is on show: a dialog, before the window it
+// belongs to, and not where the buddy happens to look. (With that one not on show: as sp_window_show.)
+void sp_window_show_before(uint32_t id, uint32_t parent);
 // Put a window on show away into the room's list (SP_WINDOW_HIDDEN follows), or bring one put
 // away so back where it was (SP_WINDOW_SHOWN follows): the app does while a screen the window is
 // on is in the room.

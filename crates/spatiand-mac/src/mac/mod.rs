@@ -466,9 +466,20 @@ pub fn size_new_windows(state: &mut crate::Spatiand, _windows: &mut [crate::scen
         if wanted.show {
             // In front of the buddy, as a window chosen from the list is: turned there first,
             // then shown, which brings it in front of what it finds there.
+            // **A dialog before the window it belongs to**, which is where a person at the Mac
+            // finds it, wherever they happen to look as it opens.
+            let parent = wanted.before.and_then(|surface| {
+                let of = |w: &&smithay::desktop::Window| {
+                    !state.layout.is_hidden(w)
+                        && !state.layout.is_pinned(w)
+                        && state.app_id_of(w).is_some_and(|a| a.starts_with(&prefix))
+                        && w.wl_surface().is_some_and(|s| s.id().protocol_id() == surface)
+                };
+                state.layout.get(state.space.elements().find(of)?)
+            });
             if let Some(mut placement) = state.layout.get(&window).filter(|_| !state.layout.is_pinned(&window)) {
-                placement.yaw = state.spawn_yaw;
-                placement.pitch = crate::window::clamp_pitch(state.layout.view_pitch);
+                (placement.yaw, placement.pitch) =
+                    parent.map_or((state.spawn_yaw, crate::window::clamp_pitch(state.layout.view_pitch)), |p| (p.yaw, p.pitch));
                 state.layout.set(&window, placement);
             }
             state.show_window(&window);

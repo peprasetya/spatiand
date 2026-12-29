@@ -934,6 +934,13 @@ pub extern "C" fn sp_window_show(id: u32) {
     local::show(id);
 }
 
+/// Bring a listed window out before another that is on show: a dialog, before the window it
+/// belongs to. In front of the buddy where that one is not on show.
+#[no_mangle]
+pub extern "C" fn sp_window_show_before(id: u32, parent: u32) {
+    local::show_before(id, Some(parent));
+}
+
 /// Put a window on show away into the room's list; SP_WINDOW_HIDDEN follows.
 #[no_mangle]
 pub extern "C" fn sp_window_hide(id: u32) {

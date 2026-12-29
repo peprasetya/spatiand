@@ -101,6 +101,8 @@ struct Entry {
     start_hidden: bool,
     /// The app has asked for it to be on show.
     show: bool,
+    /// Brought out before this one of the Mac's windows, not where the buddy looks (`show_before`).
+    before: Option<u32>,
     /// The app has asked for it to be put away (the screen it is on is in the room itself).
     put_away: bool,
     /// The app has asked for it back where it was, not brought in front of the buddy.
@@ -165,7 +167,7 @@ pub fn open(id: u32, bundle: &str, title: &str, size: (u32, u32), hidden: bool) 
     let Some(windows) = WINDOWS.get() else { return };
     windows.entries.lock().unwrap().insert(
         id,
-        Entry { output: Output::new(), size, part: None, surface: None, start_hidden: hidden, show: false, put_away: false, restore: false },
+        Entry { output: Output::new(), size, part: None, surface: None, start_hidden: hidden, show: false, before: None, put_away: false, restore: false },
     );
     send(Command::Open { id, bundle: bundle.to_string(), title: title.to_string(), size });
 }
@@ -195,8 +197,18 @@ pub fn restore(id: u32) {
 
 /// Bring a window that is listed out onto show, in front of the buddy.
 pub fn show(id: u32) {
-    if let Some(entry) = WINDOWS.get().and_then(|w| w.entries.lock().ok()?.get_mut(&id).map(|e| e.show = true)) {
-        let _ = entry;
+    show_before(id, None);
+}
+
+/// The same, **before another of the Mac's windows** where one is named: a dialog, before the window
+/// it belongs to and not wherever the buddy happens to look as it opens. In front of the buddy
+/// where that window is not on show.
+pub fn show_before(id: u32, parent: Option<u32>) {
+    if let Some(mut entries) = WINDOWS.get().and_then(|w| w.entries.lock().ok()) {
+        if let Some(e) = entries.get_mut(&id) {
+            e.show = true;
+            e.before = parent;
+        }
     }
 }
 
@@ -398,6 +410,8 @@ pub struct Wanted {
     pub hide: bool,
     /// Bring it out, in front of the buddy.
     pub show: bool,
+    /// And before this one of the Mac's windows, if it is on show (`show_before`): its surface.
+    pub before: Option<u32>,
     /// Put it away (`put_away`).
     pub put_away: bool,
     /// Back on show where it was (`restore`).
@@ -410,13 +424,16 @@ pub fn wanted(surface: u32) -> Option<(u32, Wanted)> {
     let windows = WINDOWS.get()?;
     let mut entries = windows.entries.lock().ok()?;
     let (id, entry) = entries.iter_mut().find(|(_, e)| e.surface == Some(surface))?;
-    let wanted = Wanted {
+    let (id, before) = (*id, if entry.show { entry.before.take() } else { None });
+    let mut wanted = Wanted {
         hide: std::mem::take(&mut entry.start_hidden),
         show: std::mem::take(&mut entry.show),
         put_away: std::mem::take(&mut entry.put_away),
         restore: std::mem::take(&mut entry.restore),
+        before: None,
     };
-    Some((*id, wanted))
+    wanted.before = before.and_then(|parent| entries.get(&parent)?.surface);
+    Some((id, wanted))
 }
 
 /// Which of this Mac's windows a surface is, and no more.
