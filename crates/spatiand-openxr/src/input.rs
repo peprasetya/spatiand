@@ -24,6 +24,9 @@ use openxr_sys::ActionType;
 
 use crate::pose::{Eye, Pose};
 
+const EV_SYN: u16 = 0;
+const SYN_REPORT: u16 = 0;
+const SYN_DROPPED: u16 = 3;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 
@@ -429,11 +432,52 @@ pub struct Pad {
     fd: OwnedFd,
     axes: Vec<Axis>,
     pub name: String,
+    /// The kernel had more to say than it kept: nothing is read until the end of the report it was
+    /// in, and then all of it is asked for anew.
+    lost: bool,
+}
+
+/// Input devices coming, as the folder they are in says it: asked when the application syncs its
+/// actions, and woken by nothing.
+pub struct Arrivals {
+    fd: OwnedFd,
+}
+
+impl Arrivals {
+    pub fn at(folder: &str) -> Option<Arrivals> {
+        let folder = CString::new(folder).ok()?;
+        // SAFETY: libc calls with a valid C string and, after the first, a descriptor that is ours.
+        unsafe {
+            let raw = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            if raw < 0 {
+                return None;
+            }
+            let fd = OwnedFd::from_raw_fd(raw);
+            // A device is made first and let be read by this user a moment later.
+            (libc::inotify_add_watch(raw, folder.as_ptr(), libc::IN_CREATE | libc::IN_ATTRIB) >= 0).then_some(Arrivals { fd })
+        }
+    }
+
+    /// Whether anything has come since this was last asked.
+    pub fn any(&self) -> bool {
+        let mut buffer = [0u8; 4096];
+        let mut any = false;
+        // SAFETY: reading into a buffer we own from a descriptor we own.
+        while unsafe { libc::read(self.fd.as_raw_fd(), buffer.as_mut_ptr() as *mut libc::c_void, buffer.len()) } > 0 {
+            any = true;
+        }
+        any
+    }
 }
 
 /// `EVIOCGABS(abs)`: `_IOR('E', 0x40 + abs, struct input_absinfo)`.
 fn eviocgabs(abs: u16) -> libc::c_ulong {
     ((2u64 << 30) | (24u64 << 16) | (0x45u64 << 8) | (0x40 + abs as u64)) as libc::c_ulong
+}
+
+/// `EVIOCGKEY(len)`.
+fn eviocgkey(len: usize) -> libc::c_ulong {
+    ((2u64 << 30) | ((len as u64) << 16) | (0x45u64 << 8) | 0x18) as libc::c_ulong
 }
 
 /// `EVIOCGNAME(len)`.
@@ -487,26 +531,39 @@ impl Pad {
                 continue;
             }
             if best.as_ref().is_none_or(|(r, _)| rank > *r) {
-                best = Some((rank, Pad { fd, axes, name }));
+                best = Some((rank, Pad { fd, axes, name, lost: false }));
             }
         }
         best.map(|(_, pad)| pad)
     }
 
-    /// Fold whatever the pad has said since last time into `state`.
-    pub fn poll(&mut self, state: &mut PadState) {
+    /// Fold whatever the pad has said since last time into `state`. False once it has gone.
+    pub fn poll(&mut self, state: &mut PadState) -> bool {
         let mut buffer = [0u8; 24 * 64];
         loop {
             // SAFETY: reading into a buffer we own from a descriptor we own.
             let n = unsafe { libc::read(self.fd.as_raw_fd(), buffer.as_mut_ptr() as *mut libc::c_void, buffer.len()) };
-            if n <= 0 {
-                break;
+            if n == 0 {
+                return false;
+            }
+            if n < 0 {
+                // Nothing more for now -- or, from a pad unplugged, `ENODEV`.
+                let error = std::io::Error::last_os_error().kind();
+                return matches!(error, std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted);
             }
             for event in buffer[..n as usize].chunks_exact(24) {
                 let kind = u16::from_le_bytes([event[16], event[17]]);
                 let code = u16::from_le_bytes([event[18], event[19]]);
                 let value = i32::from_le_bytes([event[20], event[21], event[22], event[23]]);
+                if self.lost {
+                    if (kind, code) == (EV_SYN, SYN_REPORT) {
+                        self.lost = false;
+                        self.ask(state);
+                    }
+                    continue;
+                }
                 match kind {
+                    EV_SYN if code == SYN_DROPPED => self.lost = true,
                     EV_KEY => {
                         if value != 0 {
                             state.down.insert(code);
@@ -517,6 +574,24 @@ impl Pad {
                     EV_ABS => self.axis(state, code, value),
                     _ => {}
                 }
+            }
+        }
+    }
+
+    /// What is down and where every axis is, asked of the pad itself: a release among the events
+    /// that were lost is never said again.
+    fn ask(&self, state: &mut PadState) {
+        *state = PadState { mouse: state.mouse, ..PadState::default() };
+        let mut keys = [0u8; 96];
+        // SAFETY: a buffer of the length stated.
+        if unsafe { libc::ioctl(self.fd.as_raw_fd(), eviocgkey(keys.len()), keys.as_mut_ptr()) } > 0 {
+            state.down.extend((0..keys.len() as u16 * 8).filter(|k| keys[*k as usize / 8] & (1 << (k % 8)) != 0));
+        }
+        for code in self.axes.iter().map(|a| a.code).chain([ABS_HAT0X, ABS_HAT0Y]) {
+            let mut info = [0i32; 6];
+            // SAFETY: an absinfo struct is six 32-bit values.
+            if unsafe { libc::ioctl(self.fd.as_raw_fd(), eviocgabs(code), info.as_mut_ptr()) } == 0 {
+                self.axis(state, code, info[0]);
             }
         }
     }
@@ -787,5 +862,100 @@ mod tests {
         assert!(rank("Spatiand Gamepad") > rank("Steam Virtual Gamepad"));
         assert!(rank("Steam Virtual Gamepad") > rank("Microsoft X-Box 360 pad"));
         assert_eq!(rank("AT Translated Set 2 keyboard"), 0);
+    }
+
+    /// A pad whose events the test writes, as the kernel does.
+    fn made_up_pad() -> (Pad, std::io::PipeWriter) {
+        let (reads, writes) = std::io::pipe().unwrap();
+        let fd = OwnedFd::from(reads);
+        // SAFETY: a libc call on a descriptor we own.
+        unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        let axes = vec![Axis { code: ABS_X, min: -32768, max: 32767 }, Axis { code: ABS_Y, min: -32768, max: 32767 }];
+        (Pad { fd, axes, name: "made up".into(), lost: false }, writes)
+    }
+
+    fn event(to: &mut std::io::PipeWriter, kind: u16, code: u16, value: i32) {
+        use std::io::Write;
+        let mut bytes = [0u8; 24];
+        bytes[16..18].copy_from_slice(&kind.to_le_bytes());
+        bytes[18..20].copy_from_slice(&code.to_le_bytes());
+        bytes[20..24].copy_from_slice(&value.to_le_bytes());
+        to.write_all(&bytes).unwrap();
+    }
+
+    /// A pad unplugged with its stick pushed: the game walked on for as long as it ran.
+    #[test]
+    fn a_pad_that_goes_lets_go_of_everything() {
+        let (pad, mut writes) = made_up_pad();
+        let mut input = crate::object::InputState { pad: Some(pad), tried: true, ..Default::default() };
+        event(&mut writes, EV_ABS, ABS_X, 32767);
+        event(&mut writes, EV_KEY, BTN_SOUTH, 1);
+        input.poll();
+        assert!(input.state.sticks[0] > 0.99 && input.state.button(BTN_SOUTH));
+        input.poll();
+        assert!(input.state.sticks[0] > 0.99, "quiet is not gone");
+        input.state.mouse = [true, false];
+        drop(writes);
+        input.poll();
+        assert_eq!(input.state.sticks, [0.0; 4], "still walking");
+        assert!(!input.state.button(BTN_SOUTH) && input.pad.is_none());
+        assert_eq!(input.state.mouse, [true, false], "the pointer's buttons are not the pad's");
+    }
+
+    /// Events lost -- a game that loads for ten seconds reads none, and the kernel keeps a few
+    /// dozen -- are said to be by the kernel, and what is down is asked for again. The button let
+    /// go of meanwhile was down until it was pressed again.
+    #[test]
+    fn events_lost_leave_no_button_down() {
+        let (mut pad, mut writes) = made_up_pad();
+        let mut state = PadState::default();
+        event(&mut writes, EV_KEY, BTN_SOUTH, 1);
+        event(&mut writes, 0, 0, 0);
+        pad.poll(&mut state);
+        assert!(state.button(BTN_SOUTH));
+        // SYN_DROPPED, the rest of the report it cut, and the end of that report.
+        event(&mut writes, 0, 3, 0);
+        event(&mut writes, EV_KEY, BTN_EAST, 1);
+        event(&mut writes, 0, 0, 0);
+        pad.poll(&mut state);
+        // The made-up pad cannot be asked what is down, which is nothing.
+        assert!(state.down.is_empty(), "still down: {:?}", state.down);
+        event(&mut writes, EV_KEY, BTN_NORTH, 1);
+        pad.poll(&mut state);
+        assert!(state.button(BTN_NORTH), "what comes after is read as ever");
+    }
+
+    /// A pad may come after the game: what tells of it is asked, and says it once.
+    #[test]
+    fn a_device_that_comes_is_noticed() {
+        let folder = std::env::temp_dir().join(format!("spatiand-openxr-arrivals-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let arrivals = Arrivals::at(folder.to_str().unwrap()).unwrap();
+        assert!(!arrivals.any());
+        std::fs::write(folder.join("event7"), b"").unwrap();
+        assert!(arrivals.any() && !arrivals.any());
+        std::fs::remove_file(folder.join("event7")).unwrap();
+        assert!(!arrivals.any(), "one that goes is not one that comes");
+        std::fs::remove_dir(&folder).unwrap();
+    }
+
+    /// Every part of every controller this stands in for is read, but for the few no pad has.
+    #[test]
+    fn what_the_controllers_stood_in_for_have_is_read() {
+        let mut missing = std::collections::BTreeSet::new();
+        for name in PROFILES {
+            let table = crate::profiles::profile(name).unwrap();
+            for c in table.components.iter().filter(|c| crate::profiles::component_available(table, c.path, 1, &[])) {
+                let Some((_, part)) = split(c.path) else {
+                    missing.insert(c.path.to_string());
+                    continue;
+                };
+                if read(c.path, &pad()).is_none() && pose_kind(part).is_none() && part != "haptic" {
+                    missing.insert(part.to_string());
+                }
+            }
+        }
+        let known = ["system/touch", "thumb_resting_surfaces/proximity", "thumbrest/touch", "trackpad/force", "trigger/proximity"];
+        assert_eq!(missing.iter().map(String::as_str).collect::<Vec<_>>(), known);
     }
 }

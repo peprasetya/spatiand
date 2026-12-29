@@ -89,6 +89,7 @@ Nothing tracks a hand. Two things stand in for a pair of Touch controllers:
   host -- gives the sticks, triggers, bumpers and face buttons, by Touch's layout. An application is told
   it has the best of Touch, Index, Windows motion, Vive or the simple controller that it bound. Haptics
   are accepted and ignored.
+  The pad may come after the game has started, and go and come back; while it is away nothing is held.
 * **The buddy's pointer** gives the hands' *aim*. A game that wants a laser from a hand draws it itself,
   from the pose of the hand it is given -- and the compositor's own reticle would be a second pointer, at
   the wrong depth. So the runtime declares its picture `set_cursor_drawn` (nothing is drawn over it by

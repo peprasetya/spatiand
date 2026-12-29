@@ -218,6 +218,8 @@ pub struct Session {
 pub struct InputState {
     pub pad: Option<crate::input::Pad>,
     pub tried: bool,
+    /// Whether an input device has come since one was last looked for.
+    pub arrivals: Option<crate::input::Arrivals>,
     pub state: crate::input::PadState,
     /// The buddy has a pointer to give: a seat on the compositor with one.
     pub has_pointer: bool,
@@ -246,10 +248,19 @@ pub struct Reading {
 }
 
 impl InputState {
-    /// Fold in whatever the pad has done since last time, finding the pad the first time.
+    /// Fold in whatever the pad has done since last time, finding the pad the first time -- and
+    /// again when a device comes while there is none: a host's pad, or one plugged in, may come after
+    /// the game has started, and one that went may come back.
     pub fn poll(&mut self) {
-        if !self.tried {
+        let look = if !self.tried {
             self.tried = true;
+            // From before the first look, so that nothing comes in between.
+            self.arrivals = crate::input::Arrivals::at("/dev/input");
+            true
+        } else {
+            self.pad.is_none() && self.arrivals.as_ref().is_some_and(|a| a.any())
+        };
+        if look {
             self.pad = crate::input::Pad::open();
             match &self.pad {
                 Some(pad) => log::info!("controllers: standing in with \"{}\"", pad.name),
@@ -257,7 +268,13 @@ impl InputState {
             }
         }
         if let Some(pad) = self.pad.as_mut() {
-            pad.poll(&mut self.state);
+            if !pad.poll(&mut self.state) {
+                log::info!("controllers: \"{}\" has gone", pad.name);
+                self.pad = None;
+                // Nothing is held on a pad that is not there. The pointer's buttons are not its.
+                self.state = crate::input::PadState { mouse: self.state.mouse, ..Default::default() };
+                return;
+            }
             // What the pad itself says, before any game has made anything of it: to tell a pad
             // that reads wrongly from a game that binds something other than was expected.
             static SAID: std::sync::Mutex<[f32; 6]> = std::sync::Mutex::new([0.0; 6]);
