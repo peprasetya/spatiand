@@ -82,6 +82,11 @@ fn frame(tag: u8, body: &[u8]) -> Vec<u8> {
 impl Tab {
     /// A tab with `shell` in a home of its own, 80 by 24.
     fn start(name: &str, shell: &str, env: &[(&str, &str)]) -> Tab {
+        Tab::start_told(name, shell, env, &[])
+    }
+
+    /// The same, told `first` before it is told how big it is.
+    fn start_told(name: &str, shell: &str, env: &[(&str, &str)], first: &[(u8, &[u8])]) -> Tab {
         let home = std::env::temp_dir().join(format!("spatiquill-tab-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("sub")).unwrap();
@@ -107,6 +112,7 @@ impl Tab {
             }
         });
         let mut tab = Tab { child, stdin, said, home, screen: Vec::new(), titles: Vec::new(), folder: None, exited: None, copied: Vec::new() };
+        first.iter().for_each(|(tag, body)| tab.tell(*tag, body));
         tab.tell(b'R', &[80u16.to_le_bytes(), 24u16.to_le_bytes(), 12u16.to_le_bytes(), 26u16.to_le_bytes()].concat());
         tab
     }
@@ -368,6 +374,58 @@ fn a_control_c_held_that_copied_does_not_interrupt() {
     assert!(tab.hear(LONG, |t| t.shows("interrupted")), "{:?}", tab.screen);
 }
 
+/// What a program writes to the clipboard is taken from the tab in use and from no other: dropped,
+/// and not kept for when the tab is in use again. What a person copies is copied from any.
+#[test]
+fn a_program_writes_the_clipboard_only_from_the_tab_in_use() {
+    // The script that writes a word there, and shows another once it has.
+    let script = "printf '\\033]52;c;%s\\007' \"$(printf %s \"$1\" | base64)\"; echo \"$1-written\"\n";
+    let write = |tab: &mut Tab, word: &str| {
+        tab.paste(format!("sh copy.sh {word}\n").as_bytes());
+        let shown = format!("{word}-written");
+        assert!(tab.hear(LONG, |t| t.screen.iter().any(|row| *row == shown)), "{:?}", tab.screen);
+        tab.hear(Duration::from_millis(200), |_| false);
+    };
+    let mut tab = Tab::start("osc52", "/bin/sh", &[]);
+    assert!(tab.hear(LONG, |t| t.title() == "~"));
+    std::fs::write(tab.home.join("copy.sh"), script).unwrap();
+    // Never told that it has the keys: a tab opened behind another.
+    write(&mut tab, "one");
+    assert!(tab.copied.is_empty(), "{:?}", tab.copied);
+    tab.tell(b'F', &[1]);
+    write(&mut tab, "two");
+    assert_eq!(tab.copied, ["two"]);
+    tab.tell(b'F', &[0]);
+    write(&mut tab, "three");
+    tab.tell(b'F', &[1]);
+    tab.hear(Duration::from_millis(500), |_| false);
+    assert_eq!(tab.copied, ["two"]);
+    write(&mut tab, "four");
+    assert_eq!(tab.copied, ["two", "four"]);
+    // A person's copy, of the first word on the screen's first row, whatever has the keys.
+    tab.tell(b'F', &[0]);
+    let word = tab.screen[0].split(' ').next().unwrap().to_string();
+    tab.tell(b'Y', &[0, 0, 0, 0, 0]);
+    tab.tell(b'Z', &[word.len() as u8 - 1, 0, 0, 0, 1]);
+    tab.tell(b'C', &[]);
+    assert!(tab.hear(LONG, |t| t.copied.len() == 3), "{:?}", tab.copied);
+    assert_eq!(tab.copied[2], word);
+    // The last a shell does before it ends.
+    tab.paste(b"sh copy.sh five; sleep 0.3; exit\n");
+    assert!(tab.hear(LONG, |t| t.exited.is_some()));
+    assert_eq!(tab.copied.len(), 3, "{:?}", tab.copied);
+}
+
+/// A window can have the keys before it knows how big its text is: its tab, told so first, is
+/// the one in use, and what a program copies in it is taken.
+#[test]
+fn a_tab_told_it_has_the_keys_before_its_size_has_them() {
+    let mut tab = Tab::start_told("osc52-first", "/bin/sh", &[], &[(b'F', &[1])]);
+    assert!(tab.hear(LONG, |t| t.title() == "~"));
+    tab.paste(b"printf '\\033]52;c;Zmlyc3Q=\\007'\n");
+    assert!(tab.hear(LONG, |t| t.copied == ["first"]), "{:?}", tab.copied);
+}
+
 /// The view a little up the lines kept, and a program that scrolls a part of the screen under a
 /// line it keeps at the top (a build with its state in the first row): the text read stays where
 /// it is, and the tab goes on. (Each line scrolled there moved the view one further up, though no
@@ -420,6 +478,8 @@ fn a_program_that_writes_without_end_does_not_fill_the_memory() {
     for (name, program) in cases {
         let mut tab = Tab::start(name, "/bin/sh", &[]);
         assert!(tab.hear(LONG, |t| t.title() == "~"));
+        // In use, so that its copies are taken.
+        tab.tell(b'F', &[1]);
         std::fs::write(tab.home.join("flood.sh"), program).unwrap();
         tab.paste(b"sh flood.sh\n");
         tab.hear(Duration::from_secs(3), |_| false);

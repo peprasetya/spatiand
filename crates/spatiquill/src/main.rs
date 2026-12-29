@@ -100,6 +100,8 @@ struct Tab {
     /// The size it was last told, so that it is told only when that changes.
     told: (u16, u16, u16, u16),
     rang: Option<Instant>,
+    /// Told that it is the one in use (`ToTab::Focus`), so that it is told when it is not.
+    in_use: bool,
 }
 
 impl Tab {
@@ -123,7 +125,7 @@ impl Tab {
             let fd = stdout.as_raw_fd();
             libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
         }
-        Ok(Tab { child, stdin, stdout, gather: Gather::default(), screen: Screen::default(), title: String::new(), folder: String::new(), names: Vec::new(), state: TabState::Running, told: (0, 0, 0, 0), rang: None })
+        Ok(Tab { child, stdin, stdout, gather: Gather::default(), screen: Screen::default(), title: String::new(), folder: String::new(), names: Vec::new(), state: TabState::Running, told: (0, 0, 0, 0), rang: None, in_use: false })
     }
 
     fn tell(&mut self, message: &ToTab) {
@@ -178,8 +180,6 @@ struct Win {
     /// running in it asks first, as Terminal on a Mac does.
     /// With the programs it named, which a yes closes and no others.
     asking: Option<(Confirm, Closing, Vec<String>)>,
-    /// The tab last told it has the keys (`ToTab::Focus`), so that it is told when it has not.
-    focus_told: Option<u64>,
 }
 
 /// What is closed once a question is answered yes.
@@ -293,7 +293,6 @@ impl Quill {
             held: None,
             menu: None,
             asking: None,
-            focus_told: None,
         });
         id
     }
@@ -573,23 +572,16 @@ impl Quill {
     /// Tell the tabs which has the keys: the active tab of a focused window. However that
     /// changed -- the window's focus, another tab chosen by the pointer or a key, a tab opened,
     /// closed, or moved between windows -- the tab that had them hears it has not (a program
-    /// that asked for focus reports, vim's autoread, tmux's focus-events), and the one that has
-    /// them hears it has. Every loss first, so a tab moved to another window ends focused.
+    /// that asked for focus reports, vim's autoread, tmux's focus-events; and what a program
+    /// writes to the clipboard, which is taken from the tab in use only), and the one that has
+    /// them hears it has. It is the keys that say: not a menu or a question over the terminal, nor
+    /// a tab being dragged (it is on show in its window until it is in another), nor the pointer.
     fn tell_focus(&mut self) {
-        let want: Vec<Option<u64>> = (0..self.wins.len()).map(|w| if self.wins[w].focused { self.active_tab(w) } else { None }).collect();
-        for (w, want) in want.iter().enumerate() {
-            if let Some(old) = self.wins[w].focus_told.filter(|old| Some(*old) != *want) {
-                if let Some(tab) = self.tabs.get_mut(&old) {
-                    tab.tell(&ToTab::Focus(false));
-                }
-            }
-        }
-        for (w, want) in want.into_iter().enumerate() {
-            if want != self.wins[w].focus_told {
-                if let Some(tab) = want.and_then(|t| self.tabs.get_mut(&t)) {
-                    tab.tell(&ToTab::Focus(true));
-                }
-                self.wins[w].focus_told = want;
+        let in_use: Vec<u64> = (0..self.wins.len()).filter(|&w| self.wins[w].focused).filter_map(|w| self.active_tab(w)).collect();
+        for (id, now) in focus_news(self.tabs.iter().map(|(&id, tab)| (id, tab.in_use)), &in_use) {
+            if let Some(tab) = self.tabs.get_mut(&id) {
+                tab.in_use = now;
+                tab.tell(&ToTab::Focus(now));
             }
         }
     }
@@ -1556,6 +1548,35 @@ mod held_tests {
         // Pressed for a question over the window, and held as the tab under it closed.
         into = None;
         assert!(!goes_on(true, &mut into, Some(1)));
+    }
+}
+
+/// What the tabs are to be told of having the keys: of `tabs`, each with what it was last told,
+/// those that have lost them and then those that have them now (`in_use`). By the tab and not by
+/// its window: a window's last tab moved to another took the window with it, and was never told
+/// that it had not the keys any more.
+fn focus_news(tabs: impl Iterator<Item = (u64, bool)>, in_use: &[u64]) -> Vec<(u64, bool)> {
+    let mut news: Vec<(u64, bool)> = tabs.map(|(id, told)| (id, told, in_use.contains(&id))).filter(|(_, told, now)| told != now).map(|(id, _, now)| (id, now)).collect();
+    news.sort_by_key(|(_, now)| *now);
+    news
+}
+
+#[cfg(test)]
+mod in_use_tests {
+    use super::focus_news;
+
+    #[test]
+    fn the_tab_in_use_is_told_and_the_one_that_was_first() {
+        let news = |told: &[(u64, bool)], in_use: &[u64]| focus_news(told.iter().copied(), in_use);
+        assert_eq!(news(&[(1, false), (2, false)], &[2]), [(2, true)]);
+        assert_eq!(news(&[(1, false), (2, true)], &[2]), []);
+        // Another tab of the window, or of another window: the loss first.
+        assert_eq!(news(&[(1, false), (2, true)], &[1]), [(2, false), (1, true)]);
+        // The keys gone elsewhere -- and the tab moved into a window that has them not, its own
+        // window gone with it.
+        assert_eq!(news(&[(1, false), (2, true)], &[]), [(2, false)]);
+        // Moved into one that has them it is still the one in use.
+        assert_eq!(news(&[(2, true)], &[2]), []);
     }
 }
 

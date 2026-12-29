@@ -12,6 +12,9 @@ what it shows asked of it as the room's speech asks (describe):
               (it was dropped by the room, and every tab closed), the title cut short
     paste     text with a Control-C in it, put on the clipboard by the terminal's own OSC 52 and
               pasted at bash's prompt: the line after the Control-C is not run
+    copies    what a program writes to the clipboard: taken from the tab in use; not from a tab
+              behind another, nor from the tab on show of a window that has not the keys, and not
+              kept for when it is in use again
     emoji     emoji typed on the room's on-screen keyboard, which have no key: they reach the
               shell whole
     glyphs    the text at its largest and page after page of characters never shown before, more
@@ -67,6 +70,14 @@ def page(n):
     return "".join(chr(first + i) for i in range(PAGE))
 
 
+def osc52(text):
+    """A line of a script that puts `text` on the clipboard as a program in a terminal copies
+    (`$1` in it is the script's)."""
+    ends = text.endswith("\n")
+    quoted = '"' + text.rstrip("\n").replace("\\", "\\\\") + '"'
+    return f"printf '\\033]52;c;%s\\007' \"$(printf '%s{'\\n' if ends else ''}' {quoted} | base64 | tr -d '\\n')\"\n"
+
+
 def switches(pid):
     """How often the kernel has let any thread of a process run: woken from a wait, or made to
     give way."""
@@ -109,6 +120,9 @@ def main():
             # top of a cleared screen, written at once; and it stays (a prompt would be more
             # output, and another drawing).
             "pages.sh": "stty -echo\nprintf '\\033[?25l'\n" + "".join(f"read x\nprintf '\\033[H\\033[2J%s'\n" % page(n) for n in range(PAGES)) + "read x\n",
+            # A text put there once a file is there, by a program that has named its tab.
+            "later.sh": "printf '\\033]0;later\\007'\nwhile [ ! -e go-$1 ]; do sleep 0.1; done\n" + osc52("text-$1") + "touch .wrote-$1\n",
+            "now.sh": osc52("text-$1"),
             "hide.sh": "printf '\\033[?25l'\nsleep 600\n",
         }
         for script, text in scripts.items():
@@ -195,6 +209,16 @@ def main():
     if want("paste"):
         run("paste", start + ["type:sh copy.sh", ENTER, "wait:2", "clipboard", "wait:1", PASTE, "wait:3", "describe", "wait:1",
                               f"dump:{os.path.join(out, 'paste-quill.png')}"])
+    if want("copies"):
+        tell = lambda name: [f"type:touch go-{name}", ENTER, f"waitfor:~/.wrote-{name}", "wait:1", "clipboard", "wait:1"]
+        run("copies", start + ["type:sh now.sh first", ENTER, "wait:2", "clipboard", "wait:1",
+                               # A tab behind another; and that tab on show again.
+                               "type:sh later.sh behind", ENTER, "wait:1", "key:ctrl+shift+20", "wait:2"] + tell("behind") +
+                              ["key:ctrl+shift+2", "wait:1", "clipboard", "wait:1",
+                               # The tab on show, of a window behind another; and that window again.
+                               "type:sh later.sh window", ENTER, "wait:1", "key:ctrl+shift+49", "wait:3", "window:~", "click:0.5,0.5", "wait:1"] + tell("window") +
+                              ["window:later", "click:0.5,0.5", "wait:1", "clipboard", "wait:1",
+                               "type:sh now.sh last", ENTER, "wait:2", "clipboard", "wait:1"])
     if want("emoji"):
         # The keyboard up, its emoji key (a grinning face), then two of the faces it shows.
         run("emoji", start + ["type:echo faces-", "command:keyboard", "wait:2", "roomkey:\U0001F600", "roomclick", "wait:1",
@@ -278,6 +302,10 @@ def main():
         said = described("paste") + [{}]
         check("paste: the pasted text is on the line", "echo safe" in said[0].get("text", "") and "touch " in said[0].get("text", ""))
         check("paste: the line after the Control-C was not run", not os.path.exists(os.path.join(home, "pwned")))
+    if "copies" in logs:
+        room, _, _ = logs["copies"]
+        held = [next((t for t in ("first", "behind", "window", "last") if f"text-{t}" in l), l[-60:]) for l in room.splitlines() if "clipboard: text" in l]
+        check(f"copies: from the tab in use, and from no other, then or later ({held})", held == ["first"] * 5 + ["last"])
     if "emoji" in logs:
         said = described("emoji") + [{}]
         lines = [l for l in said[0].get("text", "").splitlines() if "\U0001F602" in l or "\U0001F60D" in l]

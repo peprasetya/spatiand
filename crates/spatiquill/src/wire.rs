@@ -98,6 +98,9 @@ pub enum ToTab {
     Copy,
     /// Select everything: the history and the screen.
     SelectAll,
+    /// Whether the tab is the one in use: on show, in the window that has the keys. Told to the
+    /// program if it asked for it; and only then is what a program writes to the clipboard sent
+    /// on ([`FromTab::Copied`]).
     Focus(bool),
     /// Look now at what runs in the tab and where, and say what has changed ([`FromTab::Title`],
     /// [`FromTab::Folder`]): the window is being asked what it shows.
@@ -113,6 +116,7 @@ pub enum FromTab {
     /// The folder the shell, or what runs in front of it, is in, and the names in it (not the
     /// hidden ones, in order, [`crate::proc::NAMES_MOST`] at most): for the room's dictation.
     Folder { folder: String, names: Vec<String> },
+    /// For the clipboard: what a person copied, or what a program wrote there from the tab in use.
     Copied(String),
     Bell,
     /// The shell has gone, with this status.

@@ -115,6 +115,37 @@ impl Unread {
     }
 }
 
+/// Whether this tab is the one in use -- on show, in the window that has the keys -- as the window
+/// last told it (`ToTab::Focus`), and so whether what a program writes to the clipboard is taken.
+/// Any program may write there (OSC 52: tmux and vim copy so, over ssh as well), and one in a tab
+/// nobody is looking at would put its own text under the next paste (the owner, 2026-12-29: only
+/// from the tab in use). A copy a person makes does not come this way.
+#[derive(Default)]
+struct InUse {
+    now: bool,
+    /// The log has said that a write was dropped since the tab was last in use.
+    said: bool,
+}
+
+impl InUse {
+    fn told(&mut self, now: bool) {
+        *self = InUse { now, said: false };
+    }
+
+    /// The text a program has written to the clipboard, if it is taken; dropped if not, and not
+    /// kept for when the tab is in use again. Said in the log, how long and never what: the first,
+    /// and no other until then, or a program that wrote without end would fill the disk with it.
+    fn takes(&mut self, copied: Option<String>) -> Option<String> {
+        if self.now {
+            return copied;
+        }
+        if let Some(text) = copied.filter(|_| !std::mem::replace(&mut self.said, true)) {
+            log::warn!("a program's copy of {} bytes was dropped, and so is any other until its tab is the one in use", text.len());
+        }
+        None
+    }
+}
+
 impl Said {
     /// Whether there is something in it for the window, besides the screen.
     fn any(&self) -> bool {
@@ -483,8 +514,11 @@ pub fn run() -> io::Result<()> {
     let mut input = io::stdin();
     let output = Arc::new(Mutex::new(io::stdout()));
     // The first thing a window says is how big the tab is.
+    let mut in_use = InUse::default();
     let (cols, rows, mut cell_w, mut cell_h) = loop {
         match wire::read_to_tab(&mut input)? {
+            // (Or that it has the keys, which a window can have before it knows how big its text is.)
+            Some(ToTab::Focus(on)) => in_use.told(on),
             Some(ToTab::Resize { cols, rows, cell_w, cell_h }) => break (cols.max(2), rows.max(1), cell_w, cell_h),
             Some(_) => continue,
             None => return Ok(()),
@@ -714,6 +748,7 @@ pub fn run() -> io::Result<()> {
                         term.selection = Some(selection);
                     }
                     ToTab::Focus(on) => {
+                        in_use.told(on);
                         let mode = *reading_term.lock().mode();
                         if mode.contains(TermMode::FOCUS_IN_OUT) {
                             notifier.notify(if on { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
@@ -762,13 +797,13 @@ pub fn run() -> io::Result<()> {
                 // The rest goes to the window with the next screen.
                 news.bell |= now.bell;
                 news.title = now.title.or(news.title.take());
-                news.copied = now.copied.or(news.copied.take());
+                news.copied = in_use.takes(now.copied).or(news.copied.take());
             }
             Ok(Heard::Gone(event)) => {
                 // What was last on the screen is sent first, so that a shell's last words are
                 // seen even though the tab is going; and what was copied last, which is not the
                 // tab's to take with it.
-                if let Some(text) = taken(&said).copied.or(news.copied.take()) {
+                if let Some(text) = in_use.takes(taken(&said).copied).or(news.copied.take()) {
                     let _ = send(FromTab::Copied(text));
                 }
                 if let Event::ChildExit(status) = event {
