@@ -3265,58 +3265,75 @@ impl Scene {
                 }
                 self.quads.seams(gl, false, false);
             }
+        }
+        self.draw_window_menu(gl, eye, windows);
+        self.draw_mark(gl, eye, windows);
+    }
 
-            // The window's own menu, on the window's plane under its `⋯` and in front of
-            // everything of the window's: dark glass, a row for each thing, the row under the
-            // cursor lit. Placed by `Frame::menu_panel`, which is what a press is tested
-            // against (`Self::window_menu_target`).
-            if let Some((_, rows, cursor)) = self.window_menu.as_ref().filter(|(id, _, _)| window.id == Some(*id)) {
-                let shown = self.appear_progress(0).clamp(0.0, 1.0);
-                let menu = frame.menu_panel(rows.len(), self.window_menu_widest() as f64);
-                let lift = POPUP_LIFT_M * (window.popups.len() as f32 + 2.0);
-                let raised = |b: crate::pointer::Box2, lift: f32| {
-                    let (at, turned) = bent(-((b.u as f32 - 0.5) * quad.0), chrome_z + (0.5 - b.v as f32) * quad.1, lift);
-                    self.panel_model(at, turned, b.half_u as f32 * 2.0 * quad.0, b.half_v as f32 * 2.0 * quad.1)
+    /// The window's own menu, on the window's plane under its `⋯`: dark glass, a row for each thing,
+    /// the row under the cursor lit. Placed by `Frame::menu_panel`, which is what a press is tested
+    /// against (`Self::window_menu_target`).
+    ///
+    /// **Over every window, and not only its own**: while it is open it has the pointer, wherever it
+    /// is. Drawn with its window, it opened behind whatever window stands nearer -- and a press on
+    /// that one, over a row nobody could see, chose the row.
+    ///
+    /// # Safety
+    /// Context must be current.
+    unsafe fn draw_window_menu(&self, gl: &ffi::Gles2, eye: &Eye, windows: &[WindowQuad]) {
+        let Some((id, rows, cursor)) = self.window_menu.as_ref() else { return };
+        let Some(window) = windows.iter().find(|w| w.id == Some(*id) && w.fade > 0.004) else { return };
+        let frame = crate::pointer::Frame::of(window.pixels, &window.placement);
+        let whole = crate::pointer::quad_of(window.pixels, &window.placement);
+        let quad = (whole.width as f32, whole.height as f32);
+        let shown = self.appear_progress(0).clamp(0.0, 1.0);
+        let menu = frame.menu_panel(rows.len(), self.window_menu_widest() as f64);
+        let lift = POPUP_LIFT_M * (window.popups.len() as f32 + 2.0);
+        // A box of the quad's, as a flat piece on the cylinder the window is bent round, `lift`
+        // off it, as its menus are.
+        let raised = |b: crate::pointer::Box2, lift: f32| {
+            let radius = window.placement.bend_radius().unwrap_or(FLAT_RADIUS_M);
+            let (_, angle) = crate::window::on_cylinder(radius, -(b.u - 0.5) * whole.width, 0.0);
+            let turned = whole.orientation.as_quat() * Quat::from_rotation_z(angle as f32);
+            let at = crate::pointer::frame_point(window.pixels, &window.placement, b.u, b.v).as_vec3() + turned * Vec3::X * lift;
+            self.panel_model(at, turned, b.half_u as f32 * 2.0 * quad.0, b.half_v as f32 * 2.0 * quad.1)
+        };
+        let faded = |mut tint: [f32; 4]| {
+            tint[3] *= shown;
+            tint
+        };
+        // In the rounded pipeline's own pixels: a row's height is 64 of them.
+        let px = |b: crate::pointer::Box2| {
+            let per = 64.0 / (menu.rows[0].whole.half_v as f32 * 2.0 * quad.1).max(1e-6);
+            (b.half_u as f32 * 2.0 * quad.0 * per, b.half_v as f32 * 2.0 * quad.1 * per)
+        };
+        if !menu.rows.is_empty() {
+            self.rounded.draw(gl, &(eye.view_projection() * raised(menu.panel, lift)), faded([0.05, 0.07, 0.11, 0.94]), px(menu.panel), 16.0);
+            for (n, (row, at)) in rows.iter().zip(&menu.rows).enumerate() {
+                let chosen = n == *cursor;
+                if chosen {
+                    self.rounded.draw(gl, &(eye.view_projection() * raised(at.whole, lift * 1.2)), faded([0.45, 0.68, 1.0, 0.42]), px(at.whole), 12.0);
+                }
+                let ink = if chosen { [1.0, 1.0, 1.0, 1.0] } else { [0.90, 0.93, 1.0, 0.92] };
+                // A state that is on is said by its icon too: lit as the mark is.
+                let sign = if row.on && row.action == spatiand_shell::WindowAction::Record {
+                    [1.0, 0.45, 0.42, 1.0]
+                } else if row.on {
+                    [0.62, 0.80, 1.0, 1.0]
+                } else {
+                    ink
                 };
-                let faded = |mut tint: [f32; 4]| {
-                    tint[3] *= shown;
-                    tint
-                };
-                // In the rounded pipeline's own pixels: a row's height is 64 of them.
-                let px = |b: crate::pointer::Box2| {
-                    let per = 64.0 / (menu.rows[0].whole.half_v as f32 * 2.0 * quad.1).max(1e-6);
-                    (b.half_u as f32 * 2.0 * quad.0 * per, b.half_v as f32 * 2.0 * quad.1 * per)
-                };
-                if !menu.rows.is_empty() {
-                    self.rounded.draw(gl, &(eye.view_projection() * raised(menu.panel, lift)), faded([0.05, 0.07, 0.11, 0.94]), px(menu.panel), 16.0);
-                    for (n, (row, at)) in rows.iter().zip(&menu.rows).enumerate() {
-                        let chosen = n == *cursor;
-                        if chosen {
-                            self.rounded.draw(gl, &(eye.view_projection() * raised(at.whole, lift * 1.2)), faded([0.45, 0.68, 1.0, 0.42]), px(at.whole), 12.0);
-                        }
-                        let ink = if chosen { [1.0, 1.0, 1.0, 1.0] } else { [0.90, 0.93, 1.0, 0.92] };
-                        // A state that is on is said by its icon too: lit as the mark is.
-                        let sign = if row.on && row.action == spatiand_shell::WindowAction::Record {
-                            [1.0, 0.45, 0.42, 1.0]
-                        } else if row.on {
-                            [0.62, 0.80, 1.0, 1.0]
-                        } else {
-                            ink
-                        };
-                        self.quads.draw(gl, self.window_glyph(row.action), &(eye.view_projection() * raised(at.icon, lift * 1.4)), faded(sign), (0.0, 1.0));
-                        if let Some((_, label)) = self.window_labels.iter().find(|(words, _)| *words == row.label) {
-                            // Its own width, from the left of the place the words have.
-                            let mut words = at.label;
-                            let width = at.label.half_v * 2.0 * frame.height() * label.aspect as f64 / frame.width();
-                            words.u = at.label.u - at.label.half_u + width * 0.5;
-                            words.half_u = width * 0.5;
-                            self.quads.draw(gl, label.id, &(eye.view_projection() * raised(words, lift * 1.4)), faded(ink), (0.0, 1.0));
-                        }
-                    }
+                self.quads.draw(gl, self.window_glyph(row.action), &(eye.view_projection() * raised(at.icon, lift * 1.4)), faded(sign), (0.0, 1.0));
+                if let Some((_, label)) = self.window_labels.iter().find(|(words, _)| *words == row.label) {
+                    // Its own width, from the left of the place the words have.
+                    let mut words = at.label;
+                    let width = at.label.half_v * 2.0 * frame.height() * label.aspect as f64 / frame.width();
+                    words.u = at.label.u - at.label.half_u + width * 0.5;
+                    words.half_u = width * 0.5;
+                    self.quads.draw(gl, label.id, &(eye.view_projection() * raised(words, lift * 1.4)), faded(ink), (0.0, 1.0));
                 }
             }
         }
-        self.draw_mark(gl, eye, windows);
     }
 
     /// What the assistant points out, for this frame: its words made a picture when they
