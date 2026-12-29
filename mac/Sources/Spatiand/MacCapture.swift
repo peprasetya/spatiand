@@ -444,8 +444,12 @@ enum MacWindows {
 
     /// Whether a window is one of those questions: in the glasses nothing on the Mac's own
     /// screen is seen, and a question no one sees is one no one answers.
+    ///
+    /// **The screen saver's level among them** (1000), and nothing above it: macOS 27 puts its
+    /// sign-in question there (LocalAuthentication's `coreautha`, seen 2026-12-29), and SecurityAgent
+    /// its alerts. What SecurityAgent puts higher (2005) is for a Mac that is locked or signed out.
     static func isPrompt(bundle: String, layer: Int) -> Bool {
-        layer > 0 && layer < 1000 && promptAgents.contains(bundle)
+        layer > 0 && layer <= MacWindowRule.screenSaver && promptAgents.contains(bundle)
     }
 
     /// Whether a window is a panel the Mac itself put up for one of Spatiand's own applications:

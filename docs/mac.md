@@ -159,6 +159,7 @@ check that no worktree on the Mac holds uncommitted fixes the build would leave 
   (CoreServicesUIAgent). These are panels above every window (layer 8 for UserNotificationCenter),
   not windows, so the list took none of them; now each comes out at once as a window called
   *macOS asks*, whether or not it was there when the room began, and goes when it is answered.
+  Up to the screen saver's level (1000) since 2026-12-29: macOS 27's sign-in question is there.
   Checked: such a panel (a plain `CFUserNotification`) is listed and captured alone. Not checked:
   a click answering it from the glasses, and typing into SecurityAgent, which keeps its keyboard
   to itself.

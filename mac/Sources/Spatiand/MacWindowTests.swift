@@ -36,6 +36,8 @@ enum MacWindowTests {
         // As if every window of it were on show.
         MacWindows.setShown(windows, by: "test")
         let all = MacWindows.onScreen()
+        let unshared = Set(((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? [])
+            .filter { ($0[kCGWindowSharingState as String] as? Int) == 0 }.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
         var hangs: [CGWindowID: CGWindowID] = [:], children: [CGWindowID: CGWindowID] = [:]
         for w in windows {
             for h in MacWindows.hung(by: w, of: pid, among: all) { hangs[h.id] = w }
@@ -46,7 +48,10 @@ enum MacWindowTests {
             var what: String
             if windows.contains(w.id) {
                 let its = all.filter { $0.pid == pid && windows.contains($0.id) && $0.id != w.id }.map { MacWindowRule.Shown(id: $0.id, frame: $0.frame) }
-                what = "A WINDOW" + (place == .dialog ? ", a dialog" : "")
+                let asks = listed.contains { $0.windowID == w.id && $0.prompt }
+                what = asks ? "ASKS, a window at once" : "A WINDOW" + (place == .dialog ? ", a dialog" : "")
+                // (What its program lets nobody have a picture of is in the room and blank.)
+                if unshared.contains(w.id) { what += " (its program forbids a picture of it)" }
                 if w.layer > 0, let before = MacWindowRule.hangsBy(w.frame, among: its) { what += ", before \(before)" }
                 if let of = children[w.id] { what += " (the Mac's child of \(of), and left out of its picture)" }
             } else if let by = hangs[w.id] {

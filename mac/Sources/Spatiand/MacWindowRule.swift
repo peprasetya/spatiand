@@ -65,7 +65,9 @@ enum MacWindowRule {
 
     static func place(_ w: Facts) -> Place {
         let atLeast = { (width: CGFloat, height: CGFloat) in w.size.width >= width && w.size.height >= height }
-        if w.asker, w.layer > 0, w.layer < screenSaver, atLeast(60, 40) { return .asks }
+        // (At the screen saver's level too, where the sign-in question is, but nothing there that is
+        // as large as the screen; above it is the lock screen's. See `MacWindows.isPrompt`.)
+        if w.asker, w.layer > 0, w.layer <= screenSaver, w.layer < screenSaver || !w.coversScreen, atLeast(60, 40) { return .asks }
         if w.own, w.layer > 0, w.layer < dock, atLeast(160, 100) { return .asks }
         if w.layer < 0 { return .no("behind the windows") }
         if w.layer == 0 { return atLeast(160, 100) ? .window : .no("too small") }
@@ -141,6 +143,11 @@ enum MacWindowRule {
             ("the pointer", f(2147483630, 28, 40), .no("a tooltip, a drag or a screen saver")),
             ("the room in the glasses", f(1000, 3840, 1080) { $0.coversScreen = true }, .no("an overlay of the whole screen")),
             ("macOS asking", f(8, 260, 180) { $0.asker = true }, .asks), ("", f(8, 100, 50) { $0.asker = true }, .asks),
+            ("macOS asking for a finger or a password (coreautha)", f(1000, 260, 221) { $0.asker = true }, .asks),
+            ("the same of a Mac that is locked", f(2005, 260, 221) { $0.asker = true }, .no("a tooltip, a drag or a screen saver")),
+            ("what an asker lays over the whole screen at that level", f(1000, 5120, 1440) { $0.asker = true; $0.coversScreen = true }, .no("an overlay of the whole screen")),
+            ("another program's at that level", f(1000, 260, 221), .no("a tooltip, a drag or a screen saver")),
+            ("the screen saver", f(1000, 5120, 1440) { $0.coversScreen = true }, .no("an overlay of the whole screen")),
             ("the print panel of SpatiMesh's", f(8, 516, 837) { $0.own = true }, .asks),
             ("and a list it drops", f(101, 200, 120) { $0.own = true }, .hung),
         ]
