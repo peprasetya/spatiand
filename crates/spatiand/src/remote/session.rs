@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use spatiand_stream::control::Clipboard;
 use spatiand_stream::link::{hear, in_a_line, resolve};
 use spatiand_stream::video::{Arrival, Packet, Reassembler};
 use spatiand_stream::{ClientMessage, Codec, Fingerprint, HostMessage, Identity, WindowId};
@@ -140,6 +141,16 @@ fn window_title(view: &Mutex<HostView>, app: &str, title: &str) -> String {
 /// for a host that calls itself nothing, which is known by its address.
 fn host_name(said: &str) -> Option<String> {
     Some(in_a_line(said, 100)).filter(|name| !name.is_empty())
+}
+
+/// What a host says of its clipboard, without the forms that cannot be offered to an application in
+/// the room: a name too long for a message to it ended that application, and one with a zero in it
+/// the room. A form is nothing under a part of its name, so it is left out whole.
+fn offerable(mut what: Clipboard) -> Clipboard {
+    if let Clipboard::Offer { mime_types, .. } = &mut what {
+        mime_types.retain(|form| form.len() <= client::STRING_MOST && !form.contains('\0'));
+    }
+    what
 }
 
 /// Why a connection ended.
@@ -608,7 +619,7 @@ async fn serve(
                                         if v.clipboard.len() >= 16 {
                                             v.clipboard.remove(0);
                                         }
-                                        v.clipboard.push(what);
+                                        v.clipboard.push(offerable(what));
                                     }
                                 }
                                 HostMessage::Rumble { strong, weak } => {
@@ -1434,6 +1445,15 @@ mod tests {
         let name = host_name(&"\u{1f600}".repeat(5000)).expect("a name");
         let title = window_title(&said_by(&name), "browser", &"x".repeat(5000));
         assert!(title.len() <= MOST && title.starts_with("xxxx") && title.ends_with(&name), "{} bytes", title.len());
+    }
+
+    #[test]
+    fn a_form_no_application_here_can_be_offered_is_left_out() {
+        let offer = |mime_types: &[&str]| Clipboard::Offer { mime_types: mime_types.iter().map(|m| m.to_string()).collect(), text: Some("copied".into()), bytes: 6 };
+        let (long, most) = ("x".repeat(MOST + 1), "y".repeat(MOST));
+        assert_eq!(offerable(offer(&["text/plain", &long, "text\0/x", &most, "text/html"])), offer(&["text/plain", &most, "text/html"]));
+        let data = Clipboard::Data { mime_type: "text/plain".into(), bytes: vec![0; 5000] };
+        assert_eq!(offerable(data.clone()), data);
     }
 
     /// An X11 program may count the zero its title ends with, or have one within.
