@@ -161,9 +161,6 @@ pub struct Launcher {
     hosts: Vec<HostTab>,
     /// What this machine is called.
     local_name: String,
-    /// Where the cursor was among the machines, so backing out returns to it rather than to the
-    /// top -- opening the wrong one and coming back should not cost you your place.
-    machine_cursor: usize,
     /// What has been typed to narrow the bubbles. Empty shows everything.
     query: String,
     /// The bubbles on show: the level's, narrowed by the query.
@@ -220,7 +217,6 @@ impl Launcher {
                 "This computer"
             }
             .into(),
-            machine_cursor: 0,
             query: String::new(),
             shown: Vec::new(),
         };
@@ -327,42 +323,45 @@ impl Launcher {
 
     /// Replace the remote computers.
     ///
-    /// Called whenever one comes or goes or changes what it offers. Stays inside a computer's
-    /// tab if that computer is still there — a catalogue that grows while you look at it
-    /// should not throw you out — and otherwise returns to the top. The cursor stays on the bubble
-    /// it is on, for the press that is on its way.
+    /// Called whenever one comes or goes or changes what it offers.
     pub fn set_hosts(&mut self, hosts: Vec<HostTab>) {
-        if hosts == self.hosts {
-            return;
+        if hosts != self.hosts {
+            self.change(|this| this.hosts = hosts);
         }
+    }
+
+    /// What there is has changed, maybe while the launcher is open. Stays inside a computer's tab
+    /// if that computer is still there -- a catalogue that grows while you look at it should not
+    /// throw you out -- and otherwise returns to the top; what was typed stays typed. The cursor
+    /// stays on the bubble it is on, for the press that is on its way.
+    fn change(&mut self, change: impl FnOnce(&mut Self)) {
         let was_root = self.level == self.root();
         let open = match &self.level {
             Level::Host(i) => self.hosts.get(*i).map(|h| h.address.clone()),
             _ => None,
         };
         let focused = self.shown.get(self.grid.cursor()).map(|item| self.known_by(*item));
-        self.hosts = hosts;
-        let cursor = self.grid.cursor();
+        let mut cursor = self.grid.cursor();
+        change(self);
+        let root = self.root();
         match &self.level {
             Level::Host(_) => match open.and_then(|a| self.hosts.iter().position(|h| h.address == a)) {
-                Some(i) => {
-                    self.level = Level::Host(i);
-                    self.refill(cursor);
-                }
+                Some(i) => self.level = Level::Host(i),
                 None => {
-                    self.level = self.root();
+                    self.level = root;
                     self.query.clear();
-                    self.refill(0);
+                    cursor = 0;
                 }
             },
+            // Nothing left to choose between: what there is, as it opens.
+            Level::Machines => self.level = root,
+            Level::Own if self.own.is_empty() => self.level = root,
             // At the top, and the top has moved: a first computer has arrived, or the last
             // has gone. Nothing typed and nothing chosen yet, so it is where the top now is.
-            Level::Local if was_root && self.query.is_empty() && cursor == 0 => {
-                self.level = self.root();
-                self.refill(0);
-            }
-            _ => self.refill(cursor),
+            Level::Local if was_root && self.query.is_empty() && cursor == 0 => self.level = root,
+            _ => {}
         }
+        self.refill(cursor);
         if let Some(at) = focused.and_then(|was| self.shown.iter().position(|item| self.known_by(*item) == was)) {
             self.grid.set_cursor(at);
         }
@@ -373,7 +372,7 @@ impl Launcher {
     fn known_by(&self, item: Item) -> (Option<&'static str>, String, String) {
         match item {
             Item::Spatiand => (Some("spatiand"), String::new(), String::new()),
-            Item::Own(i) => (Some("own"), String::new(), self.own[i].name.clone()),
+            Item::Own(i) => (Some("own"), String::new(), format!("{}\n{}", self.own[i].name, self.own[i].exec)),
             Item::ThisMachine => (Some("here"), String::new(), String::new()),
             Item::Local(i) => (Some("local"), String::new(), format!("{}\n{}", self.apps[i].name, self.apps[i].exec)),
             Item::Machine(h) => (None, self.hosts[h].address.clone(), String::new()),
@@ -417,7 +416,6 @@ impl Launcher {
     pub fn reset(&mut self) {
         self.query.clear();
         self.level = self.root();
-        self.machine_cursor = 0;
         self.refill(0);
     }
 
@@ -485,20 +483,17 @@ impl Launcher {
         let cursor = self.grid.cursor();
         match *self.shown.get(cursor)? {
             Item::Spatiand => {
-                self.machine_cursor = cursor;
                 self.level = Level::Own;
                 self.refill(0);
                 None
             }
             Item::Own(i) => Some(Launch::Own(self.own[i].clone())),
             Item::ThisMachine => {
-                self.machine_cursor = cursor;
                 self.level = Level::Local;
                 self.refill(0);
                 None
             }
             Item::Machine(i) => {
-                self.machine_cursor = cursor;
                 self.level = Level::Host(i);
                 self.refill(0);
                 None
@@ -520,11 +515,22 @@ impl Launcher {
         if self.clear_query() {
             return true;
         }
-        if self.level == self.root() {
+        let root = self.root();
+        if self.level == root {
             return false;
         }
-        self.level = Level::Machines;
-        self.refill(self.machine_cursor);
+        // To the bubble it was opened from, wherever that has come to be: opening the wrong one
+        // and coming back should not cost you your place.
+        let from = match std::mem::replace(&mut self.level, root) {
+            Level::Machines => None,
+            Level::Own => Some(Item::Spatiand),
+            Level::Local => Some(Item::ThisMachine),
+            Level::Host(i) => Some(Item::Machine(i)),
+        };
+        self.refill(0);
+        if let Some(at) = from.and_then(|from| self.shown.iter().position(|item| *item == from)) {
+            self.grid.set_cursor(at);
+        }
         true
     }
 
@@ -559,9 +565,16 @@ impl Launcher {
         if own == self.own && icon == self.own_icon {
             return;
         }
-        self.own = own;
-        self.own_icon = icon;
-        self.reset();
+        let untouched = self.own.is_empty() && self.query.is_empty() && self.level == self.root() && self.grid.cursor() == 0;
+        self.change(|this| {
+            this.own = own;
+            this.own_icon = icon;
+        });
+        // Their bubble is the first of all: come under a launcher nobody has moved in, it is the
+        // one the cursor is on.
+        if untouched {
+            self.reset();
+        }
     }
 
     pub fn own(&self) -> &[AppEntry] {
@@ -573,11 +586,14 @@ impl Launcher {
         self.own_icon.as_deref()
     }
 
-    /// Replace this machine's applications, returning to the top.
+    /// Replace this machine's applications: one installed, removed or brought up to date. The
+    /// launcher stays where it is and what was typed stays typed -- a phone brings its
+    /// applications up to date by itself, whatever the buddy is looking for just then.
     pub fn set_apps(&mut self, mut apps: Vec<AppEntry>) {
         apps.sort_by_key(|a| a.name.to_lowercase());
-        self.apps = apps;
-        self.reset();
+        if apps != self.apps {
+            self.change(|this| this.apps = apps);
+        }
     }
 
     /// Put the cursor on a bubble the pointer is over. Only the page on show: a bubble on
@@ -1041,6 +1057,55 @@ mod tests {
         assert_eq!(l.activate(), None);
         assert!(l.back());
         assert_eq!(l.len(), 3);
+    }
+
+    #[test]
+    fn b_leaves_the_launcher_when_there_is_no_longer_a_machine_to_choose() {
+        // Among the machines as the last other computer goes: this one's applications, as it opens.
+        let mut l = Launcher::new(vec![app("Here"), app("There")]);
+        l.set_hosts(vec![tab("workshop", &["Firefox"])]);
+        assert_eq!(l.level(), &Level::Machines);
+        l.set_hosts(Vec::new());
+        assert_eq!(l.level(), &Level::Local);
+        assert!(!l.back(), "B closes it");
+        // The same with nothing of this device's own, and one computer of two gone.
+        let mut l = Launcher::new(Vec::new());
+        l.set_hosts(vec![tab("a", &["One"]), tab("b", &["Two"])]);
+        l.set_hosts(vec![tab("b", &["Two"])]);
+        assert!(!l.back());
+        assert_eq!(l.focused_label().as_deref(), Some("Two"));
+    }
+
+    #[test]
+    fn b_comes_back_to_the_machine_it_was_in_wherever_that_is_now() {
+        let mut l = launcher_of(1);
+        l.set_hosts(vec![tab("b", &["Two"])]);
+        l.step(Direction::Right);
+        l.activate();
+        l.set_hosts(vec![tab("a", &["One"]), tab("b", &["Two"])]);
+        assert!(l.back());
+        assert_eq!(l.focused_label().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn an_application_brought_up_to_date_leaves_the_open_launcher_as_it_is() {
+        // A phone does that by itself, one after another, whatever is being looked for.
+        let mut l = Launcher::new(vec![app("Calendar"), app("Camera"), app("Files")]);
+        l.set_own(own(&["SpatiReel"]), None);
+        l.set_hosts(vec![tab("workshop", &["Firefox"])]);
+        l.step(Direction::Right);
+        l.activate();
+        l.type_query("ca");
+        l.step(Direction::Right);
+        assert_eq!(l.focused_label().as_deref(), Some("Camera"));
+        l.set_apps(vec![app("Calculator"), app("Calendar"), app("Camera"), app("Files")]);
+        assert_eq!((l.level(), l.query()), (&Level::Local, "ca"));
+        assert_eq!(l.focused_label().as_deref(), Some("Camera"), "as the press is on its way");
+        // One of Spatiand's own installed meanwhile, the same.
+        l.set_own(own(&["SpatiReel", "SpatiQuake"]), None);
+        assert_eq!((l.query(), l.focused_label().as_deref()), ("ca", Some("Camera")));
+        assert!(l.back() && l.back());
+        assert_eq!(l.focused_label().as_deref(), Some(l.local_name()));
     }
 
     #[test]
