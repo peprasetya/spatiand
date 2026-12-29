@@ -609,13 +609,12 @@ fn forgotten_folder() -> PathBuf {
 /// **What a forgotten conversation is known again by**: a SHA-256 of the chat's id and its first
 /// thing said -- who said it, when, and the words --, in hex. Never the words themselves.
 pub fn first_of(id: &str, first: &Said) -> String {
-    use sha2::Digest;
-    let mut hash = sha2::Sha256::new();
+    let mut hash = bssl_crypto::digest::Sha256::new();
     for part in ["spatipal: a conversation forgotten", id, first.role.as_str(), &first.at.to_string(), first.text.as_str()] {
-        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(&(part.len() as u64).to_le_bytes());
         hash.update(part.as_bytes());
     }
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hash.digest().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The conversation of the chat `id` begun with `first` is forgotten: kept in the shared folder
@@ -1432,6 +1431,10 @@ mod tests {
         }
         assert_eq!(serde_json::from_str::<Forgotten>(&text).unwrap().firsts, [first_of(&trip.id, &first)]);
         assert!(first_of(&trip.id, &first).len() == 64 && first_of(&trip.id, &first).chars().all(|c| c.is_ascii_hexdigit()));
+        // The very hash the records of before were written with (worked out by hand, 2026-12-29): a
+        // conversation forgotten on a machine of before stays forgotten on this one.
+        let of_before = Said { role: "user".into(), at: 1766500123, text: "Plan a trip é".into(), ..Said::default() };
+        assert_eq!(first_of("1766500000-0a1b-00ff00ff0", &of_before), "ed527c031ebb1643a34446829ab369faa4daafe18698e9422e751f811d9378bb");
         // Another host, its folder a copy the settings' link made: the file as it came, with the
         // other end's time.
         std::fs::create_dir_all(&there).unwrap();

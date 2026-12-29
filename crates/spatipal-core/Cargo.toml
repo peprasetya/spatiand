@@ -19,8 +19,9 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 log.workspace = true
 libc = "0.2"
-# A service's sign-in with the browser (`sign_in`): the proof it asks for is a SHA-256.
-sha2 = "0.11"
+# A service's sign-in with the browser (`sign_in`): the proof it asks for is a SHA-256, and so is
+# what a forgotten conversation is known by (`store::first_of`) -- BoringSSL's, the one library.
+bssl-crypto.workspace = true
 base64 = "0.23"
 # The shared folder (reminders) and the pal's files watched for a change: inotify on Linux and
 # Android, FSEvents on the Mac, behind one interface.

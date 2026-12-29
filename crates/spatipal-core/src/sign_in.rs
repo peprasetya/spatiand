@@ -29,7 +29,6 @@ use std::time::Duration;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::Digest;
 
 use spatiand_voice::hemera::{get_from, post_to};
 
@@ -137,6 +136,12 @@ fn random(bytes: usize) -> Result<String, String> {
     let mut buffer = vec![0u8; bytes];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom").map_err(|e| format!("no randomness: {e}"))?, &mut buffer).map_err(|e| format!("no randomness: {e}"))?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buffer))
+}
+
+/// The proof a sign-in sends with its first address, of the secret it sends with its last (RFC 7636,
+/// the way S256): the secret's SHA-256, in the address's base64.
+fn proof_of(verifier: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bssl_crypto::digest::Sha256::hash(verifier.as_bytes()))
 }
 
 fn encoded(text: &str) -> String {
@@ -264,7 +269,7 @@ pub fn begin(name: &str, address: &str, redirect: &str, client: Option<&Client>)
     };
     let verifier = random(48)?;
     let state = random(24)?;
-    let proof = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()));
+    let proof = proof_of(&verifier);
     let resource_is = resource.as_ref().and_then(|r| r.get("resource")).and_then(Value::as_str).unwrap_or(address).to_string();
     let url = authorize_address(&authorize, &client_id, redirect, &state, &proof, &resource_is, &scope);
     let mut pending = PENDING.lock().unwrap();
@@ -509,6 +514,12 @@ pub fn renewed(old: &OAuth) -> Result<OAuth, NoToken> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RFC 7636's own example (its appendix B): a service checks the proof as it says.
+    #[test]
+    fn the_proof_of_a_sign_in_is_the_standards() {
+        assert_eq!(proof_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
 
     /// What Google's Gmail and Drive services list (`scopes_supported` of their resource
     /// metadata, as fetched on 2026-12-22).
