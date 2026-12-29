@@ -1049,8 +1049,19 @@ mod tests {
         let mut unread = Unread::default();
         // While it is read, any number.
         assert!((0..20_000).all(|_| unread.goes(master, 10)));
-        // Its input full: as much again, and no more.
-        while to.write(&[b'x'; 1000]).is_ok() {}
+        // Its input full: as much again, and no more. Full is when the driver has refused three
+        // times, a moment apart: it moves on what it holds a moment after its first refusal, and
+        // has room again (here in one of ten runs within these askings; on GitHub's machines in
+        // the one that counted, 2026-12-29).
+        let mut refused = 0;
+        while refused < 3 {
+            if to.write(&[b'x'; 1000]).is_ok() {
+                refused = 0;
+            } else {
+                refused += 1;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let gone = (0..20_000).filter(|_| unread.goes(master, 10)).count();
         assert!((UNREAD_MOST / 10 - 1..=UNREAD_MOST / 10).contains(&gone), "{gone}");
         // Read once more, it is answered once more.
