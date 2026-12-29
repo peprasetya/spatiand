@@ -297,6 +297,10 @@ final class RoomWindows {
             let info = showing.first { $0.id == id }?.info
             insideLock.unlock()
             guard let info else { return }
+            // A question of macOS's own (Touch ID, a password: `MacWindows.listed`) is as large
+            // as macOS makes it. It is not this program's to size, and macOS refuses the try
+            // (seen 2026-12-29: "was 260x221 ... now 1280x800 -- refused").
+            guard !info.prompt else { return }
             let scale = NSScreen.main?.backingScaleFactor ?? 2
             let size = CGSize(width: width / scale, height: height / scale)
             // On a screen that is in the room it is the buddy's to put and size as on any Mac.
