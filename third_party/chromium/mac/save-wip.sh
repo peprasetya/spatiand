@@ -10,13 +10,17 @@
 # wip/libwayland.patch    third_party/wayland/src, which Chromium's DEPS leaves out of a Mac
 #                         checkout and was copied from the Deck's tree: its macOS changes, as a
 #                         diff against the Deck's copy
+# wip/angle.patch         third_party/angle, a repository of its own: the port's change to its source,
+#                         uncommitted there (so ANGLE's revision stays Chromium's), as a diff against
+#                         that revision; ozbuild.sh makes it again when a tree has not got it
 # wip/shared/*.patch      shared fixes found on the Mac and committed in its tree beneath the port
 #                         (commit-patch.sh) that patches/ does not have yet: the commits after
 #                         refs/mac/written-back, the Mac tree's commit equal to patches/ as last
 #                         written back. Empty once they are folded into patches/ and that ref moved.
 #
 # Applied again in the Mac tree after the shared patches and mac/0001-0002: `git am wip/shared/*`,
-# then `git apply wip/linux-ui.patch` (and `patch -p1` in third_party/wayland/src).
+# then `git apply wip/linux-ui.patch` (and `patch -p1` in third_party/wayland/src, `git apply` in
+# third_party/angle).
 #
 # Since the carry to 160 (2026-12-18) the port is kept as commits in the Mac tree, so that a newer
 # shared stack is taken by rebasing them: refs/mac/written-back (the shared stack, patches/ as last
@@ -34,6 +38,10 @@ mkdir -p wip
 # patches'), and so are the untracked FFmpeg and xkbcommon libraries, which builds stage.
 ssh littleotter "cd $MAC && git diff refs/mac/base --binary --ignore-submodules=all" > wip/linux-ui.patch.new
 mv wip/linux-ui.patch.new wip/linux-ui.patch
+
+ssh littleotter "git -C $MAC/third_party/angle diff HEAD -- src" > wip/angle.patch.new
+[ -s wip/angle.patch.new ] || { rm -f wip/angle.patch.new; echo "the Mac tree's ANGLE has not got the port's change: wip/angle.patch kept as it was" >&2; exit 1; }
+mv wip/angle.patch.new wip/angle.patch
 
 # The shared fixes beneath the port that patches/ has not got yet, one file each.
 rm -rf wip/shared; mkdir -p wip/shared

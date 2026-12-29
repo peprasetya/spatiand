@@ -50,6 +50,16 @@ fi
 # ui/gl/init/gl_initializer_mac.cc). Asked before the build, not after it: an hour is lost otherwise.
 grep -q '^use_static_angle = false' out/mac-ozone/args.gn 2>/dev/null ||
     { echo "out/mac-ozone/args.gn does not say use_static_angle = false: bring it to third_party/chromium/mac/args-mac-ozone.gn"; exit 1; }
+# The port's change to ANGLE's source (wip/angle.patch: where it finds SwiftShader, which stays in
+# SpatiMesh's framework). third_party/angle is a repository of its own, which the port's commits do not
+# reach, so the change lies uncommitted in it and is undone when the tree moves to a newer Chromium, as
+# the exchange of FFmpeg is: made here whenever it is not there. A patch that no longer applies stops
+# the build: make the change by hand, then save-wip.sh.
+if ! grep -q ANGLE_VULKAN_DIR third_party/angle/src/common/vulkan/vulkan_icd.cpp; then
+    A=${SPATIAND_ANGLE_PATCH:-$HOME/Developer/Spatiand/third_party/chromium/mac/wip/angle.patch}
+    git -C third_party/angle apply "$A" || { echo "the port's change to ANGLE is not in the tree and could not be made from $A"; exit 1; }
+    echo "the port's change made to ANGLE ($A)"
+fi
 # Programs built here and run during the build find it beside them (mac/0001).
 mkdir -p out/mac-ozone
 ln -sfn ../../third_party/spatiand_ffmpeg/lib out/mac-ozone/ffmpeg
@@ -105,6 +115,10 @@ if [ $rc = 0 ] && [ -f "$V/SpatiMesh Framework" ]; then
   done
   strings -a "$L/libGLESv2.dylib" | grep -q "git hash: $want" ||
     { echo "FAILED: libGLESv2.dylib is not of this tree's ANGLE, $want"; rc=1; }
+  for f in "$L/libGLESv2.dylib" "$V/SpatiMesh Framework"; do
+    strings -a "$f" | grep -q ANGLE_VULKAN_DIR ||
+      { echo "FAILED: $(basename "$f") has not the way to SwiftShader that the port gives ANGLE (ANGLE_VULKAN_DIR)"; rc=1; }
+  done
   [ $rc = 0 ] && echo "ANGLE $want: two libraries, loaded by SpatiMesh and by the room"
 fi
 # Chromium's hyphenation dictionaries (patch 0058) and a page's default faces with their licence

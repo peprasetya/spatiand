@@ -1,0 +1,42 @@
+diff --git a/src/common/vulkan/libvulkan_loader.cpp b/src/common/vulkan/libvulkan_loader.cpp
+index 446c545a22..f6ec147dca 100644
+--- a/src/common/vulkan/libvulkan_loader.cpp
++++ b/src/common/vulkan/libvulkan_loader.cpp
+@@ -41,6 +41,20 @@ void *OpenLibVulkan()
+ #endif  // defined(ANGLE_USE_CUSTOM_LIBVULKAN)
+     };
+ 
++#if defined(ANGLE_PLATFORM_MACOS)
++    // Spatiand: the folder the program names for the Vulkan loader and SwiftShader, when they are
++    // not beside ANGLE (vulkan_icd.cpp reads the same variable).
++    const std::string vulkanDir = angle::GetEnvironmentVar("ANGLE_VULKAN_DIR");
++    if (!vulkanDir.empty())
++    {
++        const std::string path = ConcatenatePath(vulkanDir, "libvulkan.dylib");
++        if (void *library = OpenSystemLibraryWithExtension(path.c_str(), SearchType::SystemDir))
++        {
++            return library;
++        }
++    }
++#endif
++
+     for (angle::SearchType searchType : kSearchTypes)
+     {
+         for (const char *libraryName : kLibVulkanNames)
+diff --git a/src/common/vulkan/vulkan_icd.cpp b/src/common/vulkan/vulkan_icd.cpp
+index 934fd84653..016d39fffd 100644
+--- a/src/common/vulkan/vulkan_icd.cpp
++++ b/src/common/vulkan/vulkan_icd.cpp
+@@ -54,6 +54,12 @@ namespace
+ #if defined(ANGLE_PLATFORM_MACOS)
+     std::string moduleDirWithLibraries = ConcatenatePath(moduleDir, "Libraries");
+     ret += ":" + ConcatenatePath(moduleDirWithLibraries, icdEnvironment);
++    // Spatiand: and in the folder the program names (libvulkan_loader.cpp).
++    const std::string vulkanDir = angle::GetEnvironmentVar("ANGLE_VULKAN_DIR");
++    if (!vulkanDir.empty())
++    {
++        ret += ":" + ConcatenatePath(vulkanDir, icdEnvironment);
++    }
+ #endif
+     return ret;
+ }

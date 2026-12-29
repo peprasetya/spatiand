@@ -161,6 +161,13 @@ if [ -n "$spatimesh" ]; then
     echo "the SpatiMesh at $spatimesh has an ANGLE of its own built in: build it with third_party/chromium/mac/ozbuild.sh" >&2
     exit 1
   fi
+  # Its drawing in software, when the GPU's fails, is SwiftShader and the Vulkan loader, which stay in
+  # its framework's Libraries: it tells ANGLE where (ANGLE_VULKAN_DIR: the port's change to
+  # gl_initializer_mac.cc and to ANGLE, wip/angle.patch). One built before that would find neither.
+  strings -a "$mesh/SpatiMesh Framework" | grep -q ANGLE_VULKAN_DIR || {
+    echo "the SpatiMesh at $spatimesh does not tell ANGLE where SwiftShader is: build it with third_party/chromium/mac/ozbuild.sh" >&2
+    exit 1
+  }
   if [ -f "$mesh/Libraries/libEGL.dylib" ] && [ -f "$mesh/Libraries/libGLESv2.dylib" ]; then
     mv "$mesh/Libraries/libEGL.dylib" "$mesh/Libraries/libGLESv2.dylib" "$app/Contents/Frameworks/"
   else
@@ -172,10 +179,10 @@ if [ -n "$spatimesh" ]; then
     }
     cp "$angle/libEGL.dylib" "$angle/libGLESv2.dylib" "$app/Contents/Frameworks/"
   fi
-  # ANGLE looks for the Vulkan loader and SwiftShader -- SpatiMesh's drawing in software, when the GPU's
-  # fails -- in its own folder and in Libraries in it: they stay in SpatiMesh's, named here by a link.
-  ln -sfn "../Helpers/SpatiMesh.app/Contents/Frameworks/SpatiMesh Framework.framework/Versions/Current/Libraries" \
-    "$app/Contents/Frameworks/Libraries"
+  strings -a "$app/Contents/Frameworks/libGLESv2.dylib" | grep -q ANGLE_VULKAN_DIR || {
+    echo "the ANGLE of the SpatiMesh at $spatimesh has not the port's change (third_party/chromium/mac/wip/angle.patch)" >&2
+    exit 1
+  }
 else
   # An app without SpatiMesh, asked for: its room still needs ANGLE (fetch-angle.sh says whose).
   ./fetch-angle.sh

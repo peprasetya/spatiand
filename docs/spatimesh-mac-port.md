@@ -500,11 +500,22 @@ for all"). Until then the app held ANGLE twice, of two versions: a copy made onc
    gives up: ANGLE's pointers checked by PartitionAlloc (MiraclePtr) in the GPU process, which a
    library with a PartitionAlloc of its own would hardly have had either.
 5. **SwiftShader**, the drawing in software when the GPU's fails: ANGLE looks for it and for the
-   Vulkan loader in its own folder and in `Libraries` in it. They stay in SpatiMesh's framework, and
-   `Contents/Frameworks/Libraries` is a link to that folder.
+   Vulkan loader beside itself, and they stay in SpatiMesh's framework. So the port gives ANGLE a
+   search path: an environment variable, `ANGLE_VULKAN_DIR`, as ANGLE takes its other settings, which
+   `gl_initializer_mac.cc` sets in SpatiMesh's own process before it loads ANGLE from
+   `Contents/Frameworks`. The room does not set it: it asks ANGLE for Metal by name, and an ANGLE
+   asked for Vulkan there finds no loader and says so (`eglInitialize` fails), as before. (For an
+   hour on 2026-12-29 a link in `Contents/Frameworks` stood in for this.)
+   The change to ANGLE is `third_party/chromium/mac/wip/angle.patch`, two files of
+   `src/common/vulkan`. `third_party/angle` is a repository of its own that the port's commits do not
+   reach: the change lies **uncommitted** in it, so that its revision, which the libraries name, stays
+   Chromium's. **A move to a newer Chromium undoes it**, as it undoes FFmpeg's exchange; `ozbuild.sh`
+   makes it again from the patch, and stops before building if the patch no longer applies: then
+   change the two files by hand and run `save-wip.sh`, which writes the patch.
 6. **The checks.** `ozbuild.sh` fails a build with ANGLE in the framework, without one of the two
-   files, with the shim, or of another revision than `third_party/angle`; `mac/make-app.sh` moves the
-   two files into `Contents/Frameworks` and refuses an app with more or fewer than one of each.
+   files, with the shim, of another revision than `third_party/angle`, or without the search path;
+   `mac/make-app.sh` moves the two files into `Contents/Frameworks`, refuses a SpatiMesh with ANGLE
+   built in or without the search path, and an app with more or fewer than one of each.
 
 The framework still holds ANGLE's shader translator and its reading of the GPU's data, which
 Chromium always links; "ANGLE ... git hash" in the framework's strings is the mark of the whole.

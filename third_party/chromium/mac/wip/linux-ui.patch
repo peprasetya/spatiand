@@ -23620,12 +23620,14 @@ index 361579a2c4..dbacac8350 100644
    // crbug.com/1340081
    if (active_gpu.driverId == VK_DRIVER_ID_AMD_OPEN_SOURCE)
 diff --git a/ui/gl/init/gl_initializer_mac.cc b/ui/gl/init/gl_initializer_mac.cc
-index c6df28d2f7..4474401a57 100644
+index c6df28d2f7..cfa475715f 100644
 --- a/ui/gl/init/gl_initializer_mac.cc
 +++ b/ui/gl/init/gl_initializer_mac.cc
-@@ -9,11 +9,13 @@
+@@ -8,12 +8,15 @@
+ #include "base/apple/foundation_util.h"
  #include "base/base_paths.h"
  #include "base/command_line.h"
++#include "base/environment.h"
  #include "base/files/file_path.h"
 +#include "base/files/file_util.h"
  #include "base/logging.h"
@@ -23637,7 +23639,7 @@ index c6df28d2f7..4474401a57 100644
  #include "ui/gl/gl_bindings.h"
  #include "ui/gl/gl_context.h"
  #include "ui/gl/gl_display.h"
-@@ -40,6 +42,26 @@ bool InitializeStaticEGLInternalFromLibrary() {
+@@ -40,6 +43,30 @@ bool InitializeStaticEGLInternalFromLibrary() {
    base::FilePath base_dir;
    if (base::apple::AmIBundled()) {
      base_dir = base::apple::FrameworkBundlePath().Append("Libraries");
@@ -23658,6 +23660,10 @@ index c6df28d2f7..4474401a57 100644
 +    const base::FilePath carried = contents.Append("Frameworks");
 +    if (contents.BaseName().value() == "Contents" &&
 +        base::PathExists(carried.Append(kGLESv2ANGLELibraryName))) {
++      // The Vulkan loader and SwiftShader, for drawing in software, stay in the
++      // framework's Libraries: ANGLE looks beside itself, and where it is told
++      // here (its libvulkan_loader.cpp and vulkan_icd.cpp, the port's change).
++      base::Environment::Create()->SetVar("ANGLE_VULKAN_DIR", base_dir.value());
 +      base_dir = carried;
 +    }
 +#endif  // BUILDFLAG(IS_MAC_LINUX_UI)
