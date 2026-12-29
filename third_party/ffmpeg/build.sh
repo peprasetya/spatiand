@@ -282,6 +282,10 @@ EOF
 dav1d="--enable-libdav1d"
 
 case $platform in
+# (-dead_strip_dylibs, below: macOS's linker writes every library named on the command line into
+# what it links, used or not, where Linux's is told --as-needed by FFmpeg's configure. Without it
+# libavdevice and the others asked for the shared BoringSSL that only libavformat uses, and the
+# check at the end refused the build -- the first one on a Mac, 2026-12-29.)
 mac)
     min=14.0
     flags="-mmacosx-version-min=$min"
@@ -292,7 +296,7 @@ mac)
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
         --enable-videotoolbox --enable-audiotoolbox $bzip2 $jxl $dav1d --enable-iconv \
         --install-name-dir=@rpath \
-        --extra-cflags="$flags" --extra-ldflags="$flags -Wl,-rpath,@loader_path" --extra-libs=-liconv)
+        --extra-cflags="$flags" --extra-ldflags="$flags -Wl,-rpath,@loader_path -Wl,-dead_strip_dylibs" --extra-libs=-liconv)
     ;;
 android)
     NDK=$SPATIAND_NDK
