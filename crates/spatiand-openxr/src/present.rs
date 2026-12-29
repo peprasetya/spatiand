@@ -186,6 +186,11 @@ pub unsafe fn submit(
         .as_ref()
         .is_none_or(|o| o.eye_size != eye_size || o.format != format);
     if rebuild {
+        // A room that has gone takes no new pictures. The application is told by its session's states,
+        // and is not to be failed for a frame it draws before it has acted on them.
+        if link.is_closed() {
+            return R::SUCCESS;
+        }
         if let Some(old) = output.take() {
             let _ = vkd.device.device_wait_idle();
             for frame in &old.frames {
@@ -261,22 +266,32 @@ unsafe fn make_output(
     eye_size: (u32, u32),
     format: ash::vk::Format,
 ) -> Result<Output, String> {
-    let mut frames = Vec::new();
+    let mut frames: Vec<Frame> = Vec::new();
     for _ in 0..FRAMES {
-        let target = vkd.create_exportable(format, eye_size.0 * 2, eye_size.1)?;
-        let fd = vkd.export_fd(&target)?;
-        let buffer = link.make_buffer(
-            eye_size.0 * 2,
-            eye_size.1,
-            vk::drm_fourcc(format),
-            vk::DRM_MODIFIER_LINEAR,
-            crate::wl::Plane {
-                fd,
-                offset: target.offset,
-                stride: target.stride,
-            },
-        )?;
-        frames.push(Frame { target, buffer });
+        let made = vkd.create_exportable(format, eye_size.0 * 2, eye_size.1).and_then(|target| {
+            let plane = |fd| crate::wl::Plane { fd, offset: target.offset, stride: target.stride };
+            let shown = vkd.export_fd(&target).and_then(|fd| {
+                link.make_buffer(eye_size.0 * 2, eye_size.1, vk::drm_fourcc(format), vk::DRM_MODIFIER_LINEAR, plane(fd))
+            });
+            match shown {
+                Ok(buffer) => Ok(Frame { target, buffer }),
+                Err(e) => {
+                    vkd.destroy_image(&target.image);
+                    Err(e)
+                }
+            }
+        });
+        match made {
+            Ok(frame) => frames.push(frame),
+            // What was made of it goes: the next frame tries again, and one that fails each time
+            // would leave these behind each time.
+            Err(e) => {
+                for frame in &frames {
+                    vkd.destroy_image(&frame.target.image);
+                }
+                return Err(e);
+            }
+        }
     }
     Ok(Output {
         eye_size,

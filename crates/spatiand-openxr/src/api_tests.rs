@@ -63,6 +63,38 @@ fn a_session_is_gone_when_its_destroying_returns() {
     poll.join().unwrap();
 }
 
+/// The room going away before a game's first picture, or as it changes the size of its pictures:
+/// every `xrEndFrame` failed, which a game takes for the end of it, and left a frame in the GPU's
+/// memory each time. The game is told by its session's states, and until it acts on them its
+/// frames go nowhere.
+#[test]
+fn a_room_that_goes_costs_a_game_neither_its_frames_nor_its_memory() {
+    let mut room = Room::open();
+    let instance = instance(0, VULKAN);
+    let Some(gpu) = Gpu::open(instance) else { return };
+    room.head(0.0);
+    let session = gpu.session(instance);
+    let mut game = Game::begin(instance, session, (640, 360));
+    if !game.shows() {
+        return;
+    }
+    assert_eq!(states(instance), [xr::SessionState::IDLE, xr::SessionState::READY, xr::SessionState::SYNCHRONIZED]);
+    let images = SESSIONS.get(session.into_raw()).unwrap().vk.as_ref().unwrap().alive.clone();
+    let alive = || images.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(alive(), 6, "the game's three and the room's three");
+    room.gone();
+    assert!(until(|| SESSIONS.get(session.into_raw()).unwrap().link.as_ref().unwrap().is_closed()));
+    game.new_swapchain((800, 450));
+    game.draw();
+    let before = alive();
+    for n in 0..10 {
+        assert_eq!(game.frame().0, R::SUCCESS, "frame {n}");
+    }
+    assert!(alive() <= before, "{before} pictures in the GPU's memory became {}", alive());
+    assert_eq!(states(instance).last(), Some(&xr::SessionState::STOPPING));
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}
+
 fn action_set(instance: xr::Instance, name: &str) -> xr::ActionSet {
     unsafe {
         let mut info: xr::ActionSetCreateInfo = std::mem::zeroed();
