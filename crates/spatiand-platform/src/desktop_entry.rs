@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopEntry {
     pub name: String,
-    /// `Exec`, with field codes removed.
+    /// The command line `Exec` comes to with nothing to open, as [`crate::split_command`] reads
+    /// it: see [`command_line`].
     pub exec: String,
     /// The raw `Icon` value: either a name to look up in a theme, or an absolute path.
     pub icon: Option<String>,
@@ -118,9 +119,9 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
         match key {
             // Localised keys look like `Name[de]`. Take the unlocalised one and ignore the
             // rest rather than showing whichever translation happened to come last in the file.
-            "Name" => name = Some(value.to_string()),
-            "Exec" => exec = Some(value.to_string()),
-            "Icon" => icon = Some(value.to_string()),
+            "Name" => name = Some(unescape(value)),
+            "Exec" => exec = Some(unescape(value)),
+            "Icon" => icon = Some(unescape(value)),
             "Type" => kind = Some(value.to_string()),
             "Categories" => {
                 categories = value
@@ -146,12 +147,13 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
     if hidden || kind.as_deref() != Some("Application") {
         return None;
     }
-    let exec = strip_field_codes(&exec?);
+    let name = name?;
+    let exec = command_line(&exec?, &name, icon.as_deref(), path);
     if exec.is_empty() {
         return None;
     }
     Some(DesktopEntry {
-        name: name?,
+        name,
         exec,
         icon,
         categories,
@@ -159,37 +161,120 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
     })
 }
 
-/// Remove the `%f`, `%U`, `%i`, `%c`, `%k` placeholders from an `Exec` line, and Flatpak's
-/// file-forwarding markers.
+/// A value of a desktop file, its escapes undone (`\s`, `\n`, `\t`, `\r`, `\\`). Before anything
+/// else is read in it: a quoted argument of `Exec` has escapes of its own under these, so that
+/// what a program is to be given as `"$HOME"` stands in the file as `"\\$HOME"`.
+pub fn unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// The words of an `Exec` value ([`unescape`]d), field codes and all.
 ///
-/// Field codes expand to files and URLs being opened; with nothing to pass, the spec says to
-/// drop them. Leaving them in means the app is launched with a literal `%U` as its first
-/// argument, which some handle and others refuse to start over.
+/// The specification has double quotes, with a backslash before a quote, a backtick, a dollar
+/// sign and a backslash inside them. What it leaves out and every desktop reads all the same (GLib
+/// and KDE both as a shell's quoting) is read here too, since the entries are written for them:
+/// single quotes (`sh -c 'one; two'`), and a backslash outside quotes, which Wine's entries are
+/// full of (`C:\\Program\ Files`).
+pub fn split_exec(exec: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut chars = exec.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, c) if c.is_whitespace() => words.extend(word.take()),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (None, '\\') => word.get_or_insert_default().extend(chars.next()),
+            (Some('"'), '\\') => {
+                let escaped = chars.next_if(|c| matches!(c, '"' | '`' | '$' | '\\'));
+                word.get_or_insert_default().push(escaped.unwrap_or('\\'));
+            }
+            (_, c) => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// The command line an `Exec` value ([`unescape`]d) comes to with no file to open: its field codes
+/// filled in, and Flatpak's file-forwarding markers taken out. Written so that
+/// [`crate::split_command`] reads it back as the words they are.
+///
+/// `%f`, `%F`, `%u` and `%U` stand for the files being opened, and an argument that was only that
+/// goes: left in, the app is launched with a literal `%U` as its first argument, or with an empty
+/// one, which some handle and others refuse to start over. The rest say something whether or not
+/// there is a file: `%c` the application's name, `%k` where its entry is, `%i` its icon.
 ///
 /// Flatpak wraps its forwarded arguments in `@@u … @@` — Google Chrome's entry on this machine
 /// reads `… com.google.Chrome @@u %U @@`. Removing only the `%U` leaves `@@u` and `@@` behind
 /// as literal arguments, which is not a syntax `flatpak run` accepts. The app never starts and
 /// the launcher shows no error, because the failure is inside the child.
-pub fn strip_field_codes(exec: &str) -> String {
-    let mut out = String::with_capacity(exec.len());
-    let mut chars = exec.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
+pub fn command_line(exec: &str, name: &str, icon: Option<&str>, path: &Path) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for word in split_exec(exec) {
+        // `@@`, `@@u`, `@@f` and friends only ever delimit forwarded files, and there are none.
+        if word.starts_with("@@") && word.len() <= 3 {
             continue;
         }
-        match chars.next() {
-            // `%%` is a literal percent sign.
-            Some('%') => out.push('%'),
-            Some(_) => {}
-            None => {}
+        if word == "%i" {
+            if let Some(icon) = icon.filter(|i| !i.is_empty()) {
+                words.extend(["--icon".to_string(), icon.to_string()]);
+            }
+            continue;
+        }
+        let mut text = String::with_capacity(word.len());
+        let mut code = false;
+        let mut chars = word.chars();
+        while let Some(c) = chars.next() {
+            if c != '%' {
+                text.push(c);
+                continue;
+            }
+            code = true;
+            match chars.next() {
+                Some('%') => text.push('%'),
+                Some('c') => text.push_str(name),
+                Some('k') => text.push_str(&path.to_string_lossy()),
+                _ => {}
+            }
+        }
+        if !(code && text.is_empty()) {
+            words.push(text);
         }
     }
-    out.split_whitespace()
-        // `@@`, `@@u`, `@@f` and friends only ever delimit forwarded files, and there are none.
-        .filter(|token| !(token.starts_with("@@") && token.len() <= 3))
-        .collect::<Vec<_>>()
-        .join(" ")
+    words.iter().map(|w| quoted(w)).collect::<Vec<_>>().join(" ")
+}
+
+/// A word as [`crate::split_command`] reads it back: as it is, or quoted where it must be.
+fn quoted(word: &str) -> String {
+    if !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || c == '"') {
+        return word.to_string();
+    }
+    format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// The icon file for a window, given the application id it reports over Wayland.
@@ -279,13 +364,78 @@ mod tests {
     }
 
     #[test]
-    fn field_codes_are_removed_but_literal_percents_survive() {
-        assert_eq!(strip_field_codes("app %U"), "app");
-        assert_eq!(strip_field_codes("app %f --flag"), "app --flag");
-        assert_eq!(strip_field_codes("app -c 50%%"), "app -c 50%");
-        assert_eq!(strip_field_codes("app %i %c %k"), "app");
+    fn field_codes_are_filled_in_or_removed_but_literal_percents_survive() {
+        assert_eq!(line("app %U"), "app");
+        assert_eq!(line("app %f --flag"), "app --flag");
+        assert_eq!(line("app -c 50%%"), "app -c 50%");
+        assert_eq!(line("app %d %D %n %N %v %m"), "app", "the deprecated ones");
         // A trailing bare % must not panic or swallow the command.
-        assert_eq!(strip_field_codes("app %"), "app");
+        assert_eq!(line("app %"), "app");
+        // What a code says without a file is said: an option is not left without its value.
+        assert_eq!(line("app -caption %c %i --from %k"), "app -caption \"An App\" --icon an-app --from /tmp/test.desktop");
+        // One in quotes for nothing is no argument, not an empty one.
+        assert_eq!(line(r#"app "%u""#), "app");
+        assert_eq!(line(r#"app "" --x"#), r#"app "" --x"#, "one that is empty in the entry is one");
+    }
+
+    /// The command line of an entry with this `Exec` as it stands in the file.
+    fn line(exec: &str) -> String {
+        let text = format!("[Desktop Entry]\nType=Application\nName=An App\nIcon=an-app\nExec={exec}\n");
+        parse(&text, &p()).unwrap().exec
+    }
+
+    /// What the program is given, from the file's `Exec` to its arguments.
+    fn given(exec: &str) -> Vec<String> {
+        crate::split_command(&line(exec))
+    }
+
+    #[test]
+    fn a_program_is_given_the_arguments_its_entry_says() {
+        // The specification's two levels: `\\\\` in the file is `\\` in the value is `\` for the program.
+        assert_eq!(given(r#"sh -c "echo \\"hi\\" > \\$HOME/x""#), ["sh", "-c", r#"echo "hi" > $HOME/x"#]);
+        assert_eq!(given(r#"app "C:\\\\Games\\\\a b.exe""#), ["app", r"C:\Games\a b.exe"]);
+        // Spaces in quotes are the argument's own, and a code in them is filled in.
+        assert_eq!(given(r#"sh -c "cd  \\"%k\\"/..  &&  ./run""#), ["sh", "-c", r#"cd  "/tmp/test.desktop"/..  &&  ./run"#]);
+        // As GLib and KDE read them: single quotes, and Wine's backslashes outside any.
+        assert_eq!(given("sh -c 'one; \"two\"'"), ["sh", "-c", "one; \"two\""]);
+        assert_eq!(given(r#"env WINEPREFIX="/home/me/.wine" wine C:\\\\Start\\ Menu\\\\Foo.lnk"#), ["env", "WINEPREFIX=/home/me/.wine", "wine", r"C:\Start Menu\Foo.lnk"]);
+        // Cut off in the middle of a quote, or on a backslash: what there is.
+        assert_eq!(given(r#"app "one two"#), ["app", "one two"]);
+        assert_eq!(given(r"app one\"), ["app", "one"]);
+    }
+
+    /// Words of every kind of character, written as the specification says to write them, come
+    /// back as they were.
+    #[test]
+    fn whatever_an_entry_quotes_reaches_the_program() {
+        let mut dice = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |n: u64| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            dice % n
+        };
+        const LETTERS: &[char] = &['a', ' ', '\t', '"', '\'', '\\', '$', '`', '%', '\n', '@', '=', ';', 'é', '日', '-'];
+        for _ in 0..20_000 {
+            let words: Vec<String> = (0..1 + next(4)).map(|i| if i == 0 { "app".to_string() } else { (0..next(7)).map(|_| LETTERS[next(16) as usize]).collect() }).collect();
+            let exec: Vec<String> = words
+                .iter()
+                .map(|w| {
+                    let mut out = String::new();
+                    for c in w.chars() {
+                        match c {
+                            '"' | '`' | '$' | '\\' => out.extend(['\\', c]),
+                            '%' => out.push_str("%%"),
+                            c => out.push(c),
+                        }
+                    }
+                    format!("\"{out}\"")
+                })
+                .collect();
+            let value = exec.join(" ").replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
+            let wanted: Vec<String> = words.iter().filter(|w| !(w.starts_with("@@") && w.len() <= 3)).cloned().collect();
+            assert_eq!(given(&value), wanted, "{value}");
+        }
     }
 
     #[test]
@@ -295,7 +445,7 @@ mod tests {
         // that, because the failure happens inside the child after a successful spawn.
         let exec = "/usr/bin/flatpak run --branch=stable --arch=x86_64 \
 --command=/app/bin/chrome --file-forwarding com.google.Chrome @@u %U @@";
-        let cleaned = strip_field_codes(exec);
+        let cleaned = line(exec);
         assert!(!cleaned.contains("@@"), "markers survived: {cleaned}");
         assert!(cleaned.ends_with("com.google.Chrome"), "got {cleaned}");
     }
@@ -303,7 +453,7 @@ mod tests {
     #[test]
     fn an_argument_that_merely_starts_with_at_signs_is_kept() {
         // The markers are short and standalone; a real argument is not.
-        assert_eq!(strip_field_codes("app @@userdata"), "app @@userdata");
+        assert_eq!(line("app @@userdata"), "app @@userdata");
     }
 
     #[test]

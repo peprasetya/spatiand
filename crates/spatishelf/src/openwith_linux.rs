@@ -17,6 +17,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use spatiand_platform::desktop_entry::{self, unescape};
+
 use super::App;
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -203,31 +205,6 @@ pub struct Entry {
     /// Not to be shown in a list of all applications, though it may open files.
     pub no_display: bool,
     pub path: PathBuf,
-}
-
-/// A value of a desktop file, its escapes undone (`\s`, `\n`, `\t`, `\r`, `\\`).
-fn unescape(value: &str) -> String {
-    let mut out = String::new();
-    let mut chars = value.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('s') => out.push(' '),
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('\\') => out.push('\\'),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
 }
 
 /// The languages a localised key is looked for in: `de_DE`, then `de`.
@@ -496,7 +473,7 @@ fn as_uri(file: &str) -> String {
 /// takes one at a time (`%f`, `%u`). A line with no field code for files has them put at its
 /// end, as GLib does.
 pub fn commands(entry: &Entry, files: &[String]) -> Vec<Vec<String>> {
-    let words = spatiand_platform::launch::split_command(&entry.exec);
+    let words = desktop_entry::split_exec(&entry.exec);
     let many = words.iter().any(|w| w == "%F" || w == "%U");
     let one_at_a_time = !many && words.iter().any(|w| w.contains("%f") || w.contains("%u"));
     let takes = many || one_at_a_time;
@@ -669,6 +646,8 @@ mod tests {
         assert_eq!(commands(&e("vlc %U"), &["http://127.0.0.1:5/dav/r/a.mkv".into()]), [vec!["vlc", "http://127.0.0.1:5/dav/r/a.mkv"]]);
         // No code for files: put at the end. Quotes and a literal percent.
         assert_eq!(commands(&e("\"/opt/My App/run\" --x=100%%"), &files[..1]), [vec!["/opt/My App/run", "--x=100%", "/home/me/a b.mp4"]]);
+        // The program's own quoting, as its entry has it, and a script in single quotes.
+        assert_eq!(commands(&e(r#"sh -c 'exec app "$1"' sh %f"#), &files[..1]), [vec!["sh", "-c", r#"exec app "$1""#, "sh", "/home/me/a b.mp4"]]);
         // A code for nothing (no files): gone, not an empty word.
         assert_eq!(commands(&e("dolphin %u"), &[]), [vec!["dolphin"]]);
         // A name not UTF-8, held as text: its address is of its own bytes, and the word given
