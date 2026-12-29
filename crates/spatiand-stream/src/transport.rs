@@ -1240,4 +1240,52 @@ mod arrival_tests {
             assert!(tokio::time::timeout(Duration::from_secs(5), arrivals.next()).await.expect("it goes on").is_none());
         });
     }
+
+    /// **What is no QUIC, or was**: datagrams of nothing and of the most there can be, and first words
+    /// with bytes changed, cut off and joined. Whoever is let in gets in after them as before.
+    #[test]
+    fn a_port_sent_whatever_there_is_still_listens() {
+        let number = |name: &str, otherwise| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(otherwise);
+        let mut state = number("ANY_SEED", 1);
+        let mut chance = move |n: usize| {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 33) as usize % n
+        };
+        let (host, device) = (Identity::new().unwrap(), Identity::new().unwrap());
+        runtime().block_on(async {
+            let endpoint = server("127.0.0.1:0".parse().unwrap(), &host, Trust::Paired(vec![device.fingerprint()])).unwrap();
+            let at = endpoint.local_addr().unwrap();
+            let mut arrivals = Arrivals::of(endpoint.clone());
+            let words = first_words().await;
+            for n in 0..number("ANY_BYTES", 4000) {
+                let from = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                let mut datagram = words[chance(words.len())].clone();
+                match n % 8 {
+                    0 => datagram.clear(),
+                    1 => datagram = vec![chance(256) as u8; 65_507],
+                    2 => datagram.truncate(chance(datagram.len())),
+                    3 => datagram.extend_from_slice(&words[0]),
+                    4 => datagram = (0..chance(1500)).map(|_| chance(256) as u8).collect(),
+                    _ => {
+                        // The header is in the clear: versions, lengths of names and of a token.
+                        for _ in 0..1 + chance(3) {
+                            let of = if chance(2) == 0 { 40 } else { datagram.len() };
+                            let at = chance(of);
+                            let any = chance(256) as u8;
+                            datagram[at] = [0, 1, 0x3f, 0x40, 0x80, 0xc0, 0xff, any][chance(8)];
+                        }
+                    }
+                }
+                from.send_to(&datagram, at).unwrap();
+                if n % 16 == 0 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let calls = client(&device, host.fingerprint()).unwrap();
+            let calling = tokio::spawn(calls.connect(at, CERT_NAME).unwrap());
+            let (_there, who) = tokio::time::timeout(Duration::from_secs(5), arrivals.next()).await.expect("nobody gets in any more").unwrap();
+            assert_eq!(who, device.fingerprint());
+            calling.await.unwrap().unwrap();
+        });
+    }
 }

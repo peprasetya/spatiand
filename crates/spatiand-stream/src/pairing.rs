@@ -522,4 +522,81 @@ mod tests {
         let ClientMessage::PairStart { spake } = start else { unreachable!() };
         assert!(window.start(fp(2), fp(1), &spake).is_err());
     }
+
+    /// **Whoever has not the code gets [`ATTEMPTS`] answers from a window and no pairing**, whatever is
+    /// said to it and in whatever order: its own words back, the points of small order (the neutral one,
+    /// and those that added to themselves come to it) and others changed by chance, confirmations of
+    /// every length, from several machines at once, after the end as before it. (`ANY_BYTES` windows'
+    /// worth of steps, `ANY_SEED`.)
+    #[test]
+    fn no_order_of_things_said_pairs_without_the_code() {
+        let number = |name: &str, otherwise| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(otherwise);
+        let mut state = number("ANY_SEED", 1);
+        let mut chance = move |n: usize| {
+            state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 33) as usize % n
+        };
+        let point = |hex: &str| (0..32).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        let small = [
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000080",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        ]
+        .map(point);
+        let host = fp(2);
+        let (mut windows, mut answers) = (0, 0);
+        for _ in 0..number("ANY_BYTES", 500).div_ceil(20) {
+            windows += 1;
+            let mut window = Window::with_code("482913".into(), LASTS);
+            let (mut answered, mut heard) = (0, vec![vec![0x42; 33], vec![0; 32]]);
+            for _ in 0..20 {
+                let who = fp(10 + chance(3) as u8);
+                if chance(3) > 0 {
+                    let mut spake = match chance(4) {
+                        0 => [&[0x41][..], &small[chance(small.len())]].concat(),
+                        1 => heard[chance(heard.len())].clone(),
+                        // A guess that is honest and wrong.
+                        2 => {
+                            let ClientMessage::PairStart { spake } = Prover::start("000000", who, host).1 else { unreachable!() };
+                            spake
+                        }
+                        _ => (0..chance(40)).map(|_| chance(256) as u8).collect(),
+                    };
+                    if chance(3) == 0 && !spake.is_empty() {
+                        let at = chance(spake.len());
+                        spake[at] = if at == 0 { 0x41 } else { chance(256) as u8 };
+                    }
+                    if let Ok(HostMessage::PairReply { spake, confirm }) = window.start(host, who, &spake) {
+                        answered += 1;
+                        heard.extend([[&[0x41][..], &spake[1..]].concat(), spake, confirm]);
+                    }
+                } else {
+                    let confirm = &heard[chance(heard.len())];
+                    let confirm = &confirm[..chance(confirm.len() + 1)];
+                    assert!(!matches!(window.confirm(who, confirm), Verdict::Paired(_)), "paired without the code");
+                }
+                assert!(answered <= ATTEMPTS && window.attempts_left() == ATTEMPTS - answered);
+            }
+            answers += answered;
+        }
+        println!("{windows} windows gave {answers} answers and paired with nobody");
+    }
+
+    /// And a device takes no host that has not the code, whatever it is answered.
+    #[test]
+    fn no_answer_pairs_a_device_without_the_code() {
+        let (device, host) = (fp(1), fp(2));
+        for confirm in [vec![], vec![0; 32], vec![0; 31], vec![0xff; 1000]] {
+            for spake in [vec![], vec![0x42; 33], [&[0x42][..], &[1], &[0; 31]].concat(), [&[0x42][..], &[0; 32]].concat()] {
+                assert_eq!(Prover::start("482913", device, host).0.finish(&spake, &confirm), Err(WRONG_CODE.to_string()));
+            }
+            // Its own words back, as they are and as the other side's.
+            let (prover, ClientMessage::PairStart { mut spake }) = Prover::start("482913", device, host) else { unreachable!() };
+            spake[0] = 0x42;
+            assert_eq!(prover.finish(&spake, &confirm), Err(WRONG_CODE.to_string()));
+        }
+    }
 }
