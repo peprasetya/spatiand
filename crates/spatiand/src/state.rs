@@ -28,6 +28,7 @@ use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData};
 use smithay::wayland::socket::ListeningSocketSource;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -173,6 +174,8 @@ pub struct Spatiand {
     // --- wayland globals ---
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    /// A window its application asks to be brought forward: see [`XdgActivationHandler`].
+    pub xdg_activation_state: XdgActivationState,
     /// Advertised only so it can be answered with "server side" — see [`XdgDecorationHandler`].
     pub xdg_decoration_state: XdgDecorationState,
     pub shm_state: ShmState,
@@ -357,6 +360,7 @@ impl Spatiand {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, Vec::new());
         // The global itself waits for a renderer; see `crate::dmabuf::advertise`.
@@ -469,6 +473,7 @@ impl Spatiand {
             socket_name,
             compositor_state,
             xdg_shell_state,
+            xdg_activation_state,
             xdg_decoration_state,
             shm_state,
             _presentation_state: presentation_state,
@@ -1336,6 +1341,48 @@ impl Spatiand {
         self.layout.set_hidden(window, false);
         self.layout.bring_to_front(window);
         self.tell_away(window);
+    }
+
+    /// Whether the middle of a window is where the buddy looks now.
+    fn in_view(&self, window: &smithay::desktop::Window) -> bool {
+        let Some(placement) = self.layout.get(window) else { return false };
+        let across = (placement.yaw - self.spawn_yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        let up = placement.pitch - self.layout.view_pitch;
+        across.abs() <= IN_VIEW.0.to_radians() && up.abs() <= IN_VIEW.1.to_radians()
+    }
+
+    /// **A window its application calls** ([`XdgActivationHandler`]): one the buddy asked that
+    /// application for -- a profile chosen in SpatiMesh's menu that has a window already, a tab a
+    /// link went to in another window. Nothing answered that until 2026-12-29, and nothing
+    /// happened: the owner chose a profile whose window stood behind others and "can't open" it.
+    ///
+    /// In his view it comes to the front where it stands, which keeps what he arranged. Out of
+    /// his view, or put away, it comes before him as a window chosen from the list of windows
+    /// does: turned to where he looks, then shown, which puts it in front of what is there. The
+    /// keyboard goes to it either way. One that has the keyboard already is left alone:
+    /// applications call the window being used at every turn.
+    pub fn call_window(&mut self, window: &smithay::desktop::Window) {
+        if Self::is_environment(window) || crate::embed::is_guest_window(self, window) {
+            return;
+        }
+        let hidden = self.layout.is_hidden(window);
+        if self.layout.is_focused(window) && !hidden {
+            return;
+        }
+        let stays = self.layout.is_pinned(window) || (!hidden && self.in_view(window));
+        if !stays {
+            if let Some(mut placement) = self.layout.get(window) {
+                (placement.yaw, placement.pitch) = (self.spawn_yaw, crate::window::clamp_pitch(self.layout.view_pitch));
+                self.layout.set(window, placement);
+            }
+        }
+        log::info!(
+            "a window of {} is called by its application: {}",
+            self.app_id_of(window).unwrap_or_default(),
+            if stays { "to the front where it stands" } else { "brought before the buddy" }
+        );
+        self.show_window(window);
+        self.focus_window(window);
     }
 
     /// Bring a window put away while its application was the room back where it stood
@@ -2780,7 +2827,63 @@ impl ServerDndGrabHandler for Spatiand {
     }
 }
 
+/// How far from the middle of where the buddy looks a window's own middle may be and be in his
+/// view, degrees across and up: inside the narrowest glasses' field (40 by 23) with room to spare.
+const IN_VIEW: (f64, f64) = (15.0, 9.0);
+/// How long after it was given a token calls a window: the act it stands for is past after that.
+const CALLED_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// **A window is brought forward when its application asks** (`xdg_activation_v1`), which is how
+/// an application says "the window he just asked me for is that one": Chromium for a profile
+/// chosen in its menu that is open already, for a tab opened in another window, for a window a
+/// notification belongs to.
+///
+/// Only for something the buddy did in that application: the token has to name a press or a key
+/// of this room's seat, and to be asked for by the application whose window has the keyboard.
+/// One in the background calls nothing -- a window that comes before him unasked is a window that
+/// takes his keystrokes.
+impl XdgActivationHandler for Spatiand {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.xdg_activation_state
+    }
+
+    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        use smithay::reexports::wayland_server::Resource;
+        use smithay::wayland::seat::WaylandFocus;
+        let ours = data.serial.as_ref().is_some_and(|(_, seat)| Seat::<Self>::from_resource(seat).is_some_and(|seat| seat == self.seat));
+        let used = self
+            .space
+            .elements()
+            .find(|w| self.layout.is_focused(w))
+            .and_then(|w| w.wl_surface())
+            .and_then(|surface| surface.client())
+            .map(|client| client.id());
+        let granted = ours && data.client_id.is_some() && data.client_id == used;
+        if !granted {
+            log::info!(
+                "a token to call a window with is worth nothing: {}",
+                if ours { "its application is not the one being used" } else { "it names no press or key of the buddy's" }
+            );
+        }
+        granted
+    }
+
+    fn request_activation(&mut self, token: XdgActivationToken, data: XdgActivationTokenData, surface: WlSurface) {
+        use smithay::wayland::seat::WaylandFocus;
+        // Once: the act it stands for called one window.
+        self.xdg_activation_state.remove_token(&token);
+        if data.timestamp.elapsed() > CALLED_WITHIN {
+            return;
+        }
+        let Some(window) = self.space.elements().find(|w| w.wl_surface().is_some_and(|s| *s == surface)).cloned() else {
+            return;
+        };
+        self.call_window(&window);
+    }
+}
+
 delegate_compositor!(Spatiand);
+smithay::delegate_xdg_activation!(Spatiand);
 delegate_shm!(Spatiand);
 delegate_xdg_shell!(Spatiand);
 delegate_xdg_decoration!(Spatiand);
@@ -3029,6 +3132,7 @@ pub(crate) mod away_tests {
     use std::os::fd::{FromRawFd, OwnedFd};
     use wayland_client::protocol::{wl_buffer, wl_compositor, wl_keyboard, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface};
     use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+    use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
     use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base};
     use spatiand_proto::client::{spatiand_xr_embed_v1, spatiand_xr_surface_v1, spatiand_xr_v1};
 
@@ -3117,6 +3221,10 @@ pub(crate) mod away_tests {
         pub(crate) pasteable: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
         /// The forms its own copy has been asked for in.
         pub(crate) given: Vec<String>,
+        /// The serial its keyboard came to its window with, and the token it was given to call a
+        /// window with (`xdg_activation_v1`).
+        pub(crate) entered: Option<u32>,
+        pub(crate) token_to_call: Option<String>,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
@@ -3231,6 +3339,106 @@ pub(crate) mod away_tests {
         turn(room, client);
         assert_eq!(client.seen.configures.first(), Some(&false), "its first configure says nothing of being away");
         (surface, xdg, toplevel, window)
+    }
+
+    /// A client with a keyboard and two windows, the first of them the one being used; and what
+    /// keeps them alive.
+    fn two_of_one_application(room: &mut Room) -> (Client, [(wl_surface::WlSurface, smithay::desktop::Window); 2], Vec<Box<dyn std::any::Any>>) {
+        let mut client = Client::new(room);
+        let seat: wl_seat::WlSeat = client.bind("wl_seat", 5);
+        let keys = seat.get_keyboard(&client.queue.handle(), ());
+        let (first, xdg1, top1, window1) = shown_window(room, &mut client, 6);
+        let (second, xdg2, top2, window2) = shown_window(room, &mut client, 6);
+        room.state.focus_window(&window1);
+        room.state.settle_keyboard_focus();
+        turn(room, &mut client);
+        assert!(room.state.layout.is_focused(&window1));
+        assert!(client.seen.entered.is_some(), "its keyboard came to its window");
+        (client, [(first, window1), (second, window2)], vec![Box::new(seat), Box::new(keys), Box::new(xdg1), Box::new(top1), Box::new(xdg2), Box::new(top2)])
+    }
+
+    /// The client asks for a token as Chromium does -- the serial its keyboard came with, the
+    /// window it is asked from -- and calls `surface` with it.
+    fn call(room: &mut Room, client: &mut Client, from: &wl_surface::WlSurface, serial: Option<u32>, surface: &wl_surface::WlSurface) {
+        let qh = client.queue.handle();
+        let activation: xdg_activation_v1::XdgActivationV1 = client.bind("xdg_activation_v1", 1);
+        let seat: wl_seat::WlSeat = client.bind("wl_seat", 5);
+        let token = activation.get_activation_token(&qh, ());
+        if let Some(serial) = serial {
+            token.set_serial(serial, &seat);
+        }
+        token.set_surface(from);
+        token.commit();
+        client.seen.token_to_call = None;
+        turn(room, client);
+        let given = client.seen.token_to_call.clone().expect("a token, whatever it is worth");
+        activation.activate(given, surface);
+        turn(room, client);
+    }
+
+    /// The owner, 2026-12-29: a profile chosen in SpatiMesh's menu that had a window already --
+    /// behind others, out of his view -- did nothing, as nothing answered `xdg_activation_v1`.
+    #[test]
+    fn a_window_its_application_calls_comes_before_the_buddy_with_the_keyboard() {
+        let mut room = room();
+        let (mut client, [(first, _window1), (second, window2)], _kept) = two_of_one_application(&mut room);
+        // Out of his view, and put away as well.
+        let mut placement = room.state.layout.get(&window2).expect("its place");
+        placement.yaw = room.state.spawn_yaw - 1.2;
+        room.state.layout.set(&window2, placement);
+        room.state.hide_window(&window2);
+        let serial = client.seen.entered;
+        call(&mut room, &mut client, &first, serial, &second);
+        assert!(!room.state.layout.is_hidden(&window2), "out of hiding");
+        assert!(room.state.layout.is_focused(&window2), "the keyboard is on it");
+        let now = room.state.layout.get(&window2).expect("its place");
+        assert_eq!((now.yaw, now.pitch), (room.state.spawn_yaw, crate::window::clamp_pitch(room.state.layout.view_pitch)), "where he looks");
+        assert_eq!((now.width, now.radius > 0.0), (placement.width, true), "its size is his");
+    }
+
+    #[test]
+    fn a_window_called_that_he_can_see_stays_where_he_put_it() {
+        let mut room = room();
+        let (mut client, [(first, _window1), (second, window2)], _kept) = two_of_one_application(&mut room);
+        let mut placement = room.state.layout.get(&window2).expect("its place");
+        placement.yaw = room.state.spawn_yaw + 10f64.to_radians();
+        room.state.layout.set(&window2, placement);
+        let serial = client.seen.entered;
+        call(&mut room, &mut client, &first, serial, &second);
+        assert!(room.state.layout.is_focused(&window2), "the keyboard is on it");
+        let now = room.state.layout.get(&window2).expect("its place");
+        assert_eq!((now.yaw, now.pitch), (placement.yaw, placement.pitch), "in his view: not moved from where it stood");
+    }
+
+    #[test]
+    fn a_window_is_not_called_by_an_application_he_is_not_using_nor_without_an_act_of_his() {
+        let mut room = room();
+        let (mut client, [(first, window1), (second, window2)], _kept) = two_of_one_application(&mut room);
+        let mut placement = room.state.layout.get(&window2).expect("its place");
+        placement.yaw = room.state.spawn_yaw - 1.2;
+        room.state.layout.set(&window2, placement);
+        // No press or key of his is named.
+        call(&mut room, &mut client, &first, None, &second);
+        assert!(room.state.layout.is_focused(&window1), "nothing named: the keyboard stays");
+        assert_eq!(room.state.layout.get(&window2).map(|p| p.yaw), Some(placement.yaw));
+        // Another application has the keyboard: this one, in the background, calls nothing.
+        let mut other = Client::new(&mut room);
+        let (_surface, _xdg, _top, used) = shown_window(&mut room, &mut other, 6);
+        room.state.focus_window(&used);
+        room.state.settle_keyboard_focus();
+        turn(&mut room, &mut client);
+        let serial = client.seen.entered;
+        call(&mut room, &mut client, &first, serial, &second);
+        assert!(room.state.layout.is_focused(&used), "the keyboard stays with the application he is using");
+        assert_eq!(room.state.layout.get(&window2).map(|p| p.yaw), Some(placement.yaw), "and the window where it was");
+        // The one being used calls its own window that has the keyboard already: left alone.
+        room.state.focus_window(&window1);
+        room.state.settle_keyboard_focus();
+        turn(&mut room, &mut client);
+        let before = room.state.layout.get(&window1);
+        let serial = client.seen.entered;
+        call(&mut room, &mut client, &first, serial, &first);
+        assert_eq!(room.state.layout.get(&window1).map(|p| (p.yaw, p.radius)), before.map(|p| (p.yaw, p.radius)));
     }
 
     #[test]
@@ -3776,7 +3984,10 @@ pub(crate) mod away_tests {
     impl Dispatch<wl_keyboard::WlKeyboard, ()> for Seen {
         fn event(seen: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
             match event {
-                wl_keyboard::Event::Enter { keys, .. } => seen.keys.push(("enter", keys.len() as u32 / 4)),
+                wl_keyboard::Event::Enter { serial, keys, .. } => {
+                    seen.entered = Some(serial);
+                    seen.keys.push(("enter", keys.len() as u32 / 4));
+                }
                 wl_keyboard::Event::Leave { .. } => seen.keys.push(("leave", 0)),
                 wl_keyboard::Event::Key { key, state, .. } => {
                     let down = state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed);
@@ -3787,6 +3998,15 @@ pub(crate) mod away_tests {
         }
     }
 
+    impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for Seen {
+        fn event(seen: &mut Self, _: &xdg_activation_token_v1::XdgActivationTokenV1, event: xdg_activation_token_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_activation_token_v1::Event::Done { token } = event {
+                seen.token_to_call = Some(token);
+            }
+        }
+    }
+
+    wayland_client::delegate_noop!(Seen: ignore xdg_activation_v1::XdgActivationV1);
     wayland_client::delegate_noop!(Seen: ignore wl_seat::WlSeat);
     wayland_client::delegate_noop!(Seen: ignore xdg_positioner::XdgPositioner);
     wayland_client::delegate_noop!(Seen: ignore wl_compositor::WlCompositor);
