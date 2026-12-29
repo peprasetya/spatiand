@@ -95,6 +95,34 @@ fn a_room_that_goes_costs_a_game_neither_its_frames_nor_its_memory() {
     unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
 }
 
+/// LOCAL space begins where the head is when a game starts, and is that for good. A room hands
+/// over its pose channel before the first pose is in it -- a host does until its headset sends
+/// one -- and a game that asked for a place then had LOCAL fixed facing the room's own way,
+/// wherever the buddy was turned.
+#[test]
+fn local_space_waits_for_a_head() {
+    let room = Room::open();
+    let instance = instance(0, VULKAN);
+    let Some(gpu) = Gpu::open(instance) else { return };
+    let session = gpu.session(instance);
+    let (view, local) = (space(instance, session, xr::ReferenceSpaceType::VIEW), local_space(instance, session));
+    let ahead = || unsafe {
+        let mut at: xr::SpaceLocation = std::mem::zeroed();
+        at.ty = xr::StructureType::SPACE_LOCATION;
+        assert_eq!(xr_call!(instance, LocateSpace(view, local, xr::Time::from_nanos(crate::time::now_ns()), &mut at)), R::SUCCESS);
+        crate::pose::Pose::from_raw(&at.pose).orientation * glam::Vec3::NEG_Z
+    };
+    // Asked before there is a pose, as a game lays out its spaces before its first frame.
+    ahead();
+    room.head(1.5);
+    let turned = ahead();
+    assert!(turned.dot(glam::Vec3::NEG_Z) > 0.99, "the buddy looks {turned} in LOCAL as the game starts");
+    room.head(2.0);
+    let turned = ahead();
+    assert!((turned.dot(glam::Vec3::NEG_Z) - 0.5f32.cos()).abs() < 0.01, "and it stays there: {turned}");
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}
+
 fn action_set(instance: xr::Instance, name: &str) -> xr::ActionSet {
     unsafe {
         let mut info: xr::ActionSetCreateInfo = std::mem::zeroed();

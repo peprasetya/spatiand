@@ -424,11 +424,13 @@ impl Session {
             return origin;
         }
         // Taken from the first pose that actually exists, so a session started before the
-        // compositor has written one does not fix its origin at a made-up place.
+        // compositor has written one does not fix its origin at a made-up place. The channel comes
+        // before the first pose in it does: a host's is empty until its headset has sent one.
+        let settled = self.link.as_ref().is_none_or(|l| l.has_poses());
         let history = self.now_history();
         let head = history.newest().map(|s| s.head);
         let origin = head.map(|h| h.level()).unwrap_or(Pose::IDENTITY);
-        if self.link.as_ref().is_none_or(|l| l.has_poses()) {
+        if settled && head.is_some() {
             run.local_origin = Some(origin);
         }
         origin
