@@ -415,28 +415,35 @@ pub fn exr_bytes(bytes: &[u8], turns: u8, layers: &crate::ink::Layers, crop: Opt
         };
         sy * w + sx
     };
+    // Turned and cropped, each as the numbers it holds: one of whole numbers (what an object is,
+    // by number) taken through a float and back lost its last digits past sixteen million.
+    fn part<T: Copy>(all: &[T], at: impl Iterator<Item = usize>) -> Vec<T> {
+        at.map(|i| all[i]).collect()
+    }
+    let turned = || (0..th).flat_map(|y| (0..tw).map(move |x| (x, y))).map(|(x, y)| from(x, y));
+    let cropped = || (cy..cy + ch).flat_map(|y| (cx..cx + cw).map(move |x| (x, y))).map(|(x, y)| from(x, y));
     let samples = |data: &FlatSamples| -> Vec<f32> {
         match data {
-            FlatSamples::F16(v) => v.iter().map(|s| s.to_f32()).collect(),
-            FlatSamples::F32(v) => v.clone(),
-            FlatSamples::U32(v) => v.iter().map(|&s| s as f32).collect(),
+            FlatSamples::F16(v) => turned().map(|i| v[i].to_f32()).collect(),
+            FlatSamples::F32(v) => part(v, turned()),
+            FlatSamples::U32(v) => turned().map(|i| v[i] as f32).collect(),
         }
     };
-    let mut planes: Vec<Vec<f32>> = layer_data.channel_data.list.iter().map(|c| samples(&c.sample_data)).collect();
-    // Turned, each.
-    for plane in planes.iter_mut() {
-        let turned: Vec<f32> = (0..th).flat_map(|y| (0..tw).map(move |x| (x, y))).map(|(x, y)| plane[from(x, y)]).collect();
-        *plane = turned;
-    }
     // The marks, over red, green, blue (and alpha), as light.
     let index = |name: &str| layer_data.channel_data.list.iter().position(|c| c.name.to_string() == name);
     let (r, g, b, a) = (index("R").ok_or("no red")?, index("G").ok_or("no green")?, index("B").ok_or("no blue")?, index("A"));
+    let list = &layer_data.channel_data.list;
+    // What the marks are laid on, as light; and which of it they touched.
+    let mut planes: std::collections::BTreeMap<usize, Vec<f32>> = [Some(r), Some(g), Some(b), a].into_iter().flatten().map(|c| (c, samples(&list[c].sample_data))).collect();
+    let mut touched = false;
     // The highlighters first: the light under them multiplied by their tint's.
     if let Some(tint) = layers.tint.as_deref().filter(|t| t.len() == tw * th * 4 && tinted(t)) {
+        touched = true;
         for (i, t) in tint.chunks_exact(4).enumerate() {
             if t[..3] != [255, 255, 255] {
                 for (k, c) in [r, g, b].into_iter().enumerate() {
-                    planes[c][i] = Curve::Linear.multiply(planes[c][i], t[k] as f32 / 255.0);
+                    let plane = planes.get_mut(&c).ok_or("no colour")?;
+                    plane[i] = Curve::Linear.multiply(plane[i], t[k] as f32 / 255.0);
                 }
             }
         }
@@ -446,25 +453,34 @@ pub fn exr_bytes(bytes: &[u8], turns: u8, layers: &crate::ink::Layers, crop: Opt
             if mark[3] == 0 {
                 continue;
             }
+            touched = true;
             let alpha = mark[3] as f32 / 255.0;
             let ink = |k: usize| Curve::Linear.put((mark[k] as f32 / 255.0 / alpha).min(1.0));
-            let under = a.map_or(1.0, |a| planes[a][i].clamp(0.0, 1.0));
+            let under = a.map_or(1.0, |a| planes[&a][i].clamp(0.0, 1.0));
             let out = alpha + under * (1.0 - alpha);
             for (k, c) in [r, g, b].into_iter().enumerate() {
-                planes[c][i] = (ink(k) * alpha + planes[c][i] * under * (1.0 - alpha)) / out.max(1e-6);
+                let plane = planes.get_mut(&c).ok_or("no colour")?;
+                plane[i] = (ink(k) * alpha + plane[i] * under * (1.0 - alpha)) / out.max(1e-6);
             }
-            if let Some(a) = a {
-                planes[a][i] = out;
+            if let Some(plane) = a.and_then(|a| planes.get_mut(&a)) {
+                plane[i] = out;
             }
         }
     }
-    // Cropped, each, and put back as the type it was.
-    for (channel, plane) in layer_data.channel_data.list.iter_mut().zip(planes) {
-        let kept: Vec<f32> = (cy..cy + ch).flat_map(|y| (cx..cx + cw).map(move |x| (x, y))).map(|(x, y)| plane[y * tw + x]).collect();
-        channel.sample_data = match &channel.sample_data {
-            FlatSamples::F16(_) => FlatSamples::F16(kept.iter().map(|&v| f16::from_f32(v)).collect()),
-            FlatSamples::F32(_) => FlatSamples::F32(kept),
-            FlatSamples::U32(_) => FlatSamples::U32(kept.iter().map(|&v| v.round().max(0.0) as u32).collect()),
+    // Each put back as the type it was: those the marks were laid on, and the others as they are.
+    for (c, channel) in layer_data.channel_data.list.iter_mut().enumerate() {
+        channel.sample_data = match (planes.get(&c).filter(|_| touched), &channel.sample_data) {
+            (None, FlatSamples::F16(v)) => FlatSamples::F16(part(v, cropped())),
+            (None, FlatSamples::F32(v)) => FlatSamples::F32(part(v, cropped())),
+            (None, FlatSamples::U32(v)) => FlatSamples::U32(part(v, cropped())),
+            (Some(plane), was) => {
+                let kept = (cy..cy + ch).flat_map(|y| (cx..cx + cw).map(move |x| (x, y))).map(|(x, y)| plane[y * tw + x]);
+                match was {
+                    FlatSamples::F16(_) => FlatSamples::F16(kept.map(f16::from_f32).collect()),
+                    FlatSamples::F32(_) => FlatSamples::F32(kept.collect()),
+                    FlatSamples::U32(_) => FlatSamples::U32(kept.map(|v| v.round().max(0.0) as u32).collect()),
+                }
+            }
         };
     }
     layer_data.size = Vec2(cw, ch);
@@ -803,6 +819,35 @@ mod tests {
         assert_eq!(tag(Tag::from_u16_exhaustive(33432)).as_deref(), Some(copyright));
         assert_eq!(tag(Tag::IccProfile).map(|v| v.len()), Some(3000));
         assert_eq!(tag(Tag::ExtraSamples), Some(2u16.to_ne_bytes().to_vec()), "its fourth channel is alpha");
+    }
+
+    #[test]
+    fn an_openexr_s_whole_numbers_come_back_as_they_were_turned_and_cropped() {
+        // What an object is, by number, as renderers write it beside the colours.
+        use exr::prelude::*;
+        let (w, h) = (12usize, 8usize);
+        let id = |x: usize, y: usize| 4_000_000_001u32 + (y * w + x) as u32 * 3;
+        let grey = || FlatSamples::F16(vec![f16::from_f32(0.5); w * h]);
+        let ids = FlatSamples::U32((0..w * h).map(|i| id(i % w, i / w)).collect());
+        let channels = AnyChannels::sort(SmallVec::from_vec(vec![AnyChannel::new("R", grey()), AnyChannel::new("G", grey()), AnyChannel::new("B", grey()), AnyChannel::new("id", ids)]));
+        let mut file = Cursor::new(Vec::new());
+        Image::from_layer(Layer::new((w, h), LayerAttributes::named("main"), Encoding::default(), channels)).write().to_buffered(&mut file).unwrap();
+        let bytes = file.into_inner();
+        assert_eq!(exr_as_read(&bytes), Ok(()));
+        // A mark on the picture's first pixel; turned a quarter, and cropped from (1, 2).
+        let mut over = vec![0u8; w * h * 4];
+        over[..4].copy_from_slice(&[255, 0, 0, 255]);
+        let layers = crate::ink::Layers { over, tint: None };
+        let numbers = |bytes: Vec<u8>| {
+            let image = read().no_deep_data().largest_resolution_level().all_channels().all_layers().all_attributes().from_buffered(Cursor::new(bytes)).unwrap();
+            let channel = image.layer_data[0].channel_data.list.iter().find(|c| c.name == Text::from("id")).unwrap();
+            let FlatSamples::U32(v) = &channel.sample_data else { panic!("whole numbers") };
+            v.to_vec()
+        };
+        assert_eq!(numbers(exr_bytes(&bytes, 0, &layers, None).unwrap()), (0..w * h).map(|i| id(i % w, i / w)).collect::<Vec<_>>());
+        let turned = numbers(exr_bytes(&bytes, 1, &layers, Some((1, 2, 5, 6))).unwrap());
+        // Shown (x, y) turned was stored (y, 7 - x).
+        assert_eq!(turned, (0..30).map(|i| id(i / 5 + 2, 7 - (i % 5 + 1))).collect::<Vec<_>>());
     }
 
     #[test]
