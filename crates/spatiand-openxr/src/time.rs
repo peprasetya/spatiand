@@ -17,8 +17,10 @@ pub fn to_timespec(ns: i64) -> libc::timespec {
     }
 }
 
-pub fn from_timespec(ts: &libc::timespec) -> i64 {
-    ts.tv_sec as i64 * 1_000_000_000 + ts.tv_nsec as i64
+/// The time a `timespec` names, or `None` for one that is no moment or further off than a time can say.
+pub fn from_timespec(ts: &libc::timespec) -> Option<i64> {
+    let ns = (0..1_000_000_000).contains(&(ts.tv_nsec as i64)).then_some(ts.tv_nsec as i64)?;
+    (ts.tv_sec as i64).checked_mul(1_000_000_000)?.checked_add(ns)
 }
 
 #[cfg(test)]
@@ -28,7 +30,9 @@ mod tests {
     #[test]
     fn a_timespec_round_trips() {
         let ns = 123_456_789_012;
-        assert_eq!(from_timespec(&to_timespec(ns)), ns);
+        assert_eq!(from_timespec(&to_timespec(ns)), Some(ns));
+        assert_eq!(from_timespec(&libc::timespec { tv_sec: i64::MAX / 1000, tv_nsec: 0 }), None);
+        assert_eq!(from_timespec(&libc::timespec { tv_sec: 1, tv_nsec: 1_000_000_000 }), None);
     }
 
     #[test]

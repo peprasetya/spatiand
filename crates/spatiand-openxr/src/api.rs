@@ -105,6 +105,19 @@ macro_rules! handle {
     };
 }
 
+/// Refuse a call that is handed nothing where the specification has it hand something.
+macro_rules! needed {
+    ($($pointer:expr),+) => {
+        if $($pointer.is_null())||+ {
+            return R::ERROR_VALIDATION_FAILURE;
+        }
+    };
+}
+
+/// How many structures one chain is followed for. The longest an application has is a handful; one
+/// that has come back to its own beginning has no end.
+const LONGEST_CHAIN: usize = 256;
+
 // ---- instance ------------------------------------------------------------------------------
 
 pub unsafe extern "system" fn enumerate_instance_extension_properties(
@@ -125,6 +138,7 @@ pub unsafe extern "system" fn enumerate_instance_extension_properties(
     if (capacity as usize) < EXTENSIONS.len() {
         return R::ERROR_SIZE_INSUFFICIENT;
     }
+    needed!(properties);
     for (i, (name, version)) in EXTENSIONS.iter().enumerate() {
         let p = &mut *properties.add(i);
         p.ty = StructureType::EXTENSION_PROPERTIES;
@@ -138,6 +152,7 @@ pub unsafe extern "system" fn create_instance(
     info: *const openxr_sys::InstanceCreateInfo,
     out: *mut XrInstance,
 ) -> R {
+    needed!(info, out);
     crate::logger::init();
     let info = &*info;
     if info.ty != StructureType::INSTANCE_CREATE_INFO {
@@ -150,6 +165,7 @@ pub unsafe extern "system" fn create_instance(
     }
     let mut extensions = Vec::new();
     for i in 0..info.enabled_extension_count as usize {
+        needed!(info.enabled_extension_names, (*info.enabled_extension_names.add(i)));
         let name = CStr::from_ptr(*info.enabled_extension_names.add(i)).to_string_lossy().into_owned();
         if !EXTENSIONS.iter().any(|(n, _)| *n == name) {
             log::warn!("an application asked for {name}, which this runtime does not have");
@@ -184,6 +200,7 @@ pub unsafe extern "system" fn get_instance_properties(
     properties: *mut openxr_sys::InstanceProperties,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(properties);
     let p = &mut *properties;
     p.runtime_version = openxr_sys::Version::new(0, 1, 0);
     write_str(&mut p.runtime_name, RUNTIME_NAME);
@@ -192,6 +209,7 @@ pub unsafe extern "system" fn get_instance_properties(
 
 pub unsafe extern "system" fn poll_event(instance: XrInstance, buffer: *mut openxr_sys::EventDataBuffer) -> R {
     let instance = handle!(INSTANCES, instance);
+    needed!(buffer);
     // A window the buddy closed ends the session the way a runtime's own exit would.
     for session in SESSIONS.all() {
         if session.instance.handle != instance.handle {
@@ -250,6 +268,7 @@ fn structure_type_name(value: StructureType) -> String {
 }
 
 pub unsafe extern "system" fn result_to_string(_: XrInstance, value: R, buffer: *mut c_char) -> R {
+    needed!(buffer);
     let text = result_name(value);
     let out = std::slice::from_raw_parts_mut(buffer, openxr_sys::MAX_RESULT_STRING_SIZE);
     for (i, b) in text.bytes().take(out.len() - 1).enumerate() {
@@ -264,6 +283,7 @@ pub unsafe extern "system" fn structure_type_to_string(
     value: StructureType,
     buffer: *mut c_char,
 ) -> R {
+    needed!(buffer);
     let text = structure_type_name(value);
     let out = std::slice::from_raw_parts_mut(buffer, openxr_sys::MAX_STRUCTURE_NAME_SIZE);
     for (i, b) in text.bytes().take(out.len() - 1).enumerate() {
@@ -293,6 +313,7 @@ pub fn path_format_is_valid(text: &str) -> bool {
 
 pub unsafe extern "system" fn string_to_path(instance: XrInstance, text: *const c_char, out: *mut Path) -> R {
     let instance = handle!(INSTANCES, instance);
+    needed!(text, out);
     let text = CStr::from_ptr(text).to_string_lossy();
     if !path_format_is_valid(&text) {
         return R::ERROR_PATH_FORMAT_INVALID;
@@ -309,6 +330,7 @@ pub unsafe extern "system" fn path_to_string(
     buffer: *mut c_char,
 ) -> R {
     let instance = handle!(INSTANCES, instance);
+    needed!(count_out);
     let Some(text) = instance.path_text(path.into_raw()) else {
         return R::ERROR_PATH_INVALID;
     };
@@ -319,6 +341,7 @@ pub unsafe extern "system" fn path_to_string(
     if (capacity as usize) < text.len() + 1 {
         return R::ERROR_SIZE_INSUFFICIENT;
     }
+    needed!(buffer);
     for (i, b) in text.bytes().enumerate() {
         *buffer.add(i) = b as c_char;
     }
@@ -334,6 +357,7 @@ pub unsafe extern "system" fn get_system(
     out: *mut SystemId,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(info, out);
     if (*info).form_factor != openxr_sys::FormFactor::HEAD_MOUNTED_DISPLAY {
         return R::ERROR_FORM_FACTOR_UNSUPPORTED;
     }
@@ -347,6 +371,7 @@ pub unsafe extern "system" fn get_system_properties(
     properties: *mut openxr_sys::SystemProperties,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(properties);
     if system.into_raw() != SYSTEM_ID {
         return R::ERROR_SYSTEM_INVALID;
     }
@@ -402,6 +427,7 @@ pub unsafe extern "system" fn get_view_configuration_properties(
     properties: *mut openxr_sys::ViewConfigurationProperties,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(properties);
     if kind != ViewConfigurationType::PRIMARY_STEREO {
         return R::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
     }
@@ -420,6 +446,7 @@ pub unsafe extern "system" fn enumerate_view_configuration_views(
     views: *mut openxr_sys::ViewConfigurationView,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(count_out);
     if kind != ViewConfigurationType::PRIMARY_STEREO {
         return R::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
     }
@@ -430,6 +457,7 @@ pub unsafe extern "system" fn enumerate_view_configuration_views(
     if capacity < 2 {
         return R::ERROR_SIZE_INSUFFICIENT;
     }
+    needed!(views);
     let (w, h) = eye_size();
     for i in 0..2 {
         let v = &mut *views.add(i);
@@ -452,6 +480,7 @@ pub unsafe extern "system" fn get_vulkan_graphics_requirements2(
     requirements: *mut openxr_sys::GraphicsRequirementsVulkanKHR,
 ) -> R {
     let instance = handle!(INSTANCES, instance);
+    needed!(requirements);
     if !instance.has_extension("XR_KHR_vulkan_enable2") && !instance.has_extension("XR_KHR_vulkan_enable") {
         return R::ERROR_FUNCTION_UNSUPPORTED;
     }
@@ -471,6 +500,7 @@ pub unsafe extern "system" fn get_opengl_graphics_requirements(
     requirements: *mut openxr_sys::GraphicsRequirementsOpenGLKHR,
 ) -> R {
     let instance = handle!(INSTANCES, instance);
+    needed!(requirements);
     if !instance.has_extension("XR_KHR_opengl_enable") {
         return R::ERROR_FUNCTION_UNSUPPORTED;
     }
@@ -492,6 +522,7 @@ pub unsafe extern "system" fn create_vulkan_instance(
     vk_result: *mut openxr_sys::platform::VkResult,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(info, (*info).vulkan_create_info, out, vk_result);
     match crate::vk::create_instance(&*info) {
         Ok((result, created)) => {
             *vk_result = result.as_raw();
@@ -546,6 +577,7 @@ pub unsafe extern "system" fn get_vulkan_graphics_device2(
     out: *mut openxr_sys::platform::VkPhysicalDevice,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(info, out);
     match pick_physical_device((*info).vulkan_instance) {
         Ok(device) => {
             *out = device;
@@ -573,6 +605,7 @@ unsafe fn names_out(text: &str, capacity: u32, count_out: *mut u32, buffer: *mut
     if (capacity as usize) < text.len() + 1 {
         return R::ERROR_SIZE_INSUFFICIENT;
     }
+    needed!(buffer);
     for (i, b) in text.bytes().enumerate() {
         *buffer.add(i) = b as c_char;
     }
@@ -588,6 +621,7 @@ pub unsafe extern "system" fn get_vulkan_instance_extensions(
     buffer: *mut c_char,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(count_out);
     names_out(VULKAN_INSTANCE_EXTENSIONS, capacity, count_out, buffer)
 }
 
@@ -599,6 +633,7 @@ pub unsafe extern "system" fn get_vulkan_device_extensions(
     buffer: *mut c_char,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(count_out);
     names_out(VULKAN_DEVICE_EXTENSIONS, capacity, count_out, buffer)
 }
 
@@ -609,6 +644,7 @@ pub unsafe extern "system" fn get_vulkan_graphics_device(
     out: *mut openxr_sys::platform::VkPhysicalDevice,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(out);
     match pick_physical_device(vk_instance) {
         Ok(device) => {
             *out = device;
@@ -625,6 +661,7 @@ pub unsafe extern "system" fn create_vulkan_device(
     vk_result: *mut openxr_sys::platform::VkResult,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(info, (*info).vulkan_create_info, out, vk_result);
     match crate::vk::create_device(&*info) {
         Ok((result, created)) => {
             *vk_result = result.as_raw();
@@ -645,7 +682,10 @@ pub unsafe extern "system" fn create_vulkan_device(
 // ---- session ---------------------------------------------------------------------------------
 
 unsafe fn find_in_chain<T>(mut next: *const c_void, wanted: StructureType) -> Option<*const T> {
-    while !next.is_null() {
+    for _ in 0..LONGEST_CHAIN {
+        if next.is_null() {
+            break;
+        }
         let header = &*(next as *const openxr_sys::BaseInStructure);
         if header.ty == wanted {
             return Some(next as *const T);
@@ -661,6 +701,7 @@ pub unsafe extern "system" fn create_session(
     out: *mut XrSession,
 ) -> R {
     let instance = handle!(INSTANCES, instance);
+    needed!(info, out);
     let info = &*info;
     if info.system_id.into_raw() != SYSTEM_ID {
         return R::ERROR_SYSTEM_INVALID;
@@ -906,6 +947,7 @@ pub unsafe extern "system" fn get_reference_space_bounds_rect(
     bounds: *mut openxr_sys::Extent2Df,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(bounds);
     let known = matches!(
         _kind,
         openxr_sys::ReferenceSpaceType::VIEW | openxr_sys::ReferenceSpaceType::LOCAL | openxr_sys::ReferenceSpaceType::STAGE
@@ -928,11 +970,9 @@ pub unsafe extern "system" fn create_reference_space(
     out: *mut XrSpace,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(info, out);
     let info = &*info;
-    // An orientation has to be a unit quaternion to be a pose at all.
-    let q = info.pose_in_reference_space.orientation;
-    let length_squared = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-    if !((length_squared - 1.0).abs() <= 0.01) {
+    if !crate::present::pose_is_valid(&info.pose_in_reference_space) {
         return R::ERROR_POSE_INVALID;
     }
     let kind = match info.reference_space_type {
@@ -963,6 +1003,7 @@ pub unsafe extern "system" fn create_action_space(
     out: *mut XrSpace,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(info, out);
     let handle = new_handle();
     SPACES.insert(
         handle,
@@ -995,6 +1036,7 @@ pub unsafe extern "system" fn locate_space(
     let Some(session) = SESSIONS.get(space.session) else {
         return R::ERROR_HANDLE_INVALID;
     };
+    needed!(location);
     let out = &mut *location;
     let t = time.as_nanos();
     if t <= 0 {
@@ -1037,16 +1079,11 @@ pub unsafe extern "system" fn locate_spaces(
         return R::ERROR_VALIDATION_FAILURE;
     }
     // Velocities, if asked for, come in a structure chained on, one for each space.
-    let mut velocities: Option<&mut openxr_sys::SpaceVelocities> = None;
-    let mut next = out.next as *mut openxr_sys::BaseOutStructure;
-    while !next.is_null() {
-        if (*next).ty == StructureType::SPACE_VELOCITIES {
-            velocities = Some(&mut *(next as *mut openxr_sys::SpaceVelocities));
-            break;
-        }
-        next = (*next).next;
-    }
+    let velocities = find_in_chain::<openxr_sys::SpaceVelocities>(out.next, StructureType::SPACE_VELOCITIES)
+        .map(|v| &mut *(v as *mut openxr_sys::SpaceVelocities));
+    needed!(info.spaces, out.locations);
     if let Some(v) = &velocities {
+        needed!(v.velocities);
         if v.velocity_count != info.space_count {
             return R::ERROR_VALIDATION_FAILURE;
         }
@@ -1095,6 +1132,7 @@ pub unsafe extern "system" fn locate_views(
 ) -> R {
     use openxr_sys::ViewStateFlags as F;
     let s = handle!(SESSIONS, session);
+    needed!(info, state, count_out);
     let info = &*info;
     if info.view_configuration_type != ViewConfigurationType::PRIMARY_STEREO {
         return R::ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
@@ -1110,6 +1148,7 @@ pub unsafe extern "system" fn locate_views(
     if capacity < 2 {
         return R::ERROR_SIZE_INSUFFICIENT;
     }
+    needed!(views);
     let t = info.display_time.as_nanos();
     let sample = s.sample_at(t);
     let Some(space_world) = s.world_from(&space, t) else {
@@ -1161,6 +1200,7 @@ pub unsafe extern "system" fn create_swapchain(
 ) -> R {
     use openxr_sys::SwapchainUsageFlags as U;
     let s = handle!(SESSIONS, session);
+    needed!(info, out);
     let info = &*info;
     let Some(vkd) = &s.vk else {
         return R::ERROR_GRAPHICS_DEVICE_INVALID;
@@ -1357,6 +1397,7 @@ pub unsafe extern "system" fn enumerate_swapchain_images(
     images: *mut openxr_sys::SwapchainImageBaseHeader,
 ) -> R {
     let sc = handle!(SWAPCHAINS, swapchain);
+    needed!(count_out);
     *count_out = sc.count() as u32;
     if capacity == 0 {
         return R::SUCCESS;
@@ -1364,6 +1405,7 @@ pub unsafe extern "system" fn enumerate_swapchain_images(
     if (capacity as usize) < sc.count() {
         return R::ERROR_SIZE_INSUFFICIENT;
     }
+    needed!(images);
     if let Some(side) = &sc.gl {
         let out = images as *mut openxr_sys::SwapchainImageOpenGLKHR;
         for (i, texture) in side.textures.iter().enumerate() {
@@ -1392,6 +1434,7 @@ pub unsafe extern "system" fn acquire_swapchain_image(
     index: *mut u32,
 ) -> R {
     let sc = handle!(SWAPCHAINS, swapchain);
+    needed!(index);
     let mut state = sc.state.lock().unwrap();
     if state.acquired.len() >= sc.count() || (state.is_static && state.static_acquired) {
         return R::ERROR_CALL_ORDER_INVALID;
@@ -1456,6 +1499,7 @@ pub unsafe extern "system" fn wait_frame(
     state: *mut openxr_sys::FrameState,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(state);
     if !info.is_null() && (*info).ty != StructureType::FRAME_WAIT_INFO {
         return R::ERROR_VALIDATION_FAILURE;
     }
@@ -1569,16 +1613,17 @@ pub unsafe extern "system" fn end_frame(session: XrSession, info: *const openxr_
             return R::ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED;
         }
     }
+    if info.layer_count > MAX_LAYERS {
+        return R::ERROR_LAYER_LIMIT_EXCEEDED;
+    }
     let layers = if info.layer_count == 0 {
         &[][..]
     } else {
+        needed!(info.layers);
         std::slice::from_raw_parts(info.layers, info.layer_count as usize)
     };
     if layers.iter().any(|l| l.is_null()) {
         return R::ERROR_LAYER_INVALID;
-    }
-    if layers.len() > MAX_LAYERS as usize {
-        return R::ERROR_LAYER_LIMIT_EXCEEDED;
     }
     let valid = crate::present::validate_layers(layers);
     if valid != R::SUCCESS {
@@ -1608,6 +1653,7 @@ pub unsafe extern "system" fn convert_time_to_timespec(
     out: *mut libc::timespec,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
+    needed!(out);
     if time.as_nanos() <= 0 {
         return R::ERROR_TIME_INVALID;
     }
@@ -1621,10 +1667,10 @@ pub unsafe extern "system" fn convert_timespec_to_time(
     out: *mut Time,
 ) -> R {
     let _ = handle!(INSTANCES, instance);
-    let t = crate::time::from_timespec(&*ts);
-    if t <= 0 || (*ts).tv_nsec < 0 || (*ts).tv_nsec >= 1_000_000_000 {
+    needed!(ts, out);
+    let Some(t) = crate::time::from_timespec(&*ts).filter(|t| *t > 0) else {
         return R::ERROR_TIME_INVALID;
-    }
+    };
     *out = Time::from_nanos(t);
     R::SUCCESS
 }
@@ -1650,6 +1696,7 @@ pub unsafe extern "system" fn create_action_set(
     out: *mut openxr_sys::ActionSet,
 ) -> R {
     let instance = handle!(INSTANCES, instance);
+    needed!(out);
     if info.is_null() || (*info).ty != StructureType::ACTION_SET_CREATE_INFO {
         return R::ERROR_VALIDATION_FAILURE;
     }
@@ -1687,6 +1734,7 @@ pub unsafe extern "system" fn create_action(
     out: *mut openxr_sys::Action,
 ) -> R {
     let owner = handle!(ACTION_SETS, set);
+    needed!(out);
     if info.is_null() || (*info).ty != StructureType::ACTION_CREATE_INFO {
         return R::ERROR_VALIDATION_FAILURE;
     }
@@ -1767,11 +1815,13 @@ pub unsafe extern "system" fn suggest_interaction_profile_bindings(
     info: *const openxr_sys::InteractionProfileSuggestedBinding,
 ) -> R {
     let instance = handle!(INSTANCES, instance);
+    needed!(info);
     let info = &*info;
     let profile = info.interaction_profile.into_raw();
     let bindings = if info.count_suggested_bindings == 0 {
         return R::ERROR_VALIDATION_FAILURE;
     } else {
+        needed!(info.suggested_bindings);
         std::slice::from_raw_parts(info.suggested_bindings, info.count_suggested_bindings as usize)
     };
     // Once an application has attached its action sets the bindings are settled.
@@ -1837,6 +1887,7 @@ pub unsafe extern "system" fn attach_session_action_sets(
     if info.count_action_sets == 0 {
         return R::ERROR_VALIDATION_FAILURE;
     }
+    needed!(info.action_sets);
     let sets = std::slice::from_raw_parts(info.action_sets, info.count_action_sets as usize);
     for set in sets {
         if ACTION_SETS.get(set.into_raw()).is_none() {
@@ -1861,6 +1912,7 @@ pub unsafe extern "system" fn get_current_interaction_profile(
     profile: *mut openxr_sys::InteractionProfileState,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(profile);
     let attached = s.input.lock().unwrap().attached;
     if !attached {
         return R::ERROR_ACTIONSET_NOT_ATTACHED;
@@ -2034,6 +2086,7 @@ pub unsafe extern "system" fn get_action_state_boolean(
     state: *mut openxr_sys::ActionStateBoolean,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(state);
     if let Some(e) = check_state_get(&s, info, openxr_sys::ActionType::BOOLEAN_INPUT) {
         return e;
     }
@@ -2061,6 +2114,7 @@ pub unsafe extern "system" fn get_action_state_float(
     state: *mut openxr_sys::ActionStateFloat,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(state);
     if let Some(e) = check_state_get(&s, info, openxr_sys::ActionType::FLOAT_INPUT) {
         return e;
     }
@@ -2088,6 +2142,7 @@ pub unsafe extern "system" fn get_action_state_vector2f(
     state: *mut openxr_sys::ActionStateVector2f,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(state);
     if let Some(e) = check_state_get(&s, info, openxr_sys::ActionType::VECTOR2F_INPUT) {
         return e;
     }
@@ -2116,6 +2171,7 @@ pub unsafe extern "system" fn get_action_state_pose(
     state: *mut openxr_sys::ActionStatePose,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(state);
     if let Some(e) = check_state_get(&s, info, openxr_sys::ActionType::POSE_INPUT) {
         return e;
     }
@@ -2136,6 +2192,7 @@ pub unsafe extern "system" fn enumerate_bound_sources_for_action(
     _paths: *mut Path,
 ) -> R {
     let s = handle!(SESSIONS, session);
+    needed!(count_out);
     if info.is_null() || (*info).ty != StructureType::BOUND_SOURCES_FOR_ACTION_ENUMERATE_INFO {
         return R::ERROR_VALIDATION_FAILURE;
     }
@@ -2157,6 +2214,7 @@ pub unsafe extern "system" fn get_input_source_localized_name(
     _buffer: *mut c_char,
 ) -> R {
     let _ = handle!(SESSIONS, session);
+    needed!(count_out);
     // Nothing is bound to a source yet, so there is no name to give.
     *count_out = 1;
     R::ERROR_PATH_UNSUPPORTED

@@ -27,8 +27,8 @@ fn rect_is_inside(rect: &openxr_sys::Rect2Di, width: u32, height: u32) -> bool {
         && (rect.offset.y as i64 + rect.extent.height as i64) <= height as i64
 }
 
-/// A pose's orientation has to be a unit quaternion.
-fn pose_is_valid(pose: &openxr_sys::Posef) -> bool {
+/// A pose's orientation has to be a unit quaternion, and it has to be somewhere.
+pub fn pose_is_valid(pose: &openxr_sys::Posef) -> bool {
     let q = pose.orientation;
     let length_squared = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
     (length_squared - 1.0).abs() <= 0.01 && pose.position.x.is_finite() && pose.position.y.is_finite() && pose.position.z.is_finite()

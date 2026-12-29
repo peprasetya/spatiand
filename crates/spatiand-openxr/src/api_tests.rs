@@ -359,3 +359,134 @@ fn apart(call: impl FnOnce() -> R) -> Result<R, i32> {
         if read == 4 { Ok(R::from_raw(said)) } else { Err(libc::WTERMSIG(status)) }
     }
 }
+
+/// What a game hands in wrongly is refused, and does not end the game: a pointer to nothing where
+/// something is needed, a chain of structures without an end, a count past what may be.
+#[test]
+fn what_is_handed_in_wrongly_is_refused() {
+    use std::ptr::{null, null_mut};
+    let _none = no_room();
+    let i = instance(1, &["XR_KHR_vulkan_enable", "XR_KHR_vulkan_enable2", "XR_KHR_opengl_enable", "XR_KHR_convert_timespec_time"]);
+    let s = bare_session(i);
+    let set = action_set(i, "play");
+    let jump = action(i, set, "jump", xr::ActionType::BOOLEAN_INPUT);
+    let at = space(i, s, xr::ReferenceSpaceType::LOCAL);
+    let system = xr::SystemId::from_raw(1);
+    let stereo = xr::ViewConfigurationType::PRIMARY_STEREO;
+    let now = xr::Time::from_nanos(1000);
+    let some = path(i, "/user/hand/left");
+    let mut wrong: Vec<String> = Vec::new();
+    macro_rules! refused {
+        ($name:ident ( $($arg:expr),* $(,)? )) => {
+            let said = apart(|| unsafe { xr_call!(i, $name($($arg),*)) });
+            match said {
+                Ok(R::ERROR_VALIDATION_FAILURE) => {}
+                other => wrong.push(format!("xr{}({}): {other:?}", stringify!($name), stringify!($($arg),*))),
+            }
+        };
+    }
+    refused!(CreateInstance(null(), null_mut()));
+    refused!(EnumerateInstanceExtensionProperties(null(), 100, &mut 0, null_mut()));
+    refused!(GetInstanceProperties(i, null_mut()));
+    refused!(PollEvent(i, null_mut()));
+    refused!(ResultToString(i, R::SUCCESS, null_mut()));
+    refused!(StructureTypeToString(i, xr::StructureType::EVENT_DATA_BUFFER, null_mut()));
+    refused!(StringToPath(i, null(), &mut { some }));
+    refused!(StringToPath(i, c"/user".as_ptr(), null_mut()));
+    refused!(PathToString(i, some, 0, null_mut(), null_mut()));
+    refused!(PathToString(i, some, 100, &mut 0, null_mut()));
+    refused!(GetSystem(i, null(), null_mut()));
+    refused!(GetSystemProperties(i, system, null_mut()));
+    refused!(EnumerateEnvironmentBlendModes(i, system, stereo, 5, &mut 0, null_mut()));
+    refused!(GetViewConfigurationProperties(i, system, stereo, null_mut()));
+    refused!(EnumerateViewConfigurationViews(i, system, stereo, 0, null_mut(), null_mut()));
+    refused!(EnumerateViewConfigurationViews(i, system, stereo, 2, &mut 0, null_mut()));
+    refused!(GetVulkanGraphicsRequirements2KHR(i, system, null_mut()));
+    refused!(GetOpenGLGraphicsRequirementsKHR(i, system, null_mut()));
+    refused!(CreateVulkanInstanceKHR(i, null(), null_mut(), null_mut()));
+    refused!(GetVulkanGraphicsDevice2KHR(i, null(), null_mut()));
+    refused!(GetVulkanInstanceExtensionsKHR(i, system, 0, null_mut(), null_mut()));
+    refused!(GetVulkanDeviceExtensionsKHR(i, system, 1000, &mut 0, null_mut()));
+    refused!(CreateVulkanDeviceKHR(i, null(), null_mut(), null_mut()));
+    refused!(CreateSession(i, null(), null_mut()));
+    refused!(GetReferenceSpaceBoundsRect(s, xr::ReferenceSpaceType::LOCAL, null_mut()));
+    refused!(CreateReferenceSpace(s, null(), null_mut()));
+    refused!(CreateActionSpace(s, null(), null_mut()));
+    refused!(LocateSpace(at, at, now, null_mut()));
+    refused!(LocateViews(s, null(), null_mut(), 0, null_mut(), null_mut()));
+    refused!(CreateSwapchain(s, null(), null_mut()));
+    refused!(WaitFrame(s, null(), null_mut()));
+    refused!(ConvertTimeToTimespecTimeKHR(i, now, null_mut()));
+    refused!(ConvertTimespecTimeToTimeKHR(i, null(), &mut { now }));
+    refused!(CreateActionSet(i, null(), null_mut()));
+    refused!(CreateAction(set, null(), null_mut()));
+    refused!(SuggestInteractionProfileBindings(i, null()));
+    refused!(AttachSessionActionSets(s, null()));
+    let mut attach: xr::SessionActionSetsAttachInfo = unsafe { std::mem::zeroed() };
+    attach.ty = xr::StructureType::SESSION_ACTION_SETS_ATTACH_INFO;
+    attach.count_action_sets = 4;
+    refused!(AttachSessionActionSets(s, &attach));
+    attach.count_action_sets = 1;
+    attach.action_sets = &set;
+    unsafe { assert_eq!(xr_call!(i, AttachSessionActionSets(s, &attach)), R::SUCCESS) };
+    refused!(GetActionStateBoolean(s, &state_info(jump), null_mut()));
+    refused!(GetCurrentInteractionProfile(s, some, null_mut()));
+    let mut asked: xr::BoundSourcesForActionEnumerateInfo = unsafe { std::mem::zeroed() };
+    asked.ty = xr::StructureType::BOUND_SOURCES_FOR_ACTION_ENUMERATE_INFO;
+    asked.action = jump;
+    refused!(EnumerateBoundSourcesForAction(s, &asked, 0, null_mut(), null_mut()));
+
+    // A chain whose last names its first.
+    let mut round = xr::BaseInStructure { ty: xr::StructureType::UNKNOWN, next: null() };
+    round.next = &round;
+    let mut create: xr::SessionCreateInfo = unsafe { std::mem::zeroed() };
+    create.ty = xr::StructureType::SESSION_CREATE_INFO;
+    create.next = &round as *const _ as *const _;
+    create.system_id = system;
+    match apart(|| unsafe { xr_call!(i, CreateSession(i, &create, &mut { s })) }) {
+        Ok(R::ERROR_GRAPHICS_DEVICE_INVALID) => {}
+        other => wrong.push(format!("xrCreateSession with a chain without an end: {other:?}")),
+    }
+
+    // More layers than may be, counted past what the game holds.
+    {
+        let running = SESSIONS.get(s.into_raw()).unwrap();
+        let mut run = running.run.lock().unwrap();
+        (run.begun, run.frame_open) = (true, true);
+    }
+    let layer = [null::<xr::CompositionLayerBaseHeader>(); 1];
+    let mut end: xr::FrameEndInfo = unsafe { std::mem::zeroed() };
+    end.ty = xr::StructureType::FRAME_END_INFO;
+    end.display_time = now;
+    end.environment_blend_mode = xr::EnvironmentBlendMode::OPAQUE;
+    end.layer_count = u32::MAX;
+    end.layers = layer.as_ptr();
+    match apart(|| unsafe { xr_call!(i, EndFrame(s, &end)) }) {
+        Ok(R::ERROR_LAYER_LIMIT_EXCEEDED) => {}
+        other => wrong.push(format!("xrEndFrame with four thousand million layers: {other:?}")),
+    }
+    end.layer_count = 1;
+    end.layers = null();
+    refused!(EndFrame(s, &end));
+
+    // A moment past what a time can say.
+    let far = libc::timespec { tv_sec: i64::MAX / 1000, tv_nsec: 0 };
+    match apart(|| unsafe { xr_call!(i, ConvertTimespecTimeToTimeKHR(i, &far, &mut { now })) }) {
+        Ok(R::ERROR_TIME_INVALID) => {}
+        other => wrong.push(format!("xrConvertTimespecTimeToTimeKHR of the year 300 million: {other:?}")),
+    }
+    // A place that is no place.
+    let mut nowhere = xr::ReferenceSpaceCreateInfo {
+        ty: xr::StructureType::REFERENCE_SPACE_CREATE_INFO,
+        next: null(),
+        reference_space_type: xr::ReferenceSpaceType::LOCAL,
+        pose_in_reference_space: posef(),
+    };
+    nowhere.pose_in_reference_space.position.x = f32::NAN;
+    match apart(|| unsafe { xr_call!(i, CreateReferenceSpace(s, &nowhere, &mut { at })) }) {
+        Ok(R::ERROR_POSE_INVALID) => {}
+        other => wrong.push(format!("xrCreateReferenceSpace at NaN: {other:?}")),
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    unsafe { assert_eq!(xr_call!(i, DestroyInstance(i)), R::SUCCESS) };
+}
