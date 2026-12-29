@@ -19,6 +19,8 @@ pub mod connection;
 pub mod key;
 pub mod pair;
 pub mod spake2;
+#[cfg(test)]
+mod stand_in;
 mod tls;
 
 pub use connection::Connection;

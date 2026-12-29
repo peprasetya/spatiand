@@ -5,13 +5,66 @@
 //! SPAKE2's password including the TLS session's exported key, which a party in the middle
 //! would not share; once paired, it is adbd that checks the computer, by its key.
 
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 
 use crate::key::AdbKey;
+
+/// How long the phone is waited for: in all, while it is paired or connected with, and then each time it
+/// is to say something.
+pub(crate) const WAITS: Duration = Duration::from_secs(20);
+
+/// A socket to the phone that is given up on in time. The system's own timeouts begin anew with each byte
+/// that comes, so whoever answers one now and then was waited for for good.
+pub(crate) struct Socket {
+    tcp: TcpStream,
+    /// When all of it is to be done, while it is bounded so.
+    until: Option<Instant>,
+}
+
+impl Socket {
+    pub(crate) fn connect(address: SocketAddr, all: Duration) -> io::Result<Socket> {
+        let until = Some(Instant::now() + all);
+        let tcp = TcpStream::connect_timeout(&address, all.min(Duration::from_secs(5)))?;
+        tcp.set_nodelay(true).ok();
+        Ok(Socket { tcp, until })
+    }
+
+    /// From now on it is only waited for as long as it says nothing ([`WAITS`]).
+    pub(crate) fn no_longer_in_all(&mut self) {
+        self.until = None;
+    }
+
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let left = self.until.map_or(WAITS, |until| until.saturating_duration_since(Instant::now()));
+        // (A wait of nothing is no timeout to the system, but one for good.)
+        if left.is_zero() { Err(io::ErrorKind::TimedOut.into()) } else { Ok(Some(left)) }
+    }
+}
+
+impl Read for Socket {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(self.left()?)?;
+        self.tcp.read(into)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.tcp.set_write_timeout(self.left()?)?;
+        self.tcp.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
 
 #[derive(Debug)]
 struct AnyPhone(Vec<SignatureScheme>);
@@ -71,8 +124,8 @@ pub(crate) fn client(key: &AdbKey) -> Result<Arc<ClientConfig>, String> {
 pub(crate) fn connect(
     key: &AdbKey,
     host: std::net::IpAddr,
-    mut socket: std::net::TcpStream,
-) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
+    mut socket: Socket,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, Socket>, String> {
     let mut tls = rustls::ClientConnection::new(client(key)?, ServerName::IpAddress(host.into()))
         .map_err(|e| format!("TLS: {e}"))?;
     while tls.is_handshaking() {

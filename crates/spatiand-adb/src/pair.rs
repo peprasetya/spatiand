@@ -9,7 +9,7 @@
 //! what was sent, and closes the connection.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use spatiand_tls::crypto::aead::{Aead, Aes128Gcm};
@@ -17,27 +17,29 @@ use spatiand_tls::crypto::hkdf::{HkdfSha256, Salt};
 
 use crate::key::AdbKey;
 use crate::spake2::{Role, Spake2};
+use crate::tls::{Socket, WAITS};
 
-const CLIENT_NAME: &[u8] = b"adb pair client\0";
-const SERVER_NAME: &[u8] = b"adb pair server\0";
-const EXPORTED_LABEL: &[u8] = b"adb-label\0";
+pub(crate) const CLIENT_NAME: &[u8] = b"adb pair client\0";
+pub(crate) const SERVER_NAME: &[u8] = b"adb pair server\0";
+pub(crate) const EXPORTED_LABEL: &[u8] = b"adb-label\0";
 const HKDF_INFO: &[u8] = b"adb pairing_auth aes-128-gcm key";
 /// A `PeerInfo`'s size: its type, then its data, zero-padded.
-const PEER_INFO_SIZE: usize = 1 << 13;
+pub(crate) const PEER_INFO_SIZE: usize = 1 << 13;
 const HEADER_VERSION: u8 = 1;
-const SPAKE2_MSG: u8 = 0;
-const PEER_INFO: u8 = 1;
+pub(crate) const SPAKE2_MSG: u8 = 0;
+pub(crate) const PEER_INFO: u8 = 1;
 const RSA_PUBLIC_KEY: u8 = 0;
 const DEVICE_GUID: u8 = 1;
 
 /// Pair `key`, listed on the phone as `name`, with the pairing service at `address` using the
 /// code Settings shows. Returns the phone's GUID.
 pub fn pair(address: SocketAddr, code: &str, key: &AdbKey, name: &str) -> Result<String, String> {
-    let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))
-        .map_err(|e| format!("could not reach the pairing service at {address}: {e}"))?;
-    socket.set_read_timeout(Some(Duration::from_secs(20))).ok();
-    socket.set_write_timeout(Some(Duration::from_secs(20))).ok();
-    socket.set_nodelay(true).ok();
+    pair_within(address, code, key, name, WAITS)
+}
+
+/// [`pair`], done in the time given it or not at all.
+pub(crate) fn pair_within(address: SocketAddr, code: &str, key: &AdbKey, name: &str, all: Duration) -> Result<String, String> {
+    let socket = Socket::connect(address, all).map_err(|e| format!("could not reach the pairing service at {address}: {e}"))?;
     let mut tls = crate::tls::connect(key, address.ip(), socket)?;
 
     let mut exported = [0u8; 64];
@@ -72,14 +74,14 @@ pub fn pair(address: SocketAddr, code: &str, key: &AdbKey, name: &str) -> Result
 }
 
 /// A packet: its header (version, type, payload's length big-endian), then the payload.
-fn send(tls: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), String> {
+pub(crate) fn send(tls: &mut impl Write, kind: u8, payload: &[u8]) -> Result<(), String> {
     let mut packet = vec![HEADER_VERSION, kind];
     packet.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     packet.extend_from_slice(payload);
     tls.write_all(&packet).and_then(|_| tls.flush()).map_err(|e| format!("could not send: {e}"))
 }
 
-fn receive(tls: &mut impl Read, kind: u8) -> Result<Vec<u8>, String> {
+pub(crate) fn receive(tls: &mut impl Read, kind: u8) -> Result<Vec<u8>, String> {
     let mut header = [0u8; 6];
     tls.read_exact(&mut header).map_err(|e| format!("the phone closed the pairing ({e})"))?;
     let length = u32::from_be_bytes(header[2..6].try_into().unwrap()) as usize;
@@ -93,14 +95,14 @@ fn receive(tls: &mut impl Read, kind: u8) -> Result<Vec<u8>, String> {
 
 /// adb's `Aes128Gcm`: the key from HKDF-SHA256 over SPAKE2's (no salt), and each direction's
 /// nonce a counter from 0, little-endian, in the first eight of its twelve bytes.
-struct Cipher {
+pub(crate) struct Cipher {
     key: Aes128Gcm,
     sealed: u64,
     opened: u64,
 }
 
 impl Cipher {
-    fn new(shared: &[u8]) -> Cipher {
+    pub(crate) fn new(shared: &[u8]) -> Cipher {
         let key = HkdfSha256::derive(shared, Salt::None, HKDF_INFO);
         Cipher { key: Aes128Gcm::new(&key), sealed: 0, opened: 0 }
     }
@@ -111,13 +113,13 @@ impl Cipher {
         bytes
     }
 
-    fn seal(&mut self, plain: Vec<u8>) -> Vec<u8> {
+    pub(crate) fn seal(&mut self, plain: Vec<u8>) -> Vec<u8> {
         let nonce = Cipher::nonce(self.sealed);
         self.sealed += 1;
         self.key.seal(&nonce, &plain, &[])
     }
 
-    fn open(&mut self, sealed: Vec<u8>) -> Option<Vec<u8>> {
+    pub(crate) fn open(&mut self, sealed: Vec<u8>) -> Option<Vec<u8>> {
         let nonce = Cipher::nonce(self.opened);
         self.opened += 1;
         self.key.open(&nonce, &sealed, &[])
