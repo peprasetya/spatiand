@@ -251,17 +251,22 @@ impl AiSettings {
     /// the defaults -- so that a change is not saved over it with the rest lost (half a file, as
     /// a synchronisation is under way).
     pub fn read(folder: &Path) -> Result<AiSettings, String> {
+        Ok(Self::read_there(folder)?.unwrap_or_else(|| Self::carry_over(folder)))
+    }
+
+    /// What the file in `folder` says; `None` while there is none.
+    fn read_there(folder: &Path) -> Result<Option<AiSettings>, String> {
         let path = folder.join(FILE);
         match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} is not readable ({e}): left as it is", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::carry_over(folder)),
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{} is not readable ({e}): left as it is", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
 
     /// Kept in `folder`, whole, through a temporary: a machine synchronising never reads half.
     pub fn save(&self, folder: &Path) -> Result<(), String> {
-        self.write(folder, None)
+        self.write(folder, None, true).map(|_| ())
     }
 
     /// What an older build kept, in these settings' shape: `voice.json`'s fields as they were,
@@ -323,19 +328,27 @@ impl AiSettings {
         let settings = Self::from_older(voice.as_ref().map(|(v, _)| v), assistant.as_ref().map(|(a, _)| a));
         if readable && (voice.is_some() || assistant.is_some()) {
             let when = [&voice, &assistant].into_iter().flatten().filter_map(|(_, at)| *at).max();
-            let _ = settings.write(folder, when);
+            // One that has come meanwhile -- another machine's, synchronised, or another program's
+            // of this one -- is the newer: it is left as it is, and is the settings.
+            if settings.write(folder, when, false) == Ok(false) {
+                return Self::read_there(folder).ok().flatten().unwrap_or(settings);
+            }
         }
         settings
     }
 
-    /// Written whole, through a temporary of this process's own, **the buddy's alone** (0600:
-    /// their words are in it), dated `when` if given.
-    fn write(&self, folder: &Path, when: Option<SystemTime>) -> Result<(), String> {
+    /// Written whole, through a temporary of this one writing's own (two threads of a program read
+    /// a folder first at once, and shared one), **the buddy's alone** (0600: their words are in
+    /// it), dated `when` if given; `over` one that is there, or else only where none is. Whether it
+    /// was written.
+    fn write(&self, folder: &Path, when: Option<SystemTime>, over: bool) -> Result<bool, String> {
         use std::io::Write;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static WRITING: AtomicU32 = AtomicU32::new(0);
         let path = folder.join(FILE);
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         // A dot first: the synchronisation never sends a name that begins with one.
-        let partial = folder.join(format!(".{FILE}.{}.part", std::process::id()));
+        let partial = folder.join(format!(".{FILE}.{}-{}.part", std::process::id(), WRITING.fetch_add(1, Ordering::Relaxed)));
         let written = (|| {
             std::fs::create_dir_all(folder)?;
             let mut options = std::fs::OpenOptions::new();
@@ -350,12 +363,22 @@ impl AiSettings {
                 file.set_modified(when)?;
             }
             drop(file);
-            std::fs::rename(&partial, &path)
+            if !over {
+                // A second name for it, which is given only where there is none; where a file may
+                // have no second name (Android's), a look just before.
+                match std::fs::hard_link(&partial, &path) {
+                    Ok(()) => return Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+                    Err(_) if path.exists() => return Ok(false),
+                    Err(_) => {}
+                }
+            }
+            std::fs::rename(&partial, &path).map(|()| true)
         })();
-        if written.is_err() {
+        if !over || written.is_err() {
             let _ = std::fs::remove_file(&partial);
         }
-        written.map_err(|e| format!("{}: {e}", path.display()))
+        written.map_err(|e: std::io::Error| format!("{}: {e}", path.display()))
     }
 }
 
@@ -449,6 +472,32 @@ mod tests {
         // Changed later in an older build: not carried again.
         std::fs::write(dir.join(OLDER_ASSISTANT), r#"{"model": "something-else"}"#).unwrap();
         assert_eq!(AiSettings::load(&dir).models.everyday, "gemma4:e4b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An `ai.json` that comes between the look for one and the carrying over -- another machine's,
+    /// synchronised -- is the newer, and stays; and threads that read a folder first at once each
+    /// have the settings, never half of them.
+    #[test]
+    fn what_is_carried_over_goes_over_nothing_that_came_meanwhile() {
+        let dir = folder("meanwhile");
+        older_files(&dir);
+        let mut theirs = AiSettings::default();
+        theirs.hemera = "http://changed-on-another:12434".into();
+        theirs.save(&dir).unwrap();
+        assert_eq!(AiSettings::carry_over(&dir), theirs);
+        assert_eq!(AiSettings::read(&dir).unwrap(), theirs);
+        for _ in 0..200 {
+            std::fs::remove_file(dir.join(FILE)).unwrap();
+            std::thread::scope(|s| {
+                let all: Vec<_> = (0..4).map(|_| s.spawn(|| AiSettings::read(&dir))).collect();
+                for one in all {
+                    assert_eq!(one.join().unwrap().unwrap().hemera, "http://hemera.example:9000");
+                }
+            });
+        }
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| n.starts_with('.')).collect();
+        assert!(names.is_empty(), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
