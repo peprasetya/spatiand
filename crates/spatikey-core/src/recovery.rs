@@ -13,7 +13,10 @@
 //! **Version 1** had Argon2id's key wrap the vault key itself: nothing but the code can make such
 //! a wrap for another vault key. Still read; never written any more.
 
-use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
+use bssl_crypto::aead::{Aead, Chacha20Poly1305};
+use bssl_crypto::digest::Sha256;
+use bssl_crypto::ec::P256;
+use bssl_crypto::ecdh;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -128,7 +131,7 @@ pub fn wrap_to_code(key: &VaultKey, code: &str, vault_id: &str, generation: &str
     let mut salt = [0u8; 16];
     fill_random(&mut salt);
     let secret = code_key(&code, &salt, cost)?;
-    let public = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&secret.public_key(), false).as_bytes().to_vec();
+    let public = secret.to_x962_uncompressed().as_ref().to_vec();
     let wrapped = crate::holders::wrap_as(key, &public, aad2(vault_id).as_bytes())?;
     let (m, t, p) = cost;
     Ok(RecoveryRecord {
@@ -164,13 +167,9 @@ pub fn wrap_with(key: &VaultKey, code: &str, vault_id: &str, cost: (u32, u32, u3
     let mut salt = [0u8; 16];
     fill_random(&mut salt);
     let wrapping = sealer(&code, &salt, cost)?;
-    let mut nonce = [0u8; NONCE_LEN];
+    let mut nonce = [0u8; 12];
     fill_random(&mut nonce);
-    let mut sealed = Zeroizing::new(Vec::with_capacity(32 + CHACHA20_POLY1305.tag_len()));
-    sealed.extend_from_slice(key.bytes());
-    wrapping
-        .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad(vault_id).as_bytes()), &mut *sealed)
-        .map_err(|_| "could not wrap the vault key".to_string())?;
+    let sealed = wrapping.seal(&nonce, key.bytes(), aad(vault_id).as_bytes());
     let (m, t, p) = cost;
     Ok(RecoveryRecord {
         v: 1,
@@ -199,7 +198,7 @@ pub fn unwrap(record: &RecoveryRecord, code: &str, vault_id: &str) -> Result<Vau
     let salt = b64::decode(&record.salt)?;
     if record.v == 2 {
         let secret = code_key(&code, &salt, (record.m, record.t, record.p))?;
-        let public = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(&secret.public_key(), false).as_bytes().to_vec();
+        let public = secret.to_x962_uncompressed().as_ref().to_vec();
         // The code makes the key the record names, or it is another code (or another record's salt).
         if b64::decode(&record.public)? != public {
             return Err(WRONG_CODE.into());
@@ -208,20 +207,18 @@ pub fn unwrap(record: &RecoveryRecord, code: &str, vault_id: &str) -> Result<Vau
         if wrapped.len() != crate::holders::WRAPPED_LEN {
             return Err("the recovery record's wrap is not a wrap".into());
         }
-        let ephemeral = p256::PublicKey::from_sec1_bytes(&wrapped[..crate::holders::PUBLIC_LEN])
-            .map_err(|_| "the recovery record's wrap is not a wrap".to_string())?;
-        let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), ephemeral.as_affine());
-        return crate::holders::open_with_shared_as(shared.raw_secret_bytes(), &public, &wrapped, aad2(vault_id).as_bytes())
+        let ephemeral = ecdh::PublicKey::from_x962_uncompressed(&wrapped[..crate::holders::PUBLIC_LEN])
+            .ok_or("the recovery record's wrap is not a wrap")?;
+        let shared = Zeroizing::new(secret.compute_shared_key(&ephemeral));
+        return crate::holders::open_with_shared_as(&shared, &public, &wrapped, aad2(vault_id).as_bytes())
             .map_err(|_| WRONG_CODE.to_string());
     }
     let nonce = b64::decode(&record.n)?;
-    let mut sealed = Zeroizing::new(b64::decode(&record.c)?);
+    let sealed = b64::decode(&record.c)?;
     let wrapping = sealer(&code, &salt, (record.m, record.t, record.p))?;
-    let nonce = Nonce::try_assume_unique_for_key(&nonce).map_err(|_| "a nonce of the wrong length".to_string())?;
-    let key = wrapping
-        .open_in_place(nonce, Aad::from(aad(vault_id).as_bytes()), &mut sealed[..])
-        .map_err(|_| WRONG_CODE.to_string())?;
-    VaultKey::from_bytes(key)
+    let nonce = nonce[..].try_into().map_err(|_| "a nonce of the wrong length".to_string())?;
+    let key = Zeroizing::new(wrapping.open(nonce, &sealed, aad(vault_id).as_bytes()).ok_or(WRONG_CODE)?);
+    VaultKey::from_bytes(&key)
 }
 
 /// The associated data: the code's key unwraps this vault's key and no other's.
@@ -259,15 +256,15 @@ pub(crate) fn random_key() -> p256::SecretKey {
     }
 }
 
-fn code_key(code: &str, salt: &[u8], cost: (u32, u32, u32)) -> Result<p256::SecretKey, String> {
+fn code_key(code: &str, salt: &[u8], cost: (u32, u32, u32)) -> Result<ecdh::PrivateKey<P256>, String> {
     let seed = stretched(code, salt, cost)?;
     for count in 0u8..=255 {
         let mut text = Zeroizing::new(Vec::with_capacity(64));
         text.extend_from_slice(b"spatikey recovery key v2");
         text.push(count);
         text.extend_from_slice(&seed[..]);
-        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &text);
-        if let Ok(secret) = p256::SecretKey::from_slice(digest.as_ref()) {
+        let digest = Zeroizing::new(Sha256::hash(&text));
+        if let Some(secret) = ecdh::PrivateKey::from_big_endian(&digest[..]) {
             return Ok(secret);
         }
     }
@@ -275,10 +272,9 @@ fn code_key(code: &str, salt: &[u8], cost: (u32, u32, u32)) -> Result<p256::Secr
 }
 
 /// (Version 1) Argon2id of the canonical code, as a ChaCha20-Poly1305 key.
-fn sealer(code: &str, salt: &[u8], cost: (u32, u32, u32)) -> Result<LessSafeKey, String> {
+fn sealer(code: &str, salt: &[u8], cost: (u32, u32, u32)) -> Result<Chacha20Poly1305, String> {
     let key = stretched(code, salt, cost)?;
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key[..]).map_err(|_| "the code's key is not a key".to_string())?;
-    Ok(LessSafeKey::new(unbound))
+    Ok(Chacha20Poly1305::new(&key))
 }
 
 #[cfg(test)]

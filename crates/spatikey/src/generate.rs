@@ -6,7 +6,6 @@
 //! symbols printed on its keys -- but not the space, which some sites trim off. At least one of
 //! each kind is in it, since many sites still insist on that.
 
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
 
 /// Every character the room's US keyboard types but the space: every printable ASCII
@@ -20,14 +19,17 @@ pub const TYPEABLE: &str = concat!(
 
 pub const LENGTH: usize = 20;
 
-/// A new password of [`LENGTH`] characters. Fails only if the system will not give random
-/// numbers.
+/// A new password of [`LENGTH`] characters. (A system that gives no random numbers ends the program:
+/// BoringSSL carries on with no others.)
 pub fn password() -> Result<Zeroizing<String>, String> {
-    let random = SystemRandom::new();
     // A draw missing a kind of character is drawn again (about one in nine are), which keeps
     // every password that has all four kinds as likely as every other.
     for _ in 0..64 {
-        let drawn = draw(LENGTH, |bytes| random.fill(bytes).is_ok()).ok_or("the system gave no random numbers")?;
+        let drawn = draw(LENGTH, |bytes| {
+            bssl_crypto::rand_bytes(bytes);
+            true
+        })
+        .ok_or("the system gave no random numbers")?;
         if every_kind(&drawn) {
             return Ok(drawn);
         }

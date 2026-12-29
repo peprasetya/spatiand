@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Whether this tree's programs still understand those of before, and are understood by them, in what
 is computed by the TLS and crypto library: a device not yet updated reaches a host that is, and the other
-way round.
+way round, and what one has sealed the other opens.
 
     tools/old-and-new.py build          both trees' ends, and a stand-in for a phone's adbd
-    tools/old-and-new.py run [case]...  the cases (stream, identity, adb), or those named
+    tools/old-and-new.py run [case]...  the cases (stream, identity, vault, spatikey, adb), or those named
 
 "Before" is OLD, the last commit on aws-lc (2026-12-29); OLD=<commit> names another. Its tree is written
 out of git and built beside this one, with this tree's examples put in it -- tls-ends (spatiand-stream), adb-ends
-(spatiand-adb): what each does is in its head, and they use only what
+(spatiand-adb), spatikey-ends (spatikey-core): what each does is in its head, and they use only what
 both trees have. The two builds are kept in the scratch folder (WORK, else tools/scratch_dir.py's), where a
 second `build` finds the old one done. Rigs start `run` with no network but loopback; it needs none, and
-nothing in it leaves this machine's loopback. No real identity or phone is met: all is made up in a
+nothing in it leaves this machine's loopback. No real vault, identity or phone is met: all is made up in a
 folder of the run's own.
 """
 import glob
@@ -30,7 +30,7 @@ OLD = os.environ.get("OLD", "16711136e7fa4a67")
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.environ.get("WORK") or scratch("old-and-new")
 TREE, BIN = os.path.join(WORK, "old-tree"), os.path.join(WORK, "bin")
-ENDS = {"tls-ends": "spatiand-stream", "adb-ends": "spatiand-adb"}
+ENDS = {"tls-ends": "spatiand-stream", "adb-ends": "spatiand-adb", "spatikey-ends": "spatikey-core"}
 CODE = "482915"
 failed = []
 
@@ -171,6 +171,40 @@ def identity(work):
         linked(folder, user, user, f"identity, made by {maker}, used by {user}", "1", "100")
 
 
+def signature_holds(folder):
+    """The passkey's, by the system's OpenSSL."""
+    ended("openssl", "pkey", "-pubin", "-inform", "DER", "-in", f"{folder}/passkey.der", "-out", f"{folder}/passkey.pem")
+    return ended("openssl", "dgst", "-sha256", "-verify", f"{folder}/passkey.pem", "-signature", f"{folder}/signature", f"{folder}/signed")
+
+
+def vault(work):
+    for maker, other in PAIRS:
+        folder = f"{work}/{maker}-{other}"
+        os.makedirs(folder)
+        steps = [(maker, "make", "is made by"), (other, "read", "is read by"), (other, "again", "is written to by"), (maker, "read", "and read again by"), (maker, "again", "and written to by"), (other, "read", "and read by")]
+        for which, step, words in steps:
+            good, said = ended(program(f"spatikey-ends-{which}"), step, folder)
+            if not check(f"vault: {words} {which}" + (f" (made by {maker})" if step != "make" else ""), good, said):
+                break
+            if step == "read":
+                good, said = signature_holds(folder)
+                check(f"vault: OpenSSL takes the passkey's signature by {which}", good, said)
+
+
+def spatikey(work):
+    for holder, device in PAIRS:
+        folder = f"{work}/{holder}-{device}"
+        os.makedirs(folder)
+        serving = Running("serving ", program(f"spatikey-ends-{holder}"), "serve", folder)
+        try:
+            at = re.search(r"serving (\S+) (\d+)", serving.said())
+            good, said = ended(program(f"spatikey-ends-{device}"), "ask", folder, at[1], at[2]) if at else (False, serving.said())
+            shown = re.search(r"paired by (\d+ \d+)", said)
+            check(f"spatikey: a device of {device} pairs with a holder of {holder} and is answered", good and shown and f"shows {shown[1]}" in serving.said(), said + serving.said())
+        finally:
+            serving.end()
+
+
 def adb(work):
     key = os.path.join(HERE, "crates/spatiand-adb/tests/data/test-adbkey.pem")
     for which, code in (("old", CODE), ("new", CODE), ("new", "111111")):
@@ -189,7 +223,7 @@ def adb(work):
 def run(named):
     ours = boringssl()
     os.environ["LD_LIBRARY_PATH"] = ":".join(filter(None, [f"{ours}/lib", os.environ.get("LD_LIBRARY_PATH")]))
-    cases = [stream, identity, adb]
+    cases = [stream, identity, vault, spatikey, adb]
     if unknown := set(named) - {c.__name__ for c in cases}:
         sys.exit(f"no such case: {', '.join(sorted(unknown))}")
     for end in glob.glob(f"{BIN}/*-new") + glob.glob(f"{BIN}/*-old"):

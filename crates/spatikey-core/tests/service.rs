@@ -1173,7 +1173,8 @@ fn verify_es256(public_key: &str, authenticator_data: &str, client_data_hash: &[
     let point = &spki[spki.len() - 65..];
     let mut signed = b64::decode_url(authenticator_data).unwrap();
     signed.extend_from_slice(client_data_hash);
-    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1, point)
+    bssl_crypto::ecdsa::PublicKey::<bssl_crypto::ec::P256>::from_x962_uncompressed(point)
+        .unwrap()
         .verify(&signed, &b64::decode_url(signature).unwrap())
         .is_ok()
 }
@@ -1451,7 +1452,7 @@ fn two_factor_codes_in_a_session_and_alone() {
 fn random_key() -> p256::SecretKey {
     loop {
         let mut bytes = [0u8; 32];
-        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut bytes).expect("random bytes");
+        bssl_crypto::rand_bytes(&mut bytes);
         if let Ok(secret) = p256::SecretKey::from_slice(&bytes) {
             return secret;
         }

@@ -33,8 +33,6 @@ for program in "$@"; do
     # Without it nothing below could be told from a good program.
     [ -n "$asked" ] || { echo "$program: what it loads could not be read" >&2; bad=1; continue; }
     signs='aws-lc-sys-[0-9.]*/ /aws-lc/crypto/ /ring-0[0-9.]*/ crypto/fipsmodule/'
-    # SpatiKey's own cryptography is aws-lc's still, in whatever has it in.
-    case ${program##*/} in spatiand|Spatiand|spatikey|spatikey-host|libspatiand.so|libspatikey.so) signs='/ring-0[0-9.]*/' ;; esac
     for sign in $signs; do
         if grep -aqE "$sign" "$program"; then
             echo "$program has a crypto library built in ($sign)" >&2; bad=1

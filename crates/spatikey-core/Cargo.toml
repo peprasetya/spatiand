@@ -10,9 +10,10 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
-# All the cryptography but one: AEAD, HKDF, HMAC, SHA, P-256 ECDSA, random numbers. Already in
-# every build through rustls, on the Mac, Linux and Android alike.
-aws-lc-rs = "1"
+# All the cryptography but one: AEAD, HKDF, HMAC, SHA, P-256, random numbers. The one shared BoringSSL's,
+# on the Mac, Linux and Android alike.
+bssl-crypto.workspace = true
+bssl-sys.workspace = true
 # The recovery code's key derivation.
 argon2 = { version = "0.6", default-features = false, features = ["alloc"], optional = true }
 base64 = "0.23"
@@ -30,19 +31,15 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
 spatiand-tls = { path = "../spatiand-tls", features = ["quic"], optional = true }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "io-util", "sync", "macros"], optional = true }
-# The recovery code's own P-256 key: made from the code again and again, and aws-lc-rs (as ring before it) makes and uses
-# only ephemeral ECDH keys. What the vault key is wrapped to, so that a new vault key (a holder
-# removed) is wrapped to the same code without the code. Pure Rust, the same on all three.
-p256 = { version = "0.14", default-features = false, features = ["ecdh", "std"], optional = true }
 
 [features]
 default = ["service"]
 # The service itself (the vault, its keys, the Mac's and the devices' network); without it, only
 # what asking the service needs.
-service = ["dep:argon2", "dep:spatiand-stream", "dep:quinn", "dep:rustls", "dep:tokio", "dep:p256", "dep:spatiand-tls"]
+service = ["dep:argon2", "dep:spatiand-stream", "dep:quinn", "dep:rustls", "dep:tokio", "dep:spatiand-tls"]
 
 [dev-dependencies]
 env_logger.workspace = true
-# A holder's private key in software, for the tests: aws-lc-rs (as ring) makes and uses only ephemeral ECDH
-# keys, and a holder's key (the Secure Enclave's, Android Keystore's) is used again and again.
+# A holder's private key in software, for the tests: another library than the one tested, as the
+# Secure Enclave and Android's Keystore are.
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }

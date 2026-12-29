@@ -1,0 +1,12 @@
+{
+  "v": 2,
+  "kdf": "argon2id",
+  "m": 8,
+  "t": 1,
+  "p": 1,
+  "salt": "CNeETmjGzfE9i0cOLjZLDw==",
+  "made": 1798517217451,
+  "public": "BC2c6ZrbVw8O4YBg2uWMxrx3UTY/bnjYhnPXfdGM4KwWIy282as/4QzS5z7YPP6sgKe2o1FUalnUtg3ct4VimCU=",
+  "wrapped": "BGxLPqMUBSq7P6o8ZmpjBaLdKvk9zpEfgqylG/Zf3+XpVlDClbng38XVQgaDli3NU7Fr7wYuHt87UAYIcT99YAS00UHOaxcRUdyNenul4Dfaj0/4erZ3+pD7Vupv3o0L93wcDq/Yw0wDYVj3zWgyXN6l1q/BFMPosSCDjZQ=",
+  "key": "56a351dbee846bd1"
+}

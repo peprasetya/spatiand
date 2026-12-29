@@ -11,10 +11,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
-use aws_lc_rs::hkdf;
-use aws_lc_rs::hmac;
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use bssl_crypto::aead::{Aead, Chacha20Poly1305};
+use bssl_crypto::hkdf::{HkdfSha256, Salt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -460,7 +458,7 @@ impl Vault {
     pub fn keep_unseen_code(&self, key: &VaultKey, code: &str) -> Result<(), String> {
         let ring = self.ring(key)?;
         let keys = ring.head();
-        let mut plain = Zeroizing::new(Vec::with_capacity(code.len() + CHACHA20_POLY1305.tag_len()));
+        let mut plain = Zeroizing::new(Vec::with_capacity(code.len() + TAG_LEN));
         plain.extend_from_slice(code.as_bytes());
         let nonce = keys.seal(&unseen_aad(self.id()), &mut plain)?;
         let file = Unseen { v: 1, k: keys.id.clone(), n: b64::encode(&nonce), c: b64::encode(&plain) };
@@ -574,42 +572,41 @@ fn read_header(shared: &Path) -> Result<Header, String> {
     Ok(header)
 }
 
+/// ChaCha20-Poly1305's tag, and its nonce.
+const TAG_LEN: usize = 16;
+const NONCE_LEN: usize = 12;
+
 /// One vault key's entry key, ready to seal and open with, the vault it is for, which of the
 /// vault's keys it is (empty: the first), and the key its seals are made with.
 pub(crate) struct Keys {
-    aead: LessSafeKey,
+    aead: Chacha20Poly1305,
     vault: String,
     id: String,
-    seals: hmac::Key,
+    seals: Zeroizing<[u8; 32]>,
 }
 
 impl Keys {
     fn new(vault: &str, id: &str, key: &VaultKey) -> Result<Keys, String> {
         let bytes = entry_key(vault, key)?;
-        let unbound = UnboundKey::new(&CHACHA20_POLY1305, &bytes[..]).map_err(|_| "the entry key is not a key")?;
-        let seals = hkdf::Salt::new(hkdf::HKDF_SHA256, vault.as_bytes())
-            .extract(key.bytes())
-            .expand(&[SEAL_INFO], hmac::HMAC_SHA256)
-            .map(hmac::Key::from)
-            .map_err(|_| "could not derive the sealing key".to_string())?;
-        Ok(Keys { aead: LessSafeKey::new(unbound), vault: vault.to_string(), id: id.to_string(), seals })
+        let seals = Zeroizing::new(HkdfSha256::derive(key.bytes(), Salt::NonEmpty(vault.as_bytes()), SEAL_INFO));
+        Ok(Keys { aead: Chacha20Poly1305::new(&bytes), vault: vault.to_string(), id: id.to_string(), seals })
     }
 
     /// Seal `in_out` in place (the tag is appended) under a fresh random nonce, returned.
     fn seal(&self, aad: &str, in_out: &mut Vec<u8>) -> Result<[u8; NONCE_LEN], String> {
         let mut nonce = [0u8; NONCE_LEN];
         fill_random(&mut nonce);
-        self.aead
-            .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad.as_bytes()), in_out)
-            .map_err(|_| "could not seal".to_string())?;
+        let tag = self.aead.seal_in_place(&nonce, in_out, aad.as_bytes());
+        in_out.extend_from_slice(&tag);
         Ok(nonce)
     }
 
     fn open<'a>(&self, aad: &str, nonce: &[u8], sealed: &'a mut [u8]) -> Result<&'a mut [u8], String> {
-        let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| "a nonce of the wrong length".to_string())?;
-        self.aead
-            .open_in_place(nonce, Aad::from(aad.as_bytes()), sealed)
-            .map_err(|_| "it does not open with this key (altered, moved, or another vault's)".to_string())
+        let nonce = nonce.try_into().map_err(|_| "a nonce of the wrong length".to_string())?;
+        let wrong = || "it does not open with this key (altered, moved, or another vault's)".to_string();
+        let (text, tag) = sealed.split_last_chunk_mut::<16>().ok_or_else(wrong)?;
+        self.aead.open_in_place(nonce, text, tag, aad.as_bytes()).map_err(|_| wrong())?;
+        Ok(text)
     }
 
     /// The header's check, or a change of keys': base64 of nonce ‖ ciphertext ‖ tag.
@@ -625,12 +622,7 @@ impl Keys {
 /// HKDF-SHA256 with the vault id as salt, the vault key as input and `spatikey entries v1` as
 /// info: the key every entry of this vault is sealed under.
 fn entry_key(vault: &str, key: &VaultKey) -> Result<Zeroizing<[u8; 32]>, String> {
-    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, vault.as_bytes()).extract(key.bytes());
-    let mut out = Zeroizing::new([0u8; 32]);
-    prk.expand(&[ENTRY_INFO], &CHACHA20_POLY1305)
-        .and_then(|okm| okm.fill(&mut out[..]))
-        .map_err(|_| "could not derive the entry key".to_string())?;
-    Ok(out)
+    Ok(Zeroizing::new(HkdfSha256::derive(key.bytes(), Salt::NonEmpty(vault.as_bytes()), ENTRY_INFO)))
 }
 
 /// An entry's associated data: its vault and its own id, so that a file moved to another name
@@ -689,7 +681,7 @@ fn seal_entry(keys: &Keys, entry: &Entry) -> Result<Vec<u8>, String> {
     let pad = " ".repeat(padded - count.0);
     // Room for the tag from the start, so that sealing in place never leaves a copy of the
     // plaintext behind in a buffer given back to the allocator.
-    let mut plain = Zeroizing::new(Vec::with_capacity(padded + CHACHA20_POLY1305.tag_len()));
+    let mut plain = Zeroizing::new(Vec::with_capacity(padded + TAG_LEN));
     serde_json::to_writer(&mut *plain, &Plain { entry, pad: &pad }).map_err(|_| "could not write the entry".to_string())?;
     if plain.len() != padded {
         return Err("the entry did not come out at the length it was padded to".into());
@@ -733,9 +725,9 @@ fn is_hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Fill `out` from the system's randomness. There is no carrying on without it.
+/// Fill `out` from the system's randomness. There is no carrying on without it: BoringSSL ends the program.
 pub(crate) fn fill_random(out: &mut [u8]) {
-    SystemRandom::new().fill(out).expect("the system's random numbers");
+    bssl_crypto::rand_bytes(out);
 }
 
 /// `bytes` random bytes, as lowercase hex.
@@ -865,13 +857,13 @@ mod tests {
     #[test]
     fn the_entry_key_is_hkdf_sha256_as_documented() {
         // HKDF by hand (RFC 5869) with HMAC-SHA256: PRK = HMAC(salt, IKM), T(1) = HMAC(PRK, info ‖ 1).
-        use aws_lc_rs::hmac;
+        use bssl_crypto::hmac::HmacSha256;
         let key = VaultKey::from_bytes(&[7u8; 32]).unwrap();
-        let prk = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, b"0123456789abcdef"), key.bytes());
+        let prk = HmacSha256::mac(b"0123456789abcdef", key.bytes());
         let mut block = ENTRY_INFO.to_vec();
         block.push(1);
-        let okm = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, prk.as_ref()), &block);
-        assert_eq!(&entry_key("0123456789abcdef", &key).unwrap()[..], okm.as_ref());
+        let okm = HmacSha256::mac(&prk, &block);
+        assert_eq!(&entry_key("0123456789abcdef", &key).unwrap()[..], &okm[..]);
         assert_ne!(entry_key("0123456789abcdee", &key).unwrap(), entry_key("0123456789abcdef", &key).unwrap());
     }
 

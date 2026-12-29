@@ -27,6 +27,6 @@ serde_json.workspace = true
 log.workspace = true
 env_logger.workspace = true
 libc = "0.2"
-# Random numbers for a new password, from the system; already in every build through rustls.
-aws-lc-rs = "1"
+# Random numbers for a new password, from the system.
+bssl-crypto.workspace = true
 zeroize = "1"

@@ -143,8 +143,10 @@ only moves forward (the previous time plus a millisecond if the clock says other
   knowing the code. Before (**version 1**, still read, never written) the 32 bytes were a
   ChaCha20-Poly1305 key wrapping VK itself (associated data `spatikey recovery v1/<vault id>`),
   which only the code can do again for another VK. Reading a code accepts small letters, spaces,
-  and O/I/L for 0/1/1, as Crockford's alphabet intends. `p256` (pure Rust) does the code's ECDH:
-  ring uses only ephemeral ECDH keys.
+  and O/I/L for 0/1/1, as Crockford's alphabet intends. All the cryptography but Argon2 is the one
+  BoringSSL that every program shares (since 2026-12-29; aws-lc before, and `p256` for the code's
+  ECDH). Nothing kept has another form for it: a vault of before is in the tests
+  (`tests/before_boringssl.rs`), and `tools/old-and-new.py` has each read and write the other's.
 
 **An entry**, once decrypted (the padding is a `pad` field beside it):
 
@@ -655,7 +657,7 @@ the Chrome and Firefox extensions (`extensions/spatikey`, `tools/spatikey-browse
 | Checked | How |
 |---|---|
 | The library | 91 tests, the cross-module ones included (`cargo test -p spatikey-core -- --include-ignored --skip a_real_broadcast --skip a_kept_connection`) |
-| WebAuthn's output | signatures verified with ring and OpenSSL; the attestation object read back |
+| WebAuthn's output | signatures verified with BoringSSL and OpenSSL; the attestation object read back |
 | Same network only | a real broadcast on this Mac's Wi-Fi (en0) answered and paired in one process; utun7 never counted as a LAN |
 | The Mac's Secure Enclave key | made with `.biometryCurrentSet` and restored, with no prompt; the wrap format against a software key |
 | The service in Spatiand.app | starts at launch, its socket answers `status` (no vault yet, Touch ID can set one up) |

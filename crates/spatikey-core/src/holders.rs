@@ -15,10 +15,11 @@
 //! which never leaves its Secure Enclave or Keystore: that is the platform's half
 //! (`SpatiKeyGuard.swift`, `KeyGuard.java`), and it is what asks for the finger.
 
-use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
-use aws_lc_rs::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, ECDH_P256};
-use aws_lc_rs::hkdf;
-use aws_lc_rs::rand::SystemRandom;
+use bssl_crypto::aead::{Aead, Aes256Gcm};
+use bssl_crypto::digest::Sha256;
+use bssl_crypto::ec::P256;
+use bssl_crypto::ecdh;
+use bssl_crypto::hkdf::{HkdfSha256, Salt};
 use serde::{Deserialize, Serialize};
 
 use crate::vault::{fill_random, VaultKey};
@@ -34,6 +35,7 @@ const SALT: &[u8] = b"spatikey";
 const AAD: &[u8] = b"spatikey touch-id v1";
 /// An uncompressed P-256 point, X9.63.
 pub const PUBLIC_LEN: usize = 65;
+const NONCE_LEN: usize = 12;
 /// Ephemeral public (65) ‖ nonce (12) ‖ vault key (32) ‖ tag (16).
 pub const WRAPPED_LEN: usize = PUBLIC_LEN + NONCE_LEN + 32 + 16;
 
@@ -92,21 +94,14 @@ pub(crate) fn wrap_as(key: &VaultKey, public: &[u8], aad: &[u8]) -> Result<Vec<u
     if public.len() != PUBLIC_LEN || public[0] != 4 {
         return Err("a holder's key is an uncompressed P-256 point".into());
     }
-    let rng = SystemRandom::new();
-    let ephemeral = EphemeralPrivateKey::generate(&ECDH_P256, &rng).map_err(|_| "could not make an ephemeral key")?;
-    let ephemeral_public = ephemeral.compute_public_key().map_err(|_| "could not make an ephemeral key")?;
-    let ephemeral_public = ephemeral_public.as_ref().to_vec();
-    // (aws-lc-rs takes what to say of a point that is not one, and the key's own error is the same kind.)
-    let sealing = agreement::agree_ephemeral(ephemeral, &UnparsedPublicKey::new(&ECDH_P256, public), "that is not a point on P-256".to_string(), |shared| {
-        sealing_key(shared, &ephemeral_public, public)
-    })?;
+    let theirs = ecdh::PublicKey::<P256>::from_x962_uncompressed(public).ok_or("that is not a point on P-256")?;
+    let ephemeral = ecdh::PrivateKey::<P256>::generate();
+    let ephemeral_public = ephemeral.to_x962_uncompressed().as_ref().to_vec();
+    let shared = zeroize::Zeroizing::new(ephemeral.compute_shared_key(&theirs));
+    let sealing = sealing_key(&shared, &ephemeral_public, public);
     let mut nonce = [0u8; NONCE_LEN];
     fill_random(&mut nonce);
-    let mut sealed = zeroize::Zeroizing::new(Vec::with_capacity(32 + 16));
-    sealed.extend_from_slice(key.bytes());
-    sealing
-        .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut *sealed)
-        .map_err(|_| "could not seal the vault key".to_string())?;
+    let sealed = sealing.seal(&nonce, key.bytes(), aad);
     let mut out = ephemeral_public;
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&sealed);
@@ -115,11 +110,10 @@ pub(crate) fn wrap_as(key: &VaultKey, public: &[u8], aad: &[u8]) -> Result<Vec<u
 }
 
 /// The AES-256-GCM key of a wrap, from the ECDH's shared secret (the x coordinate).
-fn sealing_key(shared: &[u8], ephemeral: &[u8], recipient: &[u8]) -> Result<LessSafeKey, String> {
-    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, SALT).extract(shared);
-    let info = [ephemeral, recipient];
-    let okm = prk.expand(&info, &AES_256_GCM).map_err(|_| "could not derive the wrap's key".to_string())?;
-    Ok(LessSafeKey::new(UnboundKey::from(okm)))
+fn sealing_key(shared: &[u8], ephemeral: &[u8], recipient: &[u8]) -> Aes256Gcm {
+    let info = [ephemeral, recipient].concat();
+    let key = zeroize::Zeroizing::new(HkdfSha256::derive::<32>(shared, Salt::NonEmpty(SALT), &info));
+    Aes256Gcm::new(&key)
 }
 
 /// The vault key from a wrap, given the ECDH's shared secret with the wrap's ephemeral key: what
@@ -135,13 +129,9 @@ pub(crate) fn open_with_shared_as(shared: &[u8], recipient: &[u8], wrapped: &[u8
     }
     let (ephemeral, rest) = wrapped.split_at(PUBLIC_LEN);
     let (nonce, sealed) = rest.split_at(NONCE_LEN);
-    let opening = sealing_key(shared, ephemeral, recipient)?;
-    let mut sealed = zeroize::Zeroizing::new(sealed.to_vec());
-    let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| "a nonce of the wrong length".to_string())?;
-    let plain = opening
-        .open_in_place(nonce, Aad::from(aad), &mut sealed[..])
-        .map_err(|_| "the wrap does not open with that key".to_string())?;
-    VaultKey::from_bytes(plain)
+    let nonce = nonce.try_into().map_err(|_| "a nonce of the wrong length".to_string())?;
+    let plain = sealing_key(shared, ephemeral, recipient).open(nonce, sealed, aad).ok_or("the wrap does not open with that key")?;
+    VaultKey::from_bytes(&zeroize::Zeroizing::new(plain))
 }
 
 /// The six digits both devices show while one is added as a holder ("123 456"): from the vault,
@@ -153,8 +143,8 @@ pub fn code(vault: &str, device: &str, public: &str) -> String {
         text.extend_from_slice(&(part.len() as u32).to_be_bytes());
         text.extend_from_slice(part.as_bytes());
     }
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &text);
-    let n = u32::from_be_bytes([digest.as_ref()[0], digest.as_ref()[1], digest.as_ref()[2], digest.as_ref()[3]]) % 1_000_000;
+    let digest = Sha256::hash(&text);
+    let n = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
     format!("{:03} {:03}", n / 1000, n % 1000)
 }
 

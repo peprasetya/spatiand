@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "header": {
+    "v": 1,
+    "id": "b334163c66f394a7",
+    "created": 1798517217379,
+    "by": "a1a1a1a1",
+    "check": "d/4ITS/TQdoZPD5psp7dq0C3tHsE6GgWDJSfIWytXMRArSVw"
+  },
+  "recovery": {
+    "v": 2,
+    "kdf": "argon2id",
+    "m": 8,
+    "t": 1,
+    "p": 1,
+    "salt": "CNeETmjGzfE9i0cOLjZLDw==",
+    "made": 1798517217451,
+    "public": "BC2c6ZrbVw8O4YBg2uWMxrx3UTY/bnjYhnPXfdGM4KwWIy282as/4QzS5z7YPP6sgKe2o1FUalnUtg3ct4VimCU=",
+    "wrapped": "BGxLPqMUBSq7P6o8ZmpjBaLdKvk9zpEfgqylG/Zf3+XpVlDClbng38XVQgaDli3NU7Fr7wYuHt87UAYIcT99YAS00UHOaxcRUdyNenul4Dfaj0/4erZ3+pD7Vupv3o0L93wcDq/Yw0wDYVj3zWgyXN6l1q/BFMPosSCDjZQ=",
+    "key": "56a351dbee846bd1"
+  },
+  "holders": [
+    "BAeBDql0zqV3PmO4l/N+O+mgnnpf6blxpE0QZawqOpMRY35HpPmUZKD9zkSojsfXA6kYPB0GVS2eLWt2BpSBxXc=",
+    "BLBRTEwTVA8jl/VHGfMzLn7zjkKtncCLceZgzha56I0JTn863IiOlE1F1eRZTj++KJGAuxzX/FXRtcfLUBwJylA="
+  ]
+}

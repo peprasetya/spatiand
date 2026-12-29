@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use data_encoding::{Encoding, BASE32_NOPAD};
-use aws_lc_rs::hmac;
+use bssl_crypto::hmac::{HmacSha256, HmacSha512};
 use zeroize::Zeroizing;
 
 use crate::entry::Totp;
@@ -83,8 +83,7 @@ pub fn code(totp: &Totp, unix_secs: u64) -> Result<(String, u64), String> {
     let key = decode_secret(&totp.secret)?;
     // RFC 6238: the counter is the number of whole periods since 1970, as 8 big-endian bytes.
     let counter = unix_secs / totp.period;
-    let tag = hmac::sign(&hmac::Key::new(algorithm, &key), &counter.to_be_bytes());
-    let tag = tag.as_ref();
+    let tag = algorithm(&key, &counter.to_be_bytes());
     // RFC 4226's dynamic truncation: the low four bits of the last byte say where to take four
     // bytes from, less their top bit.
     let at = (tag[tag.len() - 1] & 0x0f) as usize;
@@ -109,13 +108,25 @@ fn check(totp: &Totp) -> Result<(), String> {
 
 /// The HMAC for an algorithm's name, and the name as it is kept: SHA1 (also for an empty name,
 /// the default), SHA256 or SHA512, in any case, with or without a dash.
-fn algorithm(name: &str) -> Result<(hmac::Algorithm, &'static str), String> {
+fn algorithm(name: &str) -> Result<(fn(&[u8], &[u8]) -> Vec<u8>, &'static str), String> {
     match name.trim().to_ascii_uppercase().replace('-', "").as_str() {
-        "SHA1" | "" => Ok((hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, "SHA1")),
-        "SHA256" => Ok((hmac::HMAC_SHA256, "SHA256")),
-        "SHA512" => Ok((hmac::HMAC_SHA512, "SHA512")),
+        "SHA1" | "" => Ok((hmac_sha1, "SHA1")),
+        "SHA256" => Ok((|key, data| HmacSha256::mac(key, data).to_vec(), "SHA256")),
+        "SHA512" => Ok((|key, data| HmacSha512::mac(key, data).to_vec(), "SHA512")),
         _ => Err(format!("\"{}\" is not SHA1, SHA256 or SHA512", name.trim())),
     }
+}
+
+/// HMAC-SHA1, which only these codes still need: BoringSSL's Rust crate has none, so its C.
+fn hmac_sha1(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut tag = [0u8; 20];
+    let mut length = 0;
+    // SAFETY: each pointer goes with the length of what it points to, and SHA-1's tag is 20 bytes.
+    let made = unsafe {
+        bssl_sys::HMAC(bssl_sys::EVP_sha1(), key.as_ptr().cast(), key.len(), data.as_ptr(), data.len(), tag.as_mut_ptr(), &mut length)
+    };
+    assert!(!made.is_null() && length as usize == tag.len(), "HMAC-SHA1 cannot fail");
+    tag.to_vec()
 }
 
 /// A secret as people paste it, made what [`Totp::secret`] keeps: capitals, without the spaces,

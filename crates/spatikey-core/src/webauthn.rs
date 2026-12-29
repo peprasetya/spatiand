@@ -1,8 +1,9 @@
 //! The authenticator: making passkeys and signing with them (WebAuthn Level 3, ES256, "none"
 //! attestation, synced-passkey flags).
 
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use bssl_crypto::digest::Sha256;
+use bssl_crypto::ec::P256;
+use bssl_crypto::ecdsa::PrivateKey;
 use zeroize::Zeroizing;
 
 use crate::b64;
@@ -66,18 +67,15 @@ pub fn create(request: &PasskeyCreate) -> Result<Created, Refusal> {
         return Err(Refusal::new(Code::BadRequest, "a user id is 1 to 64 bytes"));
     }
 
-    let rng = SystemRandom::new();
-    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
-        .map_err(|_| failed("could not make a key"))?;
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
-        .map_err(|_| failed("could not read the key just made"))?;
+    let pair = PrivateKey::<P256>::generate();
+    let pkcs8 = pair.to_der_private_key_info();
     // 0x04, then x and y, 32 bytes each.
-    let point = pair.public_key().as_ref();
+    let point = pair.to_x962_uncompressed();
+    let point = point.as_ref();
     if point.len() != 65 || point[0] != 0x04 {
         return Err(failed("the key just made has an unexpected public key"));
     }
-    let mut credential_id = [0u8; 16];
-    rng.fill(&mut credential_id).map_err(|_| failed("no random numbers"))?;
+    let credential_id: [u8; 16] = bssl_crypto::rand_array();
 
     let cose_key = cbor::encode(&Value::Map(vec![
         // kty: EC2; alg: ES256; crv: P-256; x; y. CTAP2's canonical order sorts keys by their
@@ -149,9 +147,7 @@ pub fn assert(passkey: &Passkey, client_data_hash: &[u8]) -> Result<AssertedAnsw
     let user_handle =
         b64::decode_url(&passkey.user_handle).map_err(|_| failed("the passkey's user handle is damaged"))?;
     let pkcs8 = Zeroizing::new(b64::decode(&passkey.key).map_err(|_| failed("the passkey's key is damaged"))?);
-    let rng = SystemRandom::new();
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8)
-        .map_err(|_| failed("the passkey's key is damaged"))?;
+    let pair = PrivateKey::<P256>::from_der_private_key_info(&pkcs8).ok_or_else(|| failed("the passkey's key is damaged"))?;
 
     let mut authenticator_data = Vec::with_capacity(37);
     authenticator_data.extend_from_slice(&rp_id_hash(&passkey.rp_id));
@@ -161,11 +157,11 @@ pub fn assert(passkey: &Passkey, client_data_hash: &[u8]) -> Result<AssertedAnsw
     let mut signed = Vec::with_capacity(authenticator_data.len() + client_data_hash.len());
     signed.extend_from_slice(&authenticator_data);
     signed.extend_from_slice(client_data_hash);
-    let signature = pair.sign(&rng, &signed).map_err(|_| failed("could not sign"))?;
+    let signature = pair.sign(&signed);
     Ok(AssertedAnswer {
         credential_id: b64::encode_url(&credential_id),
         authenticator_data: b64::encode_url(&authenticator_data),
-        signature: b64::encode_url(signature.as_ref()),
+        signature: b64::encode_url(&signature),
         user_handle: b64::encode_url(&user_handle),
     })
 }
@@ -204,10 +200,7 @@ fn json_string(text: &str) -> String {
 
 /// SHA-256 of an rp id.
 pub fn rp_id_hash(rp_id: &str) -> [u8; 32] {
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, rp_id.as_bytes());
-    let mut out = [0u8; 32];
-    out.copy_from_slice(digest.as_ref());
-    out
+    Sha256::hash(rp_id.as_bytes())
 }
 
 fn failed(message: &str) -> Refusal {
@@ -216,7 +209,7 @@ fn failed(message: &str) -> Refusal {
 
 #[cfg(test)]
 mod tests {
-    use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
+    use bssl_crypto::ecdsa::PublicKey;
 
     use super::*;
 
@@ -239,7 +232,7 @@ mod tests {
     }
 
     fn sha256(bytes: &[u8]) -> Vec<u8> {
-        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes).as_ref().to_vec()
+        Sha256::hash(bytes).to_vec()
     }
 
     #[test]
@@ -304,7 +297,7 @@ mod tests {
         assert_eq!((passkey.alg, passkey.sign_count), (-7, 0));
         // PKCS#8 in standard base64, and a key ring reads back.
         let pkcs8 = b64::decode(&passkey.key).unwrap();
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8).unwrap();
+        PrivateKey::<P256>::from_der_private_key_info(&pkcs8).unwrap();
     }
 
     #[test]
@@ -333,17 +326,17 @@ mod tests {
         assert_eq!(signature[0], 0x30, "an ASN.1 DER SEQUENCE");
         let mut signed = data.clone();
         signed.extend_from_slice(&hash);
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &point).verify(&signed, &signature).unwrap();
+        PublicKey::<P256>::from_x962_uncompressed(&point).unwrap().verify(&signed, &signature).unwrap();
         // The SubjectPublicKeyInfo carries the same key.
-        UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &spki[26..]).verify(&signed, &signature).unwrap();
+        PublicKey::<P256>::from_x962_uncompressed(&spki[26..]).unwrap().verify(&signed, &signature).unwrap();
         // Over anything else, it does not verify.
         let mut other = signed.clone();
         other[40] ^= 1;
-        assert!(UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &point).verify(&other, &signature).is_err());
+        assert!(PublicKey::<P256>::from_x962_uncompressed(&point).unwrap().verify(&other, &signature).is_err());
         // Nor does another passkey's signature.
         let stranger = assert(&create(&request()).unwrap().passkey, &hash).unwrap();
         let stranger = b64::decode_url(&stranger.signature).unwrap();
-        assert!(UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &point).verify(&signed, &stranger).is_err());
+        assert!(PublicKey::<P256>::from_x962_uncompressed(&point).unwrap().verify(&signed, &stranger).is_err());
     }
 
     #[test]

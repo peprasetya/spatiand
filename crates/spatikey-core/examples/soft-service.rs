@@ -91,12 +91,12 @@ fn main() {
     };
     // A fingerprint of its own for each name, as each device has.
     let fp = match &name {
-        Some(name) => aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, name.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect(),
+        Some(name) => bssl_crypto::digest::Sha256::hash(name.as_bytes()).iter().map(|b| format!("{b:02x}")).collect(),
         None => "ab".repeat(32),
     };
     let name = name.unwrap_or_else(|| "soft".into());
     if let Ok(removed) = std::env::var("SOFT_BREAK_REKEY") {
-        let removed: String = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, removed.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let removed: String = bssl_crypto::digest::Sha256::hash(removed.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
         let vault = spatikey_core::vault::Vault::open(&shared, &local).expect("a vault");
         let half = vault.half().expect("this holder's half");
         let key = Yes { kind }.unlock("remove a holder, and die", &half.touch, 0).expect("the vault key");
@@ -120,7 +120,7 @@ fn main() {
 fn random_key() -> p256::SecretKey {
     loop {
         let mut bytes = [0u8; 32];
-        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut bytes).expect("random bytes");
+        bssl_crypto::rand_bytes(&mut bytes);
         if let Ok(secret) = p256::SecretKey::from_slice(&bytes) {
             return secret;
         }

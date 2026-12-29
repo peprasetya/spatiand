@@ -1182,7 +1182,7 @@ fn another_vaults_change_of_keys_is_not_this_ones() {
 fn random_key() -> p256::SecretKey {
     loop {
         let mut bytes = [0u8; 32];
-        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut bytes).expect("random bytes");
+        bssl_crypto::rand_bytes(&mut bytes);
         if let Ok(secret) = p256::SecretKey::from_slice(&bytes) {
             return secret;
         }

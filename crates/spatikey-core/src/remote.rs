@@ -184,20 +184,18 @@ pub fn pairing_code(device: &Fingerprint, mac: &Fingerprint, device_nonce: &[u8;
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
-    let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    use bssl_crypto::digest::Sha256;
+    let mut context = Sha256::new();
     for part in parts {
         context.update(part);
     }
-    context.finish().as_ref().try_into().expect("SHA-256 is 32 bytes")
+    context.digest()
 }
 
-/// 32 random bytes for a pairing. None when the system's randomness fails: a pairing never goes
-/// on with a number someone could guess.
+/// 32 random bytes for a pairing. (Where the system's randomness fails BoringSSL ends the program:
+/// a pairing never goes on with a number someone could guess.)
 fn pairing_nonce() -> Option<[u8; 32]> {
-    use aws_lc_rs::rand::SecureRandom;
-    let mut bytes = [0u8; 32];
-    aws_lc_rs::rand::SystemRandom::new().fill(&mut bytes).ok()?;
-    Some(bytes)
+    Some(bssl_crypto::rand_array())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1850,17 +1848,7 @@ fn not_found(failure: Option<String>, otherwise: &str) -> Refusal {
 
 /// 16 random hex characters: what ties a Mac's answer to the broadcast it answers.
 fn nonce() -> String {
-    use aws_lc_rs::rand::SecureRandom;
-    let mut bytes = [0u8; 8];
-    if aws_lc_rs::rand::SystemRandom::new().fill(&mut bytes).is_err() {
-        // It matches an answer, and is never trusted for more; the clock will do.
-        bytes = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-            .to_be_bytes();
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bssl_crypto::rand_array::<8>().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Write a file of this machine's own whole or not at all: a hidden file beside it, flushed to

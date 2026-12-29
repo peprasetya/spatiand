@@ -33,7 +33,7 @@
 
 use std::collections::HashSet;
 
-use aws_lc_rs::hmac;
+use bssl_crypto::hmac::HmacSha256;
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -205,11 +205,13 @@ pub(super) fn holder_text(vault: &str, key: &str, device: &TouchDevice) -> Vec<u
 
 impl Keys {
     fn sign(&self, text: &[u8]) -> String {
-        b64::encode(hmac::sign(&self.seals, text).as_ref())
+        b64::encode(&HmacSha256::mac(&self.seals[..], text))
     }
 
     pub(super) fn signed(&self, text: &[u8], seal: &str) -> bool {
-        b64::decode(seal).is_ok_and(|tag| hmac::verify(&self.seals, text, &tag).is_ok())
+        let mut mac = HmacSha256::new(&self.seals);
+        mac.update(text);
+        b64::decode(seal).is_ok_and(|tag| mac.verify_slice(&tag).is_ok())
     }
 
     pub(super) fn check_aad(&self) -> String {
@@ -651,7 +653,7 @@ impl Vault {
             }
         };
 
-        let mut before = Zeroizing::new(Vec::with_capacity(32 + CHACHA20_POLY1305.tag_len()));
+        let mut before = Zeroizing::new(Vec::with_capacity(32 + TAG_LEN));
         before.extend_from_slice(key.bytes());
         let nonce = keys.seal(&keys.before_aad(&prev), &mut before)?;
         let mut sealed_before = nonce.to_vec();
