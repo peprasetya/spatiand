@@ -437,20 +437,29 @@ impl Session {
     }
 
     /// Say the session is to stop, by the states in between: a session that has the focus gives it up,
-    /// stops being visible, and only then is stopping.
+    /// stops being visible, and only then is stopping. Said once, however often it is asked.
     pub fn push_stopping(&self) {
-        let state = self.run.lock().unwrap().state;
-        if state == SessionState::Focused {
-            self.push_state(SessionState::Visible);
+        let mut run = self.run.lock().unwrap();
+        match run.state {
+            SessionState::Idle | SessionState::Stopping | SessionState::Exiting => return,
+            SessionState::Focused => {
+                self.enter(&mut run, SessionState::Visible);
+                self.enter(&mut run, SessionState::Synchronized);
+            }
+            SessionState::Ready | SessionState::Visible => self.enter(&mut run, SessionState::Synchronized),
+            SessionState::Synchronized => {}
         }
-        if matches!(state, SessionState::Ready | SessionState::Focused | SessionState::Visible) {
-            self.push_state(SessionState::Synchronized);
-        }
-        self.push_state(SessionState::Stopping);
+        self.enter(&mut run, SessionState::Stopping);
     }
 
     pub fn push_state(&self, state: SessionState) {
-        self.run.lock().unwrap().state = state;
+        self.enter(&mut self.run.lock().unwrap(), state);
+    }
+
+    /// The session is in `state` from here, and the application is told: under the one lock, so that
+    /// a frame ending on one thread does not put back what another has just stopped.
+    pub fn enter(&self, run: &mut SessionRun, state: SessionState) {
+        run.state = state;
         self.instance.events.lock().unwrap().push_back(Event::SessionState {
             session: self.handle,
             state,

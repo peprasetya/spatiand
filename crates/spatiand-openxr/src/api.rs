@@ -1554,7 +1554,7 @@ pub unsafe extern "system" fn end_frame(session: XrSession, info: *const openxr_
     }
     let info = &*info;
     {
-        let mut run = s.run.lock().unwrap();
+        let run = s.run.lock().unwrap();
         if !run.begun {
             return R::ERROR_SESSION_NOT_RUNNING;
         }
@@ -1584,21 +1584,18 @@ pub unsafe extern "system" fn end_frame(session: XrSession, info: *const openxr_
     if valid != R::SUCCESS {
         return valid;
     }
-    let next = {
+    {
         let mut run = s.run.lock().unwrap();
         run.frame_open = false;
         run.frames += 1;
         // A session is synchronized once it has submitted a frame, visible when the next arrives and
         // focused after that: one step a frame, so each is a state the application is seen to be in.
         match run.state {
-            SessionState::Ready => Some(SessionState::Synchronized),
-            SessionState::Synchronized => Some(SessionState::Visible),
-            SessionState::Visible => Some(SessionState::Focused),
-            _ => None,
+            SessionState::Ready => s.enter(&mut run, SessionState::Synchronized),
+            SessionState::Synchronized => s.enter(&mut run, SessionState::Visible),
+            SessionState::Visible => s.enter(&mut run, SessionState::Focused),
+            _ => {}
         }
-    };
-    if let Some(next) = next {
-        s.push_state(next);
     }
     crate::present::submit(&s, layers, info.display_time.as_nanos())
 }

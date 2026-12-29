@@ -123,6 +123,30 @@ fn local_space_waits_for_a_head() {
     unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
 }
 
+/// Asked to stop twice -- by its own menu's Quit on two frames running, or by the room's closing
+/// the window as the game quits -- a session is told STOPPING once. The second one had a game end
+/// its session twice, and the refusal of the second is an error a game may end on.
+#[test]
+fn a_session_stops_once() {
+    let instance = instance(0, &[]);
+    let session = bare_session(instance);
+    unsafe {
+        let begin = xr::SessionBeginInfo {
+            ty: xr::StructureType::SESSION_BEGIN_INFO,
+            next: std::ptr::null(),
+            primary_view_configuration_type: xr::ViewConfigurationType::PRIMARY_STEREO,
+        };
+        assert_eq!(xr_call!(instance, BeginSession(session, &begin)), R::SUCCESS);
+        states(instance);
+        assert_eq!(xr_call!(instance, RequestExitSession(session)), R::SUCCESS);
+        assert_eq!(xr_call!(instance, RequestExitSession(session)), R::SUCCESS);
+        assert_eq!(states(instance), [xr::SessionState::SYNCHRONIZED, xr::SessionState::STOPPING]);
+        assert_eq!(xr_call!(instance, EndSession(session)), R::SUCCESS);
+        assert_eq!(states(instance), [xr::SessionState::IDLE, xr::SessionState::EXITING]);
+        assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS);
+    }
+}
+
 fn action_set(instance: xr::Instance, name: &str) -> xr::ActionSet {
     unsafe {
         let mut info: xr::ActionSetCreateInfo = std::mem::zeroed();
