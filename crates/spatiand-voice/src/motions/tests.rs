@@ -456,3 +456,28 @@ fn a_long_row_of_nodes_is_a_rig_at_once() {
     let rig = rig_of_nodes(&fork, &turns, &moves, 30.0, &[frame]).unwrap();
     assert_eq!((rig.joints.len(), rig.joints[0].offset.y), (n - 4020, 4021.0));
 }
+
+/// What is no number in a motion's file: a turn of no length is no turn, and a motion that is
+/// nowhere is refused in words, rather than a figure played nowhere to be seen.
+#[test]
+fn a_motion_of_what_are_no_numbers_says_so() {
+    let nowhere = |v: &Value| assert!(read("x.json", v.to_string().as_bytes()).unwrap_err().contains("no numbers"));
+    for (at, v) in [("/frames/1/translation/0", 1e39), ("/frames/1/rotations/3/2", -1e300), ("/skeleton/offsets/2/1", 1e30)] {
+        let mut m = hemera();
+        *m.pointer_mut(at).unwrap() = json!(v);
+        nowhere(&m);
+    }
+    let mut m = amass(3, false);
+    m["trans"][2][0] = json!(1e35);
+    nowhere(&m);
+    // Three.js: the left arm's last key 0 0 0 0; an SMPL motion of it is read.
+    let mut clip = three_clip("", true);
+    for t in clip["tracks"].as_array_mut().unwrap() {
+        if t["name"] == "LeftArm.quaternion" {
+            t["values"] = json!([0, 0, 0, 0, 0, 0, 0, 0]);
+        }
+    }
+    let (m, _) = read("x.json", clip.to_string().as_bytes()).unwrap();
+    assert!(m.frames.iter().all(|f| f.rotations.iter().flatten().all(|v| v.is_finite())));
+    assert!(left_arm(&m, 30).x > 0.95);
+}

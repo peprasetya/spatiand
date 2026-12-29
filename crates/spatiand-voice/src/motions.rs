@@ -785,6 +785,12 @@ fn track_target(name: &str) -> Option<(String, String)> {
     Some((node.to_string(), property.to_string()))
 }
 
+/// A file's turn one long; none at all (0 0 0 0) is no turn.
+fn unit(q: Quat) -> Quat {
+    let q = q.normalize();
+    if q.is_finite() { q } else { Quat::IDENTITY }
+}
+
 /// One track of a Three.js clip, sampled.
 pub(crate) struct ThreeTrack {
     pub(crate) bone: String,
@@ -817,7 +823,7 @@ impl ThreeTrack {
         let u = if t1 > t0 { ((t - t0) / (t1 - t0)).clamp(0.0, 1.0) } else { 0.0 };
         let (a, b) = (get(k - 1), get(k));
         if self.turn {
-            let (a, b) = (Quat::from_array(a).normalize(), Quat::from_array(b).normalize());
+            let (a, b) = (unit(Quat::from_array(a)), unit(Quat::from_array(b)));
             let b = if a.dot(b) < 0.0 { -b } else { b };
             a.slerp(b, u).normalize().to_array()
         } else {
@@ -893,7 +899,7 @@ fn three(v: &Value) -> Result<Option<Rig>, String> {
                             for track in tracks.iter().flatten() {
                                 let v = track.at(time);
                                 if track.turn {
-                                    r = Quat::from_array(v).normalize();
+                                    r = unit(Quat::from_array(v));
                                 } else {
                                     t = Vec3::new(v[0], v[1], v[2]);
                                 }
@@ -916,7 +922,7 @@ fn three_nodes(node: &Value, parent: Option<usize>, out: &mut Vec<Node>, depth: 
     }
     let m: Vec<f32> = node.get("matrix").and_then(Value::as_array).map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect()).unwrap_or_default();
     let (s, r, t) = if m.len() == 16 { Mat4::from_cols_slice(&m).to_scale_rotation_translation() } else { (Vec3::ONE, Quat::IDENTITY, Vec3::ZERO) };
-    let r = if r.is_finite() { r.normalize() } else { Quat::IDENTITY };
+    let (r, s) = (unit(r), if s.is_finite() { s } else { Vec3::ONE });
     out.push(Node { name: node.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), parent, t, r, s });
     let me = out.len() - 1;
     for child in node.get("children").and_then(Value::as_array).into_iter().flatten() {
@@ -1092,7 +1098,7 @@ pub(crate) fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<R
                 }
                 _ => joints[0].offset,
             };
-            let turns = turning.iter().map(|t| t.map(|t| Quat::from_array(t.at(time)).normalize()).unwrap_or(Quat::IDENTITY)).collect();
+            let turns = turning.iter().map(|t| t.map(|t| unit(Quat::from_array(t.at(time)))).unwrap_or(Quat::IDENTITY)).collect();
             (root, turns)
         })
         .collect();

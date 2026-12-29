@@ -78,6 +78,12 @@ impl Motion {
         if self.fps.is_nan() || self.fps <= 0.0 {
             return Err("the motion has no frame rate".into());
         }
+        // What is no number, or so large that what comes of it is none: a figure it was played on
+        // was nowhere to be seen.
+        let holds = |v: &f32| v.abs() <= 1e9;
+        if !self.skeleton.offsets.iter().flatten().all(holds) || !self.frames.iter().all(|f| f.translation.iter().chain(f.rotations.iter().flatten()).all(holds)) {
+            return Err("the motion has places or turns that are no numbers".into());
+        }
         Ok(())
     }
 }
