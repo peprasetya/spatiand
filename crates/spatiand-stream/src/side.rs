@@ -217,6 +217,17 @@ impl Shared {
         let _ = self.events.send(event);
         (self.wake)();
     }
+
+    /// The link this end dialled to `who` is ended, if there is one: its task was, and cannot say so
+    /// itself.
+    fn let_go(&self, who: Fingerprint) {
+        let Some((link, connection)) = self.dialled.lock().unwrap().remove(&who) else { return };
+        connection.close(0u32.into(), b"");
+        self.all.lock().unwrap().remove(&link);
+        if self.links.lock().unwrap().remove(&link).is_some() {
+            self.happened(Event::Unlinked { link });
+        }
+    }
 }
 
 impl Sides {
@@ -324,6 +335,7 @@ async fn run(mut asked: UnboundedReceiver<Ask>, shared: Shared) {
                 }
                 if let Some((_, old)) = dialling.remove(&who) {
                     old.abort();
+                    shared.let_go(who);
                 }
                 let task = tokio::spawn(keep_dialling(who, address.clone(), shared.clone()));
                 dialling.insert(who, (address, task));
@@ -347,13 +359,7 @@ async fn run(mut asked: UnboundedReceiver<Ask>, shared: Shared) {
                 if let Some((_, task)) = dialling.remove(&who) {
                     task.abort();
                 }
-                // Its task is gone, and cannot say so itself.
-                if let Some((link, connection)) = shared.dialled.lock().unwrap().remove(&who) {
-                    connection.close(0u32.into(), b"");
-                    if shared.links.lock().unwrap().remove(&link).is_some() {
-                        shared.happened(Event::Unlinked { link });
-                    }
-                }
+                shared.let_go(who);
             }
         }
     }
@@ -657,5 +663,33 @@ mod tests {
         assert!(matches!(next(&device_events), Event::Unlinked { .. }));
         at_device.dial(host.fingerprint(), &session);
         assert!(matches!(next(&host_events), Event::Linked { .. }));
+    }
+
+    /// **A host dialled at another address is let go of where it was** (hunt 27): its address changed on
+    /// the list, or it was paired again by another of its names. The task that read the old link was ended
+    /// and the link itself was not: neither end was told, this one said things on it that nobody wrote, and
+    /// the host's end of it stayed up -- answered, and never read -- until this program stopped.
+    #[test]
+    fn a_host_dialled_at_another_address_is_let_go_of_where_it_was() {
+        let (host, device) = (Identity::new().unwrap(), Identity::new().unwrap());
+        let gate = Arc::new(Gate::new(vec![device.fingerprint()]));
+        let (at_host, host_events) = Sides::start(&host, "host", Some(("127.0.0.1:0".parse().unwrap(), gate)), || {}).unwrap();
+        let session = at_host.listening.unwrap().port() - 1;
+        let (at_device, device_events) = Sides::start(&device, "deck", None, || {}).unwrap();
+        at_device.dial(host.fingerprint(), &format!("127.0.0.1:{session}"));
+        let (Event::Linked { link: here, .. }, Event::Linked { link: there, .. }) = (next(&device_events), next(&host_events)) else { panic!("not linked") };
+        // The same machine by another name.
+        at_device.dial(host.fingerprint(), &format!("localhost:{session}"));
+        assert!(matches!(next(&device_events), Event::Unlinked { link } if link == here), "the device was not told that the old link ended");
+        assert!(matches!(next(&device_events), Event::Linked { .. }));
+        let mut ended = false;
+        for _ in 0..2 {
+            match next(&host_events) {
+                Event::Unlinked { link } if link == there => ended = true,
+                Event::Linked { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(ended, "the host was not told that the old link ended");
     }
 }
