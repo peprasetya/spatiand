@@ -1784,7 +1784,9 @@ impl Scene {
             return self.keyboard_under_launcher(outer_aspect, fov, scale);
         }
 
-        let Some(window) = focus else {
+        // Nor under one pinned to the glass: that is in a corner of the view and moves with the
+        // head, so under a bottom corner's the keyboard was out of the view wherever one looked.
+        let Some(window) = focus.filter(|window| !window.pip) else {
             return self.floating_keyboard(outer_aspect, orientation, fov, scale);
         };
 
@@ -6542,6 +6544,26 @@ mod gpu_tests {
             scene.show_mark(&mut renderer, &mut text, Some(mark.clone()), PPD);
             let shown = scene.mark.as_ref().and_then(|(_, words)| *words).expect("its words").id;
             assert!(read(&mut renderer, shown, size) == words.rgba, "at frame {frame} the ring says something else");
+        }
+    }
+
+    #[test]
+    fn the_keyboard_is_in_view_with_a_window_pinned_to_the_glass_in_front() {
+        let Some((_, scene, _)) = scene() else { return };
+        use spatiand_render::pip::{Corner, Size};
+        let cfg = spatiand_render::StereoConfig::default();
+        // (Level: as with no window, it is under the eye line of the room, and does not follow a head
+        // that looks up.)
+        let head = glam::DQuat::from_rotation_z(0.8);
+        let eye = spatiand_render::eye_for(EyeSide::Left, head, glam::DVec3::ZERO, &cfg);
+        for corner in Corner::ALL {
+            for size in [Size::Small, Size::Large] {
+                let pose = spatiand_render::pip::pose(head, &crate::pip::view_of(&cfg), corner, size, 1.6, 0);
+                let pinned = crate::window::Placement { yaw: pose.yaw, pitch: pose.pitch, radius: pose.radius, width: pose.width, facing: Some(pose.facing), pip: true };
+                let (centre, ..) = scene.keyboard_placement(Some(&pinned), (1280, 800), head, FOV, 1.0);
+                let clip = eye.view_projection() * centre.extend(1.0);
+                assert!(clip.w > 0.0 && (clip.x / clip.w).abs() < 1.0 && (clip.y / clip.w).abs() < 1.0, "{corner:?} {size:?}: its middle is out of view, at {:?}", clip / clip.w);
+            }
         }
     }
 
