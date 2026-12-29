@@ -519,10 +519,19 @@ fn is_image(path: &Path) -> bool {
     )
 }
 
+/// The most pixels across or down a picture may have on the GPU: every GL here takes this many, and
+/// a larger one is refused -- a black room, and nothing said.
+const MOST_ACROSS: u32 = 16_384;
+
 fn load_image(path: &Path) -> Result<Sky, String> {
-    let decoded = image::open(path).map_err(|e| e.to_string())?.to_rgba8();
+    let mut decoded = image::open(path).map_err(|e| e.to_string())?;
+    let source = guess_source(path, decoded.width(), decoded.height());
+    if decoded.width().max(decoded.height()) > MOST_ACROSS {
+        log::info!("environment {} is {}x{}: made smaller, to what a GPU takes", path.display(), decoded.width(), decoded.height());
+        decoded = decoded.resize(MOST_ACROSS, MOST_ACROSS, image::imageops::FilterType::Triangle);
+    }
+    let decoded = decoded.into_rgba8();
     let (width, height) = decoded.dimensions();
-    let source = guess_source(path, width, height);
     log::info!(
         "environment {} — {width}x{height}, {:?} {:?}",
         path.display(),
@@ -983,5 +992,19 @@ mod tests {
         loader.load(&with_files(&["/nowhere/at/all.jpg"], EnvironmentChoice::File(0)));
         let sky = wait_for(&mut loader).expect("nothing was handed over");
         assert_eq!((sky.width, sky.height), GENERATED_SIZE, "should fall back to the studio");
+    }
+
+    #[test]
+    fn a_picture_wider_than_a_gpu_takes_is_made_as_wide_as_it_does() {
+        let path = std::env::temp_dir().join(format!("spatiand-wide-{}.jpg", std::process::id()));
+        image::RgbImage::from_fn(18_000, 90, |x, _| image::Rgb([(x / 100) as u8, 40, 40])).save(&path).unwrap();
+        let sky = load_image(&path);
+        let _ = std::fs::remove_file(&path);
+        let sky = sky.unwrap();
+        assert_eq!((sky.width, sky.height), (16_384, 82));
+        assert_eq!(sky.rgba.len(), 16_384 * 82 * 4);
+        // The whole of it, and not its left part.
+        let red = |x: usize| sky.rgba[(40 * 16_384 + x) * 4];
+        assert!(red(100) < 10 && red(16_300) > 170, "{} {}", red(100), red(16_300));
     }
 }
