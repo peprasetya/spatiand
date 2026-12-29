@@ -2,7 +2,7 @@
 //! writes the certificate, and is built without a crypto library of its own.
 
 use bssl_crypto::digest::Sha256;
-use bssl_crypto::ec::P384;
+use bssl_crypto::ec::{P256, P384};
 use bssl_crypto::{ecdsa, rsa};
 use rcgen::{CertificateParams, DnType, PublicKeyData, SerialNumber, SignatureAlgorithm, SigningKey};
 use rustls::pki_types::CertificateDer;
@@ -68,4 +68,29 @@ pub fn self_signed_rsa(pkcs8: &[u8], name: &str) -> Result<CertificateDer<'stati
     let mut params = CertificateParams::new(Vec::<String>::new()).map_err(|e| e.to_string())?;
     params.distinguished_name.push(DnType::CommonName, name);
     key.certificate(params).map_err(|e| e.to_string())
+}
+
+/// Whether `certificate` is known to be of another key than `pkcs8`: the public half of the key, a point
+/// of P-384 or of P-256, is written in its own certificate and in no other.
+pub fn is_anothers(certificate: &CertificateDer<'_>, pkcs8: &[u8]) -> bool {
+    let point = ecdsa::PrivateKey::<P384>::from_der_private_key_info(pkcs8)
+        .map(|key| key.to_x962_uncompressed().as_ref().to_vec())
+        .or_else(|| ecdsa::PrivateKey::<P256>::from_der_private_key_info(pkcs8).map(|key| key.to_x962_uncompressed().as_ref().to_vec()));
+    point.is_some_and(|point| !certificate.windows(point.len()).any(|there| there == point))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_certificate_is_its_keys_and_no_others() {
+        let ((one, its), (two, other)) = (new_self_signed("spatiand").unwrap(), new_self_signed("spatiand").unwrap());
+        assert!(!is_anothers(&one, &its) && !is_anothers(&two, &other));
+        assert!(is_anothers(&one, &other) && is_anothers(&two, &its));
+        // A key of the other curve, and what is no key of either: nothing is known of that.
+        let p256 = ecdsa::PrivateKey::<P256>::generate().to_der_private_key_info().as_ref().to_vec();
+        assert!(is_anothers(&one, &p256));
+        assert!(!is_anothers(&one, b"no key") && !is_anothers(&one, b""));
+    }
 }

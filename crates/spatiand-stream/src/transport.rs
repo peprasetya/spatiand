@@ -126,49 +126,54 @@ impl Identity {
     }
 
     /// Load the one in `dir`, making it the first time.
+    ///
+    /// **One, whoever asks at once**: a machine's first start has several threads and programs ask here in
+    /// the same moment, and a certificate of one's beside the key of another's is no identity at all. So it
+    /// is made under a lock, by who comes first, and whole or not at all: each file is written beside its
+    /// place, brought to the disk and put there under its name -- the key, and the certificate after it,
+    /// which is what says that there is one.
+    ///
+    /// Where half of one is left, or two halves that are not each other's -- cut off, or made by two at once,
+    /// before this was so -- there is nothing to keep, and a new one is made. **What is there and cannot be
+    /// read is an error, and is left alone**: other machines have written it down.
     pub fn load_or_create(dir: &std::path::Path) -> Result<Identity, String> {
-        let cert_path = dir.join("identity.cert");
-        let key_path = dir.join("identity.key");
-        if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
-            let key = PrivateKeyDer::try_from(key)
-                .map_err(|e| format!("{} is not a key: {e}", key_path.display()))?;
-            return Ok(Identity {
-                certificate: CertificateDer::from(cert),
-                key: Arc::new(key),
-            });
+        if let Some(identity) = Identity::load(dir)? {
+            return Ok(identity);
+        }
+        std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+        let _alone = alone_in(dir);
+        // Made meanwhile, by whoever had the lock.
+        if let Some(identity) = Identity::load(dir)? {
+            return Ok(identity);
         }
         let identity = Identity::new()?;
-        std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
-        std::fs::write(&cert_path, identity.certificate.as_ref())
-            .map_err(|e| format!("could not write {}: {e}", cert_path.display()))?;
         // The key is readable by this user and nobody else. It is not a password — it cannot be
         // used away from a machine the other end has paired with — but it is still the thing
-        // that says "I am this host". Made that way, not made and then closed: between the two
-        // it was there for any other user of the machine to open, and a descriptor opened then
-        // goes on reading after the permissions change.
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&key_path)
-                .map_err(|e| format!("could not write {}: {e}", key_path.display()))?;
-            // A file already there -- half an identity, its certificate lost -- keeps the
-            // permissions it had, so they are set before anything is written into it.
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("could not close {} to others: {e}", key_path.display()))?;
-            file.write_all(identity.key.secret_der())
-                .map_err(|e| format!("could not write {}: {e}", key_path.display()))?;
-        }
-        #[cfg(not(unix))]
-        std::fs::write(&key_path, identity.key.secret_der())
-            .map_err(|e| format!("could not write {}: {e}", key_path.display()))?;
+        // that says "I am this host".
+        let _ = std::fs::remove_file(dir.join(CERT_FILE));
+        put_whole(dir, KEY_FILE, identity.key.secret_der(), true)?;
+        put_whole(dir, CERT_FILE, identity.certificate.as_ref(), false)?;
         log::info!("new identity {}", identity.fingerprint());
         Ok(identity)
+    }
+
+    /// The one in `dir`, if a whole one is there.
+    fn load(dir: &std::path::Path) -> Result<Option<Identity>, String> {
+        let read = |name: &str| match std::fs::read(dir.join(name)) {
+            Ok(bytes) if bytes.is_empty() => Ok(None),
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("could not read {}: {e}", dir.join(name).display())),
+        };
+        let (Some(certificate), Some(key)) = (read(CERT_FILE)?, read(KEY_FILE)?) else { return Ok(None) };
+        let key = PrivateKeyDer::try_from(key)
+            .map_err(|e| format!("{} is not a key: {e}", dir.join(KEY_FILE).display()))?;
+        let identity = Identity { certificate: CertificateDer::from(certificate), key: Arc::new(key) };
+        if spatiand_tls::cert::is_anothers(&identity.certificate, identity.key.secret_der()) {
+            log::warn!("the certificate in {} is not its key's: this machine is given a new identity, and is to be paired again", dir.display());
+            return Ok(None);
+        }
+        Ok(Some(identity))
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
@@ -178,6 +183,59 @@ impl Identity {
     fn key(&self) -> PrivateKeyDer<'static> {
         self.key.clone_key()
     }
+}
+
+const CERT_FILE: &str = "identity.cert";
+const KEY_FILE: &str = "identity.key";
+
+/// Nobody else is making this machine's identity in `dir` while this is held. Where the system has no
+/// lock for a folder (a network's) it is as if there had been nobody.
+#[cfg(unix)]
+fn alone_in(dir: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let folder = std::fs::File::open(dir).ok()?;
+    // (Not the standard library's own, which Android has not.)
+    // SAFETY: a descriptor that is open for as long as `folder` is, and it is let go of with it.
+    while unsafe { libc::flock(folder.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+    Some(folder)
+}
+
+#[cfg(not(unix))]
+fn alone_in(_: &std::path::Path) {}
+
+/// `bytes` as the file `name` in `dir`, whole or not at all; for this user's eyes alone, if it is `secret`.
+fn put_whole(dir: &std::path::Path, name: &str, bytes: &[u8], secret: bool) -> Result<(), String> {
+    use std::io::Write;
+    let (place, beside) = (dir.join(name), dir.join(format!("{name}.new")));
+    let put = || {
+        // One that was left there keeps the permissions it had, whoever's.
+        match std::fs::remove_file(&beside) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // Made that way, not made and then closed: between the two it was there for any other user of
+        // the machine to open, and a descriptor opened then goes on reading after the permissions change.
+        #[cfg(unix)]
+        if secret {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&beside)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&beside, &place)
+    };
+    let _ = secret;
+    put().map_err(|e| {
+        let _ = std::fs::remove_file(&beside);
+        format!("could not write {}: {e}", place.display())
+    })
 }
 
 /// How long a connection may go quiet before it is assumed gone.
@@ -650,6 +708,103 @@ mod tests {
         // And one made from nothing.
         Identity::load_or_create(&dir).unwrap();
         assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What an identity is good for: another end that knows its certificate takes what it signs.
+    fn whole(identity: &Identity) -> bool {
+        let caller = Identity::new().unwrap();
+        runtime().block_on(async {
+            let endpoint = server("127.0.0.1:0".parse().unwrap(), identity, Trust::Anyone).unwrap();
+            let address = endpoint.local_addr().unwrap();
+            tokio::spawn(async move { endpoint.accept().await.unwrap().await });
+            client(&caller, identity.fingerprint()).unwrap().connect(address, CERT_NAME).unwrap().await.is_ok()
+        })
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("spatiand-identity-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// **Two that make this machine's identity at the same moment make one** (hunt 27): on a phone's first
+    /// start SpatiKey's thread and the room's did, and a host and its settings window may. Each wrote a
+    /// certificate and a key of its own over the other's, and where the certificate left was one's and the
+    /// key the other's, that machine could not pair or connect again.
+    #[test]
+    fn an_identity_made_by_several_at_once_is_one() {
+        for round in 0..20 {
+            let dir = folder(&format!("at-once-{round}"));
+            let begin = std::sync::Barrier::new(6);
+            let made: Vec<Identity> = std::thread::scope(|threads| {
+                let threads: Vec<_> = (0..6)
+                    .map(|_| {
+                        threads.spawn(|| {
+                            begin.wait();
+                            Identity::load_or_create(&dir).unwrap()
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            let kept = Identity::load_or_create(&dir).unwrap();
+            assert!(whole(&kept), "round {round}: the certificate kept is not the key's");
+            assert!(made.iter().all(|one| one.fingerprint() == kept.fingerprint()), "round {round}: one of them is somebody else than what was kept");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// **An identity cut off as it was first written is made anew** (hunt 27): the disk full, or the power
+    /// gone before it was on it, leaves files of nothing. With one of those there every start after was an
+    /// error, and nothing said that a file was to be deleted by hand.
+    #[test]
+    fn an_identity_cut_off_as_it_was_written_is_made_anew() {
+        for (cut, other) in [("identity.key", "identity.cert"), ("identity.cert", "identity.key")] {
+            let dir = folder("cut");
+            let first = Identity::load_or_create(&dir).unwrap();
+            assert!(std::fs::metadata(dir.join(other)).unwrap().len() > 0);
+            std::fs::write(dir.join(cut), b"").unwrap();
+            let again = Identity::load_or_create(&dir).unwrap_or_else(|e| panic!("{cut} empty: {e}"));
+            assert!(whole(&again) && again.fingerprint() != first.fingerprint(), "{cut}");
+            assert_eq!(Identity::load_or_create(&dir).unwrap().fingerprint(), again.fingerprint());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// And one whose certificate and key are of two, which two at once could leave behind.
+    #[test]
+    fn a_certificate_beside_anothers_key_is_no_identity() {
+        let (dir, other) = (folder("two"), folder("two-other"));
+        Identity::load_or_create(&dir).unwrap();
+        let theirs = Identity::load_or_create(&other).unwrap();
+        std::fs::copy(other.join("identity.cert"), dir.join("identity.cert")).unwrap();
+        let again = Identity::load_or_create(&dir).unwrap();
+        assert!(whole(&again) && again.fingerprint() != theirs.fingerprint());
+        assert_eq!(Identity::load_or_create(&dir).unwrap().fingerprint(), again.fingerprint());
+        // And nothing is left beside them.
+        let mut there: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        there.sort();
+        assert_eq!(there, ["identity.cert", "identity.key"]);
+        for dir in [dir, other] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// **An identity that cannot be read is not written over**: what every other machine has written down
+    /// is this one's certificate, and a key that is there for another user to read, or on a disk with an
+    /// error, may be read again tomorrow.
+    #[test]
+    fn an_identity_that_cannot_be_read_is_left_as_it_is() {
+        let dir = folder("unread");
+        Identity::load_or_create(&dir).unwrap();
+        let (cert, key) = (dir.join("identity.cert"), dir.join("identity.key"));
+        let before = std::fs::read(&cert).unwrap();
+        // A folder in its place: what cannot be read whoever asks.
+        std::fs::remove_file(&key).unwrap();
+        std::fs::create_dir(&key).unwrap();
+        assert!(Identity::load_or_create(&dir).is_err());
+        assert_eq!(std::fs::read(&cert).unwrap(), before, "the certificate was replaced");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
