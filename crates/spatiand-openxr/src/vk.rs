@@ -414,14 +414,27 @@ impl Vk {
             &[barrier],
         );
         self.device.end_command_buffer(cb).map_err(|e| format!("vkEndCommandBuffer: {e}"))?;
+        self.finished(cb).map_err(|e| format!("putting an image in GENERAL: {e}"))
+    }
+
+    /// Give `cb` to the GPU, and wait until it has done it.
+    ///
+    /// However long that is: the application's own work is ahead of it in the queue, and at a
+    /// loading screen can be a second and more. To give up after one was to reset a fence and free
+    /// commands the GPU was still to run. A GPU that has stopped is no endless wait: its driver
+    /// says the device is lost.
+    unsafe fn finished(&self, cb: vk::CommandBuffer) -> Result<(), String> {
         let buffers = [cb];
-        self.device
-            .queue_submit(self.queue, &[vk::SubmitInfo::default().command_buffers(&buffers)], self.fence)
-            .map_err(|e| format!("vkQueueSubmit: {e}"))?;
-        let waited = self.device.wait_for_fences(&[self.fence], true, 1_000_000_000);
-        let _ = self.device.reset_fences(&[self.fence]);
+        let done = match self.device.queue_submit(self.queue, &[vk::SubmitInfo::default().command_buffers(&buffers)], self.fence) {
+            Ok(()) => {
+                let waited = self.device.wait_for_fences(&[self.fence], true, u64::MAX);
+                let _ = self.device.reset_fences(&[self.fence]);
+                waited.map_err(|e| format!("vkWaitForFences: {e}"))
+            }
+            Err(e) => Err(format!("vkQueueSubmit: {e}")),
+        };
         self.device.free_command_buffers(self.pool, &buffers);
-        waited.map_err(|e| format!("putting an image in GENERAL: {e}"))
+        done
     }
 
     fn memory_type(&self, bits: u32, wanted: vk::MemoryPropertyFlags) -> Option<u32> {
@@ -732,18 +745,7 @@ impl Vk {
         self.device
             .end_command_buffer(cb)
             .map_err(|e| format!("vkEndCommandBuffer: {e}"))?;
-        let buffers = [cb];
-        self.device
-            .queue_submit(
-                self.queue,
-                &[vk::SubmitInfo::default().command_buffers(&buffers)],
-                self.fence,
-            )
-            .map_err(|e| format!("vkQueueSubmit: {e}"))?;
-        let waited = self.device.wait_for_fences(&[self.fence], true, 1_000_000_000);
-        let _ = self.device.reset_fences(&[self.fence]);
-        self.device.free_command_buffers(self.pool, &buffers);
-        waited.map_err(|e| format!("waiting for the composed frame: {e}"))
+        self.finished(cb)
     }
 }
 
@@ -1066,16 +1068,11 @@ impl Vk {
             )],
         );
         d.end_command_buffer(cb).map_err(|e| format!("vkEndCommandBuffer: {e}"))?;
-        let buffers = [cb];
-        d.queue_submit(self.queue, &[vk::SubmitInfo::default().command_buffers(&buffers)], self.fence)
-            .map_err(|e| format!("vkQueueSubmit: {e}"))?;
-        let waited = d.wait_for_fences(&[self.fence], true, 1_000_000_000);
-        let _ = d.reset_fences(&[self.fence]);
-        d.free_command_buffers(self.pool, &buffers);
+        let done = self.finished(cb);
         for view in views {
             d.destroy_image_view(view, None);
         }
-        waited.map_err(|e| format!("waiting for the composed frame: {e}"))
+        done
     }
 }
 
@@ -1438,5 +1435,51 @@ fn src_offsets(copy: &EyeCopy) -> [vk::Offset3D; 2] {
         [vk::Offset3D { x, y: y + h, z: 0 }, vk::Offset3D { x: x + w, y, z: 1 }]
     } else {
         [vk::Offset3D { x, y, z: 0 }, vk::Offset3D { x: x + w, y: y + h, z: 1 }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame is waited for until the GPU has done it. Behind a second's work of the game's --
+    /// a loading screen's -- it was given up, its fence reset and its commands freed while the
+    /// GPU was still to run them, and `xrEndFrame` failed.
+    #[test]
+    fn a_frame_behind_a_games_long_work_is_waited_for() {
+        unsafe {
+            let vkd = match Vk::standalone(None) {
+                Ok(v) => std::sync::Arc::new(v),
+                Err(e) => return eprintln!("NOT RUN: no Vulkan here: {e}"),
+            };
+            let d = &vkd.device;
+            let pool = d.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(vkd.queue_family), None).unwrap();
+            let work = d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1)).unwrap();
+            let done = d.create_event(&vk::EventCreateInfo::default(), None).unwrap();
+            d.begin_command_buffer(work[0], &vk::CommandBufferBeginInfo::default()).unwrap();
+            d.cmd_wait_events(work[0], &[done], vk::PipelineStageFlags::HOST, vk::PipelineStageFlags::ALL_COMMANDS, &[], &[], &[]);
+            d.end_command_buffer(work[0]).unwrap();
+            d.queue_submit(vkd.queue, &[vk::SubmitInfo::default().command_buffers(&work)], vk::Fence::null()).unwrap();
+            let gpu = {
+                let vkd = vkd.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    vkd.device.set_event(done).unwrap();
+                })
+            };
+            let image = vkd
+                .create_image(vk::Format::R8G8B8A8_SRGB, 64, 64, 1, 1, vk::SampleCountFlags::TYPE_1, vk::ImageUsageFlags::COLOR_ATTACHMENT)
+                .unwrap();
+            let started = std::time::Instant::now();
+            let said = vkd.to_general(image.image, 1);
+            let took = started.elapsed();
+            gpu.join().unwrap();
+            assert_eq!(said, Ok(()), "after {took:?}");
+            assert!(took.as_millis() > 1200, "the work ahead of it was not waited for: {took:?}");
+            let _ = d.device_wait_idle();
+            vkd.destroy_image(&image);
+            d.destroy_event(done, None);
+            d.destroy_command_pool(pool, None);
+        }
     }
 }
