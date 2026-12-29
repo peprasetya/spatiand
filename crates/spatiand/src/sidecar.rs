@@ -584,6 +584,14 @@ pub struct Sidecar {
     open: Option<Direction>,
 }
 
+/// One is made for each output the room is given -- the glasses pulled out and put back make two --
+/// and its labels were left behind.
+impl Drop for Sidecar {
+    fn drop(&mut self) {
+        crate::gl::let_go_of_textures(self.labels.values().map(|(id, _, _)| *id).chain(self.labels_let_go.iter().copied()));
+    }
+}
+
 impl Sidecar {
     pub fn new(white: u32, panel: (u32, u32)) -> Self {
         // The Deck's panel reports 800x1280. Everything here is laid out landscape and rotated

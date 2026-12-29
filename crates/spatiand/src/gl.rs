@@ -1101,6 +1101,61 @@ pub unsafe fn upload_raw(
     tex
 }
 
+thread_local! {
+    /// Framebuffers, and textures, whose owners have gone, to be deleted where there is a GL
+    /// context: as an output's framebuffer is next made ([`Framebuffer::over`]).
+    static GONE: std::cell::RefCell<(Vec<u32>, Vec<u32>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Textures of something being dropped, which has no GL context to delete them in.
+pub fn let_go_of_textures(ids: impl IntoIterator<Item = u32>) {
+    GONE.with(|gone| gone.borrow_mut().1.extend(ids));
+}
+
+/// **A framebuffer that draws into a picture**, let go of with it: dropped, it is deleted as the
+/// next one is made.
+///
+/// Not only its own few bytes: a picture deleted while a framebuffer still has it is kept by GL for
+/// as long as the framebuffer is there. Each time an output was built again -- the glasses pulled
+/// out, and put back -- the room's whole picture before it stayed on the card, 16 MB of it, and the
+/// panel's.
+pub struct Framebuffer(u32);
+
+impl Framebuffer {
+    /// One that draws into `texture`, a whole picture GL can draw into.
+    ///
+    /// # Safety
+    /// Context must be current. Leaves no framebuffer bound.
+    pub unsafe fn over(gl: &ffi::Gles2, texture: u32) -> Result<Framebuffer, String> {
+        let (framebuffers, textures) = GONE.with(|gone| std::mem::take(&mut *gone.borrow_mut()));
+        gl.DeleteFramebuffers(framebuffers.len() as i32, framebuffers.as_ptr());
+        gl.DeleteTextures(textures.len() as i32, textures.as_ptr());
+        let mut fbo = 0;
+        gl.GenFramebuffers(1, &mut fbo);
+        let made = Framebuffer(fbo);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+        gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, texture, 0);
+        let status = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER);
+        gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+        if status == ffi::FRAMEBUFFER_COMPLETE {
+            Ok(made)
+        } else {
+            Err(format!("framebuffer incomplete: {status:#x}"))
+        }
+    }
+
+    /// GL's number for it.
+    pub fn id(&self) -> u32 {
+        self.0
+    }
+}
+
+impl Drop for Framebuffer {
+    fn drop(&mut self) {
+        GONE.with(|gone| gone.borrow_mut().0.push(self.0));
+    }
+}
+
 /// A 1x1 white texture, so the plain quad pipeline can draw untextured shapes — the laser
 /// beam and its reticle — without a second shader.
 ///

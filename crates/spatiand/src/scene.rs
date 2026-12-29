@@ -6546,6 +6546,39 @@ mod gpu_tests {
     }
 
     #[test]
+    fn an_output_built_again_leaves_nothing_of_the_one_before_on_the_card() {
+        let Some((mut renderer, ..)) = scene() else { return };
+        // What the graphics card's driver says this process has on it, in KiB (radeonsi, i915; a
+        // driver that says nothing says 0, and then only the framebuffers are counted).
+        let on_the_card = || -> u64 {
+            let said = std::fs::read_dir("/proc/self/fdinfo").unwrap().flatten().filter_map(|f| std::fs::read_to_string(f.path()).ok());
+            let kib = |text: String| text.lines().filter(|l| l.starts_with("drm-total-")).filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).sum::<u64>();
+            said.map(kib).max().unwrap_or(0)
+        };
+        let mut output = |renderer: &mut GlesRenderer| {
+            renderer
+                .with_context(|gl| unsafe {
+                    // The glasses' whole picture, drawn into through a framebuffer of its own, and
+                    // the picture let go of as smithay lets go of one.
+                    let picture = upload_raw(gl, 3840, 1080, &vec![9u8; 3840 * 1080 * 4], false);
+                    let framebuffer = crate::gl::Framebuffer::over(gl, picture).unwrap();
+                    gl.DeleteTextures(1, &picture);
+                    drop(framebuffer);
+                    gl.Finish();
+                })
+                .unwrap();
+        };
+        (0..4).for_each(|_| output(&mut renderer));
+        let before = on_the_card();
+        (0..40).for_each(|_| output(&mut renderer));
+        let after = on_the_card();
+        eprintln!("{before} KiB on the card, {after} KiB after forty more outputs");
+        let framebuffers = renderer.with_context(|gl| unsafe { (1..200).filter(|id| gl.IsFramebuffer(*id) != 0).count() }).unwrap();
+        assert!(framebuffers < 8, "{framebuffers} framebuffers");
+        assert!(after < before + 100_000, "{before} KiB on the card grew to {after}");
+    }
+
+    #[test]
     fn an_hour_of_changes_leaves_no_texture_behind() {
         let Some((mut renderer, mut scene, mut text)) = scene() else { return };
         let mut counts = Vec::new();

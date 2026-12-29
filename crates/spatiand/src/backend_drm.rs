@@ -1027,25 +1027,10 @@ pub fn run(
         // black. Attaching our own FBO to the same texture is the fix.
         let frame_target: GlesTexture =
             renderer.create_buffer(Fourcc::Abgr8888, (w as i32, h as i32).into())?;
-        let target_fbo = renderer.with_context(|gl| unsafe {
-            let mut fbo = 0;
-            gl.GenFramebuffers(1, &mut fbo);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
-            gl.FramebufferTexture2D(
-                ffi::FRAMEBUFFER,
-                ffi::COLOR_ATTACHMENT0,
-                ffi::TEXTURE_2D,
-                frame_target.tex_id(),
-                0,
-            );
-            let status = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
-            (fbo, status)
-        })?;
-        if target_fbo.1 != ffi::FRAMEBUFFER_COMPLETE {
-            return Err(format!("scene framebuffer incomplete: {:#x}", target_fbo.1).into());
-        }
-        let target_fbo = target_fbo.0;
+        let target = renderer
+            .with_context(|gl| unsafe { crate::gl::Framebuffer::over(gl, frame_target.tex_id()) })?
+            .map_err(|e| format!("the scene's {e}"))?;
+        let target_fbo = target.id();
         log::info!("scene framebuffer {target_fbo} ready at {w}x{h}");
 
         log::info!(
@@ -4391,7 +4376,7 @@ pub fn run(
                         &keyboard,
                     );
                     let (sw, sh) = (side.size.0 as i32, side.size.1 as i32);
-                    let fbo = side.fbo;
+                    let fbo = side.fbo.id();
                     let quads = scene.quads();
                     let rounded = scene.rounded();
                     // Borrowed for the draw closure, which cannot also take `keyboard` mutably.
@@ -4878,7 +4863,7 @@ struct SidecarSurface {
     >,
     crtc: crtc::Handle,
     scene: GlesTexture,
-    fbo: u32,
+    fbo: crate::gl::Framebuffer,
     size: (u32, u32),
     name: String,
     pending: bool,
@@ -4935,7 +4920,7 @@ fn show_startup_stage(
         .map(|t| (t.id, t.aspect));
 
     let (sw, sh) = (side.size.0 as i32, side.size.1 as i32);
-    let fbo = side.fbo;
+    let fbo = side.fbo.id();
     let step = stage.step();
     let total = crate::startup::STAGES.len();
     let quads = scene.quads();
@@ -5068,30 +5053,15 @@ fn build_sidecar(
 
         let scene: GlesTexture =
             renderer.create_buffer(Fourcc::Abgr8888, (w as i32, h as i32).into())?;
-        let built = renderer.with_context(|gl| unsafe {
-            let mut fbo = 0;
-            gl.GenFramebuffers(1, &mut fbo);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
-            gl.FramebufferTexture2D(
-                ffi::FRAMEBUFFER,
-                ffi::COLOR_ATTACHMENT0,
-                ffi::TEXTURE_2D,
-                scene.tex_id(),
-                0,
-            );
-            let status = gl.CheckFramebufferStatus(ffi::FRAMEBUFFER);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
-            (fbo, status)
-        })?;
-        if built.1 != ffi::FRAMEBUFFER_COMPLETE {
-            return Err(format!("sidecar framebuffer incomplete: {:#x}", built.1).into());
-        }
+        let fbo = renderer
+            .with_context(|gl| unsafe { crate::gl::Framebuffer::over(gl, scene.tex_id()) })?
+            .map_err(|e| format!("the sidecar's {e}"))?;
 
         return Ok(Some(SidecarSurface {
             compositor,
             crtc,
             scene,
-            fbo: built.0,
+            fbo,
             size: (w as u32, h as u32),
             name,
             pending: false,
