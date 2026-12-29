@@ -387,6 +387,7 @@ async fn keep_dialling(who: Fingerprint, address: String, shared: Shared) {
     }
 }
 
+/// `Ok` once it has been up and has ended.
 async fn dial_once(who: Fingerprint, address: &str, shared: &Shared) -> Result<(), String> {
     let to = side_address(address).await?;
     let bind: SocketAddr = if to.is_ipv6() { "[::]:0".parse().unwrap() } else { "0.0.0.0:0".parse().unwrap() };
@@ -397,10 +398,12 @@ async fn dial_once(who: Fingerprint, address: &str, shared: &Shared) -> Result<(
     send.write_all(MAGIC).await.map_err(|e| e.to_string())?;
     let link = shared.serial.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     shared.dialled.lock().unwrap().insert(who, (link, connection.clone()));
-    attend(link, connection, who, true, send, receive, shared).await;
+    let was_up = attend(link, connection.clone(), who, true, send, receive, shared).await;
     shared.dialled.lock().unwrap().remove(&who);
+    let why = connection.close_reason();
     endpoint.close(0u32.into(), b"");
-    Ok(())
+    // One that does not trust this machine lets its handshake finish and ends it after.
+    was_up.then_some(()).ok_or_else(|| format!("it did not link: {}", why.map_or("no reason given".into(), |e| e.to_string())))
 }
 
 async fn doorway(endpoint: quinn::Endpoint, shared: Shared) {
@@ -424,8 +427,8 @@ async fn doorway(endpoint: quinn::Endpoint, shared: Shared) {
     }
 }
 
-/// One link, for as long as it lasts.
-async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dialled: bool, mut send: quinn::SendStream, mut receive: quinn::RecvStream, shared: &Shared) {
+/// One link, for as long as it lasts. Whether it was ever up.
+async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dialled: bool, mut send: quinn::SendStream, mut receive: quinn::RecvStream, shared: &Shared) -> bool {
     let (say, mut to_say) = unbounded_channel::<Vec<u8>>();
     let queue = Queue::new(say, connection.clone());
     if let Ok(hello) = crate::to_bytes(&shared.hello) {
@@ -487,6 +490,7 @@ async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dial
     if shared.links.lock().unwrap().remove(&link).is_some() {
         shared.happened(Event::Unlinked { link });
     }
+    up
 }
 
 #[cfg(test)]
@@ -691,5 +695,35 @@ mod tests {
             }
         }
         assert!(ended, "the host was not told that the old link ended");
+    }
+
+    /// **A host that does not let this machine in is asked less and less often**, as one that does not
+    /// answer is (hunt 27). In TLS 1.3 a caller's handshake is done before it is looked at, so the refusal
+    /// came after the link was made: taken for a link that had been up, it was dialled again two seconds
+    /// later, for as long as the machine was on the list -- a handshake every two seconds, for good.
+    #[test]
+    fn a_host_that_does_not_let_this_machine_in_is_asked_less_and_less_often() {
+        let (host, device) = (Identity::new().unwrap(), Identity::new().unwrap());
+        let (asked, asks) = channel();
+        let (at, listens) = channel();
+        let who = host.fingerprint();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                let nobody = Trust::Gate(Arc::new(Gate::new(Vec::new())));
+                let endpoint = transport::server_with("127.0.0.1:0".parse().unwrap(), &host, nobody, &[ALPN], true).unwrap();
+                at.send(endpoint.local_addr().unwrap().port()).unwrap();
+                while let Some(incoming) = endpoint.accept().await {
+                    let _ = asked.send(());
+                    let _ = incoming.await;
+                }
+            });
+        });
+        let (at_device, events) = Sides::start(&device, "deck", None, || {}).unwrap();
+        at_device.dial(who, &format!("127.0.0.1:{}", listens.recv().unwrap() - 1));
+        std::thread::sleep(Duration::from_millis(7000));
+        let times = asks.try_iter().count();
+        assert!((1..=2).contains(&times), "asked {times} times in seven seconds");
+        assert!(events.try_recv().is_err(), "it was never linked");
     }
 }
