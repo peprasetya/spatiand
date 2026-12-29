@@ -82,7 +82,7 @@ impl Motion {
         // was nowhere to be seen.
         let holds = |v: &f32| v.abs() <= 1e9;
         if !self.skeleton.offsets.iter().flatten().all(holds) || !self.frames.iter().all(|f| f.translation.iter().chain(f.rotations.iter().flatten()).all(holds)) {
-            return Err("the motion has places or turns that are no numbers".into());
+            return Err("the motion has places or turns that are no numbers, or are further off than any body goes".into());
         }
         Ok(())
     }

@@ -637,7 +637,7 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
         }
     }
     // A joint bound to its mesh by what are no numbers moves none of the corners drawn.
-    skeleton.skins.iter_mut().flat_map(|s| &mut s.inverse_bind).filter(|m| !m.is_finite()).for_each(|m| *m = Mat4::ZERO);
+    skeleton.skins.iter_mut().flat_map(|s| &mut s.inverse_bind).filter(|m| !m.to_cols_array().into_iter().all(holds)).for_each(|m| *m = Mat4::ZERO);
     let materials = root
         .get("materials")
         .and_then(Value::as_array)
