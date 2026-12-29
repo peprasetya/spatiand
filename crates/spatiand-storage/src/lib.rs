@@ -244,6 +244,32 @@ fn program() -> Option<PathBuf> {
     places.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
+/// This program's turn to start the service, for as long as what is returned is held: a lock beside
+/// the file that says where the service is, let go of by the system if this program ends. Waited for
+/// no longer than another's start can take; without it the service is started all the same.
+fn turn(file: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(file.with_extension("lock"))
+        .map_err(|e| log::warn!("the storage service's lock: {e}"))
+        .ok()?;
+    let asked = Instant::now();
+    // SAFETY: a libc call on a descriptor we own.
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if asked.elapsed() > Duration::from_secs(15) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Some(lock)
+}
+
 fn percent(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for b in path.bytes() {
@@ -293,11 +319,20 @@ impl Storage {
     pub fn connect() -> Result<Storage, String> {
         let file = runtime_file()?;
         let program = program();
+        let outdated = |place: &Place| program.as_ref().is_some_and(|ours| place.outdated_by(ours));
         if let Some((storage, place)) = Storage::read_place(&file) {
-            match &program {
-                Some(ours) if place.outdated_by(ours) => Storage::replace(&storage, &place, &file),
-                _ => return Ok(storage),
+            if !outdated(&place) {
+                return Ok(storage);
             }
+        }
+        // One application at a time starts or replaces it: those that start with the session ask all
+        // at once, and each that found none started one. Whoever waited looks again.
+        let _turn = turn(&file);
+        if let Some((storage, place)) = Storage::read_place(&file) {
+            if !outdated(&place) {
+                return Ok(storage);
+            }
+            Storage::replace(&storage, &place, &file);
         }
         let program = program.ok_or("the storage service is not installed beside this program")?;
         // On its own, not a child of this application: it serves native applications too, and
