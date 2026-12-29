@@ -153,8 +153,8 @@ pub enum Arrival {
     Partial,
     /// A whole frame.
     Frame(Assembled),
-    /// A frame was abandoned because a newer one started, and a piece of it never came. The
-    /// caller should ask for a keyframe. Carries the frame number that was lost.
+    /// A frame was abandoned because a newer one started, and a piece of it never came, or none
+    /// of it did. The caller should ask for a keyframe. Carries the frame number that was lost.
     Lost(u32),
     /// The packet was for something already finished or already given up on.
     Stale,
@@ -205,6 +205,11 @@ impl Reassembler {
             if self.finished.is_some_and(|f| f >= packet.frame) {
                 return Arrival::Stale;
             }
+            // A number passed over: a frame of which no piece came at all, as one of a single piece
+            // that is lost always is. What starts here is built on it, unless it is built on nothing.
+            if lost.is_none() && !packet.keyframe() && self.finished.is_some_and(|f| packet.frame - f > 1) {
+                lost = Some(packet.frame - 1);
+            }
             self.frame = Some(Pending {
                 frame: packet.frame,
                 viewport: packet.viewport,
@@ -235,6 +240,11 @@ impl Reassembler {
         if pending.count == pending.parts {
             let done = self.frame.take().expect("just checked");
             self.finished = Some(done.frame);
+            // Whole as it started, and built on one that was lost: of the two, that is what the caller
+            // has to know. Shown, it would be the smear; the keyframe asked for takes its place.
+            if let Some(frame) = lost.filter(|_| !done.keyframe) {
+                return Arrival::Lost(frame);
+            }
             let mut bytes = Vec::with_capacity(done.have.iter().flatten().map(Vec::len).sum());
             for piece in done.have.into_iter().flatten() {
                 bytes.extend_from_slice(&piece);
@@ -380,5 +390,42 @@ mod tests {
         let p = Packet::read(&wire[0]).unwrap();
         assert_eq!(p.parts, 1);
         assert!(p.flags & FLAG_LAST != 0);
+    }
+
+    /// **A frame lost is said to be, whatever comes after it**: a frame of one piece is whole as it
+    /// starts, and that the one before it was given up on was then said to nobody.
+    #[test]
+    fn a_frame_given_up_on_for_one_of_a_single_piece_is_said_too() {
+        let first = packets(1, &[9; 4000], 1000, 0);
+        let small = packets(2, &[1, 2, 3], 1000, 0);
+        let mut r = Reassembler::new();
+        assert_eq!(r.accept(&Packet::read(&first[0]).unwrap()), Arrival::Partial);
+        assert_eq!(r.accept(&Packet::read(&small[0]).unwrap()), Arrival::Lost(1));
+        // A keyframe needs nothing that was before it: it is handed on.
+        let mut r = Reassembler::new();
+        r.accept(&Packet::read(&first[0]).unwrap());
+        let key = packets(2, &[1, 2, 3], 1000, FLAG_KEYFRAME);
+        assert!(matches!(r.accept(&Packet::read(&key[0]).unwrap()), Arrival::Frame(f) if f.frame == 2));
+    }
+
+    /// **And one of which nothing came**, which the next frame's number tells. A frame of one piece is
+    /// lost whole or not at all: letters typed in a window are such frames, and the Mac's flat windows,
+    /// which go by this alone, were handed the next as if nothing were missing.
+    #[test]
+    fn a_frame_of_which_nothing_came_is_said_to_be_lost() {
+        let read = |r: &mut Reassembler, frame, payload: &[u8], flags| {
+            packets(frame, payload, 1000, flags).iter().map(|p| r.accept(&Packet::read(p).unwrap())).collect::<Vec<_>>()
+        };
+        let mut r = Reassembler::new();
+        assert!(matches!(read(&mut r, 9, &[1], FLAG_KEYFRAME)[..], [Arrival::Frame(_)]), "the first heard of");
+        assert!(matches!(read(&mut r, 10, &[1], 0)[..], [Arrival::Frame(_)]));
+        assert_eq!(read(&mut r, 12, &[1], 0), [Arrival::Lost(11)]);
+        assert!(matches!(read(&mut r, 13, &[1], 0)[..], [Arrival::Frame(_)]), "said once");
+        // Of several pieces: said as it starts, and it is put together still.
+        assert!(matches!(read(&mut r, 15, &[1; 1500], 0)[..], [Arrival::Lost(14), Arrival::Frame(_)]));
+        // A keyframe is built on nothing, and what comes late is late.
+        assert!(matches!(read(&mut r, 20, &[1; 1500], FLAG_KEYFRAME)[..], [Arrival::Partial, Arrival::Frame(_)]));
+        assert_eq!(read(&mut r, 19, &[1], 0), [Arrival::Stale]);
+        assert!(matches!(read(&mut r, 21, &[1], 0)[..], [Arrival::Frame(_)]));
     }
 }
