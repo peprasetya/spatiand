@@ -310,22 +310,18 @@ enum Icon {
     Ready(Texture),
 }
 
-/// One row of a menu, rasterised.
-struct RowTextures {
-    label: Texture,
-    /// The status at the right of the row, where there is one.
-    trailing: Option<Texture>,
-}
-
 /// Everything a menu needs on the GPU.
 ///
 /// All of it is rasterised **white** and coloured by the tint at draw time, so which row is
 /// selected — and therefore which row is bright — is decided while drawing rather than while
 /// rasterising. That is what makes moving the cursor free.
 struct MenuTextures {
-    title: Texture,
-    rows: Vec<RowTextures>,
+    /// The menu's lines of text -- its title, its rows in view, its buttons -- by em (its bits)
+    /// and words: made as they come into view, and kept as the list moves under them.
+    lines: std::collections::HashMap<u32, std::collections::HashMap<String, Texture>>,
     detail: Option<Texture>,
+    /// What `detail` was made from.
+    detail_text: String,
     /// The explanation's height in logical panel pixels, which the layout needs and only the
     /// rasteriser knows, since it depends on how many lines the text wrapped onto.
     detail_height: f32,
@@ -340,23 +336,24 @@ struct MenuTextures {
     scale: f32,
 }
 
+/// How many of a menu's lines are kept before those not in view are let go of: more than are
+/// ever in view.
+const MENU_LINES_KEPT: usize = 96;
+
 impl MenuTextures {
+    fn new(scale: f32) -> Self {
+        Self { lines: Default::default(), detail: None, detail_text: String::new(), detail_height: 0.0, detail_drawn: 0.0, footer: Vec::new(), scale }
+    }
+
+    fn line(&self, em: f32, words: &str) -> Option<&Texture> {
+        self.lines.get(&em.to_bits())?.get(words)
+    }
+
     /// # Safety
     /// Context must be current.
     unsafe fn destroy(&self, gl: &ffi::Gles2) {
-        let delete = |t: &Texture| gl.DeleteTextures(1, &t.id);
-        delete(&self.title);
-        for row in &self.rows {
-            delete(&row.label);
-            if let Some(t) = &row.trailing {
-                delete(t);
-            }
-        }
-        for t in [&self.detail].into_iter().flatten() {
-            delete(t);
-        }
-        for (_, _, t) in &self.footer {
-            delete(t);
+        for texture in self.lines.values().flat_map(|lines| lines.values()).chain(&self.detail) {
+            gl.DeleteTextures(1, &texture.id);
         }
     }
 }
@@ -2600,94 +2597,35 @@ impl Scene {
         let card_deg = (fov.0 * self.card_fraction()) as f32;
         let scale = (card_deg * px_per_degree / panel::WIDTH).max(0.05);
 
-        let stale = self
-            .menu
-            .as_ref()
-            .map(|m| (m.scale - scale).abs() > scale * 0.02)
-            .unwrap_or(true);
-        if stale || model.differs_from(&self.menu_model) {
-            let white = [255u8; 4];
-            let device = |logical: f32| (logical * scale).max(1.0);
-            let content_px = (panel::TEXT_WIDTH * scale) as u32;
-            // One line, cropped to its ink, and given far more width than it can use so it
-            // never wraps. A row that wrapped would be drawn as two lines squeezed into the
-            // height of one; the renderer shrinks an overlong label instead, which keeps a long
-            // filename on its own line and readable.
-            let line = |t: &mut TextRenderer, s: &str, em: f32| {
-                t.render_line(s, device(em), content_px * 4, white)
-            };
-
-            let title = line(text, &model.title, panel::TITLE_EM);
-            let rows: Vec<(TextImage, Option<TextImage>)> = model
-                .rows
-                .iter()
-                .map(|row| {
-                    (
-                        line(text, &row.label, panel::ROW_EM),
-                        row.trailing.as_deref().map(|t| line(text, t, TRAILING_EM)),
-                    )
-                })
-                .collect();
-            // Set left, under rows that are also set left. Centred text here reads as a
-            // caption floating under the card rather than as part of it.
-            let detail = (!model.detail.is_empty()).then(|| {
-                // The one thing that *should* wrap, so it gets exactly the content width and
-                // keeps it: the layout places it at that width, and its height is however
-                // many lines it took.
-                text.render_aligned(
-                    &model.detail,
-                    device(panel::DETAIL_EM),
-                    content_px,
-                    white,
-                    spatiand_render::TextAlign::Left,
-                )
-            });
-            let footer: Vec<(usize, bool, TextImage)> = crate::menu::footer_parts(&model.footer)
-                .into_iter()
-                .map(|(group, key, words)| (group, key, line(text, words, if key { FOOT_KEY_EM } else { FOOT_WORDS_EM })))
-                .collect();
-
+        if self.menu.as_ref().is_some_and(|m| (m.scale - scale).abs() > scale * 0.02) {
             let old = self.menu.take();
-            let built = renderer
-                .with_context(|gl| unsafe {
-                    if let Some(old) = old {
-                        old.destroy(gl);
-                    }
-                    let upload = |image: &TextImage| Texture {
-                        id: upload_rgba(gl, image),
-                        aspect: image.width as f32 / image.height.max(1) as f32,
-                    };
-                    MenuTextures {
-                        title: upload(&title),
-                        rows: rows
-                            .iter()
-                            .map(|(label, trailing)| RowTextures {
-                                label: upload(label),
-                                trailing: trailing.as_ref().map(&upload),
-                            })
-                            .collect(),
-                        // The explanation is padded to the content width, so its height in
-                        // logical pixels follows from the image and is the one thing the
-                        // layout cannot work out for itself.
-                        // Room for two lines whatever it says, so the card does not change
-                        // size as the selection moves between a short one and a long one.
-                        detail_height: detail
-                            .as_ref()
-                            .map(|i| (i.height as f32 / scale).max(panel::DETAIL_EM * 1.4 * 2.0))
-                            .unwrap_or(0.0),
-                        detail_drawn: detail.as_ref().map(|i| i.height as f32 / scale).unwrap_or(0.0),
-                        detail: detail.as_ref().map(&upload),
-                        footer: footer.iter().map(|(group, key, image)| (*group, *key, upload(image))).collect(),
-                        scale,
-                    }
-                })
+            renderer
+                .with_context(|gl| unsafe { old.iter().for_each(|old| old.destroy(gl)) })
                 .map_err(|e| format!("no GL context: {e}"))?;
-            self.menu = Some(built);
-            self.menu_model = model.clone();
-        } else {
-            // The cursor moved and nothing else. Keep the textures, take the new position.
-            self.menu_model = model.clone();
         }
+        let mut menu = self.menu.take().unwrap_or_else(|| MenuTextures::new(scale));
+        let scale = menu.scale;
+        let white = [255u8; 4];
+        let device = |logical: f32| (logical * scale).max(1.0);
+        let content_px = (panel::TEXT_WIDTH * scale) as u32;
+
+        // The explanation, set left, under rows that are also set left. Centred text here reads as
+        // a caption floating under the card rather than as part of it. The one thing that *should*
+        // wrap, so it gets exactly the content width and keeps it: the layout places it at that
+        // width, and its height is however many lines it took.
+        let explained = (model.detail != menu.detail_text).then(|| {
+            (!model.detail.is_empty())
+                .then(|| text.render_aligned(&model.detail, device(panel::DETAIL_EM), content_px, white, spatiand_render::TextAlign::Left))
+        });
+        // Room for two lines whatever it says, so the card does not change size as the selection
+        // moves between a short one and a long one. (The image is padded to the content width, so
+        // its height in logical pixels is the one thing the layout cannot work out for itself.)
+        if let Some(image) = &explained {
+            let drawn = image.as_ref().map(|i| i.height as f32 / scale);
+            menu.detail_height = drawn.map_or(0.0, |drawn| drawn.max(panel::DETAIL_EM * 1.4 * 2.0));
+            menu.detail_drawn = drawn.unwrap_or(0.0);
+        }
+        let footer = crate::menu::footer_parts(&model.footer);
 
         // The card is as tall as its contents up to this, and scrolls beyond it.
         let budget = (fov.1 * self.height_fraction()) as f32 * (panel::WIDTH / card_deg);
@@ -2695,12 +2633,71 @@ impl Scene {
             &panel::Menu {
                 rows: model.rows.len(),
                 cursor: model.cursor,
-                detail_height: self.menu.as_ref().map(|m| m.detail_height).unwrap_or(0.0),
-                footer: self.menu.as_ref().is_some_and(|m| !m.footer.is_empty()),
+                detail_height: menu.detail_height,
+                footer: !footer.is_empty(),
                 budget_height: budget,
             },
             self.menu_first,
         );
+
+        // One line each, cropped to its ink, and given far more width than it can use. A row that
+        // wrapped would be drawn as two lines squeezed into the height of one; the drawing shrinks
+        // an overlong label instead, which keeps a long filename on its own line and readable.
+        //
+        // **Only what is in view**: every row of the list used to be made here, and made again for
+        // each step of the cursor in a menu that explains its rows -- a folder of three thousand
+        // pictures held the room still while it was.
+        let button = |key: bool| if key { FOOT_KEY_EM } else { FOOT_WORDS_EM };
+        let in_view = &model.rows[layout.first.min(model.rows.len())..(layout.first + layout.rows.len()).min(model.rows.len())];
+        let wanted: Vec<(f32, &str)> = std::iter::once((panel::TITLE_EM, model.title.as_str()))
+            .chain(in_view.iter().map(|row| (panel::ROW_EM, row.label.as_str())))
+            .chain(in_view.iter().filter_map(|row| Some((TRAILING_EM, row.trailing.as_deref()?))))
+            .chain(footer.iter().map(|(_, key, words)| (button(*key), *words)))
+            .collect();
+        let mut images: Vec<(f32, &str, TextImage)> = Vec::new();
+        for &(em, words) in &wanted {
+            if menu.line(em, words).is_none() && !images.iter().any(|(e, w, _)| (*e, *w) == (em, words)) {
+                images.push((em, words, text.render_line(words, device(em), content_px * 4, white)));
+            }
+        }
+        let mut let_go = Vec::new();
+        if menu.lines.values().map(|lines| lines.len()).sum::<usize>() + images.len() > MENU_LINES_KEPT {
+            for (em, lines) in &mut menu.lines {
+                lines.retain(|words, texture| {
+                    let keep = wanted.iter().any(|(e, w)| e.to_bits() == *em && w == words);
+                    if !keep {
+                        let_go.push(texture.id);
+                    }
+                    keep
+                });
+            }
+        }
+        if explained.is_some() {
+            let_go.extend(menu.detail.take().map(|t| t.id));
+        }
+        if !images.is_empty() || !let_go.is_empty() || explained.is_some() {
+            renderer
+                .with_context(|gl| unsafe {
+                    gl.DeleteTextures(let_go.len() as i32, let_go.as_ptr());
+                    let upload = |image: &TextImage| Texture {
+                        id: upload_rgba(gl, image),
+                        aspect: image.width as f32 / image.height.max(1) as f32,
+                    };
+                    for (em, words, image) in &images {
+                        menu.lines.entry(em.to_bits()).or_default().insert(words.to_string(), upload(image));
+                    }
+                    if let Some(image) = &explained {
+                        menu.detail = image.as_ref().map(upload);
+                    }
+                })
+                .map_err(|e| format!("no GL context: {e}"))?;
+        }
+        if explained.is_some() {
+            menu.detail_text = model.detail.clone();
+        }
+        menu.footer = footer.iter().filter_map(|(group, key, words)| Some((*group, *key, *menu.line(button(*key), words)?))).collect();
+        self.menu = Some(menu);
+        self.menu_model = model.clone();
         self.menu_first = layout.first;
         self.menu_layout = Some(layout);
         Ok(())
@@ -3735,7 +3732,9 @@ impl Scene {
                     .draw(gl, tex.id, &(vp * place(r)), fade(tint), (0.0, 1.0));
             };
 
-        text_in(layout.title, &menu.title, panel::TITLE_EM, INK, false);
+        if let Some(title) = menu.line(panel::TITLE_EM, &self.menu_model.title) {
+            text_in(layout.title, title, panel::TITLE_EM, INK, false);
+        }
         if let Some(band) = layout.footer.filter(|_| !menu.footer.is_empty()) {
             // Keycaps and their verbs, set right, as `look::keys` sets an app's foot hint: a
             // key's cap as wide as its letters and 16 more, never narrower than it is tall; 5
@@ -3783,14 +3782,17 @@ impl Scene {
 
         for (offset, rect) in layout.rows.iter().enumerate() {
             let index = layout.first + offset;
-            let Some(row) = menu.rows.get(index) else {
+            let Some(row) = self.menu_model.rows.get(index) else {
+                continue;
+            };
+            let Some(label) = menu.line(panel::ROW_EM, &row.label) else {
                 continue;
             };
             // A heading is the name of what is under it: small, dim, and never the one chosen.
-            if self.menu_model.rows.get(index).is_some_and(|r| r.heading) {
+            if row.heading {
                 text_in(
                     panel::Rect { x: rect.x + panel::ROW_INSET, w: rect.w - panel::ROW_INSET * 2.0, y: rect.y + rect.h * 0.18, h: rect.h * 0.82 },
-                    &row.label,
+                    label,
                     TRAILING_EM,
                     INK_TRAILING,
                     false,
@@ -3815,7 +3817,7 @@ impl Scene {
             // The trailing status is placed first, because how much room it takes is what the
             // label has left.
             let mut label_width = rect.w - panel::ROW_INSET * 2.0;
-            if let Some(tex) = row.trailing.as_ref() {
+            if let Some(tex) = row.trailing.as_deref().and_then(|words| menu.line(TRAILING_EM, words)) {
                 let band = panel::Rect {
                     x: rect.x + panel::ROW_INSET,
                     w: rect.w - panel::ROW_INSET * 2.0,
@@ -3831,7 +3833,7 @@ impl Scene {
                     w: label_width,
                     ..*rect
                 },
-                &row.label,
+                label,
                 panel::ROW_EM,
                 if selected { INK } else { INK_ROW },
                 false,
@@ -6549,7 +6551,40 @@ mod gpu_tests {
             }
             counts.push(textures(&mut renderer));
         }
-        // The titles are kept, up to a hundred and thirty of them; nothing else is more than once.
-        assert!(counts[30..].iter().all(|n| *n < counts[0] + 135), "{counts:?}");
+        // The titles are kept, up to a hundred and thirty of them, and a menu's lines, up to
+        // [`MENU_LINES_KEPT`]; nothing else is more than once.
+        assert!(counts[30..].iter().all(|n| *n < counts[0] + 135 + MENU_LINES_KEPT), "{counts:?}");
+    }
+
+    #[test]
+    fn a_long_list_makes_the_rows_in_view_and_a_step_of_its_cursor_makes_no_row_again() {
+        let Some((mut renderer, mut scene, mut text)) = scene() else { return };
+        let before = textures(&mut renderer);
+        let mut model = crate::menu::MenuModel {
+            title: "Add an image".into(),
+            rows: (0..3000).map(|n| crate::menu::MenuRow { label: format!("IMG_{n:04}.jpg"), trailing: (n % 5 == 0).then(|| "Folder".into()), heading: false }).collect(),
+            cursor: 0,
+            detail: "/home/buddy/Pictures".into(),
+            footer: "[A] Open  [B] Back".into(),
+        };
+        let shown = |scene: &Scene| -> Vec<(String, u32)> {
+            let (menu, layout) = (scene.menu.as_ref().unwrap(), scene.menu_layout.as_ref().unwrap());
+            let rows = &scene.menu_model.rows[layout.first..layout.first + layout.rows.len()];
+            rows.iter().map(|row| (row.label.clone(), menu.line(spatiand_render::panel::ROW_EM, &row.label).expect("a row in view is there to draw").id)).collect()
+        };
+        scene.sync_menu(&mut renderer, &mut text, Some(&model), PPD, FOV).unwrap();
+        assert!(textures(&mut renderer) < before + 24, "of 3000 rows, those in view");
+        let first = shown(&scene);
+        // A step within the card, with an explanation of its own: every row is the one it was.
+        (model.cursor, model.detail) = (1, "What the second row does.".into());
+        scene.sync_menu(&mut renderer, &mut text, Some(&model), PPD, FOV).unwrap();
+        assert_eq!(shown(&scene), first);
+        // Down the whole list, each row in view is there, and what is kept stays few.
+        for cursor in (0..3000).step_by(7).chain((0..3000).rev().step_by(11)) {
+            model.cursor = cursor;
+            scene.sync_menu(&mut renderer, &mut text, Some(&model), PPD, FOV).unwrap();
+            assert!(shown(&scene).iter().any(|(label, _)| *label == model.rows[cursor].label));
+        }
+        assert!(textures(&mut renderer) < before + MENU_LINES_KEPT + 24);
     }
 }

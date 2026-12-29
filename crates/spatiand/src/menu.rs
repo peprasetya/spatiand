@@ -63,31 +63,6 @@ pub struct MenuModel {
     pub footer: String,
 }
 
-impl MenuModel {
-    /// Everything except the cursor, which is what decides whether the textures need rebuilding.
-    ///
-    /// The cursor is deliberately excluded: it moves constantly and changes nothing that was
-    /// rasterised, since the selection is drawn as a shape. The detail *is* included, because
-    /// in the settings list it is the focused row's explanation and does change with the cursor.
-    fn content_key(&self) -> String {
-        let mut key = format!("{}\u{1f}{}\u{1f}", self.title, self.footer);
-        for row in &self.rows {
-            key.push_str(&row.label);
-            key.push('\u{1e}');
-            key.push_str(row.trailing.as_deref().unwrap_or(""));
-            key.push('\u{1e}');
-        }
-        key.push('\u{1f}');
-        key.push_str(&self.detail);
-        key
-    }
-
-    /// True when nothing rasterised for `other` can be reused for this.
-    pub fn differs_from(&self, other: &Self) -> bool {
-        self.content_key() != other.content_key()
-    }
-}
-
 /// What goes in front of a card's title, which is also the pointer's way back.
 ///
 /// The pointer can choose every row, and without this it could not leave: backing out was B,
@@ -743,34 +718,5 @@ mod tests {
         let m = model(&shell).unwrap();
         assert_eq!(m.rows.len(), 1, "only the way out");
         assert!(m.detail.contains("No folders or images"));
-    }
-
-    #[test]
-    fn the_content_key_ignores_the_cursor_and_notices_everything_else() {
-        let a = MenuModel {
-            title: "Settings".into(),
-            rows: vec![MenuRow::plain("One"), MenuRow::plain("Two")],
-            cursor: 0,
-            detail: "d".into(),
-            footer: "f".into(),
-        };
-        let moved = MenuModel {
-            cursor: 1,
-            ..a.clone()
-        };
-        assert!(!a.differs_from(&moved), "a moved cursor rebuilds nothing");
-        let renamed = MenuModel {
-            rows: vec![MenuRow::plain("One"), MenuRow::with("Two", "In use")],
-            ..a.clone()
-        };
-        assert!(
-            a.differs_from(&renamed),
-            "a new trailing label must rebuild"
-        );
-        let explained = MenuModel {
-            detail: "different".into(),
-            ..a.clone()
-        };
-        assert!(a.differs_from(&explained));
     }
 }
