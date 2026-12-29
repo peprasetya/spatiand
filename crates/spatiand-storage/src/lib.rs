@@ -91,6 +91,9 @@ fn stamp(program: &std::path::Path) -> Option<String> {
 pub struct Storage {
     port: u16,
     token: String,
+    /// It is the user's own service, found where it says it is: one that has gone since may be
+    /// started again ([`Storage::asked`]).
+    found: bool,
 }
 
 /// One thing in a remote folder.
@@ -287,7 +290,7 @@ impl Storage {
         // SAFETY: geteuid cannot fail.
         let raw = read_own(file, unsafe { libc::geteuid() })?;
         let place: Place = serde_json::from_str(&raw).ok()?;
-        let storage = Storage { port: place.port, token: place.token.clone() };
+        let storage = Storage { port: place.port, token: place.token.clone(), found: true };
         storage.ping().then_some((storage, place))
     }
 
@@ -309,7 +312,7 @@ impl Storage {
     /// application's own tests of what it asks of the service, a service of the test's making.
     #[cfg(feature = "testing")]
     pub fn at(port: u16, token: &str) -> Storage {
-        Storage { port, token: token.to_string() }
+        Storage { port, token: token.to_string(), found: false }
     }
 
     fn ping(&self) -> bool {
@@ -367,6 +370,23 @@ impl Storage {
         Err("the storage service did not answer".into())
     }
 
+    /// `call` answered by the service -- by one started anew, if there is nobody any more where it
+    /// was: an application keeps what it was told once for as long as it runs, and with the service
+    /// ended (killed for memory, say) no remote opened in it until it was started again itself.
+    /// Nobody there is nothing asked, so that asking again does nothing twice.
+    fn asked<T>(&self, call: impl Fn(&Storage) -> Result<T, ureq::Error>) -> Result<T, ureq::Error> {
+        match call(self) {
+            Err(ureq::Error::Io(e)) if self.found && e.kind() == std::io::ErrorKind::ConnectionRefused => match Storage::connect() {
+                Ok(again) => call(&again),
+                Err(why) => {
+                    log::warn!("the storage service has gone, and is not started again: {why}");
+                    Err(ureq::Error::Io(e))
+                }
+            },
+            answer => answer,
+        }
+    }
+
     fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
@@ -412,11 +432,13 @@ impl Storage {
 
     fn rc_named(&self, call: Option<&str>, method: &str, input: Value, timeout: Duration) -> Result<Value, String> {
         // A refusal's body says why, so a 4xx or 5xx is an answer to read here, not ureq's error.
-        let mut request = agent().post(&format!("{}/rc/{method}", self.base())).header("Authorization", &self.auth());
-        if let Some(call) = call {
-            request = request.header("Spatiand-Call", call);
-        }
-        let answer = within(request, timeout).config().http_status_as_error(false).build().send_json(input);
+        let answer = self.asked(|service| {
+            let mut request = agent().post(&format!("{}/rc/{method}", service.base())).header("Authorization", &service.auth());
+            if let Some(call) = call {
+                request = request.header("Spatiand-Call", call);
+            }
+            within(request, timeout).config().http_status_as_error(false).build().send_json(&input)
+        });
         match answer {
             Ok(response) if response.status().as_u16() >= 400 => {
                 let body: Value = json_of(response).unwrap_or(Value::Null);
@@ -457,8 +479,10 @@ impl Storage {
 
     /// A remote file, whole, into memory: no more than `limit` bytes of it.
     pub fn read(&self, remote: &str, path: &str, limit: u64) -> Result<Vec<u8>, String> {
-        let url = format!("{}/dav/{}/{}", self.base(), percent(remote), percent(path.trim_start_matches('/')));
-        let response = within(agent().get(&url).header("Authorization", &self.auth()), Duration::from_secs(120)).call().map_err(|e| words(&e))?;
+        let inside = format!("/dav/{}/{}", percent(remote), percent(path.trim_start_matches('/')));
+        let response = self
+            .asked(|service| within(agent().get(&format!("{}{inside}", service.base())).header("Authorization", &service.auth()), Duration::from_secs(120)).call())
+            .map_err(|e| words(&e))?;
         let mut bytes = Vec::new();
         // ureq's reader has no limit of its own (as in ureq 2): the caller's is the one.
         std::io::Read::read_to_end(&mut std::io::Read::take(response.into_body().into_reader(), limit), &mut bytes).map_err(|e| e.to_string())?;
@@ -470,9 +494,14 @@ impl Storage {
     /// fetched from the remote; a service that sends the whole file anyway is read only as far as
     /// `len` from its start, and refused for a part further in.
     pub fn read_part(&self, remote: &str, path: &str, start: u64, len: u64) -> Result<(Vec<u8>, Option<u64>), String> {
-        let url = format!("{}/dav/{}/{}", self.base(), percent(remote), percent(path.trim_start_matches('/')));
-        let request = agent().get(&url).header("Authorization", &self.auth()).header("Range", &format!("bytes={start}-{}", start + len.max(1) - 1));
-        let response = within(request, Duration::from_secs(120)).config().http_status_as_error(false).build().call().map_err(|e| words(&e))?;
+        let inside = format!("/dav/{}/{}", percent(remote), percent(path.trim_start_matches('/')));
+        let range = format!("bytes={start}-{}", start + len.max(1) - 1);
+        let response = self
+            .asked(|service| {
+                let request = agent().get(&format!("{}{inside}", service.base())).header("Authorization", &service.auth()).header("Range", &range);
+                within(request, Duration::from_secs(120)).config().http_status_as_error(false).build().call()
+            })
+            .map_err(|e| words(&e))?;
         let status = response.status().as_u16();
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
         let total = match status {
@@ -492,9 +521,13 @@ impl Storage {
     /// Write `bytes` as the remote file `path`, made or written over: through the service's
     /// WebDAV, which hands it to rclone as it comes (nothing is kept on disk on the way).
     pub fn write(&self, remote: &str, path: &str, bytes: &[u8]) -> Result<(), String> {
-        let url = format!("{}/dav/{}/{}", self.base(), percent(remote), percent(path.trim_start_matches('/')));
-        let request = agent().put(&url).header("Authorization", &self.auth());
-        let response = within(request, Duration::from_secs(600)).config().http_status_as_error(false).build().send(bytes).map_err(|e| words(&e))?;
+        let inside = format!("/dav/{}/{}", percent(remote), percent(path.trim_start_matches('/')));
+        let response = self
+            .asked(|service| {
+                let request = agent().put(&format!("{}{inside}", service.base())).header("Authorization", &service.auth());
+                within(request, Duration::from_secs(600)).config().http_status_as_error(false).build().send(bytes)
+            })
+            .map_err(|e| words(&e))?;
         match response.status().as_u16() {
             200..=299 => Ok(()),
             status => Err(refused(status, "write", remote)),
@@ -702,7 +735,7 @@ mod tests {
 
     #[test]
     fn addresses_are_escaped_and_carry_the_token() {
-        let s = Storage { port: 47731, token: "t0k".into() };
+        let s = Storage { port: 47731, token: "t0k".into(), found: false };
         assert_eq!(s.url("My Drive", "a b/ü.jpg"), "http://spatiand:t0k@127.0.0.1:47731/dav/My%20Drive/a%20b/%C3%BC.jpg");
     }
 
@@ -710,7 +743,7 @@ mod tests {
     /// alphabet, padded, as HTTP's Basic wants.
     #[test]
     fn the_basic_header_is_byte_for_byte_what_it_was() {
-        let s = Storage { port: 47731, token: "t0k?>".into() };
+        let s = Storage { port: 47731, token: "t0k?>".into(), found: false };
         assert_eq!(s.auth(), "Basic c3BhdGlhbmQ6dDBrPz4=");
     }
 
@@ -819,7 +852,7 @@ mod tests {
                 });
             }
         });
-        (Storage { port, token: "t0k".into() }, seen)
+        (Storage { port, token: "t0k".into(), found: false }, seen)
     }
 
     /// Adding a remote by its address, called off while the service tries the address: the
@@ -936,7 +969,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
         assert_eq!(storage.read("Drive", "a.bin", 1_000_000).unwrap(), file[..1_000_000]);
         assert_eq!(storage.read("Drive", "a.bin", 10_000_000).unwrap(), file);
-        let nobody = Storage { port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(), token: "t".into() };
+        let nobody = Storage { port: std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(), token: "t".into(), found: false };
         assert!(!nobody.ping());
         assert!(nobody.import().unwrap_err().contains("Connection refused"));
     }
@@ -1070,5 +1103,171 @@ mod tests {
         // Ranges not honoured: its start only.
         assert_eq!(storage.read_part("Plain", "a.heic", 0, 4096).unwrap(), (file[..4096].to_vec(), Some(1_000_000)));
         assert!(storage.read_part("Plain", "a.heic", 8192, 4096).is_err());
+    }
+
+    /// The words of `seed`, one after another: the same ones each run.
+    struct Words(u64);
+
+    impl Words {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % below
+        }
+
+        /// One to `most` of `of`, put together.
+        fn from(&mut self, of: &[&str], most: usize) -> String {
+            (0..1 + self.next(most)).map(|_| of[self.next(of.len())]).collect()
+        }
+    }
+
+    /// What `percent` wrote, read as the service reads it.
+    fn read_back(text: &str) -> String {
+        let (bytes, mut out, mut i) = (text.as_bytes(), Vec::new(), 0);
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                out.push(u8::from_str_radix(&text[i + 1..i + 3], 16).unwrap());
+                i += 3;
+            } else {
+                assert!(bytes[i].is_ascii_graphic() && !b"?#".contains(&bytes[i]), "{text}");
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    const NAMES: &[&str] = &["a", "Film", ":", " ", "%", "%41", "%2F", "..", ".", "C", "\\", "?", "#", "@", "&", "+", ";", ",", "=", "\"", "'", "\u{e9}", "\u{1f600}", "\u{202e}", "\n", "~", "$", "|", "*"];
+
+    /// A place written and read again is the same place, in the same remote, whatever its files
+    /// are called; and so is the address it is asked for by.
+    #[test]
+    fn a_place_is_the_same_place_written_and_read() {
+        let mut words = Words(0x5eed_0024);
+        let dir = std::env::temp_dir().join(format!("spatiand-storage-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Storage { port: 47731, token: "t0k".into(), found: false };
+        for n in 0..200_000 {
+            let remote = words.from(&["a", "Drive", "x y", "9", "_", "+", "@", ".", "\u{e9}"], 3);
+            let path = (0..words.next(4)).map(|_| words.from(NAMES, 4)).collect::<Vec<_>>().join("/");
+            let place = format!("{remote}:{path}");
+            assert_eq!(virtual_place(&place), Some((remote.clone(), path.clone())), "{place:?}");
+            let url = service.url(&remote, &path);
+            let (there, inside) = url.strip_prefix("http://spatiand:t0k@127.0.0.1:47731/dav/").unwrap().split_once('/').unwrap();
+            assert_eq!((read_back(there), read_back(inside)), (remote.clone(), path.clone()), "{url}");
+            if n % 400 == 0 {
+                mark_stands_for(&dir, &remote, &path).unwrap();
+                assert_eq!(stands_for(&dir), Some((remote, path)), "{place:?}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let long = "x/".repeat(2 << 20);
+        assert_eq!(virtual_place(&format!("Drive:{long}")).unwrap().1.len(), long.len());
+    }
+
+    /// A file that stops coming part of the way is an error, never a shorter file.
+    #[test]
+    fn a_file_cut_off_is_not_taken_for_the_whole() {
+        let (storage, _) = serve(|request| {
+            let whole = vec![7u8; 100_000];
+            let mut out = if request.contains("/dav/Pieces/") {
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n186a0\r\n".to_vec()
+            } else if request.to_ascii_lowercase().contains("range:") {
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99999/200000\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n".to_vec()
+            } else {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n".to_vec()
+            };
+            out.extend_from_slice(&whole[..60_000]);
+            out
+        });
+        assert!(storage.read("Drive", "a.pdf", 1 << 30).is_err(), "{:?} bytes", storage.read("Drive", "a.pdf", 1 << 30).map(|b| b.len()));
+        assert!(storage.read("Pieces", "a.pdf", 1 << 30).is_err());
+        assert!(storage.read_part("Drive", "a.pdf", 0, 100_000).is_err());
+        assert!(storage.list("Drive", "").is_err());
+    }
+
+    /// The made-up service `connect` starts, as the real one is at its start: it goes if one
+    /// answers already, takes a moment to be ready, and writes down where it is.
+    const SERVICE: &str = r##"#!/usr/bin/python3 -I
+import http.server, json, os, sys, time
+here = os.path.dirname(os.path.realpath(__file__))
+place = os.environ["XDG_RUNTIME_DIR"] + "/spatiand-storage.json"
+class Answer(http.server.BaseHTTPRequestHandler):
+    def do_GET(self): self.answer(b"spatiand-storage\n")
+    def do_POST(self): self.rfile.read(int(self.headers["Content-Length"])); self.answer(b"{\"Drive\":{\"type\":\"drive\"}}")
+    def answer(self, body):
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+time.sleep(0.4)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+with open(here + "/started", "a") as f: f.write("%d\n" % os.getpid())
+stat = os.stat(os.path.realpath(__file__))
+stamp = "%d-%d" % (stat.st_size, stat.st_mtime_ns)
+new = "%s.%d" % (place, os.getpid())
+with open(os.open(new, os.O_CREAT | os.O_WRONLY, 0o600), "w") as f:
+    json.dump({"port": server.server_port, "token": "t", "pid": os.getpid(), "program": os.path.realpath(__file__), "stamp": stamp}, f)
+os.rename(new, place)
+import threading; threading.Timer(60, lambda: os._exit(0)).start()
+server.serve_forever()
+"##;
+
+    /// Applications that start together start one service between them: each found none, each
+    /// started one, and those whose word of where they are was written over ran on with nobody
+    /// to ask them. The same where one that is out of date is replaced: the second to replace it
+    /// took away what the first one's new service had written. And a service that has died is
+    /// started again by the application that finds it gone.
+    #[test]
+    fn one_service_is_started_whoever_asks() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("spatiand-storage-one-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let program = dir.join("spatiand-storage");
+        std::fs::write(&program, SERVICE).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Only this test asks for the service.
+        std::env::set_var("SPATIAND_APPS_DIR", &dir);
+        std::env::set_var("XDG_RUNTIME_DIR", dir.join("run"));
+        let started = || -> Vec<i32> {
+            std::fs::read_to_string(dir.join("started")).unwrap_or_default().lines().map(|l| l.parse().unwrap()).collect()
+        };
+        struct Ended<'a>(&'a dyn Fn() -> Vec<i32>);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                std::thread::sleep(Duration::from_millis(700));
+                for pid in (self.0)() {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+        let _ended = Ended(&started);
+        let all_ask = || -> Vec<u16> {
+            let asking: Vec<_> = (0..5).map(|_| std::thread::spawn(|| Storage::connect().unwrap().port)).collect();
+            let ports = asking.into_iter().map(|t| t.join().unwrap()).collect();
+            // Any other that was started has begun by now.
+            std::thread::sleep(Duration::from_millis(700));
+            ports
+        };
+        let mut ports = all_ask();
+        ports.dedup();
+        assert_eq!((started().len(), ports.len()), (1, 1), "started, and where they were told it is");
+        // One from before an update: it says it is another build than the one that is installed.
+        let written = std::fs::read_to_string(dir.join("run").join(PLACE_FILE)).unwrap();
+        let mut place: Value = serde_json::from_str(&written).unwrap();
+        place["stamp"] = json!("1-1");
+        std::fs::write(dir.join("run").join(PLACE_FILE), place.to_string()).unwrap();
+        let mut ports = all_ask();
+        ports.dedup();
+        assert_eq!((started().len(), ports.len()), (2, 1), "one more, in the old one's place");
+        // And one that has died.
+        let storage = Storage::connect().unwrap();
+        assert_eq!(storage.remotes().unwrap().len(), 1);
+        unsafe { libc::kill(*started().last().unwrap(), libc::SIGKILL) };
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(storage.remotes().map(|r| r.len()), Ok(1), "the service gone, for as long as the application runs");
+        assert_eq!(started().len(), 3);
+        drop(_ended);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
