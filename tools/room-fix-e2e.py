@@ -317,12 +317,19 @@ def main():
     sys.exit(1 if failures else 0)
 
 
-def differing(a, b, by=12):
-    """How many pixels of two pictures of one size differ by more than `by` in a channel."""
+def differing(a, b, by=12, but=None):
+    """How many pixels of two pictures of one size differ by more than `by` in a channel; those in
+    the box `but` (left, top, right, bottom) are not counted."""
     (wa, ha, ra), (wb, hb, rb) = a, b
     if (wa, ha) != (wb, hb):
         return wa * ha
-    return sum(1 for y in range(ha) for p, q in zip(ra[y], rb[y]) if abs(p[0] - q[0]) > by or abs(p[1] - q[1]) > by or abs(p[2] - q[2]) > by)
+    left, top, right, bottom = but or (0, 0, 0, 0)
+    return sum(
+        1
+        for y in range(ha)
+        for x, (p, q) in enumerate(zip(ra[y], rb[y]))
+        if (abs(p[0] - q[0]) > by or abs(p[1] - q[1]) > by or abs(p[2] - q[2]) > by) and not (left <= x < right and top <= y < bottom)
+    )
 
 
 def bursts(path, floor=0.02):
@@ -391,9 +398,17 @@ def settings_shot(run, check, out, work):
         for what, path in zip(("the row's", "the command's"), saved):
             shutil.copy(path, view("row" if what == "the row's" else "command"))
             shot = read_png(path)
-            # Not nought: the status pill's clock may have gone on a minute since the view (58
-            # pixels, seen). The pointer alone is some 2000, the card over 800 000.
-            check(f"settings_shot: {what} picture is the room with no card and no pointer ({differing(before, shot)} pixels from the view before, {shot[0]}x{shot[1]})", differing(before, shot) <= 400)
+            # The status pill's clock may have gone on a minute since the view, and the pill is as
+            # wide as its text: 58 pixels seen for one digit, 798 when 18:41 became 18:42 and the
+            # pill grew with it (2026-12-29, over the 400 once allowed). So the pill's corner is
+            # left out and the rest is the same picture. The pointer alone is some 2000 pixels,
+            # all the way down the picture; the card over 800 000.
+            pill = (shot[0] - 220, 0, shot[0], 90)
+            rest = differing(before, shot, but=pill)
+            check(
+                f"settings_shot: {what} picture is the room with no card and no pointer ({rest} pixels from the view before but for the clock's corner, {differing(before, shot)} with it, {shot[0]}x{shot[1]})",
+                rest <= 20,
+            )
     handed = [l for l in room.splitlines() if "shutter: " in l]
     check(f"settings_shot: the shutter was handed to the sound server for each picture ({[l.split('shutter: ', 1)[1] for l in handed]})",
           len([l for l in handed if "samples handed to" in l]) == 2)
