@@ -50,7 +50,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 
 use quinn::Connection;
-use spatiand_stream::transport::{peer_fingerprint, Trust, CLOSE_TAKEN_OVER};
+use spatiand_stream::transport::{Arrivals, Trust, CLOSE_TAKEN_OVER};
 use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
 use spatiand_stream::{ClientMessage, Fingerprint, HostMessage, Identity};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -446,8 +446,10 @@ async fn serve(
     // Shared with whichever task is attending to the session: one at a time writes it, the
     // lock is only what lets the ring pass from one session's task to the next.
     let poses = poses.map(|poses| Arc::new(Mutex::new(poses)));
-    let (arrived, mut arrivals) = unbounded_channel();
-    tokio::spawn(doorway(endpoint, arrived));
+    // Handshakes go on by themselves, each beside the others: waited for here, one would be dropped
+    // half way by every picture posted, and waited for one after another, a caller that never
+    // finishes its own would keep everybody else outside.
+    let mut arrivals = Arrivals::of(endpoint);
     let (ended, mut endings) = unbounded_channel::<u64>();
     let mut seats = Seats::default();
     let mut there: HashMap<u64, There> = HashMap::new();
@@ -460,7 +462,7 @@ async fn serve(
         let event = match backlog.pop_front() {
             Some(posted) => Event::Posted(posted),
             None => tokio::select! {
-                arrived = arrivals.recv() => match arrived {
+                arrived = arrivals.next() => match arrived {
                     Some((connection, who)) => Event::Arrived(connection, who),
                     // The endpoint has closed.
                     None => return,
@@ -618,32 +620,6 @@ fn stale(outbox: &mut UnboundedReceiver<ToSession>, backlog: &mut VecDeque<ToSes
 fn reset(poses: &Option<Arc<Mutex<crate::pose::Poses>>>) {
     if let Some(Ok(mut poses)) = poses.as_ref().map(|poses| poses.lock()) {
         poses.reset();
-    }
-}
-
-/// Take connections through their handshake and pass each on, with who it is, until the
-/// endpoint closes.
-///
-/// On a task of its own because a handshake is not something to abandon half way: the loop
-/// that seats them wakes for every picture posted, and waiting for a handshake there would
-/// drop it each time.
-async fn doorway(endpoint: quinn::Endpoint, arrived: UnboundedSender<(Connection, Fingerprint)>) {
-    while let Some(incoming) = endpoint.accept().await {
-        let connection = match incoming.await {
-            Ok(connection) => connection,
-            Err(e) => {
-                log::warn!("a session did not get as far as connecting: {e}");
-                continue;
-            }
-        };
-        let Some(who) = peer_fingerprint(&connection) else {
-            log::warn!("a session connected without a certificate; closing it");
-            connection.close(1u32.into(), b"no identity");
-            continue;
-        };
-        if arrived.send((connection, who)).is_err() {
-            return;
-        }
     }
 }
 
@@ -1730,6 +1706,48 @@ mod tests {
         assert!(matches!(rig.next(), FromSession::Left { session: gone } if gone == session));
         assert!(matches!(rig.next(), FromSession::Joined { .. }));
         assert_eq!(rig.closed_with(&first), Some(CLOSE_TAKEN_OVER));
+    }
+
+    /// Callers who say the first word of a handshake and no more, as a device out of reach does, or
+    /// anybody on the network who likes to: nobody else is kept outside for it.
+    #[test]
+    fn over_the_loopback_callers_who_say_no_more_than_their_first_word_keep_nobody_outside() {
+        let rig = Rig::start();
+        let silent = rig.runtime.block_on(async {
+            // What a caller says first, sent to nobody.
+            let nobody = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let caller = spatiand_stream::transport::client_first_contact(&Identity::new().unwrap()).unwrap();
+            let _calling = caller.connect(nobody.local_addr().unwrap(), "spatiand").unwrap();
+            let mut words = Vec::new();
+            let mut packet = [0u8; 2048];
+            while let Ok(Ok(length)) =
+                tokio::time::timeout(std::time::Duration::from_millis(100), nobody.recv(&mut packet)).await
+            {
+                words.push(packet[..length].to_vec());
+            }
+            assert!(!words.is_empty());
+            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            for word in &words {
+                socket.send_to(word, rig.address).await.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            socket
+        });
+        // The paired device is the session, a stranger waits to pair, and the device takes over again.
+        let began = std::time::Instant::now();
+        let (_endpoint, first, session) = rig.paired_session();
+        assert!(began.elapsed() < std::time::Duration::from_secs(2), "{:?}", began.elapsed());
+        let (_strange, _stranger, _) = rig.stranger();
+        let endpoint = {
+            let _guard = rig.runtime.enter();
+            spatiand_stream::transport::client(&rig.paired, rig.host.fingerprint()).unwrap()
+        };
+        let _second = rig.connect(&endpoint);
+        assert!(matches!(rig.next(), FromSession::Left { session: gone } if gone == session));
+        assert!(matches!(rig.next(), FromSession::Joined { .. }));
+        assert_eq!(rig.closed_with(&first), Some(CLOSE_TAKEN_OVER));
+        assert!(began.elapsed() < std::time::Duration::from_secs(4), "{:?}", began.elapsed());
+        drop(silent);
     }
 
     /// A device as it really pairs -- `spatiand_stream::link::pair`, the one every device
