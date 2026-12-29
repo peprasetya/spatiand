@@ -159,32 +159,79 @@ pub fn split_command(exec: &str) -> Vec<String> {
 /// `DISPLAY` removed, as it is here, that means they try to reach an X server that is not
 /// running and exit immediately. From the launcher it looks exactly like the icon doing
 /// nothing, which is the least debuggable failure available.
-const OZONE_FAMILY: &[&str] = &[
-    "chrome", "chromium", "brave", "vivaldi", "opera", "msedge", "electron", "code", "slack",
-    "discord", "spotify", "signal",
-];
+///
+/// How a word of the program's name begins ("chromium", "chromedev", "discordcanary").
+const OZONE_FAMILY: &[&str] = &["chrome", "chromium", "brave", "vivaldi", "msedge", "discord", "spotify"];
+/// And those that begin other programs' names as well (Code::Blocks, an operator's console), which
+/// are the whole word, a version after it at most ("electron25").
+const OZONE_WORDS: &[&str] = &["code", "electron", "opera", "signal", "slack"];
+
+/// Whether a program's name, or a Flatpak's id, is one of the family's.
+fn is_ozone(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
+    words.iter().any(|w| OZONE_FAMILY.iter().any(|f| w.starts_with(f)) || OZONE_WORDS.contains(&w.trim_end_matches(|c: char| c.is_ascii_digit())))
+        || words.contains(&"microsoft") && words.contains(&"edge")
+}
+
+/// What starts the program named after it, and is not the program itself.
+const STARTERS: &[&str] = &["env", "nice", "ionice", "nohup", "setsid", "prime-run", "mangohud", "gamemoderun", "firejail", "snap", "sh", "bash", "python3"];
+
+/// The names a command line's program goes by: its file's, past what only starts it, and for a
+/// Flatpak the command and the application's id. Never what the program is given to open: a file
+/// may be called anything.
+fn program_names(program: &str, args: &[String]) -> Vec<String> {
+    let file = |word: &str| word.rsplit('/').next().unwrap_or(word).to_string();
+    let mut words = std::iter::once(program).chain(args.iter().map(String::as_str));
+    while let Some(word) = words.next() {
+        let name = file(word);
+        if name == "flatpak" {
+            let mut names = Vec::new();
+            for word in words.skip_while(|w| *w != "run").skip(1) {
+                match word.strip_prefix("--command=") {
+                    Some(command) => names.push(file(command)),
+                    None if word.starts_with('-') => {}
+                    None => {
+                        names.push(word.to_string());
+                        break;
+                    }
+                }
+            }
+            return names;
+        }
+        if !STARTERS.contains(&name.as_str()) {
+            return vec![name];
+        }
+        // Its switches and settings, and `snap run`'s own word; `sh -c` is a script of any kind.
+        while let Some(next) = words.clone().next().filter(|w| w.starts_with('-') || w.contains('=') || *w == "run" || w.parse::<i32>().is_ok()) {
+            if next == "-c" {
+                return Vec::new();
+            }
+            words.next();
+        }
+    }
+    Vec::new()
+}
 
 /// Extra arguments a program needs to run under Wayland.
 ///
 /// Returned rather than applied so it can be tested without launching anything.
+///
+/// Only for a program that is known by its own name: a flag Chromium understands is one most
+/// others end at ("Unknown option"), and looked for anywhere in the line, "code" was in Code::Blocks,
+/// in GNOME's Decoder and in `barcode.pdf` given to a viewer.
 pub fn wayland_arguments(program: &str, existing: &[String]) -> Vec<String> {
-    // The whole command line, not just the program. Flatpak apps are launched as
-    // `/usr/bin/flatpak run … com.google.Chrome`, so the program name says "flatpak" and the
-    // only place the browser is mentioned is in the arguments. Checking the program alone
-    // meant every Flatpak-packaged browser -- which on this machine is all of them -- silently
-    // missed the flag it needs.
-    let haystack = std::iter::once(program.to_string())
-        .chain(existing.iter().cloned())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    if !OZONE_FAMILY.iter().any(|f| haystack.contains(f)) {
+    // By more than the program: Flatpak apps are launched as `/usr/bin/flatpak run …
+    // com.google.Chrome`, so the program name says "flatpak" and the only place the browser is
+    // mentioned is in the arguments. Checking the program alone meant every Flatpak-packaged
+    // browser -- which on this machine is all of them -- silently missed the flag it needs.
+    if !program_names(program, existing).iter().any(|name| is_ozone(name)) {
         return Vec::new();
     }
     // Never argue with a desktop file that already made a choice: some ship
     // `--ozone-platform-hint=auto`, and adding a second, contradictory flag is worse than
     // adding none.
-    if existing.iter().any(|a| a.contains("ozone-platform")) {
+    if existing.iter().any(|a| a.starts_with("--ozone-platform")) {
         return Vec::new();
     }
     vec![
@@ -650,6 +697,64 @@ mod tests {
         // And a Flatpak of something that is not Chromium-based must stay untouched too.
         let args = vec!["run".to_string(), "org.videolan.VLC".to_string()];
         assert!(wayland_arguments("/usr/bin/flatpak", &args).is_empty());
+    }
+
+    /// Whether a command line is taken for a Chromium's.
+    fn told(line: &str) -> bool {
+        let parts = split_command(line);
+        !wayland_arguments(&parts[0], &parts[1..]).is_empty()
+    }
+
+    #[test]
+    fn a_name_that_only_holds_one_of_theirs_is_not_one_of_them() {
+        for line in [
+            "/usr/bin/codeblocks",
+            "/usr/bin/flatpak run --command=decoder com.belmoussaoui.Decoder",
+            "/usr/bin/flatpak run --branch=stable io.github.CodeLite",
+            "/usr/bin/xcode-helper-less-barcode",
+            "/usr/bin/cooperative",
+            "signals",
+            // Where it is, and what it is given to open.
+            "/home/me/code/game/run.sh",
+            "okular /home/me/barcode.pdf",
+            "kate /home/me/code",
+            "okular \"/home/me/Discord invoice.pdf\"",
+            "/usr/bin/flatpak run org.kde.okular @@ /home/me/chrome.pdf @@",
+            "env LANG=C gimp /home/me/electron.png",
+            "sh -c \"echo code\"",
+        ] {
+            assert!(!told(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn each_of_them_is_known_however_it_is_started() {
+        for line in [
+            "/usr/bin/microsoft-edge-stable",
+            "/usr/bin/flatpak run --command=/app/bin/edge --file-forwarding com.microsoft.Edge",
+            "/usr/bin/flatpak run --branch=stable com.discordapp.DiscordCanary",
+            "/usr/bin/flatpak run com.visualstudio.code",
+            "/usr/bin/flatpak run --command=electron-wrapper com.slack.Slack",
+            "env BAMF_DESKTOP_FILE_HINT=/x.desktop /snap/bin/code --new-window",
+            "/snap/bin/chromium",
+            "snap run slack",
+            "prime-run google-chrome-unstable",
+            "/usr/lib/electron25/electron /usr/lib/app/app.asar",
+            "electron25 /usr/lib/app/app.asar",
+            "/home/me/Applications/Signal-7.3.AppImage",
+            "/opt/Signal/signal-desktop",
+            "code-oss",
+            "/usr/bin/opera",
+            "/opt/vivaldi/vivaldi-stable",
+            "/opt/brave.com/brave/brave-browser-stable",
+            "sh /opt/code/bin/code",
+        ] {
+            assert!(told(line), "{line}");
+        }
+        // Told once: what it was told is a choice made.
+        let mut line = vec!["google-chrome".to_string()];
+        line.extend(wayland_arguments("google-chrome", &[]));
+        assert!(wayland_arguments("google-chrome", &line[1..]).is_empty());
     }
 
     #[test]
