@@ -89,3 +89,35 @@ fn a_long_skeleton_and_many_options_are_read_at_once() {
     let nodes: Vec<Value> = (0..100_000).map(|k| json!({"name": format!("g{k}=o")})).collect();
     assert_eq!(read(file(json!({"nodes": nodes}), &[])).groups.len(), 100_000);
 }
+
+/// Few letters that make many parts: a mesh's pieces times the places it stands in, none of them
+/// with a corner, or with one; a hundred thousand shapes of a face; a skin of many joints under
+/// many parts; and a count with no data at all.
+#[test]
+fn what_few_letters_multiply_into_is_not_made() {
+    let many = 5000;
+    let bin = [0u8; 16];
+    let figure = |count: usize, pieces: usize, piece: Value| {
+        let view = json!({"buffer": 0, "byteLength": 16});
+        let four = json!({"bufferView": 0, "componentType": 5121, "count": count, "type": "VEC4"});
+        file(
+            json!({
+                "nodes": vec![json!({"mesh": 0, "skin": 0}); many], "skins": [{"joints": vec![0; 100_000]}],
+                "meshes": [{"primitives": vec![piece; pieces]}], "bufferViews": [view],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": count, "type": "VEC3"}, four]
+            }),
+            &bin,
+        )
+    };
+    let read = |what: &str, bytes: Vec<u8>| within(Duration::from_secs(60), what, move || parse(&bytes).map(|f| f.parts.len()));
+    let plain = json!({"attributes": {"POSITION": 0}});
+    assert_eq!(read("no corners", figure(0, many, plain.clone())), Err("the figure has nothing to draw".into()));
+    assert!(read("a corner each", figure(1, many, plain)).unwrap_err().contains("more than a figure is read to"));
+    let shapes = json!({"attributes": {"POSITION": 0}, "targets": vec![json!({}); 100_000]});
+    assert!(read("shapes", figure(1, 1, shapes)).unwrap_err().contains("more than a figure is read to"));
+    let hung = json!({"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 1}});
+    assert_eq!(read("joints", figure(1, 1, hung)), Ok(many));
+    // Twenty million corners in 268 bytes: said, and not there.
+    let said = json!({"nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}], "accessors": [{"componentType": 5126, "count": 20_000_000, "type": "VEC3"}]});
+    assert_eq!(read("no data", file(said, &[])), Err("the figure has nothing to draw".into()));
+}

@@ -484,6 +484,8 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
 
     let meshes = root.get("meshes").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut parts = Vec::new();
+    // Each skin's joints at rest: the same for every part that hangs from it.
+    let mut at_rest: HashMap<usize, Vec<Mat4>> = HashMap::new();
     for (n, node) in node_list.iter().enumerate() {
         let Some(mesh) = node.get("mesh").and_then(Value::as_u64).map(|m| m as usize) else { continue };
         let skin = node.get("skin").and_then(Value::as_u64).map(|s| s as usize).filter(|s| *s < skeleton.skins.len());
@@ -494,20 +496,20 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                 continue;
             }
             let attr = |name: &str| primitive.pointer(&format!("/attributes/{name}")).and_then(Value::as_u64).map(|a| a as usize);
-            let Some(positions) = attr("POSITION").map(|a| gltf.floats(a, 3)).transpose()? else { continue };
+            // One with no corners, or that says how many and has none, draws nothing: not a part.
+            let Some(positions) = attr("POSITION").filter(|a| gltf.count(*a) > 0 && gltf.has_data(*a)).map(|a| gltf.floats(a, 3)).transpose()? else { continue };
             let count = positions.len() / 3;
-            let normals = match attr("NORMAL") {
-                Some(a) => gltf.floats(a, 3)?,
-                None => gltf.zeros(count, 3)?,
+            // What else its corners have is as many as they are, or it is not theirs.
+            let of_each = |name: &str, width: usize| match attr(name).filter(|a| gltf.count(*a) == count) {
+                Some(a) => gltf.floats(a, width),
+                None => gltf.zeros(count, width),
             };
-            let uvs = match attr("TEXCOORD_0") {
-                Some(a) => gltf.floats(a, 2)?,
-                None => gltf.zeros(count, 2)?,
-            };
+            let normals = of_each("NORMAL", 3)?;
+            let uvs = of_each("TEXCOORD_0", 2)?;
             // Colours painted on the vertices tint the material's. A VRM's are left alone, as its
             // own renderer (MToon) leaves them; and a set that does not fit is no colour at all.
             let colors = attr("COLOR_0")
-                .filter(|_| !vrm)
+                .filter(|a| !vrm && gltf.count(*a) == count)
                 .and_then(|a| {
                     let width = if gltf.kind(a) == Some("VEC4") { 4 } else { 3 };
                     let c = gltf.floats(a, width).ok()?;
@@ -521,7 +523,7 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
             };
             let mut targets = Vec::new();
             for target in primitive.get("targets").and_then(Value::as_array).into_iter().flatten() {
-                let moves = match target.get("POSITION").and_then(Value::as_u64) {
+                let moves = match target.get("POSITION").and_then(Value::as_u64).filter(|a| gltf.count(*a as usize) == count) {
                     Some(a) => gltf.floats(a as usize, 3).or_else(|_| gltf.zeros(count, 3))?,
                     None => gltf.zeros(count, 3)?,
                 };
@@ -531,8 +533,8 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
             let local = Local { positions: triples(&positions), normals: triples(&normals), targets };
             // A skin's joints and weights, when it has them both for every vertex.
             let skinning = skin.and_then(|s| {
-                let joints = gltf.floats(attr("JOINTS_0")?, 4).ok()?;
-                let weights = gltf.floats(attr("WEIGHTS_0")?, 4).ok()?;
+                let theirs = |name: &str| attr(name).filter(|a| gltf.count(*a) == count).and_then(|a| gltf.floats(a, 4).ok());
+                let (joints, weights) = (theirs("JOINTS_0")?, theirs("WEIGHTS_0")?);
                 (joints.len() == count * 4 && weights.len() == count * 4).then(|| {
                     let joints: Vec<[u16; 4]> = joints.chunks_exact(4).map(|j| [j[0] as u16, j[1] as u16, j[2] as u16, j[3] as u16]).collect();
                     let weights: Vec<[f32; 4]> = weights.chunks_exact(4).map(|w| [w[0], w[1], w[2], w[3]]).collect();
@@ -543,9 +545,9 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
                 // Skinned: at rest it is where its skeleton at rest puts it -- which is not always
                 // where its vertices are (a mesh under a turned or scaled armature).
                 Some((s, joints, weights)) => {
-                    let mats = skeleton.joint_matrices(s, &world);
-                    let (p, nn) = skinned(&local.positions, &local.normals, &joints, &weights, &mats);
-                    let t = local.targets.iter().map(|moves| skinned_moves(moves, &joints, &weights, &mats)).collect();
+                    let mats = at_rest.entry(s).or_insert_with(|| skeleton.joint_matrices(s, &world));
+                    let (p, nn) = skinned(&local.positions, &local.normals, &joints, &weights, mats);
+                    let t = local.targets.iter().map(|moves| skinned_moves(moves, &joints, &weights, mats)).collect();
                     let moves = if skeleton.clips.is_empty() && skeleton.bodies.is_empty() { Moves::Still } else { Moves::Skin { skin: s, local, joints, weights } };
                     (p, nn, t, moves)
                 }
@@ -826,6 +828,11 @@ pub(crate) fn chunks(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
     Ok((json, bin))
 }
 
+/// What each list of numbers read counts for besides them: what it takes to keep it, however short
+/// it is. A mesh of twenty thousand pieces of a corner each, stood in twenty thousand places, is
+/// four hundred million parts.
+const EACH_LIST: usize = 64;
+
 /// The most numbers a figure's file may come to, read: its corners, their moves, its animations'
 /// keys. What a file says it holds is a few letters of it -- a count, a mesh stood in a hundred
 /// thousand places -- and memory asked for by them ended the program (the room, or SpatiLoupe,
@@ -846,7 +853,7 @@ impl Gltf<'_> {
     /// `count` elements of `width` numbers counted among those read, before any is given room.
     fn take(&self, count: usize, width: usize) -> Result<usize, String> {
         let n = count.checked_mul(width).ok_or("more numbers than can be counted")?;
-        let taken = self.taken.get().saturating_add(n);
+        let taken = self.taken.get().saturating_add(n).saturating_add(EACH_LIST);
         if taken > MOST_NUMBERS {
             return Err("it holds more than a figure is read to".into());
         }
@@ -872,7 +879,16 @@ impl Gltf<'_> {
         Ok((bytes, stride))
     }
 
-    /// An accessor's values as floats, `width` to an element.
+    /// How many elements an accessor says it has; none for one that is not there.
+    fn count(&self, accessor: usize) -> usize {
+        self.root.pointer(&format!("/accessors/{accessor}/count")).and_then(Value::as_u64).unwrap_or(0) as usize
+    }
+
+    /// Whether an accessor has any data of its own, rather than a count alone (all zeroes).
+    fn has_data(&self, accessor: usize) -> bool {
+        self.root.pointer(&format!("/accessors/{accessor}")).is_some_and(|a| a.get("bufferView").is_some() || a.get("sparse").is_some())
+    }
+
     /// An accessor's shape: `SCALAR`, `VEC3`, ...
     fn kind(&self, accessor: usize) -> Option<&str> {
         self.root.pointer(&format!("/accessors/{accessor}/type")).and_then(Value::as_str)
@@ -1334,7 +1350,7 @@ mod tests {
         }
         // One mesh of two million corners, stood in ten thousand places.
         let nodes = vec![r#"{"mesh":0}"#; 10_000].join(",");
-        let many = text(&good, first, r#"{"componentType":5126,"count":2000000,"type":"VEC3"}"#);
+        let many = text(&good, first, r#"{"componentType":5126,"count":2000000,"type":"VEC3","sparse":{"count":0,"indices":{"bufferView":0},"values":{"bufferView":0}}}"#);
         let many = text(&many, r#"{"mesh":0,"translation":[0,1,0]}"#, &nodes);
         assert!(parse(&many).is_err_and(|e| e.contains("more than a figure is read to")));
     }
