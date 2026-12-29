@@ -577,3 +577,41 @@ fn every_format_offered_can_be_had() {
     }
     unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
 }
+
+/// The same life of a game that draws with OpenGL: shown, and gone with its textures, which it
+/// left to go with its session.
+#[test]
+fn an_opengl_game_is_shown_and_leaves_nothing() {
+    let room = Room::open();
+    let instance = instance(0, &["XR_KHR_opengl_enable"]);
+    let Some(gl) = Gl::open() else { return };
+    room.head(0.0);
+    // Refused, where OpenGL's GPU is not one that Vulkan has here (`VK_DRIVER_FILES` naming lavapipe):
+    // the game ended in its driver at its first swapchain.
+    let session = match gl.session(instance) {
+        Ok(session) => session,
+        Err(said) => {
+            assert_eq!(said, R::ERROR_GRAPHICS_DEVICE_INVALID);
+            return eprintln!("NOT RUN: this OpenGL and this Vulkan do not share");
+        }
+    };
+    let images = SESSIONS.get(session.into_raw()).unwrap().vk.as_ref().unwrap().alive.clone();
+    let game = Game::begin_gl(instance, session, (320, 180));
+    let textures = SWAPCHAINS.get(game.swapchain.into_raw()).unwrap().gl.as_ref().unwrap().textures.clone();
+    let is_texture: unsafe extern "C" fn(u32) -> u8 = unsafe { gl.gl("glIsTexture") };
+    if !game.shows() {
+        return;
+    }
+    for _ in 0..6 {
+        room.head(0.0);
+        game.draw();
+        assert_eq!(game.frame().0, R::SUCCESS);
+    }
+    assert!(room.is_told(|told| told.pictures.last() == Some(&(640, 180))));
+    assert!(textures.iter().all(|t| unsafe { is_texture(*t) } == 1));
+    assert_eq!(images.load(std::sync::atomic::Ordering::SeqCst), 6);
+    unsafe { assert_eq!(xr_call!(instance, DestroySession(session)), R::SUCCESS) };
+    assert_eq!(images.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(textures.iter().all(|t| unsafe { is_texture(*t) } == 0), "its textures are still there");
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}

@@ -249,7 +249,9 @@ impl Vk {
     ///
     /// On the GPU OpenGL is using -- picked by the device UUID the GL driver reports, since a
     /// machine with two GPUs would otherwise be shown a picture drawn on one and composed on the
-    /// other -- or the first real one if the driver will not say.
+    /// other -- or the first real one if the driver will not say. Where it says one that Vulkan does
+    /// not have there is none to be had: memory of another GPU's, handed to OpenGL, is the end of the
+    /// application inside its own driver, and not an error either of them gives.
     pub unsafe fn standalone(uuid: Option<[u8; 16]>) -> Result<Vk, String> {
         let entry = ash::Entry::load().map_err(|e| format!("no Vulkan loader: {e}"))?;
         let app = vk::ApplicationInfo::default()
@@ -268,6 +270,10 @@ impl Vk {
             id.device_uuid
         };
         let by_uuid = uuid.and_then(|u| devices.iter().copied().find(|d| id_of(*d) == u));
+        if by_uuid.is_none() && uuid.is_some() {
+            instance.destroy_instance(None);
+            return Err("OpenGL draws on a GPU that Vulkan does not have here, and the two cannot share a picture".into());
+        }
         let physical = by_uuid
             .or_else(|| {
                 devices.iter().copied().find(|d| {
@@ -277,9 +283,6 @@ impl Vk {
             })
             .or_else(|| devices.first().copied())
             .ok_or("no Vulkan device")?;
-        if by_uuid.is_none() && uuid.is_some() {
-            log::warn!("OpenGL's GPU is not one Vulkan can see; using another, and sharing will probably fail");
-        }
         let family = instance
             .get_physical_device_queue_family_properties(physical)
             .iter()
