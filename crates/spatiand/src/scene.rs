@@ -3324,15 +3324,17 @@ impl Scene {
     /// What the assistant points out, for this frame: its words made a picture when they
     /// change. Once a frame, where the windows' titles are made.
     pub fn sync_mark(&mut self, renderer: &mut smithay::backend::renderer::gles::GlesRenderer, text: &mut TextRenderer, px_per_degree: f32) {
-        let Some(mark) = crate::assist::mark() else {
-            self.mark = None;
-            return;
-        };
-        let words = match &self.mark {
-            Some((had, words)) if had.label == mark.label => *words,
-            _ => self.title_texture(renderer, text, &mark.label, px_per_degree),
-        };
-        self.mark = Some((mark, words));
+        self.show_mark(renderer, text, crate::assist::mark(), px_per_degree);
+    }
+
+    /// The words asked of the titles' cache every frame, not kept from the last: it lets go of what
+    /// it holds as titles come and go, and beside a title that changed every frame the ring's words
+    /// were, two seconds on, another text's picture -- or none.
+    fn show_mark(&mut self, renderer: &mut smithay::backend::renderer::gles::GlesRenderer, text: &mut TextRenderer, mark: Option<crate::assist::Mark>, px_per_degree: f32) {
+        self.mark = mark.map(|mark| {
+            let words = self.title_texture(renderer, text, &mark.label, px_per_degree);
+            (mark, words)
+        });
     }
 
     /// The ring round what the assistant points out and its words beneath (above, low in the
@@ -6456,5 +6458,97 @@ mod tests {
         let placement = crate::window::Placement::default();
         let quad = window_quad(&placement, 0.0);
         assert!(quad.height.is_finite() && quad.height > 0.0);
+    }
+}
+
+/// What the scene keeps on the GPU, asked of a GPU: with none here (GitHub's runner has no render
+/// node), nothing is asked and each test says so.
+#[cfg(all(test, target_os = "linux"))]
+mod gpu_tests {
+    use super::*;
+    use smithay::backend::renderer::gles::GlesRenderer;
+
+    const PPD: f32 = 48.0;
+    const FOV: (f64, f64) = (40.0, 23.14);
+
+    /// The renderer the snapshot room draws with, and a scene of its own.
+    fn scene() -> Option<(GlesRenderer, Scene, TextRenderer)> {
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+        let made = || -> Option<GlesRenderer> {
+            let file = std::fs::OpenOptions::new().read(true).write(true).open("/dev/dri/renderD128").ok()?;
+            let gbm = smithay::backend::allocator::gbm::GbmDevice::new(smithay::utils::DeviceFd::from(std::os::fd::OwnedFd::from(file))).ok()?;
+            let display = unsafe { EGLDisplay::new(gbm) }.ok()?;
+            unsafe { GlesRenderer::new(EGLContext::new(&display).ok()?) }.ok()
+        };
+        let Some(mut renderer) = made() else {
+            eprintln!("no GPU here: not tried");
+            return None;
+        };
+        let scene = Scene::new(&mut renderer, &spatiand_render::Sky::blank()).expect("a scene");
+        Some((renderer, scene, TextRenderer::new()))
+    }
+
+    /// How many textures there are. (GL numbers them from 1; the numbers of those gone are given
+    /// out again.)
+    fn textures(renderer: &mut GlesRenderer) -> usize {
+        renderer.with_context(|gl| unsafe { (1..20_000).filter(|id| gl.IsTexture(*id) != 0).count() }).unwrap()
+    }
+
+    /// A texture's picture, as it is on the GPU.
+    fn read(renderer: &mut GlesRenderer, id: u32, (w, h): (i32, i32)) -> Vec<u8> {
+        renderer
+            .with_context(|gl| unsafe {
+                let mut fbo = 0;
+                gl.GenFramebuffers(1, &mut fbo);
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, fbo);
+                gl.FramebufferTexture2D(ffi::FRAMEBUFFER, ffi::COLOR_ATTACHMENT0, ffi::TEXTURE_2D, id, 0);
+                let mut out = vec![0u8; (w * h * 4) as usize];
+                gl.ReadPixels(0, 0, w, h, ffi::RGBA, ffi::UNSIGNED_BYTE, out.as_mut_ptr() as *mut _);
+                gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
+                gl.DeleteFramebuffers(1, &fbo);
+                out
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn what_the_assistant_points_out_keeps_its_words_beside_a_title_that_changes_every_frame() {
+        let Some((mut renderer, mut scene, mut text)) = scene() else { return };
+        let mark = crate::assist::Mark { window: 3, at: (0.5, 0.5), label: "Press here".into(), since: std::time::Instant::now() };
+        let words = text.render("Press here", PPD * 0.8, 1024, [226, 234, 250, 255]);
+        let size = (words.width as i32, words.height as i32);
+        for frame in 0..300 {
+            scene.title_texture(&mut renderer, &mut text, &format!("Copying: {frame} of 9000"), PPD);
+            scene.show_mark(&mut renderer, &mut text, Some(mark.clone()), PPD);
+            let shown = scene.mark.as_ref().and_then(|(_, words)| *words).expect("its words").id;
+            assert!(read(&mut renderer, shown, size) == words.rgba, "at frame {frame} the ring says something else");
+        }
+    }
+
+    #[test]
+    fn an_hour_of_changes_leaves_no_texture_behind() {
+        let Some((mut renderer, mut scene, mut text)) = scene() else { return };
+        let mut counts = Vec::new();
+        for minute in 0..60 {
+            for second in 0..6 {
+                let clock = format!("{:02}:{minute:02}  {}%", minute % 24, 100 - minute);
+                scene.sync_status(&mut renderer, &mut text, &clock, minute % 7 == 0, PPD).unwrap();
+                scene.sync_notice(&mut renderer, &mut text, if second % 2 == 0 { &clock } else { "" }, PPD).unwrap();
+                let volume = crate::volume_shown::Shown { percent: (minute + second) as u8, muted: second == 3, alpha: 1.0 };
+                scene.sync_volume(&mut renderer, &mut text, Some(volume), PPD).unwrap();
+                scene.title_texture(&mut renderer, &mut text, &format!("{minute}:{second} -- a film"), PPD);
+                let model = crate::menu::MenuModel {
+                    title: format!("Menu {second}"),
+                    rows: (0..1 + second).map(|n| crate::menu::MenuRow { label: format!("Row {n} at {minute}"), trailing: Some("On".into()), heading: false }).collect(),
+                    cursor: 0,
+                    detail: format!("What it does {second}"),
+                    footer: "[A] Choose  [B] Back".into(),
+                };
+                scene.sync_menu(&mut renderer, &mut text, Some(&model), PPD, FOV).unwrap();
+            }
+            counts.push(textures(&mut renderer));
+        }
+        // The titles are kept, up to a hundred and thirty of them; nothing else is more than once.
+        assert!(counts[30..].iter().all(|n| *n < counts[0] + 135), "{counts:?}");
     }
 }
