@@ -167,12 +167,15 @@ pub unsafe extern "system" fn create_instance(
 
 pub unsafe extern "system" fn destroy_instance(instance: XrInstance) -> R {
     let _ = handle!(INSTANCES, instance);
-    for session in SESSIONS.all() {
-        if session.instance.handle == instance.into_raw() {
-            SESSIONS.remove(session.handle);
-        }
+    let handle = instance.into_raw();
+    let sessions: Vec<u64> = SESSIONS.all().iter().filter(|s| s.instance.handle == handle).map(|s| s.handle).collect();
+    for session in sessions {
+        end_of_session(session);
     }
-    INSTANCES.remove(instance.into_raw());
+    ACTION_SETS.taken(|_, set| set.instance == handle);
+    // An action goes with its set, whenever that went.
+    ACTIONS.taken(|_, action| ACTION_SETS.get(action.set).is_none());
+    INSTANCES.remove(handle);
     R::SUCCESS
 }
 
@@ -768,15 +771,55 @@ pub unsafe extern "system" fn create_session(
 
 pub unsafe extern "system" fn destroy_session(session: XrSession) -> R {
     let s = handle!(SESSIONS, session);
-    for space in SPACES.all() {
-        let _ = space;
-    }
     // Events about a session that is gone are not something to tell the application.
     s.instance.events.lock().unwrap().retain(|e| match e {
         Event::SessionState { session, .. } | Event::InteractionProfileChanged { session } => *session != s.handle,
     });
-    SESSIONS.remove(s.handle);
+    let handle = s.handle;
+    drop(s);
+    end_of_session(handle);
     R::SUCCESS
+}
+
+/// Take a session away, with what was made in it: its spaces and its swapchains, whose pictures are
+/// in the application's own device and which it may leave to go with the session.
+unsafe fn end_of_session(handle: u64) {
+    let Some(mut session) = SESSIONS.remove(handle) else {
+        return;
+    };
+    SPACES.taken(|_, space| space.session == handle);
+    let swapchains = SWAPCHAINS.taken(|_, swapchain| swapchain.session == handle);
+    if let (false, Some(vkd)) = (swapchains.is_empty(), &session.vk) {
+        let _ = vkd.device.device_wait_idle();
+        for (_, swapchain) in &swapchains {
+            free_swapchain(&session, vkd, swapchain);
+        }
+    }
+    // Another thread may hold it for a moment yet -- `xrPollEvent` looks at every session -- and
+    // whoever holds it last waits for the application's device and gives back what is left in it.
+    // That is to be over when this returns: the application destroys the device next.
+    loop {
+        match Arc::try_unwrap(session) {
+            Ok(last) => return drop(last),
+            Err(held) => session = held,
+        }
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    }
+}
+
+/// Give back a swapchain's pictures. Nothing may be using them any more.
+unsafe fn free_swapchain(session: &Session, vkd: &crate::vk::Vk, swapchain: &Swapchain) {
+    if let (Some(gl), Some(side)) = (&session.gl, &swapchain.gl) {
+        for texture in &side.textures {
+            gl.delete(*texture, None);
+        }
+        for (texture, memory) in side.staging.iter().flatten() {
+            gl.delete(*texture, Some(*memory));
+        }
+    }
+    for image in &swapchain.images {
+        vkd.destroy_image(image);
+    }
 }
 
 pub unsafe extern "system" fn begin_session(session: XrSession, info: *const openxr_sys::SessionBeginInfo) -> R {
@@ -1300,17 +1343,7 @@ pub unsafe extern "system" fn destroy_swapchain(swapchain: XrSwapchain) -> R {
     if let Some(session) = SESSIONS.get(sc.session) {
         if let Some(vkd) = &session.vk {
             let _ = vkd.device.device_wait_idle();
-            if let (Some(gl), Some(side)) = (&session.gl, &sc.gl) {
-                for texture in &side.textures {
-                    gl.delete(*texture, None);
-                }
-                for (texture, memory) in side.staging.iter().flatten() {
-                    gl.delete(*texture, Some(*memory));
-                }
-            }
-            for image in &sc.images {
-                vkd.destroy_image(image);
-            }
+            free_swapchain(&session, vkd, &sc);
         }
     }
     SWAPCHAINS.remove(swapchain.into_raw());

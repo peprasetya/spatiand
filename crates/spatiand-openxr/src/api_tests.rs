@@ -1,0 +1,186 @@
+//! The entry points as a game calls them, against the made-up room and game of `rig`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use ash::vk;
+use openxr_sys::{self as xr, Handle, Result as R};
+
+use crate::object::*;
+use crate::rig::*;
+
+const VULKAN: &[&str] = &["XR_KHR_vulkan_enable2"];
+
+/// A session and an instance destroyed take with them what was made in them, as the
+/// specification has a parent's children go: a game may leave its swapchains to that, and their
+/// pictures stayed in the GPU's memory, one set more for each session a game had had.
+#[test]
+fn what_was_made_in_a_session_goes_with_it() {
+    let _none = no_room();
+    let instance = instance(0, VULKAN);
+    let Some(gpu) = Gpu::open(instance) else { return };
+    unsafe {
+        let session = gpu.session(instance);
+        let game = Game::begin(instance, session, (640, 360));
+        game.draw();
+        let swapchain = SWAPCHAINS.get(game.swapchain.into_raw()).unwrap();
+        let (left, right) = (SESSIONS.get(session.into_raw()).unwrap(), Arc::downgrade(&swapchain));
+        let images = left.vk.as_ref().unwrap().alive.clone();
+        drop((left, swapchain));
+        assert_eq!(images.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(xr_call!(instance, DestroySession(session)), R::SUCCESS);
+        assert_eq!(images.load(std::sync::atomic::Ordering::SeqCst), 0, "its pictures are still in the GPU's memory");
+        assert!(right.upgrade().is_none(), "the swapchain is still kept");
+        assert_eq!(xr_call!(instance, DestroySwapchain(game.swapchain)), R::ERROR_HANDLE_INVALID);
+        assert_eq!(xr_call!(instance, DestroySpace(game.space)), R::ERROR_HANDLE_INVALID);
+        // And an instance's: its session, that one's, and its actions.
+        let session = gpu.session(instance);
+        let game = Game::begin(instance, session, (640, 360));
+        let set = action_set(instance, "play");
+        let action = action(instance, set, "jump", xr::ActionType::BOOLEAN_INPUT);
+        assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS);
+        assert!(SWAPCHAINS.get(game.swapchain.into_raw()).is_none() && SPACES.get(game.space.into_raw()).is_none());
+        assert!(ACTION_SETS.get(set.into_raw()).is_none() && ACTIONS.get(action.into_raw()).is_none());
+    }
+}
+
+/// `xrDestroySession` returns when the session is gone, not when it is no longer in the table: a
+/// thread asking for events holds each session a moment, and the last to let go is the one that
+/// waits for the game's Vulkan device and gives back what was made in it -- a device the game
+/// destroys as soon as `xrDestroySession` has returned.
+#[test]
+fn a_session_is_gone_when_its_destroying_returns() {
+    let instance = instance(0, &[]);
+    let session = bare_session(instance);
+    let weak = Arc::downgrade(&SESSIONS.get(session.into_raw()).unwrap());
+    let asking = SESSIONS.all();
+    let poll = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(asking);
+    });
+    unsafe { assert_eq!(xr_call!(instance, DestroySession(session)), R::SUCCESS) };
+    assert_eq!(weak.strong_count(), 0, "still there, for another thread to take apart later");
+    poll.join().unwrap();
+}
+
+fn action_set(instance: xr::Instance, name: &str) -> xr::ActionSet {
+    unsafe {
+        let mut info: xr::ActionSetCreateInfo = std::mem::zeroed();
+        info.ty = xr::StructureType::ACTION_SET_CREATE_INFO;
+        fill(&mut info.action_set_name, name);
+        fill(&mut info.localized_action_set_name, name);
+        let mut set = xr::ActionSet::from_raw(0);
+        assert_eq!(xr_call!(instance, CreateActionSet(instance, &info, &mut set)), R::SUCCESS);
+        set
+    }
+}
+
+fn action(instance: xr::Instance, set: xr::ActionSet, name: &str, kind: xr::ActionType) -> xr::Action {
+    unsafe {
+        let mut info: xr::ActionCreateInfo = std::mem::zeroed();
+        info.ty = xr::StructureType::ACTION_CREATE_INFO;
+        fill(&mut info.action_name, name);
+        fill(&mut info.localized_action_name, name);
+        info.action_type = kind;
+        let mut action = xr::Action::from_raw(0);
+        assert_eq!(xr_call!(instance, CreateAction(set, &info, &mut action)), R::SUCCESS);
+        action
+    }
+}
+
+fn path(instance: xr::Instance, text: &str) -> xr::Path {
+    let text = std::ffi::CString::new(text).unwrap();
+    let mut path = xr::Path::from_raw(0);
+    unsafe { assert_eq!(xr_call!(instance, StringToPath(instance, text.as_ptr(), &mut path)), R::SUCCESS) };
+    path
+}
+
+fn suggest(instance: xr::Instance, profile: &str, bindings: &[(xr::Action, &str)]) {
+    let list: Vec<xr::ActionSuggestedBinding> =
+        bindings.iter().map(|(action, to)| xr::ActionSuggestedBinding { action: *action, binding: path(instance, to) }).collect();
+    let info = xr::InteractionProfileSuggestedBinding {
+        ty: xr::StructureType::INTERACTION_PROFILE_SUGGESTED_BINDING,
+        next: std::ptr::null(),
+        interaction_profile: path(instance, profile),
+        count_suggested_bindings: list.len() as u32,
+        suggested_bindings: list.as_ptr(),
+    };
+    unsafe { assert_eq!(xr_call!(instance, SuggestInteractionProfileBindings(instance, &info)), R::SUCCESS) };
+}
+
+fn sync(instance: xr::Instance, session: xr::Session, sets: &[xr::ActionSet]) -> R {
+    let active: Vec<xr::ActiveActionSet> = sets.iter().map(|s| xr::ActiveActionSet { action_set: *s, subaction_path: xr::Path::NULL }).collect();
+    let info = xr::ActionsSyncInfo {
+        ty: xr::StructureType::ACTIONS_SYNC_INFO,
+        next: std::ptr::null(),
+        count_active_action_sets: active.len() as u32,
+        active_action_sets: if active.is_empty() { std::ptr::null() } else { active.as_ptr() },
+    };
+    unsafe { xr_call!(instance, SyncActions(session, &info)) }
+}
+
+fn state_info(action: xr::Action) -> xr::ActionStateGetInfo {
+    xr::ActionStateGetInfo { ty: xr::StructureType::ACTION_STATE_GET_INFO, next: std::ptr::null(), action, subaction_path: xr::Path::NULL }
+}
+
+/// Whether it is active, on, and changed since the last sync.
+fn boolean(instance: xr::Instance, session: xr::Session, action: xr::Action) -> (bool, bool, bool) {
+    unsafe {
+        let mut state: xr::ActionStateBoolean = std::mem::zeroed();
+        state.ty = xr::StructureType::ACTION_STATE_BOOLEAN;
+        assert_eq!(xr_call!(instance, GetActionStateBoolean(session, &state_info(action), &mut state)), R::SUCCESS);
+        (state.is_active.into(), state.current_state.into(), state.changed_since_last_sync.into())
+    }
+}
+
+/// A session with the focus, and `press` to do as the buddy does on the pad.
+fn playing(instance: xr::Instance, sets: &[xr::ActionSet]) -> xr::Session {
+    let session = bare_session(instance);
+    let info = xr::SessionActionSetsAttachInfo {
+        ty: xr::StructureType::SESSION_ACTION_SETS_ATTACH_INFO,
+        next: std::ptr::null(),
+        count_action_sets: sets.len() as u32,
+        action_sets: sets.as_ptr(),
+    };
+    unsafe { assert_eq!(xr_call!(instance, AttachSessionActionSets(session, &info)), R::SUCCESS) };
+    let s = SESSIONS.get(session.into_raw()).unwrap();
+    s.push_state(SessionState::Focused);
+    s.input.lock().unwrap().has_pointer = true;
+    session
+}
+
+fn pad(session: xr::Session, change: impl FnOnce(&mut crate::input::PadState)) {
+    change(&mut SESSIONS.get(session.into_raw()).unwrap().input.lock().unwrap().state);
+}
+
+fn press(pad: &mut crate::input::PadState, button: u16) {
+    pad.down.insert(button);
+}
+
+const TOUCH: &str = "/interaction_profiles/oculus/touch_controller";
+const BUTTON_A: u16 = 0x130;
+
+/// What `call` says in a copy of this process, or the signal that ended the copy: a runtime that
+/// falls over takes the game with it, and would take the test.
+fn apart(call: impl FnOnce() -> R) -> Result<R, i32> {
+    unsafe {
+        let mut pipe = [0; 2];
+        assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
+        let child = libc::fork();
+        assert!(child >= 0);
+        if child == 0 {
+            // A loop without an end is ended.
+            libc::alarm(3);
+            let said = call().into_raw();
+            libc::write(pipe[1], &said as *const i32 as *const _, 4);
+            libc::_exit(0);
+        }
+        let mut status = 0;
+        libc::waitpid(child, &mut status, 0);
+        libc::close(pipe[1]);
+        let mut said = 0i32;
+        let read = libc::read(pipe[0], &mut said as *mut i32 as *mut _, 4);
+        libc::close(pipe[0]);
+        if read == 4 { Ok(R::from_raw(said)) } else { Err(libc::WTERMSIG(status)) }
+    }
+}

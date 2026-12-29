@@ -46,6 +46,11 @@ impl<T> Table<T> {
         self.map().lock().unwrap().remove(&handle)
     }
 
+    /// Remove everything `which` names, and give it back.
+    pub fn taken(&self, which: impl Fn(u64, &T) -> bool) -> Vec<(u64, Arc<T>)> {
+        self.map().lock().unwrap().extract_if(|handle, item| which(*handle, item)).collect()
+    }
+
     pub fn all(&self) -> Vec<Arc<T>> {
         self.map().lock().unwrap().values().cloned().collect()
     }

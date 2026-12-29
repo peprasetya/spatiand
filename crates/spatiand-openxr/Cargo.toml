@@ -22,3 +22,8 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [build-dependencies]
 naga = { version = "31", features = ["glsl-in", "spv-out"] }
+
+# The tests' made-up room (src/rig.rs): the compositor's side of what `wl.rs` speaks.
+[dev-dependencies]
+wayland-server = "0.31"
+wayland-protocols = { version = "0.32", features = ["server"] }

@@ -5143,6 +5143,7 @@ dependencies = [
  "spatiand-proto",
  "wayland-client",
  "wayland-protocols",
+ "wayland-server",
 ]
 
 [[package]]

@@ -29,6 +29,11 @@ pub mod time;
 pub mod vk;
 pub mod wl;
 
+#[cfg(test)]
+mod api_tests;
+#[cfg(test)]
+mod rig;
+
 use std::ffi::{c_char, CStr};
 
 use openxr_sys::{pfn, Instance as XrInstance, Result as R, Handle};

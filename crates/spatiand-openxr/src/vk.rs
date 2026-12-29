@@ -180,6 +180,9 @@ pub struct Vk {
     /// This runtime made the instance and device (an OpenGL session has none of the application's
     /// to use), and so destroys them.
     owned: bool,
+    /// How many images made here are still in the GPU's memory, for the tests.
+    #[cfg(test)]
+    pub alive: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 // Handles and function tables; the application is responsible for the external synchronisation
@@ -237,6 +240,8 @@ impl Vk {
             fence,
             quads: std::sync::Mutex::new(None),
             owned,
+            #[cfg(test)]
+            alive: Default::default(),
         })
     }
 
@@ -329,6 +334,8 @@ impl Vk {
             .initial_layout(vk::ImageLayout::UNDEFINED)
             .push_next(&mut external);
         let image = self.device.create_image(&info, None).map_err(|e| format!("vkCreateImage (shared): {e}"))?;
+        #[cfg(test)]
+        self.alive.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let need = self.device.get_image_memory_requirements(image);
         let kind = self
             .memory_type(need.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
@@ -454,6 +461,8 @@ impl Vk {
             .device
             .create_image(&info, None)
             .map_err(|e| format!("vkCreateImage: {e}"))?;
+        #[cfg(test)]
+        self.alive.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let need = self.device.get_image_memory_requirements(image);
         let kind = self
             .memory_type(need.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
@@ -473,6 +482,8 @@ impl Vk {
     }
 
     pub unsafe fn destroy_image(&self, image: &Image) {
+        #[cfg(test)]
+        self.alive.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         self.device.destroy_image(image.image, None);
         self.device.free_memory(image.memory, None);
     }
@@ -502,6 +513,8 @@ impl Vk {
             .device
             .create_image(&info, None)
             .map_err(|e| format!("vkCreateImage (exportable): {e}"))?;
+        #[cfg(test)]
+        self.alive.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let need = self.device.get_image_memory_requirements(image);
         let kind = self
             .memory_type(need.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
