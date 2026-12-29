@@ -132,16 +132,28 @@ impl Passing {
     /// type it. Until it is answered, withdrawn or gone by itself.
     fn ask(&self, notify_send: &str, this: u64, heading: &str, words: &str) -> bool {
         use std::io::Read;
+        use std::os::unix::process::CommandExt;
         let mut child = {
             let mut up = self.0.lock().unwrap();
             if up.0 != this {
                 return false;
             }
-            let asks = Command::new(notify_send)
-                .args(["-a", "Dictation", "-t", &dictate::ELSEWHERE_FOR.as_millis().to_string(), "-w", "-A", "type=Type", "-A", "discard=Discard"])
+            let mut asks = Command::new(notify_send);
+            asks.args(["-a", "Dictation", "-t", &dictate::ELSEWHERE_FOR.as_millis().to_string(), "-w", "-A", "type=Type", "-A", "discard=Discard"])
                 .args([heading, words])
-                .stdout(Stdio::piped())
-                .spawn();
+                .stdout(Stdio::piped());
+            // It is taken away by an interrupt (`withdraw`), and a signal that is ignored stays
+            // ignored in every child: started from a shell's background job this service has
+            // it so, and what it asked would stay up until it went by itself. So the child
+            // starts with the interrupt as a program started by hand has it.
+            // SAFETY: between fork and exec, `signal` alone: async-signal-safe.
+            unsafe {
+                asks.pre_exec(|| {
+                    libc::signal(libc::SIGINT, libc::SIG_DFL);
+                    Ok(())
+                });
+            }
+            let asks = asks.spawn();
             let Ok(child) = asks else { return false };
             up.1 = Some(child.id());
             child
@@ -379,6 +391,8 @@ mod tests {
         }
         offers.withdraw();
         assert!(!up.join().unwrap());
+        // (Not the 20 s the one nobody answers would stay: also when this test runs with the
+        // interrupt ignored, as in a shell's background job, where it failed once, 2026-12-29.)
         assert!(started.elapsed() < Duration::from_secs(10));
         // Withdrawn before it was up at all: never asked.
         assert!(!offers.ask(&pressed, this, "", "Bye"));
