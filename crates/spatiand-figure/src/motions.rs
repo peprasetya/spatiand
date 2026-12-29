@@ -176,7 +176,8 @@ pub fn glb_bytes(path: &Path) -> Result<Vec<u8>, String> {
         return Ok(bytes);
     }
     let folder = path.parent().unwrap_or(Path::new("."));
-    pack(&bytes, folder)
+    // (A name in it may be as long as the file.)
+    pack(&bytes, folder).map_err(voice::in_short)
 }
 
 /// A `.gltf`'s description and the files it names made one GLB.

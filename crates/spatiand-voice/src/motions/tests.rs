@@ -481,3 +481,18 @@ fn a_motion_of_what_are_no_numbers_says_so() {
     assert!(m.frames.iter().all(|f| f.rotations.iter().flatten().all(|v| v.is_finite())));
     assert!(left_arm(&m, 30).x > 0.95);
 }
+
+/// What a refused file says is not the file: a megabyte where a number, a name or a list was
+/// expected was shown whole.
+#[test]
+fn a_refusal_is_short_whatever_the_file_holds() {
+    let long = "\u{e9}".repeat(500_000);
+    let mut m = hemera();
+    m["fps"] = json!(long);
+    let texts = [("x.json", m.to_string()), ("x.bvh", format!("HIERARCHY\n{long}")), ("x.bvh", format!("HIERARCHY\nROOT a\n{{\nOFFSET 0 0 0\nCHANNELS 1 Xrotation\n}}\nMOTION\nFrames: 1\n{long}"))];
+    for (name, text) in texts {
+        let why = read(name, text.as_bytes()).unwrap_err();
+        assert!(why.chars().count() <= 221 && why.contains("\u{e9}\u{2026}\u{e9}"), "{} of {name}", why.len());
+    }
+    assert_eq!(in_short("not a motion".into()), "not a motion");
+}

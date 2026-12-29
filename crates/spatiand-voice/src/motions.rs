@@ -325,8 +325,24 @@ fn joints_in_head(head: &[u8]) -> Option<usize> {
     (all_triples && [22, 24, 52].contains(&points.len())).then_some(points.len())
 }
 
+/// Why a file is not read, short enough to be shown: its first words and its last. What a file
+/// has where a number or a name should be is said in it, and may be a megabyte long.
+pub fn in_short(why: String) -> String {
+    const FIRST: usize = 160;
+    const LAST: usize = 60;
+    let long = why.chars().count();
+    if long <= FIRST + LAST {
+        return why;
+    }
+    why.chars().take(FIRST).chain(std::iter::once('\u{2026}')).chain(why.chars().skip(long - LAST)).collect()
+}
+
 /// A motion from a file's bytes, by its name and what it holds; and what kind it was.
 pub fn read(name: &str, bytes: &[u8]) -> Result<(Motion, Kind), String> {
+    read_any(name, bytes).map_err(in_short)
+}
+
+fn read_any(name: &str, bytes: &[u8]) -> Result<(Motion, Kind), String> {
     if bytes.len() as u64 > MOST_BYTES {
         return Err(format!("it is larger than the {} MB a motion is read to", MOST_BYTES >> 20));
     }
