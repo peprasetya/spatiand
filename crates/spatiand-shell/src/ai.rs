@@ -385,8 +385,7 @@ impl Ai {
         self.view = view;
         self.armed = None;
         self.keep_place(place);
-        self.cursor = self.cursor.min(self.rows().len().saturating_sub(1));
-        self.off_heading(true);
+        self.on_a_row();
     }
 
     /// The list's rows the cursor is on, and is to come back to: kept on them when a thinking row
@@ -432,8 +431,7 @@ impl Ai {
             }
             _ => {}
         }
-        self.cursor = self.cursor.min(self.rows().len().saturating_sub(1));
-        self.off_heading(true);
+        self.on_a_row();
     }
 
     /// What went wrong keeping a change, said on the card until the next is kept; `None` once one is.
@@ -878,6 +876,14 @@ impl Ai {
         self.page = Page::List;
         self.cursor = self.list_cursor;
         self.armed = None;
+        self.on_a_row();
+    }
+
+    /// The cursor on a row there is, and not on a heading: where it was may have gone meanwhile --
+    /// a word forgotten on another device, a thinking row hemera took back.
+    fn on_a_row(&mut self) {
+        self.cursor = self.cursor.min(self.rows().len().saturating_sub(1));
+        self.off_heading(true);
     }
 
     /// A page under the list, the cursor at `cursor`.
@@ -1012,6 +1018,7 @@ impl Ai {
                 self.page = Page::Words;
                 self.cursor = self.words_cursor;
                 self.typed.clear();
+                self.on_a_row();
                 true
             }
             _ => {
@@ -1571,6 +1578,21 @@ mod tests {
         assert_eq!(ai.rows()[ai.cursor()], AiRow::with("Low", "In use"));
         assert_eq!(effort_name("off"), "Off");
         assert_eq!(effort_name("none"), "None");
+    }
+
+    #[test]
+    fn b_comes_back_to_a_row_when_the_one_it_left_has_gone() {
+        // A word being typed as the words are forgotten on another device.
+        let mut ai = card();
+        to_row(&mut ai, "Your own words");
+        ai.activate();
+        to_row(&mut ai, ADD_WORD);
+        ai.activate();
+        let mut view = ai.view().clone();
+        view.words.clear();
+        ai.set_view(view);
+        assert!(ai.back());
+        assert_eq!((ai.page(), ai.rows()[ai.cursor()].label.as_str()), (Page::Words, ADD_WORD));
     }
 
     #[test]

@@ -27,6 +27,8 @@ pub mod keyboard;
 pub mod launcher;
 pub mod switcher;
 pub mod window_menu;
+#[cfg(test)]
+mod histories;
 
 pub use ai::{Ai, AiAction, AiRow, AiView, Efforts, LearntWord, Offered};
 pub use bluetooth::{Bluetooth, BluetoothAction, BluetoothView, DeviceRow};
