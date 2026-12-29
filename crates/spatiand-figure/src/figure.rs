@@ -445,16 +445,9 @@ pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
 
     // The nodes: each one's place at rest and its parent, and the scene's nodes parents first.
     let node_list = root.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
-    let children = |i: usize| -> Vec<usize> {
-        node_list[i].get("children").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.as_u64().map(|c| c as usize)).filter(|c| *c < node_list.len()).collect()
-    };
-    let mut nodes: Vec<Node> = node_list.iter().map(|n| Node { name: n.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), parent: None, rest: local(n) }).collect();
-    for i in 0..node_list.len() {
-        for c in children(i) {
-            nodes[c].parent.get_or_insert(i);
-        }
-    }
     let order = spatiand_voice::figure::scene_order(&root);
+    let parents = spatiand_voice::figure::parents(&root, &order);
+    let nodes: Vec<Node> = node_list.iter().zip(parents).map(|(n, parent)| Node { name: n.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), parent, rest: local(n) }).collect();
 
     let skins = skins(&root, &gltf)?;
     let clips = clips(&root, &gltf, node_list.len());

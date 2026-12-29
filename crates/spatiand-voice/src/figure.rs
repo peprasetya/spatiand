@@ -12,7 +12,7 @@
 //! chosen -- which joint is which, and what a pose's words mean, are this file's, for both.
 //! Spati, SpatiPal's own, has no file: what it offers is told here too ([`spati`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 
@@ -100,15 +100,62 @@ pub fn scene_order(root: &Value) -> Vec<usize> {
     order
 }
 
+/// Each node's parent, `order` being the scene's ([`scene_order`]): the first node that lists it as
+/// its child, and in the scene one that comes before it. **No node is above itself**, whatever the
+/// file says -- a node its own child, three in a ring -- so that the way up from any node ends:
+/// what looked for the part of a body such a joint is on went round for ever.
+pub fn parents(root: &Value, order: &[usize]) -> Vec<Option<usize>> {
+    let nodes = root.get("nodes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let mut parent: Vec<Option<usize>> = vec![None; nodes.len()];
+    for (i, node) in nodes.iter().enumerate() {
+        for c in node.get("children").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|c| c as usize) {
+            if c < nodes.len() && c != i && parent[c].is_none() {
+                parent[c] = Some(i);
+            }
+        }
+    }
+    let mut came = vec![usize::MAX; nodes.len()];
+    for (k, i) in order.iter().enumerate() {
+        came[*i] = k;
+    }
+    for &i in order {
+        parent[i] = parent[i].filter(|p| came[*p] < came[i]);
+    }
+    // The nodes of no scene: the way up from each, until one it is known to end from.
+    let mut ends = vec![false; nodes.len()];
+    let mut way = Vec::new();
+    let mut on_it = vec![false; nodes.len()];
+    for i in 0..nodes.len() {
+        let mut k = i;
+        while !ends[k] {
+            (ends[k], on_it[k]) = (true, true);
+            way.push(k);
+            match parent[k] {
+                Some(p) if on_it[p] => parent[k] = None,
+                Some(p) => k = p,
+                None => {}
+            }
+        }
+        way.drain(..).for_each(|k| on_it[k] = false);
+    }
+    parent
+}
+
 /// The figure's groups of options, each with its options in scene order.
 pub fn groups(root: &Value) -> Vec<(String, Vec<String>)> {
+    let nodes = root.get("nodes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    // Where each group is in the list, and what of it is there: a file may name a hundred thousand.
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut there: HashSet<(usize, String)> = HashSet::new();
     for i in scene_order(root) {
-        let Some((group, option)) = root.pointer(&format!("/nodes/{i}/name")).and_then(Value::as_str).and_then(option_of) else { continue };
-        match groups.iter_mut().find(|(g, _)| *g == group) {
-            Some((_, all)) if !all.contains(&option) => all.push(option),
-            Some(_) => {}
-            None => groups.push((group, vec![option])),
+        let Some((group, option)) = nodes[i].get("name").and_then(Value::as_str).and_then(option_of) else { continue };
+        let k = *at.entry(group.clone()).or_insert(groups.len());
+        if k == groups.len() {
+            groups.push((group, Vec::new()));
+        }
+        if there.insert((k, option.clone())) {
+            groups[k].1.push(option);
         }
     }
     groups
@@ -301,16 +348,10 @@ fn node_matrix(node: &Value) -> Mat4 {
 /// left, y up, z towards its front.
 fn rest_places(root: &Value) -> (Vec<Option<usize>>, Vec<Vec3>) {
     let nodes = root.get("nodes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    let mut parent = vec![None; nodes.len()];
-    for (i, node) in nodes.iter().enumerate() {
-        for c in node.get("children").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).map(|c| c as usize) {
-            if c < nodes.len() && parent[c].is_none() && c != i {
-                parent[c] = Some(i);
-            }
-        }
-    }
+    let order = scene_order(root);
+    let parent = parents(root, &order);
     let mut world = vec![Mat4::IDENTITY; nodes.len()];
-    for i in scene_order(root) {
+    for i in order {
         let own = node_matrix(&nodes[i]);
         world[i] = match parent[i] {
             Some(p) => world[p] * own,
@@ -407,13 +448,15 @@ fn shaped(joints: &[usize], parent: &[Option<usize>], at: &[Vec3], names: &[Stri
     if tall.is_nan() || tall < 1e-4 {
         return None;
     }
-    let kids = |j: usize| joints.iter().copied().filter(move |c| parent[*c] == Some(j));
+    let tree = &Tree::of(joints, parent, at);
+    let kids = |j: usize| tree.kids[j].iter().copied();
     // A joint and those above it, to the top.
     let above = |j: usize| {
         let mut all = vec![j];
         let mut k = j;
         while let Some(p) = parent[k] {
-            if all.contains(&p) {
+            // (Round and round is no way to the top.)
+            if all.len() > parent.len() {
                 break;
             }
             all.push(p);
@@ -435,19 +478,19 @@ fn shaped(joints: &[usize], parent: &[Option<usize>], at: &[Vec3], names: &[Stri
         path.reverse();
         Some(path)
     };
-    let under = |j: usize| -> Vec<usize> { joints.iter().copied().filter(|c| above(*c).contains(&j)).collect() };
+    let under = |j: usize| joints.iter().copied().filter(move |c| tree.is_under(*c, j));
 
     let foot = |side: f32| joints.iter().copied().filter(|j| at[*j].x * side > 0.03 * tall).min_by(|a, b| at[*a].y.total_cmp(&at[*b].y));
     let (foot_l, foot_r) = (foot(1.0)?, foot(-1.0)?);
     if at[foot_l].y > low + 0.25 * tall || at[foot_r].y > low + 0.25 * tall {
         return None;
     }
-    let theirs = above(foot_r);
+    let theirs: HashSet<usize> = above(foot_r).into_iter().collect();
     let hips = above(foot_l).into_iter().find(|j| theirs.contains(j)).filter(|j| set.contains(j))?;
     let legs = [down_to(hips, foot_l)?, down_to(hips, foot_r)?];
     let on_legs: HashSet<usize> = legs.iter().flatten().copied().collect();
 
-    let reach_up = |j: usize| under(j).iter().map(|c| at[*c].y).fold(f32::MIN, f32::max);
+    let reach_up = |j: usize| tree.most[j].y;
     let mut up = vec![hips];
     while let Some(next) = kids(up[up.len() - 1]).filter(|c| !on_legs.contains(c)).max_by(|a, b| reach_up(*a).total_cmp(&reach_up(*b))) {
         up.push(next);
@@ -462,7 +505,7 @@ fn shaped(joints: &[usize], parent: &[Option<usize>], at: &[Vec3], names: &[Stri
         let mut best: Option<(f32, usize, usize)> = None;
         for &u in &up {
             for c in kids(u).filter(|c| !chain.contains(c) && !on_legs.contains(c)) {
-                let reach = under(c).iter().map(|j| at[*j].x * side).fold(f32::MIN, f32::max);
+                let reach = if side > 0.0 { tree.most[c].x } else { -tree.least[c].x };
                 if best.is_none_or(|(r, _, _)| reach > r) {
                     best = Some((reach, u, c));
                 }
@@ -472,7 +515,7 @@ fn shaped(joints: &[usize], parent: &[Option<usize>], at: &[Vec3], names: &[Stri
         if reach < 0.12 * tall {
             return None;
         }
-        let far = under(branch).into_iter().max_by(|a, b| at[*a].distance(at[from]).total_cmp(&at[*b].distance(at[from])))?;
+        let far = under(branch).max_by(|a, b| at[*a].distance(at[from]).total_cmp(&at[*b].distance(at[from])))?;
         Some((from, down_to(from, far)?))
     };
     let (from_l, arm_l) = arm(1.0)?;
@@ -495,6 +538,64 @@ fn shaped(joints: &[usize], parent: &[Option<usize>], at: &[Vec3], names: &[Stri
         return None;
     }
     Some(Body { hips, spine, neck, arms, legs })
+}
+
+/// Which of a skeleton's joints are under which, found in one walk of its nodes rather than one for
+/// each question: a file's skeleton may be a chain of thousands, and asked joint by joint it took
+/// as long as their number three times over.
+struct Tree {
+    /// Each node's joints right under it, as the skin lists them.
+    kids: Vec<Vec<usize>>,
+    /// When the walk came to each node, and when it had done with all under it; a node it never
+    /// came to (one of a loop) is under nothing.
+    from: Vec<usize>,
+    to: Vec<usize>,
+    /// The highest and lowest places of a joint and the joints under it, each way.
+    most: Vec<Vec3>,
+    least: Vec<Vec3>,
+}
+
+impl Tree {
+    fn of(joints: &[usize], parent: &[Option<usize>], at: &[Vec3]) -> Tree {
+        let n = parent.len();
+        let (mut kids, mut nodes, mut tops) = (vec![Vec::new(); n], vec![Vec::new(); n], Vec::new());
+        for &j in joints {
+            if let Some(p) = parent[j] {
+                kids[p].push(j);
+            }
+        }
+        for (i, p) in parent.iter().enumerate() {
+            match p {
+                Some(p) => nodes[*p].push(i),
+                None => tops.push(i),
+            }
+        }
+        let mut order = Vec::with_capacity(n);
+        let mut from = vec![usize::MAX; n];
+        while let Some(i) = tops.pop() {
+            from[i] = order.len();
+            order.push(i);
+            tops.extend(&nodes[i]);
+        }
+        let (mut most, mut least) = (vec![Vec3::splat(f32::MIN); n], vec![Vec3::splat(f32::MAX); n]);
+        for &j in joints {
+            (most[j], least[j]) = (at[j], at[j]);
+        }
+        let mut to = from.clone();
+        for &i in order.iter().rev() {
+            to[i] = to[i].max(from[i] + 1);
+            if let Some(p) = parent[i] {
+                to[p] = to[p].max(to[i]);
+                (most[p], least[p]) = (most[p].max(most[i]), least[p].min(least[i]));
+            }
+        }
+        Tree { kids, from, to, most, least }
+    }
+
+    /// Whether `c` is `j`, or under it.
+    fn is_under(&self, c: usize, j: usize) -> bool {
+        c == j || (self.from[j] != usize::MAX && self.from[c] != usize::MAX && (self.from[j]..self.to[j]).contains(&self.from[c]))
+    }
 }
 
 /// A node that only marks where a bone ends: `HeadTop_End`, `head_end`, `Bip01 HeadNub`.
@@ -699,6 +800,28 @@ mod tests {
         });
         // Node 3 comes first in the scene; node 5 is in none.
         assert_eq!(groups(&root), vec![("outfit".to_string(), vec!["dress".to_string(), "casual".to_string()]), ("hair".to_string(), vec!["bob".to_string()])]);
+    }
+
+    #[test]
+    fn no_node_is_above_itself() {
+        // Its own child; a ring in the scene, reached at 1; one in no scene; a child of two.
+        let root = json!({"scenes": [{"nodes": [1, 7]}], "nodes": [
+            {"children": [0]}, {"children": [2]}, {"children": [3]}, {"children": [1]},
+            {"children": [5]}, {"children": [6]}, {"children": [4, 8]}, {"children": [8]}, {}, {"name": "alone"}
+        ]});
+        let order = scene_order(&root);
+        let parent = parents(&root, &order);
+        assert_eq!(parent[..4], [None, None, Some(1), Some(2)]);
+        for i in 0..parent.len() {
+            assert!(std::iter::successors(Some(i), |k| parent[*k]).take(20).count() < 10, "{i}");
+        }
+        assert_eq!(parent[4..7].iter().flatten().count(), 2, "cut once");
+        // The scene does not come to the first that lists it: no parent there.
+        assert_eq!(parent[8], None);
+        // A skeleton as it should be is as it was.
+        let joints = person();
+        let root = rig(&joints, 1.0, json!({}));
+        assert_eq!(parents(&root, &scene_order(&root)), joints.iter().map(|j| j.1).collect::<Vec<_>>());
     }
 
     #[test]

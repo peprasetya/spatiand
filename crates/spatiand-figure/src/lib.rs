@@ -19,3 +19,5 @@ pub mod neutral;
 pub mod pals;
 pub mod play;
 pub mod spati;
+#[cfg(test)]
+mod strange;
