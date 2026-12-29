@@ -1042,6 +1042,14 @@ pub unsafe extern "system" fn locate_space(
     if t <= 0 {
         return R::ERROR_TIME_INVALID;
     }
+    // How fast it moves, where that is asked for with it: not known here, and said to be. Left alone,
+    // the application reads whatever its memory held.
+    if let Some(velocity) = find_in_chain::<openxr_sys::SpaceVelocity>(out.next, StructureType::SPACE_VELOCITY) {
+        let velocity = &mut *(velocity as *mut openxr_sys::SpaceVelocity);
+        velocity.velocity_flags = openxr_sys::SpaceVelocityFlags::EMPTY;
+        velocity.linear_velocity = openxr_sys::Vector3f { x: 0.0, y: 0.0, z: 0.0 };
+        velocity.angular_velocity = openxr_sys::Vector3f { x: 0.0, y: 0.0, z: 0.0 };
+    }
     match (session.world_from(&space, t), session.world_from(&base, t)) {
         (Some(world), Some(base_world)) => {
             out.location_flags = F::POSITION_VALID | F::ORIENTATION_VALID | F::POSITION_TRACKED | F::ORIENTATION_TRACKED;

@@ -335,6 +335,27 @@ fn an_input_named_whole_gives_the_part_an_action_wants() {
     unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
 }
 
+/// A velocity asked for with a place is answered -- that none is known -- and not left as the
+/// game's memory had it.
+#[test]
+fn a_velocity_asked_for_is_answered() {
+    let instance = instance(0, &[]);
+    let session = bare_session(instance);
+    let (view, local) = (space(instance, session, xr::ReferenceSpaceType::VIEW), local_space(instance, session));
+    unsafe {
+        let mut velocity: xr::SpaceVelocity = std::mem::zeroed();
+        velocity.ty = xr::StructureType::SPACE_VELOCITY;
+        velocity.velocity_flags = xr::SpaceVelocityFlags::from_raw(0xabcd_ef03);
+        velocity.linear_velocity.x = 1e9;
+        let mut at: xr::SpaceLocation = std::mem::zeroed();
+        at.ty = xr::StructureType::SPACE_LOCATION;
+        at.next = &mut velocity as *mut _ as *mut _;
+        assert_eq!(xr_call!(instance, LocateSpace(view, local, xr::Time::from_nanos(5), &mut at)), R::SUCCESS);
+        assert_eq!((velocity.velocity_flags.into_raw(), velocity.linear_velocity.x), (0, 0.0));
+        assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS);
+    }
+}
+
 /// What `call` says in a copy of this process, or the signal that ended the copy: a runtime that
 /// falls over takes the game with it, and would take the test.
 fn apart(call: impl FnOnce() -> R) -> Result<R, i32> {
