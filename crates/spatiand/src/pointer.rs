@@ -285,6 +285,8 @@ pub struct Frame {
     /// A pinned window: no bar, a hairline frame, and buttons laid over the picture. Nothing
     /// about it can be dragged or resized, because where it is is a setting.
     pub overlay: bool,
+    /// A pinned window in the lower half of the view: its menu hangs upwards ([`Self::menu_panel`]).
+    pub low: bool,
 }
 
 impl Frame {
@@ -303,6 +305,8 @@ impl Frame {
                 border: PIP_BORDER_FRACTION,
                 bar: 0.0,
                 overlay: true,
+                // Below the eyes, in the head's own frame, which is the way it faces.
+                low: (placement.orientation().inverse() * placement.position()).z < spatiand_render::StereoConfig::default().neck_up_m,
             };
         }
         let content_height = placement.width / content_width.max(0.01);
@@ -327,6 +331,7 @@ impl Frame {
             border,
             bar,
             overlay: false,
+            low: false,
         }
     }
 
@@ -421,7 +426,9 @@ impl Frame {
     /// the button's, moved left or right to stay within the window's width where it fits (a
     /// menu wider than a narrow window starts at its left edge and hangs past its right), and
     /// as far down as its rows need -- over the window's picture, and past its bottom edge on
-    /// a window shorter than the menu. One row for each of `rows`; `widest` is the widest
+    /// a window shorter than the menu. **Upwards from the button for a window pinned in the lower
+    /// half of the view**: that is a small picture near the view's foot and goes with the head, so
+    /// what hung past the view's edge could not be looked at, nor pointed at. One row for each of `rows`; `widest` is the widest
     /// label's width over its height. In the quad's own fractions, which run past 0..1 where
     /// the menu does: drawn from these (`Scene::draw_windows`) and pressed by them
     /// ([`window_menu_at`]).
@@ -434,7 +441,7 @@ impl Frame {
         let height = rows as f64 * row + pad;
         let right = (more.u + more.half_u) * w;
         let left = (right - width).min(w - self.border - width).max(self.border);
-        let top = (more.v + more.half_v) * h + pad * 0.5;
+        let top = if self.low { (more.v - more.half_v) * h - pad * 0.5 - height } else { (more.v + more.half_v) * h + pad * 0.5 };
         let boxed = |x: f64, y: f64, bw: f64, bh: f64| Box2 { u: (x + bw * 0.5) / w, v: (y + bh * 0.5) / h, half_u: bw * 0.5 / w, half_v: bh * 0.5 / h };
         MenuPanel {
             panel: boxed(left, top, width, height),
@@ -2391,6 +2398,32 @@ mod tests {
         let panel = f.menu_panel(5, 7.5).panel;
         assert!(panel.half_u * 2.0 > 1.0, "this window was to be narrower than its menu");
         assert!((panel.u - panel.half_u - f.border / f.width()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_pinned_window_s_menu_is_in_view_and_in_reach_in_every_corner() {
+        use spatiand_render::pip::{Corner, Size};
+        let cfg = spatiand_render::StereoConfig::default();
+        let reach = spatiand_render::PointerConfig::default();
+        let head = glam::DQuat::from_rotation_z(-1.2) * glam::DQuat::from_rotation_y(0.4);
+        let eye = crate::scene::eye_centre(head, &cfg);
+        for corner in Corner::ALL {
+            for size in [Size::Small, Size::Large] {
+                let pose = spatiand_render::pip::pose(head, &crate::pip::view_of(&cfg), corner, size, 1.6, 0);
+                let pinned = Placement { yaw: pose.yaw, pitch: pose.pitch, radius: pose.radius, width: pose.width, facing: Some(pose.facing), pip: true };
+                // Every row there is but the host's link, the words as wide as they are.
+                let menu = Frame::of(PIXELS, &pinned).menu_panel(5, 8.5);
+                for (n, row) in menu.rows.iter().enumerate() {
+                    let point = frame_point(PIXELS, &pinned, row.whole.u, row.whole.v);
+                    let (x, y) = spatiand_render::ray::pad_for_direction(point - eye, head, &reach);
+                    assert!(x.abs() < 1.0 && y.abs() < 0.97, "{corner:?} {size:?}: row {n} is at {x}, {y} of the pad");
+                    let ray = Ray { origin: eye, direction: (point - eye).normalize() };
+                    assert_eq!(window_menu_at(&ray, PIXELS, &pinned, 5, 8.5).0, Some(n));
+                }
+                // And never over the button it was opened by: a second press there chooses nothing.
+                assert!(!menu.panel.contains(Frame::of(PIXELS, &pinned).more().u, Frame::of(PIXELS, &pinned).more().v));
+            }
+        }
     }
 
     #[test]
