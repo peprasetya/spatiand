@@ -28,6 +28,8 @@ final class RoomWindows {
         var capture: MacCapture?
         /// Scans in a row that did not find it on the Mac.
         var missed = 0
+        /// Another window's child on the Mac when it came out: a dialog, whatever its level.
+        var child = false
     }
 
     /// Everything here is touched on this queue only: the compositor's callbacks arrive on its
@@ -179,6 +181,15 @@ final class RoomWindows {
         shownCaptures = captures
         showing = now
         insideLock.unlock()
+        // What is a window of its own in the room is not part of another's picture, and what goes
+        // may have been in one: each capture of its program's looks (`MacCapture.lookSoon`).
+        let ids = Set(now.filter { $0.info.display == nil }.map(\.info.windowID))
+        if ids != lastShown {
+            let changed = ids.symmetricDifference(lastShown)
+            lastShown = ids
+            MacWindows.setShown(ids, by: "room")
+            for capture in captures.values where !changed.contains(capture.info.windowID) || changed.count > 1 { capture.lookSoon() }
+        }
         // Whose sound is placed follows what is on show (`Room`'s sound).
         let sounding = Set(now.filter { $0.info.display == nil }.map(\.info.bundle)).union(now.contains { $0.info.display != nil } ? [MacScreens.bundle] : [])
         if sounding != lastSounding {
@@ -187,6 +198,7 @@ final class RoomWindows {
         }
     }
     private var lastSounding: Set<String> = []
+    private var lastShown: Set<CGWindowID> = []
     /// Said, off the main thread, when which applications have a window on show, or whether a
     /// screen is, has changed.
     var onShowChanged: (() -> Void)?
@@ -293,6 +305,42 @@ final class RoomWindows {
         }
     }
 
+    // MARK: dialogs and tool panels
+
+    /// For tests with no room: told what is brought out, and before what.
+    var onBroughtOut: ((UInt32, UInt32?) -> Void)?
+    /// For tests: what is on show, by the room's numbers. Waits for this queue.
+    var onShowForTests: [(id: UInt32, info: MacWindowInfo, capture: MacCapture)] {
+        queue.sync { entries.compactMap { id, e in e.capture.map { (id, e.info, $0) } }.sorted { $0.id < $1.id } }
+    }
+
+    /// Bring a window that is listed out onto show. **A dialog or a panel comes out before the
+    /// window it belongs to** (its parent on the Mac, or `belongsTo`), which is where a person at the Mac finds it, and not
+    /// wherever they happen to look in the room as it opens.
+    private func comeOut(_ id: UInt32, _ info: MacWindowInfo) {
+        let above = MacWindows.parent(of: info.windowID)
+        entries[id]?.child = above != nil
+        let parent = entries.first { above != nil && $0.value.info.windowID == above && $0.value.capture != nil }?.key ?? (info.layer > 0 ? belongsTo(info) : nil)
+        if let parent {
+            print("windows: \(info.app)'s window \(info.windowID), at level \(info.layer), comes out before \(entries[parent]?.info.app ?? "?")'s (\(parent))")
+            sp_window_show_before(id, parent)
+        } else { sp_window_show(id) }
+        onBroughtOut?(id, parent)
+    }
+
+    /// The window on show that a dialog or a panel belongs to: of its own program's, the one it
+    /// lies over on the Mac, or the nearest; for a program with none in the room -- the system's
+    /// text input asking whether to begin dictation -- the one that has the keys.
+    private func belongsTo(_ info: MacWindowInfo) -> UInt32? {
+        let shown = Dictionary(entries.filter { $0.value.capture != nil && $0.value.info.display == nil && $0.value.info.windowID != info.windowID }
+            .map { ($0.value.info.windowID, $0.key) }, uniquingKeysWith: { first, _ in first })
+        guard !shown.isEmpty else { return nil }
+        let its = MacWindows.onScreen().filter { $0.pid == info.pid && shown[$0.id] != nil }.map { MacWindowRule.Shown(id: $0.id, frame: $0.frame) }
+        if let over = MacWindowRule.hangsBy(info.frame, among: its) { return shown[over] }
+        guard let entry = entries[focused], entry.capture != nil, entry.info.display == nil else { return nil }
+        return focused
+    }
+
     // MARK: the Mac's windows, all of them
 
     /// **Every window open on this Mac is in the room's list of windows, put away.** They are
@@ -344,7 +392,7 @@ final class RoomWindows {
     func bring(_ info: MacWindowInfo) {
         queue.async { [self] in
             let id = announce(info, hidden: true)
-            sp_window_show(id)
+            comeOut(id, info)
         }
     }
 
@@ -356,7 +404,7 @@ final class RoomWindows {
             for (id, entry) in entries where entry.info.bundle == bundle {
                 // On a screen that is in the room it is there already.
                 if onScreenInRoom(entry.info) { left += 1; continue }
-                sp_window_show(id)
+                comeOut(id, entry.info)
             }
             if left > 0 { print("windows: \(bundle) was asked for; \(left) window(s) of it are on a screen that is in the room, and are left there") }
         }
@@ -400,15 +448,20 @@ final class RoomWindows {
                     case true?:
                         untold[info.windowID] = nil
                     case false?:
+                        untold[info.windowID] = nil
                         passedOver.insert(info.windowID)
+                        MacWindows.isNoWindow(info)
                         continue
                     case nil:
                         let first = untold[info.windowID]?.since ?? Date()
                         untold[info.windowID] = (first, openedNow)
-                        if Date().timeIntervalSince(first) > 8 {
+                        // (One that floats is not waited for so long: told to be no window, it
+                        // may be something that hangs by one -- `MacWindows.hung`.)
+                        if Date().timeIntervalSince(first) > (info.layer > 0 ? 1.5 : 8) {
                             print("room windows: passing over \(info.app) window \(info.windowID) (\(info.title)): its kind never became known")
                             untold[info.windowID] = nil
                             passedOver.insert(info.windowID)
+                            MacWindows.isNoWindow(info)
                         }
                         continue
                     }
@@ -442,13 +495,14 @@ final class RoomWindows {
                     // and whole the next, and a burst of windows each being captured has
                     // brought the Mac to its knees. Two a scan; the rest wait in the list.
                     // Not while it is on a screen that is in the room: it is there already.
-                    if (opened && broughtThisScan < 2) || following.contains(info.bundle) {
+                    // (A dialog is counted out of that: its program waits on it.)
+                    if (opened && (broughtThisScan < 2 || info.layer == MacWindowRule.modalPanel)) || following.contains(info.bundle) {
                         if onScreenInRoom(info) {
                             print("windows: \(info.app) \u{201C}\(info.title)\u{201D} (\(info.windowID)) opened on a screen that is in the room; left to the screen, not shown twice")
                         } else {
                             broughtThisScan += 1
                             print("windows: \(info.app) \u{201C}\(info.title)\u{201D} (\(info.windowID)) is new and on no screen that is in the room; it comes out")
-                            sp_window_show(id)
+                            comeOut(id, info)
                         }
                     }
                 }
@@ -489,7 +543,7 @@ final class RoomWindows {
                         print("windows: the Mac brought \(entry.info.app) \u{201C}\(entry.info.title)\u{201D} to the front on a screen that is in the room; left to the screen")
                     } else {
                         print("windows: the Mac brought \(entry.info.app) \u{201C}\(entry.info.title)\u{201D} to the front; it comes out")
-                        sp_window_show(id)
+                        comeOut(id, entry.info)
                     }
                 }
                 macFront = front
@@ -497,12 +551,17 @@ final class RoomWindows {
                 seen.formUnion(all.map(\.windowID))
                 passedOver.formIntersection(Set(all.map(\.windowID)))
                 untold = untold.filter { id, _ in all.contains(where: { $0.windowID == id }) }
+                let onMac = entries.values.contains(where: { ($0.info.layer > 0 || $0.child) && $0.capture != nil }) ? MacWindows.onScreen() : nil
                 for (id, entry) in entries {
                     if let now = all.first(where: { $0.windowID == entry.info.windowID }) {
                         entries[id]?.missed = 0
                         // Where it is now is kept as well as what it is called: it is where a
                         // tab that takes its place will be.
-                        if !now.title.isEmpty || now.frame != entry.info.frame { entries[id]?.info = now.title.isEmpty ? MacWindowInfo(windowID: now.windowID, pid: now.pid, bundle: now.bundle, app: now.app, title: entry.info.title, frame: now.frame) : now }
+                        if !now.title.isEmpty || now.frame != entry.info.frame { 
+                            var kept = now
+                            if now.title.isEmpty { kept.title = entry.info.title }
+                            entries[id]?.info = kept
+                        }
                         if now.title != entry.info.title, !now.title.isEmpty {
                             sp_window_title(id, now.app + " \u{2014} " + now.title)
                         }
@@ -513,6 +572,13 @@ final class RoomWindows {
                         // macOS is not every window closing.
                         entries[id]?.missed += 1
                         if entry.missed >= 2 { gone(id) }
+                    } else if entry.info.layer > 0 || entry.child, entry.info.display == nil, !(onMac ?? MacWindows.onScreen()).contains(where: { $0.id == entry.info.windowID }) {
+                        // **A dialog that is put away on the Mac goes from the room**, though it is
+                        // on show and its program keeps the window for the next time, with a
+                        // capture that never ends. At once, both of the Mac's lists being without
+                        // it; and the next time it is new.
+                        seen.remove(entry.info.windowID)
+                        gone(id)
                     }
                 }
                 if entries.values.contains(where: { $0.missed > 0 }) || !untold.isEmpty { lookAgainLater() }
@@ -712,6 +778,13 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
             }
         }
         print("windows: \(info.app) \u{201C}\(info.title)\u{201D} is on show as \(id)")
+        // **A window brought out brings the dialogs of its program that wait with it**: one open
+        // before the room began is in the list, and its program waits for it.
+        if info.display == nil, info.layer == 0 {
+            for (other, waiting) in entries where waiting.info.pid == info.pid && waiting.info.layer > 0 && waiting.capture == nil && !onScreenInRoom(waiting.info) {
+                comeOut(other, waiting.info)
+            }
+        }
     }
 
     /// **A window on show is kept where the pointer can use all of it**
@@ -1241,6 +1314,7 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
                 reachOnRelease()
             }
             rescanSoon()
+            lookBeside(id)
             // A click may have been a menu's Copy.
             PasteboardEvents.poke()
             // Let go where the real cursor is, which is where the drag has taken it.
@@ -1308,6 +1382,15 @@ abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) 
         post(event)
         // (And the clipboard: Command-C, -X.)
         if !down, flags.contains(.maskCommand) { rescanSoon(); PasteboardEvents.poke() }
+        // An input method's candidates, a list under a field.
+        if down { lookBeside(focused) }
+    }
+
+    /// Something was pressed or typed in this window: what may have come to hang by it, or by
+    /// another window of its program's, is looked at in a moment.
+    private func lookBeside(_ id: UInt32) {
+        guard let pid = entries[id]?.info.pid, entries[id]?.info.display == nil else { return }
+        for entry in entries.values where entry.info.pid == pid && entry.info.display == nil { entry.capture?.lookSoon() }
     }
 
     private func close(_ id: UInt32) {

@@ -407,6 +407,7 @@ final class MacHost {
         openAtAttach = nil
         openedSince = []
         passedOver = []
+        untold = [:]
         offered = [:]
         askedFor = []
         status = "In use"
@@ -444,6 +445,7 @@ final class MacHost {
         clipboard.connected = false
         for s in shared.values { s.capture.invalidate(); s.encoder?.invalidate() }
         shared = [:]
+        sayShown()
         for a in sounds.values { a.invalidate() }
         sounds = [:]
         held = []
@@ -561,6 +563,9 @@ final class MacHost {
     private var openAtAttach: Set<CGWindowID>?
     private var openedSince: Set<CGWindowID> = []
     private var passedOver: Set<CGWindowID> = []
+    /// Windows whose kind could not be told yet, and since when.
+    private var untold: [CGWindowID: Date] = [:]
+    private var againDue = false
     /// Windows offered to the session and not yet asked for, by the number each was offered
     /// under; and the ones it has asked for.
     private var offered: [UInt16: MacWindowInfo] = [:]
@@ -705,7 +710,27 @@ final class MacHost {
             link.say(["Closed": ["window": Int(id)]])
         }
         for info in windows where !(openAtAttach ?? []).contains(info.windowID) && !openedSince.contains(info.windowID) && !passedOver.contains(info.windowID) {
-            if MacWindows.isOrdinary(info) { openedSince.insert(info.windowID) } else { passedOver.insert(info.windowID) }
+            switch MacWindows.ordinary(info) {
+            case true?:
+                openedSince.insert(info.windowID)
+            case false?:
+                passedOver.insert(info.windowID)
+                MacWindows.isNoWindow(info)
+            case nil:
+                // **Not known yet**: asked again in a moment, as in the room (`RoomWindows.rescan`).
+                // Taken for no window at its first look, a window just opened never came.
+                let first = untold[info.windowID] ?? Date()
+                untold[info.windowID] = first
+                if Date().timeIntervalSince(first) > (info.layer > 0 ? 1.5 : 8) {
+                    passedOver.insert(info.windowID)
+                    MacWindows.isNoWindow(info)
+                }
+            }
+        }
+        untold = untold.filter { here.contains($0.key) && !openedSince.contains($0.key) && !passedOver.contains($0.key) }
+        if !untold.isEmpty, !againDue {
+            againDue = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.againDue = false; self?.reconcile() }
         }
         openedSince.formIntersection(here)
         passedOver.formIntersection(here)
@@ -736,6 +761,7 @@ final class MacHost {
             }
             share(info)
         }
+        sayShown()
         // Sound for the applications with a window, and none for the ones that have none left.
         let bundles = Set(shared.values.map { $0.info.bundle })
         // A screen's sound is everything but the applications that have streams of their own:
@@ -749,6 +775,21 @@ final class MacHost {
         }
         // Each window's share of the limit follows what the windows are now.
         rebudget()
+    }
+
+    /// What is a window of its own in the session is not part of another's picture (`MacCapture`).
+    private var shownSaid: Set<CGWindowID> = []
+    private func sayShown() {
+        let ids = Set(shared.values.filter { $0.info.display == nil }.map(\.info.windowID))
+        guard ids != shownSaid else { return }
+        shownSaid = ids
+        MacWindows.setShown(ids, by: "host")
+        for s in shared.values { s.capture.lookSoon() }
+    }
+
+    /// Something was pressed or typed in a window: what may hang by its program's is looked at.
+    private func lookBeside(_ info: MacWindowInfo) {
+        for s in shared.values where s.info.pid == info.pid && s.info.display == nil { s.capture.lookSoon() }
     }
 
     private func share(_ info: MacWindowInfo) {
@@ -1296,7 +1337,7 @@ final class MacHost {
                 MacInput.realMouse(type, button: button, at: point, clicks: clicks, flags: modifiers)
             }
             // A click may have been a menu's Copy.
-            if !down { PasteboardEvents.poke() }
+            if !down { PasteboardEvents.poke(); lookBeside(info) }
         case "Scroll":
             let h = (fields["horizontal"] as? NSNumber)?.doubleValue ?? 0
             let v = (fields["vertical"] as? NSNumber)?.doubleValue ?? 0
@@ -1342,7 +1383,7 @@ final class MacHost {
             guard let mac = Self.macKey[code].map(KeyMap.place) else { return }
             // A screen's keys go to whatever has the keys on the Mac, as a keyboard's do.
             let pid: pid_t? = info.display != nil ? nil : info.pid
-            if down { keysDown[code] = (mac, pid) } else { keysDown[code] = nil }
+            if down { keysDown[code] = (mac, pid); lookBeside(info) } else { keysDown[code] = nil }
             MacInput.key(code: mac, flags: NSEvent.ModifierFlags(rawValue: UInt(flags(for: info.bundle).rawValue)), down: down, pid: pid)
             // A key let go of with a modifier held may have copied.
             if !down, !held.isDisjoint(with: [29, 97, 125, 126]) { PasteboardEvents.poke() }

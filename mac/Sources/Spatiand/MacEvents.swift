@@ -180,9 +180,10 @@ final class WindowEvents {
         let me = ProcessInfo.processInfo.processIdentifier
         // Only what can put up a window: not the background processes that have none, which do
         // not answer and would each be waited for. The system's askers, and Notification
-        // Center, whatever they call themselves.
+        // Center, whatever they call themselves; and its text input, whose question about
+        // dictation and whose bubbles are windows too.
         for app in apps where app.processIdentifier != me && observers[app.processIdentifier] == nil
-            && (app.activationPolicy != .prohibited || MacWindows.promptAgents.contains(app.bundleIdentifier ?? "") || Self.more[app.bundleIdentifier ?? ""] != nil)
+            && (app.activationPolicy != .prohibited || MacWindows.promptAgents.contains(app.bundleIdentifier ?? "") || MacWindows.isTextInput(app.processIdentifier) || Self.more[app.bundleIdentifier ?? ""] != nil)
             && unheard[app.processIdentifier] == nil && !retrying.contains(app.processIdentifier) {
             observe(app)
         }
@@ -228,6 +229,8 @@ final class WindowEvents {
             if app.activationPolicy != .prohibited {
                 say("window events: \(name) does not say when its windows come and go (\(why.rawValue)); they are found when it comes forward or is clicked in")
             }
+            // The system's text input is started to put something up: looked at as it has.
+            if MacWindows.isTextInput(pid) { queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.changed(pid) } }
             return
         }
         CFRunLoopAddSource(loop, AXObserverGetRunLoopSource(observer), .commonModes)

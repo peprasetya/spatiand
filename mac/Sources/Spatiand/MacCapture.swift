@@ -23,8 +23,8 @@ struct MacWindowInfo: Equatable {
     let windowID: CGWindowID
     let pid: pid_t
     let bundle: String
-    let app: String
-    let title: String
+    var app: String
+    var title: String
     /// In points, in the global space with its origin at the top left of the main display.
     let frame: CGRect
     /// Set when this is not a window but a whole screen, shown as one; see `MacScreens`.
@@ -32,6 +32,9 @@ struct MacWindowInfo: Equatable {
     /// macOS asking something -- a permission, a password, whether to open what was downloaded
     /// -- in a panel of a system agent's; see `MacWindows.isPrompt`.
     var prompt = false
+    /// macOS's level of it: 0 for ordinary windows, more for a dialog or a tool panel
+    /// (`MacWindowRule`).
+    var layer = 0
 }
 
 enum MacWindows {
@@ -165,7 +168,9 @@ enum MacWindows {
     static func frontWindow() -> CGWindowID? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute as CFString, &value) == .success,
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.5)
+        guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &value) == .success,
               let window = value, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
         var id: CGWindowID = 0
         return _AXUIElementGetWindow(window as! AXUIElement, &id) == .success && id != 0 ? id : nil
@@ -177,12 +182,174 @@ enum MacWindows {
     /// screen's list a moment before its application lists it, or names what kind it is. A
     /// sign-in window opened by a page was asked about in that moment, taken for a menu, and
     /// never looked at again -- the login waited in a window nobody could see.
+    ///
+    /// **A dialog is known by its level** (`MacWindowRule.Place.dialog`), and nothing is asked: a
+    /// list or a tooltip is never put there, and one whose program does not answer -- it waits for
+    /// that dialog's -- is a dialog all the same. Above the ordinary windows a panel that floats is
+    /// a window too, which at their own level it is not (a bubble beside one says it is that).
     static func ordinary(_ info: MacWindowInfo) -> Bool? {
+        if info.layer == MacWindowRule.modalPanel { return true }
         guard let window = axWindow(info) else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(window, kAXSubroleAttribute as CFString, &value) == .success, let subrole = value as? String else { return nil }
         if subrole == (kAXUnknownSubrole as String) { return nil }
-        return subrole == (kAXStandardWindowSubrole as String) || subrole == (kAXDialogSubrole as String)
+        if subrole == (kAXStandardWindowSubrole as String) || subrole == (kAXDialogSubrole as String) { return true }
+        return info.layer > 0 && [kAXFloatingWindowSubrole, kAXSystemFloatingWindowSubrole, kAXSystemDialogSubrole].contains { $0 as String == subrole }
+    }
+
+    // MARK: what is on the screen, whatever it is
+
+    /// A window as the window server lists it.
+    struct OnScreen {
+        let id: CGWindowID
+        let pid: pid_t
+        let layer: Int
+        let alpha: Double
+        let frame: CGRect
+    }
+
+    /// Everything on the screen, front to back.
+    static func onScreen() -> [OnScreen] {
+        ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []).compactMap { w in
+            guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let bounds = w[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return OnScreen(id: id, pid: pid, layer: w[kCGWindowLayer as String] as? Int ?? 0, alpha: w[kCGWindowAlpha as String] as? Double ?? 1, frame: frame)
+        }
+    }
+
+    /// The display a rectangle is wholly on.
+    static func display(holding frame: CGRect) -> CGDirectDisplayID? {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return nil }
+        return ids.prefix(Int(count)).first { CGDisplayBounds($0).contains(frame) }
+    }
+
+    /// Whether a rectangle is a whole display, or more.
+    static func coversScreen(_ frame: CGRect) -> Bool {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).contains { frame.insetBy(dx: -1, dy: -1).contains(CGDisplayBounds($0)) }
+    }
+
+    /// Whether a process is part of the system's text input: an input method, wherever macOS looks
+    /// for them (the "Input Methods" folders: dictation, the accents of a key held down, the emoji
+    /// palette and every language's candidates are in the system's), or the system's own text-input
+    /// panels (TextInputUI's cursor accessories, TextInputSwitcher). By where its program is.
+    static func isTextInput(_ pid: pid_t) -> Bool {
+        var path = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+        let program = String(cString: path)
+        return program.contains("/Input Methods/") || (program.hasPrefix("/System/Library/") && program.contains("/TextInput"))
+    }
+
+    /// **Which of these windows are children of the window `id`**, or their children: what a capture
+    /// of it is of besides itself. The window server knows (AppKit's `addChildWindow`, a sheet, a
+    /// popover) and says it in no header (`SLSWindowIteratorGetParentID`, which window managers read
+    /// it by). Nil where it does not, and what hangs is then told as before it was asked.
+    ///
+    /// `apart`: windows whose own children are theirs and not this one's -- a dialog that is a
+    /// window of its own, with what it drops.
+    static func children(of id: CGWindowID, among all: [OnScreen], apart: Set<CGWindowID> = []) -> Set<CGWindowID>? {
+        guard let server = WindowServer.shared else { return nil }
+        let parents = server.parents(all.map(\.id))
+        return Set(all.map(\.id).filter { child in
+            var at = child
+            for _ in 0..<8 {
+                guard let up = parents[at], up != 0, up != at else { return false }
+                if up == id { return true }
+                if apart.contains(up) { return false }
+                at = up
+            }
+            return false
+        })
+    }
+
+    /// The window this one is a child of, if it is one.
+    static func parent(of id: CGWindowID) -> CGWindowID? { WindowServer.shared?.parents([id])[id] }
+
+    private final class WindowServer {
+        static let shared: WindowServer? = {
+            let made = WindowServer()
+            if made == nil { print("capture: the window server does not say which windows are a window's children") }
+            return made
+        }()
+        private let connection: Int32
+        private let ask: @convention(c) (Int32, CFArray, Int32) -> Unmanaged<CFTypeRef>?
+        private let list: @convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?
+        private let next: @convention(c) (CFTypeRef) -> Bool
+        private let number: @convention(c) (CFTypeRef) -> UInt32
+        private let parent: @convention(c) (CFTypeRef) -> UInt32
+
+        private init?() {
+            func find<T>(_ name: String, _ type: T.Type) -> T? {
+                dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: type) }
+            }
+            guard let main = find("SLSMainConnectionID", (@convention(c) () -> Int32).self),
+                  let ask = find("SLSWindowQueryWindows", (@convention(c) (Int32, CFArray, Int32) -> Unmanaged<CFTypeRef>?).self),
+                  let list = find("SLSWindowQueryResultCopyWindows", (@convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?).self),
+                  let next = find("SLSWindowIteratorAdvance", (@convention(c) (CFTypeRef) -> Bool).self),
+                  let number = find("SLSWindowIteratorGetWindowID", (@convention(c) (CFTypeRef) -> UInt32).self),
+                  let parent = find("SLSWindowIteratorGetParentID", (@convention(c) (CFTypeRef) -> UInt32).self) else { return nil }
+            (connection, self.ask, self.list, self.next, self.number, self.parent) = (main(), ask, list, next, number, parent)
+        }
+
+        /// The parent of each that has one.
+        func parents(_ ids: [CGWindowID]) -> [CGWindowID: CGWindowID] {
+            guard !ids.isEmpty, let result = ask(connection, ids.map { NSNumber(value: $0) } as CFArray, Int32(ids.count))?.takeRetainedValue(),
+                  let each = list(result)?.takeRetainedValue() else { return [:] }
+            var out: [CGWindowID: CGWindowID] = [:]
+            while next(each) {
+                let up = parent(each)
+                if up != 0 { out[number(each)] = up }
+            }
+            return out
+        }
+    }
+
+    /// The windows that are windows in the room or in a device's session now, each told by whoever
+    /// shows it, and those above the ordinary level that Accessibility said are no windows.
+    private static let shownLock = NSLock()
+    private static var shownBy: [String: Set<CGWindowID>] = [:]
+    private static var noWindows: Set<CGWindowID> = []
+    static func setShown(_ ids: Set<CGWindowID>, by who: String) {
+        shownLock.lock(); defer { shownLock.unlock() }
+        shownBy[who] = ids
+    }
+    static func isNoWindow(_ info: MacWindowInfo) {
+        guard info.layer > 0 else { return }
+        shownLock.lock(); defer { shownLock.unlock() }
+        if noWindows.count > 500 { noWindows.removeAll() }
+        noWindows.insert(info.windowID)
+    }
+    static var shown: Set<CGWindowID> {
+        shownLock.lock(); defer { shownLock.unlock() }
+        return shownBy.values.reduce(into: []) { $0.formUnion($1) }
+    }
+
+    /// What of `all` hangs by the window `id` of the program `pid`: see `MacWindowRule`.
+    static func hung(by id: CGWindowID, of pid: pid_t, among all: [OnScreen]) -> [OnScreen] {
+        shownLock.lock()
+        let shown = shownBy.values.reduce(into: Set([id])) { $0.formUnion($1) }, told = noWindows
+        shownLock.unlock()
+        let its = all.filter { $0.pid == pid && shown.contains($0.id) }.map { MacWindowRule.Shown(id: $0.id, frame: $0.frame) }
+        var keys: CGWindowID??
+        return all.filter { w in
+            guard w.layer > 0, !shown.contains(w.id) else { return false }
+            let text = w.pid != pid && isTextInput(w.pid)
+            guard w.pid == pid || text else { return false }
+            switch MacWindowRule.place(.init(layer: w.layer, size: w.frame.size, alpha: w.alpha, textInput: text, coversScreen: coversScreen(w.frame))) {
+            case .hung: break
+            // One that floats and is no window, against the window: a list some toolkits put there.
+            case .window where told.contains(w.id):
+                if !text, !(its.first { $0.id == id }?.frame.insetBy(dx: -8, dy: -8).intersects(w.frame) ?? false) { return false }
+            default: return false
+            }
+            guard text else { return MacWindowRule.hangsBy(w.frame, among: its) == id }
+            if keys == nil { keys = .some(frontWindow()) }
+            return keys! == id
+        }
     }
 
     /// Where a window is, on screen or not, in points. (Asked for by its number alone, a
@@ -235,7 +402,7 @@ enum MacWindows {
               AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success else { return info }
         print("windows: \(info.app) \u{201C}\(info.title)\u{201D} was at \(info.frame.origin), off the Mac's screen; moved to \(to)")
         return MacWindowInfo(windowID: info.windowID, pid: info.pid, bundle: info.bundle, app: info.app, title: info.title,
-                             frame: CGRect(origin: to, size: info.frame.size), display: info.display, prompt: info.prompt)
+                             frame: CGRect(origin: to, size: info.frame.size), display: info.display, prompt: info.prompt, layer: info.layer)
     }
 
     /// A window's size now, in points, for tests.
@@ -295,32 +462,32 @@ enum MacWindows {
         return program.hasPrefix(helpers + "/")
     }
 
-    /// The windows worth offering: ordinary, on screen, big enough to be a window and not one of
-    /// Spatiand's own; and macOS's questions, which sit above the ordinary windows, with the
-    /// panels macOS puts up for Spatiand's own applications.
+    /// The windows worth offering: on screen and not Spatiand's own, and windows by
+    /// `MacWindowRule`'s word -- ordinary ones, dialogs and tool panels, and macOS's questions,
+    /// with the panels macOS puts up for Spatiand's own applications.
     static func list() async -> [MacWindowInfo] {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return [] }
         let mine = ProcessInfo.processInfo.processIdentifier
         // A test that closes and kills what it is shown is shown only its own application.
         let only = ProcessInfo.processInfo.environment["SPATIAND_TEST_ONLY_BUNDLE"]
+        let alpha = Dictionary(onScreen().map { ($0.id, $0.alpha) }, uniquingKeysWith: { first, _ in first })
         return content.windows.compactMap { w in
             guard let app = w.owningApplication, app.processID != mine, !app.applicationName.isEmpty, w.isOnScreen else { return nil }
             if let only, app.bundleIdentifier != only { return nil }
-            if isPrompt(bundle: app.bundleIdentifier, layer: w.windowLayer), w.frame.width >= 60, w.frame.height >= 40 {
-                var info = MacWindowInfo(windowID: w.windowID, pid: app.processID, bundle: app.bundleIdentifier, app: "macOS asks",
-                                         title: w.title ?? "", frame: w.frame)
+            var info = MacWindowInfo(windowID: w.windowID, pid: app.processID, bundle: app.bundleIdentifier, app: app.applicationName,
+                                     title: w.title ?? "", frame: w.frame, layer: w.windowLayer)
+            let asker = isPrompt(bundle: app.bundleIdentifier, layer: w.windowLayer)
+            let raised = w.windowLayer > 0
+            switch MacWindowRule.place(.init(layer: w.windowLayer, size: w.frame.size, alpha: raised ? alpha[w.windowID] ?? 1 : 1, asker: asker,
+                                             own: raised && isOwnPanel(pid: app.processID, layer: w.windowLayer),
+                                             textInput: raised && isTextInput(app.processID), coversScreen: raised && coversScreen(w.frame))) {
+            case .window, .dialog: return info
+            case .asks:
                 info.prompt = true
+                if asker { info.app = "macOS asks" }
                 return info
+            case .hung, .no: return nil
             }
-            if w.windowLayer != 0, w.frame.width >= 160, w.frame.height >= 100, isOwnPanel(pid: app.processID, layer: w.windowLayer) {
-                var info = MacWindowInfo(windowID: w.windowID, pid: app.processID, bundle: app.bundleIdentifier, app: app.applicationName,
-                                         title: w.title ?? "", frame: w.frame)
-                info.prompt = true
-                return info
-            }
-            guard w.windowLayer == 0, w.frame.width >= 160, w.frame.height >= 100 else { return nil }
-            return MacWindowInfo(windowID: w.windowID, pid: app.processID, bundle: app.bundleIdentifier, app: app.applicationName,
-                                 title: w.title ?? "", frame: w.frame)
         }
         .sorted { ($0.app, $0.title) < ($1.app, $1.title) }
     }
@@ -532,15 +699,10 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let screenScale = NSScreen.screens.first { $0.frame.intersects(window.frame) }?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         scale = screenScale
         let filter = SCContentFilter(desktopIndependentWindow: window)
-        let config = SCStreamConfiguration()
-        config.width = Int(window.frame.width * scale)
-        config.height = Int(window.frame.height * scale)
-        config.pixelFormat = kCVPixelFormatType_32BGRA
-        config.showsCursor = false
-        // Where a window has something beside it there are corners that are neither: left clear.
-        config.backgroundColor = .clear
-        config.queueDepth = 3
-        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(rate))
+        let alone = MacWindows.parent(of: info.windowID) != nil
+        let config = windowConfig(window.frame.size, family: !alone)
+        // By itself from the first picture on, where it is one of several that belong together.
+        if alone { samples.sync { gathered = Gathered(ids: [], frames: [], window: window.frame, all: window.frame, hung: false) } }
         self.config = config
         configuredSize = window.frame.size
         let s = SCStream(filter: filter, configuration: config, delegate: self)
@@ -563,7 +725,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.samples.async { self.windowChanged() }
         }
         let windows = events.onWindows { [weak self] pids in
-            guard pids.contains(pid) || pids.contains(WindowEvents.everyone), let self else { return }
+            guard pids.contains(pid) || pids.contains(WindowEvents.everyone) || pids.contains(where: MacWindows.isTextInput), let self else { return }
             self.samples.async { self.besideLook() }
         }
         adopt { events.cancel(frames); events.cancel(windows) }
@@ -579,7 +741,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self else { return }
             // Whether what hung beside it still does is seen by looking, not by the time since
             // a picture last said so: a menu left open and still sends no pictures either.
-            _ = self.besideStill()
+            if !self.lookForHung() { _ = self.besideStill() }
             self.followResize()
             // The same look says when the window has been moved or sized, and has stopped.
             let now = self.windowFrame()
@@ -626,7 +788,183 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// while something hangs beside it this is looked at again every half second -- only then.
     private var besideDue = false
     private func besideLook() {
-        if besideStill() { lookBesideLater() }
+        if lookForHung() {
+            // (A window of its own that is left out says when it goes: it has an event for that.)
+            if gathering || gathered?.hung ?? false { lookBesideLater() }
+        } else if besideStill() { lookBesideLater() }
+    }
+
+    /// A press or a key in the window, or another of its program's windows shown or put away: what
+    /// hangs by it is looked at in a moment, once for however many came in it.
+    private var lookDue = false
+    func lookSoon() {
+        samples.async { [weak self] in
+            guard let self, !self.lookDue, self.info.display == nil, !self.isEnded else { return }
+            self.lookDue = true
+            self.samples.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.lookDue = false
+                self?.besideLook()
+            }
+        }
+    }
+
+    // MARK: what hangs by the window and is not in a picture of it
+
+    /// **The picture of a window is of the window and its children, and of nothing else** (measured
+    /// on macOS 27.2.1, 2026-12-29): a list that is a window of its own at the menus' level -- every
+    /// drop-down of a wxWidgets program's, Bambu Studio's -- was in no picture even where it lay
+    /// over the window, nor was dictation's bubble or an input method's candidates, which are
+    /// another program's. While such a thing hangs by the window (`MacWindows.hung`) the capture is
+    /// of the display instead, with these windows alone in it, each where it is, and nothing where
+    /// none is: the same picture as of a window with its children, and `extent` says what it is of.
+    ///
+    /// **And a child that is a window of its own in the room is left out** of its parent's picture,
+    /// and its parent of its own: a capture of either is of both, so that a dialog was its
+    /// program's whole window again, made small enough to fit the dialog.
+    private struct Gathered: Equatable {
+        /// The windows besides this one that the picture is of, and where each is. None: it is of
+        /// the window alone, without its children or its parent.
+        var ids: [CGWindowID]
+        var frames: [CGRect]
+        var window: CGRect
+        /// All of them together.
+        var all: CGRect
+        /// Whether something hangs, or a child is only left out.
+        var hung: Bool
+    }
+    private var gathered: Gathered?
+    /// A capture of the other kind is being started (macOS does not change one into the other: it
+    /// answers "invalid parameter"). The one there was goes on until it has, and the new one's
+    /// newest picture meanwhile is kept for then.
+    private var gathering = false
+    private var kept: (of: SCStream, sample: CMSampleBuffer)?
+
+    /// Look for them, on `samples`; whether the capture is, or is being made, of them.
+    private func lookForHung() -> Bool {
+        guard info.display == nil, !isEnded else { return false }
+        if gathering { return true }
+        let all = MacWindows.onScreen()
+        var wanted: Gathered?
+        if let window = all.first(where: { $0.id == info.windowID })?.frame {
+            cachedFrame = (window, Date())
+            let shown = MacWindows.shown
+            let children = MacWindows.children(of: info.windowID, among: all, apart: shown)
+            let hung = MacWindows.hung(by: info.windowID, of: info.pid, among: all).filter { !(children?.contains($0.id) ?? false) }
+            let mine = all.filter { children?.contains($0.id) ?? false && $0.pid == info.pid && $0.alpha > 0.01 }
+            let left = mine.filter { !shown.contains($0.id) }
+            if !hung.isEmpty || left.count < mine.count || MacWindows.parent(of: info.windowID) != nil {
+                let with = (left + hung).sorted { $0.id < $1.id }
+                let union = with.reduce(window) { $0.union($1.frame) }
+                // Of one display: a window that is on two is captured as before.
+                if with.isEmpty || MacWindows.display(holding: union) != nil {
+                    wanted = Gathered(ids: with.map(\.id), frames: with.map(\.frame), window: window, all: union, hung: !hung.isEmpty)
+                }
+            }
+        }
+        if wanted != gathered { gather(wanted) }
+        return gathering || gathered != nil
+    }
+
+    private func gather(_ wanted: Gathered?) {
+        life.lock()
+        let old = stream
+        life.unlock()
+        guard let old else { return }
+        let size = wanted?.all.size ?? windowFrame().size
+        let config = windowConfig(size, family: wanted == nil)
+        let id = info.windowID
+        // The window alone, moved or of another size: the same capture, made to fit.
+        if let wanted, let gathered, wanted.ids.isEmpty, gathered.ids.isEmpty {
+            let sized = wanted.all.size != gathered.all.size
+            took(wanted, config)
+            if sized { Task { try? await old.updateConfiguration(config) } }
+            return
+        }
+        // Of the same windows, moved: the same capture, of another part of the display.
+        if let wanted, let gathered, wanted.ids == gathered.ids, let display = MacWindows.display(holding: wanted.all), CGDisplayBounds(display).contains(gathered.all) {
+            let bounds = CGDisplayBounds(display)
+            config.sourceRect = wanted.all.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+            config.ignoreShadowsDisplay = true
+            took(wanted, config)
+            Task { try? await old.updateConfiguration(config) }
+            return
+        }
+        gathering = true
+        Task { [weak self] in
+            var made: SCStream?
+            var failed: Error?
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+                guard let window = content.windows.first(where: { $0.windowID == id }) else { throw CaptureError.gone }
+                let filter: SCContentFilter
+                if let wanted, !wanted.ids.isEmpty {
+                    guard let display = content.displays.first(where: { $0.frame.contains(wanted.all) }) else { throw CaptureError.gone }
+                    filter = SCContentFilter(display: display, including: [window] + content.windows.filter { wanted.ids.contains($0.windowID) })
+                    config.sourceRect = wanted.all.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+                    config.ignoreShadowsDisplay = true
+                } else {
+                    filter = SCContentFilter(desktopIndependentWindow: window)
+                }
+                guard let self else { return }
+                let stream = SCStream(filter: filter, configuration: config, delegate: self)
+                try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.samples)
+                try await stream.startCapture()
+                made = stream
+            } catch { failed = error }
+            guard let self else { return }
+            self.samples.async { self.took(over: made, from: old, wanted, config, failed) }
+        }
+    }
+
+    /// The capture that was started takes the place of the one there was; on `samples`.
+    private func took(over made: SCStream?, from old: SCStream, _ wanted: Gathered?, _ config: SCStreamConfiguration, _ failed: Error?) {
+        gathering = false
+        let last = kept
+        kept = nil
+        guard let made else {
+            // The window has gone: a capture of the display would not say so.
+            if MacWindows.bounds(info.windowID) == nil { DispatchQueue.main.async { self.onEnded?() }; return }
+            if let failed { print("capture: \(info.app): what hangs by its window could not be taken in: \(failed)") }
+            return
+        }
+        guard adopt(made) else { Task { try? await made.stopCapture() }; return }
+        Task { try? await old.stopCapture() }
+        if (wanted?.ids ?? []) != (gathered?.ids ?? []) || (wanted == nil) != (gathered == nil) {
+            print("capture: \(info.app) (\(info.windowID)) is captured \(wanted.map { $0.ids.isEmpty ? "alone, without those that belong to it" : "with \($0.ids.count) window(s) that hang by it, \(Int($0.all.width))x\(Int($0.all.height)) together" } ?? "by itself again")")
+        }
+        took(wanted, config)
+        if config.minimumFrameInterval != CMTime(value: 1, timescale: CMTimeScale(rate)) {
+            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(rate))
+            Task { try? await made.updateConfiguration(config) }
+        }
+        if let last, last.of === made { stream(made, didOutputSampleBuffer: last.sample, of: .screen) }
+        besideLook()
+    }
+
+    private func took(_ wanted: Gathered?, _ config: SCStreamConfiguration) {
+        gathered = wanted
+        self.config = config
+        configuredSize = wanted?.all.size ?? CGSize(width: CGFloat(config.width) / scale, height: CGFloat(config.height) / scale)
+        extent = wanted.flatMap { $0.ids.isEmpty ? nil : $0.all }
+        extentSize = extent?.size ?? .zero
+        extentOthers = wanted?.frames ?? []
+    }
+
+    /// `family`: of the window and of those that belong to it, whichever they are; without it, of
+    /// the windows named and no others. (Before macOS 14.2 that cannot be said of a window's
+    /// capture, and they are in the picture as they were.)
+    private func windowConfig(_ size: CGSize, family: Bool) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        if #available(macOS 14.2, *) { config.includeChildWindows = family }
+        config.width = Int(size.width * scale)
+        config.height = Int(size.height * scale)
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.showsCursor = false
+        // Where a window has something beside it there are corners that are neither: left clear.
+        config.backgroundColor = .clear
+        config.queueDepth = 3
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(rate))
+        return config
     }
 
     /// The look itself: false with nothing beside the window (any more).
@@ -766,7 +1104,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// that is found among the application's other windows on screen.
     private func noteExtent(_ size: CGSize) {
         // A screen has nothing beside it.
-        guard info.display == nil else { return }
+        guard info.display == nil, gathered == nil else { return }
         let window = windowFrame()
         guard size.width > window.width + 2 || size.height > window.height + 2 else {
             if extent != nil { print("capture: \(info.app) is by itself again") }
@@ -803,11 +1141,21 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// The same, with each thing found against it, where it is on the screen.
     private func beside(_ window: CGRect) -> (CGRect, [CGRect])? {
+        if let gathered { return gathered.ids.isEmpty ? nil : (gathered.all, gathered.frames) }
+        // **Its children, where the capture is as big as the window and those**: what else of the
+        // program's lies near it -- a dialog that is a window of its own -- is not in the picture.
+        let on = MacWindows.onScreen()
+        if let children = MacWindows.children(of: info.windowID, among: on) {
+            let found = on.filter { children.contains($0.id) && $0.pid == info.pid }.map(\.frame)
+            let all = found.reduce(window) { $0.union($1) }
+            if !found.isEmpty, abs(all.width - extentSize.width) <= 2, abs(all.height - extentSize.height) <= 2 { return (all, found) }
+        }
+        let shown = MacWindows.shown
         var all = window
         var found: [CGRect] = []
         let near = window.insetBy(dx: -8, dy: -8)
         for other in (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? [] {
-            guard (other[kCGWindowOwnerPID as String] as? pid_t) == info.pid, (other[kCGWindowNumber as String] as? CGWindowID) != info.windowID,
+            guard (other[kCGWindowOwnerPID as String] as? pid_t) == info.pid, let number = other[kCGWindowNumber as String] as? CGWindowID, number != info.windowID, !shown.contains(number),
                   let bounds = other[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
                   frame.intersects(near), frame.width < window.width * 1.5 else { continue }
             all = all.union(frame)
@@ -862,8 +1210,22 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     // MARK: SCStreamOutput
 
+    /// Whether a sample carries a new picture.
+    private static func complete(_ sample: CMSampleBuffer) -> Bool {
+        let list = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]]
+        return (list?.first?[SCStreamFrameInfo.status.rawValue] as? Int) == SCFrameStatus.complete.rawValue
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, CMSampleBufferIsValid(sample) else { return }
+        // Of a capture that is not this window's yet, or no longer (`gather`).
+        life.lock()
+        let current = stream === self.stream
+        life.unlock()
+        if !current {
+            if gathering, Self.complete(sample) { kept = (stream, sample) }
+            return
+        }
         // On every sample, the idle ones too: a window that is resized and then still sends no
         // new picture, and was left at its old size with a black band where it had shrunk.
         followResize()
@@ -884,8 +1246,10 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if let list = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[String: Any]],
            let dict = list.first?[SCStreamFrameInfo.contentRect.rawValue], let rect = CGRect(dictionaryRepresentation: dict as! CFDictionary) {
             let factor = (list.first?[SCStreamFrameInfo.scaleFactor.rawValue] as? NSNumber)?.doubleValue ?? 1
-            let content = CGRect(x: rect.minX * factor, y: rect.minY * factor, width: rect.width * factor, height: rect.height * factor)
             let whole = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+            // (Of the display's part that was asked for, the picture is that part, all of it.)
+            let content = gathered != nil ? CGRect(origin: .zero, size: whole)
+                : CGRect(x: rect.minX * factor, y: rect.minY * factor, width: rect.width * factor, height: rect.height * factor)
             if content != lastContent || whole != lastSize {
                 lastContent = content
                 print("capture: \(info.app) picture \(Int(whole.width))x\(Int(whole.height)), of which the window is \(Int(content.width))x\(Int(content.height)) at \(Int(content.minX)),\(Int(content.minY)); the window is \(Int(frame().width))x\(Int(frame().height)) points")
@@ -893,7 +1257,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             // Which part of this picture is the window, and what hangs beside it (`CapturePart`).
             if info.display == nil {
                 let shrunk = (list.first?[SCStreamFrameInfo.contentScale.rawValue] as? NSNumber)?.doubleValue ?? 1
-                let captured = shrunk > 0.01 ? CGSize(width: rect.width / shrunk, height: rect.height / shrunk) : rect.size
+                let captured = gathered.map(\.all.size) ?? (shrunk > 0.01 ? CGSize(width: rect.width / shrunk, height: rect.height / shrunk) : rect.size)
                 lastShot = (whole, content, captured)
                 let now = CapturePart.of(picture: whole, content: content, captured: captured, scale: scale, window: windowFrame(), all: extent, others: extentOthers)
                 if now != part, now.inside.size != now.across || part.map({ $0.inside.size != $0.across }) ?? false {
@@ -933,6 +1297,8 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             Task { try? await stream.updateConfiguration(config) }
             return
         }
+        // (Gathered, it is made to fit by `gather`.)
+        guard gathered == nil, !gathering else { return }
         let now = frame().size
         guard abs(now.width - configuredSize.width) > 1 || abs(now.height - configuredSize.height) > 1, now.width >= 50, now.height >= 50 else { return }
         lastResize = Date()
@@ -945,6 +1311,10 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     // MARK: SCStreamDelegate
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        life.lock()
+        let current = stream === self.stream || self.stream == nil
+        life.unlock()
+        guard current else { return }
         DispatchQueue.main.async { [weak self] in self?.onEnded?() }
     }
 }
