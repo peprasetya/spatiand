@@ -469,7 +469,7 @@ pub fn open_link(state: &mut crate::state::Spatiand, url: &str, profile: Option<
             log::info!("a client asked for a link to be opened in SpatiMesh{}", if profile.is_some() { ", in a profile it named" } else { "" });
             match &mut state.own_launches {
                 Some(waiting) => waiting.push(app),
-                None => launch(&app, &state.socket_name.clone(), &[]),
+                None => launch(&app, &state.socket_name.clone(), &state.launch_token(&app)),
             }
             r#"{"ok":true}"#.to_string()
         }
@@ -487,7 +487,7 @@ pub fn open_link_for_assistant(state: &mut crate::state::Spatiand, url: &str, ne
             log::info!("the assistant asked for a link to be opened in SpatiMesh{}", if new_window { ", in a new window" } else { "" });
             match &mut state.own_launches {
                 Some(waiting) => waiting.push(app),
-                None => launch(&app, &state.socket_name.clone(), &[]),
+                None => launch(&app, &state.socket_name.clone(), &state.launch_token(&app)),
             }
             r#"{"ok":true}"#.to_string()
         }
@@ -532,6 +532,12 @@ pub fn launch(app: &AppEntry, wayland_display: &str, extra: &[(String, String)])
     if let Err(e) = spatiand_platform::launch_named(Some(&app.name), &app.exec, wayland_display, &extra) {
         log::warn!("could not start {}: {e}", app.name);
     }
+}
+
+/// Whether an entry starts SpatiMesh, by how its command line begins: the launcher's own, a link
+/// ([`link_entry`]), a page in a place.
+pub fn is_spatimesh(app: &AppEntry) -> bool {
+    chromium_spatimesh().is_some_and(|start| app.exec.starts_with(&start))
 }
 
 /// Whether an entry is Spatiand's assistant, by the program it runs.

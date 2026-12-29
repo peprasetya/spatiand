@@ -1370,6 +1370,35 @@ impl Spatiand {
     /// applications call the window being used at every turn. So is where a window stands while
     /// something is dragged: SpatiMesh calls the window a dragged tab comes onto, which is under
     /// the pointer then, and one moved from there takes the place the tab is let go of with it.
+    /// What a SpatiMesh the room starts is given in its environment, to call a window with
+    /// (`XDG_ACTIVATION_TOKEN`, as a desktop gives what it starts): nothing for any other program.
+    ///
+    /// SpatiMesh that is running already is not started twice: the new start hands what it was
+    /// to open -- a link an application asked for, the assistant's, a host's -- to the running
+    /// one and ends, and the link opens as a tab of a window that may be behind the buddy or put
+    /// away. Chromium hands the token on with it and calls that window by it; without one it
+    /// has only the token of an application that is not the one being used, which is worth
+    /// nothing (`token_created`), and the link opened where nobody saw it.
+    ///
+    /// Chromium reads it where it is built as Linux -- the Deck, other Linux and the phone. On
+    /// the Mac, built as macOS with the Linux UI, that reading is compiled out
+    /// (`BUILDFLAG(IS_LINUX)` in `startup_browser_creator_impl.cc`): a patch for the next build
+    /// of SpatiMesh there; until then the token goes unused there, and is forgotten.
+    pub fn launch_token(&mut self, app: &spatiand_shell::AppEntry) -> Vec<(String, String)> {
+        if !crate::own::is_spatimesh(app) {
+            return Vec::new();
+        }
+        vec![("XDG_ACTIVATION_TOKEN".to_string(), self.token_to_call_with())]
+    }
+
+    /// A token of the room's own making that calls a window ([`Self::call_window`]) for as long
+    /// as one of an application's does (`CALLED_WITHIN`), once. Ones never used are dropped here.
+    pub fn token_to_call_with(&mut self) -> String {
+        self.xdg_activation_state.retain_tokens(|_, made| made.timestamp.elapsed() <= CALLED_WITHIN);
+        let (token, _) = self.xdg_activation_state.create_external_token(None);
+        token.as_str().to_string()
+    }
+
     pub fn call_window(&mut self, window: &smithay::desktop::Window) {
         if Self::is_environment(window) || crate::embed::is_guest_window(self, window) {
             return;
@@ -2860,6 +2889,8 @@ impl XdgActivationHandler for Spatiand {
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
         use smithay::reexports::wayland_server::Resource;
         use smithay::wayland::seat::WaylandFocus;
+        // One that was never used is not kept for ever.
+        self.xdg_activation_state.retain_tokens(|_, made| made.timestamp.elapsed() <= CALLED_WITHIN);
         let ours = data.serial.as_ref().is_some_and(|(_, seat)| Seat::<Self>::from_resource(seat).is_some_and(|seat| seat == self.seat));
         let used = self
             .space
@@ -3494,6 +3525,47 @@ pub(crate) mod away_tests {
         let serial = client.seen.entered;
         call(&mut room, &mut client, &first, serial, &first);
         assert_eq!(room.state.layout.get(&window1).map(|p| (p.yaw, p.radius)), before.map(|p| (p.yaw, p.radius)));
+    }
+
+    /// A link an application asks for opens in a SpatiMesh that may be running already, as a tab
+    /// of a window behind the buddy: SpatiMesh is started with a token of the room's own, hands
+    /// it to the one that is running, and that one calls the window by it -- though it is not the
+    /// application being used.
+    #[test]
+    fn a_window_called_by_the_token_the_room_gave_its_application_comes_before_the_buddy() {
+        let mut room = room();
+        let (mut client, [(_first, _window1), (second, window2)], _kept) = two_of_one_application(&mut room);
+        let mut placement = room.state.layout.get(&window2).expect("its place");
+        placement.yaw = room.state.spawn_yaw + 100f64.to_radians();
+        room.state.layout.set(&window2, placement);
+        // Another application is the one being used.
+        let mut other = Client::new(&mut room);
+        let (_surface, _xdg, _top, used) = shown_window(&mut room, &mut other, 6);
+        room.state.focus_window(&used);
+        room.state.settle_keyboard_focus();
+        turn(&mut room, &mut client);
+        let activation: xdg_activation_v1::XdgActivationV1 = client.bind("xdg_activation_v1", 1);
+        // A token nobody gave it calls nothing.
+        activation.activate("not-a-token-of-the-rooms".into(), &second);
+        turn(&mut room, &mut client);
+        assert!(room.state.layout.is_focused(&used));
+        assert_eq!(room.state.layout.get(&window2).map(|p| p.yaw), Some(placement.yaw));
+        // The room's own: the window comes before the buddy, with the keyboard.
+        let token = room.state.token_to_call_with();
+        activation.activate(token.clone(), &second);
+        turn(&mut room, &mut client);
+        assert!(room.state.layout.is_focused(&window2), "called by the room's token: it has the keyboard");
+        assert_eq!(room.state.layout.get(&window2).map(|p| p.yaw), Some(room.state.spawn_yaw), "and stands where he looks");
+        // Once: the same token again, after he went back to the other, calls nothing.
+        room.state.focus_window(&used);
+        room.state.settle_keyboard_focus();
+        turn(&mut room, &mut client);
+        activation.activate(token, &second);
+        turn(&mut room, &mut client);
+        assert!(room.state.layout.is_focused(&used), "a token is good for one call");
+        // And a program that is not SpatiMesh is given none (SpatiMesh is not installed in a test).
+        let app = spatiand_shell::AppEntry { name: "Notes".into(), exec: "/usr/bin/notes".into(), icon: None, categories: Vec::new() };
+        assert!(room.state.launch_token(&app).is_empty());
     }
 
     #[test]

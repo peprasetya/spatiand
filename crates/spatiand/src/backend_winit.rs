@@ -354,7 +354,10 @@ pub fn run(
                             log::warn!("could not launch {}: {e}", app.name);
                         }
                     }
-                    ShellEvent::LaunchOwn(app) => crate::own::launch(&app, &runtime.state.socket_name, &[]),
+                    ShellEvent::LaunchOwn(app) => {
+                        let token = runtime.state.launch_token(&app);
+                        crate::own::launch(&app, &runtime.state.socket_name, &token)
+                    }
                     ShellEvent::ChooseEnvironment(choice) => {
                         environments.select(choice);
                         sky_image = environments.current();

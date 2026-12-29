@@ -2351,6 +2351,10 @@ enum Scripted {
     /// A wait long enough on an idle machine was too short on a busy one: a request typed before
     /// the answer before it was finished stopped that answer (the rig's `addson`, 2026-12-23).
     WaitFor(String),
+    /// `openlink:address`: a link opened in SpatiMesh as an application asks for one
+    /// (`spatiand_xr_v1`, `open_link`), by the room's own code for it ([`crate::own::open_link`]):
+    /// SpatiMesh is started, with the room's token to call a window with. Its answer is logged.
+    OpenLink(String),
     /// `place:yaw` or `place:yaw,radius`: the chosen window put `yaw` degrees round from straight
     /// ahead, at `radius` metres or the distance a window opens at -- as a buddy moves one
     /// aside. Windows open in front of the buddy and push what they cover back, so here, with
@@ -2382,6 +2386,7 @@ fn scripted_steps() -> Vec<Scripted> {
             Some(match (what, n.as_slice()) {
                 ("clickat", _) if !rest.is_empty() => Scripted::ClickAt(rest.to_string()),
                 ("waitfor", _) if !rest.is_empty() => Scripted::WaitFor(rest.to_string()),
+                ("openlink", _) if !rest.is_empty() => Scripted::OpenLink(rest.to_string()),
                 ("click", [u, v]) => Scripted::Click(*u, *v, crate::pointer::BTN_LEFT),
                 ("rclick", [u, v]) => Scripted::Click(*u, *v, crate::pointer::BTN_RIGHT),
                 // A mouse's back and forward buttons, which both of the Deck's pads pressed and
@@ -4299,6 +4304,10 @@ fn act_scripted(state: &mut Spatiand, windows: &[crate::scene::WindowQuad], step
         Scripted::Ray(u, v, button) => {
             *at = (*u, *v);
             ray_step(state, windows, *at, *button);
+        }
+        Scripted::OpenLink(address) => {
+            let answer = crate::own::open_link(state, address, None);
+            log::info!("openlink: {answer}");
         }
         Scripted::Place(yaw, radius) => {
             if let Some(window) = chosen_window(state, windows).map(|w| w.window.clone()) {

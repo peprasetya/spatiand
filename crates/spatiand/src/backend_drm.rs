@@ -1566,6 +1566,7 @@ pub fn run(
                             env.push(("SPATIAND_ASSIST_KEY".into(), crate::assist::key().to_string()));
                         }
                         env.extend(crate::own::xr_runtime_environment());
+                        env.extend(runtime.state.launch_token(&app));
                         if crate::own::is_installed(&app) {
                             // Not one of Spatiand's own: started as any program is, with the X
                             // server named and the virtual pad as the only controller.
