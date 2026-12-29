@@ -1881,9 +1881,11 @@ pub unsafe extern "system" fn sync_actions(session: XrSession, info: *const open
     }
     // Every action set asked for has to be one the application attached.
     let asked = (*info).count_active_action_sets;
+    let mut sets = Vec::new();
     if asked > 0 && !(*info).active_action_sets.is_null() {
         let active = std::slice::from_raw_parts((*info).active_action_sets, asked as usize);
         let input = s.input.lock().unwrap();
+        sets.extend(active.iter().map(|a| a.action_set.into_raw()));
         for a in active {
             if ACTION_SETS.get(a.action_set.into_raw()).is_none() {
                 return R::ERROR_HANDLE_INVALID;
@@ -1895,7 +1897,16 @@ pub unsafe extern "system" fn sync_actions(session: XrSession, info: *const open
     }
     s.poll_input();
     // Input is only for a session that has the focus.
-    if s.run.lock().unwrap().state != SessionState::Focused {
+    let focused = s.run.lock().unwrap().state == SessionState::Focused;
+    {
+        // And of it only what the sets named here are for: an action of another set is not active
+        // until a sync names that one.
+        let mut input = s.input.lock().unwrap();
+        input.syncs += 1;
+        input.synced_ns = now_ns();
+        input.synced_sets = if focused { sets } else { Vec::new() };
+    }
+    if !focused {
         return R::SESSION_NOT_FOCUSED;
     }
     // The first sync after the action sets are attached is when the application is told which
@@ -1922,10 +1933,12 @@ pub unsafe extern "system" fn sync_actions(session: XrSession, info: *const open
 }
 
 /// What an action reads as, for a hand or (with the null path) for either: the largest of what its
-/// bindings give, for the hands asked about.
-unsafe fn action_value(s: &Session, info: &openxr_sys::ActionStateGetInfo) -> Option<(crate::input::Value, Option<crate::input::Hand>)> {
-    use crate::input::{read, split, Value};
+/// bindings give, for the hands asked about. In the action's own type, with whether the last sync
+/// changed it and since when it has been so.
+unsafe fn action_value(s: &Session, info: &openxr_sys::ActionStateGetInfo) -> Option<(crate::input::Value, bool, i64)> {
+    use crate::input::{read, split, Hand, Value};
     let action = info.action.into_raw();
+    let Action { set, name, kind, .. } = &*ACTIONS.get(action)?;
     let wanted = s
         .instance
         .path_text(info.subaction_path.into_raw())
@@ -1935,15 +1948,13 @@ unsafe fn action_value(s: &Session, info: &openxr_sys::ActionStateGetInfo) -> Op
     // the left stick turns and the right moves) reads both sets at once, since nothing here tells
     // it which hand is the player's -- and then each stick does both jobs. The right-handed set is
     // the one a pad is played with, so the mirrored one is left inactive.
-    if let Some(name) = ACTIONS.get(action).map(|a| a.name.clone()) {
-        if name.contains("inverted") {
-            static SAID: std::sync::Once = std::sync::Once::new();
-            SAID.call_once(|| log::info!("actions for the mirrored (left-handed) layout, such as \"{name}\", are left inactive"));
-            return None;
-        }
+    if name.contains("inverted") {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| log::info!("actions for the mirrored (left-handed) layout, such as \"{name}\", are left inactive"));
+        return None;
     }
     let mut input = s.input.lock().unwrap();
-    if input.pad.is_none() && !input.has_pointer {
+    if !input.synced_sets.contains(set) || (input.pad.is_none() && !input.has_pointer) {
         return None;
     }
     let mut best: Option<Value> = None;
@@ -1952,49 +1963,42 @@ unsafe fn action_value(s: &Session, info: &openxr_sys::ActionStateGetInfo) -> Op
         if wanted.is_some_and(|w| w != hand) {
             continue;
         }
-        let Some(value) = read(&path, &input.state) else { continue };
+        let Some(value) = read(&path, &input.state).map(|v| v.of_kind(*kind)) else { continue };
         best = Some(match best {
             Some(old) if old.as_float() >= value.as_float() => old,
             _ => value,
         });
     }
     let value = best?;
-    let now = crate::time::now_ns();
+    // Compared as the action has it: a trigger that is a button to the game has not changed because
+    // the finger on it has moved. And since the last sync, not since some time ago: "changed, and
+    // down" is how a game sees a press, and is to be true at one sync for each.
     let key = (action, wanted);
-    let changed = input.last.get(&key).map(|(old, _)| *old != value);
-    if changed != Some(false) {
+    let old = input.last.get(&key).copied();
+    let was = old.map_or(value.at_rest(), |old| old.value);
+    if old.is_none() || was != value {
         // What the game is told, as it changes, for finding out which control does what: every
         // action, the hand it was asked about, and the value. Only a real step is said, since an
         // analogue stick reads a little differently every time.
-        let stepped = match input.last.get(&key) {
-            None => true,
-            Some((old, _)) => match (old, &value) {
-                (crate::input::Value::Vec2(a), crate::input::Value::Vec2(b)) => (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) > 0.1,
-                (crate::input::Value::Float(a), crate::input::Value::Float(b)) => (a - b).abs() > 0.1,
+        let stepped = old.is_none()
+            || match (was, value) {
+                (Value::Vec2(a), Value::Vec2(b)) => (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) > 0.1,
+                (Value::Float(a), Value::Float(b)) => (a - b).abs() > 0.1,
                 (a, b) => a != b,
-            },
-        };
+            };
         if stepped {
-            let name = ACTIONS.get(action).map(|a| a.name.clone()).unwrap_or_default();
             let hand = match wanted {
-                Some(crate::input::Hand::Left) => "left",
-                Some(crate::input::Hand::Right) => "right",
+                Some(Hand::Left) => "left",
+                Some(Hand::Right) => "right",
                 None => "either",
             };
             log::debug!("input: {name} ({hand}) = {value:?}");
         }
-        input.last.insert(key, (value, now));
+        let reading = Reading { value, since_ns: input.synced_ns, at_sync: if was == value { 0 } else { input.syncs } };
+        input.last.insert(key, reading);
     }
-    Some((value, wanted))
-}
-
-unsafe fn changed_and_time(s: &Session, info: &openxr_sys::ActionStateGetInfo, wanted: Option<crate::input::Hand>) -> (bool, i64) {
-    let input = s.input.lock().unwrap();
-    input.last.get(&(info.action.into_raw(), wanted)).map_or((false, 0), |(_, t)| {
-        // Changed within this sync's frame of reference: the last 50 ms is good enough for "since
-        // the last sync" at a frame rate that syncs every frame.
-        (crate::time::now_ns() - *t < 50_000_000, *t)
-    })
+    let reading = input.last[&key];
+    Some((value, reading.at_sync == input.syncs, reading.since_ns))
 }
 
 /// What every `xrGetActionState*` checks first: the info, that the action is of the type asked for and
@@ -2035,8 +2039,7 @@ pub unsafe extern "system" fn get_action_state_boolean(
     }
     let out = &mut *state;
     match action_value(&s, &*info) {
-        Some((value, hand)) => {
-            let (changed, time) = changed_and_time(&s, &*info, hand);
+        Some((value, changed, time)) => {
             out.current_state = Bool32::from(value.as_bool());
             out.changed_since_last_sync = Bool32::from(changed);
             out.last_change_time = Time::from_nanos(time);
@@ -2063,8 +2066,7 @@ pub unsafe extern "system" fn get_action_state_float(
     }
     let out = &mut *state;
     match action_value(&s, &*info) {
-        Some((value, hand)) => {
-            let (changed, time) = changed_and_time(&s, &*info, hand);
+        Some((value, changed, time)) => {
             out.current_state = value.as_float();
             out.changed_since_last_sync = Bool32::from(changed);
             out.last_change_time = Time::from_nanos(time);
@@ -2091,8 +2093,7 @@ pub unsafe extern "system" fn get_action_state_vector2f(
     }
     let out = &mut *state;
     match action_value(&s, &*info) {
-        Some((value, hand)) => {
-            let (changed, time) = changed_and_time(&s, &*info, hand);
+        Some((value, changed, time)) => {
             let v = value.as_vec2();
             out.current_state = openxr_sys::Vector2f { x: v[0], y: v[1] };
             out.changed_since_last_sync = Bool32::from(changed);
@@ -2120,7 +2121,8 @@ pub unsafe extern "system" fn get_action_state_pose(
     }
     let info = &*info;
     // A pose is there when the application bound the action to a hand's grip or aim.
-    let active = s.input.lock().unwrap().attached
+    let set = ACTIONS.get(info.action.into_raw()).map(|a| a.set);
+    let active = set.is_some_and(|set| s.input.lock().unwrap().synced_sets.contains(&set))
         && s.hand_of(info.action.into_raw(), info.subaction_path.into_raw()).is_some();
     (*state).is_active = Bool32::from(active);
     R::SUCCESS

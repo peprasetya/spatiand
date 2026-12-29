@@ -20,6 +20,8 @@ use std::collections::HashSet;
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+use openxr_sys::ActionType;
+
 use crate::pose::{Eye, Pose};
 
 const EV_KEY: u16 = 1;
@@ -124,6 +126,26 @@ impl Value {
             Value::Vec2(v) => v,
             Value::Float(f) => [f, 0.0],
             Value::Bool(b) => [b as u32 as f32, 0.0],
+        }
+    }
+}
+
+impl Value {
+    /// The value in the type of the action it is for.
+    pub fn of_kind(self, kind: ActionType) -> Value {
+        match kind {
+            ActionType::BOOLEAN_INPUT => Value::Bool(self.as_bool()),
+            ActionType::VECTOR2F_INPUT => Value::Vec2(self.as_vec2()),
+            _ => Value::Float(self.as_float()),
+        }
+    }
+
+    /// The same component with nobody touching it.
+    pub fn at_rest(self) -> Value {
+        match self {
+            Value::Bool(_) => Value::Bool(false),
+            Value::Float(_) => Value::Float(0.0),
+            Value::Vec2(_) => Value::Vec2([0.0; 2]),
         }
     }
 }

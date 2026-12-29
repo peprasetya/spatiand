@@ -244,6 +244,64 @@ fn press(pad: &mut crate::input::PadState, button: u16) {
 const TOUCH: &str = "/interaction_profiles/oculus/touch_controller";
 const BUTTON_A: u16 = 0x130;
 
+/// A press is a change once: at the sync that brought it. For 50 ms every sync said it was, which
+/// at a game's frame rate is several, and "changed and down" is how a game sees a press: one
+/// press of a menu's button was four.
+#[test]
+fn a_press_is_a_change_at_one_sync() {
+    let instance = instance(0, &[]);
+    let set = action_set(instance, "play");
+    let jump = action(instance, set, "jump", xr::ActionType::BOOLEAN_INPUT);
+    let fire = action(instance, set, "fire", xr::ActionType::BOOLEAN_INPUT);
+    suggest(instance, TOUCH, &[(jump, "/user/hand/right/input/a/click"), (fire, "/user/hand/right/input/trigger/value")]);
+    let session = playing(instance, &[set]);
+    let turn = || assert_eq!(sync(instance, session, &[set]), R::SUCCESS);
+    let said = |action| boolean(instance, session, action);
+    turn();
+    assert_eq!(said(jump), (true, false, false), "at rest, nothing has changed");
+    pad(session, |p| press(p, BUTTON_A));
+    turn();
+    assert_eq!(said(jump), (true, true, true));
+    assert_eq!(said(jump), (true, true, true), "asked twice in a frame, told the same");
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(5));
+        turn();
+        assert_eq!(said(jump), (true, true, false), "still down is no new press");
+    }
+    pad(session, |p| p.down.clear());
+    turn();
+    assert_eq!(said(jump), (true, false, true));
+    // A trigger read as a button: a finger moving on it is no press either.
+    for (pulled, want) in [(0.9, (true, true, true)), (0.8, (true, true, false)), (0.95, (true, true, false)), (0.2, (true, false, true)), (0.1, (true, false, false))] {
+        pad(session, |p| p.triggers[1] = pulled);
+        turn();
+        assert_eq!(said(fire), want, "pulled to {pulled}");
+    }
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}
+
+/// Only the sets a sync names are played with: a game with a menu open syncs its menu's set and
+/// not its player's, and the stick that moved through the menu moved the player behind it too.
+#[test]
+fn an_action_of_a_set_not_synced_is_not_active() {
+    let instance = instance(0, &[]);
+    let (play, menu) = (action_set(instance, "play"), action_set(instance, "menu"));
+    let jump = action(instance, play, "jump", xr::ActionType::BOOLEAN_INPUT);
+    let choose = action(instance, menu, "choose", xr::ActionType::BOOLEAN_INPUT);
+    suggest(instance, TOUCH, &[(jump, "/user/hand/right/input/a/click"), (choose, "/user/hand/right/input/a/click")]);
+    let session = playing(instance, &[play, menu]);
+    pad(session, |p| press(p, BUTTON_A));
+    let said = |action| boolean(instance, session, action);
+    assert_eq!(said(jump), (false, false, false), "nothing is, before the first sync");
+    assert_eq!(sync(instance, session, &[play]), R::SUCCESS);
+    assert_eq!((said(jump).0, said(choose)), (true, (false, false, false)));
+    assert_eq!(sync(instance, session, &[menu]), R::SUCCESS);
+    assert_eq!((said(jump), said(choose).0), ((false, false, false), true));
+    assert_eq!(sync(instance, session, &[]), R::SUCCESS);
+    assert_eq!((said(jump), said(choose)), ((false, false, false), (false, false, false)));
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}
+
 /// What `call` says in a copy of this process, or the signal that ended the copy: a runtime that
 /// falls over takes the game with it, and would take the test.
 fn apart(call: impl FnOnce() -> R) -> Result<R, i32> {

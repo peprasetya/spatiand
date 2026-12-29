@@ -227,8 +227,22 @@ pub struct InputState {
     pub attached_sets: Vec<u64>,
     /// The application has been told which controller it has, which is said once and when it syncs.
     pub profile_announced: bool,
+    /// How many times the application has synced, and when it last did.
+    pub syncs: u64,
+    pub synced_ns: i64,
+    /// The action sets its last sync named: only their actions are active until the next.
+    pub synced_sets: Vec<u64>,
     /// What each action read as last time, for "changed since last sync".
-    pub last: std::collections::HashMap<(u64, Option<crate::input::Hand>), (crate::input::Value, i64)>,
+    pub last: std::collections::HashMap<(u64, Option<crate::input::Hand>), Reading>,
+}
+
+/// What an action read as, in the action's own type, and when it came to be that.
+#[derive(Debug, Clone, Copy)]
+pub struct Reading {
+    pub value: crate::input::Value,
+    pub since_ns: i64,
+    /// The sync that brought it; zero for what it was when first looked at, which is no change.
+    pub at_sync: u64,
 }
 
 impl InputState {
