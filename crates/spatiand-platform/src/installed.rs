@@ -28,6 +28,9 @@ use serde::Deserialize;
 
 /// The manifest's file name.
 pub const MANIFEST: &str = "spatiand-app.toml";
+/// The longest a manifest is read. One of a gigabyte packs into a megabyte, and what it says is
+/// held whole by the room, which reads it to ask about the package.
+const LONGEST_MANIFEST: u64 = 1 << 20;
 /// The package's file extension.
 pub const EXTENSION: &str = "spatiapp";
 
@@ -153,7 +156,7 @@ pub fn is_application(dir: &Path) -> bool {
 
 /// Read and check an application's folder.
 pub fn read(dir: &Path) -> Result<Installed, String> {
-    let text = std::fs::read_to_string(dir.join(MANIFEST)).map_err(|e| format!("no {MANIFEST}: {e}"))?;
+    let text = manifest_text(&dir.join(MANIFEST)).map_err(|e| format!("no {MANIFEST}: {e}"))?;
     let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("{MANIFEST} does not read: {e}"))?;
     check_id(&manifest.id)?;
     if manifest.name.trim().is_empty() {
@@ -165,6 +168,16 @@ pub fn read(dir: &Path) -> Result<Installed, String> {
     }
     within(dir, &manifest.exec).map_err(|e| format!("its program {e}"))?;
     Ok(Installed { manifest, dir: dir.to_path_buf() })
+}
+
+fn manifest_text(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?.take(LONGEST_MANIFEST + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > LONGEST_MANIFEST {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "it is too long to be one"));
+    }
+    Ok(text)
 }
 
 /// `path` in `dir` as a plain file of the folder's own: not a link, and not reached through a
@@ -598,6 +611,21 @@ mod tests {
         let out3 = dir.join("out3");
         std::fs::create_dir(&out3).unwrap();
         unpack_capped(open(), &out3, 8 << 20, 4).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_manifest_without_end_is_not_read_whole() {
+        let dir = temp("manifest");
+        let long = format!("{MANIFEST_TEXT}#{}", "x".repeat(LONGEST_MANIFEST as usize));
+        let pkg = package(&dir, "", &[(MANIFEST, &long), ("bin/run.sh", "#!/bin/sh\n")]);
+        let refused = inspect_in(&dir.join("apps"), &pkg).unwrap_err();
+        assert!(refused.contains("too long"), "{refused}");
+        // One within its length and of one thing in another without end is refused, not the end of us.
+        for deep in [format!("id = {}", "[".repeat(200_000)), format!("{} = 1", ["a"; 100_000].join(".")), format!("[{}]", ["a"; 100_000].join("."))] {
+            let pkg = package(&dir, "", &[(MANIFEST, &deep), ("bin/run.sh", "#!/bin/sh\n")]);
+            assert!(inspect_in(&dir.join("apps"), &pkg).is_err());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
