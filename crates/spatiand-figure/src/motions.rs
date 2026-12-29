@@ -94,9 +94,6 @@ pub fn is_fbx(name: &str) -> bool {
     voice::ending(name) == "fbx"
 }
 
-/// The most nodes times frames an FBX's animation is sampled to (each a place and a turn).
-const MOST_FBX_SAMPLES: usize = 8 << 20;
-
 /// An FBX file's first animation that turns anything (by ufbx, `spatiand_fbx`), and its name:
 /// sampled at the file's own frame rate, or thirty frames a second if it is faster or says none,
 /// and made a motion as a glTF's is -- its nodes at rest, the root the node that moves the body.
@@ -114,9 +111,7 @@ pub fn fbx_motion(bytes: &[u8]) -> Result<(Motion, String), String> {
     let (begin, end) = (takes[take].begin, takes[take].end);
     let length = if begin.is_finite() && end.is_finite() && end > begin { (end - begin).min(3600.0) } else { 0.0 };
     let frames_n = ((length * fps).ceil() as usize + 1).min(bvh::MOST_RIG_FRAMES);
-    if frames_n.saturating_mul(n) > MOST_FBX_SAMPLES {
-        return Err("its animation is longer, for its skeleton, than is read".into());
-    }
+    bvh::fits(n, frames_n)?;
     let quat = |r: [f64; 4]| {
         let q = glam::Quat::from_xyzw(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32).normalize();
         if q.is_finite() { q } else { glam::Quat::IDENTITY }
@@ -399,6 +394,8 @@ pub fn rig_of_clip(skeleton: &Skeleton, clip: usize, names: &[String]) -> Result
     }
     const FPS: f32 = 30.0;
     let frames_n = ((c.duration.clamp(0.0, 3600.0) * FPS).ceil() as usize + 1).min(bvh::MOST_RIG_FRAMES);
+    // (A node has three tracks, or a file made by nobody.)
+    bvh::fits(n.max(c.tracks.len().div_ceil(3)), frames_n)?;
     let frames: Vec<Vec<(glam::Vec3, glam::Quat)>> = (0..frames_n)
         .map(|f| {
             let mut local = skeleton.rest();

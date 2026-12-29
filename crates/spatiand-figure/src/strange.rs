@@ -137,3 +137,33 @@ fn a_kind_of_number_or_a_joint_that_is_not_there_is_no_end() {
         assert_eq!(f.skeleton.joint_matrices(0, &world).len(), 23);
     }
 }
+
+/// An hour's animation, said by its two keys, of a hundred thousand nodes, or of three hundred
+/// thousand tracks on twenty of them.
+#[test]
+fn an_hour_of_many_nodes_or_tracks_is_refused_at_once() {
+    let mut bin = Vec::new();
+    for v in [0.0f32, 3600.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.6, 0.8] {
+        bin.extend(v.to_le_bytes());
+    }
+    let moving = |nodes: usize, tracks: usize, end: f32| {
+        let mut bin = bin.clone();
+        bin[4..8].copy_from_slice(&end.to_le_bytes());
+        let channels: Vec<Value> = (0..tracks).map(|k| json!({"sampler": 0, "target": {"node": k % 20, "path": "rotation"}})).collect();
+        file(
+            json!({
+                "nodes": vec![json!({}); nodes], "animations": [{"channels": channels, "samplers": [{"input": 0, "output": 1}]}],
+                "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 32}],
+                "accessors": [{"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"}, {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC4"}]
+            }),
+            &bin,
+        )
+    };
+    for (nodes, tracks) in [(100_000, 1), (20, 300_000)] {
+        let bytes = moving(nodes, tracks, 3600.0);
+        let why = within(Duration::from_secs(60), "an hour", move || crate::motions::gltf_motion(&bytes, 0).map(|_| ()).unwrap_err());
+        assert!(why.contains("longer, for its skeleton, than is read"), "{why}");
+    }
+    // Two seconds of twenty nodes are sampled (and are no person's).
+    assert!(crate::motions::gltf_motion(&moving(20, 20, 2.0), 0).is_err_and(|e| !e.contains("longer")));
+}
