@@ -470,7 +470,7 @@ pub fn parse(bytes: &[u8]) -> Result<Figure, String> {
 pub fn parse_any(bytes: &[u8]) -> Result<Figure, String> {
     let (json, bin) = chunks(bytes)?;
     let root: Value = serde_json::from_slice(json).map_err(|e| format!("the figure's description is not JSON: {e}"))?;
-    let gltf = Gltf { root: &root, bin, taken: Default::default() };
+    let gltf = Gltf { root: &root, bin, taken: Default::default(), decoded: Default::default() };
 
     // VRM 0.x faces away from where VRM 1.0 and glTF face.
     let old_vrm = root.pointer("/extensions/VRM").is_some();
@@ -913,11 +913,18 @@ const MOST_NUMBERS: usize = 1 << 28;
 /// The most a figure's pictures may come to, decoded.
 const MOST_PICTURE_BYTES: usize = 1 << 30;
 
+/// The most points its pictures may have in their files, all told: sixty-four of 4096 by 4096. A
+/// picture kept is made small, and one that breaks off is a white one, but each was decoded whole
+/// first: two thousand names of one picture of 8000 by 8000, 250 KB, were a quarter of an hour.
+const MOST_PICTURE_POINTS: u64 = 1 << 30;
+
 struct Gltf<'a> {
     root: &'a Value,
     bin: &'a [u8],
     /// How many numbers have been read of it so far: no more than [`MOST_NUMBERS`].
     taken: std::cell::Cell<usize>,
+    /// How many points of pictures have been decoded: no more than [`MOST_PICTURE_POINTS`].
+    decoded: std::cell::Cell<u64>,
 }
 
 impl Gltf<'_> {
@@ -1052,7 +1059,15 @@ impl Gltf<'_> {
         let i = self.root.pointer(&format!("/images/{image}")).ok_or("an image that is not there")?;
         let view = i.get("bufferView").and_then(Value::as_u64).ok_or("an image outside the file")? as usize;
         let (bytes, _) = self.view(view)?;
-        let decoded = image::load_from_memory(bytes).map_err(|e| format!("a picture of the figure's would not read: {e}"))?;
+        let strange = |e: image::ImageError| format!("a picture of the figure's would not read: {e}");
+        let read = || image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| strange(e.into()));
+        let (w, h) = read()?.into_dimensions().map_err(strange)?;
+        let points = self.decoded.get().saturating_add(w as u64 * h as u64);
+        if points > MOST_PICTURE_POINTS {
+            return Err("more pictures than a figure is read to".into());
+        }
+        self.decoded.set(points);
+        let decoded = read()?.decode().map_err(strange)?;
         // Large enough to look at from a metre away, small enough not to fill the GPU.
         let decoded = if decoded.width() > 1024 || decoded.height() > 1024 { decoded.thumbnail(1024, 1024) } else { decoded };
         let rgba = decoded.to_rgba8();
@@ -1431,10 +1446,27 @@ mod tests {
     /// Lists of a number or none are millions of lists before they are a gigabyte of numbers.
     #[test]
     fn every_list_read_counts_for_what_keeping_it_takes() {
-        let gltf = Gltf { root: &Value::Null, bin: &[], taken: Default::default() };
+        let gltf = Gltf { root: &Value::Null, bin: &[], taken: Default::default(), decoded: Default::default() };
         let lists = (0..).take_while(|_| gltf.take(0, 3).is_ok()).count();
         assert_eq!(lists, MOST_NUMBERS / EACH_LIST);
         assert!(gltf.zeros(1, 1).unwrap_err().contains("more than a figure is read to"));
+    }
+
+    /// Pictures are counted by what decoding them takes, before it is done: many names of one large
+    /// picture's bytes, each made small and kept as little, were minutes.
+    #[test]
+    fn a_figures_pictures_are_counted_before_they_are_decoded() {
+        let mut png = Vec::new();
+        image::GrayImage::from_pixel(1000, 600, image::Luma([7])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let root = serde_json::json!({"images": [{"bufferView": 0}, {"bufferView": 1}], "bufferViews": [{"buffer": 0, "byteLength": png.len()}, {"buffer": 0, "byteLength": png.len() / 2}]});
+        let gltf = Gltf { root: &root, bin: &png, taken: Default::default(), decoded: Default::default() };
+        assert_eq!(gltf.image(0).map(|p| (p.width, p.height)), Ok((1000, 600)));
+        // One that breaks off is counted as well.
+        assert!(gltf.image(1).is_err());
+        assert_eq!(gltf.decoded.get(), 1_200_000);
+        gltf.decoded.set(MOST_PICTURE_POINTS - 600_000);
+        assert!(gltf.image(0).is_ok());
+        assert_eq!(gltf.image(0).map(|_| ()), Err("more pictures than a figure is read to".into()));
     }
 
     /// Many textures of one picture: decoded once, and each as it was.
