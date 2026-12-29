@@ -535,6 +535,7 @@ fn generic_rig(clip: &Y, floats: &[(String, String, Curve)], count: &mut usize) 
     }
     let all: Vec<&Curve> = bones.iter().flat_map(|b| b.turn.iter().chain(b.euler.as_ref().map(|e| &e.0)).chain(b.place.iter()).chain(b.parts.iter().flatten()).chain(b.place_parts.iter().flatten()).chain(b.euler_parts.iter().flatten())).collect();
     let frames_n = frames_for(length_of(&all));
+    bvh::fits(bones.len(), frames_n)?;
     let times: Vec<f32> = (0..frames_n).map(|f| f as f32 / SAMPLED_FPS).collect();
     // Each bone sampled: its turn and its place at every frame, in the rig's frame.
     let turn_at = |b: &Bone, t: f32| -> Option<Quat> {
@@ -588,7 +589,8 @@ fn generic_rig(clip: &Y, floats: &[(String, String, Curve)], count: &mut usize) 
         let by_path = |p: &str| turned.iter().find(|b| b.path == p).copied().unwrap();
         let names: Vec<String> = paths.iter().map(|p| bone_of(p).to_string()).collect();
         let parents: Vec<Option<usize>> = paths.iter().map(|p| parent_of(p)).collect();
-        let frames: Vec<Vec<(Vec3, Quat)>> = times.iter().map(|t| paths.iter().map(|p| (place_at(by_path(p), *t).unwrap_or(Vec3::ZERO), turn_at(by_path(p), *t).unwrap_or(Quat::IDENTITY))).collect()).collect();
+        let in_order: Vec<&Bone> = paths.iter().map(|p| by_path(p)).collect();
+        let frames: Vec<Vec<(Vec3, Quat)>> = times.iter().map(|t| in_order.iter().map(|b| (place_at(b, *t).unwrap_or(Vec3::ZERO), turn_at(b, *t).unwrap_or(Quat::IDENTITY))).collect()).collect();
         return rig_from_poses(&names, &parents, &frames, SAMPLED_FPS);
     }
     // Else as a Three.js clip on names alone: the bones taken to stand unturned at rest.

@@ -400,3 +400,59 @@ fn by_ending_and_by_look() {
     assert_eq!(by_ending("x.json"), None);
     assert!(needs_a_look("x.JSON") && needs_a_look("dance.anim") && !needs_a_look("x.bvh"));
 }
+
+/// A few kilobytes that say they last an hour: refused before any frame of it is made (they asked
+/// for gigabytes, or were read for minutes), and what a person's motion comes to is read.
+#[test]
+fn an_hour_of_a_thousand_bones_is_refused_at_once() {
+    let since = std::time::Instant::now();
+    let long = |e: String| assert!(e.contains("longer, for its skeleton, than is read") || e.contains("too many joints") || e.contains("too large"), "{e}");
+    let turned = |name: &str| json!({"name": format!("{name}.quaternion"), "times": [0], "values": [0, 0, 0, 1]});
+    // Three.js: a scene of many nodes; many bones of a spine by their names; the old format.
+    let scene = json!({"animations": [{"duration": 3600, "tracks": [turned("a")]}], "object": {"name": "a", "children": vec![json!({"name": "a"}); 4000]}});
+    long(json_motion(&scene).unwrap_err());
+    let mut tracks: Vec<Value> = ["Hips", "Head"].map(turned).to_vec();
+    tracks.extend((0..30_000).map(|k| turned(&format!("Spine{k}"))));
+    long(json_motion(&json!({"duration": 3600, "tracks": tracks})).unwrap_err());
+    let hierarchy: Vec<Value> = (0..1000).map(|k| json!({"parent": k - 1, "keys": []})).collect();
+    long(json_motion(&json!({"animation": {"length": 3600, "hierarchy": hierarchy}})).unwrap_err());
+    // The same bone turned by five thousand tracks: the last of them, as it was.
+    let many = json!({"animations": [{"duration": 600, "tracks": vec![turned("a"); 5000]}], "object": {"name": "a", "children": vec![json!({"name": "a"}); 100]}});
+    assert!(json_motion(&many).is_err_and(|e| e.contains("no person's body")));
+    // BVH: a thousand joints and one channel, two million frames of it.
+    let bvh = format!("HIERARCHY\nROOT Hips\n{{\nOFFSET 0 0 0\nCHANNELS 1 Xrotation\n{}{}}}\nMOTION\nFrames: 50000\nFrame Time: 0.03\n{}", "JOINT j\n{\nOFFSET 0 1 0\n".repeat(1000), "}\n".repeat(1000), "0 ".repeat(50_000));
+    long(read("x.bvh", bvh.as_bytes()).unwrap_err());
+    let bvh = bvh.replace("Frames: 50000", "Frames: 2000000").replace(&"0 ".repeat(50_000), &"0 ".repeat(2_000_000));
+    long(read("x.bvh", bvh.as_bytes()).unwrap_err());
+    // Unity's, each bone by its path.
+    let curve = |path: &str| format!("  - curve:\n      serializedVersion: 2\n      m_Curve:\n      - serializedVersion: 3\n        time: 0\n        value: {{x: 0, y: 0, z: 0, w: 1}}\n      - serializedVersion: 3\n        time: 3600\n        value: {{x: 0, y: 0, z: 0, w: 1}}\n    path: {path}\n");
+    let unity = format!("%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!74 &7400000\nAnimationClip:\n  m_Name: x\n  m_RotationCurves:\n{}", (0..500).map(|k| curve(&format!("Hips/b{k}"))).collect::<String>());
+    long(read("x.anim", unity.as_bytes()).unwrap_err());
+    assert!(since.elapsed().as_secs() < 60, "{:?}", since.elapsed());
+    // Half an hour of a person of a hundred and fifty joints is read.
+    assert!(bvh::fits(150, bvh::MOST_RIG_FRAMES).is_ok());
+}
+
+/// The body's mover, and the lowest node above all that turn, in a skeleton of thousands in a row.
+#[test]
+fn a_long_row_of_nodes_is_a_rig_at_once() {
+    let n = 4 * bvh::MOST_RIG_JOINTS;
+    let node = |parent: Option<usize>| Node { name: String::new(), parent, t: Vec3::Y, r: Quat::IDENTITY, s: Vec3::ONE };
+    let row: Vec<Node> = (0..n).map(|k| node(k.checked_sub(1))).collect();
+    let frame = vec![(Vec3::Y, Quat::IDENTITY); n];
+    let since = std::time::Instant::now();
+    assert!(rig_of_nodes(&row, &vec![true; n], &vec![true; n], 30.0, &[frame.clone()]).unwrap_err().contains("too many joints"));
+    assert!(since.elapsed().as_secs() < 20, "{:?}", since.elapsed());
+    // What turns is at 4000, and under it on two sides: the root is there, though what moves is not
+    // above most of it.
+    let mut turns = vec![false; n];
+    let mut fork = row.clone();
+    fork[4050].parent = Some(4020);
+    for k in [4030, 4040, 4060] {
+        turns[k] = true;
+    }
+    let mut moves = vec![false; n];
+    moves[4055] = true;
+    let rig = rig_of_nodes(&fork, &turns, &moves, 30.0, &[frame]).unwrap();
+    assert_eq!((rig.joints.len(), rig.joints[0].offset.y), (n - 4020, 4021.0));
+}

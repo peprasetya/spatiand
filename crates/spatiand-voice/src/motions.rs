@@ -31,6 +31,8 @@
 //! file costs nothing. Each makes a [`Rig`], which `bvh::motion_of` makes the motion the same way
 //! for all.
 
+use std::collections::HashMap;
+
 use glam::{Mat3, Mat4, Quat, Vec3};
 use serde_json::Value;
 
@@ -667,20 +669,32 @@ pub fn rig_of_nodes(nodes: &[Node], animated: &[bool], moved: &[bool], fps: f32,
             None => return false,
         }
     };
-    let turned: Vec<usize> = (0..n).filter(|i| animated.get(*i).copied().unwrap_or(false)).collect();
+    // How deep each node is, and its top; how many that turn are at it or under it. (Each found
+    // once, from its parent's: asked node by node of a long chain it took minutes.)
+    let turns = |i: usize| animated.get(i).copied().unwrap_or(false);
+    let (mut deep, mut top, mut under) = (vec![0usize; n], (0..n).collect::<Vec<_>>(), (0..n).map(|i| usize::from(turns(i))).collect::<Vec<_>>());
+    for &i in &order {
+        if let Some(p) = nodes[i].parent {
+            (deep[i], top[i]) = (deep[p] + 1, top[p]);
+        }
+    }
+    for &i in order.iter().rev() {
+        if let Some(p) = nodes[i].parent {
+            under[p] += under[i];
+        }
+    }
+    let turned: Vec<usize> = (0..n).filter(|i| turns(*i)).collect();
     if turned.is_empty() {
         return Err("the animation turns nothing".into());
     }
     // The node that moves the body: of those whose place is animated, the one above most of what
     // turns, if that is most of it.
-    let under = |r: usize| turned.iter().filter(|t| above(**t, r)).count();
-    let mover = (0..n).filter(|i| moved.get(*i).copied().unwrap_or(false)).max_by_key(|i| (under(*i), std::cmp::Reverse(depth(nodes, *i)))).filter(|m| under(*m) * 5 >= turned.len() * 4 && under(*m) >= 3);
+    let mover = (0..n).filter(|i| moved.get(*i).copied().unwrap_or(false)).max_by_key(|i| (under[*i], std::cmp::Reverse(deep[*i]))).filter(|m| under[*m] * 5 >= turned.len() * 4 && under[*m] >= 3);
     // Else the lowest node above all that turn, in the tree that has most of them.
     let root = mover.or_else(|| {
-        let first = turned.iter().copied().max_by_key(|t| turned.iter().filter(|u| top_of(nodes, **u) == top_of(nodes, *t)).count())?;
-        let tree: Vec<usize> = turned.iter().copied().filter(|t| top_of(nodes, *t) == top_of(nodes, first)).collect();
+        let first = turned.iter().copied().max_by_key(|t| under[top[*t]])?;
         let mut r = first;
-        while !tree.iter().all(|t| above(*t, r)) {
+        while under[r] < under[top[first]] {
             r = nodes[r].parent?;
         }
         Some(r)
@@ -740,30 +754,6 @@ pub fn rig_of_nodes(nodes: &[Node], animated: &[bool], moved: &[bool], fps: f32,
     }
     let _ = world;
     Ok(Rig::rested(joints, &rest, fps, rig_frames, Some(false)))
-}
-
-fn depth(nodes: &[Node], mut i: usize) -> usize {
-    let mut d = 0;
-    while let Some(p) = nodes[i].parent {
-        i = p;
-        d += 1;
-        if d > nodes.len() {
-            break;
-        }
-    }
-    d
-}
-
-fn top_of(nodes: &[Node], mut i: usize) -> usize {
-    let mut steps = 0;
-    while let Some(p) = nodes[i].parent {
-        i = p;
-        steps += 1;
-        if steps > nodes.len() {
-            break;
-        }
-    }
-    i
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -877,22 +867,30 @@ fn three(v: &Value) -> Result<Option<Rig>, String> {
     }
     let duration = clip.get("duration").and_then(Value::as_f64).map(|d| d as f32).filter(|d| d.is_finite() && *d > 0.0).unwrap_or_else(|| tracks.iter().filter_map(|t| t.times.last().copied()).fold(0.0, f32::max));
     let frames_n = ((duration.clamp(0.0, 3600.0) * SAMPLED_FPS).ceil() as usize + 1).min(bvh::MOST_RIG_FRAMES);
+    // Each bone's turns and places, by its name: the last said of either, which is what it does.
+    let mut last: HashMap<&str, [Option<&ThreeTrack>; 2]> = HashMap::new();
+    for t in &tracks {
+        last.entry(&t.bone).or_default()[usize::from(t.turn)] = Some(t);
+    }
     // A scene's own skeleton, where the file has one: its bones, as its nodes stand at rest.
     if let Some(tree) = v.get("object") {
         let mut nodes = Vec::new();
         three_nodes(tree, None, &mut nodes, 0);
-        if nodes.iter().any(|n| tracks.iter().any(|t| t.bone == n.name)) {
-            let animated: Vec<bool> = nodes.iter().map(|n| tracks.iter().any(|t| t.turn && t.bone == n.name)).collect();
-            let moved: Vec<bool> = nodes.iter().map(|n| tracks.iter().any(|t| !t.turn && t.bone == n.name)).collect();
+        let of_node: Vec<[Option<&ThreeTrack>; 2]> = nodes.iter().map(|n| last.get(n.name.as_str()).copied().unwrap_or_default()).collect();
+        if of_node.iter().flatten().any(Option::is_some) {
+            bvh::fits(nodes.len(), frames_n)?;
+            let animated: Vec<bool> = of_node.iter().map(|t| t[1].is_some()).collect();
+            let moved: Vec<bool> = of_node.iter().map(|t| t[0].is_some()).collect();
             let frames: Vec<Vec<(Vec3, Quat)>> = (0..frames_n)
                 .map(|f| {
                     let time = f as f32 / SAMPLED_FPS;
                     nodes
                         .iter()
-                        .map(|n| {
+                        .zip(&of_node)
+                        .map(|(n, tracks)| {
                             let mut t = n.t;
                             let mut r = n.r;
-                            for track in tracks.iter().filter(|k| k.bone == n.name) {
+                            for track in tracks.iter().flatten() {
                                 let v = track.at(time);
                                 if track.turn {
                                     r = Quat::from_array(v).normalize();
@@ -1011,10 +1009,17 @@ pub(crate) fn template(part: Part) -> Vec3 {
 /// as a person stands in a T-pose. Right for a skeleton whose bones are not turned at rest (a
 /// BVH's, made a clip); one turned at rest has no such clip without its scene (`object`).
 pub(crate) fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<Rig, String> {
+    // Each bone's first turns and places, by its name.
+    let mut first: HashMap<&str, [Option<&ThreeTrack>; 2]> = HashMap::new();
     let mut bones: Vec<(String, i32, Part, u32)> = Vec::new();
     for t in tracks {
-        if bones.iter().any(|b| b.0 == t.bone) {
+        let new = !first.contains_key(t.bone.as_str());
+        first.entry(&t.bone).or_default()[usize::from(t.turn)].get_or_insert(t);
+        if !new {
             continue;
+        }
+        if bones.len() > bvh::MOST_RIG_JOINTS {
+            return Err("the animation's skeleton has too many joints".into());
         }
         if let Some((side, part, k)) = part_of(&t.bone) {
             if !bones.iter().any(|b| b.1 == side && b.2 == part && (part != Part::Spine || b.3 == k)) {
@@ -1022,6 +1027,8 @@ pub(crate) fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<R
             }
         }
     }
+    bvh::fits(bones.len(), frames_n)?;
+    let track_of = |name: &str, turn: bool| first.get(name).and_then(|t| t[usize::from(turn)]);
     bones.sort_by_key(|b| (b.2, b.3, -b.1));
     let hips = bones.iter().position(|b| b.2 == Part::Hips).ok_or("the animation names no hips: its bones are not a person's")?;
     let hips_bone = bones.remove(hips);
@@ -1050,7 +1057,7 @@ pub(crate) fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<R
         }
         parents.push(p);
     }
-    let first_place = |name: &str| tracks.iter().find(|t| !t.turn && t.bone == name).map(|t| {
+    let first_place = |name: &str| track_of(name, false).map(|t| {
         let v = t.at(0.0);
         Vec3::new(v[0], v[1], v[2])
     });
@@ -1064,7 +1071,7 @@ pub(crate) fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<R
     // The hips' place: the clip's, as it is (its own units with its own places), or brought to
     // the T-pose's height from where it starts.
     let hips_name = bones[0].0.clone();
-    let hips_track = tracks.iter().find(|t| !t.turn && t.bone == hips_name);
+    let hips_track = track_of(&hips_name, false);
     let start = hips_track.map(|t| {
         let v = t.at(0.0);
         Vec3::new(v[0], v[1], v[2])
@@ -1073,6 +1080,7 @@ pub(crate) fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<R
         Some(s) if !all_placed && s.y.abs() > 0.05 => template(Part::Hips).y / s.y.abs(),
         _ => 1.0,
     };
+    let turning: Vec<Option<&ThreeTrack>> = bones.iter().map(|(name, ..)| track_of(name, true)).collect();
     let frames: Vec<(Vec3, Vec<Quat>)> = (0..frames_n)
         .map(|f| {
             let time = f as f32 / SAMPLED_FPS;
@@ -1084,7 +1092,7 @@ pub(crate) fn three_by_names(tracks: &[ThreeTrack], frames_n: usize) -> Result<R
                 }
                 _ => joints[0].offset,
             };
-            let turns = bones.iter().map(|(name, ..)| tracks.iter().find(|t| t.turn && t.bone == *name).map(|t| Quat::from_array(t.at(time)).normalize()).unwrap_or(Quat::IDENTITY)).collect();
+            let turns = turning.iter().map(|t| t.map(|t| Quat::from_array(t.at(time)).normalize()).unwrap_or(Quat::IDENTITY)).collect();
             (root, turns)
         })
         .collect();
@@ -1150,6 +1158,7 @@ fn three_legacy(v: &Value) -> Result<Option<Rig>, String> {
     }
     let length = animation.get("length").and_then(Value::as_f64).map(|l| l as f32).filter(|l| l.is_finite() && *l > 0.0).unwrap_or_else(|| keys.iter().flat_map(|(p, t)| p.iter().map(|k| k.0).chain(t.iter().map(|k| k.0))).fold(0.0, f32::max));
     let frames_n = ((length.clamp(0.0, 3600.0) * SAMPLED_FPS).ceil() as usize + 1).min(bvh::MOST_RIG_FRAMES);
+    bvh::fits(n, frames_n)?;
     let frames = (0..frames_n)
         .map(|f| {
             let t = f as f32 / SAMPLED_FPS;

@@ -116,6 +116,10 @@ pub fn rig(text: &str) -> Result<Rig, String> {
     }
     let fps = if frame_time > 0.0 { 1.0 / frame_time } else { MOST_FPS };
     let n = joints.len();
+    if frames > MOST_RIG_FRAMES {
+        return Err("the motion is too large to play".into());
+    }
+    fits(n, frames)?;
 
     // Each frame as the file has it: the root's place, each joint's turn from its parent's.
     let mut raw: Vec<(Vec3, Vec<Quat>)> = Vec::with_capacity(frames);
@@ -144,6 +148,18 @@ pub fn rig(text: &str) -> Result<Rig, String> {
 /// can cost is bounded by them.
 pub const MOST_RIG_JOINTS: usize = MOST_JOINTS;
 pub const MOST_RIG_FRAMES: usize = 30 * 60 * 30;
+/// The most joints times frames of any motion: half an hour of a hundred and fifty-five, a
+/// quarter of one of three hundred. Either alone within its bound, a file of a few kilobytes that
+/// says it lasts an hour asked for gigabytes.
+pub const MOST_RIG_SAMPLES: usize = 8 << 20;
+
+/// Whether a motion of so many joints and frames is read: asked before any of it is made.
+pub fn fits(joints: usize, frames: usize) -> Result<(), String> {
+    if joints.saturating_mul(frames) > MOST_RIG_SAMPLES {
+        return Err("its animation is longer, for its skeleton, than is read".into());
+    }
+    Ok(())
+}
 
 /// A rig made a [`Motion`]: its body found, named as hemera's are, and brought to the motion's
 /// frame (the module's words say how).
