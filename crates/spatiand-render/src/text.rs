@@ -46,9 +46,6 @@ impl TextFace {
     }
 }
 
-/// The tallest a picture of text is made, in pixels: what every GL here takes for a texture. Lines
-/// further down are not drawn.
-const TALLEST: u32 = 16_384;
 /// The most of a line's characters read ([`TextRenderer::render_line`]): more than any width shows.
 const LINE_MOST: usize = 1024;
 
@@ -110,7 +107,7 @@ impl TextImage {
         let mut max_y = 0u32;
         for y in 0..self.height {
             for x in 0..self.width {
-                if self.rgba[((y * self.width + x) * 4 + 3) as usize] > 8 {
+                if self.rgba[(y as usize * self.width as usize + x as usize) * 4 + 3] > 8 {
                     min_y = min_y.min(y);
                     max_y = max_y.max(y);
                 }
@@ -152,7 +149,7 @@ impl TextImage {
             .max(min_y + 1)
             .min(self.height);
         let new_h = max_y - min_y;
-        let row = (self.width * 4) as usize;
+        let row = self.width as usize * 4;
         let mut out = vec![0u8; row * new_h as usize];
         for y in 0..new_h {
             let src = ((y + min_y) as usize) * row;
@@ -242,7 +239,7 @@ fn blend(rgba: &mut [u8], (width, height): (u32, u32), (x, y): (i32, i32), c: [u
     if c[3] == 0 || x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
         return;
     }
-    let i = ((y as u32 * width + x as u32) * 4) as usize;
+    let i = (y as usize * width as usize + x as usize) * 4;
     let sa = c[3] as u32;
     let da = rgba[i + 3] as u32;
     let out_a = sa + da * (255 - sa) / 255;
@@ -532,10 +529,11 @@ impl TextRenderer {
         // short and every line drifts the same way. Finding the actual painted extent
         // afterwards is exact, and costs one pass over an image we have already built.
         let width = max_width;
-        let height = (((lines.max(1) as f32) * metrics.line_height).ceil() as u32).min(TALLEST);
+        let height = ((lines.max(1) as f32) * metrics.line_height).ceil() as u32;
         let _ = used_width;
 
-        let mut rgba = vec![0u8; (width * height * 4) as usize];
+        // (Counted in `usize`: a text of twenty thousand lines is past what 32 bits hold.)
+        let mut rgba = vec![0u8; width as usize * height as usize * 4];
         let text_color = cosmic_text::Color::rgba(color[0], color[1], color[2], color[3]);
         // Where each stand-in went, as cosmic-text counts it: by line, and by byte within the
         // line.
@@ -617,7 +615,7 @@ impl TextRenderer {
         let mut max_x = 0u32;
         for y in 0..height {
             for x in 0..width {
-                if rgba[((y * width + x) * 4 + 3) as usize] > 8 {
+                if rgba[(y as usize * width as usize + x as usize) * 4 + 3] > 8 {
                     min_x = min_x.min(x);
                     max_x = max_x.max(x);
                 }
@@ -633,12 +631,10 @@ impl TextRenderer {
             };
         }
         let cropped_w = max_x - min_x + 1;
-        let mut out = vec![0u8; (cropped_w * height * 4) as usize];
-        for y in 0..height {
-            let src = ((y * width + min_x) * 4) as usize;
-            let dst = (y * cropped_w * 4) as usize;
-            out[dst..dst + (cropped_w * 4) as usize]
-                .copy_from_slice(&rgba[src..src + (cropped_w * 4) as usize]);
+        let (row, cropped) = (width as usize * 4, cropped_w as usize * 4);
+        let mut out = vec![0u8; cropped * height as usize];
+        for (from, to) in rgba.chunks_exact(row).zip(out.chunks_exact_mut(cropped)) {
+            to.copy_from_slice(&from[min_x as usize * 4..][..cropped]);
         }
 
         TextImage {
@@ -834,11 +830,23 @@ mod tests {
     }
 
     #[test]
-    fn a_text_of_endless_lines_makes_no_picture_a_gpu_refuses() {
-        // 65,000 of them were 3.5 million pixels tall, more bytes than the arithmetic holds.
+    fn a_text_of_very_many_lines_is_as_tall_as_all_of_them() {
+        // Twenty thousand lines at the glasses' size, 1024 wide: more bytes than 32 bits count (4.4
+        // GB, of which only what has ink is ever touched). A caller that draws a tall text draws it in
+        // strips (spatiand-app's painter) and needs its whole height: a cap here cut it off.
         let mut r = TextRenderer::new();
-        let image = r.render(&"a\n".repeat(65_000), 38.4, 1024, [255; 4]);
-        assert!(image.height <= 16_384 && image.ink_fraction() > 0.0, "{}", image.height);
+        let text = format!("first{}last", "\n".repeat(20_000));
+        let image = r.render_aligned(&text, 38.4, 1024, [255; 4], TextAlign::Left);
+        let line = 38.4 * 1.4;
+        assert!((image.height as f32 - 20_001.0 * line).abs() < 2.0, "{}", image.height);
+        let row = image.width as usize * 4;
+        assert_eq!(image.rgba.len(), row * image.height as usize);
+        let inked = |rows: &[u8]| rows.chunks_exact(4).any(|p| p[3] > 200);
+        let tall = row * line as usize;
+        // (The last by three lines: cosmic-text adds the lines' places up in 32-bit floats, a hundred
+        // and forty pixels short this far down.)
+        assert!(inked(&image.rgba[..tall]) && inked(&image.rgba[image.rgba.len() - tall * 4..]), "its first line and its last");
+        assert!(!inked(&image.rgba[row * 1_000_000..row * 1_000_100]), "and nothing between");
     }
 
     #[test]
