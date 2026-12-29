@@ -63,8 +63,10 @@ pub fn resolve(icon: &str) -> Option<PathBuf> {
     // An absolute path is the easy case, and the spec explicitly allows it.
     let direct = Path::new(icon);
     if direct.is_absolute() {
-        return direct.exists().then(|| direct.to_path_buf());
+        // A file: an application's id is looked up here too, which is whatever a program says.
+        return direct.is_file().then(|| direct.to_path_buf());
     }
+    let icon = bare(icon);
 
     let roots = icon_roots();
     for theme in THEMES {
@@ -94,6 +96,12 @@ pub fn resolve(icon: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// An icon's name without the ending the specification says it has not, and many an entry gives it
+/// all the same (`Icon=foo.png`): every desktop takes it off.
+fn bare(icon: &str) -> &str {
+    ["png", "svg", "xpm"].iter().find_map(|ending| icon.strip_suffix(ending)?.strip_suffix('.')).filter(|name| !name.is_empty()).unwrap_or(icon)
 }
 
 fn search_categories(base: &Path, icon: &str) -> Option<PathBuf> {
@@ -143,6 +151,19 @@ mod tests {
     #[test]
     fn an_absolute_path_that_does_not_exist_is_not_invented() {
         assert!(resolve("/nonexistent/icon/xyzzy.png").is_none());
+    }
+
+    #[test]
+    fn a_path_to_what_is_no_file_is_not_an_icon() {
+        assert!(resolve("/dev/zero").is_none());
+        assert!(resolve("/").is_none());
+    }
+
+    #[test]
+    fn a_name_given_with_an_ending_is_the_name() {
+        assert_eq!(["foo.png", "foo.svg", "foo.xpm", "foo"].map(bare), ["foo"; 4]);
+        assert_eq!(["org.kde.dolphin", "png", "jpng"].map(bare), ["org.kde.dolphin", "png", "jpng"]);
+        assert_eq!(bare(".png"), ".png");
     }
 
     #[test]
