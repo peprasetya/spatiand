@@ -34,6 +34,7 @@
 //! identity, and the one people reach for (`100.64.0.0/10`) is shared carrier space that a
 //! phone tether can hand out.
 
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -354,6 +355,84 @@ pub fn peer_fingerprint(connection: &quinn::Connection) -> Option<Fingerprint> {
     let identity = connection.peer_identity()?;
     let chain = identity.downcast::<Vec<CertificateDer<'static>>>().ok()?;
     chain.first().map(Fingerprint::of)
+}
+
+/// How long a caller's handshake may take: as long as any that calls waits for one.
+const HANDSHAKE: std::time::Duration = std::time::Duration::from_secs(10);
+/// The most handshakes going on at once; the oldest is let go of for one more.
+const HANDSHAKES: usize = 256;
+
+/// **Whoever comes to an endpoint that listens**, each once its handshake is done and it has shown a
+/// certificate that the endpoint trusts.
+///
+/// The handshakes go on beside each other, on tasks of their own. Waited for one after the other, one
+/// that is never finished -- a device out of reach after its first word, or anybody on the network who
+/// says that word and no more -- kept everybody else outside for the fifteen seconds of a link's
+/// silence, and as long again for each such word that waited.
+pub struct Arrivals {
+    come: tokio::sync::mpsc::Receiver<(quinn::Connection, Fingerprint)>,
+}
+
+impl Arrivals {
+    /// To be called in the runtime that the endpoint is of. Over once the endpoint is closed.
+    pub fn of(endpoint: Endpoint) -> Arrivals {
+        let (there, come) = tokio::sync::mpsc::channel(32);
+        tokio::spawn(async move {
+            let mut under_way: std::collections::VecDeque<tokio::task::JoinHandle<()>> = Default::default();
+            loop {
+                let incoming = tokio::select! {
+                    incoming = endpoint.accept() => incoming,
+                    _ = there.closed() => None,
+                };
+                let Some(incoming) = incoming else { break };
+                under_way.retain(|one| !one.is_finished());
+                if under_way.len() >= HANDSHAKES {
+                    under_way.pop_front().expect("there are that many").abort();
+                }
+                let there = there.clone();
+                under_way.push_back(tokio::spawn(async move {
+                    if let Some(arrived) = shake_hands(incoming).await {
+                        let _ = there.send(arrived).await;
+                    }
+                }));
+            }
+            for one in under_way {
+                one.abort();
+            }
+        });
+        Arrivals { come }
+    }
+
+    /// The next one, who is there still. (Nothing is lost by a wait for it that is given up.)
+    pub async fn next(&mut self) -> Option<(quinn::Connection, Fingerprint)> {
+        loop {
+            let arrived = self.come.recv().await?;
+            if arrived.0.close_reason().is_none() {
+                return Some(arrived);
+            }
+        }
+    }
+}
+
+async fn shake_hands(incoming: quinn::Incoming) -> Option<(quinn::Connection, Fingerprint)> {
+    let from = incoming.remote_address();
+    let connection = match tokio::time::timeout(HANDSHAKE, incoming.into_future()).await {
+        Ok(Ok(connection)) => connection,
+        Ok(Err(e)) => {
+            log::warn!("{from} did not get as far as connecting: {e}");
+            return None;
+        }
+        Err(_) => {
+            log::warn!("{from} began to connect and said no more");
+            return None;
+        }
+    };
+    let Some(who) = peer_fingerprint(&connection) else {
+        log::warn!("{from} connected without a certificate; closing it");
+        connection.close(1u32.into(), b"no identity");
+        return None;
+    };
+    Some((connection, who))
 }
 
 /// Listen for a session.
@@ -1091,6 +1170,74 @@ mod own_protocol_tests {
                 "an empty pin must not mean anyone"
             );
             accepting.abort();
+        });
+    }
+}
+
+#[cfg(test)]
+mod arrival_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime")
+    }
+
+    /// The first words of a caller, whoever it is: the packets a handshake begins with, sent to nobody.
+    async fn first_words() -> Vec<Vec<u8>> {
+        let nobody = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let caller = client_first_contact(&Identity::new().unwrap()).unwrap();
+        let _calling = caller.connect(nobody.local_addr().unwrap(), CERT_NAME).unwrap();
+        let mut words = Vec::new();
+        let mut packet = [0u8; 2048];
+        while let Ok(Ok(length)) = tokio::time::timeout(Duration::from_millis(100), nobody.recv(&mut packet)).await {
+            words.push(packet[..length].to_vec());
+        }
+        assert!(!words.is_empty());
+        words
+    }
+
+    /// Callers who say the first word and nothing after it, `callers` of them, each from a port of its own.
+    async fn silent(at: SocketAddr, callers: usize) -> Vec<tokio::net::UdpSocket> {
+        let mut sockets = Vec::new();
+        for _ in 0..callers {
+            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            for word in first_words().await {
+                socket.send_to(&word, at).await.unwrap();
+            }
+            sockets.push(socket);
+        }
+        sockets
+    }
+
+    #[test]
+    fn a_caller_who_says_no_more_than_its_first_word_keeps_nobody_outside() {
+        let (host, device, stranger) = (Identity::new().unwrap(), Identity::new().unwrap(), Identity::new().unwrap());
+        runtime().block_on(async {
+            let endpoint = server("127.0.0.1:0".parse().unwrap(), &host, Trust::Paired(vec![device.fingerprint()])).unwrap();
+            let at = endpoint.local_addr().unwrap();
+            let mut arrivals = Arrivals::of(endpoint.clone());
+            let _silent = silent(at, 3).await;
+            let began = Instant::now();
+            // A stranger, who is not let in, and whom nobody has to hear of; and one who has gone again.
+            let strange = client(&stranger, host.fingerprint()).unwrap();
+            let _ = strange.connect(at, CERT_NAME).unwrap().await;
+            let gone = client(&device, host.fingerprint()).unwrap();
+            let connection = gone.connect(at, CERT_NAME).unwrap().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            connection.close(0u32.into(), b"");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let calls = client(&device, host.fingerprint()).unwrap();
+            let calling = tokio::spawn(calls.connect(at, CERT_NAME).unwrap());
+            let (arrived, who) = tokio::time::timeout(Duration::from_secs(5), arrivals.next()).await.expect("nobody arrived").unwrap();
+            assert_eq!(who, device.fingerprint());
+            assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+            let connection = calling.await.unwrap().unwrap();
+            assert_eq!(arrived.remote_address().port(), calls.local_addr().unwrap().port());
+            connection.close(0u32.into(), b"");
+            // The endpoint closed, nobody comes any more.
+            endpoint.close(0u32.into(), b"");
+            assert!(tokio::time::timeout(Duration::from_secs(5), arrivals.next()).await.expect("it goes on").is_none());
         });
     }
 }

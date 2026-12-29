@@ -407,14 +407,10 @@ async fn dial_once(who: Fingerprint, address: &str, shared: &Shared) -> Result<(
 }
 
 async fn doorway(endpoint: quinn::Endpoint, shared: Shared) {
-    while let Some(incoming) = endpoint.accept().await {
+    let mut arrivals = transport::Arrivals::of(endpoint);
+    while let Some((connection, who)) = arrivals.next().await {
         let shared = shared.clone();
         tokio::spawn(async move {
-            let Ok(connection) = incoming.await else { return };
-            let Some(who) = peer_fingerprint(&connection) else {
-                connection.close(1u32.into(), b"no identity");
-                return;
-            };
             let Ok((send, mut receive)) = connection.accept_bi().await else { return };
             let mut magic = [0u8; 4];
             if receive.read_exact(&mut magic).await.is_err() || &magic != MAGIC {

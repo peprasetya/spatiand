@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use spatiand_stream::transport::{peer_fingerprint, Trust, CLOSE_TAKEN_OVER};
+use spatiand_stream::transport::{Arrivals, Trust, CLOSE_TAKEN_OVER};
 use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
 use spatiand_stream::pairing::{Verdict, Window};
 use spatiand_stream::{ClientMessage, Fingerprint, Gate, HostMessage, Identity};
@@ -308,24 +308,6 @@ fn stop_session(out: &UnboundedSender<ToSession>) {
 
 // MARK: the listening
 
-async fn arrival(endpoint: &quinn::Endpoint) -> Option<(quinn::Connection, Fingerprint)> {
-    loop {
-        let incoming = endpoint.accept().await?;
-        let connection = match incoming.await {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!("a session did not get as far as connecting: {e}");
-                continue;
-            }
-        };
-        let Some(who) = peer_fingerprint(&connection) else {
-            connection.close(1u32.into(), b"no identity");
-            continue;
-        };
-        return Some((connection, who));
-    }
-}
-
 /// `until`, with nobody in the session's seat: whatever is posted meanwhile was for a session that
 /// has gone, and is thrown away as it comes, as the next session's start would throw it away -- a
 /// stop with it, which is so answered at once, as there is nobody to tell. Unread, it waited out
@@ -356,12 +338,13 @@ async fn serve(
     gate: Arc<Gate>,
     window: Arc<Mutex<Option<Window>>>,
 ) {
+    let mut arrivals = Arrivals::of(endpoint);
     // The one to serve next, with the control stream its pairing was on if it has just paired.
     let mut next: Option<(quinn::Connection, Fingerprint, Option<quinn::SendStream>)> = None;
     loop {
         let (connection, who, mut control) = match next.take() {
             Some(n) => n,
-            None => match nobody_in(arrival(&endpoint), &mut outbox).await {
+            None => match nobody_in(arrivals.next(), &mut outbox).await {
                 Some((connection, who)) => (connection, who, None),
                 None => return,
             },
@@ -407,7 +390,7 @@ async fn serve(
                         connection.close(1u32.into(), b"not paired");
                         break;
                     }
-                    arrived = arrival(&endpoint) => {
+                    arrived = arrivals.next() => {
                         let Some((arrived, their)) = arrived else { return };
                         // Whoever was waiting is hung up on: one comes to pair at a time. Its proof
                         // is left to end by itself, which counts an attempt it had begun as spent.
