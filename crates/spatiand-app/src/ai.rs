@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub use spatiand_ai::{AiSettings, Dictation, Models, TextInPictures};
+pub use spatiand_ai::{shown, AiSettings, Dictation, Models, TextInPictures};
 
 /// The AI settings as they are now.
 pub fn settings() -> AiSettings {

@@ -602,6 +602,8 @@ fn json_of(reply: ureq::http::Response<ureq::Body>) -> Result<Value, ureq::Error
 /// The answer, or what went wrong in words fit to show: hemera's own message when it gave one.
 /// A 4xx or 5xx is an error here, as ureq 2 made it, with its body read for the message.
 fn answered(reply: Result<ureq::http::Response<ureq::Body>, ureq::Error>, base: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    // Its words go to the logs and the AI card: never the password an address may have in it.
+    let (address, base) = (base, spatiand_ai::shown(base));
     match reply {
         Ok(reply) if reply.status().as_u16() >= 400 => {
             let code = reply.status().as_u16();
@@ -613,7 +615,7 @@ fn answered(reply: Result<ureq::http::Response<ureq::Body>, ureq::Error>, base: 
         // A socket's own error without the "io: " ureq 3 puts in front of it.
         Err(ureq::Error::Io(e)) => Err(format!("hemera at {base} could not be reached ({e})")),
         Err(ureq::Error::Timeout(t)) => Err(format!("hemera at {base} could not be reached (no answer in time: {t})")),
-        Err(e) => Err(format!("hemera at {base} could not be reached ({e})")),
+        Err(e) => Err(format!("hemera at {base} could not be reached ({})", e.to_string().replace(address, &base))),
     }
 }
 

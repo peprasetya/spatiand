@@ -229,3 +229,13 @@ fn without_hemera_s_list_the_switch_is_as_before() {
     // Not asked again at once: the next need after a while asks again.
     assert_eq!(seen.iter().filter(|r| r.starts_with("GET /v1/models")).count(), 1);
 }
+
+/// An address with a name and a password in it, of a hemera that is not there: what is said of it
+/// is written to the logs and shown on the AI card, and names neither.
+#[test]
+fn what_is_said_of_a_hemera_out_of_reach_has_no_password_in_it() {
+    for address in ["http://me:hunter2@127.0.0.1:1", "http://me:hunter2@127.0.0.1:1:2", "http://me:hunter2@ bad"] {
+        let why = Hemera::new(address).get_json("/v1/models").unwrap_err();
+        assert!(why.contains("could not be reached") && !why.contains("hunter2"), "{why}");
+    }
+}

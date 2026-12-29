@@ -335,9 +335,12 @@ pub(super) fn post(hemera: &Hemera, path: &str, content_type: &str, body: &[u8],
     match reply {
         _ if cancel.cancelled() => Err(Failure::Cancelled),
         Ok(reply) => Ok(reply),
-        Err(ureq::Error::Timeout(t)) => Err(Failure::Unreachable(format!("hemera at {} did not answer in time ({t})", hemera.base))),
-        Err(ureq::Error::Io(e)) => Err(Failure::Unreachable(format!("hemera at {} could not be reached ({e})", hemera.base))),
-        Err(e) => Err(Failure::Unreachable(format!("hemera at {} could not be reached ({e})", hemera.base))),
+        Err(ureq::Error::Timeout(t)) => Err(Failure::Unreachable(format!("hemera at {} did not answer in time ({t})", spatiand_ai::shown(&hemera.base)))),
+        Err(ureq::Error::Io(e)) => Err(Failure::Unreachable(format!("hemera at {} could not be reached ({e})", spatiand_ai::shown(&hemera.base)))),
+        Err(e) => {
+            let base = spatiand_ai::shown(&hemera.base);
+            Err(Failure::Unreachable(format!("hemera at {base} could not be reached ({})", e.to_string().replace(&hemera.base, &base))))
+        }
     }
 }
 

@@ -2295,7 +2295,7 @@ impl Pal {
         if ai == self.ai {
             return;
         }
-        log::info!("the AI settings changed: hemera {}, everyday {}, larger {}", ai.hemera, ai.models.everyday, ai.models.larger);
+        log::info!("the AI settings changed: hemera {}, everyday {}, larger {}", spatiand_app::ai::shown(&ai.hemera), ai.models.everyday, ai.models.larger);
         let hemera_changed = ai.hemera != self.ai.hemera;
         let ears_changed = VoiceSettings::of(&ai) != VoiceSettings::of(&self.ai);
         // What hemera is asked to have ready, or where hemera is.

@@ -359,6 +359,18 @@ impl AiSettings {
     }
 }
 
+/// An address as it may be shown and written to a log: without the name and the password it may
+/// have in it (`http://me:secret@name:12434`, for a hemera behind a door of its own), which the
+/// requests are made with.
+pub fn shown(address: &str) -> String {
+    let from = address.find("://").map_or(0, |k| k + 3);
+    let to = address[from..].find(['/', '?', '#']).map_or(address.len(), |k| from + k);
+    match address[from..to].rfind('@') {
+        Some(at) => format!("{}{}", &address[..from], &address[from + at + 1..]),
+        None => address.to_string(),
+    }
+}
+
 /// When `folder`'s settings last changed, and how long the file is: what a reader compares to
 /// know they changed without reading them. `None` while there is no file.
 pub fn stamp(folder: &Path) -> Option<(SystemTime, u64)> {
@@ -564,6 +576,21 @@ mod tests {
         let back = serde_json::to_value(&older).unwrap();
         assert_eq!(back["larger_effort"], "high");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_address_is_shown_without_its_password() {
+        for (address, is) in [
+            ("http://me:secret@hemera.example:12434/way?x=a@b", "http://hemera.example:12434/way?x=a@b"),
+            ("http://me:se@cret@10.0.0.1:1", "http://10.0.0.1:1"),
+            ("me:secret@hemera", "hemera"),
+            ("http://deepmagpie:12434", "http://deepmagpie:12434"),
+            ("http://h/a@b", "http://h/a@b"),
+            ("", ""),
+            ("://@", "://"),
+        ] {
+            assert_eq!(shown(address), is);
+        }
     }
 
     #[cfg(unix)]
