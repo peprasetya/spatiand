@@ -1,0 +1,18 @@
+[package]
+name = "bssl-sys"
+version = "0.1.0"
+edition = "2018"
+publish = false
+license = "Apache-2.0"
+description = "BoringSSL's own binding (rust/bssl-sys of its tree), linked to the one shared BoringSSL Spatiand carries: build.rs is Spatiand's"
+
+links = "bssl"
+
+[build-dependencies]
+# The bindings from the headers beside the library, as rusty_ffmpeg makes FFmpeg's; and a C
+# compiler for the headers' inline functions.
+bindgen = { version = "0.72", default-features = false, features = ["runtime", "experimental"] }
+cc = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bindgen_rs_file)'] }

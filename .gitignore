@@ -14,4 +14,7 @@
 /third_party/ffmpeg/src/
 /third_party/ffmpeg/build/
 /third_party/ffmpeg/out/
+# BoringSSL, by third_party/boringssl/build.sh.
+/third_party/boringssl/build/
+/third_party/boringssl/out/
 __pycache__/

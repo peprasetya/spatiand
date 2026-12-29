@@ -45,6 +45,8 @@ members = [
     "crates/spatiand-choose",
     "crates/spatiand-adb",
 ]
+# BoringSSL's own Rust crates, as its tree has them: used by path, tested in their own right.
+exclude = ["third_party/boringssl/rust"]
 
 [workspace.package]
 version = "0.1.0"
