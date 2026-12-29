@@ -10,7 +10,7 @@
 //! specified in pixels would silently become unreadable on different optics. Asking for "1.5°
 //! tall" is a statement about legibility that survives a hardware change.
 
-use cosmic_text::{Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight};
+use cosmic_text::{Align, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, Wrap};
 
 /// A face to set text in other than the room's own sans serif: the machine's serif or monospace,
 /// bold, italic -- words a buddy writes onto a picture, shown in the face they will have while
@@ -45,6 +45,12 @@ impl TextFace {
             .style(if self.italic { Style::Italic } else { Style::Normal })
     }
 }
+
+/// The tallest a picture of text is made, in pixels: what every GL here takes for a texture. Lines
+/// further down are not drawn.
+const TALLEST: u32 = 16_384;
+/// The most of a line's characters read ([`TextRenderer::render_line`]): more than any width shows.
+const LINE_MOST: usize = 1024;
 
 /// Where a line sits within the width it was given.
 ///
@@ -260,6 +266,8 @@ pub struct TextRenderer {
     emoji: Option<Option<String>>,
     /// Set while an emoji is being set: its font asked for by name.
     in_emoji: Option<String>,
+    /// Set while a line that must stay one is being set: [`Self::render_line`].
+    one_line: bool,
 }
 
 impl TextRenderer {
@@ -270,6 +278,7 @@ impl TextRenderer {
             face: TextFace::default(),
             emoji: None,
             in_emoji: None,
+            one_line: false,
         }
     }
 
@@ -294,6 +303,18 @@ impl TextRenderer {
         color: [u8; 4],
     ) -> TextImage {
         self.render_inner(text, size_px, max_width, color, false, TextAlign::Center)
+    }
+
+    /// As [`Self::render`], **on one line whatever is in it**: a line end or a tab in it is a space,
+    /// and what does not fit `max_width` is cut there with an ellipsis. For words somebody else
+    /// wrote that go where one line goes -- a window's title, an application's name --, whose
+    /// picture is drawn at one line's height: wrapped onto two, its letters were half as tall.
+    pub fn render_line(&mut self, text: &str, size_px: f32, max_width: u32, color: [u8; 4]) -> TextImage {
+        let line: String = text.chars().take(LINE_MOST).map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).collect();
+        self.one_line = true;
+        let image = self.render_inner(&line, size_px, max_width, color, false, TextAlign::Center);
+        self.one_line = false;
+        image
     }
 
     /// As [`Self::render`], for a line that is placed by its right end and grows to the left: set
@@ -482,6 +503,10 @@ impl TextRenderer {
             // every call.
             let mut b = buffer.borrow_with(&mut self.font_system);
             b.set_size(Some(max_width as f32), None);
+            if self.one_line {
+                b.set_wrap(Wrap::None);
+                b.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+            }
             // See [`TextAlign`] for why this is a choice rather than always centred.
             let align = match align {
                 TextAlign::Left => Align::Left,
@@ -507,7 +532,7 @@ impl TextRenderer {
         // short and every line drifts the same way. Finding the actual painted extent
         // afterwards is exact, and costs one pass over an image we have already built.
         let width = max_width;
-        let height = ((lines.max(1) as f32) * metrics.line_height).ceil() as u32;
+        let height = (((lines.max(1) as f32) * metrics.line_height).ceil() as u32).min(TALLEST);
         let _ = used_width;
 
         let mut rgba = vec![0u8; (width * height * 4) as usize];
@@ -783,6 +808,37 @@ mod tests {
             wide.height
         );
         assert!(narrow.width <= 400);
+    }
+
+    #[test]
+    fn a_line_stays_one_line_and_is_cut_at_its_width() {
+        let mut r = TextRenderer::new();
+        let white = [255, 255, 255, 255];
+        let one = r.render("Files", 38.4, 1024, white);
+        // What fits is drawn as ever, to the pixel.
+        for words in ["Files", "Example Domain \u{2014} SpatiMesh", "\u{1F50A} Songs", "\u{645}\u{631}\u{62d}\u{628}\u{627}"] {
+            assert_eq!(r.render_line(words, 38.4, 1024, white), r.render(words, 38.4, 1024, white), "{words:?}");
+        }
+        // A page's long title, one with line ends in it, and thousands of them.
+        let long = "How the telescope sees the first galaxies of the universe - Example News \u{2014} SpatiMesh";
+        for words in [long, "Two\nlines\tand\r\nmore", &"a\n".repeat(2000), &"\u{65e5}\u{672c}".repeat(400)] {
+            let line = r.render_line(words, 38.4, 1024, white);
+            assert_eq!(line.height, one.height, "{} letters", words.chars().count());
+            assert!(line.width > 200 && line.width <= 1024, "{}", line.width);
+        }
+        assert_ne!(r.render(long, 38.4, 1024, white).height, one.height, "or nothing is tried here");
+        // How it starts is what is kept.
+        let (cut, whole) = (r.render_line(long, 38.4, 1024, white), r.render_line(long, 38.4, 4096, white));
+        let start = |image: &TextImage| -> Vec<u8> { image.rgba.chunks_exact(image.width as usize * 4).flat_map(|row| row[..700 * 4].to_vec()).collect() };
+        assert!(whole.width > 1024 && start(&cut).iter().zip(start(&whole)).filter(|(a, b)| a.abs_diff(*b) > 128).count() < 2000);
+    }
+
+    #[test]
+    fn a_text_of_endless_lines_makes_no_picture_a_gpu_refuses() {
+        // 65,000 of them were 3.5 million pixels tall, more bytes than the arithmetic holds.
+        let mut r = TextRenderer::new();
+        let image = r.render(&"a\n".repeat(65_000), 38.4, 1024, [255; 4]);
+        assert!(image.height <= 16_384 && image.ink_fraction() > 0.0, "{}", image.height);
     }
 
     #[test]

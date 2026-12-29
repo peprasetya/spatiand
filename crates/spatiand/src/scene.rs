@@ -1320,7 +1320,8 @@ impl Scene {
         let labels: Vec<TextImage> = if relabel {
             entries
                 .iter()
-                .map(|(name, _)| text.render(name, px_per_degree * 0.75, 512, [232, 238, 255, 255]))
+                // (As wide as goes under a bubble without lying over the next one's.)
+                .map(|(name, _)| text.render_line(name, px_per_degree * 0.75, 640, [232, 238, 255, 255]))
                 .collect()
         } else {
             Vec::new()
@@ -1544,7 +1545,7 @@ impl Scene {
             self.titles.clear();
         }
 
-        let image = text.render(title, px_per_degree * 0.8, 1024, [226, 234, 250, 255]);
+        let image = text.render_line(title, px_per_degree * 0.8, 1024, [226, 234, 250, 255]);
         let aspect = image.width as f32 / image.height.max(1) as f32;
         let id = renderer
             .with_context(|gl| unsafe { upload_rgba(gl, &image) })
@@ -2613,7 +2614,7 @@ impl Scene {
             // height of one; the renderer shrinks an overlong label instead, which keeps a long
             // filename on its own line and readable.
             let line = |t: &mut TextRenderer, s: &str, em: f32| {
-                t.render(s, device(em), content_px * 4, white)
+                t.render_line(s, device(em), content_px * 4, white)
             };
 
             let title = line(text, &model.title, panel::TITLE_EM);
