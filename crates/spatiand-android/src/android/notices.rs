@@ -68,6 +68,7 @@ pub fn pressed() -> bool {
             exec: p.launcher,
             icon: None,
             categories: Vec::new(),
+            working_dir: None,
         }),
         Ok(p) => log::info!("a notification of {} opens nothing", p.package),
         Err(e) => log::warn!("the pressed notification: {e}"),

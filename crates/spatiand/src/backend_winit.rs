@@ -196,6 +196,7 @@ pub fn run(
             exec: e.exec,
             icon: e.icon,
             categories: e.categories,
+            working_dir: e.working_dir,
         })
         .collect();
     log::info!("launcher: {} application(s)", apps.len());
@@ -349,7 +350,7 @@ pub fn run(
                     }
                     ShellEvent::Launch(app) => {
                         if let Err(e) =
-                            spatiand_platform::launch_named(Some(&app.name), &app.exec, &runtime.state.socket_name, &[])
+                            spatiand_platform::launch_named_in(Some(&app.name), &app.exec, &runtime.state.socket_name, &[], app.working_dir.as_deref())
                         {
                             log::warn!("could not launch {}: {e}", app.name);
                         }

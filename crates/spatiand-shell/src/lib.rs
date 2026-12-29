@@ -970,6 +970,7 @@ mod tests {
             exec: format!("/usr/bin/{name}"),
             icon: None,
             categories: vec!["Utility".into()],
+            working_dir: None,
         }
     }
 

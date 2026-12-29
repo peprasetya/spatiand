@@ -397,6 +397,19 @@ pub fn launch_named(
     wayland_display: &str,
     extra: &[(String, String)],
 ) -> Result<u32, String> {
+    launch_named_in(name, exec, wayland_display, extra, None)
+}
+
+/// [`launch_named`], started in `folder` where one is given: what a desktop entry's `Path` key
+/// says (a game, a packed program that looks for its files beside itself). A folder that is not
+/// there is said in the log and the program started as any other is, rather than not at all.
+pub fn launch_named_in(
+    name: Option<&str>,
+    exec: &str,
+    wayland_display: &str,
+    extra: &[(String, String)],
+    folder: Option<&std::path::Path>,
+) -> Result<u32, String> {
     let parts = split_command(exec);
     let (program, args) = parts
         .split_first()
@@ -425,6 +438,13 @@ pub fn launch_named(
         command.env(key, value);
     }
     command.args(&args).env("WAYLAND_DISPLAY", wayland_display).env("XDG_SESSION_TYPE", "wayland");
+    match folder {
+        Some(folder) if folder.is_dir() => {
+            command.current_dir(folder);
+        }
+        Some(folder) => log::warn!("{program} is to be started in {}, which is not there: started here", folder.display()),
+        None => {}
+    }
     let known_as = name.map(str::to_string).unwrap_or_else(|| {
         std::path::Path::new(program)
             .file_name()
@@ -542,6 +562,31 @@ mod tests {
         assert!(!stopped_as_it_started(false, Duration::from_secs(30)));
         // One that ends well at once has handed on to another process: a launcher's script.
         assert!(!stopped_as_it_started(true, Duration::from_millis(300)));
+    }
+
+    /// A desktop entry's `Path`: the program is started there, and finds what is beside it. One
+    /// whose folder is not there is started all the same, where the room is.
+    #[test]
+    fn a_program_is_started_in_the_folder_its_entry_names() {
+        let dir = std::env::temp_dir().join(format!("spatiand-platform-started-in-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("its own")).unwrap();
+        let wait_for = |file: &std::path::Path| {
+            for _ in 0..100 {
+                if let Some(text) = std::fs::read_to_string(file).ok().filter(|t| t.ends_with('\n')) {
+                    return text.trim().to_string();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            String::new()
+        };
+        let own = dir.join("its own");
+        launch_named_in(None, "sh -c \"pwd > where\"", "wayland-none", &[], Some(&own)).unwrap();
+        assert_eq!(std::path::PathBuf::from(wait_for(&own.join("where"))), own.canonicalize().unwrap());
+        let said = dir.join("said");
+        let exec = format!("sh -c \"pwd > '{}'\"", said.display());
+        launch_named_in(None, &exec, "wayland-none", &[], Some(&dir.join("not there"))).unwrap();
+        assert_eq!(std::path::PathBuf::from(wait_for(&said)), std::env::current_dir().unwrap().canonicalize().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

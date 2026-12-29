@@ -677,6 +677,7 @@ pub unsafe extern "C" fn sp_app(name: *const c_char, open_with: *const c_char, i
         exec: text(open_with),
         icon: (!icon.is_empty()).then_some(icon),
         categories: Vec::new(),
+        working_dir: None,
     });
 }
 

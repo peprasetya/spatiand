@@ -345,6 +345,7 @@ mod tests {
             icon: Some(icon.to_string_lossy().into()),
             categories: vec![],
             path: dir.join("thing.desktop"),
+            working_dir: None,
         };
         let app = App::new("thing", "Thing", dir.join("name-a").to_string_lossy());
         let found = find(&app, &[entry]).unwrap();

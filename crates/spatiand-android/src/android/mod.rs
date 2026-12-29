@@ -278,7 +278,7 @@ pub fn settings_window(panel: &str) -> bool {
     // The activity that answers the action, as the launcher names one: "package/class".
     let Some(component) = bluetooth::java_text(c"settingsComponent", Some(action)) else { return false };
     log::info!("{name}: Android's own page, {component}");
-    apps::launch(&spatiand_shell::AppEntry { name: name.into(), exec: component, icon: None, categories: Vec::new() });
+    apps::launch(&spatiand_shell::AppEntry { name: name.into(), exec: component, icon: None, categories: Vec::new(), working_dir: None });
     true
 }
 

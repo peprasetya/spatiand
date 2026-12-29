@@ -277,7 +277,7 @@ fn launch(state: &mut crate::Spatiand, name: &str) {
     // SDK's examples, `Spatiand --selftest-desk <path>`); the menu bar names its applications.
     if name.starts_with('/') {
         log::info!("opening {name} (a self-test's program)");
-        let app = spatiand_shell::AppEntry { name: name.to_string(), exec: format!("\"{name}\""), icon: None, categories: Vec::new() };
+        let app = spatiand_shell::AppEntry { name: name.to_string(), exec: format!("\"{name}\""), icon: None, categories: Vec::new(), working_dir: None };
         crate::own::launch(&app, &state.socket_name.clone(), &[]);
         return;
     }

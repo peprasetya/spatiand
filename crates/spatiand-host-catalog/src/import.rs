@@ -121,6 +121,7 @@ mod tests {
             icon: Some("some-icon".into()),
             categories: vec!["Network".into()],
             path: PathBuf::from(format!("/usr/share/applications/{file}")),
+            working_dir: None,
         }
     }
 

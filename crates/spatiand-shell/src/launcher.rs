@@ -23,6 +23,9 @@ pub struct AppEntry {
     pub icon: Option<String>,
     /// Freedesktop categories, used to file it under a group.
     pub categories: Vec<String>,
+    /// The folder it is to be started in, where its desktop entry names one (`Path`); none for
+    /// all else, which starts where the room did.
+    pub working_dir: Option<std::path::PathBuf>,
 }
 
 /// The icon a remote computer's bubble looks up in the theme.
@@ -683,6 +686,7 @@ mod tests {
             exec: format!("/usr/bin/{}", name.to_lowercase()),
             icon: None,
             categories: vec!["Utility".into()],
+            working_dir: None,
         }
     }
 

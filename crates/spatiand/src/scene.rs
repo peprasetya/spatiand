@@ -6228,6 +6228,7 @@ mod tests {
             exec: "files".into(),
             icon: None,
             categories: vec![],
+            working_dir: None,
         };
         let mut shell = Shell::new(vec![app], spatiand_shell::DesktopPanels::ALL, true);
         let mut anchor = MenuAnchor::new();
@@ -6285,7 +6286,7 @@ mod tests {
     #[test]
     fn with_the_keyboard_up_the_launchers_lowest_row_stays_over_it_however_many_rows_there_are() {
         use spatiand_shell::Intent;
-        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![] };
+        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![], working_dir: None };
         let lowest = |apps: usize, keys: bool| {
             let mut shell = Shell::new((0..apps).map(app).collect(), spatiand_shell::DesktopPanels::ALL, true);
             shell.handle(Intent::ToggleLauncher);
@@ -6314,7 +6315,7 @@ mod tests {
     #[test]
     fn a_bubble_drawn_over_the_keyboard_takes_the_pointer_and_the_keys_beside_it_do_not() {
         use spatiand_shell::Intent;
-        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![] };
+        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![], working_dir: None };
         let mut shell = Shell::new((0..10).map(app).collect(), spatiand_shell::DesktopPanels::ALL, true);
         shell.handle(Intent::ToggleLauncher);
         // The launcher opened looking 20 degrees down, where the keyboard is: a plate 1.3 m away

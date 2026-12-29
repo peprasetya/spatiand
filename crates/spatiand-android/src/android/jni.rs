@@ -649,7 +649,7 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_openApp(env: *mut JNIEnv
     let (Some(component), Some(label)) = (unsafe { java_string(env, component) }, unsafe { java_string(env, label) }) else {
         return;
     };
-    super::apps::launch(&spatiand_shell::AppEntry { name: label, exec: component, icon: None, categories: Vec::new() });
+    super::apps::launch(&spatiand_shell::AppEntry { name: label, exec: component, icon: None, categories: Vec::new(), working_dir: None });
 }
 
 // --- Wireless debugging: how the app starts its shell helper itself (crates/spatiand-adb) ---

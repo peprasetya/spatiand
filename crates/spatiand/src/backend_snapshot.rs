@@ -399,6 +399,7 @@ pub fn run(
             exec: e.exec,
             icon: e.icon,
             categories: e.categories,
+            working_dir: e.working_dir,
         })
         .collect();
     // `SPATIAND_VIEW_APPS=n` makes up that many, for a machine with none to scan: what a long
@@ -416,6 +417,7 @@ pub fn run(
                     exec: String::new(),
                     icon: None,
                     categories: Vec::new(),
+                    working_dir: None,
                 })
                 .collect()
         }
@@ -908,7 +910,7 @@ pub fn run(
         let mut environment = crate::xwayland::client_environment(x_display);
         // The assistant, if that is what is photographed, is given the room's key, as the room
         // gives it (`crate::own::launch`).
-        let entry = spatiand_shell::AppEntry { name: String::new(), exec: command.clone(), icon: None, categories: Vec::new() };
+        let entry = spatiand_shell::AppEntry { name: String::new(), exec: command.clone(), icon: None, categories: Vec::new(), working_dir: None };
         if crate::own::is_assistant(&entry) {
             environment.push(("SPATIAND_ASSIST_KEY".into(), crate::assist::key().to_string()));
         }

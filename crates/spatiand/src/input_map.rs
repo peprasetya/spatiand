@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn a_wheel_moves_an_open_menu_a_row_for_each_notch_and_a_half() {
-        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![] };
+        let app = |i: usize| spatiand_shell::AppEntry { name: format!("App{i:02}"), exec: String::new(), icon: None, categories: vec![], working_dir: None };
         let mut shell = Shell::new((0..20).map(app).collect(), spatiand_shell::DesktopPanels::ALL, true);
         let mut owed = 0.0;
         let mut events = Vec::new();
@@ -351,6 +351,7 @@ mod tests {
             exec: name.to_lowercase(),
             icon: None,
             categories: vec![],
+            working_dir: None,
         };
         let mut shell = Shell::new(vec![app("Files"), app("Firefox"), app("Terminal")], spatiand_shell::DesktopPanels::ALL, true);
         shell.handle(Intent::ToggleLauncher);

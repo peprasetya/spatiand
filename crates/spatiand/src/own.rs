@@ -241,6 +241,7 @@ fn installed_entry(app: &spatiand_platform::installed::Installed) -> AppEntry {
         exec: app.command(),
         icon: app.icon().map(|p| p.to_string_lossy().into_owned()),
         categories,
+        working_dir: None,
     }
 }
 
@@ -270,6 +271,7 @@ fn carried() -> Vec<AppEntry> {
                 exec,
                 icon: icon_file(own.program, own.icon),
                 categories: own.categories.iter().map(|c| c.to_string()).collect(),
+                working_dir: None,
             })
         })
         .collect()
@@ -386,6 +388,7 @@ pub fn link_entry(url: &str, profile: Option<&str>) -> Result<AppEntry, String> 
         exec: format!("{start} --ozone-platform=wayland{profile} \"{url}\""),
         icon: None,
         categories: Vec::new(),
+        working_dir: None,
     })
 }
 
@@ -437,6 +440,7 @@ pub fn embedded_entry(token: &str, url: &str, profile: Option<&str>) -> Result<A
         exec: format!("{start} --ozone-platform=wayland{profile} --spatiand-embed={token} \"--app={url}\""),
         icon: None,
         categories: Vec::new(),
+        working_dir: None,
     })
 }
 
@@ -529,7 +533,7 @@ pub fn launch(app: &AppEntry, wayland_display: &str, extra: &[(String, String)])
     if is_assistant(app) {
         extra.push(("SPATIAND_ASSIST_KEY".into(), crate::assist::key().to_string()));
     }
-    if let Err(e) = spatiand_platform::launch_named(Some(&app.name), &app.exec, wayland_display, &extra) {
+    if let Err(e) = spatiand_platform::launch_named_in(Some(&app.name), &app.exec, wayland_display, &extra, app.working_dir.as_deref()) {
         log::warn!("could not start {}: {e}", app.name);
     }
 }
@@ -1127,7 +1131,7 @@ mod assistant_tests {
 
     #[test]
     fn the_assistant_is_known_by_its_program() {
-        let entry = |exec: &str| AppEntry { name: "x".into(), exec: exec.into(), icon: None, categories: Vec::new() };
+        let entry = |exec: &str| AppEntry { name: "x".into(), exec: exec.into(), icon: None, categories: Vec::new(), working_dir: None };
         assert!(is_assistant(&entry("\"/Users/a b/Applications/Spatiand.app/Contents/MacOS/spatipal\"")));
         assert!(is_assistant(&entry("/data/app/lib/arm64/libspatipal.so --background")));
         assert!(!is_assistant(&entry("\"/Users/x/spatiquill\"")));

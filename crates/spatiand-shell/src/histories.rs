@@ -45,7 +45,7 @@ fn apps(dice: &mut Dice) -> Vec<AppEntry> {
     (0..dice.many())
         .map(|_| {
             let name = dice.of(NAMES);
-            AppEntry { name: name.into(), exec: format!("run{}", dice.below(30)), icon: None, categories: Vec::new() }
+            AppEntry { name: name.into(), exec: format!("run{}", dice.below(30)), icon: None, categories: Vec::new(), working_dir: None }
         })
         .collect()
 }

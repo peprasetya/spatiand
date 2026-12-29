@@ -111,7 +111,7 @@ pub fn set_apps(json: &str) {
                 let png = std::fs::read(&path).ok()?;
                 crate::remote::store_icon(&app_id(package_of(&a.exec)), &png).or(Some(path))
             });
-            AppEntry { name: a.name, exec: a.exec, icon, categories: Vec::new() }
+            AppEntry { name: a.name, exec: a.exec, icon, categories: Vec::new(), working_dir: None }
         })
         .collect();
     apps.sort_by_key(|a| a.name.to_lowercase());
@@ -181,7 +181,7 @@ fn is_notice(component: &str) -> bool {
 /// What a pressed notification opens, in the room: in its app's window if it has one (brought
 /// out), or in a new one, as from the launcher. With no helper yet, as [`launch`] does.
 pub fn open_notice(package: &str, label: &str) {
-    launch(&AppEntry { name: label.to_string(), exec: format!("{package}/{NOTICE_COMPONENT}"), icon: None, categories: Vec::new() });
+    launch(&AppEntry { name: label.to_string(), exec: format!("{package}/{NOTICE_COMPONENT}"), icon: None, categories: Vec::new(), working_dir: None });
 }
 
 /// The window an app opened as `component` is in: the same component, or the same app when either

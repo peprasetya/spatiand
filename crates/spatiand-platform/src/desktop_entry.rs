@@ -25,6 +25,9 @@ pub struct DesktopEntry {
     pub categories: Vec<String>,
     /// Where it came from, for logs.
     pub path: PathBuf,
+    /// The folder its `Path` key says the program is to be started in, if it has one: a game or
+    /// a packed program that looks for its files beside itself finds nothing started elsewhere.
+    pub working_dir: Option<PathBuf>,
 }
 
 /// The standard search path, most specific first.
@@ -141,6 +144,7 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
     let mut kind = None;
     let mut categories = Vec::new();
     let (mut only_in, mut not_in, mut try_exec) = (None, None, None);
+    let mut working_dir = None;
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -179,6 +183,7 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
             "OnlyShowIn" => only_in = Some(value),
             "NotShowIn" => not_in = Some(value),
             "TryExec" => try_exec = Some(unescape(value)),
+            "Path" => working_dir = Some(unescape(value)).filter(|p| !p.is_empty()).map(PathBuf::from),
             // An entry that only makes sense inside a terminal has nowhere to run here: there
             // is no terminal in the spatial session, so launching it would appear to do
             // nothing at all.
@@ -210,6 +215,7 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
         icon,
         categories,
         path: path.to_path_buf(),
+        working_dir,
     })
 }
 
@@ -384,6 +390,17 @@ mod tests {
 
     fn p() -> PathBuf {
         PathBuf::from("/tmp/test.desktop")
+    }
+
+    /// `Path`: the folder a program is to be started in. Read from the main group alone, and an
+    /// empty one is none.
+    #[test]
+    fn the_folder_an_entry_is_to_be_started_in_is_read() {
+        let entry = |more: &str| parse(&format!("[Desktop Entry]\nType=Application\nName=Old Game\nExec=./game\n{more}"), &p()).unwrap();
+        assert_eq!(entry("Path=/opt/old game\n").working_dir, Some(PathBuf::from("/opt/old game")));
+        assert_eq!(entry("Path=\n").working_dir, None);
+        assert_eq!(entry("").working_dir, None);
+        assert_eq!(entry("[Desktop Action Other]\nPath=/elsewhere\n").working_dir, None);
     }
 
     #[test]

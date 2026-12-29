@@ -3564,7 +3564,7 @@ pub(crate) mod away_tests {
         turn(&mut room, &mut client);
         assert!(room.state.layout.is_focused(&used), "a token is good for one call");
         // And a program that is not SpatiMesh is given none (SpatiMesh is not installed in a test).
-        let app = spatiand_shell::AppEntry { name: "Notes".into(), exec: "/usr/bin/notes".into(), icon: None, categories: Vec::new() };
+        let app = spatiand_shell::AppEntry { name: "Notes".into(), exec: "/usr/bin/notes".into(), icon: None, categories: Vec::new(), working_dir: None };
         assert!(room.state.launch_token(&app).is_empty());
     }
 
