@@ -269,9 +269,8 @@ pub fn parse(text: &str, id: &str, path: &Path, langs: &[String]) -> Option<Entr
         return None;
     }
     // TryExec: a program not installed is not offered.
-    if let Some(program) = try_exec {
-        let found = if program.starts_with('/') { Path::new(&program).exists() } else { std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&program).exists())) };
-        if !found {
+    if let Some(program) = try_exec.filter(|p| !p.is_empty()) {
+        if !desktop_entry::is_there(&program) {
             return None;
         }
     }
@@ -281,33 +280,9 @@ pub fn parse(text: &str, id: &str, path: &Path, langs: &[String]) -> Option<Entr
 /// Every desktop entry, each id once: the most particular folder's.
 pub fn entries(dirs: &[PathBuf]) -> Vec<Entry> {
     let langs = languages();
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for dir in dirs {
-        let root = dir.join("applications");
-        let mut stack = vec![root.clone()];
-        while let Some(at) = stack.pop() {
-            for item in std::fs::read_dir(&at).into_iter().flatten().flatten() {
-                let path = item.path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().is_none_or(|e| e != "desktop") {
-                    continue;
-                }
-                let id = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('/', "-");
-                // Seen in a more particular folder: that one is it, hidden or not.
-                if !seen.insert(id.clone()) {
-                    continue;
-                }
-                if let Some(entry) = std::fs::read_to_string(&path).ok().and_then(|t| parse(&t, &id, &path, &langs)) {
-                    out.push(entry);
-                }
-            }
-        }
-    }
-    out
+    let folders: Vec<PathBuf> = dirs.iter().map(|d| d.join("applications")).collect();
+    // Seen in a more particular folder: that one is it, hidden or not.
+    desktop_entry::files_in(&folders).into_iter().filter_map(|(id, path)| parse(&desktop_entry::read(&path)?, &id, &path, &langs)).collect()
 }
 
 // --- mimeapps.list --------------------------------------------------------------------------
@@ -660,7 +635,11 @@ mod tests {
 
     /// A made-up machine: two folders of desktop entries, a mime database and mimeapps lists.
     fn machine() -> (PathBuf, Known) {
-        let dir = std::env::temp_dir().join(format!("spatishelf-apps-{}", std::process::id()));
+        machine_in("spatishelf-apps")
+    }
+
+    fn machine_in(name: &str) -> (PathBuf, Known) {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (user, system) = (dir.join("user"), dir.join("system"));
         for d in [&user, &system] {
@@ -697,6 +676,20 @@ mod tests {
         assert_eq!(ids("text/x-rust"), ["gimp.desktop", "kate.desktop"]);
         assert_eq!(ids("application/octet-stream"), ["ghex.desktop"]);
         assert_eq!(known.mime.of(Path::new("/x/photo.jpeg"), false), "image/jpeg");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folders_linked_into_themselves_are_gone_through_once() {
+        let (dir, _) = machine_in("spatishelf-app-links");
+        let apps = dir.join("system/applications");
+        for link in ["one", "two", "kde/three"] {
+            std::os::unix::fs::symlink(&apps, apps.join(link)).unwrap();
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let system = dir.join("system");
+        std::thread::spawn(move || tell.send(entries(&[system]).len()));
+        assert_eq!(told.recv_timeout(std::time::Duration::from_secs(10)), Ok(5));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

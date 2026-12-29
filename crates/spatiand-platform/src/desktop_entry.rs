@@ -49,42 +49,86 @@ pub fn search_directories() -> Vec<PathBuf> {
 
 /// Scan the standard directories.
 ///
-/// Entries are de-duplicated by file name, keeping the first — that is the shadowing rule
-/// above. Sorted by name so the launcher grid is stable between runs; an app list that
+/// Sorted by name so the launcher grid is stable between runs; an app list that
 /// reshuffles itself every launch makes muscle memory impossible.
 pub fn scan() -> Vec<DesktopEntry> {
     scan_in(&search_directories())
 }
 
 pub fn scan_in(dirs: &[PathBuf]) -> Vec<DesktopEntry> {
+    let mut out: Vec<DesktopEntry> = files_in(dirs).into_iter().filter_map(|(_, path)| parse(&read(&path)?, &path)).collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+/// Every desktop file in these folders and the folders in them, with its id: its path there, `/`
+/// written `-` (`wine/Programs/Foo.desktop` is `wine-Programs-Foo.desktop`; a program installed
+/// with Wine has its entry nowhere else). Of one id only the first is it, hidden or not -- that is
+/// the shadowing rule above.
+pub fn files_in(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    use std::os::unix::fs::MetadataExt;
     let mut seen: HashSet<String> = HashSet::new();
-    let mut out: Vec<DesktopEntry> = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+    let mut out = Vec::new();
+    for root in dirs {
+        // A folder once, whatever links lead to it: one to a folder above it goes round for ever.
+        let mut been: HashSet<(u64, u64)> = HashSet::new();
+        let mut folders = vec![root.clone()];
+        while let Some(folder) = folders.pop() {
+            if !std::fs::metadata(&folder).is_ok_and(|m| m.is_dir() && been.insert((m.dev(), m.ino()))) {
                 continue;
             }
-            let id = match path.file_name().and_then(|n| n.to_str()) {
-                Some(n) => n.to_string(),
-                None => continue,
-            };
-            if !seen.insert(id) {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            if let Some(parsed) = parse(&text, &path) {
-                out.push(parsed);
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == "desktop") {
+                    let id = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('/', "-");
+                    if seen.insert(id.clone()) {
+                        out.push((id, path));
+                    }
+                } else if entry.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink()) {
+                    folders.push(path);
+                }
             }
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
+}
+
+/// More than any desktop file is: what is longer is something else under that name.
+const LONGEST: u64 = 1 << 20;
+
+/// A desktop file's text. Only a plain file is read -- a pipe of that name would be waited on for
+/// ever, with the room not yet started -- and one with a name in Latin-1 somewhere in it is an
+/// application all the same.
+pub fn read(path: &Path) -> Option<String> {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(LONGEST).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether the program `TryExec` names is there to be run: a path, or a name on the `PATH`.
+pub fn is_there(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |path: &Path| std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if program.contains('/') {
+        return runs(Path::new(program));
+    }
+    std::env::var_os("PATH").is_some_and(|folders| std::env::split_paths(&folders).any(|folder| runs(&folder.join(program))))
+}
+
+/// Whether an entry is for the desktops of this session (`XDG_CURRENT_DESKTOP`, most particular
+/// first: the Deck's is `Spatiand:KDE`): `only` and `not` are its `OnlyShowIn` and `NotShowIn`, and
+/// the first desktop that either names decides. A session that does not say what it is shows all.
+fn shown_in(desktops: &str, only: Option<&str>, not: Option<&str>) -> bool {
+    let names = |list: Option<&str>, desktop: &str| list.is_some_and(|l| l.split(';').any(|d| d == desktop));
+    let mut desktops = desktops.split(':').filter(|d| !d.is_empty()).peekable();
+    if desktops.peek().is_none() {
+        return true;
+    }
+    desktops.find_map(|d| if names(only, d) { Some(true) } else { names(not, d).then_some(false) }).unwrap_or(only.is_none())
 }
 
 /// Parse one file's contents, or `None` if it should not appear in a launcher.
@@ -96,6 +140,7 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
     let mut hidden = false;
     let mut kind = None;
     let mut categories = Vec::new();
+    let (mut only_in, mut not_in, mut try_exec) = (None, None, None);
 
     for raw in text.lines() {
         let line = raw.trim();
@@ -131,6 +176,9 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
                     .collect()
             }
             "NoDisplay" | "Hidden" => hidden |= value.eq_ignore_ascii_case("true"),
+            "OnlyShowIn" => only_in = Some(value),
+            "NotShowIn" => not_in = Some(value),
+            "TryExec" => try_exec = Some(unescape(value)),
             // An entry that only makes sense inside a terminal has nowhere to run here: there
             // is no terminal in the spatial session, so launching it would appear to do
             // nothing at all.
@@ -145,6 +193,10 @@ pub fn parse(text: &str, path: &Path) -> Option<DesktopEntry> {
         return None;
     }
     if hidden || kind.as_deref() != Some("Application") {
+        return None;
+    }
+    // For another desktop alone, or left behind by a program that is not installed.
+    if !shown_in(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(), only_in, not_in) || try_exec.is_some_and(|p| !p.is_empty() && !is_there(&p)) {
         return None;
     }
     let name = name?;
@@ -522,6 +574,84 @@ mod tests {
     fn comments_and_blank_lines_are_ignored() {
         let text = "# a comment\n\n[Desktop Entry]\n# another\nType=Application\nName=A\nExec=a\n";
         assert!(parse(text, &p()).is_some());
+    }
+
+    fn machine(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("spatiand-entries-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(dir: &Path, file: &str, name: &str, more: &str) {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true %U\n{more}")).unwrap();
+    }
+
+    fn names(dirs: &[PathBuf]) -> Vec<String> {
+        scan_in(dirs).into_iter().map(|e| e.name).collect()
+    }
+
+    #[test]
+    fn an_entry_in_a_folder_of_its_own_is_an_application_too() {
+        let dir = machine("folders");
+        let (user, system) = (dir.join("user"), dir.join("system"));
+        write(&user, "wine/Programs/Foo/Foo.desktop", "Foo", "");
+        write(&user, "kde-hidden.desktop", "Hidden here", "NoDisplay=true\n");
+        write(&system, "top.desktop", "Top", "");
+        write(&system, "kde/view.desktop", "View", "");
+        // The same id, one in a folder and one not: the user's hides it.
+        write(&system, "kde/hidden.desktop", "Hidden there", "");
+        // Links back to where it is, two of them: gone round once.
+        std::os::unix::fs::symlink(".", system.join("again")).unwrap();
+        std::os::unix::fs::symlink("..", system.join("kde/up")).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(names(&[user, system]), ["Foo", "Top", "View"]);
+        assert!(started.elapsed().as_secs() < 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn whatever_is_under_the_name_of_an_entry_the_others_are_listed() {
+        let dir = machine("odd");
+        write(&dir, "good.desktop", "Good", "");
+        // A name in Latin-1 for another language.
+        std::fs::write(dir.join("old.desktop"), b"[Desktop Entry]\nType=Application\nName=Old\nName[fr]=Vid\xe9o\nExec=true\n").unwrap();
+        // A pipe nobody writes to, a file with no end, a folder, a link to nothing and one to itself.
+        let pipe = std::ffi::CString::new(dir.join("pipe.desktop").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero.desktop")).unwrap();
+        std::fs::create_dir(dir.join("folder.desktop")).unwrap();
+        std::os::unix::fs::symlink("nothing", dir.join("gone.desktop")).unwrap();
+        std::os::unix::fs::symlink("self.desktop", dir.join("self.desktop")).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let at = dir.clone();
+        std::thread::spawn(move || tell.send(names(&[at])));
+        assert_eq!(told.recv_timeout(std::time::Duration::from_secs(10)).expect("waited on"), ["Good", "Old"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_is_not_installed_has_no_icon_here() {
+        let dir = machine("tryexec");
+        write(&dir, "a.desktop", "Here", "TryExec=sh\n");
+        write(&dir, "b.desktop", "Here too", "TryExec=/bin/sh\n");
+        write(&dir, "c.desktop", "Gone", "TryExec=/no/such/program\n");
+        write(&dir, "d.desktop", "Gone too", "TryExec=no-such-program-anywhere\n");
+        assert_eq!(names(&[dir.clone()]), ["Here", "Here too"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_for_another_desktop_alone_is_not_the_rooms() {
+        // The Deck's session says it is Spatiand and, failing that, KDE.
+        let deck = |only, not| shown_in("Spatiand:KDE", only, not);
+        assert!(deck(None, None) && deck(Some("KDE;"), None) && deck(Some("GNOME;KDE;"), None));
+        assert!(!deck(Some("GNOME;Unity;"), None) && !deck(None, Some("KDE;")));
+        assert!(deck(None, Some("GNOME;")) && deck(Some("Spatiand;"), Some("KDE;")));
+        // One that does not say what it is.
+        assert!(shown_in("", Some("GNOME;"), None) && shown_in("", None, Some("KDE;")));
     }
 
     #[test]
