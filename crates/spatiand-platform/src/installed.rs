@@ -348,7 +348,8 @@ fn unpack_capped(file: impl std::io::Read, dst: &Path, most_bytes: u64, most_ent
             }
             _ => return Err(format!("{} is neither a file, a folder nor a link inside", path.display())),
         }
-        bytes = bytes.saturating_add(entry.header().size().map_err(|e| e.to_string())?);
+        // The entry's own size, which an extended header may give over the one in the header.
+        bytes = bytes.saturating_add(entry.size());
         if bytes > most_bytes {
             return Err(format!("it unpacks to more than {} MB", most_bytes >> 20));
         }
@@ -626,6 +627,30 @@ mod tests {
             let pkg = package(&dir, "", &[(MANIFEST, &deep), ("bin/run.sh", "#!/bin/sh\n")]);
             assert!(inspect_in(&dir.join("apps"), &pkg).is_err());
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_an_extended_header_says_of_a_size_counts() {
+        // A header that says nothing and one before it that says two megabytes.
+        let dir = temp("pax");
+        let path = dir.join("pax.spatiapp");
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(std::fs::File::create(&path).unwrap(), flate2::Compression::fast()));
+        builder.append_pax_extensions([("size", (2u64 << 20).to_string().as_bytes())]).unwrap();
+        let mut header = tar::Header::new_ustar();
+        header.set_path("a").unwrap();
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append(&header, std::io::empty()).unwrap();
+        let mut packed = builder.into_inner().unwrap();
+        // What it says is there, where the end of the archive was written.
+        std::io::Write::write_all(&mut packed, &vec![0u8; 2 << 20]).unwrap();
+        packed.finish().unwrap();
+        let out = dir.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let said = unpack_capped(std::fs::File::open(&path).unwrap(), &out, 1 << 20, 100);
+        assert!(said.is_err_and(|e| e.contains("more than")), "{:?}", std::fs::metadata(out.join("a")).map(|m| m.len()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
