@@ -101,9 +101,7 @@ fn app_log_path() -> Option<PathBuf> {
 /// to the same place, and a crash of what it started leaves a trace there too.
 pub fn open_app_log(program: &str) -> Option<std::fs::File> {
     let path = app_log_path()?;
-    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > APP_LOG_LIMIT {
-        let _ = std::fs::remove_file(&path);
-    }
+    start_again_if_long(&path);
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -114,6 +112,18 @@ pub fn open_app_log(program: &str) -> Option<std::fs::File> {
     let _ = writeln!(file, "\n=== {program} ===");
     let _ = file.flush();
     Some(file)
+}
+
+/// Empty the log once it is past [`APP_LOG_LIMIT`]. Emptied and not removed: the applications that
+/// are running have it open, and would write on into a file that is no longer to be seen and
+/// whose room is not given back until the last of them ends. Opened to append, they write on at its
+/// new end.
+fn start_again_if_long(path: &std::path::Path) {
+    if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > APP_LOG_LIMIT) {
+        if let Err(e) = std::fs::OpenOptions::new().write(true).open(path).and_then(|file| file.set_len(0)) {
+            log::warn!("{} has grown past its limit and could not be emptied: {e}", path.display());
+        }
+    }
 }
 
 /// Split an `Exec` line into a program and arguments.
@@ -827,6 +837,22 @@ mod tests {
             "what the child wrote to stderr should reach {}",
             path.display()
         );
+    }
+
+    #[test]
+    fn a_log_started_again_is_still_the_one_the_running_applications_write_to() {
+        let path = std::env::temp_dir().join(format!("spatiand-apps-log-{}", std::process::id()));
+        let append = || std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        let mut running = append();
+        running.write_all(&vec![b'x'; APP_LOG_LIMIT as usize]).unwrap();
+        start_again_if_long(&path);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), APP_LOG_LIMIT, "at its limit it is left");
+        running.write_all(b"x").unwrap();
+        start_again_if_long(&path);
+        writeln!(append(), "=== next ===").unwrap();
+        running.write_all(b"why it ended\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "=== next ===\nwhy it ended\n");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
