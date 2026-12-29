@@ -334,6 +334,11 @@ pub struct Spatiand {
     /// Lives here because `new_toplevel` needs it and has no access to the tracker: a window
     /// has to be placed the moment it is mapped, which is deep inside a protocol callback.
     pub spawn_yaw: f64,
+    /// Where the head faces (yaw and pitch, radians) and the glasses' field (degrees across, up)
+    /// as the backend last said them ([`Self::aim_new_windows`]): what is in the buddy's view now,
+    /// for a window its application calls ([`Self::call_window`]). Unlike `spawn_yaw` it is never
+    /// held back for a finger.
+    pub view: (f64, f64, (f64, f64)),
     /// Where new windows open while a finger is wanted, and those still to be announced if they
     /// open out of view. Set through [`Self::aim_new_windows`].
     pub new_windows: crate::window::NewWindows,
@@ -523,6 +528,7 @@ impl Spatiand {
             attention: crate::attention::Attention::default(),
             screen,
             spawn_yaw: 0.0,
+            view: (0.0, 0.0, (46.0, 26.0)),
             new_windows: Default::default(),
             pip: Default::default(),
             pip_head: None,
@@ -1343,12 +1349,13 @@ impl Spatiand {
         self.tell_away(window);
     }
 
-    /// Whether the middle of a window is where the buddy looks now.
+    /// Whether a window is in the buddy's view now, by the room's one rule for that
+    /// ([`crate::window::seen_from`], which says of a new window that it "opened to your left"):
+    /// its middle, or a quarter of its width past it, in the glasses' field. A window standing edge
+    /// to edge beside the one he looks at is in view by it.
     fn in_view(&self, window: &smithay::desktop::Window) -> bool {
-        let Some(placement) = self.layout.get(window) else { return false };
-        let across = (placement.yaw - self.spawn_yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
-        let up = placement.pitch - self.layout.view_pitch;
-        across.abs() <= IN_VIEW.0.to_radians() && up.abs() <= IN_VIEW.1.to_radians()
+        let (yaw, pitch, fov_deg) = self.view;
+        self.layout.get(window).is_some_and(|placement| crate::window::seen_from(yaw, pitch, &placement, fov_deg) == crate::window::Seen::InView)
     }
 
     /// **A window its application calls** ([`XdgActivationHandler`]): one the buddy asked that
@@ -2301,6 +2308,7 @@ impl Spatiand {
     /// locked SpatiMesh profile opened at yaw -127, at the Mac). And a window that opens out of
     /// view, whatever the reason, is said on a card: "<title> opened to your left".
     pub fn aim_new_windows(&mut self, yaw: f64, pitch: f64, fov_deg: (f64, f64)) {
+        self.view = (yaw, pitch, fov_deg);
         let hold = crate::spatikey::finger_wanted_recently();
         let (spawn_yaw, spawn_pitch) = self.new_windows.aim(hold, crate::spatikey::finger_asked(), yaw, pitch);
         self.spawn_yaw = spawn_yaw;
@@ -2829,9 +2837,6 @@ impl ServerDndGrabHandler for Spatiand {
     }
 }
 
-/// How far from the middle of where the buddy looks a window's own middle may be and be in his
-/// view, degrees across and up: inside the narrowest glasses' field (40 by 23) with room to spare.
-const IN_VIEW: (f64, f64) = (15.0, 9.0);
 /// How long after it was given a token calls a window: the act it stands for is past after that.
 const CALLED_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -2840,10 +2845,13 @@ const CALLED_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// chosen in its menu that is open already, for a tab opened in another window, for a window a
 /// notification belongs to.
 ///
-/// Only for something the buddy did in that application: the token has to name a press or a key
-/// of this room's seat, and to be asked for by the application whose window has the keyboard.
-/// One in the background calls nothing -- a window that comes before him unasked is a window that
-/// takes his keystrokes.
+/// Only for the application the buddy is using: the token has to be asked for by the one whose
+/// window has the keyboard, and to name something of this room's seat -- a press, a key, or no
+/// more than the pointer's coming onto its window, which is what Chromium names when nothing
+/// has been pressed yet (and it names its last press for as long as it runs: what was named
+/// says little, whose window has the keyboard says it). One in the background calls nothing --
+/// a window that comes before him unasked is a window that takes his keystrokes. So a link
+/// another application hands to a SpatiMesh that is running opens behind, as it did before.
 impl XdgActivationHandler for Spatiand {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.xdg_activation_state
@@ -2862,9 +2870,11 @@ impl XdgActivationHandler for Spatiand {
             .map(|client| client.id());
         let granted = ours && data.client_id.is_some() && data.client_id == used;
         if !granted {
-            log::info!(
+            // Not worth a line each: Chromium calls every window it opens, with nothing to name
+            // until something was pressed or pointed at.
+            log::debug!(
                 "a token to call a window with is worth nothing: {}",
-                if ours { "its application is not the one being used" } else { "it names no press or key of the buddy's" }
+                if ours { "its application is not the one being used" } else { "it names nothing of this room's seat" }
             );
         }
         granted
@@ -3401,7 +3411,7 @@ pub(crate) mod away_tests {
     #[test]
     fn a_window_called_that_he_can_see_stays_where_he_put_it() {
         let mut room = room();
-        let (mut client, [(first, _window1), (second, window2)], _kept) = two_of_one_application(&mut room);
+        let (mut client, [(first, window1), (second, window2)], _kept) = two_of_one_application(&mut room);
         let mut placement = room.state.layout.get(&window2).expect("its place");
         placement.yaw = room.state.spawn_yaw + 10f64.to_radians();
         room.state.layout.set(&window2, placement);
@@ -3410,6 +3420,25 @@ pub(crate) mod away_tests {
         assert!(room.state.layout.is_focused(&window2), "the keyboard is on it");
         let now = room.state.layout.get(&window2).expect("its place");
         assert_eq!((now.yaw, now.pitch), (placement.yaw, placement.pitch), "in his view: not moved from where it stood");
+        // Nor one that stands edge to edge beside the window he looks at (28 degrees wide each at
+        // their distance), of which he sees a part: what he arranged is kept.
+        room.state.focus_window(&window1);
+        room.state.settle_keyboard_focus();
+        turn(&mut room, &mut client);
+        placement.yaw = room.state.spawn_yaw + 29f64.to_radians();
+        room.state.layout.set(&window2, placement);
+        let serial = client.seen.entered;
+        call(&mut room, &mut client, &first, serial, &second);
+        assert!(room.state.layout.is_focused(&window2));
+        assert_eq!(room.state.layout.get(&window2).map(|p| p.yaw), Some(placement.yaw), "beside the one he looks at: where it stood");
+        // He turns away from both: called, it comes before him.
+        room.state.focus_window(&window1);
+        room.state.settle_keyboard_focus();
+        turn(&mut room, &mut client);
+        room.state.aim_new_windows(placement.yaw - 90f64.to_radians(), 0.0, (46.0, 26.0));
+        let serial = client.seen.entered;
+        call(&mut room, &mut client, &first, serial, &second);
+        assert_eq!(room.state.layout.get(&window2).map(|p| p.yaw), Some(room.state.spawn_yaw), "out of his view: where he looks");
     }
 
     /// A tab of SpatiMesh dragged onto the window beside: Chromium calls that window with the
@@ -3419,7 +3448,7 @@ pub(crate) mod away_tests {
         let mut room = room();
         let (mut client, [(first, window1), (second, window2)], _kept) = two_of_one_application(&mut room);
         let mut placement = room.state.layout.get(&window2).expect("its place");
-        placement.yaw = room.state.spawn_yaw + 30f64.to_radians();
+        placement.yaw = room.state.spawn_yaw + 60f64.to_radians();
         room.state.layout.set(&window2, placement);
         room.state.dragging = true;
         let serial = client.seen.entered;
