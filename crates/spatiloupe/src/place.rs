@@ -15,9 +15,15 @@ pub fn remote(path: &Path) -> Option<(String, String)> {
     spatiand_storage::virtual_place(&path.to_string_lossy())
 }
 
+/// The storage service, connected to once it is wanted and kept. Not that it could not be: one slow
+/// to start -- a machine just switched on -- was "did not answer" to every remote for as long as
+/// this ran.
 fn storage() -> Result<&'static Storage, String> {
-    static STORAGE: OnceLock<Result<Storage, String>> = OnceLock::new();
-    STORAGE.get_or_init(Storage::connect).as_ref().map_err(|e| e.clone())
+    static STORAGE: OnceLock<Storage> = OnceLock::new();
+    match STORAGE.get() {
+        Some(storage) => Ok(storage),
+        None => Storage::connect().map(|storage| STORAGE.get_or_init(|| storage)),
+    }
 }
 
 /// The folder a place is in.
