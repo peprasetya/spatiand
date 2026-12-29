@@ -437,6 +437,24 @@ impl Vk {
         done
     }
 
+    /// Whether this GPU can be drawn on in `format`, which not each can in all of those offered: AMD's
+    /// have no 24-bit depth.
+    pub fn draws_in(&self, format: vk::Format) -> bool {
+        let usage = if is_depth(format) { vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT } else { vk::ImageUsageFlags::COLOR_ATTACHMENT };
+        // SAFETY: the physical device is this instance's.
+        unsafe {
+            self.instance.get_physical_device_image_format_properties(
+                self.physical,
+                format,
+                vk::ImageType::TYPE_2D,
+                vk::ImageTiling::OPTIMAL,
+                usage,
+                vk::ImageCreateFlags::empty(),
+            )
+        }
+        .is_ok()
+    }
+
     fn memory_type(&self, bits: u32, wanted: vk::MemoryPropertyFlags) -> Option<u32> {
         (0..self.memory.memory_type_count).find(|&i| {
             bits & (1 << i) != 0

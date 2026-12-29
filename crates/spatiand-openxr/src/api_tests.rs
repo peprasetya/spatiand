@@ -490,3 +490,37 @@ fn what_is_handed_in_wrongly_is_refused() {
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
     unsafe { assert_eq!(xr_call!(i, DestroyInstance(i)), R::SUCCESS) };
 }
+
+/// Every format a game is offered is one this GPU makes: a game takes the first it knows.
+#[test]
+fn every_format_offered_can_be_had() {
+    let _none = no_room();
+    let instance = instance(0, VULKAN);
+    let Some(gpu) = Gpu::open(instance) else { return };
+    let session = gpu.session(instance);
+    let mut formats = [0i64; 32];
+    let mut count = 0;
+    unsafe { assert_eq!(xr_call!(instance, EnumerateSwapchainFormats(session, 32, &mut count, formats.as_mut_ptr())), R::SUCCESS) };
+    for format in &formats[..count as usize] {
+        let format = vk::Format::from_raw(*format as i32);
+        let mut info = swapchain_info(format, 256, 256);
+        if crate::vk::is_depth(format) {
+            info.usage_flags = xr::SwapchainUsageFlags::DEPTH_STENCIL_ATTACHMENT;
+        }
+        let known = unsafe {
+            gpu.vk.get_physical_device_image_format_properties(
+                gpu.physical,
+                format,
+                vk::ImageType::TYPE_2D,
+                vk::ImageTiling::OPTIMAL,
+                if crate::vk::is_depth(format) { vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT } else { vk::ImageUsageFlags::COLOR_ATTACHMENT },
+                vk::ImageCreateFlags::empty(),
+            )
+        };
+        let mut swapchain = xr::Swapchain::from_raw(0);
+        let said = unsafe { xr_call!(instance, CreateSwapchain(session, &info, &mut swapchain)) };
+        eprintln!("{format:?}: {said:?}, the GPU {}", if known.is_ok() { "has it" } else { "does not have it" });
+        assert!(known.is_ok() && said == R::SUCCESS, "{format:?}: {said:?}, {known:?}");
+    }
+    unsafe { assert_eq!(xr_call!(instance, DestroyInstance(instance)), R::SUCCESS) };
+}

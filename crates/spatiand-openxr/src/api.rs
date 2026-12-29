@@ -1185,9 +1185,13 @@ pub unsafe extern "system" fn enumerate_swapchain_formats(
         let all: Vec<i64> = crate::gl::FORMATS.iter().map(|f| *f as i64).collect();
         return two_call(capacity, count_out, &all, formats);
     }
+    let Some(vkd) = &s.vk else {
+        return R::ERROR_GRAPHICS_DEVICE_INVALID;
+    };
     let all: Vec<i64> = crate::vk::COLOR_FORMATS
         .iter()
         .chain(crate::vk::DEPTH_FORMATS.iter())
+        .filter(|f| vkd.draws_in(**f))
         .map(|f| f.as_raw() as i64)
         .collect();
     two_call(capacity, count_out, &all, formats)
@@ -1211,8 +1215,8 @@ pub unsafe extern "system" fn create_swapchain(
     if let Some(gl) = &s.gl {
         return create_gl_swapchain(&s, vkd, gl, info, out);
     }
-    let format = vk::Format::from_raw(info.format as i32);
-    if !crate::vk::COLOR_FORMATS.contains(&format) && !crate::vk::is_depth(format) {
+    let format = vk::Format::from_raw(i32::try_from(info.format).unwrap_or(-1));
+    if !(crate::vk::COLOR_FORMATS.contains(&format) || crate::vk::is_depth(format)) || !vkd.draws_in(format) {
         return R::ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
     }
     let mut usage = vk::ImageUsageFlags::empty();
@@ -1295,7 +1299,7 @@ unsafe fn create_gl_swapchain(
     info: &openxr_sys::SwapchainCreateInfo,
     out: *mut XrSwapchain,
 ) -> R {
-    let internal = info.format as u32;
+    let internal = u32::try_from(info.format).unwrap_or(0);
     if !crate::gl::FORMATS.contains(&internal) {
         return R::ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
     }
