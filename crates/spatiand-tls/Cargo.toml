@@ -1,0 +1,37 @@
+[package]
+name = "spatiand-tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The one place where Spatiand's Rust programs meet their TLS and crypto library: BoringSSL, the
+# shared file that FFmpeg's https uses too (third_party/boringssl). rustls keeps the protocol; what
+# it computes with is BoringSSL's, through BoringSSL's own provider for it. What that provider has
+# not -- QUIC's packet and header keys -- and what quinn has only for aws-lc-rs and ring -- its
+# session -- are here.
+[dependencies]
+bssl-crypto.workspace = true
+# What of BoringSSL its Rust crate has not: P-521 (`pki`).
+bssl-sys.workspace = true
+bssl-rustls-adapters = { path = "../../third_party/boringssl/rust/bssl-rustls-adapters" }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem"], optional = true }
+# Without a feature of its own for a crypto library it has none, and no session: `quic`.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio"], optional = true }
+quinn-proto = { version = "0.11", default-features = false, optional = true }
+bytes = { version = "1", optional = true }
+socket2 = { version = "0.6", optional = true }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+
+[features]
+# For the programs that ask servers: ureq's https by the same TLS (`https()`).
+https = ["dep:ureq"]
+# For the stream.
+quic = ["dep:quinn", "dep:quinn-proto", "dep:bytes", "dep:socket2"]
+# For whoever shows a certificate of its own.
+cert = ["dep:rcgen"]
+
+[dev-dependencies]
+# All of it is tested, whoever asks for the tests.
+spatiand-tls = { path = ".", features = ["https", "quic", "cert"] }

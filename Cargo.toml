@@ -44,6 +44,7 @@ members = [
     "crates/spatikey",
     "crates/spatiand-choose",
     "crates/spatiand-adb",
+    "crates/spatiand-tls",
 ]
 # BoringSSL's own Rust crates, as its tree has them: used by path, tested in their own right.
 exclude = ["third_party/boringssl/rust"]
@@ -56,6 +57,9 @@ license = "MIT"
 repository = "https://github.com/peprasetya/spatiand"
 
 [workspace.dependencies]
+# BoringSSL's own Rust crates, on the shared file every program loads (third_party/boringssl).
+bssl-sys = { path = "third_party/boringssl/rust/bssl-sys" }
+bssl-crypto = { path = "third_party/boringssl/rust/bssl-crypto", features = ["std"] }
 glam = { version = "0.34", features = ["serde"] }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
