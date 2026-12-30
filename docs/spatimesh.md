@@ -1063,8 +1063,10 @@ closed shadow root is still not among the secrets the narrow assistant is kept f
 one, and neither can ours).
 
 **The third batch, 2026-12-31: what was tried, on Linux.** What a second reading of the first two batches found, with rigs
-of its own (hunt 30). The same machine and kind of rig; SpatiMesh with both batches beside the one with all three. Not yet
-built for the Beam Pro or the Mac, and tried on neither, nor on the Deck. Two headless machines, their folders kept in step
+of its own (hunt 30). The same machine and kind of rig; SpatiMesh with both batches beside the one with all three. Built for the Beam Pro
+and the Mac the same night (the Mac: the 12 commits by `git am`, a build of 20 s) and installed on the Mac and the Deck;
+there SpatiMesh started and played (the Mac: four clips; the Deck: two, by the hardware decoder), and the cures themselves,
+which need two machines and a shared folder, were tried on neither. The phone's package is made and not yet installed. Two headless machines, their folders kept in step
 by the rig's stand-in for spatiand-sync, and the snapshot room. None of it adds a condition for one system.
 
 | | Before | With the cures |
