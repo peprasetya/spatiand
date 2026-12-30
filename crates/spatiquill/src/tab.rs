@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -582,7 +581,7 @@ pub fn run() -> io::Result<()> {
     // read now: on a thread of their own, since a folder on a mount that has stopped answering
     // would hold this loop -- the tab's screen and its keys -- for as long.
     let told: Arc<Mutex<Option<(String, Vec<String>)>>> = Arc::new(Mutex::new(None));
-    let listing = Arc::new(AtomicBool::new(false));
+    let listing = Arc::new(Mutex::new(Reading::default()));
     // When to look at what runs here and where: once the output has been quiet, and a moment
     // after Return. Neither set, and no screen owed, the loop waits for as long as nothing
     // happens.
@@ -846,24 +845,40 @@ pub fn run() -> io::Result<()> {
             // Where it is and what is there, for the room's dictation to lean towards the
             // names: told when either has changed.
             let here = crate::proc::folder(master, shell_pid).map(|f| f.display().to_string()).unwrap_or_default();
-            if !listing.swap(true, Ordering::SeqCst) {
+            if listing.lock().unwrap().wanted(&here) {
                 let (told, listing, output) = (told.clone(), listing.clone(), output.clone());
                 std::thread::spawn(move || {
-                    let names = if here.is_empty() { Vec::new() } else { crate::proc::names_in(std::path::Path::new(&here)) };
-                    let now = Some((here, names));
-                    let mut told = told.lock().unwrap();
-                    if *told != now {
-                        *told = now;
-                        if let Some((folder, names)) = told.clone() {
-                            let _ = wire::send(&mut *output.lock().unwrap(), &FromTab::Folder { folder, names }.encode());
+                    let mut here = here;
+                    loop {
+                        let names = if here.is_empty() { Vec::new() } else { crate::proc::names_in(std::path::Path::new(&here)) };
+                        // **A look asked for while these were read is not lost**: it is taken here,
+                        // and this thread reads again for it -- the same folder, which may have
+                        // another file by now, or the one the shell has gone to. It was dropped:
+                        // a file made just then was not among the names until something else
+                        // was written. (Held until this one's news is told, so that a look that
+                        // comes now either waits its turn here or finds nobody reading.)
+                        let mut reading = listing.lock().unwrap();
+                        let next = reading.over();
+                        // (Another folder's names are no news once the shell has left it.)
+                        if next.as_ref().is_none_or(|next| *next == here) {
+                            let now = Some((here, names));
+                            let mut told = told.lock().unwrap();
+                            if *told != now {
+                                *told = now;
+                                if let Some((folder, names)) = told.clone() {
+                                    let _ = wire::send(&mut *output.lock().unwrap(), &FromTab::Folder { folder, names }.encode());
+                                }
+                            }
+                        }
+                        match next {
+                            Some(next) => here = next,
+                            None => break,
                         }
                     }
-                    drop(told);
-                    listing.store(false, Ordering::SeqCst);
                 });
             } else {
                 // The last folder's names are still being read (a mount that does not answer):
-                // the folder alone, if it is another.
+                // the folder alone, if it is another. The look itself is owed (`Reading`).
                 let mut told = told.lock().unwrap();
                 if told.as_ref().map(|(folder, _)| folder.as_str()) != Some(here.as_str()) {
                     *told = Some((here.clone(), Vec::new()));
@@ -907,9 +922,52 @@ pub fn run() -> io::Result<()> {
     }
 }
 
+/// **Who reads a folder's names**, which is done on a thread of its own: one at a time, and a look
+/// asked for meanwhile is owed to that one, the last such look alone.
+#[derive(Default)]
+struct Reading {
+    busy: bool,
+    owed: Option<String>,
+}
+
+impl Reading {
+    /// A look at this folder is wanted: whether to begin reading it. Where somebody is reading,
+    /// it is theirs to do next.
+    fn wanted(&mut self, here: &str) -> bool {
+        if self.busy {
+            self.owed = Some(here.to_string());
+        }
+        !std::mem::replace(&mut self.busy, true)
+    }
+
+    /// One reading is over: the folder to read next, where a look was asked for meanwhile. With
+    /// none, nobody is reading.
+    fn over(&mut self) -> Option<String> {
+        let next = self.owed.take();
+        self.busy = next.is_some();
+        next
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_asked_for_while_a_folder_is_read_is_done_after_it() {
+        let mut reading = Reading::default();
+        assert!(reading.wanted("/a"), "nobody is reading: it begins");
+        // Asked again meanwhile, in the same folder (a file made there since): owed, not begun twice.
+        assert!(!reading.wanted("/a"));
+        assert_eq!(reading.over().as_deref(), Some("/a"), "read again by the one who was reading");
+        // The last look counts, wherever the shell has gone since.
+        assert!(!reading.wanted("/b"));
+        assert!(!reading.wanted("/c"));
+        assert_eq!(reading.over().as_deref(), Some("/c"));
+        // Nothing asked for meanwhile: nobody reads, and the next look begins.
+        assert_eq!(reading.over(), None);
+        assert!(reading.wanted("/a"));
+    }
 
     #[test]
     fn the_cube_and_the_greys_are_xterms() {
