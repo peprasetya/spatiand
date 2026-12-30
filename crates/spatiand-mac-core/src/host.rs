@@ -18,7 +18,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -27,6 +27,8 @@ use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
 use spatiand_stream::pairing::{Verdict, Window};
 use spatiand_stream::{ClientMessage, Fingerprint, Gate, HostMessage, Identity};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+use crate::links::{Asker, Links, Said};
 
 type EventFn = extern "C" fn(*mut c_void, *const c_char);
 
@@ -65,7 +67,7 @@ impl Callbacks {
 }
 
 /// What the app sends out.
-enum ToSession {
+pub(crate) enum ToSession {
     Control(HostMessage),
     Video { window: u16, frame: u32, keyframe: bool, captured_us: u64, bytes: Vec<u8> },
     /// A little of one application's sound: signed 16-bit little-endian, interleaved.
@@ -92,6 +94,8 @@ pub struct HostCore {
     minder: Option<spatipal_host::Minder>,
     /// Who is told what happens, as `serve` tells it: hushed as the host is stopped.
     callbacks: Callbacks,
+    /// The links this Mac's applications ask for, and those that crossed. See [`crate::links`].
+    links: Links,
 }
 
 extern "C" {
@@ -100,7 +104,7 @@ extern "C" {
 }
 
 /// This Mac's name, as the other machines are told it.
-fn machine_name() -> String {
+pub(crate) fn machine_name() -> String {
     let mut buffer = [0u8; 256];
     // SAFETY: a buffer of the length said, which the call fills with a C string.
     let ok = unsafe { gethostname(buffer.as_mut_ptr() as *mut c_char, buffer.len() - 1) } == 0;
@@ -262,17 +266,19 @@ impl HostCore {
         }
         let (out, outbox) = unbounded_channel();
         let window = Arc::new(Mutex::new(None));
+        let links = Links::new(out.downgrade());
         runtime.spawn(serve(
             endpoint,
             outbox,
             callbacks.clone(),
+            links.clone(),
             identity.fingerprint(),
             paired.clone(),
             paired_path.clone(),
             gate.clone(),
             window.clone(),
         ));
-        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), minder, callbacks })
+        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), minder, callbacks, links })
     }
 
     fn say(&self, message: HostMessage) {
@@ -332,6 +338,7 @@ async fn serve(
     endpoint: quinn::Endpoint,
     mut outbox: UnboundedReceiver<ToSession>,
     callbacks: Callbacks,
+    links: Links,
     this_host: Fingerprint,
     paired: Arc<Mutex<Vec<Fingerprint>>>,
     paired_path: PathBuf,
@@ -339,6 +346,9 @@ async fn serve(
     window: Arc<Mutex<Option<Window>>>,
 ) {
     let mut arrivals = Arrivals::of(endpoint);
+    // Which connection the session is, counted from one as each is let in: a link's ways back are
+    // offered to that connection and to no other. One proving the code has none.
+    let mut serial: u64 = 0;
     // The one to serve next, with the control stream its pairing was on if it has just paired.
     let mut next: Option<(quinn::Connection, Fingerprint, Option<quinn::SendStream>)> = None;
     loop {
@@ -371,6 +381,8 @@ async fn serve(
         // Whatever is queued was meant for the session before this one; this one hears its windows
         // from the start, after its own hello, which the app sends when it hears `attached`.
         while outbox.try_recv().is_ok() {}
+        serial += 1;
+        links.joined(serial);
         callbacks.say(&json!({ "attached": { "who": who.to_string() } }));
         // **A stranger through the open pairing gate waits beside the session**, and takes it over
         // only once it has proved the code: any connection made while pairing was open used to
@@ -378,7 +390,7 @@ async fn serve(
         // long as the window stayed open. A paired device takes over at once, as before.
         let mut waiting: Option<(quinn::Connection, Fingerprint, Proving)> = None;
         {
-            let serving = session(&connection, control, &mut outbox, callbacks.clone());
+            let serving = session(&connection, serial, control, &mut outbox, callbacks.clone(), links.clone());
             tokio::pin!(serving);
             let removed = gone(&paired, who);
             tokio::pin!(removed);
@@ -424,7 +436,13 @@ async fn serve(
                 }
             }
         }
+        // Before the next one is let in: from here on no link goes, and what this one never said it
+        // had is the app's to open.
+        let unheard = links.left(serial);
         callbacks.say(&json!({ "left": { "refused": false } }));
+        for link in unheard {
+            callbacks.say(&link.to_app_json());
+        }
         // The session ended by itself with one still proving the code: it is heard out, and
         // served next if it proves it.
         if let Some((arrived, their, proving)) = waiting.take() {
@@ -562,9 +580,11 @@ async fn prove(
 
 async fn session(
     connection: &quinn::Connection,
+    serial: u64,
     control: Option<quinn::SendStream>,
     outbox: &mut UnboundedReceiver<ToSession>,
     callbacks: Callbacks,
+    links: Links,
 ) {
     // A device that has just paired goes on with the stream its pairing was on: a session reads
     // the first stream the host opens as the control stream.
@@ -578,11 +598,21 @@ async fn session(
             }
         },
     };
+    let hears = Hears { callbacks, links: links.clone(), serial };
     let reading = tokio::spawn({
         let connection = connection.clone();
         async move {
             while let Ok(stream) = connection.accept_uni().await {
-                tokio::spawn(heard(stream, callbacks.clone()));
+                tokio::spawn(heard(stream, hears.clone()));
+            }
+        }
+    });
+    // A sign-in's ways back, each a two-way stream the device opens.
+    let carrying = tokio::spawn({
+        let connection = connection.clone();
+        async move {
+            while let Ok((send, recv)) = connection.accept_bi().await {
+                tokio::spawn(links.clone().carry_back(serial, send, recv));
             }
         }
     });
@@ -633,6 +663,7 @@ async fn session(
         }
     }
     reading.abort();
+    carrying.abort();
 }
 
 /// One application's sound, on a stream of its own, opened the first time it plays. A third of a
@@ -687,8 +718,28 @@ fn send_picture(connection: &quinn::Connection, window: u16, frame: u32, keyfram
     }
 }
 
+/// Who hears what the connection numbered `serial` says as the session.
+#[derive(Clone)]
+struct Hears {
+    callbacks: Callbacks,
+    links: Links,
+    serial: u64,
+}
+
+impl Hears {
+    /// One message: the app's to read, but for those of links, which are taken in here. Of them the
+    /// app is told only of a link that it is to open.
+    fn message(&self, message: &ClientMessage) {
+        match self.links.said(self.serial, message) {
+            Said::Other => self.callbacks.say(&to_app_json(message)),
+            Said::Taken => {}
+            Said::Open(link) => self.callbacks.say(&link.to_app_json()),
+        }
+    }
+}
+
 /// Read one thing the session opened a stream for.
-async fn heard(mut stream: quinn::RecvStream, callbacks: Callbacks) {
+async fn heard(mut stream: quinn::RecvStream, hears: Hears) {
     let mut first = Vec::new();
     while first.len() < 8 {
         let mut buffer = [0u8; 8];
@@ -698,7 +749,7 @@ async fn heard(mut stream: quinn::RecvStream, callbacks: Callbacks) {
         }
     }
     if first.len() >= 8 && first[..4] == spatiand_stream::CONTROL_MAGIC {
-        listen_control(stream, first[4..].to_vec(), callbacks).await;
+        listen_control(stream, first[4..].to_vec(), hears).await;
         return;
     }
     // The buddy's microphone: an endless stream, known by its magic, handed to the app a packet
@@ -710,7 +761,7 @@ async fn heard(mut stream: quinn::RecvStream, callbacks: Callbacks) {
     if let Ok(rest) = stream.read_to_end(64 * 1024).await {
         first.extend_from_slice(&rest);
         if let Ok(message) = spatiand_stream::from_bytes::<ClientMessage>(&first) {
-            callbacks.say(&to_app_json(&message));
+            hears.message(&message);
         }
     }
 }
@@ -793,7 +844,7 @@ async fn voice(mut stream: quinn::RecvStream, first: &[u8]) {
     log::info!("microphone: the session stopped sending");
 }
 
-async fn listen_control(mut stream: quinn::RecvStream, rest: Vec<u8>, callbacks: Callbacks) {
+async fn listen_control(mut stream: quinn::RecvStream, rest: Vec<u8>, hears: Hears) {
     const LARGEST: usize = spatiand_stream::link::MAX_CONTROL;
     let mut held = rest;
     let mut buffer = vec![0u8; 16 * 1024];
@@ -810,7 +861,7 @@ async fn listen_control(mut stream: quinn::RecvStream, rest: Vec<u8>, callbacks:
                 break;
             }
             if let Ok(message) = spatiand_stream::from_bytes::<ClientMessage>(&held[4..4 + length]) {
-                callbacks.say(&to_app_json(&message));
+                hears.message(&message);
             }
             held.drain(..4 + length);
         }
@@ -970,6 +1021,41 @@ pub extern "C" fn sp_host_clicks(count: u32, last_ms: u32, now_ms: u32, dx: f64,
     if again { count.saturating_add(1) } else { 1 }
 }
 
+/// **An application on this Mac asks for a link to be opened** (`crate::links`): 1 if it was sent to
+/// the device, where SpatiMesh opens it -- and 0 if it stays here, for the app to open, with why in
+/// `why`, one line without the link, to be freed with `sp_free_string`. Whatever is wrong with the
+/// call is a link that stays. `app` is what the device knows the asking application's windows by
+/// (`Opened`'s `app`), empty or null for one that is not known; `asker` the facts of it, `SP_LINK_*`.
+/// Decided at once, from any thread.
+#[no_mangle]
+pub extern "C" fn sp_host_open_link(core: *mut HostCore, url: *const c_char, app: *const c_char, asker: u32, why: *mut *mut c_char) -> i32 {
+    let text = |text: *const c_char| {
+        // SAFETY: null, or a NUL-terminated string.
+        (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_str().ok()).flatten()
+    };
+    // SAFETY: from `sp_host_start`, or null.
+    let sent = match unsafe { core.as_ref() } {
+        None => Err("this Mac is not a host".to_string()),
+        // (One that is no text is no address, which is what an empty one is answered.)
+        Some(core) => core.links.ask(text(url).unwrap_or_default(), text(app).unwrap_or_default(), Asker(asker), Instant::now()),
+    };
+    if !why.is_null() {
+        let words = sent.as_ref().err().and_then(|why| CString::new(why.as_str()).ok());
+        // SAFETY: somewhere to put a pointer, by the contract.
+        unsafe { *why = words.map_or(std::ptr::null_mut(), CString::into_raw) };
+    }
+    i32::from(sent.is_ok())
+}
+
+/// A link as it may be written in a log: its scheme and host, or its scheme alone
+/// (`spatiand_stream::control::link_for_log`). Free with `sp_free_string`.
+#[no_mangle]
+pub extern "C" fn sp_link_for_log(url: *const c_char) -> *mut c_char {
+    // SAFETY: null, or a NUL-terminated string.
+    let url = if url.is_null() { "".into() } else { unsafe { CStr::from_ptr(url) }.to_string_lossy() };
+    CString::new(spatiand_stream::control::link_for_log(&url)).map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
 /// Let a device that has never been here pair, or stop.
 ///
 /// Opening makes a fresh code and returns it, `482913`, for the app to show at this Mac -- and
@@ -1039,11 +1125,12 @@ mod tests {
             spatiand_stream::transport::server("127.0.0.1:0".parse().unwrap(), &host, Trust::Gate(gate.clone())).unwrap()
         };
         let address = endpoint.local_addr().unwrap();
-        let (_out, outbox) = unbounded_channel();
+        let (out, outbox) = unbounded_channel();
+        let links = Links::new(out.downgrade());
         let callbacks = Callbacks::new(0, said_to_nobody);
         // Never written: only a device that proves the code is written down, and none does here.
         let nowhere = std::env::temp_dir().join("spatiand-test-host-paired-never-written.txt");
-        runtime.spawn(serve(endpoint, outbox, callbacks, host.fingerprint(), paired, nowhere, gate, window));
+        runtime.spawn(serve(endpoint, outbox, callbacks, links, host.fingerprint(), paired, nowhere, gate, window));
 
         let connect = |endpoint: &quinn::Endpoint| {
             runtime.block_on(async { endpoint.connect(address, "spatiand").unwrap().await.expect("connects") })
@@ -1098,6 +1185,7 @@ mod tests {
         device: Identity,
         out: UnboundedSender<ToSession>,
         callbacks: Callbacks,
+        links: Links,
         told: &'static Mutex<Vec<String>>,
     }
 
@@ -1120,8 +1208,9 @@ mod tests {
             let callbacks = Callbacks::new(told as *const Mutex<Vec<String>> as usize, kept);
             // Never written: only a device that proves the code is written down, and none does here.
             let nowhere = std::env::temp_dir().join("spatiand-test-host-paired-never-written.txt");
-            runtime.spawn(serve(endpoint, outbox, callbacks.clone(), host.fingerprint(), paired, nowhere, gate, window));
-            Rig { runtime, address, host, device, out, callbacks, told }
+            let links = Links::new(out.downgrade());
+            runtime.spawn(serve(endpoint, outbox, callbacks.clone(), links.clone(), host.fingerprint(), paired, nowhere, gate, window));
+            Rig { runtime, address, host, device, out, callbacks, links, told }
         }
 
         /// How many times the app has been told something with `what` in it.
@@ -1306,6 +1395,164 @@ mod tests {
         stopped.join().unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(rig.count("{\"left\""), 1, "the app was told of the session after it was stopped");
+    }
+
+    /// An application on this Mac that waits for its sign-in on a port of its own, answering each
+    /// connection's first line with it.
+    fn sign_in_listener() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (port, taken) = (listener.local_addr().unwrap().port(), Arc::<std::sync::atomic::AtomicUsize>::default());
+        let count = taken.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            for mut stream in listener.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut line = String::new();
+                let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+                let _ = write!(stream, "signed in: {line}");
+            }
+        });
+        (port, taken)
+    }
+
+    impl Rig {
+        /// That device says something, and the host has taken it in once `done`.
+        fn say(&self, connection: &quinn::Connection, message: ClientMessage, done: impl Fn() -> bool) {
+            self.runtime.block_on(spatiand_stream::link::say(connection, &message)).expect("said");
+            let until = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < until, "the host did not take in what the device said");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// The device says that it opens links, and that it says which it has. Sure once a link that
+        /// may not cross stays for what it is, and no more for the session's sake.
+        fn opens_links(&self, connection: &quinn::Connection) {
+            self.say(connection, ClientMessage::Links { opens: true, says_had: true }, || {
+                self.ask("http://localhost/").unwrap_err().contains("this computer's own")
+            });
+        }
+
+        fn ask(&self, url: &str) -> Result<u32, String> {
+            self.links.ask(url, "com.example.Mail", Asker(Asker::SHOWN), Instant::now())
+        }
+
+        /// A way-back stream to `port` from `connection` with one line sent: what comes back before
+        /// it ends, or `None` if it is closed unanswered.
+        fn way_back(&self, connection: &quinn::Connection, port: u16, line: &str) -> Option<String> {
+            self.two_way(connection, &[&spatiand_stream::way_back::header(port)[..], line.as_bytes()].concat())
+        }
+
+        fn two_way(&self, connection: &quinn::Connection, bytes: &[u8]) -> Option<String> {
+            self.runtime.block_on(async {
+                let (mut send, mut recv) = connection.open_bi().await.ok()?;
+                send.write_all(bytes).await.ok()?;
+                let _ = send.finish();
+                let read = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(1 << 16)).await;
+                read.expect("it was neither answered nor closed").ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            })
+        }
+
+        /// The links the app has been told to open here: which application's, and why.
+        fn to_open(&self, url: &str) -> Vec<(String, String)> {
+            let told = self.told.lock().unwrap();
+            let links = told.iter().filter_map(|t| serde_json::from_str::<Value>(t).ok()?.get("link").cloned());
+            links
+                .filter(|link| json_str(link, "/url") == Some(url))
+                .map(|link| (json_str(&link, "/app").unwrap().into(), json_str(&link, "/why").unwrap().into()))
+                .collect()
+        }
+    }
+
+    /// The whole way of a link from a Mac to a device and its sign-in's way back, and of the link
+    /// itself where the buddy wants it opened at the Mac.
+    #[test]
+    fn a_link_goes_to_the_device_and_its_sign_in_comes_back_to_this_mac() {
+        let rig = Rig::start();
+        let (_endpoint, device) = rig.paired_session();
+        let (port, taken) = sign_in_listener();
+        let url = format!("https://login.example.com/?code=SECRET&redirect_uri=http://localhost:{port}/cb");
+        assert!(rig.ask(&url).unwrap_err().contains("opens no links"), "one that has said nothing of links was sent one");
+        rig.opens_links(&device);
+        let id = rig.ask(&url).unwrap();
+        let (said, stream) = rig.hear(rig.control(&device).unwrap()).unwrap();
+        assert!(said == HostMessage::OpenLink { id, app: "com.example.Mail".into(), url: url.clone(), back: vec![port] });
+        assert_eq!(rig.way_back(&device, port, "GET /cb HTTP/1.0\n").as_deref(), Some("signed in: GET /cb HTTP/1.0\n"));
+        assert_eq!(rig.way_back(&device, port, "again\n").as_deref(), Some("signed in: again\n"));
+        assert_eq!(taken.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // "Open link on computer": told to the app, and its way back closed.
+        assert!(rig.to_open(&url).is_empty());
+        rig.say(&device, ClientMessage::LinkHere { id }, || !rig.to_open(&url).is_empty());
+        assert_eq!(rig.to_open(&url), [("com.example.Mail".to_string(), "asked".to_string())]);
+        assert_eq!(rig.way_back(&device, port, "x\n"), None);
+        // One the host does not keep is answered on the device's card.
+        rig.runtime.block_on(spatiand_stream::link::say(&device, &ClientMessage::LinkHere { id })).unwrap();
+        let (said, _stream) = rig.hear(stream).unwrap();
+        assert!(matches!(said, HostMessage::Notice { text } if text.contains("no longer kept")));
+        // The app hears of links nothing else, and none under what it prints.
+        assert_eq!(rig.count("\"said\""), 0);
+        assert_eq!(rig.count("SECRET"), 1);
+    }
+
+    #[test]
+    fn a_way_back_nobody_was_offered_is_closed_unanswered() {
+        let rig = Rig::start();
+        let (_first_endpoint, first) = rig.paired_session();
+        let (port, taken) = sign_in_listener();
+        assert_eq!(rig.way_back(&first, port, "x\n"), None, "a port nobody offered");
+        assert_eq!(rig.two_way(&first, b"SPctnot a way back"), None);
+        rig.opens_links(&first);
+        rig.ask(&format!("https://login.example.com/?redirect_uri=http://localhost:{port}/cb")).unwrap();
+        // The same device comes in anew and takes over: another connection, which was offered nothing.
+        let (_endpoint, second) = rig.paired_session();
+        assert_eq!(rig.way_back(&second, port, "x\n"), None, "a port offered to the session before");
+        assert_eq!(taken.load(std::sync::atomic::Ordering::SeqCst), 0, "something reached the application");
+    }
+
+    #[test]
+    fn a_link_the_device_never_had_is_the_apps_to_open_as_the_session_ends() {
+        let rig = Rig::start();
+        let (_endpoint, device) = rig.paired_session();
+        rig.opens_links(&device);
+        let (had, lost) = ("https://example.com/had?code=SECRET", "https://example.com/lost?code=SECRET");
+        let id = rig.ask(had).unwrap();
+        rig.ask(lost).unwrap();
+        rig.say(&device, ClientMessage::LinkHad { id }, || rig.links.has(id));
+        // Taken over: the next one says for itself whether it opens links.
+        let (_endpoint, second) = rig.paired_session();
+        assert_eq!(rig.to_open(lost), [("com.example.Mail".to_string(), "unheard".to_string())]);
+        assert!(rig.to_open(had).is_empty());
+        assert!(rig.ask(had).is_err());
+        // A Mac that is stopped opens nothing more: what waits at the device is the device's own.
+        rig.opens_links(&second);
+        let waits = "https://example.com/waits?code=SECRET";
+        rig.ask(waits).unwrap();
+        let stopped = rig.stop();
+        let (_, stream) = rig.hear(rig.control(&second).unwrap()).unwrap();
+        assert!(matches!(rig.hear(stream), Some((HostMessage::Stopping, _))), "what was sent before it was stopped is not all that was said");
+        second.close(0u32.into(), b"heard");
+        stopped.join().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(rig.to_open(waits).is_empty(), "the app was told of a link after it was stopped");
+    }
+
+    #[test]
+    fn the_app_asks_with_c_strings_and_whatever_is_wrong_with_them_is_a_link_that_stays() {
+        let url = CString::new("https://user:SECRET@example.com/SECRET").unwrap();
+        let mut why = std::ptr::null_mut();
+        assert_eq!(sp_host_open_link(std::ptr::null_mut(), url.as_ptr(), std::ptr::null(), 0, &mut why), 0);
+        assert_eq!(taken_string(why), "this Mac is not a host");
+        assert_eq!(sp_host_open_link(std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), 0, std::ptr::null_mut()), 0);
+        assert_eq!(taken_string(sp_link_for_log(url.as_ptr())), "https://example.com");
+        assert_eq!(taken_string(sp_link_for_log(std::ptr::null())), "an address with no scheme");
+    }
+
+    fn taken_string(text: *mut c_char) -> String {
+        assert!(!text.is_null());
+        // SAFETY: one this library made, freed once.
+        unsafe { CString::from_raw(text) }.into_string().unwrap()
     }
 
     #[test]

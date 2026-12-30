@@ -1695,7 +1695,7 @@ on any machine), three ways, by `links::Links::environment` after the catalogue 
   link goes to this computer's own opener.
 
 The opener asks the running host over its control socket, `link <app> <url>`, and the host answers
-`sent` or `here <why>` (`links::decide`). Which application asks the host sees for itself, by the
+`sent` or `here <why>` (`links::decide`, in `spatiand_stream::links`, which every host shares). Which application asks the host sees for itself, by the
 process at the other end ("Whose a program is", below); the name in the question is for the log.
 Sent, the session gets `HostMessage::OpenLink` and the
 room opens it in SpatiMesh as it opens a link any client asks for (`own::open_link`: a running

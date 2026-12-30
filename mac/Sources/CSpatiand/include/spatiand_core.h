@@ -64,6 +64,10 @@ typedef struct HostCore sp_host;
 // {"said": <a ClientMessage as serde writes it, bytes as base64>}, {"left": {refused}}, and
 // while pairing {"pairing": {"paired": short}}, {"pairing": {"wrong": {who, left}}} or
 // {"pairing": {"locked": true}} (three wrong codes closed it).
+// {"link": {"id", "url", "app", "why"}} is a link that went to the device (sp_host_open_link) and is
+// to be opened on this Mac after all: "why" is "asked" (from the device: "Open link on computer", or
+// it could not open it) or "unheard" (the session has left, and never said that it had it; said
+// after its "left"). Each is said once. What a session says of links is not under "said".
 // Start listening on `port` with the identity in `identity_dir`. NULL if it could not.
 sp_host *sp_host_start(const char *identity_dir, uint16_t port, void *user, sp_event_fn on_event);
 // Stop and free: a device in session is told that this host is being stopped (HostMessage::Stopping)
@@ -125,6 +129,21 @@ int32_t sp_host_share_worth_changing(uint32_t current, uint32_t wanted);
 // press before's (0 with none), `now_ms` this one's, by the device's clock; `dx`, `dy` how far apart
 // they are, in points.
 uint32_t sp_host_clicks(uint32_t count, uint32_t last_ms, uint32_t now_ms, double dx, double dy);
+// An application on this Mac asks for a link to be opened (crates/spatiand-mac-core/src/links.rs):
+// 1 if it was sent to the device, where SpatiMesh opens it: nothing more is to be done with it, but
+// it may come back as {"link": ...}, above. 0 if it stays: the app opens it on this Mac, and `why`
+// (NULL if it is not wanted) is why, one line without the link; free with sp_free_string. With no
+// host (NULL), no device or anything wrong with the call it is 0. `app` is what the device knows the
+// asking application's windows by, the "app" of {"Opened": ...}, for "Open link on computer" in their
+// menu; empty or NULL for one that is not known. `asker` is what is known of it, SP_LINK_* together;
+// whether that is enough is decided here. Decided at once, from any thread. Never log a link whole.
+#define SP_LINK_SHOWN 1u    // a window of its is shown on the device, by itself or on a screen shown there
+#define SP_LINK_LAUNCHED 2u // the device started it
+#define SP_LINK_OURS 4u     // it is Spatiand on this Mac: the app, its room, or a program of its
+int32_t sp_host_open_link(sp_host *host, const char *url, const char *app, uint32_t asker, char **why);
+// A link as it may be written in a log: its scheme and host, or its scheme alone. Free with
+// sp_free_string.
+char *sp_link_for_log(const char *url);
 // Let a device that has never been here pair, or stop. Opening returns the fresh six-digit code
 // to show at this Mac (and nowhere else; it is never sent): the device's user types it, and a
 // device that proves it is paired with nobody asked. Free with sp_free_string. Closing returns

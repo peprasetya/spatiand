@@ -11,6 +11,7 @@
 
 pub mod host;
 pub mod key;
+mod links;
 pub mod settings;
 
 use std::ffi::{c_char, c_void, CStr, CString};

@@ -537,6 +537,25 @@ seen on one**, but for the click's count and the shape of the messages, which ar
 * **Not there**: relative movement for a program that holds the pointer still (a game's mouse-look).
   What macOS fills in of it for a movement that is posted is not known.
 
+### A link an application on the Mac asks for -- 2026-12-30, the Rust half
+
+What a Linux host does with one is in `docs/remote.md` ("A link opened on a host").
+Whether it goes is decided by the same code (`spatiand_stream::links`); the Mac's own part is
+`crates/spatiand-mac-core/src/links.rs`. **Nothing calls it yet**: the app is not what macOS hands
+links to, so every link still opens in the Mac's browser.
+
+* The app asks for each link (`sp_host_open_link`) and says what it knows of who asked: whether a window
+  of that application is shown on the device, whether the device started it, whether it is Spatiand's own.
+  Only one in use on the device has its links sent, as a Linux host sends those of the applications it
+  started; never one that Spatiand on this Mac asked for, which would come back to it.
+* `{"link": ...}` is one that went and is to be opened on the Mac after all: "Open link on computer", one
+  the device could not open, or one that a session which has ended never said it had.
+* A sign-in's way back is carried to this Mac's loopback, for the connection it was offered to alone: each
+  that is let in as the session has a number of its own.
+* The log has a link's scheme and host, and nothing of one that had nothing to do with a device: the app
+  hears of every link pressed at the Mac.
+* `probe-session --opens-links had|here|nothing` is a device for it, from another machine.
+
 ## 2026-11-18: what the Mac does now, and what has not run
 
 Written in `crates/spatiand-mac` and `mac/Sources`, built on littleotter (its last install was at
