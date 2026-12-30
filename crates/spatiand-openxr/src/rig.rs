@@ -327,12 +327,22 @@ impl Gpu {
             assert_eq!(xr_call!(instance, GetVulkanGraphicsRequirements2KHR(instance, xr::SystemId::from_raw(1), &mut requirements)), R::SUCCESS);
             let app = vk::ApplicationInfo::default().api_version(vk::make_api_version(0, 1, 1, 0));
             let vk_info = vk::InstanceCreateInfo::default().application_info(&app);
+            // A loader with no driver behind it (a build machine with no graphics card) makes not even a
+            // plain instance: what the runtime would hand back is Vulkan's own refusal, not a fault of its.
+            match entry.create_instance(&vk_info, None) {
+                Ok(plain) => plain.destroy_instance(None),
+                Err(e) => {
+                    eprintln!("NOT RUN: Vulkan makes no instance here: {e}");
+                    return None;
+                }
+            }
             let mut info: xr::VulkanInstanceCreateInfoKHR = std::mem::zeroed();
             info.ty = xr::StructureType::VULKAN_INSTANCE_CREATE_INFO_KHR;
             info.pfn_get_instance_proc_addr = Some(std::mem::transmute(entry.static_fn().get_instance_proc_addr));
             info.vulkan_create_info = &vk_info as *const _ as *const _;
             let (mut raw, mut result) = (std::ptr::null(), 0);
-            assert_eq!(xr_call!(instance, CreateVulkanInstanceKHR(instance, &info, &mut raw, &mut result)), R::SUCCESS);
+            let made = xr_call!(instance, CreateVulkanInstanceKHR(instance, &info, &mut raw, &mut result));
+            assert_eq!(made, R::SUCCESS, "Vulkan's own answer was {result}");
             let vk = ash::Instance::load(entry.static_fn(), vk::Instance::from_raw(raw as u64));
             if vk.enumerate_physical_devices().map_or(true, |d| d.is_empty()) {
                 eprintln!("NOT RUN: Vulkan has no device here");
