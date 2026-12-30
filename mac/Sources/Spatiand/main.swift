@@ -132,6 +132,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshIcon()
         settings.onShown = { MacHost.shared.settingsWindow($0) }
         MacHost.shared.openSettings = { [weak self] in self?.settings.show() }
+        // (Before a device can come, and also where this Mac is no host any more.)
+        HostSpeakers.shared.start()
         if Settings.hostEnabled { MacHost.shared.start() }
         // SpatiKey's service, from launch and whether or not the room is up: the Touch ID panel has
         // to come from this app (docs/spatikey.md).

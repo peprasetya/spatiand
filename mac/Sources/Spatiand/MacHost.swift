@@ -443,6 +443,8 @@ final class MacHost {
         // The buddy's microphone is this Mac's while the device is here; the session is asked
         // to send it once an application records from it (`tick`).
         HostMicrophone.shared.attached()
+        // And this Mac is silent for as long, if its owner chose that.
+        HostSpeakers.shared.use(attached: true, locked: macLocked)
         sendCatalog(force: true)
         // Locked: said as a state before anything else is, so the session's launcher and card
         // say what is waited for from the start.
@@ -467,6 +469,7 @@ final class MacHost {
         releaseEverything()
         HostPad.shared.rest()
         HostMicrophone.shared.detached()
+        HostSpeakers.shared.use(attached: false, locked: macLocked)
         sessionRefreshMhz = 60_000
         attached = false
         stayAwake()
@@ -695,6 +698,8 @@ final class MacHost {
                 pauseQueue.async { s.lock.lock(); s.paused = paused; s.wantsKey = true; s.lock.unlock() }
             }
             microphoneLook()
+            // (Locked, the device hears nothing of this Mac: it has its own output back until it is unlocked.)
+            HostSpeakers.shared.use(attached: attached, locked: macLocked)
             if macLocked {
                 // What the session has down is let go of: nothing it says is done from now on, its
                 // releases neither.

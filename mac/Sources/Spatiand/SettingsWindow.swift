@@ -18,6 +18,11 @@ final class SettingsLocal: ObservableObject {
     @Published var microphoneProblem = ""
     @Published var microphoneBusy = false
 
+    /// The same of the driver of the Mac's silent output (`HostSpeakers`).
+    @Published var speakers = HostSpeakers.shared.presence
+    @Published var speakersProblem = ""
+    @Published var speakersBusy = false
+
     /// What this Mac opens links with (`MacLinks`), what went wrong the last time it was changed, and
     /// whether that is under way.
     @Published var links = MacLinks.standing()
@@ -49,6 +54,20 @@ final class SettingsLocal: ObservableObject {
         }
         if install { HostMicrophone.shared.install(done: done) } else { HostMicrophone.shared.remove(done: done) }
     }
+
+    /// Put the silent output's driver on this Mac, or take it off: macOS asks for the password.
+    func changeSpeakers(install: Bool) {
+        guard !speakersBusy else { return }
+        speakersBusy = true
+        speakersProblem = ""
+        let done: (String?) -> Void = { [weak self] problem in
+            self?.speakersBusy = false
+            self?.speakersProblem = problem ?? ""
+            self?.speakers = HostSpeakers.shared.presence
+            HostSpeakers.shared.settingChanged()
+        }
+        if install { HostSpeakers.shared.install(done: done) } else { HostSpeakers.shared.remove(done: done) }
+    }
 }
 
 struct SettingsView: View {
@@ -75,6 +94,7 @@ struct SettingsView: View {
     @AppStorage("hostPort", store: Defaults.store) private var hostPort = 47600
     @AppStorage("hostMicrophone", store: Defaults.store) private var hostMicrophone = true
     @AppStorage("hostGamepad", store: Defaults.store) private var hostGamepad = true
+    @AppStorage("hostSoundOnDeviceOnly", store: Defaults.store) private var hostSoundOnDeviceOnly = false
     @AppStorage("virtualScreen", store: Defaults.store) private var virtualScreen = "1920x1080"
 
     /// The small print under a setting: wrapped, never cut off.
@@ -224,12 +244,14 @@ struct SettingsView: View {
                     .onChange(of: hostGamepad) { _ in HostPad.shared.follow(hosting: MacHost.shared.running) }
                 if hostGamepad { note(HostPad.shared.state, colour: HostPad.shared.refused ? .orange : .secondary) }
             }
+            Section("This Mac\u{2019}s sound, while a device uses it") { hostSpeakersRows }
             Section("Links pressed on this Mac") { linkRows }
         }
         .formStyle(.grouped)
         // (Looked at again each time the page is shown: it may have been put on or taken off since.)
         .onAppear {
             local.microphone = HostMicrophone.shared.presence
+            local.speakers = HostSpeakers.shared.presence
             local.links = MacLinks.standing()
         }
     }
@@ -269,6 +291,36 @@ struct SettingsView: View {
             note("This Spatiand was built without the microphone device, so an application here hears nothing of the buddy.", colour: .orange)
         }
         if !local.microphoneProblem.isEmpty { note(local.microphoneProblem, colour: .red) }
+    }
+
+    /// Whether this Mac plays what a device hears of it, how things stand with the driver that lets it
+    /// be silent, and the button that puts that on or takes it off.
+    @ViewBuilder private var hostSpeakersRows: some View {
+        Picker("Played", selection: $hostSoundOnDeviceOnly) {
+            Text("On this Mac too").tag(false)
+            Text("On the device only").tag(true)
+        }
+        .onChange(of: hostSoundOnDeviceOnly) { _ in HostSpeakers.shared.settingChanged() }
+        if hostSoundOnDeviceOnly {
+            note("An application with no window on the device, and no screen shown there, is then heard nowhere: nor are this Mac\u{2019}s own alerts. This Mac has its usual output back when the device leaves, and while it is locked. Another output chosen by hand meanwhile stays.")
+        }
+        switch local.speakers {
+        case .ready:
+            note("\u{201C}Headset Speakers (Spatiand)\u{201D} is one of this Mac\u{2019}s sound outputs, and plays nowhere. It can also be chosen by hand, in System Settings \u{203A} Sound; then this Mac is silent until another is chosen there.")
+            Button("Take the silent output off this Mac\u{2026}") { local.changeSpeakers(install: false) }.disabled(local.speakersBusy)
+        case .outOfDate:
+            note("This Spatiand has a newer \u{201C}Headset Speakers (Spatiand)\u{201D} than the one on this Mac.", colour: .orange)
+            Button("Update the silent output\u{2026}") { local.changeSpeakers(install: true) }.disabled(local.speakersBusy)
+        case .installedNotLoaded:
+            note("\u{201C}Headset Speakers (Spatiand)\u{201D} is on this Mac, and macOS has not taken it up yet: restart this Mac.", colour: .orange)
+            Button("Take the silent output off this Mac\u{2026}") { local.changeSpeakers(install: false) }.disabled(local.speakersBusy)
+        case .notInstalled:
+            note("\u{201C}On the device only\u{201D} needs a sound output of Spatiand\u{2019}s own on this Mac that plays nowhere, \u{201C}Headset Speakers (Spatiand)\u{201D}, which macOS lets a program add only with this Mac\u{2019}s password: it is copied to /Library/Audio/Plug-Ins/HAL, and every sound on the Mac stops for a second while macOS takes it up. Until then this Mac plays what the device hears.", colour: hostSoundOnDeviceOnly ? .orange : .secondary)
+            Button("Add the silent output\u{2026}") { local.changeSpeakers(install: true) }.disabled(local.speakersBusy)
+        case .notCarried:
+            note("This Spatiand was built without its silent output, so this Mac plays what the device hears.", colour: .orange)
+        }
+        if !local.speakersProblem.isEmpty { note(local.speakersProblem, colour: .red) }
     }
 
     private var general: some View {

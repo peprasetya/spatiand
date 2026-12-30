@@ -113,6 +113,18 @@ enum Settings {
         set { defaults.set(newValue, forKey: "browserBefore") }
     }
 
+    /// Whether this Mac is to be silent while a device uses it, the device hearing it (`HostSpeakers`).
+    static var soundOnDeviceOnly: Bool {
+        defaults.object(forKey: "hostSoundOnDeviceOnly") as? Bool ?? false
+    }
+
+    /// The Mac's sound output before Spatiand's own was made that (`HostSpeakers`), by its UID; nil where
+    /// there is none to put back.
+    static var outputBefore: String? {
+        get { defaults.string(forKey: "outputBefore") }
+        set { defaults.set(newValue, forKey: "outputBefore") }
+    }
+
     static var hotkeys: Bool {
         defaults.object(forKey: "hotkeys") as? Bool ?? true
     }

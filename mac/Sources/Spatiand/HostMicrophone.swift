@@ -50,11 +50,14 @@ final class HostMicrophone {
 
     /// How things stand with the driver.
     var presence: Presence {
-        if device() != nil {
-            return Self.version(of: Self.installedPath) < Self.version(of: Self.carriedPath) ? .outOfDate : .ready
-        }
-        if FileManager.default.fileExists(atPath: Self.installedPath) { return .installedNotLoaded }
-        return Self.carriedPath == nil ? .notCarried : .notInstalled
+        Self.presence(loaded: device() != nil, installed: Self.installedPath, carried: Self.carriedPath)
+    }
+
+    /// The same for either driver of Spatiand's (`HostSpeakers` has the other).
+    static func presence(loaded: Bool, installed: String, carried: String?) -> Presence {
+        if loaded { return version(of: installed) < version(of: carried) ? .outOfDate : .ready }
+        if FileManager.default.fileExists(atPath: installed) { return .installedNotLoaded }
+        return carried == nil ? .notCarried : .notInstalled
     }
 
     private static func version(of path: String?) -> Int {
@@ -63,20 +66,20 @@ final class HostMicrophone {
         return Int(version) ?? 0
     }
 
-    // MARK: Core Audio, in small pieces
+    // MARK: Core Audio, in small pieces (`HostSpeakers` uses them too)
 
     private static func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     }
 
-    private static func number(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32? {
+    static func number(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32? {
         var a = address(selector, scope)
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         return AudioObjectGetPropertyData(object, &a, 0, nil, &size, &value) == noErr ? value : nil
     }
 
-    private static func objects(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+    static func objects(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
         var a = address(selector, scope)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(object, &a, 0, nil, &size) == noErr, size > 0 else { return [] }
@@ -85,7 +88,7 @@ final class HostMicrophone {
         return Array(list.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
     }
 
-    private static func uid(of device: AudioObjectID) -> String? {
+    static func uid(of device: AudioObjectID) -> String? {
         var a = address(kAudioDevicePropertyDeviceUID)
         var value: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
@@ -93,7 +96,7 @@ final class HostMicrophone {
         return value.takeRetainedValue() as String
     }
 
-    private static func device(withUID uid: String) -> AudioObjectID? {
+    static func device(withUID uid: String) -> AudioObjectID? {
         var a = address(kAudioHardwarePropertyTranslateUIDToDevice)
         var found = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
@@ -386,12 +389,12 @@ final class HostMicrophone {
     }
 
     /// For a shell: in single quotes, with any of its own closed, escaped and opened again.
-    private static func quoted(_ path: String) -> String {
+    static func quoted(_ path: String) -> String {
         "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// Run a shell command as root, through macOS's own way of asking for the password.
-    private func privileged(_ command: String, prompt: String, done: @escaping (String?) -> Void) {
+    func privileged(_ command: String, prompt: String, done: @escaping (String?) -> Void) {
         func script(_ text: String) -> String {
             "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }

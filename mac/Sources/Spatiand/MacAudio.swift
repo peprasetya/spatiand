@@ -7,7 +7,8 @@
 //  nothing.
 //
 //  The Mac goes on playing it too. There is no way to take an application's sound away from the
-//  speakers and leave it in the capture, so on the Mac itself it is heard as it always was.
+//  speakers and leave it in the capture, so on the Mac itself it is heard as it always was -- unless
+//  the Mac's output is one that plays nowhere (`HostSpeakers`), by its owner's choice.
 
 import AVFoundation
 import CoreMedia

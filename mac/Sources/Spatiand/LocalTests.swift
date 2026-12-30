@@ -142,6 +142,20 @@ enum LocalTests {
         check("and never Spatiand", own("spatiand", here: ["spatiand"]) == nil)
         check("a link is written without what is in it", HostLink.forLog("https://example.com/made/up?code=SECRET") == "https://example.com")
 
+        // --- the Mac's output while a device uses it (`HostSpeakers`): only what is to be done is asked,
+        // no output is read or set
+        func output(_ wanted: Bool, taken: Bool = false, now: String?, kept: String? = nil) -> HostSpeakers.Step {
+            HostSpeakers.next(wanted: wanted, taken: taken, now: now, mine: "silent", kept: kept)
+        }
+        check("the Mac is made silent as a device comes, and its output kept", output(true, now: "speakers") == .take(keep: "speakers"))
+        check("once, and an output chosen by hand after that is left", output(true, taken: true, now: "silent", kept: "speakers") == .nothing && output(true, taken: true, now: "phones", kept: "speakers") == .nothing)
+        check("as the device leaves, what was there before is put back", output(false, taken: true, now: "silent", kept: "speakers") == .giveBack("speakers"))
+        check("also by the next Spatiand, where one ended badly", output(false, now: "silent", kept: "speakers") == .giveBack("speakers"))
+        check("but nothing over an output chosen by hand", output(false, taken: true, now: "phones", kept: "speakers") == .forget)
+        check("nor where the silent one was chosen by hand", output(true, now: "silent") == .nothing && output(false, now: "silent") == .nothing)
+        check("not chosen, nothing is done", output(false, now: "speakers") == .nothing)
+        check("nor while there is no output to be read", output(true, now: nil) == .nothing && output(false, taken: true, now: nil, kept: "speakers") == .nothing)
+
         // --- clipboard
         let board = NSPasteboard.general
         let before = board.string(forType: .string)

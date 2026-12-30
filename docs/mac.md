@@ -465,8 +465,8 @@ the viewers) take a plain one.
 application mixes for the Mac's own output device, and what is captured of it is its stereo mix
 (ScreenCaptureKit gives two channels). So a Mac host sends stereo only. The proper way is the
 Linux one: a sound *output* device of Spatiand's own, as wide as wanted, that an application
-plays into -- the same kind of driver as the microphone's, which would also end the Mac playing
-what the device already hears. Not built.
+plays into. The output there is since 2026-12-30 (below) is stereo and drops what it is given: it
+ends the Mac playing what the device hears, and is no wider layout.
 
 **Run on littleotter, 2026-12-06** (macOS 27.2; the app built by `make-app.sh` and its program
 and the driver put into the installed app). With a test host beside the real one
@@ -583,6 +583,39 @@ The host's half, by the code every host shares: what a Linux host does with a li
   hears of every link pressed at the Mac. The app itself writes one's scheme and host only where it opened
   nowhere.
 * `probe-session --opens-links had|here|nothing` is a device for it, from another machine.
+
+### A Mac that is silent while a device hears it -- 2026-12-30
+
+**Compiled nowhere yet, and never run on a Mac** (the driver's C was compiled by gcc against stand-in
+headers, and its properties asked for one by one). The owner, 2026-12-30: "let's just play on the mac, but
+have virtual device for sound, like the mic, so user still can change manually".
+
+A Mac goes on playing what a device hears of it. "Headset Speakers (Spatiand)" is a sound output that
+plays nowhere, for one that is not to:
+
+* **The driver** is the microphone's source built with `SPATIAND_SPEAKERS` (`mac/speakers/build.sh`): 48 kHz,
+  two channels, no input, and it can be the Mac's default output. What is played into it is dropped. It has
+  a bundle, identifiers (`com.peprasetya.spatiand.speakers`) and an install of its own, so the microphone's
+  driver is not touched by it, but for coreaudiod starting again as either is put on or taken off.
+* **It is put on the Mac by its owner alone**, with the Mac's password: Settings, Computers, "This Mac's
+  sound, while a device uses it", *Add the silent output*. From then it can be chosen in macOS's Sound
+  settings as any output can.
+* **The choice there is kept** (`hostSoundOnDeviceOnly`): *On this Mac too*, as it is unless chosen, or *On
+  the device only*. Then `HostSpeakers` makes it the Mac's default output as a device begins using the Mac,
+  and puts the one before it back as the device leaves, the Mac is locked, the host stops or the choice is
+  changed; one that has gone meanwhile is replaced by the Mac's own speakers. It is set once each time the
+  device comes: an output chosen by hand meanwhile stays, then and after (`next`, with cases in
+  `--selftest-local`). What there was is kept on disk (`outputBefore`): a Spatiand that died puts it back
+  as it next starts, whether or not the Mac is a host then. A test host never changes the output.
+* **What is lost with *On the device only***: an application with no window on the device, with no screen
+  shown there, is heard nowhere, nor are the Mac's own alerts, nor what Spatiand itself plays on this Mac
+  (its room in the glasses, a computer used from here) unless an output is chosen for it in Settings, Sound.
+  A link that drops without a word leaves the Mac silent until it is given up, some fifteen seconds. An
+  application set to an output of its own is heard there still. The Mac's volume keys turn nothing.
+* **That the device still hears it is by reading only.** `MacAudio` is ScreenCaptureKit's capture of an
+  application (`capturesAudio`), which names no output; nothing of Apple's was found that says what a silent one does to it. Since
+  macOS 14.2 developers report its level to depend on the output's number of channels (half of it at
+  four), which is one reason for this one to have two.
 
 ## 2026-11-18: what the Mac does now, and what has not run
 
