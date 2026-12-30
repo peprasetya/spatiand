@@ -309,6 +309,9 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   after it has put the other away, so a window that goes from the Mac's screen without closing
   (Command-H, minimised) stays a third of a second longer on the device, and one that opens exactly
   over another of its program's comes that much later.
+* **A device is told, once as it attaches, what macOS does not allow Spatiand here**: Screen
+  Recording, without which nothing is shown, and Accessibility, without which nothing can be pressed
+  or typed (`MacHost.sayNotAllowed`, a `Notice`). Both are asked for in Spatiand's menu at the Mac.
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
   forward first: an event addressed to an application in the background is ignored by anything a
   browser's engine draws.

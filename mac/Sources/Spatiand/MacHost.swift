@@ -438,6 +438,7 @@ final class MacHost {
         // Locked: said as a state before anything else is, so the session's launcher and card
         // say what is waited for from the start.
         toldLocked = false
+        toldNotAllowed = false
         if macLocked { sayHeld() }
         reconcile()
         microphoneLook()
@@ -698,6 +699,22 @@ final class MacHost {
         link.say(["Notice": ["text": "\(Host.current().localizedName ?? "This Mac") is locked: unlock it to use its windows here."]])
     }
 
+    /// **What macOS does not allow Spatiand here is said to the session, once**: without Screen
+    /// Recording its applications are listed and nothing of them ever opens, and without Accessibility
+    /// nothing can be pressed or typed, and neither said why. macOS is only asked whether it is
+    /// allowed, which puts no question up (`ask: false`); the menu here has both to be allowed.
+    private func sayNotAllowed() {
+        guard !toldNotAllowed, let link else { return }
+        toldNotAllowed = true
+        let show = MacWindows.allowed(ask: false), act = MacInput.allowed(ask: false)
+        guard !show || !act else { return }
+        print("host: the session is told what is not allowed here:\(show ? "" : " Screen Recording")\(act ? "" : " Accessibility")")
+        let what = show ? "may not be clicked or typed into" : (act ? "may not show its windows" : "may not show its windows, nor be clicked or typed into")
+        let how = show ? "Allow Accessibility" : (act ? "Allow Screen Recording" : "Allow Screen Recording, then Allow Accessibility")
+        link.say(["Notice": ["text": "\(Host.current().localizedName ?? "This Mac") \(what)\nAt that Mac, in Spatiand\u{2019}s menu: \(how)"]])
+    }
+    private var toldNotAllowed = false
+
     /// Whether the session has pressed a notification's card and what that opens is awaited.
     private var pressedNotice: UUID?
 
@@ -706,11 +723,13 @@ final class MacHost {
     private var captureFailed: [CGWindowID: Date] = [:]
 
     private func reconcile() {
-        guard attached, MacWindows.allowed(ask: false) else { return }
+        guard attached else { return }
         if macLocked {
             if !toldLocked { sayHeld() }
             return
         }
+        sayNotAllowed()
+        guard MacWindows.allowed(ask: false) else { return }
         Task { [weak self] in
             let listing = await MacWindows.listing()
             await MainActor.run { self?.apply(listing?.windows, left: listing?.left ?? []) }
