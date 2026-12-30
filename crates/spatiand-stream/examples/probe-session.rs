@@ -8,11 +8,19 @@
 //!
 //! ```text
 //! probe-session <host:port> <fingerprint> [--launch chrome] [--out /tmp/seen.hevc] [--seconds 20] [--menu [--menu-window n]]
-//!               [--links] [--refresh 72000] [--pad] [--force-quit <app>] [--hold-key <evdev code>]
+//!               [--links | --opens-links had|here|nothing] [--refresh 72000] [--pad] [--force-quit <app>] [--hold-key <evdev code>]
 //! ```
 //!
 //! `--links` says that this session opens links, as one built before `LinkHad` does: what it is sent
 //! is written down like everything else, and it never says that it has one.
+//!
+//! `--opens-links` is the whole of a device's side of links: for each it listens at the link's ways
+//! back on this machine's own loopback and carries what connects there to the host, as a device does
+//! (so not on the host's own machine, where those ports are the application's), and then says that it
+//! `had` it; or has it and, two seconds later, that it is to be opened `here` instead, as "Open link
+//! on computer" is pressed; or `nothing`, as a device that is gone: the host opens it when this ends.
+//!
+//! **No link is written down whole**: its scheme, its host and how long it is.
 //!
 //! The last four are what a host does besides windows, said as a session says them and to be
 //! read in the host's log: `--refresh` is the display's rate in the `Hello`, in millihertz;
@@ -28,7 +36,9 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+use spatiand_stream::control::link_for_log;
 use spatiand_stream::video::{Arrival, Packet, Reassembler};
+use spatiand_stream::way_back;
 use spatiand_stream::{ClientMessage, Fingerprint, HostMessage, Identity};
 
 #[tokio::main(flavor = "current_thread")]
@@ -97,6 +107,14 @@ async fn main() {
     if args.iter().any(|a| a == "--links") {
         say(&connection, ClientMessage::Links { opens: true, says_had: false }).await;
     }
+    let opens_links = value("--opens-links");
+    if let Some(answer) = &opens_links {
+        if !["had", "here", "nothing"].contains(&answer.as_str()) {
+            eprintln!("--opens-links had, here or nothing");
+            std::process::exit(2);
+        }
+        say(&connection, ClientMessage::Links { opens: true, says_had: true }).await;
+    }
     // (`--launch` may be said more than once: each application's windows are then sent.)
     for (i, arg) in args.iter().enumerate() {
         if let ("--launch", Some(app)) = (arg.as_str(), args.get(i + 1)) {
@@ -137,7 +155,14 @@ async fn main() {
             message = &mut control => {
                 match message {
                     Some((message, rest)) => {
-                        println!("{message:?}");
+                        if let HostMessage::OpenLink { id, app, url, back } = &message {
+                            println!("OpenLink {{ id: {id}, app: {app:?}, url: {} ({} bytes), back: {back:?} }}", link_for_log(url), url.len());
+                            if let Some(answer) = &opens_links {
+                                tokio::spawn(link_taken(connection.clone(), *id, back.clone(), answer.clone()));
+                            }
+                        } else {
+                            println!("{message:?}");
+                        }
                         if let HostMessage::Opened(info) = &message {
                             first_window.get_or_insert(info.window);
                         }
@@ -306,6 +331,52 @@ async fn main() {
     println!("{frames} frames in {seconds}s, {lost} lost");
     if let Some(path) = out {
         println!("wrote {path}");
+    }
+}
+
+/// `--opens-links`: the link `id` with its ways back at the ports `back`, and `answer` to it. One whose
+/// port cannot be listened at here is the host's to open, as a device has it.
+async fn link_taken(connection: quinn::Connection, id: u32, back: Vec<u16>, answer: String) {
+    let mut listeners = Vec::new();
+    for port in &back {
+        match tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, *port)).await {
+            Ok(listener) => listeners.push((*port, listener)),
+            Err(e) => {
+                println!("link {id}: port {port} cannot be listened at here ({e}); left to the host");
+                return say(&connection, ClientMessage::LinkHere { id }).await;
+            }
+        }
+    }
+    let mut listening = Vec::new();
+    for (port, listener) in listeners {
+        println!("link {id}: its way back is listened for at port {port} here");
+        let connection = connection.clone();
+        listening.push(tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let Ok((mut send, recv)) = connection.open_bi().await else { return };
+                if send.write_all(&way_back::header(port)).await.is_err() {
+                    return;
+                }
+                tokio::spawn(async move {
+                    match way_back::carry(send, recv, tcp).await {
+                        Ok((back, there)) => println!("link {id}: its way back carried {there} bytes there and {back} back"),
+                        Err(e) => println!("link {id}: its way back ended: {e}"),
+                    }
+                });
+            }
+        }));
+    }
+    if answer != "nothing" {
+        say(&connection, ClientMessage::LinkHad { id }).await;
+        println!("link {id}: said that it is had here");
+    }
+    if answer == "here" {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        for one in listening {
+            one.abort();
+        }
+        say(&connection, ClientMessage::LinkHere { id }).await;
+        println!("link {id}: asked for it to be opened there instead");
     }
 }
 
