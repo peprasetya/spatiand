@@ -41,6 +41,7 @@ pub mod clipboard;
 pub mod control;
 pub mod keys;
 pub mod link;
+pub mod links;
 pub mod pairing;
 pub mod side;
 pub mod sizes;
