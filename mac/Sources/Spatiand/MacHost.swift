@@ -326,8 +326,15 @@ final class MacHost {
         Notices.shared.stop(for: .host)
         unlisten()
         closePairing()
+        // **The settings' link of the session goes with it**, as when it leaves (`left`): the link is let go of
+        // below and says nothing more, so the settings went on taking a session for linked, and the next
+        // device's link was never begun (`sp_settings_linked` is called once per link).
+        if settingsPeer { sp_settings_unlinked(UInt32(SP_SETTINGS_FROM_A_SESSION)) }
+        settingsPeer = false
         detach()
-        // What was shown is kept for as long as this Mac is a host, and no longer.
+        // What was shown is kept for as long as this Mac is a host, and no longer; nor what was launched,
+        // whose windows went to the next session by themselves after the host was switched off and on.
+        launched = []
         askedFor = []
         openedSince = []
         onlyAsked = []

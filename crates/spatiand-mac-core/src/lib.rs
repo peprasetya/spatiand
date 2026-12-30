@@ -4,7 +4,8 @@
 //! Rust the Deck and the hosts already share, so this is the seam between them and nothing more:
 //! it opens a session, hands pictures and sound up as bytes, and carries every other message as
 //! JSON so that the Swift side can grow without this side being rebuilt for each new variant.
-//! `spatiand_core.h` is the interface; this file is what is behind it.
+//! `spatiand_core.h` is the interface (`mac/Sources/CSpatiand/include/`, its one copy: the one that was
+//! kept beside this crate was used by nothing and had fallen behind); this file is what is behind it.
 //!
 //! It is `probe-session` made into a library: the same Hello, the same control stream, the same
 //! reassembly of frames, with callbacks where the probe printed.
