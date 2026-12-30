@@ -132,10 +132,10 @@ final class MacHost {
     private var configWatch: FolderWatch?
     private var applicationsWatch: FolderWatch?
     private var lastCatalog = ""
-    private var held: Set<UInt32> = []
-    /// The keys the session has down that were posted as keys (not the modifiers, which ride on
-    /// them), with where each went: let go of when the session leaves with one still down.
-    private var keysDown: [UInt32: (mac: UInt16, pid: pid_t?)] = [:]
+    /// The keys and the mouse buttons the session has down, each with the window it went down in:
+    /// let go of when the session says so, when that window goes and when the session leaves. On
+    /// the main thread.
+    private var hands = SessionHands()
     private var pairingTimer: Timer?
     private(set) var pairing = false
     /// The code shown while pairing is open, and the panel it is shown in. Shown here only.
@@ -448,26 +448,30 @@ final class MacHost {
         sayShown()
         for a in sounds.values { a.invalidate() }
         sounds = [:]
-        held = []
         focus = nil
     }
 
-    /// Let go of the mouse button and the keys the session has down.
-    private func releaseEverything() {
-        if pressedDown {
-            pressedDown = false
-            let button = pressedButton
-            let type: CGEventType = button == .right ? .rightMouseUp : (button == .center ? .otherMouseUp : .leftMouseUp)
-            // Where the pointer is now: a release is not a reason to move it.
-            let point = CGEvent(source: nil)?.location ?? .zero
-            print("host: the session left with a mouse button down; let go of")
-            MacInput.real.async { MacInput.realMouse(type, button: button, at: point, clicks: 1) }
-        }
-        if !keysDown.isEmpty { print("host: the session left with \(keysDown.count) key(s) down; let go of") }
-        for (_, key) in keysDown { MacInput.key(code: key.mac, flags: [], down: false, pid: key.pid) }
-        keysDown = [:]
-        held = []
+    /// Let go of the mouse buttons and the keys the session has down.
+    private func releaseEverything() { letGo(of: nil) }
+
+    /// The same of what went down in one window, as it goes (`SessionHands`); nil is all of it.
+    private func letGo(of window: UInt16?) {
+        let up = hands.letGo(of: window)
+        guard !up.keys.isEmpty || !up.buttons.isEmpty else { return }
+        print("host: \(window.map { "window \($0) has gone" } ?? "the session left") with \(up.keys.count) key(s) and \(up.buttons.count) mouse button(s) down; let go of")
+        for key in up.keys { MacInput.key(code: key.mac, flags: [], down: false, pid: key.pid) }
+        for button in up.buttons { letGo(ofButton: button) }
     }
+
+    /// A button let go of where the pointer is: a release is not a reason to move it.
+    private func letGo(ofButton code: Int) {
+        let button = Self.mouseButton(code)
+        let type: CGEventType = button == .right ? .rightMouseUp : (button == .center ? .otherMouseUp : .leftMouseUp)
+        let clicks = lastClick?.count ?? 1
+        MacInput.real.async { MacInput.realMouse(type, button: button, at: CGEvent(source: nil)?.location ?? .zero, clicks: clicks) }
+    }
+
+    private static func mouseButton(_ code: Int) -> CGMouseButton { code == 0x111 ? .right : (code == 0x112 ? .center : .left) }
 
     // MARK: the catalogue
 
@@ -747,6 +751,7 @@ final class MacHost {
             s.capture.invalidate()
             s.encoder?.invalidate()
             shared[id] = nil
+            letGo(of: id)
             link.say(["Closed": ["window": Int(id)]])
             if focus == id { focus = nil }
         }
@@ -849,6 +854,7 @@ final class MacHost {
                 await MainActor.run {
                     print("host: could not capture \(info.app): \(error)")
                     self?.shared[id] = nil
+                    self?.letGo(of: id)
                     self?.link?.say(["Closed": ["window": Int(id)]])
                     // Not asked for again by itself: a refused capture asked for every tick is a
                     // window that blinks on the session's side. Asked for again, it is tried again.
@@ -1139,7 +1145,9 @@ final class MacHost {
         case "Away":
             away(Set(((fields["windows"] as? [NSNumber]) ?? []).map { UInt16(truncatingIfNeeded: $0.intValue) }))
         case "InputAt", "Input":
-            if let id = windowNumber(fields), let s = shared[id], let input = fields["input"] { act(on: s, input) }
+            if let id = windowNumber(fields), let input = fields["input"] {
+                if let s = shared[id] { act(on: s, input) } else { released(input) }
+            }
         case "Clipboard":
             clipboard.fromHost(fields)
         case "Menu":
@@ -1259,14 +1267,14 @@ final class MacHost {
 
     private func flags(for app: String) -> CGEventFlags {
         var flags: CGEventFlags = []
-        if held.contains(42) || held.contains(54) { flags.insert(.maskShift) }
-        if held.contains(56) || held.contains(100) { flags.insert(.maskAlternate) }
-        if held.contains(29) || held.contains(97) {
+        if hands.has(42) || hands.has(54) { flags.insert(.maskShift) }
+        if hands.has(56) || hands.has(100) { flags.insert(.maskAlternate) }
+        if hands.has(29) || hands.has(97) {
             // A Mac user's copy and paste are Command; on the device they are Control. A terminal
             // keeps Control, which is an interrupt there.
             flags.insert(controlIsCommand && !Self.terminals.contains(app) ? .maskCommand : .maskControl)
         }
-        if held.contains(125) || held.contains(126) { flags.insert(.maskCommand) }
+        if hands.has(125) || hands.has(126) { flags.insert(.maskCommand) }
         return flags
     }
 
@@ -1275,6 +1283,20 @@ final class MacHost {
         for (mac, evdev) in KeyMap.evdev where table[evdev] == nil { table[evdev] = mac }
         return table
     }()
+
+    /// **What is let go of is let go of, whatever window it was for**, as on a Linux host: the key or
+    /// the button may have closed its window. The release of one that is not shown was dropped, and
+    /// Control, held as Control-W closed a Finder window, was held here from then on: every key typed
+    /// into another was a Command shortcut, Command-Q among them.
+    private func released(_ input: Any) {
+        guard let (kind, body) = (input as? [String: Any])?.first, let fields = body as? [String: Any],
+              let pressed = fields["pressed"] as? Bool, !pressed else { return }
+        if kind == "Key", let code = (fields["code"] as? NSNumber)?.uint32Value {
+            if let key = hands.released(key: code) { MacInput.key(code: key.mac, flags: [], down: false, pid: key.pid) }
+        } else if kind == "Button", let code = (fields["button"] as? NSNumber)?.intValue {
+            if hands.released(button: code) { letGo(ofButton: code) }
+        }
+    }
 
     private func act(on s: Shared, _ input: Any) {
         let info = s.info
@@ -1307,7 +1329,7 @@ final class MacHost {
             }
         case "Button":
             guard let code = (fields["button"] as? NSNumber)?.intValue, let down = fields["pressed"] as? Bool else { return }
-            let button: CGMouseButton = code == 0x111 ? .right : (code == 0x112 ? .center : .left)
+            let button = Self.mouseButton(code)
             let point = s.capture.screenPoint(x: lastPoint.0, y: lastPoint.1)
             var clicks = 1
             if down {
@@ -1316,10 +1338,13 @@ final class MacHost {
                 }
                 lastClick = (Date(), point, clicks)
                 pressedButton = button
+                hands.pressed(button: code, in: s.id)
             } else {
                 clicks = lastClick?.count ?? 1
+                _ = hands.released(button: code)
+                // (Another still down: what moves now is a drag of that one.)
+                if let still = hands.buttons.keys.first { pressedButton = Self.mouseButton(still) }
             }
-            pressedDown = down
             // Shift, Control and the rest as the session has them down: a Shift-click is one here too.
             let modifiers = flags(for: info.bundle)
             let type: CGEventType = {
@@ -1376,23 +1401,23 @@ final class MacHost {
             MacInput.real.async { SpatiKeyTyping.post(text: character, source: source) }
         case "Key":
             guard let code = (fields["code"] as? NSNumber)?.uint32Value, let down = fields["pressed"] as? Bool else { return }
-            if down { held.insert(code) } else { held.remove(code) }
+            if down { hands.pressed(key: code, in: s.id) } else { _ = hands.released(key: code) }
             // The modifiers ride on the keys that follow; they are not keys of their own here.
             if [42, 54, 29, 97, 56, 100, 125, 126, 58].contains(code) { return }
             // (As macOS calls the key on this Mac's keyboard: an ISO one has two the other way about.)
             guard let mac = Self.macKey[code].map(KeyMap.place) else { return }
             // A screen's keys go to whatever has the keys on the Mac, as a keyboard's do.
             let pid: pid_t? = info.display != nil ? nil : info.pid
-            if down { keysDown[code] = (mac, pid); lookBeside(info) } else { keysDown[code] = nil }
+            if down { hands.posted(key: code, as: .init(mac: mac, pid: pid)); lookBeside(info) }
             MacInput.key(code: mac, flags: NSEvent.ModifierFlags(rawValue: UInt(flags(for: info.bundle).rawValue)), down: down, pid: pid)
             // A key let go of with a modifier held may have copied.
-            if !down, !held.isDisjoint(with: [29, 97, 125, 126]) { PasteboardEvents.poke() }
+            if !down, hands.has(29) || hands.has(97) || hands.has(125) || hands.has(126) { PasteboardEvents.poke() }
         default:
             break
         }
     }
 
-    private var pressedDown = false
+    private var pressedDown: Bool { !hands.buttons.isEmpty }
     private var scrolledAt = Date.distantPast
     private var lastPoint: (Double, Double) = (0, 0)
 }

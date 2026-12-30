@@ -76,6 +76,30 @@ enum LocalTests {
             + (0...10).map { fingers(5, centre: (0.5, 0.5), spread: 0.1 + Double($0) * 0.01) } + [lift]
         check("fingers landing one by one are judged as the most that were down", run(staggered) == .pinch(fingers: 5, spreading: true))
 
+        // --- what a device using this Mac has down (`SessionHands`)
+        // Control-W in window 1 closes it: both are let go of as it goes, once, and what the device
+        // says of them after that finds nothing down.
+        var hands = SessionHands()
+        let w = SessionHands.Posted(mac: 13, pid: 501)
+        hands.pressed(key: 29, in: 1)
+        hands.pressed(key: 17, in: 1)
+        hands.posted(key: 17, as: w)
+        hands.pressed(key: 30, in: 2)
+        var up = hands.letGo(of: 1)
+        check("a window that goes takes the keys down in it", up.keys == [w] && up.buttons.isEmpty && !hands.has(29) && !hands.has(17) && hands.has(30))
+        check("and each is let go of once", hands.released(key: 17) == nil && hands.letGo(of: 1).keys.isEmpty)
+        // The release said first, of a window that has closed: the key's own, and Control's is only noted.
+        hands.pressed(key: 29, in: 3)
+        hands.pressed(key: 17, in: 3)
+        hands.posted(key: 17, as: w)
+        check("a key let go of is let go of whatever its window", hands.released(key: 17) == w && hands.released(key: 29) == nil && !hands.has(29))
+        hands.pressed(button: 0x110, in: 4)
+        hands.pressed(button: 0x111, in: 5)
+        up = hands.letGo(of: 4)
+        check("a button down in a window that goes is let go of", up.buttons == [0x110] && !hands.released(button: 0x110) && hands.buttons.count == 1)
+        up = hands.letGo(of: nil)
+        check("a session that leaves lets go of all of it", up.buttons == [0x111] && up.keys.isEmpty && hands.keys.isEmpty && hands.buttons.isEmpty)
+
         // --- clipboard
         let board = NSPasteboard.general
         let before = board.string(forType: .string)
