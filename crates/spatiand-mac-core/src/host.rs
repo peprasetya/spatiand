@@ -952,6 +952,24 @@ pub extern "C" fn sp_host_share_worth_changing(current: u32, wanted: u32) -> i32
     i32::from(spatiand_stream::budget::worth_changing(current, wanted))
 }
 
+/// How many clicks a press of the mouse is: 2 for a double click's second, 3 for a triple's third.
+/// `count` and `last_ms` are the press before's (0 with none), `now_ms` is this one's, both **by the
+/// device's own clock** (`ClientMessage::InputAt`), and `dx`, `dy` how far apart they are in the Mac's
+/// points. By when they arrived, two clicks made 80 ms apart were two single ones whenever the link
+/// held the second up -- what a Linux host's `EventClock` is for. That places events on the host's own
+/// clock, which nothing here needs: the time between two of them is the same on either, across the
+/// clock's wrap too, and one from before the last (another clock) is a click of its own.
+#[no_mangle]
+pub extern "C" fn sp_host_clicks(count: u32, last_ms: u32, now_ms: u32, dx: f64, dy: f64) -> u32 {
+    const AGAIN_WITHIN_MS: u32 = 400;
+    const AGAIN_WITHIN_POINTS: f64 = 6.0;
+    let again = count > 0
+        && now_ms.wrapping_sub(last_ms) < AGAIN_WITHIN_MS
+        && dx.abs() < AGAIN_WITHIN_POINTS
+        && dy.abs() < AGAIN_WITHIN_POINTS;
+    if again { count.saturating_add(1) } else { 1 }
+}
+
 /// Let a device that has never been here pair, or stop.
 ///
 /// Opening makes a fresh code and returns it, `482913`, for the app to show at this Mac -- and
@@ -1344,6 +1362,32 @@ mod tests {
         assert_eq!(shares.to_vec(), spatiand_stream::budget::shares(25_000, &windows, None));
         assert_eq!(sp_host_share_worth_changing(20_000, 22_000), 0);
         assert_eq!(sp_host_share_worth_changing(12_500, 25_000), 1);
+    }
+
+    #[test]
+    fn two_clicks_are_a_double_click_by_the_devices_clock_whenever_they_arrive() {
+        // The first of all, then one 80 ms after it in the same place, and a third.
+        assert_eq!(sp_host_clicks(0, 0, 100, 0.0, 0.0), 1);
+        assert_eq!(sp_host_clicks(1, 1_000, 1_080, 2.0, -3.0), 2);
+        assert_eq!(sp_host_clicks(2, 1_080, 1_200, 0.0, 0.0), 3);
+        // Too late, or somewhere else: a click of its own.
+        assert_eq!(sp_host_clicks(1, 1_000, 1_400, 0.0, 0.0), 1);
+        assert_eq!(sp_host_clicks(1, 1_000, 1_080, 6.0, 0.0), 1);
+        assert_eq!(sp_host_clicks(1, 1_000, 1_080, 0.0, -9.0), 1);
+        // The device's clock wraps between the two; and one that begins anew is another clock.
+        assert_eq!(sp_host_clicks(1, u32::MAX - 20, 60, 0.0, 0.0), 2);
+        assert_eq!(sp_host_clicks(1, 9_000_000, 300, 0.0, 0.0), 1);
+    }
+
+    #[test]
+    fn the_app_reads_when_a_device_did_something_and_that_its_pointer_left() {
+        let window = spatiand_stream::WindowId(3);
+        let input = spatiand_stream::Input::Button { button: 0x110, pressed: true };
+        let press = to_app_json(&ClientMessage::InputAt { window, input, time_ms: 4_000_000_000 });
+        assert_eq!(press.pointer("/said/InputAt/time_ms").and_then(Value::as_u64), Some(4_000_000_000));
+        assert_eq!(press.pointer("/said/InputAt/input/Button/button").and_then(Value::as_u64), Some(0x110));
+        let left = to_app_json(&ClientMessage::InputAt { window, input: spatiand_stream::Input::Leave, time_ms: 5 });
+        assert_eq!(json_str(&left, "/said/InputAt/input"), Some("Leave"));
     }
 
     #[test]

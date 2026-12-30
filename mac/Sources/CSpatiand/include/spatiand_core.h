@@ -121,6 +121,10 @@ void sp_host_on_voice(void *user, sp_voice_fn heard);
 void sp_host_shares(uint32_t ceiling_kbit, const uint32_t *widths, const uint32_t *heights,
                     size_t count, int32_t focused, uint32_t *shares);
 int32_t sp_host_share_worth_changing(uint32_t current, uint32_t wanted);
+// How many clicks a press of the mouse is, 2 for a double click's second: `count` and `last_ms` the
+// press before's (0 with none), `now_ms` this one's, by the device's clock; `dx`, `dy` how far apart
+// they are, in points.
+uint32_t sp_host_clicks(uint32_t count, uint32_t last_ms, uint32_t now_ms, double dx, double dy);
 // Let a device that has never been here pair, or stop. Opening returns the fresh six-digit code
 // to show at this Mac (and nowhere else; it is never sent): the device's user types it, and a
 // device that proves it is paired with nobody asked. Free with sp_free_string. Closing returns

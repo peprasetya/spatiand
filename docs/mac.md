@@ -295,7 +295,8 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
 
 * **Its windows are already open, on a screen of its own.** So at attach each is *offered*
   (`HostMessage::Offered`) and listed put away in the device's list of windows; nothing is
-  captured until one is asked for (`ClientMessage::Show`). A window opened afterwards is shown at
+  captured until one is asked for (`ClientMessage::Show`), and one that was hidden, minimised or on
+  another space is on offer again when it is back. A window opened afterwards is shown at
   once. Its screens are offered the same way (`OfferedScreen`), and a screen that is closed is on
   offer again.
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
@@ -480,6 +481,26 @@ and `probe-session` from deepmagpie, which has `--refresh`, `--pad`, `--force-qu
 4. The mouse button held when a session leaves (it would have pressed on the Mac's screen while
    it was in use), a new *Port*, and *Most pictures a second* changed in the settings while a
    device is attached: written, not exercised.
+
+### What a device holds down, points at and closes -- 2026-12-30
+
+Found by reading the Mac's host beside a Linux one. Written without a Mac: **nothing of it has been
+seen on one**, but for the click's count and the shape of the messages, which are tested in
+`spatiand-mac-core`, and `SessionHands`, whose cases are in `--selftest-local`.
+
+* What is let go of is let go of though its window has closed, and what is down in a window that goes,
+  or as the Mac is locked, is let go of with it (`SessionHands`, `MacHost.letGo`).
+* A listing of windows that fails is not a listing of nothing, and one that comes back short is held
+  against the window server's own (`MacWindows.listing`).
+* A capture macOS ends is begun anew while its window is open; one stopped at the Mac, or that ends
+  again within ten seconds, puts the window back into the device's list (`MacHost.captureEnded`).
+* No program is waited for on the main thread: what its windows are, its close button and a window
+  kept within reach are asked on other threads (`MacHost.ask`, `close`).
+* A held key repeats (`MacHost.repeating`). Caps Lock is the session's keyboard's own: this Mac's light
+  does not change. A pointer that leaves a window is said to its program as a movement to just outside
+  it. A double click is counted by the device's clock (`sp_host_clicks`).
+* **Not there**: relative movement for a program that holds the pointer still (a game's mouse-look).
+  What macOS fills in of it for a movement that is posted is not known.
 
 ## 2026-11-18: what the Mac does now, and what has not run
 
@@ -798,7 +819,7 @@ captured, came with its parent, both made small enough for the dialog's size.
 | The system's text input | an input method's candidates, dictation's bubble, a held key's accents: hang by the window that has the keys. Known by where the program is (an "Input Methods" folder, the system's TextInput programs) |
 | "Do you want to enable Dictation?" | a panel of `DictationIM` at level 8 (its own code sets that): a dialog like any other. **Not seen in the room**: nothing starts dictation in a test |
 | A child that is a window of its own | left out of its parent's picture, and captured without it |
-| This Mac as a host | the same list and capture; a window whose kind is not known at its first look is asked again (`MacHost.apply`), where it was passed over for good |
+| This Mac as a host | the same list and capture; a window whose kind is not known at its first look is asked again (`MacHost.told`), where it was passed over for good |
 
 **Workarounds.** Which windows are children is the window server's word through a call in no header
 (`SLSWindowIteratorGetParentID`); without it what hangs is captured by the display as well, and a

@@ -146,7 +146,8 @@ final class MacHost {
     private(set) var pairingCode: String?
     private var pairingPanel: NSPanel?
     private var pairingText: NSTextField?
-    private var lastClick: (at: Date, point: CGPoint, count: Int)?
+    /// The last press, when it was by the device's own clock.
+    private var lastClick: (ms: UInt32, point: CGPoint, count: Int)?
     private var pressedButton: CGMouseButton = .left
 
     var running: Bool { link != nil }
@@ -417,6 +418,8 @@ final class MacHost {
         offered = [:]
         askedFor = []
         onlyAsked = []
+        // (Another device's clock.)
+        lastClick = nil
         status = "In use"
         clipboard.connected = true
         link.say(["Welcome": ["version": Self.protocolVersion, "host": Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
@@ -1276,7 +1279,9 @@ final class MacHost {
             away(Set(((fields["windows"] as? [NSNumber]) ?? []).map { UInt16(truncatingIfNeeded: $0.intValue) }))
         case "InputAt", "Input":
             if let id = windowNumber(fields), let input = fields["input"] {
-                if let s = shared[id] { act(on: s, input) } else { released(input) }
+                // (An older session says no time of its own: then it is when it came.)
+                let ms = (fields["time_ms"] as? NSNumber)?.uint32Value ?? UInt32(truncatingIfNeeded: Int(ProcessInfo.processInfo.systemUptime * 1000))
+                if let s = shared[id] { act(on: s, input, at: ms) } else { released(input) }
             }
         case "Clipboard":
             clipboard.fromHost(fields)
@@ -1416,6 +1421,7 @@ final class MacHost {
             flags.insert(controlIsCommand && !Self.terminals.contains(app) ? .maskCommand : .maskControl)
         }
         if hands.has(125) || hands.has(126) { flags.insert(.maskCommand) }
+        if capsLock { flags.insert(.maskAlphaShift) }
         return flags
     }
 
@@ -1440,11 +1446,13 @@ final class MacHost {
         }
     }
 
-    private func act(on s: Shared, _ input: Any) {
+    /// `ms`: when it was done, by the device's clock.
+    private func act(on s: Shared, _ input: Any, at ms: UInt32) {
         let info = s.info
         // A message with no fields is its bare name.
         if let name = input as? String {
             if name == "ScrollStop" { MacInput.real.async { MacInput.pad.stopped() } }
+            if name == "Leave" { pointerLeaves(s) }
             return
         }
         guard let (kind, body) = (input as? [String: Any])?.first, let fields = body as? [String: Any] else { return }
@@ -1459,8 +1467,9 @@ final class MacHost {
             // The session says where the pointer is every frame, moved or not. Said again it is
             // nothing: on a screen it would pull the Mac's own pointer back, over and over,
             // from whoever is moving it there.
-            let same = lastPoint == (x, y)
+            let same = lastPoint == (x, y) && !pointerLeft
             lastPoint = (x, y)
+            pointerLeft = false
             if same { return }
             // Carried with the button down, it is the real pointer that is carried; only
             // pointed, the application is told and the real pointer is left where it is.
@@ -1475,10 +1484,10 @@ final class MacHost {
             let point = s.capture.screenPoint(x: lastPoint.0, y: lastPoint.1)
             var clicks = 1
             if down {
-                if let last = lastClick, Date().timeIntervalSince(last.at) < 0.4, abs(last.point.x - point.x) < 6, abs(last.point.y - point.y) < 6 {
-                    clicks = last.count + 1
+                if let last = lastClick {
+                    clicks = Int(sp_host_clicks(UInt32(last.count), last.ms, ms, Double(point.x - last.point.x), Double(point.y - last.point.y)))
                 }
-                lastClick = (Date(), point, clicks)
+                lastClick = (ms, point, clicks)
                 pressedButton = button
                 hands.pressed(button: code, in: s.id)
             } else {
@@ -1543,6 +1552,8 @@ final class MacHost {
             MacInput.real.async { SpatiKeyTyping.post(text: character, source: source) }
         case "Key":
             guard let code = (fields["code"] as? NSNumber)?.uint32Value, let down = fields["pressed"] as? Bool else { return }
+            // Caps Lock turns over as it goes down, and rides on the keys that follow as Shift does.
+            if code == 58, down, !hands.has(code) { capsLock.toggle() }
             if down { hands.pressed(key: code, in: s.id) } else { _ = hands.released(key: code) }
             // (Any key that goes down ends the last one's repeating, and its own release does.)
             if down || repeating?.key == code { stopRepeating() }
@@ -1592,6 +1603,30 @@ final class MacHost {
         repeating?.timer.cancel()
         repeating = nil
     }
+
+    /// **The device's pointer has left this window**, and its program is told as it was told of the
+    /// pointer on it: by a movement of its own, to just outside the window and what hangs beside it.
+    /// Nothing was said, and what had lit up or unfolded under the pointer stayed so. Not with a
+    /// button down, whose drag may go anywhere; and a screen's pointer is the Mac's real one, which
+    /// stays where it is.
+    private func pointerLeaves(_ s: Shared) {
+        let info = s.info
+        guard !pressedDown, info.display == nil else { return }
+        pointerLeft = true
+        let frame = s.capture.frame()
+        let outside = CGPoint(x: frame.minX - 4, y: frame.minY - 4)
+        // (After the last movement on it, and not in place of it: the next may be another window's.)
+        let move = MacInput.takeMove()
+        MacInput.real.async {
+            move?()
+            MacInput.mouse(.mouseMoved, button: .left, at: outside, clicks: 1, window: info.windowID, pid: info.pid)
+        }
+    }
+    /// The pointer has left the window it was in: a movement to the same place again is one.
+    private var pointerLeft = false
+    /// Whether the session's Caps Lock is on: its keyboard's here, as a Linux host's keyboard has it,
+    /// for as long as this Mac is a host.
+    private var capsLock = false
 
     private var pressedDown: Bool { !hands.buttons.isEmpty }
     private var scrolledAt = Date.distantPast
