@@ -57,6 +57,15 @@ final class Room {
         sp_desk_launch(name)
     }
 
+    /// Open a link in SpatiMesh, in the room or, without the glasses, as a window of this Mac's, for which
+    /// the session is started as `openOwn` starts it. False for a link SpatiMesh is not given, or with no
+    /// SpatiMesh here: nothing is started for that.
+    func openLink(_ url: String) -> Bool {
+        guard sp_open_link(url) else { return false }
+        if !running { startDesk() }
+        return true
+    }
+
     /// The names of Spatiand's own applications that are here to run.
     static var ownApps: [String] {
         var buffer = [CChar](repeating: 0, count: 1024)

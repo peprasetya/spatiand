@@ -106,6 +106,13 @@ enum Settings {
         set { defaults.set(newValue, forKey: "deepClickTwoFingersPressure") }
     }
 
+    /// This Mac's own browser, by its bundle's identifier: the one it opened links with before Spatiand was made
+    /// to (`MacLinks.change`). Nil where that is not known.
+    static var browserBefore: String? {
+        get { defaults.string(forKey: "browserBefore") }
+        set { defaults.set(newValue, forKey: "browserBefore") }
+    }
+
     static var hotkeys: Bool {
         defaults.object(forKey: "hotkeys") as? Bool ?? true
     }

@@ -190,6 +190,27 @@ final class Notices {
         }
     }
 
+    /// **Spatiand's own word to whoever wears the glasses**, for a glance, as a notification has. Pressed, it
+    /// only goes: there is no banner behind it.
+    func tell(_ words: String) {
+        queue.async { [self] in
+            banner = nil
+            shown = words
+            since = Date()
+            sp_notice(words)
+            cardShown = true
+            DispatchQueue.main.async { [self] in glance() }
+        }
+    }
+
+    /// What is on show has its glance: eight seconds, whether or not anything else changes. On the main thread.
+    private func glance() {
+        glanceDue?.cancel()
+        let due = DispatchWorkItem { [weak self] in self?.lookNow() }
+        glanceDue = due
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.2, execute: due)
+    }
+
     /// A notification's words off the card: what waits, if something does, is on it again.
     private func cardCleared() {
         if cardShown { sp_notice(waiting) }
@@ -218,13 +239,7 @@ final class Notices {
             since = Date()
             print("notices: a notification is on show\(room ? ", under the clock" : "")")
             if room { sp_notice(shown); cardShown = true }
-            // Its glance is up in eight seconds, whether or not anything else changes.
-            DispatchQueue.main.async { [self] in
-                glanceDue?.cancel()
-                let due = DispatchWorkItem { [weak self] in self?.lookNow() }
-                glanceDue = due
-                DispatchQueue.main.asyncAfter(deadline: .now() + 8.2, execute: due)
-            }
+            DispatchQueue.main.async { [self] in glance() }
             let words = shown
             DispatchQueue.main.async { [self] in onShown?(words) }
         } else if !shown.isEmpty, Date().timeIntervalSince(since) > 8 {

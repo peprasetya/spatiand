@@ -66,6 +66,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ note: Notification) { giveEverythingBack() }
 
     private func giveEverythingBack() {
+        // (No link starts the room again from here on.)
+        MacLinks.shared.end()
         // **The device first** (`MacHost.stop`; once: a second time, the host is not running): told
         // while all here is still up, it lets go of this Mac's windows at once and says the host is
         // stopping -- a moment, a second at most where it does not answer. The room's going is this
@@ -100,10 +102,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sp_catch_requests()
     }
 
+    /// (Before the rest: a link that macOS started Spatiand for is handed over between the two.)
+    func applicationWillFinishLaunching(_ note: Notification) { MacLinks.shared.listen() }
+
     func applicationDidFinishLaunching(_ note: Notification) {
         // One Spatiand at a time: a second would fight the first for the glasses and the host.
         guard OnlyOne.take() else {
             print("Spatiand is already running; this one stops")
+            // (Not with a link of the owner's in its hands.)
+            if MacLinks.shared.leave({ exit(0) }) { return }
             exit(0)
         }
         handleSignals()
@@ -169,6 +176,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { MacScreens.letGoForLock(); MacScreens.yieldToGlasses() }
         }
         chooseWorld()
+        // The host and the room are up, if they are to be: the link this was started for, and those since.
+        MacLinks.shared.begin()
     }
 
     /// One of the Deck's buttons, pressed and let go: 0 the settings, 1 the launcher.

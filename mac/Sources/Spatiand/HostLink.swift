@@ -17,6 +17,9 @@ final class HostLink {
     var onSaid: (([String: Any]) -> Void)?
     /// The session is gone; `refused` if it never got in.
     var onLeft: ((Bool) -> Void)?
+    /// A link that went to the device is to be opened on this Mac after all: {id, url, app, why}
+    /// (`MacLinks.cameBack`). Never printed whole.
+    var onLink: (([String: Any]) -> Void)?
 
     /// The Rust side, until `stop` lets go of it. Pictures and sound are given from threads of their
     /// own (an encoder holds this link), so it is only ever used under `lock`: one taken before a
@@ -63,6 +66,8 @@ final class HostLink {
                     link.onLeft?((left["refused"] as? Bool) ?? false)
                 } else if let pairing = object["pairing"] as? [String: Any] {
                     link.onPairing?(pairing)
+                } else if let back = object["link"] as? [String: Any] {
+                    link.onLink?(back)
                 }
             }
         }
@@ -96,6 +101,19 @@ final class HostLink {
         guard let data = try? JSONSerialization.data(withJSONObject: message),
               let text = String(data: data, encoding: .utf8) else { return }
         withCore { sp_host_say($0, text) }
+    }
+
+    /// An application here asks for a link to be opened: whether it was sent to the device, where SpatiMesh
+    /// opens it. `app` and `asker` as `MacLinks.inUse` has them. (Why one stays is in the log, without it.)
+    func openLink(_ url: String, app: String, asker: UInt32) -> Bool {
+        (withCore { sp_host_open_link($0, url, app, asker, nil) } ?? 0) == 1
+    }
+
+    /// A link as it may be written down: its scheme and host, no more.
+    static func forLog(_ url: String) -> String {
+        guard let raw = sp_link_for_log(url) else { return "an address" }
+        defer { sp_free_string(raw) }
+        return String(cString: raw)
     }
 
     func video(window: UInt16, keyframe: Bool, capturedMicros: UInt64, _ data: Data) {

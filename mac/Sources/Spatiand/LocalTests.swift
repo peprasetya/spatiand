@@ -130,6 +130,35 @@ enum LocalTests {
         for _ in 0..<10 { taken.sound("made.up", [Float](repeating: 0.25, count: 882), 44_100) }
         check("a tenth of a second at 44.1 kHz is one at 48", abs(handed.count / 2 - 4_800) <= 2 && handed.allSatisfy { $0 == 8191 })
 
+        // --- where a link goes (`MacLinks`): nothing is asked of macOS, nothing opened; the addresses are made up
+        for (used, sent) in [(false, false), (true, false), (true, true)] {
+            check("a link of Spatiand's own opens in SpatiMesh here, whatever a device has (\(used), \(sent))",
+                  MacLinks.places(.pressed(ours: true, used: used, sent: sent)) == [.spatimesh, .browser])
+        }
+        check("one the device has is opened nowhere here", MacLinks.places(.pressed(ours: false, used: true, sent: true)) == [.device])
+        check("one that stays, of an application in use there, opens in the Mac's own browser", MacLinks.places(.pressed(ours: false, used: true, sent: false)) == [.browser, .spatimesh])
+        check("every other opens in SpatiMesh here", MacLinks.places(.pressed(ours: false, used: false, sent: false)) == [.spatimesh, .browser])
+        check("one the device asks to have opened here: the Mac's own browser", MacLinks.places(.asked) == [.browser, .spatimesh])
+        check("one that a device left with: SpatiMesh here", MacLinks.places(.unheard) == [.spatimesh, .browser])
+        check("one that comes as Spatiand ends starts nothing of it", MacLinks.places(.ending) == [.browser])
+        check("an address of the web is one, its scheme in small letters", MacLinks.web("HTTPS://example.com/A?b=C") == "https://example.com/A?b=C" && MacLinks.web("http://example.com") == "http://example.com")
+        check("and nothing else is", ["", "https://", "file:///made/up", "mailto:a@example.com", "example.com", "javascript:0"].allSatisfy { MacLinks.web($0) == nil })
+        func used(_ bundles: [String], windows: Set<String> = [], onScreen: Set<String> = [], launched: Set<String> = []) -> String {
+            MacLinks.inUse(bundles, windows: windows, onScreen: onScreen, launched: launched).map { "\($0.app) \($0.asker)" } ?? "none"
+        }
+        check("an application with a window on the device is in use there", used(["mail"], windows: ["mail", "other"]) == "mail 1")
+        check("also one the device started, with a window or none yet", used(["mail"], windows: ["mail"], launched: ["mail"]) == "mail 3" && used(["mail"], launched: ["mail"]) == "mail 2")
+        check("one on a screen shown there goes by the screen's name", used(["mail"], onScreen: ["mail"], launched: ["mail"]) == MacScreens.bundle + " 3")
+        check("a helper's link is its application's", used(["mail.helper", "mail"], windows: ["mail"]) == "mail 1")
+        check("and one nobody there sees is not in use", used(["mail"], windows: ["other"], onScreen: ["third"]) == "none" && used([], windows: ["mail"]) == "none")
+        func own(_ kept: String?, here: Set<String> = ["kept", "spatiand", "com.apple.Safari"]) -> String? {
+            MacLinks.ownBrowser(kept: kept, isOurs: { $0 == "spatiand" }, isHere: { here.contains($0) })
+        }
+        check("the Mac's own browser is the one before Spatiand", own("kept") == "kept")
+        check("Safari with none kept, one that is gone, or Spatiand itself", own(nil) == "com.apple.Safari" && own("gone") == "com.apple.Safari" && own("spatiand") == "com.apple.Safari")
+        check("and never Spatiand", own("spatiand", here: ["spatiand"]) == nil)
+        check("a link is written without what is in it", HostLink.forLog("https://example.com/made/up?code=SECRET") == "https://example.com")
+
         // --- clipboard
         let board = NSPasteboard.general
         let before = board.string(forType: .string)

@@ -95,9 +95,12 @@ final class MacHost {
     private func onSharedScreen(_ info: MacWindowInfo) -> Bool {
         // (Spatiand's settings are in no picture of a screen.)
         guard info.display == nil, info.pid != Self.me else { return false }
-        let displays = Set(shared.values.compactMap { $0.info.display }.compactMap { MacScreens.current($0) })
+        let displays = sharedScreens()
         guard !displays.isEmpty else { return false }
-        let frame = MacWindows.bounds(info.windowID) ?? info.frame
+        return Self.isOn(displays, MacWindows.bounds(info.windowID) ?? info.frame)
+    }
+    private func sharedScreens() -> Set<CGDirectDisplayID> { Set(shared.values.compactMap { $0.info.display }.compactMap { MacScreens.current($0) }) }
+    private static func isOn(_ displays: Set<CGDirectDisplayID>, _ frame: CGRect) -> Bool {
         var found: CGDirectDisplayID = 0
         var count: UInt32 = 0
         guard CGGetDisplaysWithPoint(CGPoint(x: frame.midX, y: frame.midY), 1, &found, &count) == .success, count > 0 else { return false }
@@ -216,6 +219,8 @@ final class MacHost {
         l.onSaid = { [unowned self] in said($0) }
         l.onLeft = { [unowned self] refused in left(refused) }
         l.onPairing = { [unowned self] in pairingNews($0) }
+        // (Also what this link had still to say as it was stopped: nothing here is asked for it.)
+        l.onLink = { MacLinks.shared.cameBack($0) }
         clipboard.send = { [weak l] in l?.say($0) }
         clipboard.start()
         if ProcessInfo.processInfo.environment["SPATIAND_HOST_TRUST_SELF"] != nil { l.trust(l.fingerprint) }
@@ -1645,6 +1650,34 @@ final class MacHost {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
         }
         reconcile()
+    }
+
+    // MARK: links (`MacLinks`)
+
+    /// One of these applications, the nearest to who asked first, wants a link opened: whether a device has it in
+    /// use, and whether the link has gone there.
+    func linkAsked(_ url: String, by bundles: [String]) -> (used: Bool, sent: Bool) {
+        guard attached, let link, !bundles.isEmpty else { return (false, false) }
+        let windows = Set(shared.values.filter { $0.info.display == nil }.map(\.info.bundle))
+        // Whose windows are on a screen the device is shown.
+        let displays = sharedScreens()
+        let pids: Set<pid_t> = displays.isEmpty ? [] : Set(MacWindows.onScreen().filter { $0.layer == 0 && Self.isOn(displays, $0.frame) }.map(\.pid))
+        let onScreen = Set(pids.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
+        guard let asker = MacLinks.inUse(bundles, windows: windows, onScreen: onScreen, launched: launched) else { return (false, false) }
+        return (true, link.openLink(url, app: asker.app, asker: asker.asker))
+    }
+
+    /// The device is shown an application's windows, as one it had started: the browser that has just opened a
+    /// link for it (`Notices.onOpened` does the same of what a notification opens).
+    func showWindows(of bundle: String) {
+        guard attached else { return }
+        launched.insert(bundle)
+        reconcile()
+    }
+
+    /// A word of this Mac's to whoever uses the device.
+    func tell(_ words: String) {
+        link?.say(["Notice": ["text": "\(Host.current().localizedName ?? "This Mac")\n" + words.replacingOccurrences(of: "\n", with: ". ")]])
     }
 
     /// The windows being asked to close, on the main thread.
