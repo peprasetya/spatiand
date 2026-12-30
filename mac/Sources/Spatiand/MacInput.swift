@@ -177,9 +177,11 @@ enum MacInput {
     }
 
     /// To an application, or with no application named to the system, which gives it to whichever has the keys.
-    static func key(code: UInt16, flags: NSEvent.ModifierFlags, down: Bool, pid: pid_t?) {
+    /// `isRepeat`: a key held down, said again as a keyboard's is.
+    static func key(code: UInt16, flags: NSEvent.ModifierFlags, down: Bool, pid: pid_t?, isRepeat: Bool = false) {
         guard let cg = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down) else { return }
         cg.flags = CGEventFlags(rawValue: UInt64(flags.rawValue) & 0xFFFF_0000)
+        if isRepeat { cg.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         if let pid { cg.postToPid(pid) } else {
             cg.setIntegerValueField(.eventSourceUserData, value: spatiandEventMark)
             cg.post(tap: .cghidEventTap)

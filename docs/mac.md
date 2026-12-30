@@ -642,7 +642,8 @@ timer?" (and 12-08: "could it just check event based?"). macOS is listened to in
 * A copy made while nothing else happens is offered at the next activation, click, Command key or
   focus change, not at once: macOS has no notification for the pasteboard.
 * Genuinely time-based, as before: the scroll glide (60 Hz while gliding), pad momentum (16 ms
-  while moving), `catchUp` (0.1 s while the hand moves), `SettledResize`, the remote window's
+  while moving), `catchUp` (0.1 s while the hand moves), a key held on a device that uses this
+  Mac (`MacHost.repeating`, at the Mac's own key repeat, while it is held), `SettledResize`, the remote window's
   resize debounce, pairing's 120 s, the notification reminder, `yieldToGlasses` (at most 40 tries),
   the 2D viewer's reconnect, and the waits for an application to become active.
 

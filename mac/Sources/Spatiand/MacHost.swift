@@ -459,13 +459,14 @@ final class MacHost {
     }
 
     /// Let go of the mouse buttons and the keys the session has down.
-    private func releaseEverything() { letGo(of: nil) }
+    private func releaseEverything(_ why: String = "the session left") { letGo(of: nil, why) }
 
     /// The same of what went down in one window, as it goes (`SessionHands`); nil is all of it.
-    private func letGo(of window: UInt16?) {
+    private func letGo(of window: UInt16?, _ why: String) {
+        if window == nil || repeating?.window == window { stopRepeating() }
         let up = hands.letGo(of: window)
         guard !up.keys.isEmpty || !up.buttons.isEmpty else { return }
-        print("host: \(window.map { "window \($0) has gone" } ?? "the session left") with \(up.keys.count) key(s) and \(up.buttons.count) mouse button(s) down; let go of")
+        print("host: \(why) with \(up.keys.count) key(s) and \(up.buttons.count) mouse button(s) down; let go of")
         for key in up.keys { MacInput.key(code: key.mac, flags: [], down: false, pid: key.pid) }
         for button in up.buttons { letGo(ofButton: button) }
     }
@@ -649,6 +650,9 @@ final class MacHost {
             }
             microphoneLook()
             if macLocked {
+                // What the session has down is let go of: nothing it says is done from now on, its
+                // releases neither.
+                releaseEverything("this Mac was locked")
                 for a in sounds.values { a.invalidate() }
                 sounds = [:]
                 sayHeld()
@@ -872,7 +876,7 @@ final class MacHost {
         s.capture.invalidate()
         s.encoder?.invalidate()
         shared[s.id] = nil
-        letGo(of: s.id)
+        letGo(of: s.id, "window \(s.id) has gone")
         link?.say(["Closed": ["window": Int(s.id)]])
         if focus == s.id { focus = nil }
     }
@@ -1246,6 +1250,7 @@ final class MacHost {
             }
         case "Focus":
             focus = windowNumber(fields)
+            if focus != repeating?.window { stopRepeating() }
             // The one being used counts for more of the limit.
             rebudget()
             if let id = focus, let s = shared[id] {
@@ -1428,6 +1433,7 @@ final class MacHost {
         guard let (kind, body) = (input as? [String: Any])?.first, let fields = body as? [String: Any],
               let pressed = fields["pressed"] as? Bool, !pressed else { return }
         if kind == "Key", let code = (fields["code"] as? NSNumber)?.uint32Value {
+            if repeating?.key == code { stopRepeating() }
             if let key = hands.released(key: code) { MacInput.key(code: key.mac, flags: [], down: false, pid: key.pid) }
         } else if kind == "Button", let code = (fields["button"] as? NSNumber)?.intValue {
             if hands.released(button: code) { letGo(ofButton: code) }
@@ -1538,19 +1544,53 @@ final class MacHost {
         case "Key":
             guard let code = (fields["code"] as? NSNumber)?.uint32Value, let down = fields["pressed"] as? Bool else { return }
             if down { hands.pressed(key: code, in: s.id) } else { _ = hands.released(key: code) }
+            // (Any key that goes down ends the last one's repeating, and its own release does.)
+            if down || repeating?.key == code { stopRepeating() }
             // The modifiers ride on the keys that follow; they are not keys of their own here.
             if [42, 54, 29, 97, 56, 100, 125, 126, 58].contains(code) { return }
             // (As macOS calls the key on this Mac's keyboard: an ISO one has two the other way about.)
             guard let mac = Self.macKey[code].map(KeyMap.place) else { return }
             // A screen's keys go to whatever has the keys on the Mac, as a keyboard's do.
             let pid: pid_t? = info.display != nil ? nil : info.pid
-            if down { hands.posted(key: code, as: .init(mac: mac, pid: pid)); lookBeside(info) }
+            if down {
+                hands.posted(key: code, as: .init(mac: mac, pid: pid))
+                startRepeating(code, mac: mac, pid: pid, in: s)
+                lookBeside(info)
+            }
             MacInput.key(code: mac, flags: NSEvent.ModifierFlags(rawValue: UInt(flags(for: info.bundle).rawValue)), down: down, pid: pid)
             // A key let go of with a modifier held may have copied.
             if !down, hands.has(29) || hands.has(97) || hands.has(125) || hands.has(126) { PasteboardEvents.poke() }
         default:
             break
         }
+    }
+
+    /// **A key held on the device repeats here**, as its own keyboard's does: macOS repeats the keys of
+    /// a keyboard and not one that is posted, so Backspace held took one letter away. (A Linux host's
+    /// applications repeat by themselves; it tells them how fast.) After this Mac's own delay and at
+    /// its own rate, each marked as a repeat, with the modifiers held then.
+    ///
+    /// **This timer is there while such a key is down and at no other time**: made as the key goes
+    /// down, and gone as it comes up, another goes down, its window or the session's keys go
+    /// elsewhere, the session leaves or this Mac is locked. On the main thread.
+    private var repeating: (key: UInt32, window: UInt16, timer: DispatchSourceTimer)?
+
+    private func startRepeating(_ key: UInt32, mac: UInt16, pid: pid_t?, in s: Shared) {
+        stopRepeating()
+        let bundle = s.info.bundle
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        timer.schedule(deadline: .now() + NSEvent.keyRepeatDelay, repeating: max(NSEvent.keyRepeatInterval, 0.01))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            MacInput.key(code: mac, flags: NSEvent.ModifierFlags(rawValue: UInt(self.flags(for: bundle).rawValue)), down: true, pid: pid, isRepeat: true)
+        }
+        repeating = (key, s.id, timer)
+        timer.resume()
+    }
+
+    private func stopRepeating() {
+        repeating?.timer.cancel()
+        repeating = nil
     }
 
     private var pressedDown: Bool { !hands.buttons.isEmpty }
