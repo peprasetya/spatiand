@@ -100,6 +100,19 @@ enum LocalTests {
         up = hands.letGo(of: nil)
         check("a session that leaves lets go of all of it", up.buttons == [0x111] && up.keys.isEmpty && hands.keys.isEmpty && hands.buttons.isEmpty)
 
+        // --- another tab of a window, to the room and to a device alike (`MacWindows.isTab`); windows
+        // that are not there, so that their places are the ones given
+        func window(_ id: CGWindowID, _ pid: pid_t, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> MacWindowInfo {
+            MacWindowInfo(windowID: id, pid: pid, bundle: "made.up", app: "Made up", title: "", frame: CGRect(x: x, y: y, width: width, height: height))
+        }
+        let front = window(0xFFFF_FF01, 501, 100, 80, 900, 600)
+        func tab(_ found: MacWindowInfo, there: Bool = false) -> Bool { MacWindows.isTab(found, at: found.frame, of: front, stillThere: there) }
+        check("another tab is the window whose place it takes", tab(window(0xFFFF_FF02, 501, 100, 80, 900, 600)))
+        check("also as the row of tabs makes it taller", tab(window(0xFFFF_FF02, 501, 100, 52, 900, 628)))
+        check("not while that one is on the screen", !tab(window(0xFFFF_FF02, 501, 100, 80, 900, 600), there: true))
+        check("nor another program's window, one somewhere else or the same one", !tab(window(0xFFFF_FF02, 502, 100, 80, 900, 600))
+            && !tab(window(0xFFFF_FF02, 501, 130, 110, 900, 600)) && !tab(front))
+
         // --- clipboard
         let board = NSPasteboard.general
         let before = board.string(forType: .string)

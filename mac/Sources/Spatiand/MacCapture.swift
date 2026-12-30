@@ -363,6 +363,19 @@ enum MacWindows {
         return nil
     }
 
+    /// **A tab is not a window.** Each tab of a window is a window of its own to the Mac, of which
+    /// only the one chosen is on the screen: so a new tab, or another tab chosen, is a window
+    /// appearing exactly where one of the same application's has just gone from the screen. That is
+    /// the same window, showing something else -- not a second one beside it. For the room
+    /// (`RoomWindows`) and for what a device is shown (`MacHost`) alike.
+    ///
+    /// Whether `found`, which is `at` this place, is that of `was`; `stillThere` is whether `was` is on
+    /// the screen yet, asked last.
+    static func isTab(_ found: MacWindowInfo, at place: CGRect, of was: MacWindowInfo, stillThere: @autoclosure () -> Bool) -> Bool {
+        was.windowID != found.windowID && was.pid == found.pid && was.display == nil
+            && MacWindowRule.samePlace(bounds(was.windowID) ?? was.frame, place) && !stillThere()
+    }
+
     /// Ask a window to be this size, in points. It may decline: a window has its own limits.
     @discardableResult
     static func resize(_ info: MacWindowInfo, toPoints size: CGSize) -> Bool {

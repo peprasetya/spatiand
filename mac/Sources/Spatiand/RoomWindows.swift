@@ -484,11 +484,8 @@ final class RoomWindows {
                         }
                         continue
                     }
-                    // **A tab is not a window.** Each tab of a window is a window of its own to
-                    // the Mac, of which only the one chosen is on screen: so a new tab, or
-                    // another tab chosen, is a window appearing exactly where one of the same
-                    // application's has just gone from the screen. That is the same window in
-                    // the room, showing something else -- not a second one beside it.
+                    // **A tab is not a window** (`MacWindows.isTab`): it is the same window in the
+                    // room, showing something else -- not a second one beside it.
                     if ProcessInfo.processInfo.environment["SPATIAND_DEBUG_TABS"] != nil {
                         print("tabs: new \(info.app) window \(info.windowID) at \(info.frame)")
                         for (id, entry) in entries where entry.info.pid == info.pid {
@@ -498,8 +495,8 @@ final class RoomWindows {
                     // (Told at once by the application no longer counting the one that went
                     // among its windows; it is a moment longer on the screen's own list.)
                     if let (id, _) = entries.first(where: { _, entry in
-                        guard entry.info.pid == info.pid, same(MacWindows.bounds(entry.info.windowID) ?? entry.info.frame, info.frame) else { return false }
-                        return !all.contains(where: { $0.windowID == entry.info.windowID }) || MacWindows.axWindow(entry.info) == nil
+                        MacWindows.isTab(info, at: info.frame, of: entry.info,
+                                         stillThere: all.contains(where: { $0.windowID == entry.info.windowID }) && MacWindows.axWindow(entry.info) != nil)
                     }) {
                         becomes(id, info)
                         continue
@@ -529,9 +526,9 @@ final class RoomWindows {
                 // not yet gone when it was found: put right now that it has. The window that
                 // was in the room stays where it is and shows the tab; the other goes.
                 for (id, entry) in entries where entry.capture != nil && !all.contains(where: { $0.windowID == entry.info.windowID }) {
-                    let was = MacWindows.bounds(entry.info.windowID) ?? entry.info.frame
                     guard let (other, now) = entries.first(where: { key, e in
-                        key != id && e.info.pid == entry.info.pid && all.contains(where: { $0.windowID == e.info.windowID }) && same(was, MacWindows.bounds(e.info.windowID) ?? e.info.frame)
+                        key != id && e.info.pid == entry.info.pid && all.contains(where: { $0.windowID == e.info.windowID })
+                            && MacWindows.isTab(e.info, at: MacWindows.bounds(e.info.windowID) ?? e.info.frame, of: entry.info, stillThere: false)
                     }) else { continue }
                     let info = now.info
                     now.capture?.onEnded = nil
@@ -603,13 +600,6 @@ final class RoomWindows {
                 if entries.values.contains(where: { $0.missed > 0 }) || !untold.isEmpty { lookAgainLater() }
             }
         }
-    }
-
-    /// Whether two frames are of tabs of one window: the same left edge and width. Not the
-    /// height, nor quite the top -- a window that gains a row of tabs grows by it, up or down,
-    /// and the tab left behind keeps the shape it had until it is next chosen.
-    private func same(_ a: CGRect, _ b: CGRect) -> Bool {
-abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) < 3
     }
 
     // MARK: scrolling

@@ -303,6 +303,12 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   dropped or another that takes over, for as long as this Mac is a host and the window is there
   (`MacHost.greet`): as a Linux host hands every open window to whoever comes. Every device let in
   is one of the owner's, so none is told apart.
+* **A tab is not another window** (`MacWindows.isTab`, one rule for the room and for a device):
+  another tab chosen in Finder, Terminal or TextEdit is the same window on the device, with its
+  number, its place and what is held down in it (`MacHost.tabs`). The Mac may show the one before or
+  after it has put the other away, so a window that goes from the Mac's screen without closing
+  (Command-H, minimised) stays a third of a second longer on the device, and one that opens exactly
+  over another of its program's comes that much later.
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
   forward first: an event addressed to an application in the background is ignored by anything a
   browser's engine draws.

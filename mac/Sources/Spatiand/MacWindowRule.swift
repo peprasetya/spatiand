@@ -105,6 +105,13 @@ enum MacWindowRule {
         return best?.0
     }
 
+    /// Whether two frames are of tabs of one window: the same left edge and width. Not the
+    /// height, nor quite the top -- a window that gains a row of tabs grows by it, up or down,
+    /// and the tab left behind keeps the shape it had until it is next chosen.
+    static func samePlace(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 60 && abs(a.width - b.width) < 3
+    }
+
     /// The cases this is held to: what was on the owner's Mac on 2026-12-29 as a watcher wrote it
     /// down (layer and size), and what the list left out before for a reason.
     static let cases: [(String, Facts, Place)] = {

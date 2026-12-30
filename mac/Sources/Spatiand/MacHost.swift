@@ -421,6 +421,8 @@ final class MacHost {
         passedOver = []
         untold = [:]
         kinds = [:]
+        cameOn = [:]
+        missed = [:]
         listingsFailed = 0
         offered = [:]
         // (Another device's clock.)
@@ -595,6 +597,10 @@ final class MacHost {
     private var asking: Set<pid_t> = []
     private var toldDue = false
     private var againDue = false
+    /// When each window on the screen was first seen there, and since when one the session has is not
+    /// (`tabs`). On the main thread.
+    private var cameOn: [CGWindowID: Date] = [:]
+    private var missed: [CGWindowID: Date] = [:]
     /// Listings that failed one after another (`reconcile`).
     private var listingsFailed = 0
     /// Windows offered to the session and not yet asked for, by the number each was offered
@@ -712,10 +718,10 @@ final class MacHost {
     }
 
     /// Another look in a second, for what one could not settle; one, however often it is asked for.
-    private func lookAgainSoon() {
+    private func lookAgainSoon(after seconds: Double = 1) {
         guard !againDue else { return }
         againDue = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.againDue = false; self?.reconcile() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.againDue = false; self?.reconcile() }
     }
 
     /// Whether this is a window in its own right, where that is known: nil is to be asked (`ask`).
@@ -777,22 +783,25 @@ final class MacHost {
         // back without it.
         let given = Set(listed.map(\.windowID))
         let known = Array(offered.values) + shared.values.map(\.info)
-        let windows = listed + known.filter { $0.display == nil && !given.contains($0.windowID) && left.contains($0.windowID) }
+        let there = listed + known.filter { $0.display == nil && !given.contains($0.windowID) && left.contains($0.windowID) }
         // This Mac's screens with its windows: each a thing that can be shown, and none of
         // them shown until it is asked for.
         let screens = MacScreens.list(excluding: nil)
-        let list = windows + screens
+        let here = Set((there + screens).map(\.windowID))
         // **What was open when the session attached waits to be asked for; what is opened while
         // it is attached is shared at once**, whichever application's it is -- as in the room.
-        let here = Set(list.map(\.windowID))
-        let before = openAtAttach ?? here.union(left)
-        openAtAttach = before
+        openAtAttach = openAtAttach ?? here.union(left)
+        // Another tab chosen is the same window: seen to before anything is taken for new or for gone.
+        var unknown: [MacWindowInfo] = []
+        let (waits, kept) = tabs(there, here: here, unknown: &unknown)
+        let windows = there.filter { !waits.contains($0.windowID) }
+        let list = windows + screens
+        let before = openAtAttach ?? []
         // **What is already open on this Mac is offered**: in the session's list of windows,
         // put away, each to be asked for. Nothing of them is captured or sent until then.
         // **Whenever it is on the screen and not in that list**, not when the session attaches
         // alone: hidden, minimised or on another space, a window goes off the list, and one shown
         // again was never offered again.
-        var unknown: [MacWindowInfo] = []
         for info in windows where !askedFor.contains(info.windowID) {
             // (Nor what is to be shown: what an application the session started has, and what was opened
             // while an earlier session was here.)
@@ -816,7 +825,7 @@ final class MacHost {
             link.say(["OfferedScreen": ["window": Int(id), "title": info.title]])
         }
         // An offered window that has closed is off the list.
-        for (id, info) in offered where !here.contains(info.windowID) {
+        for (id, info) in offered where !here.contains(info.windowID) && !kept.contains(info.windowID) {
             offered[id] = nil
             link.say(["Closed": ["window": Int(id)]])
         }
@@ -830,7 +839,7 @@ final class MacHost {
         ask(unknown)
         untold = untold.filter { here.contains($0.key) }
         kinds = kinds.filter { $0.value || here.contains($0.key) }
-        openedSince.formIntersection(here.union(left))
+        openedSince.formIntersection(here.union(left).union(kept))
         passedOver.formIntersection(here)
         // A screen the session has asked for before its windows: what is on it is seen there
         // (`onSharedScreen`), also where all of them come back at once.
@@ -850,7 +859,7 @@ final class MacHost {
         }
         let byWindow = Dictionary(uniqueKeysWithValues: wanted.map { ($0.windowID, $0) })
         // Gone.
-        for s in shared.values where byWindow[s.info.windowID] == nil { gone(s) }
+        for s in shared.values where byWindow[s.info.windowID] == nil && !kept.contains(s.info.windowID) { gone(s) }
         // New, and retitled.
         for info in wanted {
             if let existing = shared.values.first(where: { $0.info.windowID == info.windowID }) {
@@ -883,6 +892,79 @@ final class MacHost {
         }
         // Each window's share of the limit follows what the windows are now.
         rebudget()
+    }
+
+    /// **A tab is not another window** (`MacWindows.isTab`, the room's own rule): another one chosen in
+    /// Finder, Terminal or TextEdit closed the window on the device and opened one somewhere else, with
+    /// what was held down in it let go of. What takes the place of a window the session has is that
+    /// window from now on (`becomes`), shown or only listed.
+    ///
+    /// The one that goes and the one that comes need not be in one listing. So one that has just come
+    /// where another of its program's still is waits for one more look (`waits`: neither offered nor
+    /// shown yet), as does one its program is asked about; and one that has gone from the screen, and
+    /// not from the Mac, is kept for as long (`kept`). The room asks the program whether it still counts
+    /// the one that went; not here, where nothing may wait for a program.
+    private func tabs(_ there: [MacWindowInfo], here: Set<CGWindowID>, unknown: inout [MacWindowInfo]) -> (waits: Set<CGWindowID>, kept: Set<CGWindowID>) {
+        let now = Date()
+        cameOn = cameOn.filter { here.contains($0.key) }
+        for info in there where cameOn[info.windowID] == nil { cameOn[info.windowID] = now }
+        func had() -> [MacWindowInfo] { (shared.values.map(\.info) + offered.values).filter { $0.display == nil } }
+        var waits: Set<CGWindowID> = [], kept: Set<CGWindowID> = []
+        for info in there {
+            // (Just come on the screen, or its program still asked what it is.)
+            let since = now.timeIntervalSince(cameOn[info.windowID] ?? now)
+            guard since < 3 || untold[info.windowID] != nil else { continue }
+            let isNew = !had().contains { $0.windowID == info.windowID }
+            if let was = had().first(where: { !here.contains($0.windowID) && MacWindows.isTab(info, at: info.frame, of: $0, stillThere: false) }) {
+                // Shown already, taken for a new window while the other was still there: put right now.
+                let shown = { (id: CGWindowID) in self.shared.values.contains { $0.info.windowID == id } }
+                guard isNew || shown(info.windowID) && shown(was.windowID) else { continue }
+                switch kind(of: info) {
+                case true?: becomes(was, info)
+                case false?: break
+                case nil:
+                    unknown.append(info)
+                    waits.insert(info.windowID)
+                    kept.insert(was.windowID)
+                }
+            } else if isNew, since < 0.25, had().contains(where: { MacWindows.isTab(info, at: info.frame, of: $0, stillThere: false) }) {
+                waits.insert(info.windowID)
+                lookAgainSoon(after: 0.3)
+            }
+        }
+        var missing: [CGWindowID: Date] = [:]
+        for was in had() where !here.contains(was.windowID) && !kept.contains(was.windowID) {
+            let first = missed[was.windowID] ?? now
+            missing[was.windowID] = first
+            guard now.timeIntervalSince(first) < 0.25, MacWindows.bounds(was.windowID) != nil else { continue }
+            kept.insert(was.windowID)
+            lookAgainSoon(after: 0.3)
+        }
+        missed = missing
+        return (waits, kept)
+    }
+
+    /// The window the session has as `was` is now this one of the Mac's: under its number, at its place
+    /// on the device, with what is held down in it held.
+    private func becomes(_ was: MacWindowInfo, _ info: MacWindowInfo) {
+        print("host: \(info.app) has another tab in front (\(info.windowID), it was \(was.windowID)); it is the same window")
+        if let own = shared.values.first(where: { $0.info.windowID == info.windowID }) { gone(own) }
+        // What the one was to the session, the other is.
+        if askedFor.remove(was.windowID) != nil { askedFor.insert(info.windowID) }
+        if openedSince.remove(was.windowID) != nil { openedSince.insert(info.windowID) }
+        if onlyAsked.remove(was.windowID) != nil { onlyAsked.insert(info.windowID) }
+        if openAtAttach?.contains(was.windowID) ?? false { openAtAttach?.insert(info.windowID) }
+        if let s = shared.values.first(where: { $0.info.windowID == was.windowID }) {
+            s.capture.invalidate()
+            s.info = info
+            s.capture = MacCapture(info)
+            // (One the room has put away is captured when it is back: `away(_:)`.)
+            if !s.away { capture(s) }
+            link?.say(["Retitled": ["window": Int(s.id), "title": info.title]])
+        } else if let id = offered.first(where: { $0.value.windowID == was.windowID })?.key {
+            offered[id] = info
+            link?.say(["Offered": ["window": Int(id), "title": info.title.isEmpty ? info.app : info.app + " \u{2014} " + info.title]])
+        }
     }
 
     /// The session has this window no longer: it has closed, or is not to be captured.
