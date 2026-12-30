@@ -324,6 +324,12 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   beside it.
 * **The Mac stays awake while a device is attached** -- its screens may sleep (the owner, 2026-12-30) -- and is
   not slowed down as a program out of sight (`MacHost.stayAwake`; `pmset -g assertions` shows it).
+* **While its screens sleep, or it is locked, what the device was shown stays on the device** with the
+  picture it had, and is captured anew when they are awake or it is unlocked (`MacHost.nothingIsCaptured`):
+  macOS has no display to capture by then. A press, a key, a scroll or an application started from the
+  device wakes the screens, as a hand on the Mac's own mouse would (`MacHost.wakeScreens`); pointing alone
+  does not. Written 2026-12-30, **not built or tried on the Mac**: whether macOS ends captures as the
+  screens go to sleep has not been watched.
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
   forward first: an event addressed to an application in the background is ignored by anything a
   browser's engine draws.

@@ -22,6 +22,7 @@ import AppKit
 import CSpatiand
 import ApplicationServices
 import CoreMedia
+import IOKit.pwr_mgt
 import ScreenCaptureKit
 
 final class MacHost {
@@ -137,6 +138,7 @@ final class MacHost {
     private var windowsHeard: Int?
     private var displaysHeard: Int?
     private var soundHeard: Int?
+    private var screensHeard: [NSObjectProtocol] = []
     private var configWatch: FolderWatch?
     private var applicationsWatch: FolderWatch?
     private var lastCatalog = ""
@@ -234,6 +236,16 @@ final class MacHost {
             self.reconcile()
         }
         soundHeard = AudioEvents.shared.subscribe { [weak self] in self?.microphoneLook() }
+        screensAsleep = CGDisplayIsAsleep(CGMainDisplayID()) != 0
+        if screensAsleep { sleeps += 1 }
+        let centre = NSWorkspace.shared.notificationCenter
+        screensHeard = [
+            centre.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.screensAsleep = true
+                self?.sleeps += 1
+            },
+            centre.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.screensWoke(after: 1) },
+        ]
         let (shared, _) = Self.configFolders()
         try? FileManager.default.createDirectory(atPath: shared, withIntermediateDirectories: true)
         configWatch = FolderWatch([shared], latency: 1.0) { [weak self] in self?.configChanged() }
@@ -252,6 +264,8 @@ final class MacHost {
         windowsHeard = nil
         displaysHeard = nil
         soundHeard = nil
+        for heard in screensHeard { NSWorkspace.shared.notificationCenter.removeObserver(heard) }
+        screensHeard = []
         configWatch = nil
         applicationsWatch = nil
     }
@@ -498,6 +512,45 @@ final class MacHost {
         awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "A device is using this Mac\u{2019}s windows")
     }
     private var awake: NSObjectProtocol?
+
+    /// **With the Mac's screens asleep there is no display** (CoreGraphics' list of the active ones is of
+    /// those that are awake): a screen that is shown is in no list, and a capture may end, or not begin,
+    /// for want of one ("Failed to find any displays or windows to capture"). The session's windows stay
+    /// the session's meanwhile, with the picture they had, and are captured anew when the screens are awake
+    /// again: each was closed on the device, and at best listed there after. The same for a capture that
+    /// ends or does not begin while the Mac is locked (`macLocked`).
+    private var screensAsleep = false
+    /// Whether macOS captures nothing now. (Its word that the screens sleep may come after the captures' end.)
+    private var nothingIsCaptured: Bool { macLocked || screensAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+
+    /// They are awake, or taken to be: what waited is seen to. After a moment, as the displays come back
+    /// one after another, and not where they have gone to sleep again meanwhile.
+    private func screensWoke(after seconds: Double) {
+        let sleep = sleeps
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, self.sleeps == sleep, self.screensAsleep else { return }
+            self.screensAsleep = false
+            self.soundFailed = [:]
+            self.captureFailed = [:]
+            self.reconcile()
+        }
+    }
+    /// How many times they have gone to sleep.
+    private var sleeps = 0
+
+    /// **What the session does at this Mac wakes its screens**, as a hand on its own mouse or keys does:
+    /// nobody is there to, and nothing would be seen of it on the device. macOS puts them to sleep again
+    /// after its own time: nothing here keeps them on (`stayAwake`).
+    private func wakeScreens() {
+        guard wokenIn != sleeps else { return }
+        wokenIn = sleeps
+        print("host: the session uses this Mac, whose screens are asleep: they are woken")
+        IOPMAssertionDeclareUserActivity("A device is using this Mac\u{2019}s windows" as CFString, kIOPMUserActiveLocal, &wokenBy)
+        // (Also should macOS say nothing of their waking.)
+        screensWoke(after: 5)
+    }
+    private var wokenIn = -1
+    private var wokenBy = IOPMAssertionID(0)
 
     /// Let go of the mouse buttons and the keys the session has down.
     private func releaseEverything(_ why: String = "the session left") { letGo(of: nil, why) }
@@ -921,7 +974,7 @@ final class MacHost {
             link.say(["OfferedScreen": ["window": Int(id), "title": info.title]])
         }
         // An offered window that has closed is off the list.
-        for (id, info) in offered where !here.contains(info.windowID) && !kept.contains(info.windowID) {
+        for (id, info) in offered where !screensAsleep && !here.contains(info.windowID) && !kept.contains(info.windowID) {
             offered[id] = nil
             link.say(["Closed": ["window": Int(id)]])
         }
@@ -937,7 +990,7 @@ final class MacHost {
         ask(unknown)
         untold = untold.filter { here.contains($0.key) }
         kinds = kinds.filter { $0.value || here.contains($0.key) }
-        openedSince.formIntersection(here.union(left).union(kept))
+        if !screensAsleep { openedSince.formIntersection(here.union(left).union(kept)) }
         passedOver.formIntersection(here)
         // A screen the session has asked for before its windows: what is on it is seen there
         // (`onSharedScreen`), also where all of them come back at once.
@@ -956,8 +1009,8 @@ final class MacHost {
                     && !onSharedScreen($0)
         }
         let byWindow = Dictionary(uniqueKeysWithValues: wanted.map { ($0.windowID, $0) })
-        // Gone.
-        for s in shared.values where byWindow[s.info.windowID] == nil && !kept.contains(s.info.windowID) { gone(s) }
+        // Gone. (Not told from a list made while the screens are asleep: `screensAsleep`.)
+        for s in shared.values where !screensAsleep && byWindow[s.info.windowID] == nil && !kept.contains(s.info.windowID) { gone(s) }
         // New, and retitled.
         for info in wanted {
             if let existing = shared.values.first(where: { $0.info.windowID == info.windowID }) {
@@ -965,7 +1018,8 @@ final class MacHost {
                     existing.info = info
                     link.say(["Retitled": ["window": Int(existing.id), "title": info.title]])
                 }
-                if existing.ended {
+                // (One the room has put away is captured when it is back: `away(_:)`.)
+                if existing.ended, !existing.away, !screensAsleep {
                     print("host: window \(existing.id) (\(info.app)) is still open: captured anew")
                     existing.capture.invalidate()
                     existing.capture = MacCapture(existing.info)
@@ -1086,6 +1140,10 @@ final class MacHost {
         guard shared[s.id] === s else { return }
         let stopped = (s.capture.endedWith as? SCStreamError)?.code == .userStopped
         print("host: the capture of window \(s.id) (\(s.info.app)) has ended\(stopped ? ", stopped at this Mac" : ""): \(s.capture.endedWith.map { "\($0)" } ?? "its window has gone")")
+        if !stopped, nothingIsCaptured {
+            s.ended = true
+            return
+        }
         if stopped || Date().timeIntervalSince(s.begunAnew) < 10 {
             askedFor.remove(s.info.windowID)
             onlyAsked.insert(s.info.windowID)
@@ -1182,6 +1240,10 @@ final class MacHost {
         // (Not where another capture of it has taken this one's place, nor where the session has left
         // meanwhile: the window is still one to show the next.)
         guard s.capture === capture, shared[s.id] === s else { return }
+        if nothingIsCaptured {
+            s.ended = true
+            return
+        }
         gone(s)
         // Not asked for again by itself: a refused capture asked for every tick is a
         // window that blinks on the session's side. Asked for again, it is tried again.
@@ -1388,6 +1450,9 @@ final class MacHost {
             if !name.hasPrefix("Input") || !toldLocked { sayHeld() }
             return
         }
+        // (Pointing alone does not wake them: where the pointer is, is said every frame, moved or not.)
+        if screensAsleep, !macLocked,
+           ["Launch", "Show", "Close", "Menu", "Button", "Key", "Text", "Scroll", "FingerScroll"].contains((fields["input"] as? [String: Any])?.first?.key ?? name) { wakeScreens() }
         switch name {
         case "Hello":
             // **Its display's rate is the rate here**, up to the owner's limit, as on a Linux
