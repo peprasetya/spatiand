@@ -826,7 +826,14 @@ mod tests {
         // How it starts is what is kept.
         let (cut, whole) = (r.render_line(long, 38.4, 1024, white), r.render_line(long, 38.4, 4096, white));
         let start = |image: &TextImage| -> Vec<u8> { image.rgba.chunks_exact(image.width as usize * 4).flat_map(|row| row[..700 * 4].to_vec()).collect() };
-        assert!(whole.width > 1024 && start(&cut).iter().zip(start(&whole)).filter(|(a, b)| a.abs_diff(*b) > 128).count() < 2000);
+        assert!(whole.width > 1024, "the whole line is {} wide", whole.width);
+        // How it starts is what is kept. A face's hinting moves some edges by part of a pixel between a line
+        // that is cut and the same line whole, in one face more than in another (GitHub's machines have
+        // DejaVu alone), so what differs is held against the same line moved by a letter's width, not
+        // against a number that fits one face.
+        let differ = |moved: usize| start(&cut).iter().skip(moved * 4).zip(start(&whole)).filter(|(a, b)| a.abs_diff(*b) > 128).count();
+        let (same, moved) = (differ(0), differ(24));
+        assert!(same * 4 < moved, "{same} values of the first 700 across differ from the whole line's, {moved} from it moved by 24: cut {}x{}, whole {}x{}", cut.width, cut.height, whole.width, whole.height);
     }
 
     #[test]
