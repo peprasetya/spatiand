@@ -11,14 +11,50 @@ waking, kept holding it with its old logins and wrote its old windows
 over the newer ones every half minute. It now lets go for any hold or
 release made after its own.
 ---
- chrome/browser/spatiand/profile_hold.cc | 27 ++++++++++++++++++-------
- 1 file changed, 20 insertions(+), 7 deletions(-)
+ chrome/browser/spatiand/profile_hold.cc | 65 ++++++++++++++++++-------
+ chrome/browser/spatiand/profile_hold.h  |  7 +--
+ 2 files changed, 52 insertions(+), 20 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index 125e9de242..1de711ffde 100644
+index 125e9de242..fae341996d 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
-@@ -1070,10 +1070,18 @@ void ProfileHold::Look(Entry& entry) {
+@@ -290,19 +290,28 @@ double Ms(const HoldRecord& record) {
+   return 0;
+ }
+ 
+-// Whether `record` held or released it after the hold or release numbered `turn` at `ms`. The
+-// turn says it whatever the machines' clocks say (finding 1 of the 2026-12-17 review: the
++// Whether `record` held or released it after the hold (`holding`) or release numbered `turn` at `ms`.
++// The turn says it whatever the machines' clocks say (finding 1 of the 2026-12-17 review: the
+ // machine with the faster clock always won); a record written by a build without turns is placed
+ // by its time.
+-bool After(const HoldRecord& record, double turn, double ms) {
+-  if (record.turn > 0 && turn > 0 && record.turn != turn) {
+-    return record.turn > turn;
++//
++// A take is numbered after everything its machine had seen, and a release has the number of the hold
++// it ends (Release). So two machines with one number did not see each other, and the one that holds
++// it still comes after the one that let go of it, whenever that was.
++bool After(const HoldRecord& record, double turn, double ms, bool holding) {
++  if (record.turn > 0 && turn > 0) {
++    if (record.turn != turn) {
++      return record.turn > turn;
++    }
++    if ((record.state == kHolding) != holding) {
++      return !holding;
++    }
+   }
+   return Ms(record) > ms;
+ }
+ 
+ bool Later(const HoldRecord& a, const HoldRecord& b) {
+-  return After(a, b.turn, Ms(b));
++  return After(a, b.turn, Ms(b), b.state == kHolding);
+ }
+ 
+ }  // namespace
+@@ -1070,10 +1079,23 @@ void ProfileHold::Look(Entry& entry) {
    switch (entry.phase) {
      case Phase::kHeld: {
        if (profile != records_.end()) {
@@ -32,15 +68,31 @@ index 125e9de242..1de711ffde 100644
 -              After(record, entry.turn, entry.since)) {
 +          // One that let go of it for this machine took nothing (its release said it came after
 +          // this hold until Yield() said otherwise, and a machine not updated yet still says so).
-+          if (record.state == kReleased && record.to == machine_) {
++          // Nor did one whose release has this hold's own number: a machine not updated yet that
++          // woke with its hold of before and closed (Release). This hold is numbered after either,
++          // so that its own release is, whatever the clocks say.
++          if (machine != machine_ && record.state == kReleased &&
++              (record.to == machine_ || record.turn == entry.turn)) {
++            entry.turn = std::max(entry.turn, record.turn + 1);
 +            continue;
 +          }
 +          if (machine != machine_ && (record.state == kHolding || record.state == kReleased) &&
-+              Ms(record) > 0 && After(record, entry.turn, entry.since)) {
++              Ms(record) > 0 && After(record, entry.turn, entry.since, /*holding=*/true)) {
              Yield(entry, record);
              return;
            }
-@@ -1224,14 +1232,19 @@ void ProfileHold::Gave(const std::string& id,
+@@ -1198,8 +1220,8 @@ void ProfileHold::Gave(const std::string& id,
+             mine.state = kReleased;
+             mine.to = to;
+             mine.answers = answers;
+-            mine.at = static_cast<double>(NowMs());
+-            mine.turn = self->NextTurn(id);
++            mine.at = std::max(static_cast<double>(NowMs()), entry->since);
++            mine.turn = entry->turn;
+             mine.saved.Set("session", session);
+             mine.saved.Set("cookies", std::move(cookies));
+             self->WriteMine(id, mine);
+@@ -1224,14 +1246,19 @@ void ProfileHold::Gave(const std::string& id,
  
  void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " was taken by " << to.name << " ("
@@ -64,3 +116,43 @@ index 125e9de242..1de711ffde 100644
    WriteMine(entry.id, mine);
    entry.phase = Phase::kIdle;
    entry.cookies->SetHeld(false);
+@@ -1257,8 +1284,12 @@ void ProfileHold::Release(Entry& entry) {
+   mine.machine = machine_;
+   mine.name = machine_name_;
+   mine.state = kReleased;
+-  mine.at = static_cast<double>(NowMs());
+-  mine.turn = NextTurn(entry.id);
++  mine.at = std::max(static_cast<double>(NowMs()), entry.since);
++  // The turn of the hold that ends, not one after all that is known here: a machine that slept, or
++  // was cut off, while another took the profile does not know of that, and its release, numbered
++  // next, had the taker's own number and a later time. The taker took it for a take of its own,
++  // closed the windows in use there and let its logins go.
++  mine.turn = entry.turn;
+   LOG(WARNING) << "SpatiMesh: profile " << entry.id << " released: its last window closed";
+   if (entry.session.empty()) {
+     WriteMine(entry.id, mine);
+diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
+index 90ddbd8faf..8cb04e53ab 100644
+--- a/chrome/browser/spatiand/profile_hold.h
++++ b/chrome/browser/spatiand/profile_hold.h
+@@ -61,8 +61,9 @@ struct HoldRecord {
+   std::string answers;
+   double at = 0;
+   // The order of holds and releases: one more than the highest this machine had seen when it
+-  // held or released it (and, asking, the highest it had seen), so that which came last does not
+-  // rest on the machines' clocks agreeing. 0 in a record written before it was kept.
++  // took it; a release has the turn of the hold it ends (and, asking, the highest it had seen), so
++  // that which came last does not rest on the machines' clocks agreeing. 0 in a record written
++  // before it was kept; one more than its hold's in a release by a build before 2026-12-31.
+   double turn = 0;
+   base::DictValue saved;
+ };
+@@ -162,7 +163,7 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+   bool Alive(const std::string& id, const HoldRecord& record) const;
+   // Notes, on this machine's clock, when each other machine's heartbeat was seen to change.
+   void NoteBeats();
+-  // The turn a hold or a release made now is given.
++  // The turn a hold taken now is given.
+   double NextTurn(const std::string& id) const;
+   // Whether this machine's logins of it are the newest: no other machine held or released it
+   // after this one last did.

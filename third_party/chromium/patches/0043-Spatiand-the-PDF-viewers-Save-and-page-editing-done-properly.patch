@@ -96,7 +96,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  chrome/browser/BUILD.gn                       |   4 +-
  .../api/pdf_viewer_private/BUILD.gn           |   4 +-
  .../pdf_viewer_private_api.h                  |  55 +++-
- .../spatiand_save_to_source.cc                | 296 +++++++++++++++---
+ .../spatiand_save_to_source.cc                | 300 +++++++++++++++---
  chrome/browser/file_system_access/BUILD.gn    |  15 +
  ...e_file_system_access_permission_context.cc |  22 ++
  .../spatiand_pdf_save_as.cc                   | 118 +++++++
@@ -118,7 +118,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  chrome/browser/spatiand/BUILD.gn              |  46 +++
  chrome/browser/spatiand/place.cc              |   2 +-
  chrome/browser/spatiand/resources/BUILD.gn    |  11 +
- .../spatiand/resources/spatiand_strings.grd   | 279 +++++++++++++++++
+ .../spatiand/resources/spatiand_strings.grd   | 279 ++++++++++++++++
  chrome/browser/ui/BUILD.gn                    |   6 +
  .../ui/browser_web_contents_delegate/BUILD.gn |   6 +
  .../browser_web_contents_delegate.cc          |   2 +-
@@ -136,7 +136,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  tools/gritsettings/resource_ids.spec          |   6 +
  .../histograms/metadata/extensions/enums.xml  |   6 +-
  .../definitions/pdf_viewer_private.d.ts       |   5 +-
- 43 files changed, 1252 insertions(+), 173 deletions(-)
+ 43 files changed, 1256 insertions(+), 173 deletions(-)
  create mode 100644 chrome/browser/file_system_access/spatiand_pdf_save_as.cc
  create mode 100644 chrome/browser/file_system_access/spatiand_pdf_save_as.h
  create mode 100644 chrome/browser/spatiand/BUILD.gn
@@ -285,7 +285,7 @@ index 2121a3b32d..c62e46e64e 100644
    PdfViewerPrivateSpatiandTellHostFunction();
    PdfViewerPrivateSpatiandTellHostFunction(
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
-index 59b586beb9..29c1ff07b1 100644
+index 59b586beb9..e5038c5341 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
 @@ -3,7 +3,8 @@
@@ -535,7 +535,7 @@ index 59b586beb9..29c1ff07b1 100644
    if (error.empty() && !base::ReplaceFile(temp, target, nullptr)) {
      error = "failed";
    }
-@@ -125,19 +254,65 @@ std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
+@@ -125,19 +254,69 @@ std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
      base::DeleteFile(temp);
      return error;
    }
@@ -559,7 +559,8 @@ index 59b586beb9..29c1ff07b1 100644
 +// since this viewer last did (`saved`: its time and size then), or since it was
 +// opened (`opened`: the same, the time in whole seconds as the file's loader
 +// says it); neither given, whatever it is. Returns why not, or nothing when
-+// done.
++// done; and the file's time and size as this left it, where it may have
++// written in it.
 +// static
 +PdfViewerPrivateSaveToSourceFunction::Written
 +PdfViewerPrivateSaveToSourceFunction::WriteOver(
@@ -590,13 +591,16 @@ index 59b586beb9..29c1ff07b1 100644
 +  if (access(target.value().c_str(), W_OK) != 0) {
 +    return no(errno == ENOENT ? "notFound" : "readOnly");
 +  }
-+  const std::string error = WrittenInPlace(target, info)
-+                                ? WriteInPlace(target, data)
-+                                : ReplaceWhole(target, info, data);
-+  if (!error.empty() || !base::GetFileInfo(target, &now)) {
++  const bool in_place = WrittenInPlace(target, info);
++  const std::string error = in_place ? WriteInPlace(target, data)
++                                     : ReplaceWhole(target, info, data);
++  // A failed write in place leaves the file another time (its length taken
++  // back at the least), which is this viewer's own doing: said, or the next
++  // Save would take it for another program's.
++  if ((!error.empty() && !in_place) || !base::GetFileInfo(target, &now)) {
 +    return no(error);
 +  }
-+  return Written(std::string(), {now.last_modified, now.size});
++  return Written(error, {now.last_modified, now.size});
 +#else
 +  return no("notAFile");
 +#endif
@@ -605,7 +609,7 @@ index 59b586beb9..29c1ff07b1 100644
  PdfViewerPrivateSaveToSourceFunction::PdfViewerPrivateSaveToSourceFunction() =
      default;
  
-@@ -154,28 +329,67 @@ ExtensionFunction::ResponseAction PdfViewerPrivateSaveToSourceFunction::Run() {
+@@ -154,28 +333,67 @@ ExtensionFunction::ResponseAction PdfViewerPrivateSaveToSourceFunction::Run() {
      return RespondNow(Error("Failed to get StreamContainer"));
    }
    // Only a PDF opened full page from a local file has a file of its own.
@@ -654,7 +658,7 @@ index 59b586beb9..29c1ff07b1 100644
 +void PdfViewerPrivateSaveToSourceFunction::OnWritten(
 +    base::WeakPtr<StreamContainer> stream,
 +    Written written) {
-+  if (stream && written.first.empty()) {
++  if (stream && (written.first.empty() || !written.second.first.is_null())) {
 +    stream->set_spatiand_saved_file(written.second);
 +  }
 +  Respond(WithArguments(written.first));

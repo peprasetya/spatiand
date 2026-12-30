@@ -15,10 +15,10 @@ crashed or slept still made the holder close everything, for nobody.
  2 files changed, 19 insertions(+), 7 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index 1de711ffde..f8dccf17ff 100644
+index fae341996d..1cbfbd1438 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
-@@ -421,23 +421,28 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
+@@ -430,23 +430,28 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
    return u"another machine";
  }
  
@@ -51,7 +51,7 @@ index 1de711ffde..f8dccf17ff 100644
  }
  
  void ProfileHold::NoteBeats() {
-@@ -1086,10 +1091,13 @@ void ProfileHold::Look(Entry& entry) {
+@@ -1100,10 +1105,13 @@ void ProfileHold::Look(Entry& entry) {
              return;
            }
          }
@@ -68,10 +68,10 @@ index 1de711ffde..f8dccf17ff 100644
              return;
            }
 diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
-index 90ddbd8faf..ea972e94c8 100644
+index 8cb04e53ab..a5a81eb75d 100644
 --- a/chrome/browser/spatiand/profile_hold.h
 +++ b/chrome/browser/spatiand/profile_hold.h
-@@ -159,7 +159,11 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -160,7 +160,11 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
    // The other machine that holds it and is alive, if one does.
    const HoldRecord* LiveHolder(const std::string& id) const;
    // Whether another machine's record of `id` has a heartbeat that is still going.
@@ -83,4 +83,4 @@ index 90ddbd8faf..ea972e94c8 100644
 +             base::TimeDelta stale = base::TimeDelta()) const;
    // Notes, on this machine's clock, when each other machine's heartbeat was seen to change.
    void NoteBeats();
-   // The turn a hold or a release made now is given.
+   // The turn a hold taken now is given.

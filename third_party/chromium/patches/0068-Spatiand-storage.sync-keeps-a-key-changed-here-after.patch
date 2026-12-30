@@ -17,12 +17,12 @@ as patch 0061 has it for profiles, bookmarks and extensions, and a
 missing key is written there again. A SpatiMesh from before reads such a
 file as a key with no value, and removes the key as it did.
 ---
- chrome/browser/spatiand/storage_sync.cc | 63 ++++++++++++++++++++-----
- chrome/browser/spatiand/storage_sync.h  | 14 +++++-
- 2 files changed, 62 insertions(+), 15 deletions(-)
+ chrome/browser/spatiand/storage_sync.cc | 72 ++++++++++++++++++++-----
+ chrome/browser/spatiand/storage_sync.h  | 14 ++++-
+ 2 files changed, 71 insertions(+), 15 deletions(-)
 
 diff --git a/chrome/browser/spatiand/storage_sync.cc b/chrome/browser/spatiand/storage_sync.cc
-index c9678ec408..e52b1665ed 100644
+index c9678ec408..129020e9c0 100644
 --- a/chrome/browser/spatiand/storage_sync.cc
 +++ b/chrome/browser/spatiand/storage_sync.cc
 @@ -68,12 +68,16 @@ StorageSync::Folders ReadFolders(const base::FilePath& dir, std::map<std::string
@@ -42,13 +42,22 @@ index c9678ec408..e52b1665ed 100644
        }
      }
      folders[id] = std::move(read);
-@@ -101,6 +105,15 @@ std::map<std::string, std::set<std::string>> ReadKnown(const base::FilePath& fil
+@@ -101,6 +105,24 @@ std::map<std::string, std::set<std::string>> ReadKnown(const base::FilePath& fil
    return known;
  }
  
 +// A key removed keeps its file, which says so: the other machines remove it for that word, and never
 +// for a file that is merely missing (as patch 0061 has it for bookmarks, profiles and extensions).
++// One that says so already is left: the key goes here because another machine removed it, and that
++// word dated again would win over a value set there since.
 +void MarkRemoved(const base::FilePath& file, std::string key) {
++  if (std::optional<base::Value> old = ReadJson(file); old && old->is_dict()) {
++    const std::string* its = old->GetDict().FindString("key");
++    if (its && *its == key && old->GetDict().contains("removed") &&
++        !old->GetDict().contains("value")) {
++      return;
++    }
++  }
 +  base::DictValue item;
 +  item.Set("key", std::move(key));
 +  item.Set("removed", static_cast<double>(NowMs()));
@@ -58,7 +67,7 @@ index c9678ec408..e52b1665ed 100644
  void WriteItem(const base::FilePath& file, std::string key, base::Value value) {
    base::DictValue item;
    item.Set("key", std::move(key));
-@@ -159,10 +172,10 @@ void StorageSync::Poll() {
+@@ -159,10 +181,10 @@ void StorageSync::Poll() {
    reading_ = true;
    files_->PostTaskAndReplyWithResult(
        FROM_HERE, base::BindOnce(&ReadFolders, dir_, seen_, first_),
@@ -71,7 +80,7 @@ index c9678ec408..e52b1665ed 100644
    reading_ = false;
    extensions::ExtensionRegistry* registry = extensions::ExtensionRegistry::Get(profile_);
    StorageFrontend* frontend = StorageFrontend::Get(profile_);
-@@ -189,23 +202,43 @@ void StorageSync::OnRead(Folders folders) {
+@@ -189,23 +211,43 @@ void StorageSync::OnRead(Folders folders) {
      frontend->GetValues(
          base::WrapRefCounted(extension), StorageAreaNamespace::kSync, std::nullopt,
          base::BindOnce(
@@ -120,7 +129,7 @@ index c9678ec408..e52b1665ed 100644
    base::DictValue to_set;
    for (const auto [key, value] : remote) {
      const base::Value* here = local.Find(key);
-@@ -215,14 +248,15 @@ void StorageSync::Merge(const std::string& extension_id, base::DictValue remote,
+@@ -215,14 +257,15 @@ void StorageSync::Merge(const std::string& extension_id, base::DictValue remote,
    }
    std::vector<std::string> to_remove;
    for (const auto [key, value] : local) {
@@ -141,7 +150,7 @@ index c9678ec408..e52b1665ed 100644
        files_->PostTask(FROM_HERE, base::BindOnce(&WriteItem, dir_.Append(extension_id).Append(FileName(key)),
                                                   key, value.Clone()));
        known.insert(key);
-@@ -253,14 +287,17 @@ void StorageSync::Changed(const std::string& extension_id, const base::Value& ch
+@@ -253,14 +296,17 @@ void StorageSync::Changed(const std::string& extension_id, const base::Value& ch
    }
    const base::FilePath folder = dir_.Append(extension_id);
    std::set<std::string>& known = known_[extension_id];

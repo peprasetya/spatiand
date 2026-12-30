@@ -35,7 +35,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 12 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
-index 29c1ff07b1..c49aa6f185 100644
+index e5038c5341..1e1f49cf2d 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
 @@ -123,7 +123,18 @@ bool WrittenInPlace(const base::FilePath& target, const struct stat& info) {

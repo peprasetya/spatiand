@@ -8,12 +8,12 @@ lock), and read from there before the record's copy, so a rename on
 another machine, which writes the whole record, no longer takes away a
 lock set meanwhile. The record keeps a copy for older builds.
 ---
- chrome/browser/spatiand/profiles_sync.cc | 226 ++++++++++++++++++++---
+ chrome/browser/spatiand/profiles_sync.cc | 262 +++++++++++++++++++----
  chrome/browser/spatiand/profiles_sync.h  |  13 ++
- 2 files changed, 216 insertions(+), 23 deletions(-)
+ 2 files changed, 239 insertions(+), 36 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index 2f92f84d01..91e5a4c54b 100644
+index 2f92f84d01..5873dbadb8 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
 @@ -73,10 +73,46 @@ base::FilePath RecordFile(const std::string& id) {
@@ -63,7 +63,25 @@ index 2f92f84d01..91e5a4c54b 100644
  base::FilePath KnownFile() {
    return LocalDir().Append("profiles-known.json");
  }
-@@ -102,8 +138,17 @@ ProfilesSync::List ReadList() {
+@@ -90,6 +126,17 @@ SkColor ColourOf(const base::DictValue& file) {
+   return SkColorSetRGB((*colour)[0].GetInt(), (*colour)[1].GetInt(), (*colour)[2].GetInt());
+ }
+ 
++// Not where none is known (a record this browser made up from the little it knows): left as it is.
++void SetColour(base::DictValue& dict, SkColor colour) {
++  if (colour == SK_ColorTRANSPARENT) {
++    return;
++  }
++  dict.Set("colour", base::ListValue()
++                         .Append(static_cast<int>(SkColorGetR(colour)))
++                         .Append(static_cast<int>(SkColorGetG(colour)))
++                         .Append(static_cast<int>(SkColorGetB(colour))));
++}
++
+ ProfilesSync::List ReadList() {
+   ProfilesSync::List list;
+   std::map<std::string, ProfileRecord>& records = list.records;
+@@ -102,8 +149,17 @@ ProfilesSync::List ReadList() {
      }
      std::optional<base::Value> file = ReadJson(folder.Append("profile.json"));
      if (!file || !file->is_dict()) {
@@ -82,7 +100,7 @@ index 2f92f84d01..91e5a4c54b 100644
        continue;
      }
      const base::DictValue& dict = file->GetDict();
-@@ -120,21 +165,35 @@ ProfilesSync::List ReadList() {
+@@ -120,21 +176,35 @@ ProfilesSync::List ReadList() {
      record.colour = ColourOf(dict);
      record.created = dict.FindDouble("created").value_or(0);
      record.position = dict.FindInt("position");
@@ -126,7 +144,7 @@ index 2f92f84d01..91e5a4c54b 100644
  std::map<std::string, std::string> ReadStringMap(const base::FilePath& file) {
    std::map<std::string, std::string> map;
    if (std::optional<base::Value> value = ReadJson(file); value && value->is_dict()) {
-@@ -168,6 +227,14 @@ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
+@@ -168,12 +238,17 @@ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
      dict = std::move(*old).TakeDict();
    } else {
      dict.Set("created", record.created);
@@ -140,8 +158,15 @@ index 2f92f84d01..91e5a4c54b 100644
 +    }
    }
    dict.Set("name", record.name);
-   dict.Set("colour", base::ListValue()
-@@ -183,18 +250,20 @@ void UpdateLockFile(const std::string& id,
+-  dict.Set("colour", base::ListValue()
+-                         .Append(static_cast<int>(SkColorGetR(record.colour)))
+-                         .Append(static_cast<int>(SkColorGetG(record.colour)))
+-                         .Append(static_cast<int>(SkColorGetB(record.colour))));
++  SetColour(dict, record.colour);
+   WriteJson(RecordFile(id), base::Value(std::move(dict)));
+ }
+ 
+@@ -183,44 +258,43 @@ void UpdateLockFile(const std::string& id,
                      const std::string& salt,
                      const std::string& hash) {
    std::optional<base::Value> old = ReadJson(RecordFile(id));
@@ -167,7 +192,24 @@ index 2f92f84d01..91e5a4c54b 100644
    }
    WriteJson(RecordFile(id), base::Value(std::move(dict)));
  }
-@@ -216,11 +285,11 @@ void RestoreRecordFile(const std::string& id, const ProfileRecord& record) {
+ 
+-// A profile this machine had in the list and the list has lost, written back as it was read last
+-// (with its lock and its place), unless something has been written there since.
++// A profile this machine had in the list and the list has lost while this browser ran, written back
++// as it was read last (with its lock and its place), unless something has been written there since.
+ void RestoreRecordFile(const std::string& id, const ProfileRecord& record) {
+   if (base::PathExists(RecordFile(id))) {
+     return;
+   }
+   base::DictValue dict;
+   dict.Set("name", record.name);
+-  dict.Set("colour", base::ListValue()
+-                         .Append(static_cast<int>(SkColorGetR(record.colour)))
+-                         .Append(static_cast<int>(SkColorGetG(record.colour)))
+-                         .Append(static_cast<int>(SkColorGetB(record.colour))));
++  SetColour(dict, record.colour);
+   dict.Set("created", record.created);
+   if (record.position) {
      dict.Set("position", *record.position);
    }
    if (!record.lock_kind.empty()) {
@@ -184,7 +226,7 @@ index 2f92f84d01..91e5a4c54b 100644
    }
    WriteJson(RecordFile(id), base::Value(std::move(dict)));
  }
-@@ -258,6 +327,17 @@ void WriteFirstRecord(const std::string& name, SkColor colour) {
+@@ -258,6 +332,19 @@ void WriteFirstRecord(const std::string& name, SkColor colour) {
    WriteJsonAsIfLongAgo(RecordFile(kFirstId), base::Value(std::move(dict)));
  }
  
@@ -194,7 +236,9 @@ index 2f92f84d01..91e5a4c54b 100644
 +  base::DictValue dict;
 +  dict.Set("name", record.name);
 +  if (!record.lock_kind.empty()) {
-+    dict.Set("lock", LockDict(record.lock_kind, record.lock_salt, record.lock_hash));
++    base::DictValue lock = LockDict(record.lock_kind, record.lock_salt, record.lock_hash);
++    WriteJsonAsIfLongAgo(LockFile(id), base::Value(lock.Clone()));
++    dict.Set("lock", std::move(lock));
 +  }
 +  WriteJsonAsIfLongAgo(RecordFile(id), base::Value(std::move(dict)));
 +}
@@ -202,7 +246,7 @@ index 2f92f84d01..91e5a4c54b 100644
  }  // namespace
  
  ProfileRecord::ProfileRecord() = default;
-@@ -302,6 +382,7 @@ ProfilesSync::ProfilesSync()
+@@ -302,6 +389,7 @@ ProfilesSync::ProfilesSync()
      base::ScopedAllowBlockingForTesting allowed;
      dirs_ = ReadStringMap(DirsFile());
      known_ = ReadStringSet(KnownFile());
@@ -210,7 +254,7 @@ index 2f92f84d01..91e5a4c54b 100644
      OnRead(changes_, ReadList());
    }
    ForgetLockedAsLastUsed();
-@@ -420,7 +501,8 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -420,7 +508,8 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
    ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
    base::AutoReset<bool> applying(&applying_, true);
  
@@ -220,7 +264,7 @@ index 2f92f84d01..91e5a4c54b 100644
      // Nothing shared yet: the first profile, which every machine makes for itself.
      ProfileAttributesEntry* entry =
          storage.GetProfileAttributesWithPath(PathOf(kFirstId));
-@@ -435,6 +517,7 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -435,6 +524,7 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
  
    bool known_changed = false;
    for (const auto& [id, record] : records) {
@@ -228,7 +272,7 @@ index 2f92f84d01..91e5a4c54b 100644
      const auto old = records_.find(id);
      Apply(id, record, old == records_.end() || !(old->second == record));
      known_changed |= known_.insert(id).second;
-@@ -463,8 +546,38 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -463,8 +553,38 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
    for (ProfileAttributesEntry* entry : storage.GetAllProfilesAttributes()) {
      const base::FilePath path = entry->GetPath();
      const std::string id = IdOf(path);
@@ -269,20 +313,29 @@ index 2f92f84d01..91e5a4c54b 100644
        continue;
      }
      if (const auto it = before.find(id); it != before.end()) {
-@@ -483,11 +596,34 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
-       const std::array<uint8_t, 3>& colour = kColours[records_.size() % kColours.size()];
-       record.colour = SkColorSetRGB(colour[0], colour[1], colour[2]);
-       record.created = static_cast<double>(NowMs());
+@@ -480,14 +600,40 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+     {
+       ProfileRecord record;
+       record.name = base::UTF16ToUTF8(entry->GetLocalProfileName());
+-      const std::array<uint8_t, 3>& colour = kColours[records_.size() % kColours.size()];
+-      record.colour = SkColorSetRGB(colour[0], colour[1], colour[2]);
+-      record.created = static_cast<double>(NowMs());
 -      WriteRecord(id, record);
 +      KeepLock(id, list, record);
-+      if (record.lock_hash.empty()) {
-+        WriteRecord(id, record);
++      if (known_.contains(id) || !record.lock_hash.empty()) {
++        // In the list when this browser last ran (or it had a lock then), and missing as it starts:
++        // what is known of it here, its lock with it, may be older than what every other machine
++        // has -- dated now it was put over a PIN, a name and a colour changed there since.
++        LOG(WARNING) << "SpatiMesh: the profile " << id << " is missing from the shared folder as "
++                     << "this browser starts; written there, older than any"
++                     << (record.lock_hash.empty() ? "" : ", with its lock");
++        guessed_.insert(id);
++        files_->PostTask(FROM_HERE, base::BindOnce(&WriteGuessedRecord, id, record));
 +      } else {
-+        // Missing as this browser started, and it had a lock when it was last here: written there
-+        // again with it.
-+        LOG(WARNING) << "SpatiMesh: the profile " << id
-+                     << " is missing from the shared folder; written there again, with its lock";
-+        files_->PostTask(FROM_HERE, base::BindOnce(&RestoreRecordFile, id, record));
++        const std::array<uint8_t, 3>& colour = kColours[records_.size() % kColours.size()];
++        record.colour = SkColorSetRGB(colour[0], colour[1], colour[2]);
++        record.created = static_cast<double>(NowMs());
++        WriteRecord(id, record);
 +      }
        records_.emplace(id, record);
        known_changed |= known_.insert(id).second;
@@ -305,7 +358,7 @@ index 2f92f84d01..91e5a4c54b 100644
  
    if (known_changed) {
      base::ListValue known;
-@@ -502,6 +638,49 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -502,6 +648,49 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
    }
  }
  
@@ -355,7 +408,7 @@ index 2f92f84d01..91e5a4c54b 100644
  void ProfilesSync::Apply(const std::string& id, const ProfileRecord& record, bool changed) {
    ProfileManager* manager = g_browser_process->profile_manager();
    ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
-@@ -789,6 +968,7 @@ void ProfilesSync::LockChanged(const std::string& id,
+@@ -789,6 +978,7 @@ void ProfilesSync::LockChanged(const std::string& id,
      it->second.lock_kind = kind;
      it->second.lock_salt = salt;
      it->second.lock_hash = hash;

@@ -32,14 +32,14 @@ it was working are not worked again.
  .../extension_dev_tools_infobar_delegate.cc   |  13 +
  .../extension_dev_tools_infobar_delegate.h    |   1 +
  chrome/browser/spatiand/main_parts.cc         |   2 +
- chrome/browser/spatiand/page.cc               | 767 ++++++++++++++++++
+ chrome/browser/spatiand/page.cc               | 850 ++++++++++++++++++
  chrome/browser/spatiand/page.h                |  28 +
  .../spatiand/spatiand-xr-v1.xml               | 133 ++-
  ui/ozone/platform/wayland/host/spatiand_xr.cc |  16 +-
  ui/ozone/platform/wayland/host/spatiand_xr.h  |   6 +-
  ui/platform_window/platform_window.cc         |  17 +
  ui/platform_window/platform_window.h          |  12 +
- 12 files changed, 997 insertions(+), 8 deletions(-)
+ 12 files changed, 1080 insertions(+), 8 deletions(-)
  create mode 100644 chrome/browser/spatiand/page.cc
  create mode 100644 chrome/browser/spatiand/page.h
 
@@ -140,10 +140,10 @@ index 097e4c1294..d5a1c70faf 100644
  }
 diff --git a/chrome/browser/spatiand/page.cc b/chrome/browser/spatiand/page.cc
 new file mode 100644
-index 0000000000..5d6cdc227e
+index 0000000000..9a7b51214b
 --- /dev/null
 +++ b/chrome/browser/spatiand/page.cc
-@@ -0,0 +1,767 @@
+@@ -0,0 +1,850 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -174,6 +174,7 @@ index 0000000000..5d6cdc227e
 +#include "base/memory/weak_ptr.h"
 +#include "base/no_destructor.h"
 +#include "base/posix/eintr_wrapper.h"
++#include "base/strings/string_number_conversions.h"
 +#include "base/strings/string_util.h"
 +#include "base/strings/string_view_util.h"
 +#include "base/strings/utf_string_conversions.h"
@@ -306,6 +307,104 @@ index 0000000000..5d6cdc227e
 +// card's three-digit code) only where it is the whole of a value, as it would be found in any text.
 +constexpr size_t kFoundWithin = 6;
 +
++// In an address, a code of this many characters and up is looked for too, where it is the whole of a
++// part of it.
++constexpr size_t kFoundInAddress = 3;
++
++// Texts are looked at with their percent-encoding undone this many times over.
++constexpr int kMostUndone = 3;
++
++// So many secrets in the addresses of one text are a page's play: none of that text is passed on.
++constexpr int kMostCut = 50;
++
++// A text with its percent-encoding undone, and where in the whole text each byte of it began (one
++// more than it has bytes: the last is the end).
++struct Undone {
++  std::string text;
++  std::vector<size_t> at;
++};
++
++// `from` undone once more; `plus`: a plus is a space, as a form writes one.
++Undone Undo(const Undone& from, bool plus) {
++  Undone out;
++  const std::string& text = from.text;
++  for (size_t i = 0; i < text.size();) {
++    out.at.push_back(from.at[i]);
++    uint8_t byte = 0;
++    if (text[i] == '%' && i + 2 < text.size() &&
++        base::HexStringToSpan(std::string_view(text).substr(i + 1, 2),
++                              base::span_from_ref(byte))) {
++      out.text.push_back(static_cast<char>(byte));
++      i += 3;
++    } else {
++      out.text.push_back(plus && text[i] == '+' ? ' ' : text[i]);
++      ++i;
++    }
++  }
++  out.at.push_back(from.at[text.size()]);
++  return out;
++}
++
++// Takes out of `text` a secret that stands in an address in it, however the address spells it: each
++// page, its URL and a form encode a different few of its characters, so it is the text undone that
++// is looked at, never one spelling more. The address is cut from there to its end. A short secret is
++// found only as the whole of a part of an address (`?cvc=123&`). One at a time; whether there was
++// one.
++bool CutOneOut(std::string& text, const std::vector<std::string>& secrets) {
++  const bool address = text.find("://") != std::string::npos;
++  if (!address && text.find('%') == std::string::npos && text.find('+') == std::string::npos) {
++    return false;
++  }
++  constexpr std::string_view kBefore = "=&?/#;";
++  constexpr std::string_view kAfter = "&/#; \t\r\n\"'<>)";
++  for (const bool plus : {true, false}) {
++    Undone now{text, {}};
++    for (size_t i = 0; i <= text.size(); ++i) {
++      now.at.push_back(i);
++    }
++    for (int times = 0;; ++times) {
++      for (const std::string& secret : secrets) {
++        const bool is_short = secret.size() < kFoundWithin;
++        if (secret.empty() || (is_short && (!address || secret.size() < kFoundInAddress))) {
++          continue;
++        }
++        for (size_t found = now.text.find(secret); found != std::string::npos;
++             found = now.text.find(secret, found + 1)) {
++          const size_t begin = now.at[found];
++          const size_t end = now.at[found + secret.size()];
++          if (is_short && ((begin > 0 && !kBefore.contains(text[begin - 1])) ||
++                           (end < text.size() && !kAfter.contains(text[end])))) {
++            continue;
++          }
++          text.erase(begin, std::min(text.find_first_of(" \t\r\n\"'<>`", end), text.size()) - begin);
++          return true;
++        }
++      }
++      if (times == kMostUndone) {
++        break;
++      }
++      Undone next = Undo(now, plus && times == 0);
++      if (next.text == now.text) {
++        break;
++      }
++      now = std::move(next);
++    }
++  }
++  return false;
++}
++
++// All of them; and all of the text, where there is no end of them.
++bool CutOutOfAddress(std::string& text, const std::vector<std::string>& secrets) {
++  bool any = false;
++  for (int cut = 0; !secrets.empty() && CutOneOut(text, secrets); ++cut) {
++    any = true;
++    if (cut == kMostCut) {
++      text.clear();
++    }
++  }
++  return any;
++}
++
 +// `value` with every secret taken out of its strings, all the way down.
 +void Scrub(base::Value& value, const std::vector<std::string>& secrets) {
 +  if (value.is_string()) {
@@ -323,6 +422,7 @@ index 0000000000..5d6cdc227e
 +        changed = true;
 +      }
 +    }
++    changed |= CutOutOfAddress(text, secrets);
 +    if (changed) {
 +      value = base::Value(std::move(text));
 +    }
@@ -410,23 +510,6 @@ index 0000000000..5d6cdc227e
 +  Profile* profile = context ? Profile::FromBrowserContext(context) : nullptr;
 +  ProfilesSync* profiles = ProfilesSync::Get();
 +  return profile && profiles && profiles->LockedNow(profile);
-+}
-+
-+// `text` percent-encoded as a form sends it (spaces as `space`).
-+std::string PercentEncoded(std::string_view text, std::string_view space) {
-+  std::string out;
-+  for (const char c : text) {
-+    if (base::IsAsciiAlpha(c) || base::IsAsciiDigit(c) || c == '*' || c == '-' || c == '.' ||
-+        c == '_') {
-+      out += c;
-+    } else if (c == ' ') {
-+      out += space;
-+    } else {
-+      out += '%';
-+      base::AppendHexEncodedByte(static_cast<uint8_t>(c), out);
-+    }
-+  }
-+  return out;
 +}
 +
 +// `text` as a page's HTML has it in an attribute (DOM.getOuterHTML).
@@ -810,9 +893,9 @@ index 0000000000..5d6cdc227e
 +    }
 +    secrets_.clear();
 +    for (const std::string& value : values) {
-+      // As it is, and as it would be found in an answer's HTML or in a request's address.
-+      for (std::string& form : std::vector<std::string>{
-+               value, AsInHtml(value), PercentEncoded(value, "+"), PercentEncoded(value, "%20")}) {
++      // As it is, and as it would be found in an answer's HTML (in a request's address, however it
++      // is spelt there: CutOutOfAddress).
++      for (std::string& form : std::vector<std::string>{value, AsInHtml(value)}) {
 +        if (!std::ranges::contains(secrets_, form)) {
 +          secrets_.push_back(std::move(form));
 +        }
