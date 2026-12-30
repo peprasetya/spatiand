@@ -638,6 +638,8 @@ viewer looks itself (`File.lastModified` and size). The note says it, with one b
 both; the changes stay unsaved until one of them. SpatiLoupe's Save is told the same as why it was not saved.
 Read, compiled and tried on Linux as far as "The second batch of 2026-12-30" says; built for the Beam Pro and the Mac
 the same day, and installed on the Mac and the Deck that night.
+A Save that fails while it is written in place (a file of two names, on a full disk) moves the file's time all the same;
+since the third batch that is noted as this viewer's own doing, and the next Save is not refused for it.
 
 **The PDF viewer's Save and page editing, done properly (patch 0043; 2026-12-05).** What 0040-0042 were built
 with as workarounds, and two of their gaps, done the proper way:
@@ -802,6 +804,12 @@ machine fell back to a sign-in of its own.
   Since 2026-12-30 (patch 0080) a site's file that is gone from the folder, cut off, or with no cookie in it is no
   logout either: only the holder writes them, so the folder was reset, emptied or not brought whole, and what is
   here is written there again. Until then every such site was logged out of on the machine in use.
+  Since the third batch a file that is gone is written again only once it has been gone for 15 s with the profile still
+  held here, or as the profile is given to a machine that asks for it: a machine that slept while another took the
+  profile sees a logout made there (a deletion, which the synchroniser brings at once) before it is told of the take
+  (a file, which it asks for first), and wrote the login back on the machine in use. **A rule by time, a workaround**:
+  nothing in the folder tells a logout from a file that was lost. The proper way is to say a logout there, with the turn
+  of the hold it was made in, in place of a file that is merely gone; it needs every machine on a build that reads it.
   And "browsing data cleared", for which an emptied store is believed for ten minutes, is only a clearing of every
   site's cookies (0009, 2026-12-30): any site's own `Clear-Site-Data`, and bounce tracking's clearings, counted too.
 * **Opening a profile another live machine holds** -- from the profile menu, or a link sent to it -- writes a
@@ -823,6 +831,11 @@ machine fell back to a sign-in of its own.
   the newest turn before, which the machine that had taken the profile read as a take after its own: that one let
   go too, every window of the machine in use closed and its logins cleared there. A holder now takes no release
   made out to itself for a take, as a machine not updated yet still writes the old one.
+  And since the third batch every release has the turn of the hold it ends, also when its last window is closed and when
+  it is handed over (0064): a machine that woke and was closed before the folder had told it of the take gave its release
+  the next turn it knew of -- the taker's own number, at a later time --, and the machine in use let go. Of two with one
+  number, which have not seen each other, the one that holds the profile comes after the one that let go of it, and a
+  hold is numbered after a release it passes over so.
 * **A record that cannot be read is no word that nobody holds the profile** (2026-12-30, patch 0081). One cut off or
   empty was as good as not there: a machine opening the profile took itself for the last to have held it, opened it on
   its own logins of before, wrote those over the newer ones in the folder, and beside a holder that was alive there
@@ -832,6 +845,12 @@ machine fell back to a sign-in of its own.
   writes its record again within seconds, and the profile then opens as that says. Its machine silent, the profile
   is taken from the folder, windows and logins, as from one that went, and the wearer is told. A take beside such a
   record counts a thousand turns on, as the record's own turn is not known.
+  Since the third batch the profile that waits so keeps none of its logins of before, as one held elsewhere: the page
+  behind the waiting window sent them, and what the site gave in turn made the holder's old. A profile whose logins were
+  let go of here -- for that, or as it was handed over -- is never claimed as it is afterwards, also when nobody has it
+  after all: they come from the folder first. (Handed to a machine that went before it took it, and opened again here,
+  a profile of few logins was logged out of everywhere.) And a take beside a record that cannot be read is dated no
+  earlier than its file, which a clock far ahead had made later than every take to come: each start waited for it.
 * **A window opened while its profile is being handed over** closes with the others (2026-12-30, patch 0049). It was
   never shown and stayed for as long as the browser ran.
 * **What `session.json` says is checked before it is used** (2026-12-30, patch 0049): a tab group's colour is one
@@ -842,6 +861,9 @@ machine fell back to a sign-in of its own.
   whose last window was closed elsewhere opens with those windows only if its start continues where it was left.
   Whenever another machine held the profile after this one, this browser deletes its own copy of the profile's
   cookies as the profile is made, before any page of it loads, so nothing old is sent or written back.
+  On a machine with no key for the logins only those of the sites the folder has sealed go, and a take removes none that
+  has no file there (0080, the third batch): they were never in the folder and are nowhere else, and a profile opened on
+  a second machine and closed again cost the first one all of them.
 * **A locked profile asks its PIN here first** (patch 0012); nothing is asked of the holder before. Each
   profile moves on its own; the others stay where they are open.
 * **The first machine to hold a profile** (no record yet, the first start of this build) writes its cookies as
@@ -909,6 +931,10 @@ A `profile.json` that is gone while its folder stays is written there again: as 
 since the start, with the name and the lock this browser knows, dated 1970 so that any other machine's wins.
 Read, compiled and tried on Linux as far as "The second batch of 2026-12-30" says; built for the Beam Pro and the Mac
 the same day, and installed on the Mac and the Deck that night.
+Since the third batch a profile whose whole folder is missing as SpatiMesh starts is written there the same way, name and
+lock dated 1970, with a lock or without: dated now, it was put over the PIN, name, colour and place that another machine
+had given it since this one last saw them. And a record of a profile whose colour is not known has none, where a rename
+wrote black for every machine.
 
 **History is one source of truth (patch 0030; the owner, 2026-11-17).** Each machine's history converges to the shared folder: every visit file, its own included, is read when its size, time and SHA-256 say it changed (`local/.../history-seen.json`; the first start of this build reads them all), and what history lacks is added, matched by address and millisecond, doubles of imported visits taken out. A clearing no person made (bounce tracking's, from the start of time) writes no forget-record and history is refilled from the folder; a person's "All time" is written as from 0 and clears every machine; removing single visits from the history page is written per address. A visit dated more than a day ahead is not taken from the folder (2026-12-30): it would stand above everything and never be old enough to go; one taken in before stays until it is removed by hand. Restored visits come back as plain link visits.
 
@@ -937,7 +963,8 @@ since 2026-12-19. It is not read any more, and the machine that holds a profile 
 plain folder once its merge has written the sealed files (one line in the log, with the number of files). In
 `cookies-sealed/` a file with a value that is not sealed is one this machine cannot read: nothing is taken from it, and
 the holder writes the site again from what it has, sealed. Without the key nothing is read from the folder and nothing
-written to it. What this does not see: a sealed cookie taken out of a file, or an older sealed file put back. A
+written to it (what is logged in to on such a machine stays there, and alone there). What this does not see: a sealed
+cookie taken out of a file, or an older sealed file put back. A
 SpatiMesh from before 0080 finds no logins in the shared folder.
 
 **What the room's assistant may attach to, and what it is never told (patches 0082 and 0071; 2026-12-30).** Wide, the
@@ -946,7 +973,11 @@ session begins now on a page or worker of the browser's own or of an extension, 
 is still to be opened, and one ends as its page becomes such; `Target.sendMessageToTarget` and
 `Target.exposeDevToolsProtocol`, whose messages were not looked at, are not answered (the pal uses neither). Narrow, a
 page's secrets are asked of every frame in its renderer, one of another origin on the same site included, and taken out
-of an answer as HTML and as a request's address write them too. A frame kept from running scripts (`sandbox` without
+of an answer as HTML writes them too. In an address -- a request's, or one in a line of the console -- they are looked for
+with its percent-encoding undone (a plus as a space too, up to three times over), and the address is cut from there; a
+card's code of three characters and up where it is the whole of a part of it (the third batch: the two spellings looked
+for until then missed a password with `! ' ( ) ~` beside a space or `&`, of which a page, its URL and a form each encode
+others). A frame kept from running scripts (`sandbox` without
 `allow-scripts`) is not asked, as it could not say; one of the page's own origin is read from the page. And in both the
 page's account to the room and the narrow access, a password or one-time code shown as text is known by what its field
 is called on the page -- label, `aria-label`, placeholder, `formcontrolname` -- where its name and id say nothing (a
@@ -1030,6 +1061,34 @@ a WebXR session the room refuses, which now lets go of the GPU context it listen
 `--profile-directory` such as `Spatiand-x/.` does not pass a lock, as Chromium refuses such a name itself; a password in a
 closed shadow root is still not among the secrets the narrow assistant is kept from (a page's script cannot look into
 one, and neither can ours).
+
+**The third batch, 2026-12-31: what was tried, on Linux.** What a second reading of the first two batches found, with rigs
+of its own (hunt 30). The same machine and kind of rig; SpatiMesh with both batches beside the one with all three. Not yet
+built for the Beam Pro or the Mac, and tried on neither, nor on the Deck. Two headless machines, their folders kept in step
+by the rig's stand-in for spatiand-sync, and the snapshot room. None of it adds a condition for one system.
+
+| | Before | With the cures |
+|---|---|---|
+| A holds a profile and sleeps, B takes it and opens more tabs; A wakes and is closed before the folder has told it (0064) | B's five tabs closed and its three logins let go of, the browser ended | B keeps them; also with A or B on the build of before |
+| The same, B having logged out of one site, the deletion reaching A before B's record does (0080) | the login back on B, the first time | gone for good in four rounds of four; also with B on the build of before, but not with A on it |
+| No SpatiKey to ask: A logs in to three sites, B opens the profile and closes it, A opens it again (0080) | none of A's logins left | all three; with a key as before. B with no key and A with one: B's login of a site the folder has not stays, of one it has goes |
+| B opens a profile A holds, A's record cut off (0081) | the page behind the waiting window sent B's login of before, and A's next page load was with an old one | it sent none, A's stayed the newest |
+| That record whole again, and no newer than this machine's own hold (0081) | opened with its logins | the same, the logins from the folder |
+| B asks for a profile and goes before it takes it; A opens it again, in the same run or a new one (0081) | A's three logins gone, from the folder too | there, in both |
+| An unreadable record dated two days ahead (0081) | 40 s of waiting at every start | at the first; one second at the next two |
+| Narrow: a password with `! &` and a space in it in requests' addresses and a line of the console, encoded once and twice, and a copy of it in base64 behind it; a card's three digits as a part of an address (0082) | all but the form's own spelling given to the model | none given; what is no secret in the addresses is |
+| Two profiles' folders gone from A as it starts, one with a PIN, their PIN, names and colours changed on B since (0074) | A's old PIN, names and made-up colours on both | B's on both, and A asks the new PIN |
+| A profile whose record was gone at the start renamed (0074) | black on every machine | no colour written |
+| A `storage.sync` key removed on A, taken over by B (0068) | B says it again, dated later | A's word stands as it was |
+| Save into a file of two names on a full disk, then with room again (0043) | the second refused as over another program's file | saved |
+
+The order of holds was also played out at random by three made-up machines of any mix of builds (6000 runs of 40
+steps a mix: sleeping, cut off, woken, closed): all three on the new rules, a machine let go wrongly a ninth to a
+quarter as often as on the old, and in no mix more often; what is left are machines that took the profile while they could not hear of each other, where the
+one that has taken it more often stays. **Left as they are, known:** a woken machine whose page renews a cookie before it
+is told of the take still writes that site's logins (as before all batches); a key of `storage.sync` removed on a machine
+with an older build and changed on a new one can come back; "Lock profiles now" does not end an assistant's wide session
+already on a tab of that profile until its page goes elsewhere.
 
 **A page's WebXR session in the room (patch 0084; 2026-12-23).** The owner, 2026-12-22: "enable webxr and test
 with available sites". Chromium has no WebXR device for Linux but OpenXR's (a Vulkan binding run in a sandboxed
