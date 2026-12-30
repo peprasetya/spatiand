@@ -226,6 +226,16 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <!-- A menu-bar app: no Dock icon, no main window. -->
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- It can be chosen as this Mac's browser (MacLinks.swift), in its own settings and in macOS's: no
+         link comes to it until it is. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>Address of the web</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+        </dict>
+    </array>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
     <key>NSAudioCaptureUsageDescription</key><string>Spatiand places a Mac application's sound where its window is in the glasses, which needs to take that sound from the speakers.</string>
     <key>NSBluetoothAlwaysUsageDescription</key><string>The room's Bluetooth page lists the devices this Mac has paired with, and connects and disconnects them while you wear the glasses.</string>

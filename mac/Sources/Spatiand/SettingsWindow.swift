@@ -18,6 +18,24 @@ final class SettingsLocal: ObservableObject {
     @Published var microphoneProblem = ""
     @Published var microphoneBusy = false
 
+    /// What this Mac opens links with (`MacLinks`), what went wrong the last time it was changed, and
+    /// whether that is under way.
+    @Published var links = MacLinks.standing()
+    @Published var linksProblem = ""
+    @Published var linksBusy = false
+
+    /// Make Spatiand this Mac's browser, or give links back: macOS asks the owner to confirm it.
+    func changeLinks(toSpatiand: Bool) {
+        guard !linksBusy else { return }
+        linksBusy = true
+        linksProblem = ""
+        MacLinks.change(toSpatiand: toSpatiand) { [weak self] problem in
+            self?.linksBusy = false
+            self?.linksProblem = problem ?? ""
+            self?.links = MacLinks.standing()
+        }
+    }
+
     /// Put the microphone's driver on this Mac, or take it off: macOS asks for the password.
     func changeMicrophone(install: Bool) {
         guard !microphoneBusy else { return }
@@ -206,10 +224,27 @@ struct SettingsView: View {
                     .onChange(of: hostGamepad) { _ in HostPad.shared.follow(hosting: MacHost.shared.running) }
                 if hostGamepad { note(HostPad.shared.state, colour: HostPad.shared.refused ? .orange : .secondary) }
             }
+            Section("Links pressed on this Mac") { linkRows }
         }
         .formStyle(.grouped)
         // (Looked at again each time the page is shown: it may have been put on or taken off since.)
-        .onAppear { local.microphone = HostMicrophone.shared.presence }
+        .onAppear {
+            local.microphone = HostMicrophone.shared.presence
+            local.links = MacLinks.standing()
+        }
+    }
+
+    /// Whether Spatiand is this Mac's browser, and the button that makes it so or gives links back.
+    @ViewBuilder private var linkRows: some View {
+        LabeledContent("Opened with", value: local.links.now)
+        if local.links.ours {
+            note("They open in SpatiMesh: in the glasses, in a window on this Mac without them, or on the device, for an application used from there. A link that has to stay on this Mac for that application opens with \(local.links.own).")
+            Button("Give links back to \(local.links.own)\u{2026}") { local.changeLinks(toSpatiand: false) }.disabled(local.linksBusy)
+        } else {
+            note("Spatiand can be this Mac\u{2019}s browser: a link then opens in SpatiMesh, in the glasses, in a window on this Mac without them, or on the device, for an application used from there. macOS asks whether you want it. The browser there is now is kept, and can have links back here.")
+            Button("Open links with Spatiand\u{2026}") { local.changeLinks(toSpatiand: true) }.disabled(local.linksBusy)
+        }
+        if !local.linksProblem.isEmpty { note(local.linksProblem, colour: .red) }
     }
 
     /// The buddy's microphone as a sound device of this Mac's: the setting, how things stand

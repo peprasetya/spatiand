@@ -2131,7 +2131,8 @@ the entry stays.
 
 **Not covered**: an application in a sandbox where a desktop is logged in (above); a Snap whose
 `xdg-open` asks snapd's own launcher (`io.snapcraft.Launcher`); KDE's own applications in a KDE
-session (KIO opens the browser itself); the Mac as a host (its own code; it passes `Links` over);
+session (KIO opens the browser itself); the Mac as a host (its own code, by the same rules since 2026-12-30: `docs/mac.md`, "Spatiand as the Mac's
+browser");
 **the Mac's session without glasses** (2D mode: its hosts are the app's own link,
 `spatiand-mac-core` and Swift, which says no `Links`, so their links stay on the host, as before --
 and that is left so); a sign-in that returns by a scheme the link itself does not show (the page

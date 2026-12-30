@@ -537,12 +537,49 @@ seen on one**, but for the click's count and the shape of the messages, which ar
 * **Not there**: relative movement for a program that holds the pointer still (a game's mouse-look).
   What macOS fills in of it for a movement that is posted is not known.
 
-### A link an application on the Mac asks for -- 2026-12-30, the Rust half
+### Spatiand as the Mac's browser, and a link an application here asks for -- 2026-12-30
 
-What a Linux host does with one is in `docs/remote.md` ("A link opened on a host").
-Whether it goes is decided by the same code (`spatiand_stream::links`); the Mac's own part is
-`crates/spatiand-mac-core/src/links.rs`. **Nothing calls it yet**: the app is not what macOS hands
-links to, so every link still opens in the Mac's browser.
+**Compiled nowhere yet, and never run on a Mac** (the Swift; the Rust's units and type-checks were run).
+The owner, 2026-12-30: "This can be rather tricky, but I like the idea. ... If it can work seamlessly in
+desktop mode too. Then do the default browser."
+
+Spatiand.app says of itself that it opens http and https (`make-app.sh`), and is this Mac's browser only
+once the owner makes it so: by a button in Settings, Computers, "Links pressed on this Mac", which macOS
+asks him to confirm, or in macOS's own settings. Nothing else in Spatiand asks for it. The button keeps
+the browser there was (`browserBefore`, by its bundle's identifier), and another gives links back to it.
+macOS then hands every link to Spatiand, starting it for one; `MacLinks.swift` takes them (`handed`; one
+that comes before the host and the room are up waits), finds who asked (the event's sender and its parents:
+a Terminal's `open` is the Terminal's), and has one function for where each goes (`places`, with cases in
+`--selftest-local`):
+
+| asked by | opened |
+|---|---|
+| Spatiand, its room or a program of its, SpatiMesh too | in SpatiMesh on this Mac |
+| an application in use on the device, and it goes (`sp_host_open_link`) | on the device |
+| an application in use on the device, and it stays | with this Mac's own browser, whose windows the device is shown |
+| any other, or with no device | in SpatiMesh on this Mac |
+| the device, which had it ("Open link on computer") | with this Mac's own browser, whose windows the device is shown |
+| a session that ended and never said it had it | in SpatiMesh on this Mac |
+
+* In use on the device is: a window of its shown there, by itself or on a screen that is shown, or started
+  from there.
+* The Mac's own browser is the one kept, else Safari; **always by name**, never "the default", which would
+  hand the link to Spatiand again. Where the first place does not take a link the other does; where neither
+  does, that is said, without the link: at the device, on the room's card or in an alert.
+* SpatiMesh is given a link by `sp_open_link` (`own::open_link`), with the glasses or in 2D mode, for which
+  the session is started. It takes no address longer than 2048 bytes, nor one with a quotation mark, an
+  apostrophe or a backslash in it: those open with the Mac's own browser.
+* **SpatiMesh's window last used is brought forward for it** (`desk.rs`, `link`): out from those put aside,
+  in 2D mode, or before the buddy in the room. By which was used last, because the Mac's SpatiMesh does not
+  read the token it is started with (`Spatiand::launch_token`); the proper way is that patch in its next build.
+* A link that comes as Spatiand ends, or to a second Spatiand that finds the first still running, opens with
+  the Mac's own browser. A locked Mac changes nothing, as on a Linux host.
+* **Another Spatiand.app on the Mac (a stage, one kept aside) can be what macOS starts for a link** when none
+  runs: they have one identifier. None is to be left lying about.
+
+The host's half, by the code every host shares: what a Linux host does with a link is in `docs/remote.md`
+("A link opened on a host"), whether it goes is `spatiand_stream::links`, and the Mac's own part is
+`crates/spatiand-mac-core/src/links.rs`:
 
 * The app asks for each link (`sp_host_open_link`) and says what it knows of who asked: whether a window
   of that application is shown on the device, whether the device started it, whether it is Spatiand's own.
@@ -553,7 +590,8 @@ links to, so every link still opens in the Mac's browser.
 * A sign-in's way back is carried to this Mac's loopback, for the connection it was offered to alone: each
   that is let in as the session has a number of its own.
 * The log has a link's scheme and host, and nothing of one that had nothing to do with a device: the app
-  hears of every link pressed at the Mac.
+  hears of every link pressed at the Mac. The app itself writes one's scheme and host only where it opened
+  nowhere.
 * `probe-session --opens-links had|here|nothing` is a device for it, from another machine.
 
 ## 2026-11-18: what the Mac does now, and what has not run
