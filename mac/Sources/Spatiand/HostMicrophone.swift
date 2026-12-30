@@ -110,15 +110,25 @@ final class HostMicrophone {
     /// The device, if coreaudiod has it.
     func device() -> AudioObjectID? { Self.device(withUID: Self.uid) }
 
+    /// The input last set here, and when. **macOS changes it a moment after it was asked to** (AudioHardware.h,
+    /// AudioObjectSetPropertyData: not to be considered changed until the listeners have been called), and
+    /// where a device takes over from another, or from its own link of before, the Mac's own is put back
+    /// and the buddy's made its input again in one go: read back in between it could still be the buddy's,
+    /// nothing was set, and the Mac listened to its own for as long as that device was here.
+    private static var lastSet: (device: AudioObjectID, at: Date)?
+
     private static func defaultInput() -> AudioObjectID? {
-        number(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice).flatMap { $0 == kAudioObjectUnknown ? nil : $0 }
+        if let lastSet, abs(lastSet.at.timeIntervalSinceNow) < 1 { return lastSet.device }
+        return number(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice).flatMap { $0 == kAudioObjectUnknown ? nil : $0 }
     }
 
     @discardableResult
     private static func setDefaultInput(_ device: AudioObjectID) -> Bool {
         var a = address(kAudioHardwarePropertyDefaultInputDevice)
         var id = device
-        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &id) == noErr
+        guard AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &id) == noErr else { return false }
+        lastSet = (device, Date())
+        return true
     }
 
     // MARK: the Mac's microphone while a device is using it
