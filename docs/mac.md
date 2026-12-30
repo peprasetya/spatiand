@@ -330,6 +330,12 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   device wakes the screens, as a hand on the Mac's own mouse would (`MacHost.wakeScreens`); pointing alone
   does not. Written 2026-12-30, **not built or tried on the Mac**: whether macOS ends captures as the
   screens go to sleep has not been watched.
+* **Before Spatiand is ended on a Mac from outside -- an install -- `sh tools/mac-in-use.sh` is asked there**
+  what that would cut off: a device that uses the Mac's windows, which the app writes down as one attaches
+  and as it leaves (`MacHost.sayUse`, `~/Library/Application Support/Spatiand/host-in-use`), and each of
+  Spatiand's own applications that is open. It answers as `tools/host-in-use.py` does for a Linux host: 0
+  for nothing, 3 for what it has printed, 1 where it cannot tell. (Tried on Linux with made-up lists of
+  processes; the app's half **not built or tried on the Mac**.)
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
   forward first: an event addressed to an application in the background is ignored by anything a
   browser's engine draws.

@@ -432,9 +432,28 @@ final class MacHost {
 
     // MARK: a session arrives
 
+    /// Where it is written whether a device uses this Mac, for what is about to end Spatiand from outside:
+    /// an install (tools/mac-in-use.sh reads it). Set by the app alone: a test host beside it
+    /// (`--serve-host`) is not to write over what the app says.
+    var useFile: String?
+
+    /// Written as the app starts, as a device attaches and as it leaves, and at no other time. With this
+    /// process's number: what one that ended badly left there says nothing.
+    func sayUse() {
+        guard let useFile else { return }
+        let said = "pid \(ProcessInfo.processInfo.processIdentifier)\ndevice \(attached ? "attached \(Int(Date().timeIntervalSince1970))" : "none")\n"
+        do {
+            try FileManager.default.createDirectory(atPath: (useFile as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try said.write(toFile: useFile, atomically: true, encoding: .utf8)
+        } catch {
+            print("host: whether a device uses this Mac could not be written down: \(error.localizedDescription)")
+        }
+    }
+
     private func greet() {
         guard let link else { return }
         attached = true
+        sayUse()
         stayAwake()
         openAtAttach = nil
         // **What was shown is shown again, whichever device this is** (`askedFor`, `openedSince` and
@@ -486,6 +505,7 @@ final class MacHost {
         HostSpeakers.shared.use(attached: false, locked: macLocked)
         sessionRefreshMhz = 60_000
         attached = false
+        sayUse()
         stayAwake()
         // The next session is sent the catalogue whatever this one was sent.
         lastCatalog = ""
