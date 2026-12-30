@@ -96,6 +96,18 @@ pub struct HostCore {
     callbacks: Callbacks,
     /// The links this Mac's applications ask for, and those that crossed. See [`crate::links`].
     links: Links,
+    /// The connection that is the session now, if one is in ([`heard_of`]).
+    seat: Seat,
+}
+
+/// Which connection is the session now.
+type Seat = Arc<Mutex<Option<quinn::Connection>>>;
+
+/// How many datagrams have come from the session, of any kind; nothing with nobody in. A link that is
+/// there brings one a second at least, though nothing is said on it (the transport's own keepalive), so
+/// that a count which stands still says that nothing the device does arrives.
+fn heard_of(seat: &Seat) -> u64 {
+    seat.lock().unwrap().as_ref().map_or(0, |connection| connection.stats().udp_rx.datagrams)
 }
 
 extern "C" {
@@ -267,18 +279,20 @@ impl HostCore {
         let (out, outbox) = unbounded_channel();
         let window = Arc::new(Mutex::new(None));
         let links = Links::new(out.downgrade());
+        let seat = Seat::default();
         runtime.spawn(serve(
             endpoint,
             outbox,
             callbacks.clone(),
             links.clone(),
+            seat.clone(),
             identity.fingerprint(),
             paired.clone(),
             paired_path.clone(),
             gate.clone(),
             window.clone(),
         ));
-        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), minder, callbacks, links })
+        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), minder, callbacks, links, seat })
     }
 
     fn say(&self, message: HostMessage) {
@@ -339,6 +353,7 @@ async fn serve(
     mut outbox: UnboundedReceiver<ToSession>,
     callbacks: Callbacks,
     links: Links,
+    seat: Seat,
     this_host: Fingerprint,
     paired: Arc<Mutex<Vec<Fingerprint>>>,
     paired_path: PathBuf,
@@ -383,6 +398,7 @@ async fn serve(
         while outbox.try_recv().is_ok() {}
         serial += 1;
         links.joined(serial);
+        *seat.lock().unwrap() = Some(connection.clone());
         callbacks.say(&json!({ "attached": { "who": who.to_string() } }));
         // **A stranger through the open pairing gate waits beside the session**, and takes it over
         // only once it has proved the code: any connection made while pairing was open used to
@@ -439,6 +455,7 @@ async fn serve(
         // Before the next one is let in: from here on no link goes, and what this one never said it
         // had is the app's to open.
         let unheard = links.left(serial);
+        *seat.lock().unwrap() = None;
         callbacks.say(&json!({ "left": { "refused": false } }));
         for link in unheard {
             callbacks.say(&link.to_app_json());
@@ -1021,6 +1038,15 @@ pub extern "C" fn sp_host_clicks(count: u32, last_ms: u32, now_ms: u32, dx: f64,
     if again { count.saturating_add(1) } else { 1 }
 }
 
+/// How many datagrams have come from the session so far, of any kind, 0 with nobody in: one a second at
+/// least while its link is there. Looked at by whoever goes on doing something because of what the
+/// device said last -- a key it holds down, repeated -- which its silence must end. From any thread.
+#[no_mangle]
+pub extern "C" fn sp_host_heard(core: *mut HostCore) -> u64 {
+    // SAFETY: from `sp_host_start`, or null.
+    unsafe { core.as_ref() }.map_or(0, |core| heard_of(&core.seat))
+}
+
 /// **An application on this Mac asks for a link to be opened** (`crate::links`): 1 if it was sent to
 /// the device, where SpatiMesh opens it -- and 0 if it stays here, for the app to open, with why in
 /// `why`, one line without the link, to be freed with `sp_free_string`. Whatever is wrong with the
@@ -1130,7 +1156,7 @@ mod tests {
         let callbacks = Callbacks::new(0, said_to_nobody);
         // Never written: only a device that proves the code is written down, and none does here.
         let nowhere = std::env::temp_dir().join("spatiand-test-host-paired-never-written.txt");
-        runtime.spawn(serve(endpoint, outbox, callbacks, links, host.fingerprint(), paired, nowhere, gate, window));
+        runtime.spawn(serve(endpoint, outbox, callbacks, links, Seat::default(), host.fingerprint(), paired, nowhere, gate, window));
 
         let connect = |endpoint: &quinn::Endpoint| {
             runtime.block_on(async { endpoint.connect(address, "spatiand").unwrap().await.expect("connects") })
@@ -1186,6 +1212,7 @@ mod tests {
         out: UnboundedSender<ToSession>,
         callbacks: Callbacks,
         links: Links,
+        seat: Seat,
         told: &'static Mutex<Vec<String>>,
     }
 
@@ -1209,8 +1236,9 @@ mod tests {
             // Never written: only a device that proves the code is written down, and none does here.
             let nowhere = std::env::temp_dir().join("spatiand-test-host-paired-never-written.txt");
             let links = Links::new(out.downgrade());
-            runtime.spawn(serve(endpoint, outbox, callbacks.clone(), links.clone(), host.fingerprint(), paired, nowhere, gate, window));
-            Rig { runtime, address, host, device, out, callbacks, links, told }
+            let seat = Seat::default();
+            runtime.spawn(serve(endpoint, outbox, callbacks.clone(), links.clone(), seat.clone(), host.fingerprint(), paired, nowhere, gate, window));
+            Rig { runtime, address, host, device, out, callbacks, links, seat, told }
         }
 
         /// How many times the app has been told something with `what` in it.
@@ -1354,6 +1382,29 @@ mod tests {
         theirs.shutdown_background();
         let waited = rig.stop().join().unwrap();
         assert!(waited >= GOODBYE / 2 && waited < GOODBYE * 2, "{waited:?}");
+    }
+
+    /// What the app stops a held key's repeating by: a link with nothing said on it is still heard of
+    /// within a second and a half, and one whose device is out of reach is not.
+    #[test]
+    fn a_device_out_of_reach_is_no_longer_heard_of_long_before_its_link_is_given_up() {
+        const SILENT: Duration = Duration::from_millis(1500);
+        let rig = Rig::start();
+        assert_eq!(heard_of(&rig.seat), 0, "somebody was heard of with nobody in");
+        let theirs = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let (_endpoint, _connection) = rig.paired_from(&theirs);
+        std::thread::sleep(Duration::from_millis(200));
+        for _ in 0..3 {
+            let before = heard_of(&rig.seat);
+            std::thread::sleep(SILENT);
+            assert!(heard_of(&rig.seat) > before, "a quiet link that is there was not heard of");
+        }
+        theirs.shutdown_background();
+        std::thread::sleep(Duration::from_millis(200));
+        let before = heard_of(&rig.seat);
+        std::thread::sleep(SILENT);
+        assert_eq!(heard_of(&rig.seat), before);
+        assert_eq!(rig.count("{\"left\""), 0, "its link was given up already");
     }
 
     /// With pairing open: one proving the code is not a session, and is told nothing; with only

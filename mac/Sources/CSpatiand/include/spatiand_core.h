@@ -129,6 +129,10 @@ int32_t sp_host_share_worth_changing(uint32_t current, uint32_t wanted);
 // press before's (0 with none), `now_ms` this one's, by the device's clock; `dx`, `dy` how far apart
 // they are, in points.
 uint32_t sp_host_clicks(uint32_t count, uint32_t last_ms, uint32_t now_ms, double dx, double dy);
+// How many datagrams have come from the session so far, of any kind, 0 with nobody in: one a second at
+// least while its link is there, so that a count standing still says the device is out of reach. From
+// any thread.
+uint64_t sp_host_heard(sp_host *host);
 // An application on this Mac asks for a link to be opened (crates/spatiand-mac-core/src/links.rs):
 // 1 if it was sent to the device, where SpatiMesh opens it: nothing more is to be done with it, but
 // it may come back as {"link": ...}, above. 0 if it stays: the app opens it on this Mac, and `why`

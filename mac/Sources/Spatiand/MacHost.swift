@@ -1910,15 +1910,28 @@ final class MacHost {
     /// **This timer is there while such a key is down and at no other time**: made as the key goes
     /// down, and gone as it comes up, another goes down, its window or the session's keys go
     /// elsewhere, the session leaves or this Mac is locked. On the main thread.
+    ///
+    /// **And it ends when nothing has come from the device for a second and a half** (`HostLink.heard`): out
+    /// of reach, its letting go of the key cannot arrive, and its link is given up only after fifteen
+    /// seconds, in which a Backspace that was held went on taking letters away.
     private var repeating: (key: UInt32, window: UInt16, timer: DispatchSourceTimer)?
 
     private func startRepeating(_ key: UInt32, mac: UInt16, pid: pid_t?, in s: Shared) {
         stopRepeating()
         let bundle = s.info.bundle
+        var heard = link?.heard() ?? 0, heardAt = Date()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
         timer.schedule(deadline: .now() + NSEvent.keyRepeatDelay, repeating: max(NSEvent.keyRepeatInterval, 0.01))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
+            let now = self.link?.heard() ?? 0
+            if now != heard {
+                (heard, heardAt) = (now, Date())
+            } else if Date().timeIntervalSince(heardAt) > 1.5 {
+                print("host: nothing comes from the device; the key it held no longer repeats")
+                self.stopRepeating()
+                return
+            }
             MacInput.key(code: mac, flags: NSEvent.ModifierFlags(rawValue: UInt(self.flags(for: bundle).rawValue)), down: true, pid: pid, isRepeat: true)
         }
         repeating = (key, s.id, timer)

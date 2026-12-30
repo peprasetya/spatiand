@@ -109,6 +109,10 @@ final class HostLink {
         (withCore { sp_host_open_link($0, url, app, asker, nil) } ?? 0) == 1
     }
 
+    /// How much has come from the session so far (`sp_host_heard`): one that stands still for longer than a
+    /// second says that the device is out of reach.
+    func heard() -> UInt64 { withCore { sp_host_heard($0) } ?? 0 }
+
     /// A link as it may be written down: its scheme and host, no more.
     static func forLog(_ url: String) -> String {
         guard let raw = sp_link_for_log(url) else { return "an address" }
