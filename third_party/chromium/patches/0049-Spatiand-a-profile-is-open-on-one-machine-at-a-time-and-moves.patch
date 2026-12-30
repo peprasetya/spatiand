@@ -46,7 +46,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  chrome/browser/spatiand/cookie_sync.cc        |  369 ++++-
  chrome/browser/spatiand/cookie_sync.h         |   54 +-
  chrome/browser/spatiand/main_parts.cc         |    2 +
- chrome/browser/spatiand/profile_hold.cc       | 1202 +++++++++++++++++
+ chrome/browser/spatiand/profile_hold.cc       | 1212 +++++++++++++++++
  chrome/browser/spatiand/profile_hold.h        |  208 +++
  .../browser/spatiand/profile_lock_dialog.cc   |  122 ++
  chrome/browser/spatiand/profile_lock_dialog.h |   21 +
@@ -55,7 +55,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  chrome/browser/spatiand/profiles_sync.cc      |    6 +-
  chrome/browser/spatiand/shared_folder.cc      |    9 +
  chrome/browser/spatiand/shared_folder.h       |    2 +
- 13 files changed, 1957 insertions(+), 53 deletions(-)
+ 13 files changed, 1967 insertions(+), 53 deletions(-)
  create mode 100644 chrome/browser/spatiand/profile_hold.cc
  create mode 100644 chrome/browser/spatiand/profile_hold.h
 
@@ -787,10 +787,10 @@ index 3b8eb2609a..097e4c1294 100644
    ShowSpatiKeyProblems();
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
 new file mode 100644
-index 0000000000..0ee3f0668e
+index 0000000000..4a0fc8ca6a
 --- /dev/null
 +++ b/chrome/browser/spatiand/profile_hold.cc
-@@ -0,0 +1,1202 @@
+@@ -0,0 +1,1212 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -1273,7 +1273,17 @@ index 0000000000..0ee3f0668e
 +      entry->waiting.push_back(std::move(show));
 +      return true;
 +    case Phase::kGiving:
-+      // Its windows are closing: a new one is not shown, and closes with them.
++      // Its windows are closing: a new one is not shown, and closes as they did, after this call,
++      // which its making is still in the middle of.
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(
++                         [](base::WeakPtr<ProfileHold> self, std::string id) {
++                           if (Entry* entry = self ? self->Find(id) : nullptr;
++                               entry && entry->phase == Phase::kGiving) {
++                             self->CloseWindows(*entry);
++                           }
++                         },
++                         weak_factory_.GetWeakPtr(), entry->id));
 +      return true;
 +    case Phase::kIdle:
 +      break;

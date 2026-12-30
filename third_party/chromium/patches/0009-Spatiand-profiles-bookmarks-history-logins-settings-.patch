@@ -11,7 +11,7 @@ password. A store that comes up without most of what was agreed takes it back fr
 than removing it from every machine; clearing browsing data is told apart by the pref it now sets.
 ---
  chrome/browser/BUILD.gn                       |  22 +
- .../chrome_browsing_data_remover_delegate.cc  |   4 +
+ .../chrome_browsing_data_remover_delegate.cc  |   7 +
  chrome/browser/chrome_browser_main.cc         |   3 +
  ...hrome_browser_main_extra_parts_profiles.cc |   6 +
  chrome/browser/spatiand/bookmark_sync.cc      | 578 +++++++++++++++
@@ -38,7 +38,7 @@ than removing it from every machine; clearing browsing data is told apart by the
  chrome/browser/spatiand/spatikey_window.h     |  26 +
  chrome/browser/ui/views/frame/browser_view.cc |  31 +
  components/browsing_data/core/pref_names.cc   |   3 +-
- 28 files changed, 4549 insertions(+), 2 deletions(-)
+ 28 files changed, 4552 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/spatiand/bookmark_sync.cc
  create mode 100644 chrome/browser/spatiand/bookmark_sync.h
  create mode 100644 chrome/browser/spatiand/cookie_sync.cc
@@ -96,7 +96,7 @@ index c41ee917bd..516200210e 100644
        "icon_loader_auralinux.cc",
        "shell_integration_linux.cc",
 diff --git a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
-index a09eb48f14..58932c6b7b 100644
+index a09eb48f14..58add06c60 100644
 --- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
 +++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
 @@ -115,6 +115,7 @@
@@ -107,13 +107,16 @@ index a09eb48f14..58932c6b7b 100644
  #include "components/history/core/common/pref_names.h"
  #include "components/keyed_service/core/service_access_type.h"
  #include "components/language/core/browser/url_language_histogram.h"
-@@ -635,6 +636,9 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
+@@ -635,6 +636,12 @@ void ChromeBrowsingDataRemoverDelegate::RemoveEmbedderData(
    if ((remove_mask & content::BrowsingDataRemover::DATA_TYPE_COOKIES) &&
        (origin_type_mask &
         content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB)) {
 +    // Spatiand: the wearer means this, and it may cross to other machines (spatiand/cookie_sync.cc).
-+    prefs->SetInt64(browsing_data::prefs::kLastClearBrowsingDataTime,
-+                    base::Time::Now().ToTimeT());
++    // Not a site clearing its own (Clear-Site-Data), nor bounce tracking's sites.
++    if (filter_builder->MatchesMostOriginsAndDomains()) {
++      prefs->SetInt64(browsing_data::prefs::kLastClearBrowsingDataTime,
++                      base::Time::Now().ToTimeT());
++    }
      base::RecordAction(UserMetricsAction("ClearBrowsingData_Cookies"));
  
      network::mojom::NetworkContext* safe_browsing_context = nullptr;

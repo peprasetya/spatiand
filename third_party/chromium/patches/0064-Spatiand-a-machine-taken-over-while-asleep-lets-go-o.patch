@@ -15,10 +15,10 @@ release made after its own.
  1 file changed, 20 insertions(+), 7 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index c27f847781..b12cc20589 100644
+index 125e9de242..1de711ffde 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
-@@ -1060,10 +1060,18 @@ void ProfileHold::Look(Entry& entry) {
+@@ -1070,10 +1070,18 @@ void ProfileHold::Look(Entry& entry) {
    switch (entry.phase) {
      case Phase::kHeld: {
        if (profile != records_.end()) {
@@ -40,7 +40,7 @@ index c27f847781..b12cc20589 100644
              Yield(entry, record);
              return;
            }
-@@ -1214,14 +1222,19 @@ void ProfileHold::Gave(const std::string& id,
+@@ -1224,14 +1232,19 @@ void ProfileHold::Gave(const std::string& id,
  
  void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " was taken by " << to.name << " ("

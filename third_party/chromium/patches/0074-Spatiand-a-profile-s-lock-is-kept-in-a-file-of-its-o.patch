@@ -8,12 +8,12 @@ lock), and read from there before the record's copy, so a rename on
 another machine, which writes the whole record, no longer takes away a
 lock set meanwhile. The record keeps a copy for older builds.
 ---
- chrome/browser/spatiand/profiles_sync.cc | 190 ++++++++++++++++++++---
- chrome/browser/spatiand/profiles_sync.h  |   8 +
- 2 files changed, 174 insertions(+), 24 deletions(-)
+ chrome/browser/spatiand/profiles_sync.cc | 226 ++++++++++++++++++++---
+ chrome/browser/spatiand/profiles_sync.h  |  13 ++
+ 2 files changed, 216 insertions(+), 23 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index 2f92f84d01..aa5e4ee36a 100644
+index 2f92f84d01..91e5a4c54b 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
 @@ -73,10 +73,46 @@ base::FilePath RecordFile(const std::string& id) {
@@ -63,13 +63,16 @@ index 2f92f84d01..aa5e4ee36a 100644
  base::FilePath KnownFile() {
    return LocalDir().Append("profiles-known.json");
  }
-@@ -102,8 +138,14 @@ ProfilesSync::List ReadList() {
+@@ -102,8 +138,17 @@ ProfilesSync::List ReadList() {
      }
      std::optional<base::Value> file = ReadJson(folder.Append("profile.json"));
      if (!file || !file->is_dict()) {
 -      // There, but not readable (half synced, or in conflict): it is not gone.
 +      // There, but not readable (half synced, or in conflict): it is not gone, nor is its lock.
        list.unreadable.insert(id);
++      if (!base::PathExists(folder.Append("profile.json"))) {
++        list.without.insert(id);
++      }
 +      if (std::optional<base::Value> lock = ReadJson(folder.Append("lock.json"));
 +          lock && lock->is_dict()) {
 +        if (ProfileRecord record; ReadLock(lock->GetDict(), record)) {
@@ -79,7 +82,7 @@ index 2f92f84d01..aa5e4ee36a 100644
        continue;
      }
      const base::DictValue& dict = file->GetDict();
-@@ -120,21 +162,35 @@ ProfilesSync::List ReadList() {
+@@ -120,21 +165,35 @@ ProfilesSync::List ReadList() {
      record.colour = ColourOf(dict);
      record.created = dict.FindDouble("created").value_or(0);
      record.position = dict.FindInt("position");
@@ -123,7 +126,7 @@ index 2f92f84d01..aa5e4ee36a 100644
  std::map<std::string, std::string> ReadStringMap(const base::FilePath& file) {
    std::map<std::string, std::string> map;
    if (std::optional<base::Value> value = ReadJson(file); value && value->is_dict()) {
-@@ -168,6 +224,14 @@ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
+@@ -168,6 +227,14 @@ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
      dict = std::move(*old).TakeDict();
    } else {
      dict.Set("created", record.created);
@@ -138,15 +141,18 @@ index 2f92f84d01..aa5e4ee36a 100644
    }
    dict.Set("name", record.name);
    dict.Set("colour", base::ListValue()
-@@ -183,18 +247,16 @@ void UpdateLockFile(const std::string& id,
+@@ -183,18 +250,20 @@ void UpdateLockFile(const std::string& id,
                      const std::string& salt,
                      const std::string& hash) {
    std::optional<base::Value> old = ReadJson(RecordFile(id));
--  if (!old || !old->is_dict()) {
-+  if (!old || !old->is_dict() || old->GetDict().contains("removed")) {
++  if (old && old->is_dict() && old->GetDict().contains("removed")) {
++    return;
++  }
++  WriteJson(LockFile(id), base::Value(LockDict(kind, salt, hash)));
+   if (!old || !old->is_dict()) {
++    // Its record cannot be read: left as it is, and this file wins over the copy in it.
      return;
    }
-+  WriteJson(LockFile(id), base::Value(LockDict(kind, salt, hash)));
 +  // The copy builds before the lock's own file read.
    base::DictValue dict = std::move(*old).TakeDict();
    if (kind.empty()) {
@@ -161,7 +167,7 @@ index 2f92f84d01..aa5e4ee36a 100644
    }
    WriteJson(RecordFile(id), base::Value(std::move(dict)));
  }
-@@ -216,11 +278,11 @@ void RestoreRecordFile(const std::string& id, const ProfileRecord& record) {
+@@ -216,11 +285,11 @@ void RestoreRecordFile(const std::string& id, const ProfileRecord& record) {
      dict.Set("position", *record.position);
    }
    if (!record.lock_kind.empty()) {
@@ -178,7 +184,25 @@ index 2f92f84d01..aa5e4ee36a 100644
    }
    WriteJson(RecordFile(id), base::Value(std::move(dict)));
  }
-@@ -302,6 +364,7 @@ ProfilesSync::ProfilesSync()
+@@ -258,6 +327,17 @@ void WriteFirstRecord(const std::string& name, SkColor colour) {
+   WriteJsonAsIfLongAgo(RecordFile(kFirstId), base::Value(std::move(dict)));
+ }
+ 
++// The record of a profile that has none, from what this browser knows of it: written as if long
++// ago, so that the record itself, if another machine has it, wins.
++void WriteGuessedRecord(const std::string& id, const ProfileRecord& record) {
++  base::DictValue dict;
++  dict.Set("name", record.name);
++  if (!record.lock_kind.empty()) {
++    dict.Set("lock", LockDict(record.lock_kind, record.lock_salt, record.lock_hash));
++  }
++  WriteJsonAsIfLongAgo(RecordFile(id), base::Value(std::move(dict)));
++}
++
+ }  // namespace
+ 
+ ProfileRecord::ProfileRecord() = default;
+@@ -302,6 +382,7 @@ ProfilesSync::ProfilesSync()
      base::ScopedAllowBlockingForTesting allowed;
      dirs_ = ReadStringMap(DirsFile());
      known_ = ReadStringSet(KnownFile());
@@ -186,7 +210,7 @@ index 2f92f84d01..aa5e4ee36a 100644
      OnRead(changes_, ReadList());
    }
    ForgetLockedAsLastUsed();
-@@ -420,7 +483,8 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -420,7 +501,8 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
    ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
    base::AutoReset<bool> applying(&applying_, true);
  
@@ -196,7 +220,15 @@ index 2f92f84d01..aa5e4ee36a 100644
      // Nothing shared yet: the first profile, which every machine makes for itself.
      ProfileAttributesEntry* entry =
          storage.GetProfileAttributesWithPath(PathOf(kFirstId));
-@@ -463,8 +527,20 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -435,6 +517,7 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+ 
+   bool known_changed = false;
+   for (const auto& [id, record] : records) {
++    guessed_.erase(id);
+     const auto old = records_.find(id);
+     Apply(id, record, old == records_.end() || !(old->second == record));
+     known_changed |= known_.insert(id).second;
+@@ -463,8 +546,38 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
    for (ProfileAttributesEntry* entry : storage.GetAllProfilesAttributes()) {
      const base::FilePath path = entry->GetPath();
      const std::string id = IdOf(path);
@@ -215,11 +247,29 @@ index 2f92f84d01..aa5e4ee36a 100644
 +        record.name = base::UTF16ToUTF8(entry->GetLocalProfileName());
 +      }
 +      KeepLock(id, list, record);
++      if (list.without.contains(id)) {
++        if (before.contains(id) && !guessed_.contains(id)) {
++          // Its folder is there and its record is not, which was read in this run: written there
++          // again as it was, as for a folder that is gone.
++          LOG(WARNING) << "SpatiMesh: the record of the profile " << id
++                       << " is missing from the shared folder; it is written there again";
++          files_->PostTask(FROM_HERE, base::BindOnce(&RestoreRecordFile, id, record));
++        } else if (guessed_.insert(id).second &&
++                   (!entry->IsUsingDefaultName() || !record.lock_hash.empty())) {
++          // Missing as this browser started (or not come yet): what is known of it here, for any
++          // other machine's to win over.
++          LOG(WARNING) << "SpatiMesh: the profile " << id << " has no record in the shared folder; "
++                       << "one is written there, older than any";
++          files_->PostTask(FROM_HERE, base::BindOnce(&WriteGuessedRecord, id, record));
++        }
++      } else if (!before.contains(id)) {
++        guessed_.insert(id);
++      }
 +      records_.emplace(id, std::move(record));
        continue;
      }
      if (const auto it = before.find(id); it != before.end()) {
-@@ -483,11 +559,34 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -483,11 +596,34 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
        const std::array<uint8_t, 3>& colour = kColours[records_.size() % kColours.size()];
        record.colour = SkColorSetRGB(colour[0], colour[1], colour[2]);
        record.created = static_cast<double>(NowMs());
@@ -255,7 +305,7 @@ index 2f92f84d01..aa5e4ee36a 100644
  
    if (known_changed) {
      base::ListValue known;
-@@ -502,6 +601,49 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -502,6 +638,49 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
    }
  }
  
@@ -305,20 +355,30 @@ index 2f92f84d01..aa5e4ee36a 100644
  void ProfilesSync::Apply(const std::string& id, const ProfileRecord& record, bool changed) {
    ProfileManager* manager = g_browser_process->profile_manager();
    ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
+@@ -789,6 +968,7 @@ void ProfilesSync::LockChanged(const std::string& id,
+     it->second.lock_kind = kind;
+     it->second.lock_salt = salt;
+     it->second.lock_hash = hash;
++    SaveLocks();
+   }
+   // Whoever just said this is looking at it: its windows stay open, until the last of them closes.
+   unlocked_.insert(id);
 diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
-index 2772b7e8d1..1a273eaf82 100644
+index 2772b7e8d1..892b740155 100644
 --- a/chrome/browser/spatiand/profiles_sync.h
 +++ b/chrome/browser/spatiand/profiles_sync.h
-@@ -101,6 +101,8 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -101,6 +101,10 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
      std::map<std::string, ProfileRecord> records;
      std::set<std::string> removed;
      std::set<std::string> unreadable;
++    // Those of them that have a folder and no record in it.
++    std::set<std::string> without;
 +    // The locks (lock.json) of those whose record could not be read.
 +    std::map<std::string, ProfileRecord> locks;
    };
  
   private:
-@@ -121,6 +123,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -121,6 +125,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    base::FilePath PathOf(const std::string& id) const;
    std::string KnownIdOf(const base::FilePath& profile_path) const;
    void SaveDirs();
@@ -328,13 +388,16 @@ index 2772b7e8d1..1a273eaf82 100644
    void WriteRecord(const std::string& id, const ProfileRecord& record);
  
    void AskToUnlock(const std::string& id, const std::u16string& name, const ProfileRecord& record);
-@@ -158,6 +163,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -158,6 +165,12 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    // The list as last read, and what each folder Chromium named itself is called there.
    std::map<std::string, ProfileRecord> records_;
    std::map<std::string, std::string> dirs_;
 +  // Each profile's lock as last read, kept on this machine too: a record missing from the shared
 +  // folder, or not readable, takes no lock away.
 +  std::map<std::string, ProfileRecord> kept_locks_;
++  // Those whose record has not been readable in this run: what `records_` has of them is only what
++  // this browser knows by itself.
++  std::set<std::string> guessed_;
    // Ids once seen in the list: one gone from it was removed on another machine; a profile only
    // this browser has yet is not that.
    std::set<std::string> known_;

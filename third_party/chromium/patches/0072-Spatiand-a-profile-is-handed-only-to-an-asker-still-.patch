@@ -15,7 +15,7 @@ crashed or slept still made the holder close everything, for nobody.
  2 files changed, 19 insertions(+), 7 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index b12cc20589..7049c4ed79 100644
+index 1de711ffde..f8dccf17ff 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
 @@ -421,23 +421,28 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
@@ -51,7 +51,7 @@ index b12cc20589..7049c4ed79 100644
  }
  
  void ProfileHold::NoteBeats() {
-@@ -1076,10 +1081,13 @@ void ProfileHold::Look(Entry& entry) {
+@@ -1086,10 +1091,13 @@ void ProfileHold::Look(Entry& entry) {
              return;
            }
          }

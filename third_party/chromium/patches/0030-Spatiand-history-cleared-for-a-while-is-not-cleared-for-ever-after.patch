@@ -16,12 +16,12 @@ an entry of it before; and a list found shorter than what was read of it (an
 older build's) is read from its start. A batch of visits across the turn of a
 month no longer loses the old month's.
 ---
- chrome/browser/spatiand/history_sync.cc | 655 +++++++++++++++++++-----
+ chrome/browser/spatiand/history_sync.cc | 659 +++++++++++++++++++-----
  chrome/browser/spatiand/history_sync.h  |  16 +-
- 2 files changed, 553 insertions(+), 118 deletions(-)
+ 2 files changed, 557 insertions(+), 118 deletions(-)
 
 diff --git a/chrome/browser/spatiand/history_sync.cc b/chrome/browser/spatiand/history_sync.cc
-index 8d13080019..069da43e15 100644
+index 8d13080019..ee28ec7335 100644
 --- a/chrome/browser/spatiand/history_sync.cc
 +++ b/chrome/browser/spatiand/history_sync.cc
 @@ -6,12 +6,17 @@
@@ -57,7 +57,17 @@ index 8d13080019..069da43e15 100644
  #include "url/gurl.h"
  
  namespace spatiand {
-@@ -64,9 +72,8 @@ base::ListValue VisitsToList(const std::vector<HistorySync::Visit>& visits) {
+@@ -37,6 +45,9 @@ constexpr double kSameVisitMs = 30 * 60 * 1000;
+ constexpr double kYearMs = 366.0 * 24 * 60 * 60 * 1000;
+ // Chromium's own history keeps no more than this: older visits would only be thrown away again.
+ constexpr double kImportMs = 90.0 * 24 * 60 * 60 * 1000;
++// A visit dated further on than this is none: it would stand above everything in history, and never
++// be old enough to go. (Two machines' clocks, or their time zones, may be some hours apart.)
++constexpr double kAheadMs = 24.0 * 60 * 60 * 1000;
+ 
+ std::string MonthOf(double at_ms) {
+   base::Time::Exploded exploded;
+@@ -64,9 +75,8 @@ base::ListValue VisitsToList(const std::vector<HistorySync::Visit>& visits) {
    return list;
  }
  
@@ -68,7 +78,7 @@ index 8d13080019..069da43e15 100644
    if (!value || !value->is_list()) {
      return visits;
    }
-@@ -96,9 +103,12 @@ std::vector<HistorySync::Visit> VisitsFromFile(const base::FilePath& file) {
+@@ -96,9 +106,12 @@ std::vector<HistorySync::Visit> VisitsFromFile(const base::FilePath& file) {
    return visits;
  }
  
@@ -83,7 +93,7 @@ index 8d13080019..069da43e15 100644
    if (!value || !value->is_list()) {
      return forgotten;
    }
-@@ -112,16 +122,96 @@ std::vector<HistorySync::Forgotten> ForgottenFromFile(const base::FilePath& file
+@@ -112,16 +125,96 @@ std::vector<HistorySync::Forgotten> ForgottenFromFile(const base::FilePath& file
      }
      entry.from = item.GetDict().FindDouble("from").value_or(0);
      entry.until = item.GetDict().FindDouble("until").value_or(0);
@@ -180,7 +190,7 @@ index 8d13080019..069da43e15 100644
  }  // namespace
  
  // Where a visit's link counts as visited: under the page it was followed on, when that came with
-@@ -142,9 +232,28 @@ std::optional<HistorySync::Link> LinkOf(const HistorySync::Visit& visit) {
+@@ -142,9 +235,28 @@ std::optional<HistorySync::Link> LinkOf(const HistorySync::Visit& visit) {
    return link;
  }
  
@@ -210,7 +220,7 @@ index 8d13080019..069da43e15 100644
  // address there, on its own site.
  class MakeLinks : public history::HistoryDBTask {
   public:
-@@ -175,28 +284,138 @@ class MakeLinks : public history::HistoryDBTask {
+@@ -175,28 +287,138 @@ class MakeLinks : public history::HistoryDBTask {
        base::CreateDirectory(marker_.DirName());
        base::WriteFile(marker_, "1");
      }
@@ -361,7 +371,7 @@ index 8d13080019..069da43e15 100644
  };
  
  // On the history thread: the page a visit's link was followed on, from the row Chromium made.
-@@ -228,13 +447,18 @@ HistorySync::News::News(News&&) = default;
+@@ -228,13 +450,18 @@ HistorySync::News::News(News&&) = default;
  HistorySync::News& HistorySync::News::operator=(News&&) = default;
  HistorySync::News::~News() = default;
  
@@ -383,7 +393,7 @@ index 8d13080019..069da43e15 100644
      const base::FilePath machine_file = LocalDir().Append("machine.json");
      if (std::optional<base::Value> value = ReadJson(machine_file); value && value->is_string()) {
        machine_ = value->GetString();
-@@ -242,10 +466,23 @@ class HistorySync::Files {
+@@ -242,10 +469,23 @@ class HistorySync::Files {
        machine_ = NewId();
        WriteJson(machine_file, base::Value(machine_));
      }
@@ -411,7 +421,7 @@ index 8d13080019..069da43e15 100644
          }
        }
      }
-@@ -261,9 +498,18 @@ class HistorySync::Files {
+@@ -261,9 +501,18 @@ class HistorySync::Files {
  
    // Visits made here, written to this month's file.
    void Save(std::vector<Visit> visits) {
@@ -430,7 +440,7 @@ index 8d13080019..069da43e15 100644
          month_ = month;
          visits_ = VisitsFromFile(FileOf(month_));
        }
-@@ -277,17 +523,21 @@ class HistorySync::Files {
+@@ -277,17 +526,21 @@ class HistorySync::Files {
        }
      }
      if (!month_.empty()) {
@@ -456,7 +466,7 @@ index 8d13080019..069da43e15 100644
      mine.push_back(forgotten);
      base::ListValue list;
      for (const Forgotten& entry : mine) {
-@@ -297,70 +547,232 @@ class HistorySync::Files {
+@@ -297,70 +550,233 @@ class HistorySync::Files {
        }
        dict.Set("from", entry.from);
        dict.Set("until", entry.until);
@@ -565,6 +575,7 @@ index 8d13080019..069da43e15 100644
 +      dirty_ = true;
 +    }
 +    const double oldest = static_cast<double>(NowMs()) - kImportMs;
++    const double newest = static_cast<double>(NowMs()) + kAheadMs;
 +    for (const std::string& name : names) {
 +      if (name.starts_with("forgotten-")) {
 +        continue;
@@ -577,7 +588,7 @@ index 8d13080019..069da43e15 100644
 +      }
 +      for (Visit& visit :
 +           VisitsFromValue(base::JSONReader::Read(bytes, base::JSON_PARSE_RFC))) {
-+        if (visit.at >= oldest && !Hidden(visit)) {
++        if (visit.at >= oldest && visit.at <= newest && !Hidden(visit)) {
 +          news.visits.push_back(std::move(visit));
          }
        }
@@ -724,7 +735,7 @@ index 8d13080019..069da43e15 100644
    }
  
    void RemoveFromOwnFiles(const Forgotten& forgotten) {
-@@ -379,18 +791,27 @@ class HistorySync::Files {
+@@ -379,18 +795,27 @@ class HistorySync::Files {
        if (visits.empty()) {
          RemovePath(file);
        } else {
@@ -755,7 +766,7 @@ index 8d13080019..069da43e15 100644
  };
  
  HistorySync::HistorySync(Profile* profile,
-@@ -424,59 +845,16 @@ void HistorySync::Poll() {
+@@ -424,59 +849,16 @@ void HistorySync::Poll() {
    }
    reading_ = true;
    files_.AsyncCall(&Files::ReadNews)
@@ -817,7 +828,7 @@ index 8d13080019..069da43e15 100644
    for (const Forgotten& forgotten : news.forgotten) {
      std::set<GURL> urls;
      if (forgotten.url) {
-@@ -493,6 +871,27 @@ void HistorySync::OnNews(News news) {
+@@ -493,6 +875,27 @@ void HistorySync::OnNews(News news) {
          }, weak_factory_.GetWeakPtr()),
          &tracker_);
    }
@@ -845,7 +856,7 @@ index 8d13080019..069da43e15 100644
  }
  
  void HistorySync::OnLinksMade(std::vector<Link> links) {
-@@ -583,6 +982,7 @@ void HistorySync::OnHistoryDeletions(history::HistoryService* history_service,
+@@ -583,6 +986,7 @@ void HistorySync::OnHistoryDeletions(history::HistoryService* history_service,
      return;
    }
    const double now = static_cast<double>(NowMs());
@@ -853,7 +864,7 @@ index 8d13080019..069da43e15 100644
    if (deletion_info.IsAllHistory()) {
      Forgotten forgotten;
      forgotten.until = now;
-@@ -590,11 +990,36 @@ void HistorySync::OnHistoryDeletions(history::HistoryService* history_service,
+@@ -590,11 +994,36 @@ void HistorySync::OnHistoryDeletions(history::HistoryService* history_service,
      return;
    }
    const history::DeletionTimeRange& range = deletion_info.time_range();

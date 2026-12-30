@@ -35,10 +35,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 12 insertions(+), 1 deletion(-)
 
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
-index 29bc3a5e11..6d285f305c 100644
+index 29c1ff07b1..c49aa6f185 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
-@@ -121,7 +121,18 @@ bool WrittenInPlace(const base::FilePath& target, const struct stat& info) {
+@@ -123,7 +123,18 @@ bool WrittenInPlace(const base::FilePath& target, const struct stat& info) {
  // rename is -- what reads it meanwhile may see some of both.
  std::string WriteInPlace(const base::FilePath& target,
                           base::span<const uint8_t> data) {

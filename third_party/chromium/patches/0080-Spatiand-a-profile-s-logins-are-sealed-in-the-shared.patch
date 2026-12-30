@@ -884,7 +884,7 @@ index 3ca332a119..afdec0ecb3 100644
  };
  
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index 7049c4ed79..04c3fd3c3d 100644
+index f8dccf17ff..3135460808 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
 @@ -226,8 +226,9 @@ bool SavedHere(const std::string& id, const base::DictValue& saved) {
@@ -899,7 +899,7 @@ index 7049c4ed79..04c3fd3c3d 100644
      std::set<std::string> listed;
      for (const auto [site, hash] : *cookies) {
        listed.insert(site);
-@@ -712,11 +713,24 @@ void ProfileHold::FilesHere(const std::string& id,
+@@ -722,11 +723,24 @@ void ProfileHold::FilesHere(const std::string& id,
                                                      weak_factory_.GetWeakPtr(), id, kind));
  }
  
@@ -925,7 +925,7 @@ index 7049c4ed79..04c3fd3c3d 100644
    Claim(*entry, /*first_ever=*/false);
    // Its windows and tabs as they were there: moved, or left open by a machine that went; a
    // profile whose windows were closed there opens them as a start of this one would, if its
-@@ -1207,7 +1221,7 @@ void ProfileHold::Gave(const std::string& id,
+@@ -1217,7 +1231,7 @@ void ProfileHold::Gave(const std::string& id,
              mine.at = static_cast<double>(NowMs());
              mine.turn = self->NextTurn(id);
              mine.saved.Set("session", session);

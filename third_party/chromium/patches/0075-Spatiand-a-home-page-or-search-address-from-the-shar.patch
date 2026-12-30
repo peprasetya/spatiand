@@ -9,14 +9,22 @@ folder is applied only when it is an http or https address; anything
 else (javascript:, file:, chrome:) is left out and the setting here
 stays as it was.
 ---
- chrome/browser/spatiand/settings_sync.cc | 16 +++++++++++++---
- 1 file changed, 13 insertions(+), 3 deletions(-)
+ chrome/browser/spatiand/settings_sync.cc | 29 ++++++++++++++++--------
+ 1 file changed, 20 insertions(+), 9 deletions(-)
 
 diff --git a/chrome/browser/spatiand/settings_sync.cc b/chrome/browser/spatiand/settings_sync.cc
-index f14fe0b072..4439549e37 100644
+index f14fe0b072..3062d9e009 100644
 --- a/chrome/browser/spatiand/settings_sync.cc
 +++ b/chrome/browser/spatiand/settings_sync.cc
-@@ -72,6 +72,13 @@ void WriteFile(const base::FilePath& file, base::Value value) {
+@@ -3,6 +3,7 @@
+ 
+ #include "chrome/browser/spatiand/settings_sync.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <memory>
+ #include <string_view>
+@@ -72,6 +73,13 @@ void WriteFile(const base::FilePath& file, base::Value value) {
  }
  
  // Where an engine searches: Chromium's own are written with {google:baseURL}, not as an address.
@@ -30,7 +38,27 @@ index f14fe0b072..4439549e37 100644
  GURL AddressOf(const TemplateURLService* service, const TemplateURL* engine) {
    return engine->GenerateSearchURL(service->search_terms_data());
  }
-@@ -184,8 +191,10 @@ void SettingsSync::OnRead(Files files) {
+@@ -157,13 +165,13 @@ void SettingsSync::OnRead(Files files) {
+     const auto seen = seen_.find(name);
+     return seen != seen_.end() && seen->second == it->second ? nullptr : &it->second;
+   };
+-  if (const base::Value* value = changed("zoom"); value && value->is_double()) {
+-    if (ChromeZoomLevelPrefs* zoom = profile_->GetZoomLevelPrefs()) {
+-      zoom->SetDefaultZoomLevelPref(blink::ZoomFactorToZoomLevel(value->GetDouble()));
+-    }
+-  } else if (value && value->is_int()) {
++  if (const base::Value* value = changed("zoom");
++      value && (value->is_double() || value->is_int()) && value->GetDouble() > 0) {
++    // (Nothing at or under zero, which is no zoom at all, and none Chromium itself does not have.)
+     if (ChromeZoomLevelPrefs* zoom = profile_->GetZoomLevelPrefs()) {
+-      zoom->SetDefaultZoomLevelPref(blink::ZoomFactorToZoomLevel(value->GetInt()));
++      zoom->SetDefaultZoomLevelPref(blink::ZoomFactorToZoomLevel(
++          std::clamp(value->GetDouble(), blink::kMinimumBrowserZoomFactor,
++                     blink::kMaximumBrowserZoomFactor)));
+     }
+   }
+   if (const base::Value* value = changed("restore"); value && value->is_bool()) {
+@@ -184,8 +192,10 @@ void SettingsSync::OnRead(Files files) {
    if (const base::Value* value = changed("home"); value && value->is_string()) {
      const std::string& home = value->GetString();
      const bool none = home.empty() || home == "about:blank" || home == "chrome://newtab/";
@@ -43,7 +71,7 @@ index f14fe0b072..4439549e37 100644
        prefs->SetString(prefs::kHomePage, home);
      }
    }
-@@ -220,7 +229,8 @@ void SettingsSync::ApplySearch() {
+@@ -220,7 +230,8 @@ void SettingsSync::ApplySearch() {
    }
    std::string address;
    std::string host;

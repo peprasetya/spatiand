@@ -95,14 +95,14 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  chrome/browser/BUILD.gn                       |   4 +-
  .../api/pdf_viewer_private/BUILD.gn           |   4 +-
- .../pdf_viewer_private_api.h                  |  37 ++-
- .../spatiand_save_to_source.cc                | 237 ++++++++++++---
+ .../pdf_viewer_private_api.h                  |  55 +++-
+ .../spatiand_save_to_source.cc                | 296 +++++++++++++++---
  chrome/browser/file_system_access/BUILD.gn    |  15 +
  ...e_file_system_access_permission_context.cc |  22 ++
- .../spatiand_pdf_save_as.cc                   | 118 ++++++++
+ .../spatiand_pdf_save_as.cc                   | 118 +++++++
  .../file_system_access/spatiand_pdf_save_as.h |  58 ++++
  chrome/browser/pdf/BUILD.gn                   |   1 +
- chrome/browser/pdf/pdf_extension_util.cc      |  71 +++++
+ chrome/browser/pdf/pdf_extension_util.cc      |  73 +++++
  chrome/browser/resources/pdf/BUILD.gn         |   2 -
  .../pdf/elements/spatiand_page_bar.html.ts    |  22 +-
  .../pdf/elements/spatiand_page_bar.ts         |  14 +-
@@ -110,15 +110,15 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  .../pdf/elements/spatiand_save_controls.ts    |  12 +-
  .../pdf/elements/spatiand_toast.html.ts       |   4 +-
  .../resources/pdf/elements/viewer_toolbar.ts  |   1 -
- chrome/browser/resources/pdf/pdf_viewer.ts    |  94 ++++--
+ chrome/browser/resources/pdf/pdf_viewer.ts    | 144 ++++++---
  .../resources/pdf/pdf_viewer_wrapper.ts       |   1 -
  .../resources/pdf/spatiand_pdf_editor.ts      |  62 ++--
- chrome/browser/resources/pdf/spatiand_save.ts |  19 ++
+ chrome/browser/resources/pdf/spatiand_save.ts |  22 ++
  .../pdf/spatiand_thumbnail_editing.ts         |   5 +-
  chrome/browser/spatiand/BUILD.gn              |  46 +++
  chrome/browser/spatiand/place.cc              |   2 +-
  chrome/browser/spatiand/resources/BUILD.gn    |  11 +
- .../spatiand/resources/spatiand_strings.grd   | 273 ++++++++++++++++++
+ .../spatiand/resources/spatiand_strings.grd   | 279 +++++++++++++++++
  chrome/browser/ui/BUILD.gn                    |   6 +
  .../ui/browser_web_contents_delegate/BUILD.gn |   6 +
  .../browser_web_contents_delegate.cc          |   2 +-
@@ -126,16 +126,17 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  chrome/browser/ui/views/frame/BUILD.gn        |   1 +
  .../browser_desktop_window_tree_host_linux.cc |   2 +-
  chrome/chrome_repack_locales.gni              |   4 +
- .../extensions/api/pdf_viewer_private.idl     |  25 +-
+ .../extensions/api/pdf_viewer_private.idl     |  32 +-
  .../file_system_access_manager_impl.cc        |   9 +-
  .../extension_function_histogram_value.h      |  11 +-
+ .../browser/mime_handler/stream_container.h   |  17 +
  pdf/pdf_ink_module.cc                         |  21 ++
  pdf/pdf_ink_module.h                          |   8 +
  pdf/spatiand_page_editing.cc                  |   8 +-
  tools/gritsettings/resource_ids.spec          |   6 +
  .../histograms/metadata/extensions/enums.xml  |   6 +-
- .../definitions/pdf_viewer_private.d.ts       |   2 +
- 42 files changed, 1102 insertions(+), 158 deletions(-)
+ .../definitions/pdf_viewer_private.d.ts       |   5 +-
+ 43 files changed, 1252 insertions(+), 173 deletions(-)
  create mode 100644 chrome/browser/file_system_access/spatiand_pdf_save_as.cc
  create mode 100644 chrome/browser/file_system_access/spatiand_pdf_save_as.h
  create mode 100644 chrome/browser/spatiand/BUILD.gn
@@ -187,10 +188,37 @@ index 5e7ccb1e4a..29aa952dbe 100644
      "//chrome/browser/pdf:pdf_pref_names",
      "//chrome/browser/profiles:profile",
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
-index 2121a3b32d..2d862ef19e 100644
+index 2121a3b32d..c62e46e64e 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/pdf_viewer_private_api.h
-@@ -140,10 +140,10 @@ class PdfViewerPrivateGlicSummarizeFunction : public ExtensionFunction {
+@@ -5,9 +5,17 @@
+ #ifndef CHROME_BROWSER_EXTENSIONS_API_PDF_VIEWER_PRIVATE_PDF_VIEWER_PRIVATE_API_H_
+ #define CHROME_BROWSER_EXTENSIONS_API_PDF_VIEWER_PRIVATE_PDF_VIEWER_PRIVATE_API_H_
+ 
++#include <stdint.h>
++
++#include <optional>
+ #include <string>
++#include <utility>
++#include <vector>
+ 
++#include "base/files/file_path.h"
+ #include "base/functional/callback.h"
++#include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
+ #include "chrome/common/extensions/api/pdf_viewer_private.h"
+ #include "extensions/browser/extension_function.h"
+ #include "pdf/buildflags.h"
+@@ -18,6 +26,8 @@ class WebContents;
+ 
+ namespace extensions {
+ 
++class StreamContainer;
++
+ class PdfViewerPrivateGetStreamInfoFunction : public ExtensionFunction {
+  public:
+   DECLARE_EXTENSION_FUNCTION("pdfViewerPrivate.getStreamInfo",
+@@ -140,10 +150,10 @@ class PdfViewerPrivateGlicSummarizeFunction : public ExtensionFunction {
  // from (spatiand_save_to_source.cc).
  class PdfViewerPrivateSaveToSourceFunction : public ExtensionFunction {
   public:
@@ -205,10 +233,20 @@ index 2121a3b32d..2d862ef19e 100644
  
    PdfViewerPrivateSaveToSourceFunction();
    PdfViewerPrivateSaveToSourceFunction(
-@@ -161,13 +161,38 @@ class PdfViewerPrivateSaveToSourceFunction : public ExtensionFunction {
-   void OnWritten(const std::string& error);
- };
+@@ -158,7 +168,37 @@ class PdfViewerPrivateSaveToSourceFunction : public ExtensionFunction {
+   ResponseAction Run() override;
  
+  private:
+-  void OnWritten(const std::string& error);
++  // Why not (empty when done), and the file as it is once it is done.
++  using Written = std::pair<std::string, std::pair<base::Time, int64_t>>;
++  static Written WriteOver(const base::FilePath& path,
++                           std::vector<uint8_t> data,
++                           std::optional<std::pair<base::Time, int64_t>> saved,
++                           std::optional<std::pair<base::Time, int64_t>> opened);
++  void OnWritten(base::WeakPtr<StreamContainer> stream, Written written);
++};
++
 +// Spatiand: the viewer's Save as... asks where in the room's chooser, which
 +// begins in the folder of the file the viewer's PDF was opened from, named as
 +// it is, and is titled as a save is -- not as a site's
@@ -231,10 +269,10 @@ index 2121a3b32d..2d862ef19e 100644
 +
 +  // Override from ExtensionFunction:
 +  ResponseAction Run() override;
-+};
-+
+ };
+ 
  // Spatiand: what the viewer says to the application whose window its window
- // is the inside of -- a place in that window (spatiand_tell_host.cc) -- which
+@@ -166,8 +206,9 @@ class PdfViewerPrivateSaveToSourceFunction : public ExtensionFunction {
  // the browser carries on (SetSpatiandViewerSaid).
  class PdfViewerPrivateSpatiandTellHostFunction : public ExtensionFunction {
   public:
@@ -247,7 +285,7 @@ index 2121a3b32d..2d862ef19e 100644
    PdfViewerPrivateSpatiandTellHostFunction();
    PdfViewerPrivateSpatiandTellHostFunction(
 diff --git a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
-index 59b586beb9..29bc3a5e11 100644
+index 59b586beb9..29c1ff07b1 100644
 --- a/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
 +++ b/chrome/browser/extensions/api/pdf_viewer_private/spatiand_save_to_source.cc
 @@ -3,7 +3,8 @@
@@ -260,7 +298,7 @@ index 59b586beb9..29bc3a5e11 100644
  
  #include <stdint.h>
  
-@@ -18,10 +19,12 @@
+@@ -18,15 +19,19 @@
  #include "base/files/file_path.h"
  #include "base/files/file_util.h"
  #include "base/functional/bind.h"
@@ -273,7 +311,14 @@ index 59b586beb9..29bc3a5e11 100644
  #include "chrome/common/extensions/api/pdf_viewer_private.h"
  #include "content/public/browser/render_frame_host.h"
  #include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
-@@ -35,6 +38,14 @@
+ #include "extensions/browser/mime_handler/stream_container.h"
+ #include "net/base/filename_util.h"
++#include "net/http/http_response_headers.h"
++#include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "url/gurl.h"
+ 
+ #if BUILDFLAG(IS_POSIX)
+@@ -35,6 +40,14 @@
  #include <unistd.h>
  #endif
  
@@ -288,7 +333,7 @@ index 59b586beb9..29bc3a5e11 100644
  namespace extensions {
  
  namespace {
-@@ -58,6 +69,18 @@ base::WeakPtr<StreamContainer> StreamOfViewer(
+@@ -58,6 +71,18 @@ base::WeakPtr<StreamContainer> StreamOfViewer(
    return manager ? manager->GetStreamContainer(embedder_host) : nullptr;
  }
  
@@ -307,7 +352,7 @@ index 59b586beb9..29bc3a5e11 100644
  bool IsPdf(base::span<const uint8_t> data) {
    constexpr std::string_view kHeader = "%PDF-";
    if (data.size() < kHeader.size()) {
-@@ -71,29 +94,140 @@ bool IsPdf(base::span<const uint8_t> data) {
+@@ -71,29 +96,140 @@ bool IsPdf(base::span<const uint8_t> data) {
    return true;
  }
  
@@ -419,10 +464,10 @@ index 59b586beb9..29bc3a5e11 100644
 +                  0) != 0) {
 +      PLOG(WARNING) << "Spatiand: " << from << " saved without its " << name;
 +    }
-+  }
+   }
 +}
 +#endif
-+
+ 
 +// Gives the new file `file`, at `temp`, what the file at `target` (`info`) has
 +// besides its bytes: its owner and group, where this process may set them; its
 +// permissions; its extended attributes and access control lists. The owner and
@@ -450,11 +495,11 @@ index 59b586beb9..29bc3a5e11 100644
 +               COPYFILE_XATTR | COPYFILE_ACL) != 0) {
 +    PLOG(WARNING) << "Spatiand: " << target
 +                  << " saved without its extended attributes";
-   }
++  }
 +#endif
 +  return true;
 +}
- 
++
 +// Replaces the file at `target` (`info`) with `data`, whole or not at all:
 +// written beside it in the same folder, flushed, given what the file has
 +// besides its bytes, and renamed over it; the rename itself flushed.
@@ -465,7 +510,7 @@ index 59b586beb9..29bc3a5e11 100644
    base::FilePath temp;
    if (!base::CreateTemporaryFileInDir(folder, &temp)) {
      return "noAccess";
-@@ -104,20 +238,13 @@ std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
+@@ -104,20 +240,13 @@ std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
      if (!file.IsValid()) {
        error = "noAccess";
      } else if (!file.WriteAtCurrentPosAndCheck(data)) {
@@ -490,7 +535,7 @@ index 59b586beb9..29bc3a5e11 100644
    if (error.empty() && !base::ReplaceFile(temp, target, nullptr)) {
      error = "failed";
    }
-@@ -125,12 +252,34 @@ std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
+@@ -125,19 +254,65 @@ std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
      base::DeleteFile(temp);
      return error;
    }
@@ -500,33 +545,67 @@ index 59b586beb9..29bc3a5e11 100644
      folder_file.Flush();
    }
    return std::string();
-+}
-+
+-#else
+-  return "notAFile";
+-#endif
+ }
+ 
 +#endif  // BUILDFLAG(IS_POSIX)
 +
+ }  // namespace
+ 
 +// Writes `data` over the file at `path` -- a symbolic link's target -- keeping
-+// everything the file has but its bytes. Returns why not, or nothing when done.
-+std::string WriteOver(const base::FilePath& path, std::vector<uint8_t> data) {
++// everything the file has but its bytes. Not when another program wrote it
++// since this viewer last did (`saved`: its time and size then), or since it was
++// opened (`opened`: the same, the time in whole seconds as the file's loader
++// says it); neither given, whatever it is. Returns why not, or nothing when
++// done.
++// static
++PdfViewerPrivateSaveToSourceFunction::Written
++PdfViewerPrivateSaveToSourceFunction::WriteOver(
++    const base::FilePath& path,
++    std::vector<uint8_t> data,
++    std::optional<std::pair<base::Time, int64_t>> saved,
++    std::optional<std::pair<base::Time, int64_t>> opened) {
++  const auto no = [](const std::string& why) { return Written(why, {}); };
 +#if BUILDFLAG(IS_POSIX)
 +  const base::FilePath target = base::MakeAbsoluteFilePath(path);
 +  struct stat info;
 +  if (target.empty() || stat(target.value().c_str(), &info) != 0) {
-+    return "notFound";
++    return no("notFound");
 +  }
 +  if (!S_ISREG(info.st_mode)) {
-+    return "notAFile";
++    return no("notAFile");
++  }
++  base::File::Info now;
++  now.FromStat(info);
++  if (saved ? now.last_modified != saved->first || now.size != saved->second
++            : opened && (now.last_modified.ToTimeT() !=
++                             opened->first.ToTimeT() ||
++                         now.size != opened->second)) {
++    return no("changed");
 +  }
 +  // A file that cannot be written to is not replaced, though its folder would
 +  // let it be: read-only means kept as it is.
 +  if (access(target.value().c_str(), W_OK) != 0) {
-+    return errno == ENOENT ? "notFound" : "readOnly";
++    return no(errno == ENOENT ? "notFound" : "readOnly");
 +  }
-+  return WrittenInPlace(target, info) ? WriteInPlace(target, data)
-+                                      : ReplaceWhole(target, info, data);
- #else
-   return "notAFile";
- #endif
-@@ -154,10 +303,8 @@ ExtensionFunction::ResponseAction PdfViewerPrivateSaveToSourceFunction::Run() {
++  const std::string error = WrittenInPlace(target, info)
++                                ? WriteInPlace(target, data)
++                                : ReplaceWhole(target, info, data);
++  if (!error.empty() || !base::GetFileInfo(target, &now)) {
++    return no(error);
++  }
++  return Written(std::string(), {now.last_modified, now.size});
++#else
++  return no("notAFile");
++#endif
++}
++
+ PdfViewerPrivateSaveToSourceFunction::PdfViewerPrivateSaveToSourceFunction() =
+     default;
+ 
+@@ -154,28 +329,67 @@ ExtensionFunction::ResponseAction PdfViewerPrivateSaveToSourceFunction::Run() {
      return RespondNow(Error("Failed to get StreamContainer"));
    }
    // Only a PDF opened full page from a local file has a file of its own.
@@ -539,19 +618,48 @@ index 59b586beb9..29bc3a5e11 100644
      return RespondNow(WithArguments("notAFile"));
    }
    std::vector<uint8_t>& data = params->data;
-@@ -169,7 +316,7 @@ ExtensionFunction::ResponseAction PdfViewerPrivateSaveToSourceFunction::Run() {
+   if (data.size() > kMaxSize || !IsPdf(data)) {
+     return RespondNow(WithArguments("bad"));
+   }
++  // What the file was when this viewer last had it, for one another program
++  // wrote meanwhile not to be written over -- unless the wearer said so.
++  std::optional<std::pair<base::Time, int64_t>> saved;
++  std::optional<std::pair<base::Time, int64_t>> opened;
++  if (!params->over.value_or(false)) {
++    saved = stream->spatiand_saved_file();
++    const network::mojom::URLResponseHead* head = stream->response_head();
++    if (std::optional<base::Time> modified =
++            head && head->headers ? head->headers->GetLastModifiedValue()
++                                  : std::nullopt;
++        modified && head->content_length >= 0) {
++      opened.emplace(*modified, head->content_length);
++    }
++  }
+ 
+   base::ThreadPool::PostTaskAndReplyWithResult(
        FROM_HERE,
        {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
         base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
 -      base::BindOnce(&WriteOver, std::move(path), std::move(data)),
-+      base::BindOnce(&WriteOver, std::move(*path), std::move(data)),
-       base::BindOnce(&PdfViewerPrivateSaveToSourceFunction::OnWritten, this));
+-      base::BindOnce(&PdfViewerPrivateSaveToSourceFunction::OnWritten, this));
++      base::BindOnce(&WriteOver, std::move(*path), std::move(data), saved,
++                     opened),
++      base::BindOnce(&PdfViewerPrivateSaveToSourceFunction::OnWritten, this,
++                     stream));
    return RespondLater();
  }
-@@ -178,4 +325,24 @@ void PdfViewerPrivateSaveToSourceFunction::OnWritten(const std::string& error) {
-   Respond(WithArguments(error));
- }
  
+-void PdfViewerPrivateSaveToSourceFunction::OnWritten(const std::string& error) {
+-  Respond(WithArguments(error));
++void PdfViewerPrivateSaveToSourceFunction::OnWritten(
++    base::WeakPtr<StreamContainer> stream,
++    Written written) {
++  if (stream && written.first.empty()) {
++    stream->set_spatiand_saved_file(written.second);
++  }
++  Respond(WithArguments(written.first));
++}
++
 +PdfViewerPrivateSpatiandPrepareSaveAsFunction::
 +    PdfViewerPrivateSpatiandPrepareSaveAsFunction() = default;
 +
@@ -570,8 +678,8 @@ index 59b586beb9..29bc3a5e11 100644
 +  std::optional<base::FilePath> path = FileOfStream(*stream);
 +  return RespondNow(WithArguments(spatiand::PreparePdfSaveAs(
 +      browser_context(), path ? path->DirName() : base::FilePath())));
-+}
-+
+ }
+ 
  }  // namespace extensions
 diff --git a/chrome/browser/file_system_access/BUILD.gn b/chrome/browser/file_system_access/BUILD.gn
 index a72d5994e3..6767303d0b 100644
@@ -861,7 +969,7 @@ index b44b50b310..a703a60d13 100644
      "//chrome/common",
      "//components/pdf/browser:interceptors",
 diff --git a/chrome/browser/pdf/pdf_extension_util.cc b/chrome/browser/pdf/pdf_extension_util.cc
-index 0d61a6b4ad..0319cf7531 100644
+index 0d61a6b4ad..72ed65d0d2 100644
 --- a/chrome/browser/pdf/pdf_extension_util.cc
 +++ b/chrome/browser/pdf/pdf_extension_util.cc
 @@ -19,6 +19,7 @@
@@ -872,7 +980,7 @@ index 0d61a6b4ad..0319cf7531 100644
  #include "chrome/common/chrome_features.h"
  #include "chrome/common/extensions/api/pdf_viewer_private.h"
  #include "chrome/common/url_constants.h"
-@@ -255,6 +256,75 @@ base::DictValue GetPdfViewerStrings() {
+@@ -255,6 +256,77 @@ base::DictValue GetPdfViewerStrings() {
    return dict;
  }
  
@@ -889,6 +997,7 @@ index 0d61a6b4ad..0319cf7531 100644
 +      {"spatiandBlankPage", IDS_SPATIAND_PDF_BLANK_PAGE},
 +      {"spatiandChangingPages", IDS_SPATIAND_PDF_CHANGING_PAGES},
 +      {"spatiandChooseWhere", IDS_SPATIAND_PDF_CHOOSE_WHERE},
++      {"spatiandChanged", IDS_SPATIAND_PDF_CHANGED},
 +      {"spatiandChooseWhereInstead", IDS_SPATIAND_PDF_CHOOSE_WHERE_INSTEAD},
 +      {"spatiandClose", IDS_SPATIAND_PDF_CLOSE},
 +      {"spatiandDefaultName", IDS_SPATIAND_PDF_DEFAULT_NAME},
@@ -928,6 +1037,7 @@ index 0d61a6b4ad..0319cf7531 100644
 +      {"spatiandSaveAsTooltip", IDS_SPATIAND_PDF_SAVE_AS_TOOLTIP},
 +      {"spatiandSaveChooseWhere", IDS_SPATIAND_PDF_SAVE_CHOOSE_WHERE},
 +      {"spatiandSaveNoChanges", IDS_SPATIAND_PDF_SAVE_NO_CHANGES},
++      {"spatiandSaveOver", IDS_SPATIAND_PDF_SAVE_OVER},
 +      {"spatiandSaveTo", IDS_SPATIAND_PDF_SAVE_TO},
 +      {"spatiandSaved", IDS_SPATIAND_PDF_SAVED},
 +      {"spatiandSaving", IDS_SPATIAND_PDF_SAVING},
@@ -948,7 +1058,7 @@ index 0d61a6b4ad..0319cf7531 100644
  bool IsPrintingEnabled(content::BrowserContext* context) {
  #if BUILDFLAG(IS_CHROMEOS)
    return ash::IsUserBrowserContext(context);
-@@ -364,6 +434,7 @@ base::DictValue GetStrings(PdfViewerContext context) {
+@@ -364,6 +436,7 @@ base::DictValue GetStrings(PdfViewerContext context) {
    if (context == PdfViewerContext::kPdfViewer ||
        context == PdfViewerContext::kAll) {
      dict.Merge(GetPdfViewerStrings());
@@ -1167,7 +1277,7 @@ index e9920c50ef..12a78e443b 100644
  // <if expr="enable_pdf_save_to_drive">
  import './viewer_save_to_drive_controls.js';
 diff --git a/chrome/browser/resources/pdf/pdf_viewer.ts b/chrome/browser/resources/pdf/pdf_viewer.ts
-index 03f94602a2..9da95b351c 100644
+index 03f94602a2..b9734bbeba 100644
 --- a/chrome/browser/resources/pdf/pdf_viewer.ts
 +++ b/chrome/browser/resources/pdf/pdf_viewer.ts
 @@ -90,7 +90,7 @@ import {getSaveToDriveManageStorageUrl, getSaveToDriveOpenInDriveUrl} from './pd
@@ -1179,7 +1289,37 @@ index 03f94602a2..9da95b351c 100644
  // <if expr="enable_pdf_ink2">
  import {getTextStyleForShortcut} from './pdf_viewer_utils.js';
  // </if>
-@@ -1153,6 +1153,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -181,11 +181,27 @@ const LOCAL_STORAGE_SIDENAV_COLLAPSED_KEY: string = 'sidenavCollapsed';
+ // (kMaxSaveBufferSize in pdf/pdf_view_web_plugin.cc).
+ const SPATIAND_SAVE_BLOCK_SIZE = 16 * 1000 * 1000;
+ 
++// Spatiand: when the file `handle` is was written, and its size; '' when that
++// cannot be told.
++async function spatiandStampOf(handle: FileSystemFileHandle): Promise<string> {
++  try {
++    const file = await handle.getFile();
++    return file.lastModified + ' ' + file.size;
++  } catch (e) {
++    return '';
++  }
++}
++
+ // Spatiand: writes `bytes` to the file `handle` is, whole; '' when done, else
+-// why not, in saveToSource()'s words (pdf_viewer_private.idl).
++// why not, in saveToSource()'s words (pdf_viewer_private.idl). `known`: the
++// file as it was last seen here, if another's changes to it are to be kept.
+ async function spatiandWriteToHandle(
+-    handle: FileSystemFileHandle, bytes: ArrayBuffer): Promise<string> {
++    handle: FileSystemFileHandle, bytes: ArrayBuffer,
++    known: string): Promise<string> {
+   try {
++    if (known && await spatiandStampOf(handle) !== known) {
++      return 'changed';
++    }
+     const writable = await handle.createWritable();
+     await writable.write(bytes);
+     await writable.close();
+@@ -1153,6 +1169,9 @@ export class PdfViewerElement extends PdfViewerBaseElement {
  
    override handleStrings(strings: LoadTimeDataRaw) {
      super.handleStrings(strings);
@@ -1189,7 +1329,7 @@ index 03f94602a2..9da95b351c 100644
  
      this.pdfGetSaveDataInBlocks_ =
          loadTimeData.getBoolean('pdfGetSaveDataInBlocks');
-@@ -2368,9 +2371,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2368,9 +2387,8 @@ export class PdfViewerElement extends PdfViewerBaseElement {
  
    /** The name a copy is suggested under: the document's, as a .pdf. */
    private spatiandSuggestedName_(): string {
@@ -1201,7 +1341,7 @@ index 03f94602a2..9da95b351c 100644
      if (!name.toLowerCase().endsWith('.pdf')) {
        name += '.pdf';
      }
-@@ -2425,23 +2427,49 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2425,23 +2443,49 @@ export class PdfViewerElement extends PdfViewerBaseElement {
      return whole.buffer;
    }
  
@@ -1263,7 +1403,21 @@ index 03f94602a2..9da95b351c 100644
            sticky: true,
          });
        }
-@@ -2480,17 +2508,20 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2472,25 +2516,32 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+    * (spatiand_place.ts), which never asks where -- a document with no file of
+    * its own, or one that cannot be written, says why and offers Save as... in
+    * its note, for the wearer to press. '' when it is written; else why not.
++   * A file another program wrote since it was opened or last saved here is
++   * not written over, until the wearer says so in the note that tells it
++   * (`over`).
+    */
+-  private async spatiandSave_(saveAs: boolean, forHost: boolean = false):
+-      Promise<string> {
++  private async spatiandSave_(
++      saveAs: boolean, forHost: boolean = false,
++      over: boolean = false): Promise<string> {
+     const state = SpatiandSaveState.getInstance();
+     if (forHost && !state.dirty) {
        return '';
      }
      if (state.saving || state.busy || !state.canSaveAs) {
@@ -1288,7 +1442,7 @@ index 03f94602a2..9da95b351c 100644
          sticky: true,
        });
        return why;
-@@ -2500,7 +2531,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2500,7 +2551,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        // Asked first, while the press that asked for it counts as one.
        handle = await this.spatiandPickFile_();
        if (!handle) {
@@ -1297,7 +1451,23 @@ index 03f94602a2..9da95b351c 100644
        }
      } else if (kind === SpatiandSaveTargetKind.HANDLE) {
        handle = state.saveHandle;
-@@ -2543,7 +2574,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2519,8 +2570,13 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+     let error = '';
+     try {
+       const bytes = await this.spatiandGetBytes_();
+-      error = handle ? await spatiandWriteToHandle(handle, bytes) :
+-                       await chrome.pdfViewerPrivate.saveToSource(bytes);
++      const known =
++          over || kind === SpatiandSaveTargetKind.NONE ? '' : state.savedAs;
++      error = handle ? await spatiandWriteToHandle(handle, bytes, known) :
++                       await chrome.pdfViewerPrivate.saveToSource(bytes, over);
++      if (handle && !error) {
++        state.savedAs = await spatiandStampOf(handle);
++      }
+     } catch (e) {
+       console.error('Saving failed: ' + e);
+       error = 'failed';
+@@ -2543,7 +2599,7 @@ export class PdfViewerElement extends PdfViewerBaseElement {
        // <if expr="enable_pdf_ink2 or enable_pdf_save_to_drive">
        this.setShowBeforeUnloadDialog_(this.shouldShowBeforeUnloadDialog_());
        // </if>
@@ -1306,7 +1476,23 @@ index 03f94602a2..9da95b351c 100644
        this.fire('save-completed-for-testing');
        return '';
      }
-@@ -2556,26 +2587,29 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+@@ -2553,29 +2609,45 @@ export class PdfViewerElement extends PdfViewerBaseElement {
+       Ink2Manager.getInstance().cancelSave();
+     }
+     // </if>
++    if (error === 'changed') {
++      const changed = spatiandText('spatiandChanged', name);
++      state.toast({
++        text: changed,
++        action: {
++          label: spatiandText('spatiandSaveOver'),
++          run: () => this.spatiandSave_(false, false, /*over=*/ true),
++        },
++        sticky: true,
++      });
++      this.fire('save-completed-for-testing');
++      return changed;
++    }
      let why: string;
      switch (error) {
        case 'readOnly':
@@ -1502,7 +1688,7 @@ index 25201c3910..d572246bc8 100644
      this.toast_({text});
    }
 diff --git a/chrome/browser/resources/pdf/spatiand_save.ts b/chrome/browser/resources/pdf/spatiand_save.ts
-index f509f185f9..a152c62ca6 100644
+index f509f185f9..b2af0b977f 100644
 --- a/chrome/browser/resources/pdf/spatiand_save.ts
 +++ b/chrome/browser/resources/pdf/spatiand_save.ts
 @@ -18,6 +18,20 @@
@@ -1526,7 +1712,17 @@ index f509f185f9..a152c62ca6 100644
  export enum SpatiandSaveTargetKind {
    // No file of its own: a PDF from the web is saved with Save as....
    NONE = 'none',
-@@ -77,6 +91,11 @@ export class SpatiandSaveState extends EventTarget {
+@@ -54,6 +68,9 @@ export class SpatiandSaveState extends EventTarget {
+   private saveTargetKind_: SpatiandSaveTargetKind =
+       SpatiandSaveTargetKind.NONE;
+   private saveHandle_: FileSystemFileHandle|null = null;
++  // That file as the last Save left it ('' when not known): written since by
++  // another program, it is not written over without being told to.
++  savedAs: string = '';
+   private saveName_: string = '';
+ 
+   private notify_() {
+@@ -77,6 +94,11 @@ export class SpatiandSaveState extends EventTarget {
      return true;
    }
  
@@ -1645,10 +1841,10 @@ index 0000000000..80f52a1c1a
 +}
 diff --git a/chrome/browser/spatiand/resources/spatiand_strings.grd b/chrome/browser/spatiand/resources/spatiand_strings.grd
 new file mode 100644
-index 0000000000..0a2f326b70
+index 0000000000..0b7567b047
 --- /dev/null
 +++ b/chrome/browser/spatiand/resources/spatiand_strings.grd
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,279 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<!-- Spatiand: SpatiMesh's own words, as Chromium's are, in the locale paks
 +     (chrome/chrome_repack_locales.gni): the PDF viewer's Save, Save as... and
@@ -1804,6 +2000,12 @@ index 0000000000..0a2f326b70
 +      </message>
 +      <message name="IDS_SPATIAND_PDF_READ_ONLY" desc="Why the PDF viewer did not save the document over its file: the file is read-only, and was not changed.">
 +        “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>” is read-only, so it was left as it was.
++      </message>
++      <message name="IDS_SPATIAND_PDF_CHANGED" desc="Why the PDF viewer did not save the document over its file, beside a Save over it button: another program wrote the file since it was opened here.">
++        “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>” was changed by something else since you opened it. Saving over it loses that; Save as… keeps both.
++      </message>
++      <message name="IDS_SPATIAND_PDF_SAVE_OVER" desc="Label of the button that saves the document over its file although another program changed the file since.">
++        Save over it
 +      </message>
 +      <message name="IDS_SPATIAND_PDF_NOT_FOUND" desc="Why the PDF viewer did not save the document over its file: the file is gone from where the document was opened from.">
 +        “<ph name="FILE_NAME">$1<ex>report.pdf</ex></ph>” is no longer where it was opened from.
@@ -2022,7 +2224,7 @@ index 4bb9f6ae12..d12ad2debd 100644
        source_patterns += invoker.additional_source_patterns
      }
 diff --git a/chrome/common/extensions/api/pdf_viewer_private.idl b/chrome/common/extensions/api/pdf_viewer_private.idl
-index 91aba47f44..f73ac5a53a 100644
+index 91aba47f44..9128b094ca 100644
 --- a/chrome/common/extensions/api/pdf_viewer_private.idl
 +++ b/chrome/common/extensions/api/pdf_viewer_private.idl
 @@ -143,6 +143,7 @@ namespace pdfViewerPrivate {
@@ -2033,7 +2235,7 @@ index 91aba47f44..f73ac5a53a 100644
    callback SpatiandTellHostCallback = void(boolean told);
    callback VoidCallback = void();
  
-@@ -190,15 +191,25 @@ namespace pdfViewerPrivate {
+@@ -190,14 +191,29 @@ namespace pdfViewerPrivate {
  
      // Spatiand: writes `data`, the viewer's document with every change made to
      // it, over the local file the calling viewer's own PDF was opened from (a
@@ -2044,6 +2246,7 @@ index 91aba47f44..f73ac5a53a 100644
 -    // "notAFile" (no file of its own, or not a plain file), "notFound",
 -    // "readOnly", "noAccess" (its folder cannot be written in), "noSpace",
 -    // "bad" (not a PDF), "failed".
+-    static void saveToSource(ArrayBuffer data, SaveToSourceCallback callback);
 +    // file:// URL shown full page) -- never a path the caller names. A
 +    // symbolic link is followed and its target written. The file is replaced
 +    // whole -- `data` is written beside it, flushed to disk, given its owner,
@@ -2051,21 +2254,25 @@ index 91aba47f44..f73ac5a53a 100644
 +    // or, when it has more than one name (a hard link), an owner the process
 +    // cannot give back or a folder it cannot write in, written in place and
 +    // flushed. `error` is empty when it is done, else why not: "notAFile" (no
-+    // file of its own, or not a plain file), "notFound", "readOnly",
++    // file of its own, or not a plain file), "changed" (another program wrote
++    // the file since it was opened, or last saved from here: nothing is
++    // written, unless `over` says to), "notFound", "readOnly",
 +    // "noAccess" (nothing can be written where it is), "noSpace", "bad" (not a
 +    // PDF), "failed".
-     static void saveToSource(ArrayBuffer data, SaveToSourceCallback callback);
- 
++    static void saveToSource(
++        ArrayBuffer data,
++        optional boolean over,
++        SaveToSourceCallback callback);
++
 +    // Spatiand: readies the chooser of the calling viewer's Save as...: `id`,
 +    // given to showSaveFilePicker() as its `id`, has the chooser begin in the
 +    // folder of the local file the viewer's PDF was opened from (a file://
 +    // URL shown full page; elsewhere, where the File System Access API begins
 +    // by itself) and titled as a save is, not as a site's. For one chooser.
 +    static void spatiandPrepareSaveAs(SpatiandPrepareSaveAsCallback callback);
-+
+ 
      // Spatiand: says `message` to the application whose window the calling
      // viewer's window is the inside of -- a place in that window, as
-     // SpatiLoupe shows its PDFs (spatiand_xr_v1's post_to_host), in the words
 diff --git a/content/browser/file_system_access/file_system_access_manager_impl.cc b/content/browser/file_system_access/file_system_access_manager_impl.cc
 index f2c8fce50b..dcd58c7ba5 100644
 --- a/content/browser/file_system_access/file_system_access_manager_impl.cc
@@ -2112,6 +2319,53 @@ index ca2ae3bac0..6a8d620cea 100644
    FILEMANAGERPRIVATE_TOGGLEBULKPINNING = 1767,
    SMARTCARDPROVIDERPRIVATE_REPORTCONNECTRESULT = 1768,
    DELETED_SMARTCARDPROVIDERPRIVATE_REPORTDISCONNECTRESULT = 1769,
+diff --git a/extensions/browser/mime_handler/stream_container.h b/extensions/browser/mime_handler/stream_container.h
+index 5cc04aaec5..33fee3df1b 100644
+--- a/extensions/browser/mime_handler/stream_container.h
++++ b/extensions/browser/mime_handler/stream_container.h
+@@ -5,11 +5,16 @@
+ #ifndef EXTENSIONS_BROWSER_MIME_HANDLER_STREAM_CONTAINER_H_
+ #define EXTENSIONS_BROWSER_MIME_HANDLER_STREAM_CONTAINER_H_
+ 
++#include <stdint.h>
++
++#include <optional>
+ #include <string>
++#include <utility>
+ 
+ #include "base/functional/callback.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
+ #include "extensions/common/api/mime_handler.mojom.h"
+ #include "extensions/common/extension_id.h"
+ #include "mojo/public/cpp/system/data_pipe.h"
+@@ -67,6 +72,17 @@ class StreamContainer {
+     pdf_plugin_attributes_ = std::move(pdf_plugin_attributes);
+   }
+ 
++  // Spatiand: the file the stream was opened from, as the viewer's own Save
++  // last left it: when it was written, and its size (pdfViewerPrivate.
++  // saveToSource). None until it has saved.
++  using SpatiandSavedFile = std::pair<base::Time, int64_t>;
++  const std::optional<SpatiandSavedFile>& spatiand_saved_file() const {
++    return spatiand_saved_file_;
++  }
++  void set_spatiand_saved_file(const SpatiandSavedFile& file) {
++    spatiand_saved_file_ = file;
++  }
++
+   // Sets the body cache that will accumulate the response body so it can be
+   // replayed into a fresh data pipe on fallback.
+   void SetBodyCache(scoped_refptr<MimeHandlerBodyCache> cache);
+@@ -97,6 +113,7 @@ class StreamContainer {
+   network::mojom::URLResponseHeadPtr response_head_;
+   mime_handler::PdfPluginAttributesPtr pdf_plugin_attributes_;
+   scoped_refptr<MimeHandlerBodyCache> body_cache_;
++  std::optional<SpatiandSavedFile> spatiand_saved_file_;
+ 
+   base::WeakPtrFactory<StreamContainer> weak_factory_{this};
+ };
 diff --git a/pdf/pdf_ink_module.cc b/pdf/pdf_ink_module.cc
 index 7b4d703922..4da78dc1ec 100644
 --- a/pdf/pdf_ink_module.cc
@@ -2228,13 +2482,16 @@ index a3ba3ba6b9..b3004949ed 100644
    <int value="1768" label="SMARTCARDPROVIDERPRIVATE_REPORTCONNECTRESULT"/>
    <int value="1769"
 diff --git a/tools/typescript/definitions/pdf_viewer_private.d.ts b/tools/typescript/definitions/pdf_viewer_private.d.ts
-index aade2a1b09..287f0cc470 100644
+index aade2a1b09..e4251291e7 100644
 --- a/tools/typescript/definitions/pdf_viewer_private.d.ts
 +++ b/tools/typescript/definitions/pdf_viewer_private.d.ts
-@@ -110,6 +110,8 @@ declare global {
+@@ -109,7 +109,10 @@ declare global {
+           void;
        export function glicSummarize(): void;
        // Spatiand: the viewer's Save (spatiand_save.ts).
-       export function saveToSource(data: ArrayBuffer): Promise<string>;
+-      export function saveToSource(data: ArrayBuffer): Promise<string>;
++      export function saveToSource(data: ArrayBuffer, over?: boolean):
++          Promise<string>;
 +      // Spatiand: the viewer's Save as... (pdf_viewer.ts).
 +      export function spatiandPrepareSaveAs(): Promise<string>;
        // Spatiand: the viewer inside a place, and the application around it

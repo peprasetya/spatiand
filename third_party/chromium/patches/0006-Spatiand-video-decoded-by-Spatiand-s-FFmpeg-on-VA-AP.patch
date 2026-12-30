@@ -10,10 +10,10 @@ nothing copied. H.264, HEVC (8 and 10 bit), VP8, VP9 and AV1, as far as the GPU 
 ---
  media/gpu/chromeos/video_decoder_pipeline.cc |   4 +-
  media/gpu/vaapi/BUILD.gn                     |   3 +
- media/gpu/vaapi/spatiand_video_decoder.cc    | 601 +++++++++++++++++++
- media/gpu/vaapi/spatiand_video_decoder.h     | 142 +++++
+ media/gpu/vaapi/spatiand_video_decoder.cc    | 612 +++++++++++++++++++
+ media/gpu/vaapi/spatiand_video_decoder.h     | 144 +++++
  media/gpu/vaapi/vaapi_wrapper.h              |   4 +
- 5 files changed, 753 insertions(+), 1 deletion(-)
+ 5 files changed, 766 insertions(+), 1 deletion(-)
  create mode 100644 media/gpu/vaapi/spatiand_video_decoder.cc
  create mode 100644 media/gpu/vaapi/spatiand_video_decoder.h
 
@@ -63,10 +63,10 @@ index 9853222271..d390919faa 100644
      "//third_party/libyuv",
 diff --git a/media/gpu/vaapi/spatiand_video_decoder.cc b/media/gpu/vaapi/spatiand_video_decoder.cc
 new file mode 100644
-index 0000000000..8bf901ab7e
+index 0000000000..56416f6ae4
 --- /dev/null
 +++ b/media/gpu/vaapi/spatiand_video_decoder.cc
-@@ -0,0 +1,601 @@
+@@ -0,0 +1,612 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -82,6 +82,7 @@ index 0000000000..8bf901ab7e
 +#include "base/logging.h"
 +#include "base/memory/ptr_util.h"
 +#include "base/numerics/safe_conversions.h"
++#include "base/task/bind_post_task.h"
 +#include "base/task/sequenced_task_runner.h"
 +#include "media/base/decoder_buffer.h"
 +#include "media/base/media_log.h"
@@ -140,8 +141,7 @@ index 0000000000..8bf901ab7e
 +// and for reference. The frame goes back to the pool once the screen is done with it too.
 +struct Held {
 +  scoped_refptr<FrameResource> frame;
-+  // Kept while FFmpeg holds the picture: a stream that changes its size gets a new pool
-+  // (ChooseFormat()) while pictures of the old one are still to come out, or are referred to.
++  // Kept while FFmpeg holds the picture, whatever becomes of the buffer in the pool.
 +  std::shared_ptr<ScopedVASurface> surface;
 +};
 +
@@ -206,8 +206,9 @@ index 0000000000..8bf901ab7e
 +                            "encrypted video is not decoded by Spatiand's FFmpeg"});
 +    return;
 +  }
++  // (surfaces_ stays: the pool keeps its buffers where the new stream is of the same size and
++  // format, and hands them out again.)
 +  CloseCodec();
-+  surfaces_.clear();
 +  vaapi_wrapper_ = nullptr;
 +  failed_ = false;
 +
@@ -351,7 +352,6 @@ index 0000000000..8bf901ab7e
 +    }
 +    std::vector<ImageProcessor::PixelLayoutCandidate> candidates = {
 +        {.fourcc = *fourcc, .size = coded_size, .modifier = gfx::NativePixmapHandle::kNoModifier}};
-+    surfaces_.clear();
 +    auto layout = client_->PickDecoderOutputFormat(
 +        candidates, visible_rect, aspect_ratio_.GetNaturalSize(visible_rect), visible_rect.size(),
 +        kReferenceFrames, /*use_protected=*/false, /*need_aux_frame_pool=*/true,
@@ -444,8 +444,19 @@ index 0000000000..8bf901ab7e
 +  if (!frame) {
 +    return base::unexpected(CroStatus::Codes::kFailedToCreateVideoFrame);
 +  }
++  // The surface is kept for as long as the pool may hand this buffer out, which only the buffer's
++  // own end tells: a buffer the screen still holds as the stream changes its size comes back to
++  // the pool later, and is used again if the stream has its old size by then.
++  frame->AddDestructionObserver(base::BindPostTask(
++      decoder_task_runner_, base::BindOnce(&SpatiandVideoDecoder::ForgetSurface,
++                                           weak_this_factory_.GetWeakPtr(), frame->tracking_token())));
 +  surfaces_.insert_or_assign(frame->tracking_token(), std::move(surface));
 +  return frame;
++}
++
++void SpatiandVideoDecoder::ForgetSurface(const base::UnguessableToken& buffer) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  surfaces_.erase(buffer);
 +}
 +
 +void SpatiandVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer, DecodeCB decode_cb) {
@@ -670,10 +681,10 @@ index 0000000000..8bf901ab7e
 +}  // namespace media
 diff --git a/media/gpu/vaapi/spatiand_video_decoder.h b/media/gpu/vaapi/spatiand_video_decoder.h
 new file mode 100644
-index 0000000000..e5467ac312
+index 0000000000..090ecdcf0e
 --- /dev/null
 +++ b/media/gpu/vaapi/spatiand_video_decoder.h
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,144 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -785,6 +796,8 @@ index 0000000000..e5467ac312
 +                                                            const gfx::Rect& visible_rect,
 +                                                            const gfx::Size& natural_size,
 +                                                            base::TimeDelta timestamp);
++  // One of the pool's buffers is no more.
++  void ForgetSurface(const base::UnguessableToken& buffer);
 +
 +  scoped_refptr<VaapiWrapper> vaapi_wrapper_;
 +  AVCodecContext* codec_context_ = nullptr;
@@ -795,7 +808,7 @@ index 0000000000..e5467ac312
 +  gfx::Size pool_size_;
 +
 +  // The pool's buffers by tracking token, each with the VA surface it is (shared with the
-+  // pictures FFmpeg holds).
++  // pictures FFmpeg holds), from AllocateFrame() until the buffer itself is gone.
 +  std::map<base::UnguessableToken, std::shared_ptr<ScopedVASurface>> surfaces_;
 +
 +  VideoCodec codec_ = VideoCodec::kUnknown;

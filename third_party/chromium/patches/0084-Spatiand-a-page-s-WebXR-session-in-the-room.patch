@@ -26,7 +26,7 @@ Needs enable_vr = true (third_party/chromium/args.gn); OpenXR stays off, and wit
 XR service is no longer started for nothing.
 ---
  chrome/browser/BUILD.gn                       |   14 +
- chrome/browser/spatiand/webxr.cc              | 1150 +++++++++++++++++
+ chrome/browser/spatiand/webxr.cc              | 1152 +++++++++++++++++
  chrome/browser/spatiand/webxr.h               |   24 +
  .../vr/chrome_xr_integration_client.cc        |    9 +
  .../webxr_internals/xr_runtime_util.ts        |    3 +
@@ -41,7 +41,7 @@ XR service is no longer started for nothing.
  ui/platform_window/BUILD.gn                   |    4 +
  ui/platform_window/spatiand_immersive.cc      |   20 +
  ui/platform_window/spatiand_immersive.h       |   85 ++
- 16 files changed, 1662 insertions(+), 17 deletions(-)
+ 16 files changed, 1664 insertions(+), 17 deletions(-)
  create mode 100644 chrome/browser/spatiand/webxr.cc
  create mode 100644 chrome/browser/spatiand/webxr.h
  create mode 100644 ui/platform_window/spatiand_immersive.cc
@@ -74,10 +74,10 @@ index e2a057a34d..9fa8f7b51e 100644
  
 diff --git a/chrome/browser/spatiand/webxr.cc b/chrome/browser/spatiand/webxr.cc
 new file mode 100644
-index 0000000000..06bb4fa0ad
+index 0000000000..e3a6c85f44
 --- /dev/null
 +++ b/chrome/browser/spatiand/webxr.cc
-@@ -0,0 +1,1150 @@
+@@ -0,0 +1,1152 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -815,6 +815,8 @@ index 0000000000..06bb4fa0ad
 +                    "the room)";
 +    window_.reset();
 +    surface_id_ = 0;
++    context_->RemoveObserver(this);
++    context_.reset();
 +    std::move(pending_session_).Run(nullptr);
 +    return;
 +  }
