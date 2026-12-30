@@ -1555,8 +1555,10 @@ final class MacHost {
             // Caps Lock turns over as it goes down, and rides on the keys that follow as Shift does.
             if code == 58, down, !hands.has(code) { capsLock.toggle() }
             if down { hands.pressed(key: code, in: s.id) } else { _ = hands.released(key: code) }
-            // (Any key that goes down ends the last one's repeating, and its own release does.)
-            if down || repeating?.key == code { stopRepeating() }
+            // (Its own release ends a key's repeating, and another key that goes down takes it over, in
+            // `startRepeating`. Not a modifier: Shift pressed while an arrow is held goes on, selecting,
+            // as with this Mac's own keyboard.)
+            if !down, repeating?.key == code { stopRepeating() }
             // The modifiers ride on the keys that follow; they are not keys of their own here.
             if [42, 54, 29, 97, 56, 100, 125, 126, 58].contains(code) { return }
             // (As macOS calls the key on this Mac's keyboard: an ISO one has two the other way about.)
