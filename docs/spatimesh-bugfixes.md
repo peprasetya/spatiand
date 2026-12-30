@@ -121,3 +121,12 @@ those were written over the folder's Google logins as the Deck's news (23:38). T
 Test: `tools/spatimesh-logins-e2e.py`, cases wait, no, away, marked (two made-up machines, a made-up
 vault): all pass on the Linux build. Not run on the Mac's or the Beam Pro's build, and not with the
 real SpatiKey's unlock window.
+
+## 2026-12-30: hunt 28's cures
+
+A second reading of all our patches found nine faults, among them two that these fixes left: a machine that let go
+after being taken over (#2, patch 0064) made the taker let go too, and `storage.sync` (#9, patch 0067) and a site's
+sealed logins (patch 0080) still took what is missing from the shared folder for a removal, which #5 had cured for
+profiles, bookmarks and extensions. What each cure changes, and what was tried: docs/spatimesh.md, "The cures of
+2026-12-30". With them the plain `cookies/` folder is dropped, on the owner's word. A SpatiMesh from before these
+and one with them may run side by side, but the older one still has the faults on its own machine.

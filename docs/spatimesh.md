@@ -19,7 +19,7 @@ each checked:
 |---|---|---|
 | Profiles, locks, bookmarks, history, logins, settings, extensions on every machine | patches 0008-0016 (below) | the Deck's test room, 2026-10-30 |
 | The `home` setting | patch 0022: Chrome's home page, both ways ("about:blank" is the new tab page) | headless: Settings to `home.json` and back |
-| Extensions' `storage.sync` in the shared folder (`extension-sync/<ext>/<key in hex>.json`) | patch 0021, `chrome/browser/spatiand/storage_sync.cc` through StorageFrontend | headless: set, then changed and removed "elsewhere", `onChanged` heard all three |
+| Extensions' `storage.sync` in the shared folder (`extension-sync/<ext>/<key in hex>.json`) | patch 0021, `chrome/browser/spatiand/storage_sync.cc` through StorageFrontend | headless: set, then changed and removed "elsewhere", `onChanged` heard all three. Since 2026-12-30 a removal is said by the key's file (`{"key", "removed"}`, patch 0068): one merely missing is written there again; a key over 118 bytes has a file named by its SHA-256 (0021). "The cures of 2026-12-30", below |
 | Answering the room's `describe` for dictation and the assistant | patch 0020: `spatiand_xr_v1` per toplevel (Ozone) and `chrome/browser/spatiand/describe.cc`, the same script and answer | snapshot room (`describe` step): field last, no password |
 | Films in its own player: every container and codec of Spatiand's FFmpeg | patch 0019: AVI, MPEG-TS/PS, FLV, ASF, AIFF, CAF, bare AC-3/E-AC-3/DTS let through; MPEG-4 Part 2, MPEG-2, VC-1, DTS, ALAC decoded; MP3 plays again (it had not since 0003). Patch 0023: H.264 and HEVC in MPEG-TS to the hardware decoders. Patch 0054 (2026-12-11): a VOB or any MPEG program stream read from the middle, MP2 in a VOB or in Matroska, MPEG-1, all MPEG audio by FFmpeg. Patch 0056 (2026-12-11): a seek in MPEG-TS, M2TS or a VOB starts at a keyframe (a film started by a page's play button, or sought, kept no picture until its next keyframe) | the test rooms on deepmagpie and littleotter and headless on the Beam Pro, 2026-12-11 (below) |
 | A film's own subtitle tracks | patch 0055 (2026-12-11): SubRip, ASS/SSA, WebVTT and mov_text tracks as the video element's text tracks, for a page's player and the media controls' captions menu | the same, 2026-12-11 |
@@ -62,6 +62,13 @@ Not tried: a real broadcast's TS with subtitles, SSA styling beyond italic/bold/
 captions menu clicked in the room. A trap of the rig: `Page.captureScreenshot` hangs in the snapshot room for a tab
 whose video played or seeked with a text track showing, with Chromium's own `<track>` as with these; a paused page
 with a cue showing is pictured fine (the cue drawn in italics as the file has it).
+
+Since 2026-12-30 the words of a film's subtitles are given to a page only where the film's data is the page's to
+read: of its own origin, or given with CORS (`IsMediaDataCorsSameOrigin`). Until then a page could read those of any
+film it named, asked for with the wearer's cookies. What it costs: a film of another origin inside a page, not given
+with CORS, has no in-band subtitles in its captions menu either; one opened by itself, or of the page's own origin,
+keeps them. The owner, 2026-12-30: "let the subtitle off if host on another site".
+Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; not yet on the Beam Pro or the Mac.
 
 **A seek in MPEG-TS, M2TS or a VOB starts at a keyframe (patch 0056, 2026-12-11).** Found by the checklist below: H.264
 in MPEG-TS or M2TS lost its first group of pictures when the film was started after its metadata had loaded (a
@@ -383,7 +390,7 @@ hooks, reading and writing the shared folder's files, so every machine and spati
 | Bookmarks | `profiles/<id>/bookmarks/<id>.json` | `bookmark_sync`: the bookmark bar is the top level, Other bookmarks the folder `other`; fractional order keys as spatiand-host's side makes them |
 | History | `profiles/<id>/history/<machine>-<YYYY-MM>.json`, `forgotten-<machine>.json` | `history_sync`: this browser's own machine id; last 90 days taken in as real visits |
 | Where a profile is open | `profiles/<id>/hold/<machine>.json`, `profiles/<id>/session.json` | `profile_hold`: one machine at a time; opening it elsewhere moves it there, windows and tabs included (patch 0049, below) |
-| Logins | `profiles/<id>/cookies/<site>.json` | `cookie_sync`: written by the machine that holds the profile, a site's cookies always as a whole set; taken as they are by the next (until 0049: a three-way merge, cookie by cookie) |
+| Logins | `profiles/<id>/cookies-sealed/<site>.json` | `cookie_sync`: written by the machine that holds the profile, a site's cookies always as a whole set; taken as they are by the next (until 0049: a three-way merge, cookie by cookie). Each value sealed with SpatiKey's key (0080); nothing that is not sealed is taken, and the plain `cookies/` of before is removed (2026-12-30) |
 | Search, zoom, restore, bookmark bar, developer mode | `settings/<name>.json`, `profiles/<id>/settings/` | `settings_sync` |
 | Chrome extensions | `profiles/<id>/extensions/<ext>.json`, `extension-files/<ext>/` | `extension_sync`: a store extension is fetched on the next machine; one loaded from a folder comes with its files if its manifest has a `key` (which is what keeps its id the same) |
 
@@ -782,6 +789,9 @@ machine fell back to a sign-in of its own.
   with them now (the session moves with the profile), and each is set again as it was set: from https or http,
   its port, its priority (before, every one came back as from `http:80`, priority medium). The old safeguards
   stay: a store found mostly empty is no logout, and a site logged out of, or browsing data cleared, is written.
+  Since 2026-12-30 (patch 0080) a site's file that is gone from the folder, cut off, or with no cookie in it is no
+  logout either: only the holder writes them, so the folder was reset, emptied or not brought whole, and what is
+  here is written there again. Until then every such site was logged out of on the machine in use.
 * **Opening a profile another live machine holds** -- from the profile menu, or a link sent to it -- writes a
   question into this machine's record and shows "Moving <profile> from <machine>…" (Cancel). The holder notes
   its windows and tabs (each tab's back and forward, at most 20 back and 25 in all, the tab in front, pinned
@@ -797,7 +807,13 @@ machine fell back to a sign-in of its own.
 * **A holder no longer heard from** (heartbeat older than 40 s: the Mac shut with the profile open, a crash)
   is taken over from what it saved last: its cookies within 2 s of each change, its windows and tabs every
   30 s. When it comes back it finds the profile taken after it, lets go -- its windows close, its cookies go
-  unwritten -- and its own record says released.
+  unwritten -- and its own record says released, with the turn its own hold had (2026-12-30, patch 0064). It wrote
+  the newest turn before, which the machine that had taken the profile read as a take after its own: that one let
+  go too, every window of the machine in use closed and its logins cleared there. A holder now takes no release
+  made out to itself for a take, as a machine not updated yet still writes the old one.
+* **What `session.json` says is checked before it is used** (2026-12-30, patch 0049): a tab group's colour is one
+  there is (an unknown one ended the browser), and a page's state that names files, which the browser would let the
+  page read once restored, is left out: that page is loaded from its address.
 * **A start** that finds the profile held by a live machine asks first ("<profile> is open on <machine>: Move it
   here / Not now"); one held by a machine that is gone, or released, opens at once from the folder. A profile
   whose last window was closed elsewhere opens with those windows only if its start continues where it was left.
@@ -852,6 +868,16 @@ locked profile's windows out of sight and hushes their tabs until it is given; "
 no profile is left hidden with nothing asking for it. The lock window also offers "Open with a fingerprint" where
 SpatiKey is usable: `profile_unlock`, always a new touch, even with a touch set to last.
 
+**A lock outlives its record, and hidden windows stay hidden (2026-12-30).** A profile whose `profile.json` could not
+be read, or was missing as SpatiMesh started, opened with no PIN. Its `lock.json` is read all the same now, each
+profile's lock as last read is kept on the machine too (`profile-locks.json`, beside `profile-dirs.json`) and holds
+where the folder has none to give, and a record missing at a start is written there again with its lock (patch 0074). A
+lock taken off on another machine says so in the folder (`{}`), and is off here. An extension's
+`chrome.windows.update(id, {state: "normal"})` showed a locked profile's hidden window without its PIN
+(`BrowserView::Restore()` shows the widget itself): restoring a hidden window goes the way showing one does (0009).
+And "Lock profiles now" closes a picture-in-picture video of a locked profile too (0012).
+Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; not yet on the Beam Pro or the Mac.
+
 **History is one source of truth (patch 0030; the owner, 2026-11-17).** Each machine's history converges to the shared folder: every visit file, its own included, is read when its size, time and SHA-256 say it changed (`local/.../history-seen.json`; the first start of this build reads them all), and what history lacks is added, matched by address and millisecond, doubles of imported visits taken out. A clearing no person made (bounce tracking's, from the start of time) writes no forget-record and history is refilled from the folder; a person's "All time" is written as from 0 and clears every machine; removing single visits from the history page is written per address. Restored visits come back as plain link visits.
 
 **A start never opens a locked profile (patch 0012; the owner, 2026-11-14).** A profile with a lock is not recorded
@@ -871,6 +897,61 @@ Settings has no Default browser page: the room decides what opens links. Adblock
 security, where it shows without scrolling the menu. Cromite's firewall (`services/firewall/tools/rules.xml`)
 lets only listed downloads out; the spell-check dictionary is listed now, so it fetches from Google's
 `redirector.gvt1.com` once per language (patch 0015).
+
+**The plain `cookies/` folder is dropped (patch 0080; the owner, 2026-12-30: "yes drop it").** It was still read where it
+was newer than the sealed one ("it read both plain and encrypted, if plain, convert to encrypted", 2026-12-18), so that
+whatever writes the shared folder could put logins in, or empty them, without SpatiKey's key. Every machine seals them
+since 2026-12-19. It is not read any more, and the machine that holds a profile and has the key removes that profile's
+plain folder once its merge has written the sealed files (one line in the log, with the number of files). In
+`cookies-sealed/` a file with a value that is not sealed is one this machine cannot read: nothing is taken from it, and
+the holder writes the site again from what it has, sealed. Without the key nothing is read from the folder and nothing
+written to it. What this does not see: a sealed cookie taken out of a file, or an older sealed file put back. A
+SpatiMesh from before 0080 finds no logins in the shared folder.
+
+**What the room's assistant may attach to, and what it is never told (patches 0082 and 0071; 2026-12-30).** Wide, the
+DevTools protocol lets a client attach to any target the browser has, and SpatiMesh asked only where a page was sent: no
+session begins now on a page or worker of the browser's own or of an extension, nor on a tab of a profile whose lock
+is still to be opened, and one ends as its page becomes such; `Target.sendMessageToTarget` and
+`Target.exposeDevToolsProtocol`, whose messages were not looked at, are not answered (the pal uses neither). Narrow, a
+page's secrets are asked of every frame in its renderer, one of another origin on the same site included, and taken out
+of an answer as HTML and as a request's address write them too. A frame kept from running scripts (`sandbox` without
+`allow-scripts`) is not asked, as it could not say; one of the page's own origin is read from the page. And in both the
+page's account to the room and the narrow access, a password or one-time code shown as text is known by what its field
+is called on the page -- label, `aria-label`, placeholder, `formcontrolname` -- where its name and id say nothing (a
+framework's `mat-input-0`).
+Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; not yet on the Beam Pro or the Mac.
+
+**A failure in the middle of a film no longer ends the GPU process (patch 0006; 2026-12-30).** On VA-API a picture that
+could not be given out ended the task the decoder was still working on, and the packet's data with it, both used
+again after; and a film that changes its size had the surfaces taken from under pictures FFmpeg still held. Both are
+looked after now. Read and compiled on Linux only: VA-API is the Deck's, and no film was played on it with this.
+
+**The cures of 2026-12-30: what was tried, on Linux.** Found by reading our own patches (hunt 28); the tenth is the
+owner's word on `cookies/`. Chromium 160.0.8195.60, deepmagpie, made-up profiles, folders and SpatiKey only, SpatiMesh
+as built before the cures beside the one with them. **None of them is on the Beam Pro or the Mac yet.** Two headless
+machines (`test/hold/hold.sh`, their folders kept in step by its stand-in for spatiand-sync), and the snapshot room
+(`tools/spatipal-e2e.py` and copies of its cases):
+
+| | Before | With the cures |
+|---|---|---|
+| A holds a profile and is stopped (SIGSTOP); B takes it; A goes on and lets go | B's two windows closed, its three logins gone | B keeps both; also with A or B on the build of before |
+| One site's file, then every file, taken out of `cookies-sealed/` of the machine in use | the logins gone | they stay, the files are there again; a logout made here still takes its file away |
+| Plain files newer than the sealed ones, at a start and while it runs | their logins taken, a site emptied by one | nothing taken, the plain folder gone, the sealed files as they were |
+| In `cookies-sealed/`: an unsealed value beside a sealed one, a file of unsealed ones, one cut off, one empty | not tried | nothing taken, no logout, the holder's sites written again, sealed |
+| A machine with no SpatiKey to ask | not tried | nothing read, nothing written, the plain folder left |
+| `storage.sync`: a key's file removed, or cut off; a key of 200 bytes | all three gone from the extension | all stay and are written again; the long one reaches the second machine; one removed on one machine goes on the other |
+| A locked profile's `profile.json` cut off while it runs, or as it starts; `lock.json` with parts missing; its folder gone at a start | its window shown with no PIN | its PIN asked, the window not there until it is given; the folder's record back with its lock |
+| An extension's `chrome.windows.update(id, {state: "normal"})` on a locked profile's window | shown | not there still |
+| The wide assistant attaching to settings, an extension's page and worker, a locked profile's tab | attached | refused; the web's tabs, one it opened, and one that was the new-tab page are attached to as before, and one that goes to a page of the browser's own is let go of |
+| Narrow: a password in a page's HTML and in a request's address, one shown as text and known by its label | given to the model | none given; a page with a frame that runs no scripts is read |
+| A film with SubRip inside | its words given to a page of another origin | not without CORS; opened by itself, on a page of its own origin, and with CORS as before |
+| `session.json` with an unknown group colour, and a page's state that names a file | the browser ended; the page had the file of the other machine's path | both tabs open; that page loaded from its address, with no file |
+
+`tools/spatipal-e2e.py`'s cases of a page (mesh, meshaway, meshtab, meshclick, meshtutor, meshbar, meshprivate,
+meshnarrow) all pass, and a profile's windows and tabs come back after a restart. Not tried: 0006 (VA-API is the
+Deck's), the picture-in-picture video of a locked profile, a shown password known by its label in the page's account to
+the room (0071; the same test in the narrow access was), the secrets of a frame of another origin (the pal's tools
+showed none of it before either), a real SpatiKey, two real machines, a real Google account.
 
 **A page's WebXR session in the room (patch 0084; 2026-12-23).** The owner, 2026-12-22: "enable webxr and test
 with available sites". Chromium has no WebXR device for Linux but OpenXR's (a Vulkan binding run in a sandboxed
