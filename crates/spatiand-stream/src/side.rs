@@ -673,10 +673,13 @@ mod tests {
     fn a_host_dialled_at_another_address_is_let_go_of_where_it_was() {
         let (host, device) = (Identity::new().unwrap(), Identity::new().unwrap());
         let gate = Arc::new(Gate::new(vec![device.fingerprint()]));
-        let (at_host, host_events) = Sides::start(&host, "host", Some(("127.0.0.1:0".parse().unwrap(), gate)), || {}).unwrap();
+        // The host listens where this machine takes "localhost" to: ::1 on a Mac, 127.0.0.1 on most
+        // Linux. (Only a name's first address is dialled: hunt 27's list.)
+        let home = std::net::ToSocketAddrs::to_socket_addrs(&("localhost", 0)).unwrap().next().unwrap();
+        let (at_host, host_events) = Sides::start(&host, "host", Some((home, gate)), || {}).unwrap();
         let session = at_host.listening.unwrap().port() - 1;
         let (at_device, device_events) = Sides::start(&device, "deck", None, || {}).unwrap();
-        at_device.dial(host.fingerprint(), &format!("127.0.0.1:{session}"));
+        at_device.dial(host.fingerprint(), &SocketAddr::new(home.ip(), session).to_string());
         let (Event::Linked { link: here, .. }, Event::Linked { link: there, .. }) = (next(&device_events), next(&host_events)) else { panic!("not linked") };
         // The same machine by another name.
         at_device.dial(host.fingerprint(), &format!("localhost:{session}"));

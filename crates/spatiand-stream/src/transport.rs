@@ -1276,7 +1276,11 @@ mod arrival_tests {
                         }
                     }
                 }
-                from.send_to(&datagram, at).unwrap();
+                // A Mac sends no datagram over 9,216 bytes, to itself or to anyone: what the system
+                // refuses for its size was not sent, and is not what this is about.
+                if let Err(e) = from.send_to(&datagram, at) {
+                    assert_eq!(e.raw_os_error(), Some(libc::EMSGSIZE), "{e}");
+                }
                 if n % 16 == 0 {
                     tokio::task::yield_now().await;
                 }
