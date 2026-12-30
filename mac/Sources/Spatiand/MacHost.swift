@@ -106,22 +106,7 @@ final class MacHost {
         guard CGGetDisplaysWithPoint(CGPoint(x: frame.midX, y: frame.midY), 1, &found, &count) == .success, count > 0 else { return false }
         return displays.contains(found)
     }
-    /// **What the device hears of this Mac's is not heard at the Mac** (the owner, 2026-12-30: "when the
-    /// user is using the Mac, the sound is on the Mac. But when the user changes device ..."): the sound of
-    /// each application with a window being shared, and of a screen, is taken from the speakers, as the
-    /// Mac's own room takes it (`MacSound`), and they have it back as it is let go of. Used on
-    /// `MacSound.queue` only; what it takes comes on the queue of each tap.
-    private let taps = MacSound(for: "host") { bundle, pcm in
-        MacHost.shared.link?.audio(app: bundle, channels: 2, pcm.withUnsafeBytes { Data($0) })
-    }
-    /// The applications whose sound the session is to have, each with its process, and a screen's under
-    /// `MacScreens.bundle` (`apply`); those of them that `taps` has, as its last look left them; why it may have
-    /// none, once said; and the one look it needs at a time and not at a change. All on the main thread.
-    private var sounding: [String: pid_t] = [:]
-    private var tapped: Set<String> = []
-    private var soundRefused: String?
-    private var soundDue: DispatchWorkItem?
-    /// The sound of those it has not: captured, and heard at the Mac as well (`MacAudio`).
+    /// The sound of each application that has a window being shared, by bundle.
     private var sounds: [String: MacAudio] = [:]
     private var soundFailed: [String: Date] = [:]
     private var nextID: UInt16 = 1
@@ -248,12 +233,7 @@ final class MacHost {
             guard let self, self.attached else { return }
             self.reconcile()
         }
-        soundHeard = AudioEvents.shared.subscribe { [weak self] in
-            self?.microphoneLook()
-            // A process that began to play, or another output: the taps are made to match.
-            self?.soundLook()
-        }
-        taps.onProblem = { print("host: \($0)") }
+        soundHeard = AudioEvents.shared.subscribe { [weak self] in self?.microphoneLook() }
         let (shared, _) = Self.configFolders()
         try? FileManager.default.createDirectory(atPath: shared, withIntermediateDirectories: true)
         configWatch = FolderWatch([shared], latency: 1.0) { [weak self] in self?.configChanged() }
@@ -327,8 +307,7 @@ final class MacHost {
         // not answer), as a Linux host tells it before anything else goes: there this Mac's windows
         // go at once and it is said to be stopping. Letting go of the link told it nothing, and
         // came only once the encoders had let go of the link too -- at a quit, never: the device
-        // waited for the link to time out. (The Mac's speakers have their sound back meanwhile.)
-        speakersBack()
+        // waited for the link to time out.
         link?.stop()
         Notices.shared.stop(for: .host)
         unlisten()
@@ -499,7 +478,8 @@ final class MacHost {
         for s in shared.values { s.capture.invalidate(); s.encoder?.invalidate() }
         shared = [:]
         sayShown()
-        speakersBack()
+        for a in sounds.values { a.invalidate() }
+        sounds = [:]
         focus = nil
     }
 
@@ -720,7 +700,8 @@ final class MacHost {
                 // What the session has down is let go of: nothing it says is done from now on, its
                 // releases neither.
                 releaseEverything("this Mac was locked")
-                speakersBack()
+                for a in sounds.values { a.invalidate() }
+                sounds = [:]
                 sayHeld()
             } else {
                 // **Said, and at once**: whoever unlocked it did so with a finger on this Mac's
@@ -994,16 +975,16 @@ final class MacHost {
         sayShown()
         // Sound for the applications with a window, and none for the ones that have none left. (Nor
         // for Spatiand's own: what it plays is another computer's.)
-        let soundedBefore = sounding
-        sounding = Self.sounding(shared.values.map(\.info))
-        let bundles = Set(sounding.keys)
+        let bundles = Set(shared.values.filter { $0.info.pid != Self.me }.map { $0.info.bundle })
         // A screen's sound is everything but the applications that have streams of their own:
         // taken again when which those are changes.
         let apart = bundles.subtracting([MacScreens.bundle])
         if let screen = sounds[MacScreens.bundle], apart != screenSoundApart { screen.invalidate(); sounds[MacScreens.bundle] = nil }
         screenSoundApart = apart
         for (bundle, a) in sounds where !bundles.contains(bundle) { a.invalidate(); sounds[bundle] = nil }
-        if sounding != soundedBefore || bundles.contains(where: unheard) { soundLook() }
+        for bundle in bundles where sounds[bundle] == nil && Date().timeIntervalSince(soundFailed[bundle] ?? .distantPast) > 30 {
+            listen(to: bundle)
+        }
         // Each window's share of the limit follows what the windows are now.
         rebudget()
     }
@@ -1207,75 +1188,6 @@ final class MacHost {
     }
 
     private var screenSoundApart: Set<String> = []
-
-    /// Whose sound goes with these windows: each one's application, and a screen's own. (Not Spatiand's:
-    /// what it plays is another computer's. One process of an application that runs twice, always the same.)
-    static func sounding(_ windows: [MacWindowInfo]) -> [String: pid_t] {
-        var out: [String: pid_t] = [:]
-        for info in windows where info.pid != me { out[info.bundle] = min(out[info.bundle] ?? info.pid, info.pid) }
-        return out
-    }
-
-    /// Whether the session has nothing of an application's sound yet, and it may be captured.
-    private func unheard(_ bundle: String) -> Bool {
-        sounds[bundle] == nil && !tapped.contains(bundle) && Date().timeIntervalSince(soundFailed[bundle] ?? .distantPast) > 30
-    }
-
-    /// The taps made to match what the session is to hear, off the main thread; then what they do not have is
-    /// captured the old way (`listen(to:)`): on a macOS that has no taps, where it is not allowed or not known to be
-    /// (`MacSound.refused`, which puts no question up), and until an application first opens its sound. On the main thread.
-    private func soundLook() {
-        guard attached, !macLocked else { return }
-        let wanted = sounding
-        MacSound.queue.async { [weak self] in
-            guard let self else { return }
-            let refused = wanted.isEmpty ? nil : MacSound.refused()
-            var apps = refused == nil ? wanted : [:]
-            let screen = apps.removeValue(forKey: MacScreens.bundle) != nil
-            // (Programs with no identifier are not told apart.)
-            apps[""] = nil
-            let later = self.taps.reconcile(wanted: apps, screen: screen)
-            let taken = Set(self.taps.bundles)
-            DispatchQueue.main.async { self.soundLooked(taken, refused: refused, later: later) }
-        }
-    }
-
-    private func soundLooked(_ taken: Set<String>, refused: String?, later: TimeInterval?) {
-        // (Given up meanwhile: `speakersBack` came after this look, and has let go of what it took.)
-        guard attached, !macLocked else { return }
-        if let refused, refused != soundRefused {
-            soundRefused = refused
-            print("host: what the device hears is heard at this Mac as well: \(refused)")
-        }
-        for bundle in taken.subtracting(tapped) { print("host: the sound of \(bundle) is the device's, and silent at this Mac") }
-        for bundle in tapped.subtracting(taken) { print("host: the sound of \(bundle) is at this Mac again") }
-        tapped = taken
-        for (bundle, a) in sounds where taken.contains(bundle) { a.invalidate(); sounds[bundle] = nil }
-        for bundle in sounding.keys where unheard(bundle) { listen(to: bundle) }
-        soundDue?.cancel()
-        soundDue = nil
-        if let later {
-            let due = DispatchWorkItem { [weak self] in self?.soundLook() }
-            soundDue = due
-            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, later), execute: due)
-        }
-    }
-
-    /// **Every application's sound is at this Mac's speakers again, at once**: the session has left or its link has
-    /// gone, another device takes over (which is sent it as its own windows are shown), this Mac is locked, or it is a
-    /// host no more. Not waited for: a look under way is ended first, and what it took goes with the rest. (Were
-    /// Spatiand to die instead, its taps are private to it, and macOS ends them with it.) On the main thread.
-    private func speakersBack() {
-        for a in sounds.values { a.invalidate() }
-        sounds = [:]
-        sounding = [:]
-        if !tapped.isEmpty { print("host: the sound of \(tapped.sorted().joined(separator: ", ")) is at this Mac again") }
-        tapped = []
-        soundDue?.cancel()
-        soundDue = nil
-        let mine = self.taps
-        MacSound.queue.async { mine.stopAll() }
-    }
 
     private func listen(to bundle: String) {
         let audio = MacAudio(bundle: bundle, apart: screenSoundApart)

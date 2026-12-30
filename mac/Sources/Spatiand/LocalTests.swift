@@ -113,23 +113,6 @@ enum LocalTests {
         check("nor another program's window, one somewhere else or the same one", !tab(window(0xFFFF_FF02, 502, 100, 80, 900, 600))
             && !tab(window(0xFFFF_FF02, 501, 130, 110, 900, 600)) && !tab(front))
 
-        // --- a device's sound: whose it is, and what a tap takes as it is handed on (nothing is played or taken here)
-        func shown(_ bundle: String, _ pid: pid_t, screen: Bool = false) -> MacWindowInfo {
-            MacWindowInfo(windowID: 0xFFFF_FF01, pid: pid, bundle: bundle, app: "Made up", title: "", frame: .zero, display: screen ? 1 : nil)
-        }
-        let whose = MacHost.sounding([shown("made.up", 502), shown("made.up", 501), shown("other", 77), shown(MacScreens.bundle, 0, screen: true),
-                                      shown("own", ProcessInfo.processInfo.processIdentifier)])
-        check("each application shown has one sound, a screen its own and Spatiand none", whose == ["made.up": 501, "other": 77, MacScreens.bundle: 0])
-        var handed: [Int16] = []
-        let taken = MacSound(for: "test") { bundle, pcm in if bundle == "made.up" { handed += pcm } }
-        taken.sound("made.up", [0.5, -0.5, 2, 0], 48_000)
-        check("a tap's sound goes on as 16-bit stereo, held to its range", handed == [16383, -16383, 32767, 0])
-        handed = []
-        taken.sound("made.up", [Float](repeating: 0, count: 960), 48_000)
-        check("silence is not sent", handed.isEmpty)
-        for _ in 0..<10 { taken.sound("made.up", [Float](repeating: 0.25, count: 882), 44_100) }
-        check("a tenth of a second at 44.1 kHz is one at 48", abs(handed.count / 2 - 4_800) <= 2 && handed.allSatisfy { $0 == 8191 })
-
         // --- where a link goes (`MacLinks`): nothing is asked of macOS, nothing opened; the addresses are made up
         for (used, sent) in [(false, false), (true, false), (true, true)] {
             check("a link of Spatiand's own opens in SpatiMesh here, whatever a device has (\(used), \(sent))",

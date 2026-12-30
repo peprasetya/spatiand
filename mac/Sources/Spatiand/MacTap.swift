@@ -9,12 +9,8 @@
 //  An application's sound is made by more than its main process: a browser plays from a helper. So the tap takes
 //  every process that is the application or one of its children -- or that the application answers for: Safari's
 //  pages are played by a WebKit process that launchd started, not Safari, and which macOS holds Safari responsible for.
-//
-//  Two may want one application's sound: the Mac's room, and a device that uses this Mac (`MacHost`). There is one tap
-//  then, and each is handed what it takes (`of`, `hand`): the speakers are given back when the last lets go.
 
 import AudioToolbox
-import AVFoundation
 import CoreAudio
 import Foundation
 
@@ -29,10 +25,8 @@ final class MacTap {
     private var processes: Set<AudioObjectID> = []
     /// The output the sound is read through (`start`), by its UID.
     private var through = ""
-    /// Who is handed the sound, by name: interleaved stereo floats at the device's rate, from the audio thread. Under
-    /// `hearing`: they come and go on `MacSound.queue`, as everything else here does.
-    private var hearers: [String: ([Float], Double) -> Void] = [:]
-    private let hearing = NSLock()
+    /// Interleaved stereo floats at the device's rate, from the audio thread.
+    var onSound: (([Float], Double) -> Void)?
     private(set) var running = false
     private(set) var lastError = ""
 
@@ -47,59 +41,6 @@ final class MacTap {
         excluding = pids + [ProcessInfo.processInfo.processIdentifier]
     }
     var isEverything: Bool { excluding != nil }
-
-    // MARK: who hears it
-
-    /// The applications' taps that somebody has, by bundle. On `MacSound.queue`.
-    private static var held: [String: MacTap] = [:]
-
-    /// The tap of an application: the one another has already, or a new one.
-    static func of(_ bundle: String, pid: pid_t) -> MacTap {
-        if let tap = held[bundle], tap.appPID == pid, tap.running { return tap }
-        return MacTap(bundle: bundle, pid: pid)
-    }
-
-    /// Hand the sound to `who` from now on, beginning if nobody had it. False as `start` is.
-    func hand(to who: String, _ sink: @escaping ([Float], Double) -> Void) -> Bool {
-        hearing.lock(); hearers[who] = sink; hearing.unlock()
-        guard !running else { return true }
-        guard start() else {
-            hearing.lock(); hearers[who] = nil; hearing.unlock()
-            return false
-        }
-        if !isEverything { Self.held[bundle] = self }
-        return true
-    }
-
-    /// `who` wants it no more: with nobody left, the application has its speakers back.
-    func letGo(by who: String) {
-        hearing.lock()
-        hearers[who] = nil
-        let nobody = hearers.isEmpty
-        hearing.unlock()
-        guard nobody else { return }
-        stop()
-        if Self.held[bundle] === self { Self.held[bundle] = nil }
-    }
-
-    // MARK: whether macOS allows it
-
-    /// Whether macOS says, without asking anybody anything, that Spatiand may take other applications' sound. There is
-    /// no public call for it (making a tap is what asks), as `CGPreflightScreenCaptureAccess` is for the screen; this one
-    /// is private. Where there is none, or macOS has yet to ask the owner, no.
-    static func allowed() -> Bool {
-        typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int32
-        guard let framework = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_LAZY),
-              let symbol = dlsym(framework, "TCCAccessPreflight") else { return false }
-        // 0 is allowed, 1 refused, 2 not asked yet.
-        return unsafeBitCast(symbol, to: Preflight.self)("kTCCServiceAudioCapture" as CFString, nil) == 0
-    }
-
-    /// Whether macOS might ask for the microphone as a tap begins: it is read through the Mac's output, and that may
-    /// have a microphone of its own (`start`), which nobody has been asked about yet.
-    static func mightAskForMicrophone() -> Bool {
-        AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined && inputStreams(ofDeviceWithUID: defaultOutputUID()) > 0
-    }
 
     // MARK: finding who plays
 
@@ -225,11 +166,7 @@ final class MacTap {
                 }
                 print("tap: call \(calls), \(list.count) buffer(s): \(each.joined(separator: "; "))")
             }
-            guard let self else { return }
-            self.hearing.lock()
-            let sinks = Array(self.hearers.values)
-            self.hearing.unlock()
-            guard !sinks.isEmpty else { return }
+            guard let self, let sink = self.onSound else { return }
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
             // **The tap's sound comes after the output device's own inputs.** A device that
             // plays and also listens -- the glasses have a microphone -- hands its microphone
@@ -254,7 +191,7 @@ final class MacTap {
                     ? buffers[at + 1].mData?.assumingMemoryBound(to: Float.self) : nil
                 for i in 0..<frames { out[i * 2] = p[i]; out[i * 2 + 1] = r?[i] ?? p[i] }
             }
-            for sink in sinks { sink(out, rate) }
+            sink(out, rate)
         }
         let started = procID.map { AudioDeviceStart(aggregate, $0) } ?? -1
         if debug { print("tap: io proc \(result), start \(started)") }

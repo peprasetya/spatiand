@@ -6,10 +6,8 @@
 //  stereo mix and sent as 16-bit samples, as the Linux host does; a quiet application sends
 //  nothing.
 //
-//  The Mac goes on playing it too: there is no way to take an application's sound away from the
-//  speakers and leave it in this capture. So this is for where the sound cannot be taken as the Mac's
-//  own room takes it (`MacTap`, through `MacHost.soundLook`): on a macOS before 14.2, where that is not
-//  allowed or not known to be, and until an application first opens its sound.
+//  The Mac goes on playing it too. There is no way to take an application's sound away from the
+//  speakers and leave it in the capture, so on the Mac itself it is heard as it always was.
 
 import AVFoundation
 import CoreMedia
