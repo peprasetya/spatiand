@@ -408,6 +408,8 @@ final class MacHost {
         openedSince = []
         passedOver = []
         untold = [:]
+        kinds = [:]
+        listingsFailed = 0
         offered = [:]
         askedFor = []
         status = "In use"
@@ -567,9 +569,15 @@ final class MacHost {
     private var openAtAttach: Set<CGWindowID>?
     private var openedSince: Set<CGWindowID> = []
     private var passedOver: Set<CGWindowID> = []
+    /// What each window was told to be, a window in its own right or not (`MacWindows.ordinary`):
+    /// asked once, and known when it comes back on the screen. One that is no window is forgotten as
+    /// it goes, and asked about again.
+    private var kinds: [CGWindowID: Bool] = [:]
     /// Windows whose kind could not be told yet, and since when.
     private var untold: [CGWindowID: Date] = [:]
     private var againDue = false
+    /// Listings that failed one after another (`reconcile`).
+    private var listingsFailed = 0
     /// Windows offered to the session and not yet asked for, by the number each was offered
     /// under; and the ones it has asked for.
     private var offered: [UInt16: MacWindowInfo] = [:]
@@ -673,14 +681,55 @@ final class MacHost {
             return
         }
         Task { [weak self] in
-            let list = await MacWindows.list()
-            await MainActor.run { self?.apply(list) }
+            let listing = await MacWindows.listing()
+            await MainActor.run { self?.apply(listing?.windows, left: listing?.left ?? []) }
         }
     }
 
-    private func apply(_ windows: [MacWindowInfo]) {
+    /// Another look in a second, for what one could not settle; one, however often it is asked for.
+    private func lookAgainSoon() {
+        guard !againDue else { return }
+        againDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.againDue = false; self?.reconcile() }
+    }
+
+    /// Whether this is a window in its own right, asking until it is told: nil is not known yet.
+    private func kind(of info: MacWindowInfo) -> Bool? {
+        let id = info.windowID
+        if let known = kinds[id] { return known }
+        let answer = MacWindows.ordinary(info)
+        // **Not known yet**: asked again in a moment, as in the room (`RoomWindows.rescan`).
+        // Taken for no window at its first look, a window just opened never came.
+        let first = untold[id] ?? Date()
+        if answer == nil, Date().timeIntervalSince(first) <= (info.layer > 0 ? 1.5 : 8) {
+            untold[id] = first
+            return nil
+        }
+        untold[id] = nil
+        kinds[id] = answer ?? false
+        if answer != true { MacWindows.isNoWindow(info) }
+        return answer ?? false
+    }
+
+    /// `left`: what is on the screen and `listed` was given nothing of (`MacWindows.listing`).
+    private func apply(_ listed: [MacWindowInfo]?, left: Set<CGWindowID>) {
         // (A listing asked for just before this Mac was locked shares nothing new.)
         guard attached, !macLocked, let link else { return }
+        // **A listing that failed is not a listing of nothing**: every window shown was closed by
+        // one. All stays as it is, and it is asked for again in a second -- a few times, then when
+        // the Mac next says that something changed.
+        guard let listed else {
+            listingsFailed += 1
+            if listingsFailed == 1 { print("host: macOS gave no list of its windows; the session's stay as they are") }
+            if listingsFailed <= 5 { lookAgainSoon() }
+            return
+        }
+        listingsFailed = 0
+        // A window of the session's that is on the screen is still there, though this list came
+        // back without it.
+        let given = Set(listed.map(\.windowID))
+        let known = Array(offered.values) + shared.values.map(\.info)
+        let windows = listed + known.filter { $0.display == nil && !given.contains($0.windowID) && left.contains($0.windowID) }
         // This Mac's screens with its windows: each a thing that can be shown, and none of
         // them shown until it is asked for.
         let screens = MacScreens.list(excluding: nil)
@@ -688,16 +737,20 @@ final class MacHost {
         // **What was open when the session attached waits to be asked for; what is opened while
         // it is attached is shared at once**, whichever application's it is -- as in the room.
         let here = Set(list.map(\.windowID))
-        if openAtAttach == nil {
-            openAtAttach = here
-            // **What is already open on this Mac is offered**: in the session's list of windows,
-            // put away, each to be asked for. Nothing of them is captured or sent until then.
-            for info in windows where !launched.contains(info.bundle) && MacWindows.isOrdinary(info) {
-                let id = nextID
-                nextID = nextID == UInt16.max ? 1 : nextID + 1
-                offered[id] = info
-                link.say(["Offered": ["window": Int(id), "title": info.title.isEmpty ? info.app : info.app + " \u{2014} " + info.title]])
-            }
+        let before = openAtAttach ?? here.union(left)
+        openAtAttach = before
+        // **What is already open on this Mac is offered**: in the session's list of windows,
+        // put away, each to be asked for. Nothing of them is captured or sent until then.
+        // **Whenever it is on the screen and not in that list**, not when the session attaches
+        // alone: hidden, minimised or on another space, a window goes off the list, and one shown
+        // again was never offered again.
+        for info in windows where before.contains(info.windowID) && !launched.contains(info.bundle) && !askedFor.contains(info.windowID) {
+            if offered.values.contains(where: { $0.windowID == info.windowID }) || shared.values.contains(where: { $0.info.windowID == info.windowID }) { continue }
+            guard kind(of: info) == true else { continue }
+            let id = nextID
+            nextID = nextID == UInt16.max ? 1 : nextID + 1
+            offered[id] = info
+            link.say(["Offered": ["window": Int(id), "title": info.title.isEmpty ? info.app : info.app + " \u{2014} " + info.title]])
         }
         // A screen is offered whenever it is neither on offer nor being shown: when the session
         // attaches, when a display is plugged in, and again when one that was shown is closed.
@@ -713,29 +766,16 @@ final class MacHost {
             offered[id] = nil
             link.say(["Closed": ["window": Int(id)]])
         }
-        for info in windows where !(openAtAttach ?? []).contains(info.windowID) && !openedSince.contains(info.windowID) && !passedOver.contains(info.windowID) {
-            switch MacWindows.ordinary(info) {
-            case true?:
-                openedSince.insert(info.windowID)
-            case false?:
-                passedOver.insert(info.windowID)
-                MacWindows.isNoWindow(info)
-            case nil:
-                // **Not known yet**: asked again in a moment, as in the room (`RoomWindows.rescan`).
-                // Taken for no window at its first look, a window just opened never came.
-                let first = untold[info.windowID] ?? Date()
-                untold[info.windowID] = first
-                if Date().timeIntervalSince(first) > (info.layer > 0 ? 1.5 : 8) {
-                    passedOver.insert(info.windowID)
-                    MacWindows.isNoWindow(info)
-                }
+        for info in windows where !before.contains(info.windowID) && !openedSince.contains(info.windowID) && !passedOver.contains(info.windowID) {
+            switch kind(of: info) {
+            case true?: openedSince.insert(info.windowID)
+            case false?: passedOver.insert(info.windowID)
+            case nil: break
             }
         }
-        untold = untold.filter { here.contains($0.key) && !openedSince.contains($0.key) && !passedOver.contains($0.key) }
-        if !untold.isEmpty, !againDue {
-            againDue = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.againDue = false; self?.reconcile() }
-        }
+        untold = untold.filter { here.contains($0.key) }
+        kinds = kinds.filter { $0.value || here.contains($0.key) }
+        if !untold.isEmpty { lookAgainSoon() }
         openedSince.formIntersection(here)
         passedOver.formIntersection(here)
         let refusedLately = { (id: CGWindowID) in Date().timeIntervalSince(self.captureFailed[id] ?? .distantPast) < 30 }
@@ -860,6 +900,8 @@ final class MacHost {
                     // window that blinks on the session's side. Asked for again, it is tried again.
                     self?.askedFor.remove(info.windowID)
                     self?.captureFailed[info.windowID] = Date()
+                    // (Back in the session's list, if it was there.)
+                    self?.reconcile()
                 }
             }
         }

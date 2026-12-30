@@ -502,7 +502,15 @@ enum MacWindows {
     /// without its program, and is then shown as any question is; or not given at all, and then it
     /// can only be told of in words (`Unpictured`). Which of the two is said in the room's log.
     static func listed() async -> (windows: [MacWindowInfo], unpictured: [Unpictured]) {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return ([], []) }
+        guard let given = await listing() else { return ([], []) }
+        return (given.windows, given.unpictured)
+    }
+
+    /// The same, nil where macOS gave no list, which is not a list of nothing; and `left`: what the
+    /// window server has on the screen and this list was given nothing of -- a window of an
+    /// application's among them has not closed because one list came back short.
+    static func listing() async -> (windows: [MacWindowInfo], unpictured: [Unpictured], left: Set<CGWindowID>)? {
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return nil }
         let mine = ProcessInfo.processInfo.processIdentifier
         // A test that closes and kills what it is shown is shown only its own application.
         let only = ProcessInfo.processInfo.environment["SPATIAND_TEST_ONLY_BUNDLE"]
@@ -549,7 +557,8 @@ enum MacWindows {
                 }
             }
         }
-        return (windows.sorted { ($0.app, $0.title) < ($1.app, $1.title) }, unpictured)
+        let left = Set(there.map(\.id)).subtracting(content.windows.map(\.windowID))
+        return (windows.sorted { ($0.app, $0.title) < ($1.app, $1.title) }, unpictured, left)
     }
 }
 
