@@ -104,6 +104,14 @@ if microphone/build.sh; then
 else
   echo "warning: the microphone device did not build; applications on this Mac will hear nothing of a device's buddy"
 fi
+# And a sound output of this Mac's that plays nowhere, for what is to be heard on the device only
+# (speakers/build.sh): a driver of its own, carried and installed the same way (HostSpeakers.swift).
+if speakers/build.sh; then
+  mkdir -p "$app/Contents/Resources"
+  ditto --noextattr --norsrc speakers/out/SpatiandSpeakers.driver "$app/Contents/Resources/SpatiandSpeakers.driver"
+else
+  echo "warning: the speakers device did not build; this Mac cannot be silent while a device hears it"
+fi
 # What the compositor types with: the keyboard layouts libxkbcommon reads. (What it draws with,
 # ANGLE, comes with SpatiMesh, below.)
 mkdir -p "$app/Contents/Frameworks" "$app/Contents/Resources"
@@ -281,6 +289,10 @@ if [ -n "$IDENTITY" ]; then
     codesign --force --sign "$IDENTITY" "$app/Contents/Resources/SpatiandMicrophone.driver" >/dev/null 2>&1 \
       || echo "warning: the microphone device could not be signed"
   fi
+  if [ -d "$app/Contents/Resources/SpatiandSpeakers.driver" ]; then
+    codesign --force --sign "$IDENTITY" "$app/Contents/Resources/SpatiandSpeakers.driver" >/dev/null 2>&1 \
+      || echo "warning: the speakers device could not be signed"
+  fi
   # SpatiMesh from the inside out: its loose libraries, then the app with everything in it.
   if [ -d "$app/Contents/Helpers/SpatiMesh.app" ]; then
     find "$app/Contents/Helpers/SpatiMesh.app" -name "*.dylib" -type f -exec codesign --force --sign "$IDENTITY" {} \; >/dev/null 2>&1
@@ -295,6 +307,9 @@ else
   for own in $OWN; do [ -f "$app/Contents/MacOS/$own" ] && codesign --force --sign - "$app/Contents/MacOS/$own" >/dev/null 2>&1; done
   if [ -d "$app/Contents/Resources/SpatiandMicrophone.driver" ]; then
     codesign --force --sign - "$app/Contents/Resources/SpatiandMicrophone.driver" >/dev/null 2>&1 || true
+  fi
+  if [ -d "$app/Contents/Resources/SpatiandSpeakers.driver" ]; then
+    codesign --force --sign - "$app/Contents/Resources/SpatiandSpeakers.driver" >/dev/null 2>&1 || true
   fi
   if [ -d "$app/Contents/Helpers/SpatiMesh.app" ]; then
     find "$app/Contents/Helpers/SpatiMesh.app" -name "*.dylib" -type f -exec codesign --force --sign - {} \; >/dev/null 2>&1

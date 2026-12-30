@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>SpatiandSpeakers</string>
+    <key>CFBundleIdentifier</key><string>com.peprasetya.spatiand.speakers</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>SpatiandSpeakers</string>
+    <key>CFBundlePackageType</key><string>BNDL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <!-- Counted up whenever the driver changes: HostSpeakers.swift installs the one in the app
+         over an older one that is installed. -->
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <!-- The factory, and the kind of plug-in it makes: an AudioServerPlugIn
+         (kAudioServerPlugInTypeUUID, 443ABAB8-E7B3-491A-B985-BEB9187030DB). -->
+    <key>CFPlugInFactories</key>
+    <dict>
+        <key>EDB12AC7-ED13-45F7-AC73-E7485744BD9A</key><string>SpatiandSpeakers_Create</string>
+    </dict>
+    <key>CFPlugInTypes</key>
+    <dict>
+        <key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+        <array>
+            <string>EDB12AC7-ED13-45F7-AC73-E7485744BD9A</string>
+        </array>
+    </dict>
+</dict>
+</plist>

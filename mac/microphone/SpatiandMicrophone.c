@@ -27,6 +27,15 @@
 //  conversion, as with any microphone. No volume and no mute: those are the buddy's device's.
 //
 //  Written 2026-12-06 from the AudioServerPlugIn interface (CoreAudio/AudioServerPlugIn.h).
+//
+//  **The same source, built with SPATIAND_SPEAKERS, is another driver** (../speakers/build.sh): one
+//  device, "Headset Speakers (Spatiand)", a sound output that plays nowhere. What the Mac plays
+//  into it is dropped: a device using this Mac hears each application by a capture of its own
+//  (`MacAudio`), so with this as the Mac's output only the device hears them (`HostSpeakers`). It
+//  can be the Mac's default output, has two channels and has no input, so no program can record
+//  what the Mac plays from it. It has its own bundle, identifiers and install: neither driver
+//  needs the other, and what is under the switch is all that differs. Without the switch this file
+//  is the microphone's as it was.
 
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -43,14 +52,21 @@ enum {
     kObject_Output = 4,
 };
 
-#define kDeviceName CFSTR("Headset Microphone (Spatiand)")
 #define kManufacturer CFSTR("Spatiand")
+#define kSampleRate 48000.0
+#ifdef SPATIAND_SPEAKERS
+#define kDeviceName CFSTR("Headset Speakers (Spatiand)")
+// What `HostSpeakers.swift` finds it by; keep the two in step.
+#define kDeviceUID CFSTR("com.peprasetya.spatiand.speakers")
+#define kDeviceModelUID CFSTR("com.peprasetya.spatiand.speakers.model")
+#define kChannels 2
+#else
+#define kDeviceName CFSTR("Headset Microphone (Spatiand)")
 // What `HostMicrophone.swift` finds it by; keep the two in step.
 #define kDeviceUID CFSTR("com.peprasetya.spatiand.microphone")
 #define kDeviceModelUID CFSTR("com.peprasetya.spatiand.microphone.model")
-
-#define kSampleRate 48000.0
 #define kChannels 1
+#endif
 // How often the device says what time it is, in frames; and how much sound it holds, which is
 // far more than is ever between what is played in and what is recorded out (two IO cycles).
 #define kZeroTimeStampPeriod 16384
@@ -63,7 +79,9 @@ static UInt32 gIORunning = 0;
 static Float64 gHostTicksPerFrame = 0;
 static UInt64 gAnchorHostTime = 0;
 static UInt64 gTimeStamps = 0;
+#ifndef SPATIAND_SPEAKERS
 static Float32 gRing[kRingFrames * kChannels];
+#endif
 
 static AudioStreamBasicDescription TheFormat(void) {
     AudioStreamBasicDescription format;
@@ -145,11 +163,15 @@ static OSStatus PlugInProperty(const AudioObjectPropertyAddress *address, UInt32
 }
 
 static OSStatus DeviceProperty(const AudioObjectPropertyAddress *address, UInt32 capacity, UInt32 *outSize, void *out) {
+#ifndef SPATIAND_SPEAKERS
     static const AudioObjectID both[] = { kObject_Input, kObject_Output };
     static const AudioObjectID input[] = { kObject_Input };
+#endif
     static const AudioObjectID output[] = { kObject_Output };
     static const AudioObjectID self[] = { kObject_Device };
+#ifndef SPATIAND_SPEAKERS
     Boolean isOutput = address->mScope == kAudioObjectPropertyScopeOutput;
+#endif
     Boolean isInput = address->mScope == kAudioObjectPropertyScopeInput;
     switch (address->mSelector) {
         case kAudioObjectPropertyBaseClass: ANSWER(AudioClassID, kAudioObjectClassID);
@@ -161,9 +183,13 @@ static OSStatus DeviceProperty(const AudioObjectPropertyAddress *address, UInt32
         case kAudioDevicePropertyModelUID: ANSWER_STRING(kDeviceModelUID);
         case kAudioObjectPropertyOwnedObjects:
         case kAudioDevicePropertyStreams:
+#ifdef SPATIAND_SPEAKERS
+            return AnswerObjects(output, isInput ? 0 : 1, capacity, outSize, out);
+#else
             if (isInput) return AnswerObjects(input, 1, capacity, outSize, out);
             if (isOutput) return AnswerObjects(output, 1, capacity, outSize, out);
             return AnswerObjects(both, 2, capacity, outSize, out);
+#endif
         case kAudioObjectPropertyControlList: return AnswerObjects(self, 0, capacity, outSize, out);
         case kAudioDevicePropertyRelatedDevices: return AnswerObjects(self, 1, capacity, outSize, out);
         case kAudioDevicePropertyTransportType: ANSWER(UInt32, kAudioDeviceTransportTypeVirtual);
@@ -175,10 +201,16 @@ static OSStatus DeviceProperty(const AudioObjectPropertyAddress *address, UInt32
             pthread_mutex_unlock(&gStateMutex);
             ANSWER(UInt32, running);
         }
+#ifdef SPATIAND_SPEAKERS
+        // What the Mac plays into, its alerts too, and never a microphone.
+        case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: ANSWER(UInt32, isInput ? 0 : 1);
+#else
         // A microphone, and never the Mac's speakers: what the Mac plays must not be what an
         // application here sends to whoever it is talking to.
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: ANSWER(UInt32, isOutput ? 0 : 1);
+#endif
         case kAudioDevicePropertyLatency: ANSWER(UInt32, 0);
         case kAudioDevicePropertySafetyOffset: ANSWER(UInt32, 0);
         case kAudioDevicePropertyNominalSampleRate: ANSWER(Float64, kSampleRate);
@@ -193,21 +225,36 @@ static OSStatus DeviceProperty(const AudioObjectPropertyAddress *address, UInt32
             if (out != NULL) {
                 if (capacity < 2 * sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
                 ((UInt32 *)out)[0] = 1;
+#ifdef SPATIAND_SPEAKERS
+                ((UInt32 *)out)[1] = 2;
+#else
                 ((UInt32 *)out)[1] = 1;
+#endif
             }
             return kAudioHardwareNoError;
         }
         case kAudioDevicePropertyPreferredChannelLayout: {
             // (One description is what the structure already holds.)
+#ifdef SPATIAND_SPEAKERS
+            UInt32 size = (UInt32)(sizeof(AudioChannelLayout) + sizeof(AudioChannelDescription));
+#else
             UInt32 size = (UInt32)sizeof(AudioChannelLayout);
+#endif
             *outSize = size;
             if (out != NULL) {
                 if (capacity < size) return kAudioHardwareBadPropertySizeError;
                 AudioChannelLayout *layout = (AudioChannelLayout *)out;
                 memset(layout, 0, size);
                 layout->mChannelLayoutTag = kAudioChannelLayoutTag_UseChannelDescriptions;
+#ifdef SPATIAND_SPEAKERS
+                AudioChannelDescription *channels = layout->mChannelDescriptions;
+                layout->mNumberChannelDescriptions = 2;
+                channels[0].mChannelLabel = kAudioChannelLabel_Left;
+                channels[1].mChannelLabel = kAudioChannelLabel_Right;
+#else
                 layout->mNumberChannelDescriptions = 1;
                 layout->mChannelDescriptions[0].mChannelLabel = kAudioChannelLabel_Mono;
+#endif
             }
             return kAudioHardwareNoError;
         }
@@ -223,7 +270,11 @@ static OSStatus StreamProperty(AudioObjectID stream, const AudioObjectPropertyAd
         case kAudioObjectPropertyClass: ANSWER(AudioClassID, kAudioStreamClassID);
         case kAudioObjectPropertyOwner: ANSWER(AudioObjectID, kObject_Device);
         case kAudioObjectPropertyOwnedObjects: return AnswerObjects(none, 0, capacity, outSize, out);
+#ifdef SPATIAND_SPEAKERS
+        case kAudioObjectPropertyName: ANSWER_STRING(CFSTR("What this Mac plays"));
+#else
         case kAudioObjectPropertyName: ANSWER_STRING(isInput ? CFSTR("The buddy's voice") : CFSTR("From Spatiand"));
+#endif
         case kAudioStreamPropertyIsActive: ANSWER(UInt32, 1);
         case kAudioStreamPropertyDirection: ANSWER(UInt32, isInput ? 1 : 0);
         case kAudioStreamPropertyTerminalType:
@@ -253,7 +304,9 @@ static OSStatus Property(AudioObjectID object, const AudioObjectPropertyAddress 
     switch (object) {
         case kObject_PlugIn: return PlugInProperty(address, qualifierSize, qualifier, capacity, outSize, out);
         case kObject_Device: return DeviceProperty(address, capacity, outSize, out);
+#ifndef SPATIAND_SPEAKERS
         case kObject_Input:
+#endif
         case kObject_Output: return StreamProperty(object, address, capacity, outSize, out);
         default: return kAudioHardwareBadObjectError;
     }
@@ -421,7 +474,9 @@ static OSStatus Mic_StartIO(AudioServerPlugInDriverRef driver, AudioObjectID dev
         // The device's clock starts now, with nothing in it.
         gTimeStamps = 0;
         gAnchorHostTime = mach_absolute_time();
+#ifndef SPATIAND_SPEAKERS
         memset(gRing, 0, sizeof(gRing));
+#endif
     }
     if (gIORunning < UINT32_MAX) gIORunning += 1;
     pthread_mutex_unlock(&gStateMutex);
@@ -459,7 +514,11 @@ static OSStatus Mic_WillDoIOOperation(AudioServerPlugInDriverRef driver, AudioOb
                                       Boolean *outWillDo, Boolean *outInPlace) {
     (void)client;
     if (driver != gDriver || device != kObject_Device) return kAudioHardwareBadObjectError;
+#ifdef SPATIAND_SPEAKERS
+    Boolean will = operation == kAudioServerPlugInIOOperationWriteMix;
+#else
     Boolean will = operation == kAudioServerPlugInIOOperationReadInput || operation == kAudioServerPlugInIOOperationWriteMix;
+#endif
     if (outWillDo != NULL) *outWillDo = will;
     if (outInPlace != NULL) *outInPlace = true;
     return kAudioHardwareNoError;
@@ -481,6 +540,10 @@ static OSStatus Mic_DoIOOperation(AudioServerPlugInDriverRef driver, AudioObject
                                   void *mainBuffer, void *secondaryBuffer) {
     (void)client; (void)secondaryBuffer;
     if (driver != gDriver || device != kObject_Device) return kAudioHardwareBadObjectError;
+#ifdef SPATIAND_SPEAKERS
+    // What is played in is kept nowhere.
+    (void)stream; (void)operation; (void)frames; (void)cycle; (void)mainBuffer;
+#else
     if (cycle == NULL || mainBuffer == NULL) return kAudioHardwareNoError;
     Float32 *samples = (Float32 *)mainBuffer;
     if (operation == kAudioServerPlugInIOOperationWriteMix && stream == kObject_Output) {
@@ -501,6 +564,7 @@ static OSStatus Mic_DoIOOperation(AudioServerPlugInDriverRef driver, AudioObject
             }
         }
     }
+#endif
     return kAudioHardwareNoError;
 }
 
@@ -537,6 +601,9 @@ static AudioServerPlugInDriverInterface gInterface = {
 };
 
 // What coreaudiod calls to get the driver: named in Info.plist's CFPlugInFactories.
+#ifdef SPATIAND_SPEAKERS
+#define SpatiandMicrophone_Create SpatiandSpeakers_Create
+#endif
 void *SpatiandMicrophone_Create(CFAllocatorRef allocator, CFUUIDRef requestedType) {
     (void)allocator;
     if (requestedType == NULL || !CFEqual(requestedType, kAudioServerPlugInTypeUUID)) return NULL;
