@@ -580,6 +580,10 @@ final class MacHost {
     private var kinds: [CGWindowID: Bool] = [:]
     /// Windows whose kind could not be told yet, and since when.
     private var untold: [CGWindowID: Date] = [:]
+    /// The programs being asked what their windows are, and whether the look for what they have
+    /// answered is due (`ask`, `told`). All of this is touched on the main thread only.
+    private var asking: Set<pid_t> = []
+    private var toldDue = false
     private var againDue = false
     /// Listings that failed one after another (`reconcile`).
     private var listingsFailed = 0
@@ -701,22 +705,45 @@ final class MacHost {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.againDue = false; self?.reconcile() }
     }
 
-    /// Whether this is a window in its own right, asking until it is told: nil is not known yet.
+    /// Whether this is a window in its own right, where that is known: nil is to be asked (`ask`).
     private func kind(of info: MacWindowInfo) -> Bool? {
-        let id = info.windowID
-        if let known = kinds[id] { return known }
-        let answer = MacWindows.ordinary(info)
-        // **Not known yet**: asked again in a moment, as in the room (`RoomWindows.rescan`).
-        // Taken for no window at its first look, a window just opened never came.
-        let first = untold[id] ?? Date()
-        if answer == nil, Date().timeIntervalSince(first) <= (info.layer > 0 ? 1.5 : 8) {
-            untold[id] = first
-            return nil
+        // (A dialog is one by its level, and its program, which may wait for it, is not asked.)
+        kinds[info.windowID] ?? (info.layer == MacWindowRule.modalPanel ? true : nil)
+    }
+
+    /// Ask what these windows are of the programs whose they are (Accessibility). **Off the main
+    /// thread, and each program by itself**: one that hangs takes half a second for each of its
+    /// windows, and the pointer, the keys and this Mac's own room stood still for all of it.
+    private func ask(_ windows: [MacWindowInfo]) {
+        for (pid, its) in Dictionary(grouping: windows, by: { $0.pid }) where asking.insert(pid).inserted {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let answers = its.map { (info: $0, kind: MacWindows.ordinary($0)) }
+                DispatchQueue.main.async { self?.told(answers, by: pid) }
+            }
         }
-        untold[id] = nil
-        kinds[id] = answer ?? false
-        if answer != true { MacWindows.isNoWindow(info) }
-        return answer ?? false
+    }
+
+    private func told(_ answers: [(info: MacWindowInfo, kind: Bool?)], by pid: pid_t) {
+        asking.remove(pid)
+        for (info, kind) in answers {
+            // **Not known yet**: asked again in a moment, as in the room (`RoomWindows.rescan`).
+            // Taken for no window at its first look, a window just opened never came.
+            let first = untold[info.windowID]
+            if kind == nil, Date().timeIntervalSince(first ?? Date()) <= (info.layer > 0 ? 1.5 : 8) {
+                lookAgainSoon()
+                guard first == nil else { continue }
+                untold[info.windowID] = Date()
+            } else {
+                untold[info.windowID] = nil
+                kinds[info.windowID] = kind ?? false
+                if kind != true { MacWindows.isNoWindow(info) }
+            }
+            // (One look for all that answer together, as a session attaches.)
+            if !toldDue {
+                toldDue = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.toldDue = false; self?.reconcile() }
+            }
+        }
     }
 
     /// `left`: what is on the screen and `listed` was given nothing of (`MacWindows.listing`).
@@ -752,10 +779,12 @@ final class MacHost {
         // **Whenever it is on the screen and not in that list**, not when the session attaches
         // alone: hidden, minimised or on another space, a window goes off the list, and one shown
         // again was never offered again.
+        var unknown: [MacWindowInfo] = []
         for info in windows where !askedFor.contains(info.windowID) {
             guard onlyAsked.contains(info.windowID) || before.contains(info.windowID) && !launched.contains(info.bundle) else { continue }
             if offered.values.contains(where: { $0.windowID == info.windowID }) || shared.values.contains(where: { $0.info.windowID == info.windowID }) { continue }
-            guard kind(of: info) == true else { continue }
+            guard let isWindow = kind(of: info) else { unknown.append(info); continue }
+            guard isWindow else { continue }
             let id = nextID
             nextID = nextID == UInt16.max ? 1 : nextID + 1
             offered[id] = info
@@ -779,18 +808,24 @@ final class MacHost {
             switch kind(of: info) {
             case true?: openedSince.insert(info.windowID)
             case false?: passedOver.insert(info.windowID)
-            case nil: break
+            case nil: unknown.append(info)
             }
         }
+        ask(unknown)
         untold = untold.filter { here.contains($0.key) }
         kinds = kinds.filter { $0.value || here.contains($0.key) }
-        if !untold.isEmpty { lookAgainSoon() }
         openedSince.formIntersection(here)
         passedOver.formIntersection(here)
         let refusedLately = { (id: CGWindowID) in Date().timeIntervalSince(self.captureFailed[id] ?? .distantPast) < 30 }
+        // An application's that the session started: those there were, and one opened since as soon as
+        // it is known to be a window or its program has been asked and could not say yet.
+        let started = { (info: MacWindowInfo) in
+            self.launched.contains(info.bundle) && !self.passedOver.contains(info.windowID)
+                && (before.contains(info.windowID) || self.untold[info.windowID] != nil)
+        }
         let wanted = list.filter {
             askedFor.contains($0.windowID)
-                || !onlyAsked.contains($0.windowID) && !refusedLately($0.windowID) && ((launched.contains($0.bundle) && !passedOver.contains($0.windowID)) || openedSince.contains($0.windowID))
+                || !onlyAsked.contains($0.windowID) && !refusedLately($0.windowID) && (started($0) || openedSince.contains($0.windowID))
                     // On a screen the session is shown, it is seen there already.
                     && !onSharedScreen($0)
         }
@@ -929,7 +964,8 @@ final class MacHost {
             s.capture.onSettled = { [weak self] in
                 DispatchQueue.main.async {
                     guard let self, self.attached, !self.onSharedScreen(info) else { return }
-                    MacWindows.keepWithinReach(info)
+                    // (Its program is asked, and waited for: not on this thread.)
+                    DispatchQueue.global(qos: .userInitiated).async { MacWindows.keepWithinReach(info) }
                 }
             }
         }
@@ -1327,11 +1363,22 @@ final class MacHost {
         reconcile()
     }
 
+    /// The windows being asked to close, on the main thread.
+    private var closing: Set<CGWindowID> = []
+
+    /// The window's own close button, pressed. **Off the main thread, and not where the pointer and
+    /// the keys are posted**: a program that asks "Save?" in a dialog of its own answers the press
+    /// only when that is over, or macOS gives up on it, seconds later, and nothing could be pointed
+    /// at or typed meanwhile -- the answer to that question among it. Asked once until then.
     private func close(_ info: MacWindowInfo) {
-        guard let window = MacWindows.axWindow(info) else { return }
-        var button: CFTypeRef?
-        if AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success, let button {
-            AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+        guard closing.insert(info.windowID).inserted else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var button: CFTypeRef?
+            if let window = MacWindows.axWindow(info),
+               AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success, let button {
+                AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+            }
+            DispatchQueue.main.async { self?.closing.remove(info.windowID) }
         }
     }
 
