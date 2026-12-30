@@ -178,7 +178,10 @@ fn secret_by(app: &str, title: &str) -> bool {
     if is(SPATIKEY_APP_ID) {
         return true;
     }
-    is(crate::audio::CHROMIUM_APP_ID) && (title.ends_with(" is locked") || title.starts_with("What opens "))
+    // A host's window has its host's name after its title (`remote::session::window_title`):
+    // "Work is locked — deck". Taken widely there: what is wrongly kept from it is one window not seen.
+    let locked = title.ends_with(" is locked") || (app.starts_with("remote.") && title.contains(" is locked — "));
+    is(crate::audio::CHROMIUM_APP_ID) && (locked || title.starts_with("What opens "))
 }
 
 /// What it may not see ([`secret_by`]): the window, or a window shown inside one of its places
@@ -2719,6 +2722,10 @@ mod tests {
         assert!(secret_by("spatimesh-chromium", "Work is locked"));
         assert!(secret_by("spatimesh-chromium", "What opens Work"));
         assert!(secret_by("remote.deck.spatimesh-chromium", "Work is locked"));
+        assert!(secret_by("remote.deck.spatimesh-chromium", "Work is locked — deck"), "as a host's window is titled");
+        assert!(secret_by("remote.deck.spatimesh-chromium", "What opens Work — deck"));
+        assert!(!secret_by("spatimesh-chromium", "Work is locked — deck"), "a page here may be called so");
+        assert!(!secret_by("remote.deck.spatimesh-chromium", "Example Domain — deck"));
         assert!(!secret_by("spatimesh-chromium", "Example Domain"), "a page is seen");
         assert!(!secret_by("org.gnome.TextEditor", "Work is locked"), "only SpatiMesh's lock");
         assert!(!secret_by("id.prasetya.spatiand.spatikeyboard", "x"));
