@@ -418,7 +418,15 @@ final class HostMicrophone {
             }
             // coreaudiod takes a moment to come back with its drivers.
             let result = problem
-            DispatchQueue.main.asyncAfter(deadline: .now() + (result == nil ? 2.0 : 0.0)) { done(result) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (result == nil ? 2.0 : 0.0)) {
+                if result == nil {
+                    // It is another coreaudiod: what was being played into the device went to the one
+                    // before (the next of the buddy's voice begins it again), as did who listens.
+                    self.stopPlaying()
+                    AudioEvents.shared.again()
+                }
+                done(result)
+            }
         }
     }
 

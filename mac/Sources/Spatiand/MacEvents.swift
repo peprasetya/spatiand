@@ -394,14 +394,32 @@ final class AudioEvents {
     private func start() {
         guard !started else { return }
         started = true
+        queue.async { [self] in begin() }
+    }
+
+    /// The Mac's sound service has been started again (a driver put on this Mac or taken off it), and
+    /// may have forgotten who listens: all of it is listened to anew, and told. On the main thread.
+    func again() {
+        guard started else { return }
         queue.async { [self] in
-            let system = AudioObjectID(kAudioObjectSystemObject)
-            listen(system, kAudioHardwarePropertyDevices) { [weak self] in self?.relisten() }
-            if #available(macOS 14.2, *) {
-                listen(system, kAudioHardwarePropertyProcessObjectList) { [weak self] in self?.relisten() }
+            for (object, those) in listening {
+                for (address, block) in those {
+                    var a = address
+                    AudioObjectRemovePropertyListenerBlock(object, &a, queue, block)
+                }
             }
-            relisten()
+            listening = [:]
+            begin()
         }
+    }
+
+    private func begin() {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        listen(system, kAudioHardwarePropertyDevices) { [weak self] in self?.relisten() }
+        if #available(macOS 14.2, *) {
+            listen(system, kAudioHardwarePropertyProcessObjectList) { [weak self] in self?.relisten() }
+        }
+        relisten()
     }
 
     private func listen(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, then: @escaping () -> Void) {
