@@ -36,7 +36,7 @@ final class Room {
     private let pasteboard = ClipboardSync()
     /// While the room places the sound: what `AudioEvents` takes to stop telling it.
     private var soundHeard: Int?
-    private let soundQueue = DispatchQueue(label: "spatiand.sound", qos: .utility)
+    private let soundQueue = MacSound.queue
     private var soundBusy = false
     private var soundAgain = false
     /// The one look the sound needs at a time and not at a change: `MacSound.reconcile`'s answer.
