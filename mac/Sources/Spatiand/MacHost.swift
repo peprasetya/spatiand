@@ -484,16 +484,15 @@ final class MacHost {
     }
 
     /// **This Mac stays awake while a device uses it**: nobody touches the Mac itself, so its own
-    /// clock may put it or its screens to sleep, and with them every picture of its windows, in the
-    /// middle of a film watched on the device; and macOS slows down a program with no window of its own in front (App
-    /// Nap), which is what this one is then. Said to macOS as the device attaches and taken back as
-    /// it leaves; locked, there is nothing to see and the screens may sleep. On the main thread.
+    /// clock may put it to sleep in the middle of a film watched on the device; and macOS slows down a
+    /// program with no window of its own in front (App Nap), which is what this one is then. Said to
+    /// macOS as the device attaches and taken back as it leaves. **Its screens may sleep** (the owner,
+    /// 2026-12-30: "yes it may sleep"): nothing here keeps them on. On the main thread.
     private func stayAwake() {
         if let awake { ProcessInfo.processInfo.endActivity(awake) }
         awake = nil
         guard attached else { return }
-        let options: ProcessInfo.ActivityOptions = macLocked ? [.userInitiated] : [.userInitiated, .idleDisplaySleepDisabled]
-        awake = ProcessInfo.processInfo.beginActivity(options: options, reason: "A device is using this Mac\u{2019}s windows")
+        awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "A device is using this Mac\u{2019}s windows")
     }
     private var awake: NSObjectProtocol?
 
