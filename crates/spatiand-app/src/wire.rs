@@ -233,11 +233,26 @@ fn cut(text: &str, most: usize) -> &str {
     &text[..end]
 }
 
+/// `text` as a request may hold it: [`cut`], and without a zero byte, which no string sent to the
+/// room can have in it -- writing one ends the program, and a film's or a file's title is not this
+/// program's to choose.
+fn sendable(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
+    if text.contains('\0') {
+        cut(&text.replace('\0', ""), most).to_string().into()
+    } else {
+        cut(text, most).into()
+    }
+}
+
 /// Whether a string that means nothing cut short (a message's JSON, a form's name) can be sent
 /// at all; said in the log when it cannot, as `what`.
 pub(crate) fn fits(what: &str, text: &str) -> bool {
     if text.len() > STRING_MOST {
         log::warn!("{what} of {} bytes is more than a request to the room can hold ({STRING_MOST}): not sent", text.len());
+        return false;
+    }
+    if text.contains('\0') {
+        log::warn!("{what} has a zero byte in it, which no request to the room can hold: not sent");
         return false;
     }
     true
@@ -257,6 +272,17 @@ mod string_tests {
         assert_eq!(short.len(), 1023);
         assert!(long.starts_with(short));
         assert_eq!(cut("\u{1f600}", 2), "");
+    }
+
+    #[test]
+    fn a_zero_byte_is_never_sent() {
+        assert_eq!(sendable("vim", TITLE_MOST), "vim");
+        assert_eq!(sendable("a\0film\0", TITLE_MOST), "afilm");
+        assert_eq!(sendable("\0", TITLE_MOST), "");
+        // What is left out is not counted against what is kept.
+        let long = format!("\0{}", "a".repeat(TITLE_MOST));
+        assert_eq!(sendable(&long, TITLE_MOST).len(), TITLE_MOST);
+        assert!(fits("a form", "text/plain") && !fits("a form", "text/\0plain"));
     }
 
     #[test]
@@ -449,8 +475,8 @@ impl Wire {
         let surface = self.compositor.create_surface(&self.handle, ());
         let xdg = self.shell.get_xdg_surface(&surface, &self.handle, id);
         let toplevel = xdg.get_toplevel(&self.handle, id);
-        let title = cut(title, TITLE_MOST).to_string();
-        toplevel.set_app_id(cut(app_id, TITLE_MOST).to_string());
+        let title = sendable(title, TITLE_MOST).into_owned();
+        toplevel.set_app_id(sendable(app_id, TITLE_MOST).into_owned());
         toplevel.set_title(title.clone());
         let decoration = self.decorations.as_ref().map(|decorations| {
             let decoration = decorations.get_toplevel_decoration(&toplevel, &self.handle, ());
@@ -554,7 +580,7 @@ impl Wire {
     pub(crate) fn set_title(&mut self, id: WindowId, title: &str) {
         // Cut to what a request can hold and a bar could show, and said only when it has
         // changed: an application may set it with every picture it draws.
-        let title = cut(title, TITLE_MOST);
+        let title = sendable(title, TITLE_MOST);
         if let Some(window) = self.windows.get_mut(&id).filter(|w| w.title != title) {
             window.title = title.to_string();
             window.toplevel.set_title(title.to_string());
