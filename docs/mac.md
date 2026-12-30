@@ -329,6 +329,16 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   browser's engine draws.
 * A screen is sent at the size it looks, not at the size macOS draws it before scaling it down,
   and with the sound of everything that has no stream of its own.
+* **What a device hears is silent at the Mac, by itself, and back by itself** (the owner, 2026-12-30):
+  the sound of an application with a window shown there, and a shown screen's, is taken from the
+  speakers with the room's own tap (`MacHost.soundLook`, `MacSound(for: "host")`); what the device is
+  not sent goes on at the Mac. The speakers have it back as the window goes, the device leaves,
+  another takes over (until its windows are shown) or the Mac is locked, and with Spatiand itself,
+  whose taps are private to it; a link that drops without a word is given up after 15 s. An application shown in the Mac's
+  room and on a device has one tap and is heard in both. Before macOS 14.2, where macOS does not say
+  that Spatiand may take other applications' sound, and until an application first opens its sound, it is captured
+  as before (`MacAudio`) and heard at the Mac too: nothing is asked of anybody at the Mac, and the
+  log says why. **Written without a Mac: not compiled, not heard.**
 * **Its video limit is its own setting**, as a Linux host's is (`host.toml`'s `max_kbit`):
   *Video limit* under "This Mac, used from another device", 25 Mbit/s unless chosen, shared
   between the windows shown, changed while a device is attached. A device that asks for less (a
@@ -662,7 +672,7 @@ timer?" (and 12-08: "could it just check event based?"). macOS is listened to in
 | GlassesScreen `keepInStep` | 0.25 s for the window's life | `GlassesLayer`: ANGLE adding its Metal layer, KVO on `displaySyncEnabled` |
 | GlassesScreen `wait` | 0.5 s, then 2 s, with no display | DisplayEvents, WindowEvents (macOS's question is a window), screens waking |
 | MacHost `tick` | 1 s while hosting | roster and settings: FolderWatch on the apps folder, join, pair, attach, `Hosts` changing; catalogue: launch/quit and FolderWatch on the application folders; windows: WindowEvents, DisplayEvents; microphone: AudioEvents, attach, lock; budget: whenever the windows shared change |
-| Room sound (`MacSound.reconcile`) | 1 s | AudioEvents, `RoomWindows.onShowChanged` |
+| Room sound (`MacSound.reconcile`) | 1 s | AudioEvents, `RoomWindows.onShowChanged`; a device's: AudioEvents, the windows shared changing |
 | Notices | 0.5 s | Notification Center's window, created, layout, value and destroyed events; the setting |
 | Clipboard (three of them) | 0.4 s each | an application brought forward, Spatiand made active, `PasteboardEvents.poke`, `flush` |
 | MacDictation | 0.1 s from launch | `sp_dictation_on_said` (Rust wakes the app), the switch, the room's glasses mode, activation |
@@ -682,7 +692,8 @@ timer?" (and 12-08: "could it just check event based?"). macOS is listened to in
   mirror at most every 2 s; the "no display" warning once, 30 s on.
 * Sound: ten seconds into an application playing with nothing heard through its tap (then while
   it plays, every ten seconds or so), and the minute a tap rests. (Not for one that is muted or
-  turned down in the room: a quiet moment is no reason to give it the speakers.)
+  turned down in the room: a quiet moment is no reason to give it the speakers. Nor, for a device,
+  once any tap has worked.) Half a minute after a tap for a device could not be made.
 * Notices: a banner's glance, once, 8 s after it.
 * Dictation: what is in front is told again half a second after each phrase is typed.
 * A copy made while nothing else happens is offered at the next activation, click, Command key or
