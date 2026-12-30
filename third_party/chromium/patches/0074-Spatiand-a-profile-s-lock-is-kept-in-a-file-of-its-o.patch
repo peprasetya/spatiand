@@ -8,12 +8,12 @@ lock), and read from there before the record's copy, so a rename on
 another machine, which writes the whole record, no longer takes away a
 lock set meanwhile. The record keeps a copy for older builds.
 ---
- chrome/browser/spatiand/profiles_sync.cc | 262 +++++++++++++++++++----
- chrome/browser/spatiand/profiles_sync.h  |  13 ++
- 2 files changed, 239 insertions(+), 36 deletions(-)
+ chrome/browser/spatiand/profiles_sync.cc | 284 +++++++++++++++++++----
+ chrome/browser/spatiand/profiles_sync.h  |  14 ++
+ 2 files changed, 254 insertions(+), 44 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index 2f92f84d01..5873dbadb8 100644
+index 2f92f84d01..4920b1c994 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
 @@ -73,10 +73,46 @@ base::FilePath RecordFile(const std::string& id) {
@@ -313,7 +313,7 @@ index 2f92f84d01..5873dbadb8 100644
        continue;
      }
      if (const auto it = before.find(id); it != before.end()) {
-@@ -480,14 +600,40 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
+@@ -480,26 +600,99 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
      {
        ProfileRecord record;
        record.name = base::UTF16ToUTF8(entry->GetLocalProfileName());
@@ -357,11 +357,25 @@ index 2f92f84d01..5873dbadb8 100644
 +  SaveLocks();
  
    if (known_changed) {
-     base::ListValue known;
-@@ -502,6 +648,49 @@ void ProfilesSync::OnRead(int changes_when_asked, List list) {
-   }
- }
- 
+-    base::ListValue known;
+-    for (const std::string& id : known_) {
+-      known.Append(id);
++    SaveKnown();
++  }
++}
++
++void ProfilesSync::SaveKnown() {
++  base::ListValue known;
++  for (const std::string& id : known_) {
++    known.Append(id);
++  }
++  files_->PostTask(FROM_HERE, base::BindOnce(
++                                  [](base::ListValue known) {
++                                    WriteJson(KnownFile(), base::Value(std::move(known)));
++                                  },
++                                  std::move(known)));
++}
++
 +void ProfilesSync::KeepLock(const std::string& id,
 +                            const List& list,
 +                            ProfileRecord& record) const {
@@ -386,7 +400,12 @@ index 2f92f84d01..5873dbadb8 100644
 +  for (const auto& [id, record] : records_) {
 +    if (record.lock_hash.empty()) {
 +      continue;
-+    }
+     }
+-    files_->PostTask(FROM_HERE, base::BindOnce(
+-                                    [](base::ListValue known) {
+-                                      WriteJson(KnownFile(), base::Value(std::move(known)));
+-                                    },
+-                                    std::move(known)));
 +    ProfileRecord lock;
 +    lock.lock_kind = record.lock_kind;
 +    lock.lock_salt = record.lock_salt;
@@ -396,19 +415,27 @@ index 2f92f84d01..5873dbadb8 100644
 +  }
 +  if (locks == kept_locks_) {
 +    return;
-+  }
+   }
 +  kept_locks_ = std::move(locks);
 +  files_->PostTask(FROM_HERE, base::BindOnce(
 +                                  [](base::DictValue dict) {
 +                                    WriteJson(KeptLocksFile(), base::Value(std::move(dict)));
 +                                  },
 +                                  std::move(dict)));
-+}
-+
+ }
+ 
  void ProfilesSync::Apply(const std::string& id, const ProfileRecord& record, bool changed) {
-   ProfileManager* manager = g_browser_process->profile_manager();
-   ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
-@@ -789,6 +978,7 @@ void ProfilesSync::LockChanged(const std::string& id,
+@@ -677,7 +870,9 @@ void ProfilesSync::OnProfileAdded(const base::FilePath& profile_path) {
+   record.created = static_cast<double>(NowMs());
+   WriteRecord(id, record);
+   records_.emplace(id, record);
++  // At once: missing from the folder at the next start, it is one that was in the list.
+   known_.insert(id);
++  SaveKnown();
+ }
+ 
+ void ProfilesSync::OnProfileWasRemoved(const base::FilePath& profile_path,
+@@ -789,6 +984,7 @@ void ProfilesSync::LockChanged(const std::string& id,
      it->second.lock_kind = kind;
      it->second.lock_salt = salt;
      it->second.lock_hash = hash;
@@ -417,7 +444,7 @@ index 2f92f84d01..5873dbadb8 100644
    // Whoever just said this is looking at it: its windows stay open, until the last of them closes.
    unlocked_.insert(id);
 diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
-index 2772b7e8d1..892b740155 100644
+index 2772b7e8d1..1f1bebba74 100644
 --- a/chrome/browser/spatiand/profiles_sync.h
 +++ b/chrome/browser/spatiand/profiles_sync.h
 @@ -101,6 +101,10 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
@@ -431,17 +458,18 @@ index 2772b7e8d1..892b740155 100644
    };
  
   private:
-@@ -121,6 +125,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -121,6 +125,10 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    base::FilePath PathOf(const std::string& id) const;
    std::string KnownIdOf(const base::FilePath& profile_path) const;
    void SaveDirs();
++  void SaveKnown();
 +  // The lock `id` was last known to have, given to `record`, which has none.
 +  void KeepLock(const std::string& id, const List& list, ProfileRecord& record) const;
 +  void SaveLocks();
    void WriteRecord(const std::string& id, const ProfileRecord& record);
  
    void AskToUnlock(const std::string& id, const std::u16string& name, const ProfileRecord& record);
-@@ -158,6 +165,12 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -158,6 +166,12 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    // The list as last read, and what each folder Chromium named itself is called there.
    std::map<std::string, ProfileRecord> records_;
    std::map<std::string, std::string> dirs_;

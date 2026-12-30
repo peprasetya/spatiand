@@ -32,14 +32,14 @@ it was working are not worked again.
  .../extension_dev_tools_infobar_delegate.cc   |  13 +
  .../extension_dev_tools_infobar_delegate.h    |   1 +
  chrome/browser/spatiand/main_parts.cc         |   2 +
- chrome/browser/spatiand/page.cc               | 850 ++++++++++++++++++
+ chrome/browser/spatiand/page.cc               | 964 ++++++++++++++++++
  chrome/browser/spatiand/page.h                |  28 +
  .../spatiand/spatiand-xr-v1.xml               | 133 ++-
  ui/ozone/platform/wayland/host/spatiand_xr.cc |  16 +-
  ui/ozone/platform/wayland/host/spatiand_xr.h  |   6 +-
  ui/platform_window/platform_window.cc         |  17 +
  ui/platform_window/platform_window.h          |  12 +
- 12 files changed, 1080 insertions(+), 8 deletions(-)
+ 12 files changed, 1194 insertions(+), 8 deletions(-)
  create mode 100644 chrome/browser/spatiand/page.cc
  create mode 100644 chrome/browser/spatiand/page.h
 
@@ -140,10 +140,10 @@ index 097e4c1294..d5a1c70faf 100644
  }
 diff --git a/chrome/browser/spatiand/page.cc b/chrome/browser/spatiand/page.cc
 new file mode 100644
-index 0000000000..9a7b51214b
+index 0000000000..f7e8164cae
 --- /dev/null
 +++ b/chrome/browser/spatiand/page.cc
-@@ -0,0 +1,850 @@
+@@ -0,0 +1,964 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -315,19 +315,27 @@ index 0000000000..9a7b51214b
 +constexpr int kMostUndone = 3;
 +
 +// So many secrets in the addresses of one text are a page's play: none of that text is passed on.
-+constexpr int kMostCut = 50;
++constexpr size_t kMostCut = 50;
++
++// Looking takes the browser's own thread, and a page can write as much as it likes (its console):
++// a text longer than this is not passed on while a field holds a secret, nor is one of an answer
++// whose addresses have taken this much looking already, in characters looked through for one secret.
++constexpr size_t kLongestText = 1024 * 1024;
++constexpr size_t kMostLooked = 64 * 1024 * 1024;
 +
 +// A text with its percent-encoding undone, and where in the whole text each byte of it began (one
 +// more than it has bytes: the last is the end).
 +struct Undone {
 +  std::string text;
-+  std::vector<size_t> at;
++  std::vector<uint32_t> at;
 +};
 +
 +// `from` undone once more; `plus`: a plus is a space, as a form writes one.
 +Undone Undo(const Undone& from, bool plus) {
 +  Undone out;
 +  const std::string& text = from.text;
++  out.text.reserve(text.size());
++  out.at.reserve(text.size() + 1);
 +  for (size_t i = 0; i < text.size();) {
 +    out.at.push_back(from.at[i]);
 +    uint8_t byte = 0;
@@ -345,69 +353,174 @@ index 0000000000..9a7b51214b
 +  return out;
 +}
 +
-+// Takes out of `text` a secret that stands in an address in it, however the address spells it: each
-+// page, its URL and a form encode a different few of its characters, so it is the text undone that
-+// is looked at, never one spelling more. The address is cut from there to its end. A short secret is
-+// found only as the whole of a part of an address (`?cvc=123&`). One at a time; whether there was
-+// one.
-+bool CutOneOut(std::string& text, const std::vector<std::string>& secrets) {
-+  const bool address = text.find("://") != std::string::npos;
-+  if (!address && text.find('%') == std::string::npos && text.find('+') == std::string::npos) {
-+    return false;
-+  }
-+  constexpr std::string_view kBefore = "=&?/#;";
-+  constexpr std::string_view kAfter = "&/#; \t\r\n\"'<>)";
-+  for (const bool plus : {true, false}) {
-+    Undone now{text, {}};
-+    for (size_t i = 0; i <= text.size(); ++i) {
-+      now.at.push_back(i);
++// The secrets that stand in the addresses of one text, however an address spells them: each page,
++// its URL and a form encode a different few of its characters, so it is the text undone that is
++// looked at, never one spelling more. A short secret is found only as the whole of a part of an
++// address (`?cvc=123&`), one inside another address too. Every one is found in one pass over the
++// text each time it is undone, and what is to go is noted, not cut there and then.
++class InAddresses {
++ public:
++  // `left`: how much more may be looked through for this answer.
++  InAddresses(const std::string& text, const std::vector<std::string>& secrets, size_t& left)
++      : text_(text), left_(left) {
++    const bool address = text.find("://") != std::string::npos;
++    if (!address && text.find('%') == std::string::npos && text.find('+') == std::string::npos) {
++      return;
 +    }
-+    for (int times = 0;; ++times) {
-+      for (const std::string& secret : secrets) {
-+        const bool is_short = secret.size() < kFoundWithin;
-+        if (secret.empty() || (is_short && (!address || secret.size() < kFoundInAddress))) {
-+          continue;
-+        }
-+        for (size_t found = now.text.find(secret); found != std::string::npos;
-+             found = now.text.find(secret, found + 1)) {
-+          const size_t begin = now.at[found];
-+          const size_t end = now.at[found + secret.size()];
-+          if (is_short && ((begin > 0 && !kBefore.contains(text[begin - 1])) ||
-+                           (end < text.size() && !kAfter.contains(text[end])))) {
++    for (const std::string& secret : secrets) {
++      if (secret.size() >= (address ? kFoundInAddress : kFoundWithin)) {
++        secrets_.push_back(secret);
++      }
++    }
++    if (secrets_.empty()) {
++      return;
++    }
++    for (size_t i = text.find_first_of(kEnds); i != std::string::npos;
++         i = text.find_first_of(kEnds, i + 1)) {
++      ends_.push_back(static_cast<uint32_t>(i));
++    }
++    ends_.push_back(static_cast<uint32_t>(text.size()));
++    Undone whole{text, {}};
++    whole.at.reserve(text.size() + 1);
++    for (uint32_t i = 0; i <= text.size(); ++i) {
++      whole.at.push_back(i);
++    }
++    given_up_ = !Look(whole, 0);
++  }
++
++  // The text without them, each address cut from its secret to its end; nothing at all of a text
++  // with no end of them. None when there were none.
++  std::optional<std::string> Without() {
++    if (given_up_) {
++      return std::string();
++    }
++    if (cuts_.empty()) {
++      return std::nullopt;
++    }
++    std::ranges::sort(cuts_);
++    std::string out;
++    size_t cuts = 0;
++    size_t kept_to = 0;
++    for (const auto& [begin, end] : cuts_) {
++      if (begin >= kept_to) {
++        out.append(text_, kept_to, begin - kept_to);
++        // One that begins where the last ended is of the same address.
++        cuts += cuts == 0 || begin > kept_to;
++      }
++      kept_to = std::max<size_t>(kept_to, end);
++    }
++    out.append(text_, kept_to);
++    return cuts > kMostCut ? std::string() : out;
++  }
++
++ private:
++  static constexpr std::string_view kEnds = " \t\r\n\"'<>`";
++
++  bool Spend(size_t characters) {
++    if (characters > left_) {
++      left_ = 0;
++      return false;
++    }
++    left_ -= characters;
++    return true;
++  }
++
++  // `now` is the text undone `times` times. False when it is given up: none of the text is passed on.
++  bool Look(const Undone& now, int times) {
++    constexpr std::string_view kBefore = "=&?/#;";
++    constexpr std::string_view kAfter = "&/#;";
++    constexpr std::string_view kAfterWritten = "&/#; \t\r\n\"'<>)";
++    // Of a secret longer than this, first this much, so that a text and a secret made of one
++    // character take no more than others.
++    constexpr size_t kFirst = 64;
++    for (const std::string& secret : secrets_) {
++      if (!Spend(now.text.size())) {
++        return false;
++      }
++      const std::string_view first = std::string_view(secret).substr(0, kFirst);
++      size_t cuts = 0;
++      for (size_t found = now.text.find(first); found != std::string::npos;) {
++        const size_t after = found + secret.size();
++        if (secret.size() > kFirst) {
++          if (!Spend(secret.size())) {
++            return false;
++          }
++          if (std::string_view(now.text).substr(found, secret.size()) != secret) {
++            found = now.text.find(first, found + 1);
 +            continue;
 +          }
-+          text.erase(begin, std::min(text.find_first_of(" \t\r\n\"'<>`", end), text.size()) - begin);
-+          return true;
 +        }
++        const uint32_t begin = now.at[found];
++        const uint32_t end = now.at[after];
++        // What stands beside a short one: as it is written, or undone, which is what it is in an
++        // address inside another.
++        if (secret.size() < kFoundWithin &&
++            ((begin > 0 && !kBefore.contains(text_[begin - 1]) &&
++              !kBefore.contains(now.text[found - 1])) ||
++             (end < text_.size() && !kAfterWritten.contains(text_[end]) &&
++              !kAfter.contains(now.text[after])))) {
++          found = now.text.find(first, found + 1);
++          continue;
++        }
++        const uint32_t stop = *std::ranges::lower_bound(ends_, end);
++        cuts_.emplace_back(begin, stop);
++        if (++cuts > kMostCut) {
++          return false;
++        }
++        found = now.text.find(
++            first, std::ranges::lower_bound(now.at, std::max(stop, begin + 1)) - now.at.begin());
 +      }
-+      if (times == kMostUndone) {
-+        break;
-+      }
-+      Undone next = Undo(now, plus && times == 0);
-+      if (next.text == now.text) {
-+        break;
-+      }
-+      now = std::move(next);
 +    }
++    if (times == kMostUndone) {
++      return true;
++    }
++    for (const bool plus : {false, true}) {
++      if (now.text.find(plus ? '+' : '%') == std::string::npos) {
++        continue;
++      }
++      if (!Spend(now.text.size())) {
++        return false;
++      }
++      if (const Undone next = Undo(now, plus); next.text != now.text && !Look(next, times + 1)) {
++        return false;
++      }
++    }
++    return true;
 +  }
-+  return false;
++
++  const std::string& text_;
++  size_t& left_;
++  std::vector<std::string> secrets_;
++  // Where an address in the text may end, and the text's own end.
++  std::vector<uint32_t> ends_;
++  std::vector<std::pair<uint32_t, uint32_t>> cuts_;
++  bool given_up_ = false;
++};
++
++// Takes them out of `text`; whether there was one. Looked at again after a cut, which may leave a code
++// at the end of an address.
++bool CutOutOfAddress(std::string& text, const std::vector<std::string>& secrets, size_t& left) {
++  for (int times = 0; times < 4; ++times) {
++    std::optional<std::string> without = InAddresses(text, secrets, left).Without();
++    if (!without) {
++      return times > 0;
++    }
++    text = std::move(*without);
++  }
++  text.clear();
++  return true;
 +}
 +
-+// All of them; and all of the text, where there is no end of them.
-+bool CutOutOfAddress(std::string& text, const std::vector<std::string>& secrets) {
-+  bool any = false;
-+  for (int cut = 0; !secrets.empty() && CutOneOut(text, secrets); ++cut) {
-+    any = true;
-+    if (cut == kMostCut) {
-+      text.clear();
-+    }
++// `value` with every secret taken out of its strings, all the way down; `left` as InAddresses.
++void Scrub(base::Value& value, const std::vector<std::string>& secrets, size_t& left) {
++  if (secrets.empty()) {
++    return;
 +  }
-+  return any;
-+}
-+
-+// `value` with every secret taken out of its strings, all the way down.
-+void Scrub(base::Value& value, const std::vector<std::string>& secrets) {
 +  if (value.is_string()) {
++    if (value.GetString().size() > kLongestText) {
++      value = base::Value(std::string());
++      return;
++    }
 +    std::string text = value.GetString();
 +    bool changed = false;
 +    for (const std::string& secret : secrets) {
@@ -422,17 +535,17 @@ index 0000000000..9a7b51214b
 +        changed = true;
 +      }
 +    }
-+    changed |= CutOutOfAddress(text, secrets);
++    changed |= CutOutOfAddress(text, secrets, left);
 +    if (changed) {
 +      value = base::Value(std::move(text));
 +    }
 +  } else if (value.is_dict()) {
 +    for (auto pair : value.GetDict()) {
-+      Scrub(pair.second, secrets);
++      Scrub(pair.second, secrets, left);
 +    }
 +  } else if (value.is_list()) {
 +    for (base::Value& item : value.GetList()) {
-+      Scrub(item, secrets);
++      Scrub(item, secrets, left);
 +    }
 +  }
 +}
@@ -681,7 +794,8 @@ index 0000000000..9a7b51214b
 +      }
 +    }
 +    base::Value all(std::move(*said));
-+    Scrub(all, secrets_);
++    size_t left = kMostLooked;
++    Scrub(all, secrets_, left);
 +    Write(base::WriteJson(all).value_or("{}"));
 +  }
 +
