@@ -130,3 +130,7 @@ sealed logins (patch 0080) still took what is missing from the shared folder for
 profiles, bookmarks and extensions. What each cure changes, and what was tried: docs/spatimesh.md, "The cures of
 2026-12-30". With them the plain `cookies/` folder is dropped, on the owner's word. A SpatiMesh from before these
 and one with them may run side by side, but the older one still has the faults on its own machine.
+
+A second batch the same evening: what that reading had only described (an unreadable hold record, the PDF viewer's Save over
+a file changed underneath, and smaller ones) and a fault of the VA-API decoder seen on the Deck. What each changes and
+what was tried: docs/spatimesh.md, "The second batch of 2026-12-30".

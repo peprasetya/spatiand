@@ -392,7 +392,7 @@ hooks, reading and writing the shared folder's files, so every machine and spati
 | History | `profiles/<id>/history/<machine>-<YYYY-MM>.json`, `forgotten-<machine>.json` | `history_sync`: this browser's own machine id; last 90 days taken in as real visits |
 | Where a profile is open | `profiles/<id>/hold/<machine>.json`, `profiles/<id>/session.json` | `profile_hold`: one machine at a time; opening it elsewhere moves it there, windows and tabs included (patch 0049, below) |
 | Logins | `profiles/<id>/cookies-sealed/<site>.json` | `cookie_sync`: written by the machine that holds the profile, a site's cookies always as a whole set; taken as they are by the next (until 0049: a three-way merge, cookie by cookie). Each value sealed with SpatiKey's key (0080); nothing that is not sealed is taken, and the plain `cookies/` of before is removed (2026-12-30) |
-| Search, zoom, restore, bookmark bar, developer mode | `settings/<name>.json`, `profiles/<id>/settings/` | `settings_sync` |
+| Search, zoom, restore, bookmark bar, developer mode | `settings/<name>.json`, `profiles/<id>/settings/` | `settings_sync`; a zoom at or under zero is not applied, one beyond Chromium's own (25 % to 500 %) is brought to it (0075, 2026-12-30) |
 | Chrome extensions | `profiles/<id>/extensions/<ext>.json`, `extension-files/<ext>/` | `extension_sync`: a store extension is fetched on the next machine; one loaded from a folder comes with its files if its manifest has a `key` (which is what keeps its id the same) |
 
 What only this browser needs is in `local/spatimesh-chromium/`, which is never synced. Passwords and
@@ -630,6 +630,15 @@ not bring SpatiLoupe's window forward for the question, as Chromium does not for
 question is. The Mac's wip needs `IS_MAC_LINUX_UI` for this patch's `IS_LINUX` conditions, and its `is_linux`
 sources, at the next Mac build.
 
+**Save does not write over what something else wrote (patch 0043; 2026-12-30).** Save looked at nothing but whether the file
+could be written: another program's newer version was gone with no word. Now `saveToSource` compares the file's time
+and size with what they were when the viewer last had it -- as its loader said them when the PDF was opened
+(`Last-Modified`, whole seconds), or as the last Save left them -- and answers `changed`; for a file it was saved as, the
+viewer looks itself (`File.lastModified` and size). The note says it, with one button, "Save over it"; Save as... keeps
+both; the changes stay unsaved until one of them. SpatiLoupe's Save is told the same as why it was not saved.
+Read, compiled and tried on Linux as far as "The second batch of 2026-12-30" says; not yet built for the Beam Pro or the
+Mac.
+
 **The PDF viewer's Save and page editing, done properly (patch 0043; 2026-12-05).** What 0040-0042 were built
 with as workarounds, and two of their gaps, done the proper way:
 - **Words.** The viewer's own -- Save and Save as..., its notes, the page bar, the reasons a save failed (which it
@@ -793,6 +802,8 @@ machine fell back to a sign-in of its own.
   Since 2026-12-30 (patch 0080) a site's file that is gone from the folder, cut off, or with no cookie in it is no
   logout either: only the holder writes them, so the folder was reset, emptied or not brought whole, and what is
   here is written there again. Until then every such site was logged out of on the machine in use.
+  And "browsing data cleared", for which an emptied store is believed for ten minutes, is only a clearing of every
+  site's cookies (0009, 2026-12-30): any site's own `Clear-Site-Data`, and bounce tracking's clearings, counted too.
 * **Opening a profile another live machine holds** -- from the profile menu, or a link sent to it -- writes a
   question into this machine's record and shows "Moving <profile> from <machine>…" (Cancel). The holder notes
   its windows and tabs (each tab's back and forward, at most 20 back and 25 in all, the tab in front, pinned
@@ -812,6 +823,17 @@ machine fell back to a sign-in of its own.
   the newest turn before, which the machine that had taken the profile read as a take after its own: that one let
   go too, every window of the machine in use closed and its logins cleared there. A holder now takes no release
   made out to itself for a take, as a machine not updated yet still writes the old one.
+* **A record that cannot be read is no word that nobody holds the profile** (2026-12-30, patch 0081). One cut off or
+  empty was as good as not there: a machine opening the profile took itself for the last to have held it, opened it on
+  its own logins of before, wrote those over the newer ones in the folder, and beside a holder that was alive there
+  were two. A record that could be read before now says what it said then, until its machine has been silent for
+  40 s as any other. One never read here, written after the last hold or release that is known, is waited for, the
+  windows with it (the "Moving <profile> from another machine..." window, "Open it here anyway" after 45 s): a holder
+  writes its record again within seconds, and the profile then opens as that says. Its machine silent, the profile
+  is taken from the folder, windows and logins, as from one that went, and the wearer is told. A take beside such a
+  record counts a thousand turns on, as the record's own turn is not known.
+* **A window opened while its profile is being handed over** closes with the others (2026-12-30, patch 0049). It was
+  never shown and stayed for as long as the browser ran.
 * **What `session.json` says is checked before it is used** (2026-12-30, patch 0049): a tab group's colour is one
   there is (an unknown one ended the browser), and a page's state that names files, which the browser would let the
   page read once restored, is left out: that page is loaded from its address.
@@ -881,7 +903,14 @@ Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; buil
 day too, and tried on neither. On the Mac the place in `BrowserView::Restore()` is under the port's own flag, a commit of the port
 (`mac/wip/linux-ui.patch`): under `IS_LINUX` alone, as the shared cure has it, the Mac's build left it out.
 
-**History is one source of truth (patch 0030; the owner, 2026-11-17).** Each machine's history converges to the shared folder: every visit file, its own included, is read when its size, time and SHA-256 say it changed (`local/.../history-seen.json`; the first start of this build reads them all), and what history lacks is added, matched by address and millisecond, doubles of imported visits taken out. A clearing no person made (bounce tracking's, from the start of time) writes no forget-record and history is refilled from the folder; a person's "All time" is written as from 0 and clears every machine; removing single visits from the history page is written per address. Restored visits come back as plain link visits.
+**And the lock and the record are written where either is wanting (patch 0074; 2026-12-30, the second batch).** A lock set,
+changed or taken off while `profile.json` cannot be read is written to `lock.json`, which wins; it was not saved at all.
+A `profile.json` that is gone while its folder stays is written there again: as it was, if it was read in this run; missing
+since the start, with the name and the lock this browser knows, dated 1970 so that any other machine's wins.
+Read, compiled and tried on Linux as far as "The second batch of 2026-12-30" says; not yet built for the Beam Pro or the
+Mac.
+
+**History is one source of truth (patch 0030; the owner, 2026-11-17).** Each machine's history converges to the shared folder: every visit file, its own included, is read when its size, time and SHA-256 say it changed (`local/.../history-seen.json`; the first start of this build reads them all), and what history lacks is added, matched by address and millisecond, doubles of imported visits taken out. A clearing no person made (bounce tracking's, from the start of time) writes no forget-record and history is refilled from the folder; a person's "All time" is written as from 0 and clears every machine; removing single visits from the history page is written per address. A visit dated more than a day ahead is not taken from the folder (2026-12-30): it would stand above everything and never be old enough to go; one taken in before stays until it is removed by hand. Restored visits come back as plain link visits.
 
 **A start never opens a locked profile (patch 0012; the owner, 2026-11-14).** A profile with a lock is not recorded
 as last used or as open at exit, also when it was unlocked in that run (`profile_manager.cc`), and what was recorded
@@ -932,9 +961,20 @@ looked after now. Tried on the Deck on 2026-12-30, with the installed SpatiMesh 
 its size twice (1280x720, 640x360, 1920x1080; H.264 with B-frames) as MKV and as MPEG-TS, played through on this decoder
 (DevTools names it `VaapiVideoDecoder`, the name it gives itself) with no line of its own in the log and the GPU process
 the same one all through. Whether the build before the cure ended the GPU process there was not seen: it had been
-replaced. **Left:** the same clip as an MPEG-TS whose timestamps jump back at each cut has `a pool buffer that is not a
-surface of ours` logged for every picture after the first cut and drops six pictures in ten; nothing ends, and the page
-is told of no error.
+replaced.
+**A film that goes back to a size it had (patch 0006; 2026-12-30, the second batch).** On the Deck the same clip as an MPEG-TS
+whose timestamps start again at each cut had `a pool buffer that is not a surface of ours` logged 429 to 590 times in
+20 s. The cause, by reading: the pictures of its second and third part are dated before what was shown last, so the
+renderer drops them as fast as they are decoded, the film ends, loops and is back at its first size within a moment,
+while the screen still holds a picture of that size from the first round. The decoder had forgotten the surfaces of
+the old size at the first change; the pool takes a buffer back whenever it is of the size it now has, and hands out
+first what came back last: that one buffer, refused, for every picture of the part (three rounds of 150 pictures are
+the 450 lines seen). A decoder initialized again for a stream of the same size refused the pool's buffers in
+the same way. A surface is kept now for as long as the buffer it is, whichever stream asks for it. **Read and compiled
+only:** Chromium itself takes no VA-API on deepmagpie's GPU (its driver list, entry 475: AMD Strix Halo,
+"to prevent kernel hanging"), which was left so; the Deck is where it is to be tried. What that clip will still do there: six
+pictures in ten dropped. The software decoder (`FFmpegVideoDecoder`), on deepmagpie, dropped 1208 of 1931 (8 of 756 of
+the clip with running timestamps): they are dated before the last one shown.
 
 **The cures of 2026-12-30: what was tried, on Linux.** Found by reading our own patches (hunt 28); the tenth is the
 owner's word on `cookies/`. Chromium 160.0.8195.60, deepmagpie, made-up profiles, folders and SpatiKey only, SpatiMesh
@@ -965,6 +1005,27 @@ meshnarrow) all pass, and a profile's windows and tabs come back after a restart
 Deck's), the picture-in-picture video of a locked profile, a shown password known by its label in the page's account to
 the room (0071; the same test in the narrow access was), the secrets of a frame of another origin (the pal's tools
 showed none of it before either), a real SpatiKey, two real machines, a real Google account.
+
+**The second batch of 2026-12-30: what was tried, on Linux.** What the same reading had only described, and the decoder's
+fault seen on the Deck. The same machine, rigs and made-up profiles; SpatiMesh with the first batch beside the one with
+both. Not yet built for the Beam Pro or the Mac. None of it adds a condition for one system.
+
+| | Before | With the cures |
+|---|---|---|
+| B held a profile, then A, which went while it held it, its record cut off; B opens it (0081) | opened at once on B's own old logins, those written over A's in the folder, none of A's windows | opened after 41 s with A's logins and its two windows, the folder's files as they were |
+| A holds it, its record cut off in B's folder as B opens it: read by B before, or B just started | B holds it too | A is asked, and hands it over with its windows and logins; just started, B waits, then asks whether to move it; A keeps it |
+| A window of a profile opened on A while A hands it to B (0049) | there, never shown | closed; A's other profile's window stays |
+| The PDF viewer's Save over a file written by something else since it was opened, or since the last Save here; the same for a file it was saved as (0043) | written over, "Saved" | not written; a note says so, its button writes over it; a Save with nothing else having written it is as before |
+| `zoom.json` 0, -2; 1.5, 90, 1 (0075) | every page at 25 %, at 500 %; 150 %, 500 %, 100 % | not applied; 150 %, 500 %, 100 % |
+| A visit three hours ahead, and one in the year 3000 (0030) | both in history | the first |
+| A site's `Clear-Site-Data: "cookies"` (0009) | counted as the wearer clearing browsing data | not |
+| A profile's `profile.json` gone while its folder stays: while it runs, unlocked and locked; at a start (0074) | not written again | written as it was, with its lock; at a start written with name and lock, dated 1970, and another machine's stands over it |
+
+Not tried: the decoder (above); a lock changed while its record cannot be read (its window is not one the rigs drive);
+a WebXR session the room refuses, which now lets go of the GPU context it listened to (0084). Looked at and left: a
+`--profile-directory` such as `Spatiand-x/.` does not pass a lock, as Chromium refuses such a name itself; a password in a
+closed shadow root is still not among the secrets the narrow assistant is kept from (a page's script cannot look into
+one, and neither can ours).
 
 **A page's WebXR session in the room (patch 0084; 2026-12-23).** The owner, 2026-12-22: "enable webxr and test
 with available sites". Chromium has no WebXR device for Linux but OpenXR's (a Vulkan binding run in a sandboxed
