@@ -299,6 +299,10 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   another space is on offer again when it is back. A window opened afterwards is shown at
   once. Its screens are offered the same way (`OfferedScreen`), and a screen that is closed is on
   offer again.
+* **What was shown is shown again** to the next device that attaches, the same one after its link
+  dropped or another that takes over, for as long as this Mac is a host and the window is there
+  (`MacHost.greet`): as a Linux host hands every open window to whoever comes. Every device let in
+  is one of the owner's, so none is told apart.
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
   forward first: an event addressed to an application in the background is ignored by anything a
   browser's engine draws.

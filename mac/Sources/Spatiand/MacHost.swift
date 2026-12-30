@@ -305,6 +305,10 @@ final class MacHost {
         unlisten()
         closePairing()
         detach()
+        // What was shown is kept for as long as this Mac is a host, and no longer.
+        askedFor = []
+        openedSince = []
+        onlyAsked = []
         HostPad.shared.stop()
         link = nil
         status = "Off"
@@ -410,20 +414,21 @@ final class MacHost {
         guard let link else { return }
         attached = true
         openAtAttach = nil
-        openedSince = []
+        // **What was shown is shown again, whichever device this is** (`askedFor`, `openedSince` and
+        // `launched` are kept): the one whose link dropped, or another that takes over. A Linux host
+        // hands every open window to whoever comes, and here too every device let in is one of the
+        // owner's. The rest is told from the start, as to one that was never here.
         passedOver = []
         untold = [:]
         kinds = [:]
         listingsFailed = 0
         offered = [:]
-        askedFor = []
-        onlyAsked = []
         // (Another device's clock.)
         lastClick = nil
         status = "In use"
         clipboard.connected = true
         link.say(["Welcome": ["version": Self.protocolVersion, "host": Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
-                              "reattached": !launched.isEmpty, "reads_away": true]])
+                              "reattached": !(launched.isEmpty && askedFor.isEmpty && openedSince.isEmpty), "reads_away": true]])
         // The buddy's microphone is this Mac's while the device is here; the session is asked
         // to send it once an application records from it (`tick`).
         HostMicrophone.shared.attached()
@@ -438,7 +443,8 @@ final class MacHost {
         onChange?()
     }
 
-    /// The session has gone; the applications stay, and so does what it launched.
+    /// The session has gone; the applications stay, and so does what it launched and what it was
+    /// shown, for the next one (`greet`).
     private func detach() {
         // **Nobody is holding any of it any more**, as on a Linux host (`release_everything`,
         // `pads.rest()`): a button or a key the session had down when the link went stays down
@@ -573,8 +579,8 @@ final class MacHost {
 
     // MARK: the windows
 
-    /// The windows that were open when the session attached, those opened since, and those that
-    /// are not windows in their own right.
+    /// The windows that were open when the session attached; those opened while one was here, kept
+    /// for the next (`greet`); and those that are not windows in their own right.
     private var openAtAttach: Set<CGWindowID>?
     private var openedSince: Set<CGWindowID> = []
     private var passedOver: Set<CGWindowID> = []
@@ -592,7 +598,7 @@ final class MacHost {
     /// Listings that failed one after another (`reconcile`).
     private var listingsFailed = 0
     /// Windows offered to the session and not yet asked for, by the number each was offered
-    /// under; and the ones it has asked for.
+    /// under; and the ones it has asked for, or one before it has, for as long as this Mac is a host.
     private var offered: [UInt16: MacWindowInfo] = [:]
     private var askedFor: Set<CGWindowID> = []
     /// Windows whose capture was stopped at this Mac, or that macOS will not have captured: listed
@@ -788,7 +794,10 @@ final class MacHost {
         // again was never offered again.
         var unknown: [MacWindowInfo] = []
         for info in windows where !askedFor.contains(info.windowID) {
-            guard onlyAsked.contains(info.windowID) || before.contains(info.windowID) && !launched.contains(info.bundle) else { continue }
+            // (Nor what is to be shown: what an application the session started has, and what was opened
+            // while an earlier session was here.)
+            guard onlyAsked.contains(info.windowID)
+                    || before.contains(info.windowID) && !launched.contains(info.bundle) && !openedSince.contains(info.windowID) else { continue }
             if offered.values.contains(where: { $0.windowID == info.windowID }) || shared.values.contains(where: { $0.info.windowID == info.windowID }) { continue }
             guard let isWindow = kind(of: info) else { unknown.append(info); continue }
             guard isWindow else { continue }
@@ -821,8 +830,11 @@ final class MacHost {
         ask(unknown)
         untold = untold.filter { here.contains($0.key) }
         kinds = kinds.filter { $0.value || here.contains($0.key) }
-        openedSince.formIntersection(here)
+        openedSince.formIntersection(here.union(left))
         passedOver.formIntersection(here)
+        // A screen the session has asked for before its windows: what is on it is seen there
+        // (`onSharedScreen`), also where all of them come back at once.
+        for info in screens where askedFor.contains(info.windowID) && !shared.values.contains(where: { $0.info.windowID == info.windowID }) { share(info) }
         let refusedLately = { (id: CGWindowID) in Date().timeIntervalSince(self.captureFailed[id] ?? .distantPast) < 30 }
         // An application's that the session started: those there were, and one opened since as soon as
         // it is known to be a window or its program has been asked and could not say yet.
@@ -986,8 +998,9 @@ final class MacHost {
 
     private func couldNotCapture(_ s: Shared, _ capture: MacCapture, _ error: Error) {
         print("host: could not capture \(s.info.app): \(error)")
-        // (Not where another capture of it has taken this one's place.)
-        guard s.capture === capture else { return }
+        // (Not where another capture of it has taken this one's place, nor where the session has left
+        // meanwhile: the window is still one to show the next.)
+        guard s.capture === capture, shared[s.id] === s else { return }
         gone(s)
         // Not asked for again by itself: a refused capture asked for every tick is a
         // window that blinks on the session's side. Asked for again, it is tried again.
