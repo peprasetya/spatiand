@@ -402,6 +402,17 @@ every choice with the file type index 0, which a page's Save as reads as "no kin
 (`SAVE_PAGE_TYPE_UNKNOWN`, a CHECK in `GetMimeTypeForSaveType`) -- **every system's**: the Deck in
 the room too.
 
+**Taking the shared cures of 2026-12-30** (fifteen `fixup!` commits of the Linux tree, already folded into
+`patches/`): `git format-patch` there, `git am` here on top of the port, built, and then put beneath `mac/0001-0002`
+with three `git replay --onto` on side branches (the fixes onto `refs/mac/written-back`, then the two Mac patches and
+the port onto them), the branch and `refs/mac/base` moved to the result and `refs/mac/written-back` to the fixes:
+the same tree to the last byte, so no file is touched and nothing is compiled again. `commit-patch.sh` does the same
+for one patch at a time. One cure needed the port: its `#if BUILDFLAG(IS_LINUX)` in `BrowserView::Restore()` is
+`|| BUILDFLAG(IS_MAC_LINUX_UI)` here, a commit of the port. **Look for a bare `IS_LINUX` in every shared cure taken
+here** (`grep '^+.*BUILDFLAG(' <the patches>`): the Mac's build passes without it and leaves the cure out. And the
+work folder's `ozbuild.sh` is a copy: it was a day behind the repository's (the shared BoringSSL's lines) and is
+copied anew before a build.
+
 **Traps of the 159 carry:**
 
 - **gclient's full history.** `gclient sync --no-history` in a cloned tree whose dependencies are

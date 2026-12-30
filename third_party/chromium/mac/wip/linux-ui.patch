@@ -5873,7 +5873,7 @@ index 5c6d0b58dc..e9e8c71d7c 100644
  #else
    const bool tiled = false;
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 93f38e43da..9c5f3c4f90 100644
+index f1e05409f7..1836810cc4 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -4,7 +4,7 @@
@@ -5992,7 +5992,16 @@ index 93f38e43da..9c5f3c4f90 100644
    // Restoring focus activates the widget, so only restore focus if the widget
    // is already active. When focusing a View doesn't activate the widget, the
    // check is unnecessary.
-@@ -2143,7 +2151,8 @@ void BrowserView::FullscreenStateChanged() {
+@@ -2090,7 +2098,7 @@ void BrowserView::Minimize() {
+ }
+ 
+ void BrowserView::Restore() {
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand's, on every platform
+   // Spatiand: restoring shows a window that is hidden: a locked profile's waits for its PIN or
+   // password (Show()).
+   if (!browser_widget_->IsVisible()) {
+@@ -2151,7 +2159,8 @@ void BrowserView::FullscreenStateChanged() {
        frame_view->ShouldEnableImmersiveModeController());
  #endif
  
@@ -6002,7 +6011,7 @@ index 93f38e43da..9c5f3c4f90 100644
    if (AppUsesWindowControlsOverlay()) {
      // Defer the refresh: the fullscreen transition resizes the HWND
      // synchronously, and updating layer state mid-paint trips
-@@ -2156,7 +2165,8 @@ void BrowserView::FullscreenStateChanged() {
+@@ -2164,7 +2173,8 @@ void BrowserView::FullscreenStateChanged() {
    }
  #endif
  
@@ -6012,7 +6021,7 @@ index 93f38e43da..9c5f3c4f90 100644
    if (AppUsesWindowControlsOverlay()) {
      UpdateWindowControlsOverlayEnabled();
    }
-@@ -2372,7 +2382,7 @@ void BrowserView::ToolbarSizeChanged(bool is_animating) {
+@@ -2380,7 +2390,7 @@ void BrowserView::ToolbarSizeChanged(bool is_animating) {
  }
  
  void BrowserView::TabDraggingStatusChanged(bool is_dragging) {
@@ -6021,7 +6030,7 @@ index 93f38e43da..9c5f3c4f90 100644
    UpdateFastResizeForContentViews(is_dragging);
  
    if (!is_dragging) {
-@@ -2508,7 +2518,8 @@ void BrowserView::UpdateWindowControlsOverlayEnabled() {
+@@ -2516,7 +2526,8 @@ void BrowserView::UpdateWindowControlsOverlayEnabled() {
                  IDS_WEB_APP_WINDOW_CONTROLS_OVERLAY_ENABLED_ALERT)
            : l10n_util::GetStringUTF16(
                  IDS_WEB_APP_WINDOW_CONTROLS_OVERLAY_DISABLED_ALERT);
@@ -6031,7 +6040,7 @@ index 93f38e43da..9c5f3c4f90 100644
    if (browser_widget_) {
      browser_widget_->browser_native_widget()->AnnounceTextInInProcessWindow(
          state_change_text);
-@@ -2563,7 +2574,8 @@ void BrowserView::UpdateWindowControlsOverlayAvailable() {
+@@ -2571,7 +2582,8 @@ void BrowserView::UpdateWindowControlsOverlayAvailable() {
      available = false;
    }
  
@@ -6041,7 +6050,7 @@ index 93f38e43da..9c5f3c4f90 100644
    // On macOS, when in fullscreen mode, window controls (the menu bar, title
    // bar, and toolbar) are attached to a separate NSView that slides down from
    // the top of the screen, independent of, and overlapping the WebContents.
-@@ -2877,7 +2889,8 @@ void BrowserView::OnWidgetShowStateChanged(views::Widget* widget) {
+@@ -2885,7 +2897,8 @@ void BrowserView::OnWidgetShowStateChanged(views::Widget* widget) {
  
  void BrowserView::OnWidgetWindowModalVisibilityChanged(views::Widget* widget,
                                                         bool visible) {
@@ -6051,7 +6060,7 @@ index 93f38e43da..9c5f3c4f90 100644
    // MacOS does not need views window scrim. We use sheets to show window modals
    // (-[NSWindow beginSheet:]), which natively draw a scrim.
    window_scrim_view_->SetVisible(visible);
-@@ -2970,7 +2983,8 @@ void BrowserView::DisableTabStripEditingForTesting() {
+@@ -2978,7 +2991,8 @@ void BrowserView::DisableTabStripEditingForTesting() {
  }
  
  bool BrowserView::IsToolbarVisible() const {
@@ -6061,7 +6070,7 @@ index 93f38e43da..9c5f3c4f90 100644
    // Immersive full screen makes it possible to display the toolbar when
    // kShowFullscreenToolbar is not set.
    if (!WindowFeatureController::From(browser())
-@@ -3247,7 +3261,8 @@ bool BrowserView::HandleKeyboardEvent(const NativeWebKeyboardEvent& event) {
+@@ -3255,7 +3269,8 @@ bool BrowserView::HandleKeyboardEvent(const NativeWebKeyboardEvent& event) {
        event, GetFocusManager());
  }
  
@@ -6071,7 +6080,7 @@ index 93f38e43da..9c5f3c4f90 100644
  namespace {
  remote_cocoa::mojom::CutCopyPasteCommand CommandFromBrowserCommand(
      int command_id) {
-@@ -3295,7 +3310,8 @@ void BrowserView::CutCopyPaste(int command_id) {
+@@ -3303,7 +3318,8 @@ void BrowserView::CutCopyPaste(int command_id) {
      }
    }
  
@@ -6081,7 +6090,7 @@ index 93f38e43da..9c5f3c4f90 100644
    // The command is forwarded to NSApp below, which dispatches it to the first
    // responder of whichever window is key at that time, not necessarily this
    // one. If this window is no longer active (e.g. another window became key
-@@ -3594,7 +3610,7 @@ bool BrowserView::CanActivate() const {
+@@ -3602,7 +3618,7 @@ bool BrowserView::CanActivate() const {
  
    // TODO(crbug.com/588525683): Evaluate allowing the host browser to be
    // activated on other platforms.
@@ -6090,7 +6099,7 @@ index 93f38e43da..9c5f3c4f90 100644
    // On Linux the dialog is a window-modal child of the browser that hosts it,
    // so activating only the dialog leaves that browser behind other windows.
    // Keep the host activatable so that JavascriptAppModalEventBlockerAura can
-@@ -3620,7 +3636,8 @@ std::u16string BrowserView::GetWindowTitle() const {
+@@ -3628,7 +3644,8 @@ std::u16string BrowserView::GetWindowTitle() const {
    std::u16string title =
        WindowMetadataController::From(browser_.get())
            ->GetWindowTitleForCurrentTab(true /* include_app_name */);
@@ -6100,7 +6109,7 @@ index 93f38e43da..9c5f3c4f90 100644
    bool any_tab_playing_audio = false;
    bool any_tab_playing_muted_audio = false;
    GetAnyTabAudioStates(browser_.get(), &any_tab_playing_audio,
-@@ -3774,7 +3791,8 @@ void BrowserView::ReparentTabStripAndWebAppViewsToTopContainer(
+@@ -3782,7 +3799,8 @@ void BrowserView::ReparentTabStripAndWebAppViewsToTopContainer(
      return;
    }
  
@@ -6110,7 +6119,7 @@ index 93f38e43da..9c5f3c4f90 100644
    if (!WindowFeatureController::From(browser())
             ->UsesImmersiveFullscreenTabbedMode()) {
      top_container()->AddChildViewAt(horizontal_tab_strip_region_view_.get(), 0);
-@@ -4057,7 +4075,8 @@ std::unique_ptr<views::View> BrowserView::CreateOverlayView() {
+@@ -4065,7 +4083,8 @@ std::unique_ptr<views::View> BrowserView::CreateOverlayView() {
    return overlay_view;
  }
  
@@ -6120,7 +6129,7 @@ index 93f38e43da..9c5f3c4f90 100644
  views::View* BrowserView::CreateMacOverlayView() {
    CHECK(WindowFeatureController::From(browser())->UsesImmersiveFullscreenMode(),
          base::NotFatalUntil::M162);
-@@ -4559,7 +4578,8 @@ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
+@@ -4567,7 +4586,8 @@ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
  }
  
  int BrowserView::NonClientHitTest(const gfx::Point& point) {
@@ -6130,7 +6139,7 @@ index 93f38e43da..9c5f3c4f90 100644
    // The top container while in immersive fullscreen on macOS lives in another
    // Widget (OverlayWidgetMac). This means that BrowserView does not need to
    // consult BrowserViewLayout::NonClientHitTest() to calculate the hit test.
-@@ -5534,7 +5554,8 @@ void BrowserView::ProcessFullscreen(bool fullscreen, const int64_t display_id) {
+@@ -5542,7 +5562,8 @@ void BrowserView::ProcessFullscreen(bool fullscreen, const int64_t display_id) {
      return;
    }
  
@@ -6140,7 +6149,7 @@ index 93f38e43da..9c5f3c4f90 100644
    // On Mac platforms, FullscreenStateChanged() is invoked from
    // BrowserNativeWidgetMac::OnWindowFullscreenTransitionComplete when the
    // asynchronous fullscreen transition is complete. On other platforms, there
-@@ -5557,7 +5578,8 @@ void BrowserView::ProcessFullscreen(bool fullscreen, const int64_t display_id) {
+@@ -5565,7 +5586,8 @@ void BrowserView::ProcessFullscreen(bool fullscreen, const int64_t display_id) {
  }
  
  void BrowserView::RequestFullscreen(bool fullscreen, int64_t display_id) {

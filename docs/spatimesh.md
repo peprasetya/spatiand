@@ -68,8 +68,8 @@ read: of its own origin, or given with CORS (`IsMediaDataCorsSameOrigin`). Until
 film it named, asked for with the wearer's cookies. What it costs: a film of another origin inside a page, not given
 with CORS, has no in-band subtitles in its captions menu either; one opened by itself, or of the page's own origin,
 keeps them. The owner, 2026-12-30: "let the subtitle off if host on another site".
-Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; built for the Beam Pro that day too, not
-tried on it; not yet on the Mac.
+Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; built for the Beam Pro and the Mac that
+day too, and tried on neither.
 
 **A seek in MPEG-TS, M2TS or a VOB starts at a keyframe (patch 0056, 2026-12-11).** Found by the checklist below: H.264
 in MPEG-TS or M2TS lost its first group of pictures when the film was started after its metadata had loaded (a
@@ -877,8 +877,9 @@ lock taken off on another machine says so in the folder (`{}`), and is off here.
 `chrome.windows.update(id, {state: "normal"})` showed a locked profile's hidden window without its PIN
 (`BrowserView::Restore()` shows the widget itself): restoring a hidden window goes the way showing one does (0009).
 And "Lock profiles now" closes a picture-in-picture video of a locked profile too (0012).
-Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; built for the Beam Pro that day too, not
-tried on it; not yet on the Mac.
+Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; built for the Beam Pro and the Mac that
+day too, and tried on neither. On the Mac the place in `BrowserView::Restore()` is under the port's own flag, a commit of the port
+(`mac/wip/linux-ui.patch`): under `IS_LINUX` alone, as the shared cure has it, the Mac's build left it out.
 
 **History is one source of truth (patch 0030; the owner, 2026-11-17).** Each machine's history converges to the shared folder: every visit file, its own included, is read when its size, time and SHA-256 say it changed (`local/.../history-seen.json`; the first start of this build reads them all), and what history lacks is added, matched by address and millisecond, doubles of imported visits taken out. A clearing no person made (bounce tracking's, from the start of time) writes no forget-record and history is refilled from the folder; a person's "All time" is written as from 0 and clears every machine; removing single visits from the history page is written per address. Restored visits come back as plain link visits.
 
@@ -921,18 +922,26 @@ of an answer as HTML and as a request's address write them too. A frame kept fro
 page's account to the room and the narrow access, a password or one-time code shown as text is known by what its field
 is called on the page -- label, `aria-label`, placeholder, `formcontrolname` -- where its name and id say nothing (a
 framework's `mat-input-0`).
-Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; built for the Beam Pro that day too, not
-tried on it; not yet on the Mac.
+Read, compiled and tried on Linux as far as "The cures of 2026-12-30" says; built for the Beam Pro and the Mac that
+day too, and tried on neither.
 
 **A failure in the middle of a film no longer ends the GPU process (patch 0006; 2026-12-30).** On VA-API a picture that
 could not be given out ended the task the decoder was still working on, and the packet's data with it, both used
 again after; and a film that changes its size had the surfaces taken from under pictures FFmpeg still held. Both are
-looked after now. Read and compiled on Linux only: VA-API is the Deck's, and no film was played on it with this.
+looked after now. Tried on the Deck on 2026-12-30, with the installed SpatiMesh in a scratch room: a film, and a clip that changes
+its size twice (1280x720, 640x360, 1920x1080; H.264 with B-frames) as MKV and as MPEG-TS, played through on this decoder
+(DevTools names it `VaapiVideoDecoder`, the name it gives itself) with no line of its own in the log and the GPU process
+the same one all through. Whether the build before the cure ended the GPU process there was not seen: it had been
+replaced. **Left:** the same clip as an MPEG-TS whose timestamps jump back at each cut has `a pool buffer that is not a
+surface of ours` logged for every picture after the first cut and drops six pictures in ten; nothing ends, and the page
+is told of no error.
 
 **The cures of 2026-12-30: what was tried, on Linux.** Found by reading our own patches (hunt 28); the tenth is the
 owner's word on `cookies/`. Chromium 160.0.8195.60, deepmagpie, made-up profiles, folders and SpatiKey only, SpatiMesh
-as built before the cures beside the one with them. **Built for the Beam Pro on 2026-12-30 (0006 is not in that build:
-it has no VA-API), and not tried on the phone itself; not on the Mac yet.** Two headless machines (`test/hold/hold.sh`,
+as built before the cures beside the one with them. **Built for the Beam Pro and for the Mac on 2026-12-30 (0006 is in
+neither build: they have no VA-API), and none of these cures tried on either: the phone's build was not run, and on the
+Mac the installed SpatiMesh was only started in the rig's snapshot room, where it held its test profile and played
+H.264, HEVC, VP9 and AV1 clips.** Two headless machines (`test/hold/hold.sh`,
 their folders kept in step by its stand-in for spatiand-sync), and the snapshot room (`tools/spatipal-e2e.py` and
 copies of its cases):
 
