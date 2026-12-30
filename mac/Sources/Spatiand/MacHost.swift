@@ -22,7 +22,6 @@ import AppKit
 import CSpatiand
 import ApplicationServices
 import CoreMedia
-import IOKit.pwr_mgt
 import ScreenCaptureKit
 
 final class MacHost {
@@ -565,19 +564,10 @@ final class MacHost {
     /// How many times they have gone to sleep.
     private var sleeps = 0
 
-    /// **What the session does at this Mac wakes its screens**, as a hand on its own mouse or keys does:
-    /// nobody is there to, and nothing would be seen of it on the device. macOS puts them to sleep again
-    /// after its own time: nothing here keeps them on (`stayAwake`).
-    private func wakeScreens() {
-        guard wokenIn != sleeps else { return }
-        wokenIn = sleeps
-        print("host: the session uses this Mac, whose screens are asleep: they are woken")
-        IOPMAssertionDeclareUserActivity("A device is using this Mac\u{2019}s windows" as CFString, kIOPMUserActiveLocal, &wokenBy)
-        // (Also should macOS say nothing of their waking.)
-        screensWoke(after: 5)
-    }
-    private var wokenIn = -1
-    private var wokenBy = IOPMAssertionID(0)
+    /// **Nothing the session does at this Mac wakes its screens** (the owner, 2026-12-31: "if a device connect
+    /// to the Mac and wake it up, the display should not be wake up"). A press from a device woke them for a
+    /// night (hunt 29); they are left as they are, and what is shown stays with the picture it had
+    /// (`nothingIsCaptured`) until a hand at the Mac wakes them.
 
     /// Let go of the mouse buttons and the keys the session has down.
     private func releaseEverything(_ why: String = "the session left") { letGo(of: nil, why) }
@@ -1477,9 +1467,6 @@ final class MacHost {
             if !name.hasPrefix("Input") || !toldLocked { sayHeld() }
             return
         }
-        // (Pointing alone does not wake them: where the pointer is, is said every frame, moved or not.)
-        if screensAsleep, !macLocked,
-           ["Launch", "Show", "Close", "Menu", "Button", "Key", "Text", "Scroll", "FingerScroll"].contains((fields["input"] as? [String: Any])?.first?.key ?? name) { wakeScreens() }
         switch name {
         case "Hello":
             // **Its display's rate is the rate here**, up to the owner's limit, as on a Linux

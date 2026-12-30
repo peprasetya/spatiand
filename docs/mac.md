@@ -326,9 +326,8 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   not slowed down as a program out of sight (`MacHost.stayAwake`; `pmset -g assertions` shows it).
 * **While its screens sleep, or it is locked, what the device was shown stays on the device** with the
   picture it had, and is captured anew when they are awake or it is unlocked (`MacHost.nothingIsCaptured`):
-  macOS has no display to capture by then. A press, a key, a scroll or an application started from the
-  device wakes the screens, as a hand on the Mac's own mouse would (`MacHost.wakeScreens`); pointing alone
-  does not. Written 2026-12-30, compiled on the Mac and installed that night, **not tried with a device**: whether macOS ends captures as the
+  macOS has no display to capture by then. Nothing a device does wakes the Mac's screens (the owner, 2026-12-31): a press from a device woke them
+  for one night (2026-12-30, hunt 29) and no longer does. Written 2026-12-30, compiled on the Mac and installed that night, **not tried with a device**: whether macOS ends captures as the
   screens go to sleep has not been watched.
 * **Before Spatiand is ended on a Mac from outside -- an install -- `sh tools/mac-in-use.sh` is asked there**
   what that would cut off: a device that uses the Mac's windows, which the app writes down as one attaches
