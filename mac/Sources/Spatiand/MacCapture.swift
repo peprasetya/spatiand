@@ -658,6 +658,8 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Said, off the main thread, when the first picture and each change of size arrives.
     var onSize: ((CGSize) -> Void)?
     var onEnded: (() -> Void)?
+    /// What macOS said as it ended the capture, where it did: there before `onEnded` is said.
+    private(set) var endedWith: Error?
     /// The window is somewhere else, or another size, and has stopped changing; and once when the
     /// capture has begun. From the look this capture takes at its window anyway: nothing more is
     /// asked of the Mac for it. Not for a screen.
@@ -1384,6 +1386,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let current = stream === self.stream || self.stream == nil
         life.unlock()
         guard current else { return }
+        endedWith = error
         DispatchQueue.main.async { [weak self] in self?.onEnded?() }
     }
 }

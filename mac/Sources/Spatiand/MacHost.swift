@@ -68,6 +68,10 @@ final class MacHost {
         /// The room has put it away: it is not captured, and nothing of it is encoded or sent
         /// (under `lock`; `away(_:)`).
         var away = false
+        /// macOS has ended its capture, and when it was last begun anew for that (`captureEnded`; on
+        /// the main thread).
+        var ended = false
+        var begunAnew = Date.distantPast
         /// Its share of the host's limit, kbit/s, which its encoder is made with (under `lock`).
         var kbit: Int
         /// Which part of its pictures is the window, as the session was last told (under `lock`).
@@ -412,6 +416,7 @@ final class MacHost {
         listingsFailed = 0
         offered = [:]
         askedFor = []
+        onlyAsked = []
         status = "In use"
         clipboard.connected = true
         link.say(["Welcome": ["version": Self.protocolVersion, "host": Host.current().localizedName ?? ProcessInfo.processInfo.hostName,
@@ -582,6 +587,9 @@ final class MacHost {
     /// under; and the ones it has asked for.
     private var offered: [UInt16: MacWindowInfo] = [:]
     private var askedFor: Set<CGWindowID> = []
+    /// Windows whose capture was stopped at this Mac, or that macOS will not have captured: listed
+    /// in the session and shown only when it asks for them (`captureEnded`).
+    private var onlyAsked: Set<CGWindowID> = []
 
     /// The owner's list, kept with the hosts this Mac can use: a host paired from any of their
     /// devices can be used from here, and one removed from any cannot (`followRoster`).
@@ -744,7 +752,8 @@ final class MacHost {
         // **Whenever it is on the screen and not in that list**, not when the session attaches
         // alone: hidden, minimised or on another space, a window goes off the list, and one shown
         // again was never offered again.
-        for info in windows where before.contains(info.windowID) && !launched.contains(info.bundle) && !askedFor.contains(info.windowID) {
+        for info in windows where !askedFor.contains(info.windowID) {
+            guard onlyAsked.contains(info.windowID) || before.contains(info.windowID) && !launched.contains(info.bundle) else { continue }
             if offered.values.contains(where: { $0.windowID == info.windowID }) || shared.values.contains(where: { $0.info.windowID == info.windowID }) { continue }
             guard kind(of: info) == true else { continue }
             let id = nextID
@@ -781,26 +790,26 @@ final class MacHost {
         let refusedLately = { (id: CGWindowID) in Date().timeIntervalSince(self.captureFailed[id] ?? .distantPast) < 30 }
         let wanted = list.filter {
             askedFor.contains($0.windowID)
-                || !refusedLately($0.windowID) && ((launched.contains($0.bundle) && !passedOver.contains($0.windowID)) || openedSince.contains($0.windowID))
+                || !onlyAsked.contains($0.windowID) && !refusedLately($0.windowID) && ((launched.contains($0.bundle) && !passedOver.contains($0.windowID)) || openedSince.contains($0.windowID))
                     // On a screen the session is shown, it is seen there already.
                     && !onSharedScreen($0)
         }
         let byWindow = Dictionary(uniqueKeysWithValues: wanted.map { ($0.windowID, $0) })
         // Gone.
-        for (id, s) in shared where byWindow[s.info.windowID] == nil {
-            s.capture.invalidate()
-            s.encoder?.invalidate()
-            shared[id] = nil
-            letGo(of: id)
-            link.say(["Closed": ["window": Int(id)]])
-            if focus == id { focus = nil }
-        }
+        for s in shared.values where byWindow[s.info.windowID] == nil { gone(s) }
         // New, and retitled.
         for info in wanted {
             if let existing = shared.values.first(where: { $0.info.windowID == info.windowID }) {
                 if existing.info.title != info.title {
                     existing.info = info
                     link.say(["Retitled": ["window": Int(existing.id), "title": info.title]])
+                }
+                if existing.ended {
+                    print("host: window \(existing.id) (\(info.app)) is still open: captured anew")
+                    existing.capture.invalidate()
+                    existing.capture = MacCapture(existing.info)
+                    existing.begunAnew = Date()
+                    capture(existing)
                 }
                 continue
             }
@@ -820,6 +829,36 @@ final class MacHost {
         }
         // Each window's share of the limit follows what the windows are now.
         rebudget()
+    }
+
+    /// The session has this window no longer: it has closed, or is not to be captured.
+    private func gone(_ s: Shared) {
+        guard shared[s.id] === s else { return }
+        s.capture.invalidate()
+        s.encoder?.invalidate()
+        shared[s.id] = nil
+        letGo(of: s.id)
+        link?.say(["Closed": ["window": Int(s.id)]])
+        if focus == s.id { focus = nil }
+    }
+
+    /// **macOS has ended the capture of a window**: most often the window has closed, which the next
+    /// listing says. One that is still open was left with a picture that stood still for good: it is
+    /// captured anew (`apply`). Not where somebody at this Mac stopped it (macOS's own menu for what
+    /// is being shared), nor one that ends again within ten seconds: that window goes back into the
+    /// session's list, as in the Mac's own room, and is shown when it is asked for. On the main thread.
+    private func captureEnded(_ s: Shared) {
+        guard shared[s.id] === s else { return }
+        let stopped = (s.capture.endedWith as? SCStreamError)?.code == .userStopped
+        print("host: the capture of window \(s.id) (\(s.info.app)) has ended\(stopped ? ", stopped at this Mac" : ""): \(s.capture.endedWith.map { "\($0)" } ?? "its window has gone")")
+        if stopped || Date().timeIntervalSince(s.begunAnew) < 10 {
+            askedFor.remove(s.info.windowID)
+            onlyAsked.insert(s.info.windowID)
+            gone(s)
+        } else {
+            s.ended = true
+        }
+        reconcile()
     }
 
     /// What is a window of its own in the session is not part of another's picture (`MacCapture`).
@@ -866,7 +905,8 @@ final class MacHost {
 
     /// Capture a window being shared: as it is shared, and again when it is shown after being away.
     private func capture(_ s: Shared) {
-        let info = s.info, id = s.id
+        let info = s.info
+        s.ended = false
         s.capture.setRate(rate)
         // A screen's picture is in its own pixels, which are not always two to a point.
         // **A screen is sent at the size it looks**, not at the size macOS draws it before
@@ -877,7 +917,12 @@ final class MacHost {
             guard let self, let s else { return }
             self.frame(s, pixels, micros)
         }
-        s.capture.onEnded = { [weak self] in DispatchQueue.main.async { self?.reconcile() } }
+        s.capture.onEnded = { [weak self, weak s, weak capture = s.capture] in
+            DispatchQueue.main.async {
+                guard let self, let s, s.capture === capture else { return }
+                self.captureEnded(s)
+            }
+        }
         // Moved or sized, and stopped: kept where the pointer can use all of it. (Not one on a
         // screen the session is shown: there it can be reached wherever it is put.)
         if info.display == nil {
@@ -891,20 +936,22 @@ final class MacHost {
         let capture = s.capture
         Task { [weak self] in
             do { try await capture.start() } catch {
-                await MainActor.run {
-                    print("host: could not capture \(info.app): \(error)")
-                    self?.shared[id] = nil
-                    self?.letGo(of: id)
-                    self?.link?.say(["Closed": ["window": Int(id)]])
-                    // Not asked for again by itself: a refused capture asked for every tick is a
-                    // window that blinks on the session's side. Asked for again, it is tried again.
-                    self?.askedFor.remove(info.windowID)
-                    self?.captureFailed[info.windowID] = Date()
-                    // (Back in the session's list, if it was there.)
-                    self?.reconcile()
-                }
+                await MainActor.run { self?.couldNotCapture(s, capture, error) }
             }
         }
+    }
+
+    private func couldNotCapture(_ s: Shared, _ capture: MacCapture, _ error: Error) {
+        print("host: could not capture \(s.info.app): \(error)")
+        // (Not where another capture of it has taken this one's place.)
+        guard s.capture === capture else { return }
+        gone(s)
+        // Not asked for again by itself: a refused capture asked for every tick is a
+        // window that blinks on the session's side. Asked for again, it is tried again.
+        askedFor.remove(s.info.windowID)
+        captureFailed[s.info.windowID] = Date()
+        // (Back in the session's list, if it was there.)
+        reconcile()
     }
 
     private var screenSoundApart: Set<String> = []
