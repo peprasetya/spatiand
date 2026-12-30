@@ -322,6 +322,8 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   like any other. No other window of Spatiand's is: the pairing code is shown at the Mac only. In
   the picture of a whole screen they are not, with the rest of Spatiand's own, and so are shown
   beside it.
+* **The Mac stays awake while a device is attached**, its screens too unless it is locked, and is
+  not slowed down as a program out of sight (`MacHost.stayAwake`; `pmset -g assertions` shows it).
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
   forward first: an event addressed to an application in the background is ignored by anything a
   browser's engine draws.

@@ -416,6 +416,7 @@ final class MacHost {
     private func greet() {
         guard let link else { return }
         attached = true
+        stayAwake()
         openAtAttach = nil
         // **What was shown is shown again, whichever device this is** (`askedFor`, `openedSince` and
         // `launched` are kept): the one whose link dropped, or another that takes over. A Linux host
@@ -463,6 +464,7 @@ final class MacHost {
         HostMicrophone.shared.detached()
         sessionRefreshMhz = 60_000
         attached = false
+        stayAwake()
         // The next session is sent the catalogue whatever this one was sent.
         lastCatalog = ""
         // And is held to what it asks for, not to what this one did.
@@ -475,6 +477,20 @@ final class MacHost {
         sounds = [:]
         focus = nil
     }
+
+    /// **This Mac stays awake while a device uses it**: nobody touches the Mac itself, so its own
+    /// clock may put it or its screens to sleep, and with them every picture of its windows, in the
+    /// middle of a film watched on the device; and macOS slows down a program with no window of its own in front (App
+    /// Nap), which is what this one is then. Said to macOS as the device attaches and taken back as
+    /// it leaves; locked, there is nothing to see and the screens may sleep. On the main thread.
+    private func stayAwake() {
+        if let awake { ProcessInfo.processInfo.endActivity(awake) }
+        awake = nil
+        guard attached else { return }
+        let options: ProcessInfo.ActivityOptions = macLocked ? [.userInitiated] : [.userInitiated, .idleDisplaySleepDisabled]
+        awake = ProcessInfo.processInfo.beginActivity(options: options, reason: "A device is using this Mac\u{2019}s windows")
+    }
+    private var awake: NSObjectProtocol?
 
     /// Let go of the mouse buttons and the keys the session has down.
     private func releaseEverything(_ why: String = "the session left") { letGo(of: nil, why) }
@@ -664,6 +680,7 @@ final class MacHost {
         didSet {
             guard macLocked != oldValue else { return }
             toldLocked = false
+            stayAwake()
             // **Locked, nothing more of this Mac is sent**: no picture of a window already
             // shown (each paused, a key picture asked for at the unlock) and no sound (taken
             // again by `reconcile` once it is unlocked).
