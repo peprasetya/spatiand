@@ -522,7 +522,9 @@ enum MacWindows {
     /// The same, nil where macOS gave no list, which is not a list of nothing; and `left`: what the
     /// window server has on the screen and this list was given nothing of -- a window of an
     /// application's among them has not closed because one list came back short.
-    static func listing() async -> (windows: [MacWindowInfo], unpictured: [Unpictured], left: Set<CGWindowID>)? {
+    ///
+    /// `own`: the one window of Spatiand's own that is listed, for a device that uses this Mac.
+    static func listing(own: CGWindowID? = nil) async -> (windows: [MacWindowInfo], unpictured: [Unpictured], left: Set<CGWindowID>)? {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return nil }
         let mine = ProcessInfo.processInfo.processIdentifier
         // A test that closes and kills what it is shown is shown only its own application.
@@ -531,7 +533,7 @@ enum MacWindows {
         let alpha = Dictionary(there.map { ($0.id, $0.alpha) }, uniquingKeysWith: { first, _ in first })
         var judged: Set<CGWindowID> = []
         var windows: [MacWindowInfo] = content.windows.compactMap { w in
-            guard let app = w.owningApplication, app.processID != mine, !app.applicationName.isEmpty, w.isOnScreen else { return nil }
+            guard let app = w.owningApplication, app.processID != mine || w.windowID == own, !app.applicationName.isEmpty, w.isOnScreen else { return nil }
             judged.insert(w.windowID)
             if let only, app.bundleIdentifier != only { return nil }
             var info = MacWindowInfo(windowID: w.windowID, pid: app.processID, bundle: app.bundleIdentifier, app: app.applicationName,

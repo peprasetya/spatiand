@@ -263,6 +263,9 @@ struct SettingsView: View {
 final class SettingsWindow {
     private var window: NSWindow?
     private let hotkeyStatus: () -> String
+    /// Told the window's number as it is opened, and nil as it closes: this Mac as a host shows it to
+    /// a device like any other window (`MacHost.settingsWindow`).
+    var onShown: ((CGWindowID?) -> Void)?
 
     init(hotkeyStatus: @escaping () -> String) { self.hotkeyStatus = hotkeyStatus }
 
@@ -274,10 +277,13 @@ final class SettingsWindow {
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
             window = w
+            // (Kept for the next time, closed: this is all that says that it has.)
+            NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: nil) { [weak self] _ in self?.onShown?(nil) }
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.center()
         window?.makeKeyAndOrderFront(nil)
+        onShown?(CGWindowID(exactly: number))
     }
 
     var number: Int { window?.windowNumber ?? 0 }

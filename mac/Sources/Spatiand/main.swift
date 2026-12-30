@@ -123,6 +123,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         glasses.onChange = { [weak self] _ in self?.refreshIcon() }
         glasses.start()
         refreshIcon()
+        settings.onShown = { MacHost.shared.settingsWindow($0) }
+        MacHost.shared.openSettings = { [weak self] in self?.settings.show() }
         if Settings.hostEnabled { MacHost.shared.start() }
         // SpatiKey's service, from launch and whether or not the room is up: the Touch ID panel has
         // to come from this app (docs/spatikey.md).

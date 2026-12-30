@@ -93,7 +93,8 @@ final class MacHost {
     /// keys is not made the Mac's active one for that alone -- only when it is pressed or
     /// scrolled in its own picture. One asked for from the list by hand is still shown.
     private func onSharedScreen(_ info: MacWindowInfo) -> Bool {
-        guard info.display == nil else { return false }
+        // (Spatiand's settings are in no picture of a screen.)
+        guard info.display == nil, info.pid != Self.me else { return false }
         let displays = Set(shared.values.compactMap { $0.info.display }.compactMap { MacScreens.current($0) })
         guard !displays.isEmpty else { return false }
         let frame = MacWindows.bounds(info.windowID) ?? info.frame
@@ -549,14 +550,17 @@ final class MacHost {
             return (id, app.localizedName ?? id, nil)
         }
         let known = installed
+        let settings = openSettings != nil
         catalogBusy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let apps = force || stale || known.isEmpty ? Room.applications() : known
+            // (What Spatiand itself opens for a session: `launch`.)
+            let own = settings ? Bundle.main.bundleIdentifier : nil
             var seen: Set<String> = []
             var list: [[String: Any]] = []
             for app in apps {
                 guard let id = app.bundle, seen.insert(id).inserted else { continue }
-                var entry: [String: Any] = ["id": id, "name": app.title, "exec": "open"]
+                var entry: [String: Any] = ["id": id, "name": id == own ? "Spatiand Settings" : app.title, "exec": "open"]
                 if let file = app.icon, let png = FileManager.default.contents(atPath: file) { entry["icon_png"] = png.base64EncodedString() }
                 list.append(entry)
             }
@@ -735,8 +739,9 @@ final class MacHost {
         }
         sayNotAllowed()
         guard MacWindows.allowed(ask: false) else { return }
+        let own = settingsNumber
         Task { [weak self] in
-            let listing = await MacWindows.listing()
+            let listing = await MacWindows.listing(own: own)
             await MainActor.run {
                 if let listing { self?.asked(listing.unpictured) }
                 self?.apply(listing?.windows, left: listing?.left ?? [])
@@ -763,6 +768,24 @@ final class MacHost {
     /// A notification's words were said to the session, and not its going.
     private var bannerSaid = false
 
+    /// **Spatiand's settings, used from the device** (its limit, its rate, its port): a Linux host's are
+    /// the first of its applications, and here they could be reached at the Mac alone. The one window
+    /// of Spatiand's own that a session is offered, while it is open, like any other, and what
+    /// "Spatiand Settings" in its list opens. By its number and nothing wider: the pairing code is
+    /// shown at the Mac and only there, in a panel of its own, and no question of Spatiand's is
+    /// offered either. All on the main thread.
+    func settingsWindow(_ id: CGWindowID?) {
+        settingsNumber = id
+        guard attached else { return }
+        reconcile()
+        // (No news comes of this program's own windows, and one just opened may not be listed yet.)
+        if id != nil { lookAgainSoon(after: 0.3) }
+    }
+    private var settingsNumber: CGWindowID?
+    /// Opens them: the app's, where there is one (`--serve-host` has none).
+    var openSettings: (() -> Void)?
+    private static let me = ProcessInfo.processInfo.processIdentifier
+
     /// Another look in a second, for what one could not settle; one, however often it is asked for.
     private func lookAgainSoon(after seconds: Double = 1) {
         guard !againDue else { return }
@@ -773,8 +796,8 @@ final class MacHost {
     /// Whether this is a window in its own right, where that is known: nil is to be asked (`ask`).
     private func kind(of info: MacWindowInfo) -> Bool? {
         // (A dialog is one by its level, and its program, which may wait for it, is not asked; nor is
-        // one of macOS's that asks something.)
-        kinds[info.windowID] ?? (info.layer == MacWindowRule.modalPanel || info.prompt ? true : nil)
+        // one of macOS's that asks something, or Spatiand's own.)
+        kinds[info.windowID] ?? (info.layer == MacWindowRule.modalPanel || info.prompt || info.pid == Self.me ? true : nil)
     }
 
     /// Ask what these windows are of the programs whose they are (Accessibility). **Off the main
@@ -928,8 +951,9 @@ final class MacHost {
             share(info)
         }
         sayShown()
-        // Sound for the applications with a window, and none for the ones that have none left.
-        let bundles = Set(shared.values.map { $0.info.bundle })
+        // Sound for the applications with a window, and none for the ones that have none left. (Nor
+        // for Spatiand's own: what it plays is another computer's.)
+        let bundles = Set(shared.values.filter { $0.info.pid != Self.me }.map { $0.info.bundle })
         // A screen's sound is everything but the applications that have streams of their own:
         // taken again when which those are changes.
         let apart = bundles.subtracting([MacScreens.bundle])
@@ -1510,6 +1534,7 @@ final class MacHost {
         guard !bundle.isEmpty else { if macLocked { sayHeld() }; return }
         launched.insert(bundle)
         if macLocked { sayHeld() }
+        if bundle == Bundle.main.bundleIdentifier { openSettings?() }
         if NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty,
            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
@@ -1540,8 +1565,9 @@ final class MacHost {
     private let sizes = SettledResize()
 
     private func resize(_ s: Shared, pixelsWide: Double, high: Double) {
-        // (A question of macOS's is as large as macOS makes it, and it refuses the try.)
-        guard !s.info.prompt else { return }
+        // (A question of macOS's is as large as macOS makes it, and it refuses the try; Spatiand's
+        // settings have one size.)
+        guard !s.info.prompt, s.info.pid != Self.me else { return }
         let scale = s.capture.scale
         let info = s.info
         sizes.want(UInt32(truncatingIfNeeded: info.windowID)) {

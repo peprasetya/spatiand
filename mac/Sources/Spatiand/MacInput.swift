@@ -60,11 +60,12 @@ enum MacInput {
     }
 
     /// The window on top at a point of the Mac's screen, and whose it is: among ordinary windows
-    /// and whatever `pid` has up. (The system's own see-through sheets are over everything.)
+    /// and whatever `pid` has up. (The system's own see-through sheets are over everything; and
+    /// Spatiand's own windows are passed over, but for its own: its settings, used from a device.)
     static func top(at p: CGPoint, for pid: pid_t) -> (pid: pid_t, id: CGWindowID)? {
         let mine = ProcessInfo.processInfo.processIdentifier
         for window in (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? [] {
-            guard let owner = window[kCGWindowOwnerPID as String] as? pid_t, owner != mine,
+            guard let owner = window[kCGWindowOwnerPID as String] as? pid_t, owner != mine || owner == pid,
                   let number = window[kCGWindowNumber as String] as? CGWindowID,
                   owner == pid || (window[kCGWindowLayer as String] as? Int ?? 0) == 0,
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,

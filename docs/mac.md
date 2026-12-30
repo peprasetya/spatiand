@@ -317,6 +317,11 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   capture (Touch ID, a password) is told of in the words the Mac's own room has for it
   (`MacHost.asked`). The device shows those for a few seconds, as any `Notice`, where the room has
   them for as long as the question waits: that would take a message of its own.
+* **Spatiand's own settings are offered** (`MacHost.settingsWindow`), as a Linux host's settings
+  application is: "Spatiand Settings" in this Mac's list opens them, and open, they are a window
+  like any other. No other window of Spatiand's is: the pairing code is shown at the Mac only. In
+  the picture of a whole screen they are not, with the rest of Spatiand's own, and so are shown
+  beside it.
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
   forward first: an event addressed to an application in the background is ignored by anything a
   browser's engine draws.
