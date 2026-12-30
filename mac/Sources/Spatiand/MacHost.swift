@@ -1560,9 +1560,14 @@ final class MacHost {
         guard !bundle.isEmpty else { if macLocked { sayHeld() }; return }
         launched.insert(bundle)
         if macLocked { sayHeld() }
-        if bundle == Bundle.main.bundleIdentifier { openSettings?() }
-        if NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty,
-           let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
+        // **Also one that runs already**, as the Mac's own room opens one (`Room.launch`): macOS then has it
+        // open a window where it has none, or show the ones it has hidden. Finder always runs, and Safari
+        // or Mail goes on with its last window closed: pressed on the device, nothing of them ever came.
+        // (The copy that runs, where it is not the one macOS would start.)
+        let runs = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.bundleURL
+        if bundle == Bundle.main.bundleIdentifier {
+            openSettings?()
+        } else if let url = runs ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
         }
         reconcile()
