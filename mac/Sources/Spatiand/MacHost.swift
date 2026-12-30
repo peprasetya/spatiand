@@ -179,7 +179,9 @@ final class MacHost {
         Notices.shared.onShown = { [weak self] text in
             guard let self, self.attached, !self.macLocked, text.isEmpty || Settings.notifications else { return }
             if !text.isEmpty { print("host: a notification here, said to the session") }
-            self.link?.say(["Notice": ["text": text]])
+            self.bannerSaid = !text.isEmpty
+            // (Its glance over, a question of macOS's that waits is said again: `asked`.)
+            self.link?.say(["Notice": ["text": text.isEmpty ? self.question : text]])
         }
         // A banner the session pressed (`NoticePress`) opened an application: its windows are
         // the session's to see, as one it had started.
@@ -439,6 +441,9 @@ final class MacHost {
         // say what is waited for from the start.
         toldLocked = false
         toldNotAllowed = false
+        unpictured = []
+        question = ""
+        bannerSaid = false
         if macLocked { sayHeld() }
         reconcile()
         microphoneLook()
@@ -732,9 +737,31 @@ final class MacHost {
         guard MacWindows.allowed(ask: false) else { return }
         Task { [weak self] in
             let listing = await MacWindows.listing()
-            await MainActor.run { self?.apply(listing?.windows, left: listing?.left ?? []) }
+            await MainActor.run {
+                if let listing { self?.asked(listing.unpictured) }
+                self?.apply(listing?.windows, left: listing?.left ?? [])
+            }
         }
     }
+
+    /// **A question of macOS's that no capture is given is told of in words** (Touch ID, a password:
+    /// `MacWindows.listed`), the ones this Mac's own room has for it (`RoomWindows.rescan`): it waits
+    /// on an answer that only somebody at the Mac can give. Said as it comes, again after a
+    /// notification has had its glance, and taken away as it goes. (The device shows what it is told
+    /// for some seconds; the room, for as long as the question is there.)
+    private func asked(_ asks: [MacWindows.Unpictured]) {
+        guard attached, !macLocked, let link, asks.map(\.id) != unpictured else { return }
+        let first = asks.first?.id, before = unpictured.first
+        unpictured = asks.map(\.id)
+        question = asks.first.map(MacWindows.words(for:)) ?? ""
+        guard first != before, !bannerSaid else { return }
+        print("host: \(asks.isEmpty ? "the question that no capture was given has gone" : "macOS asks something that it gives to no capture; the session is told in words")")
+        link.say(["Notice": ["text": question]])
+    }
+    private var unpictured: [CGWindowID] = []
+    private var question = ""
+    /// A notification's words were said to the session, and not its going.
+    private var bannerSaid = false
 
     /// Another look in a second, for what one could not settle; one, however often it is asked for.
     private func lookAgainSoon(after seconds: Double = 1) {
@@ -745,8 +772,9 @@ final class MacHost {
 
     /// Whether this is a window in its own right, where that is known: nil is to be asked (`ask`).
     private func kind(of info: MacWindowInfo) -> Bool? {
-        // (A dialog is one by its level, and its program, which may wait for it, is not asked.)
-        kinds[info.windowID] ?? (info.layer == MacWindowRule.modalPanel ? true : nil)
+        // (A dialog is one by its level, and its program, which may wait for it, is not asked; nor is
+        // one of macOS's that asks something.)
+        kinds[info.windowID] ?? (info.layer == MacWindowRule.modalPanel || info.prompt ? true : nil)
     }
 
     /// Ask what these windows are of the programs whose they are (Accessibility). **Off the main
@@ -823,9 +851,9 @@ final class MacHost {
         // again was never offered again.
         for info in windows where !askedFor.contains(info.windowID) {
             // (Nor what is to be shown: what an application the session started has, and what was opened
-            // while an earlier session was here.)
+            // while an earlier session was here; and what macOS asks.)
             guard onlyAsked.contains(info.windowID)
-                    || before.contains(info.windowID) && !launched.contains(info.bundle) && !openedSince.contains(info.windowID) else { continue }
+                    || before.contains(info.windowID) && !info.prompt && !launched.contains(info.bundle) && !openedSince.contains(info.windowID) else { continue }
             if offered.values.contains(where: { $0.windowID == info.windowID }) || shared.values.contains(where: { $0.info.windowID == info.windowID }) { continue }
             guard let isWindow = kind(of: info) else { unknown.append(info); continue }
             guard isWindow else { continue }
@@ -848,7 +876,9 @@ final class MacHost {
             offered[id] = nil
             link.say(["Closed": ["window": Int(id)]])
         }
-        for info in windows where !before.contains(info.windowID) && !openedSince.contains(info.windowID) && !passedOver.contains(info.windowID) {
+        // (**What macOS asks is shown at once**, though it was there when the session attached: it waits
+        // on an answer, and the Mac's own screen is not seen from the device. As in the room.)
+        for info in windows where (info.prompt || !before.contains(info.windowID)) && !openedSince.contains(info.windowID) && !passedOver.contains(info.windowID) {
             switch kind(of: info) {
             case true?: openedSince.insert(info.windowID)
             case false?: passedOver.insert(info.windowID)
@@ -1046,7 +1076,7 @@ final class MacHost {
         let s = Shared(id: id, info: info, kbit: max(1_500, kbit / (shared.count + 1)))
         shared[id] = s
         let scale = info.display != nil ? 1 : NSScreen.screens.first { $0.frame.intersects(info.frame) }?.backingScaleFactor ?? 2
-        link.say(["Opened": ["window": Int(id), "app": info.bundle, "title": info.display != nil ? "Screen \u{2014} " + info.title : info.title,
+        link.say(["Opened": ["window": Int(id), "app": info.bundle, "title": info.display != nil ? "Screen \u{2014} " + info.title : (info.prompt && info.title.isEmpty ? info.app : info.title),
                              "width": Int(info.frame.width * scale), "height": Int(info.frame.height * scale), "parent": NSNull()]])
         // **Its application's menus are offered**: they are on this Mac's menu bar, which the
         // session cannot see, so its title bar there gets a menu button that reads them out
@@ -1510,6 +1540,8 @@ final class MacHost {
     private let sizes = SettledResize()
 
     private func resize(_ s: Shared, pixelsWide: Double, high: Double) {
+        // (A question of macOS's is as large as macOS makes it, and it refuses the try.)
+        guard !s.info.prompt else { return }
         let scale = s.capture.scale
         let info = s.info
         sizes.want(UInt32(truncatingIfNeeded: info.windowID)) {

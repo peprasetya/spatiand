@@ -312,6 +312,11 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
 * **A device is told, once as it attaches, what macOS does not allow Spatiand here**: Screen
   Recording, without which nothing is shown, and Accessibility, without which nothing can be pressed
   or typed (`MacHost.sayNotAllowed`, a `Notice`). Both are asked for in Spatiand's menu at the Mac.
+* **A question of macOS's that waits is shown to the device at once**, a permission or whether to
+  open a download, also when it was there before the device attached; and one that macOS gives to no
+  capture (Touch ID, a password) is told of in the words the Mac's own room has for it
+  (`MacHost.asked`). The device shows those for a few seconds, as any `Notice`, where the room has
+  them for as long as the question waits: that would take a message of its own.
 * **What a device does in a window is done with the Mac's real pointer**, the window brought
   forward first: an event addressed to an application in the background is ignored by anything a
   browser's engine draws.
