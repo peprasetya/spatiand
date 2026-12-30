@@ -1197,8 +1197,16 @@ final class MacHost {
         let audio = MacAudio(bundle: bundle, apart: screenSoundApart)
         sounds[bundle] = audio
         audio.onSound = { [weak self] pcm in self?.link?.audio(app: bundle, channels: 2, pcm) }
-        audio.onEnded = { [weak self] in
-            if self?.sounds[bundle] === audio { self?.sounds[bundle] = nil }
+        // **Taken up again when macOS ends it** -- the display it was captured by gone, most often: it was only
+        // forgotten, and a film went on without its sound until some window of the Mac's next changed. One
+        // that ends as soon as it has begun waits, as one that would not begin does (`soundFailed`).
+        let begun = Date()
+        audio.onEnded = { [weak self, weak audio] in
+            guard let self, let audio, self.sounds[bundle] === audio else { return }
+            print("host: macOS has ended the capture of the sound of \(bundle)")
+            self.sounds[bundle] = nil
+            if Date().timeIntervalSince(begun) < 10 { self.soundFailed[bundle] = Date() }
+            self.reconcile()
         }
         Task {
             do { try await audio.start() } catch {
