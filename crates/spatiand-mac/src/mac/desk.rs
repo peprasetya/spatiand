@@ -70,6 +70,8 @@ enum Input {
     Resize(u32, i32, i32),
     Close(u32),
     Launch(String),
+    /// A link for SpatiMesh (`sp_open_link`).
+    Link(String),
     /// A window put aside, brought to the Mac.
     Pull(u32),
 }
@@ -255,8 +257,14 @@ fn leave(state: &mut crate::Spatiand, desk: &mut Desk) {
     PARKED.lock().unwrap().clear();
     let asked = std::mem::take(&mut *INPUT.lock().unwrap());
     for input in asked {
-        if let Input::Launch(name) = input {
-            launch(state, &name);
+        match input {
+            Input::Launch(name) => launch(state, &name),
+            Input::Link(url) => {
+                if let Some(window) = link(state, &url) {
+                    state.call_window(&window);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -288,6 +296,29 @@ fn launch(state: &mut crate::Spatiand, name: &str) {
         }
         None => log::warn!("no application of Spatiand's called {name}"),
     }
+}
+
+/// **A link macOS handed to the app, opened in SpatiMesh** as one a client of the session asks for is
+/// (`crate::own::open_link`): a SpatiMesh that is running takes it as a tab, else it starts. What is
+/// returned is the window that takes it where one is open, to be brought forward: SpatiMesh's last used.
+///
+/// Brought forward from here, by which was used last, because the Mac's SpatiMesh does not yet read what
+/// it is started with to call the window itself (`Spatiand::launch_token` says why): the link would open
+/// in a window behind the others, or put away. With a SpatiMesh that does, that one is called as well.
+fn link(state: &mut crate::Spatiand, url: &str) -> Option<smithay::desktop::Window> {
+    let last = state
+        .space
+        .elements()
+        .filter(|w| w.toplevel().is_some() && !crate::embed::is_guest_window(state, w))
+        .filter(|w| state.app_id_of(w).is_some_and(|app| app == crate::audio::CHROMIUM_APP_ID))
+        .last()
+        .cloned();
+    // (Refused, it was before it came here: `sp_open_link`.)
+    if crate::own::open_link(state, url, None).contains("\"error\"") {
+        log::warn!("a link macOS handed over was not opened: SpatiMesh is not here any more");
+        return None;
+    }
+    last
 }
 
 /// The windows put aside, for the app's menu: a few times a second, and only those still open.
@@ -391,6 +422,20 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
     for input in inputs {
         match input {
             Input::Launch(name) => launch(state, &name),
+            Input::Link(url) => {
+                let Some(window) = link(state, &url) else { continue };
+                let Some(id) = state.layout.id_of(&window).map(|id| id as u32) else { continue };
+                if desk.parked.remove(&id) {
+                    log::info!("2D: window {id} of SpatiMesh's, put aside, is brought to the Mac: a link has gone to it");
+                    // Told of on the next pass: now, and listed for the menu without it.
+                    desk.last_listed = None;
+                    desk.due = Some(Instant::now());
+                } else if let Some(told) = desk.told.get(&id) {
+                    // Said again of one that is shown, it is brought to the front (DeskWindows.swift).
+                    let app = state.app_id_of(&window).unwrap_or_default();
+                    ffi::call_text(Asked::DeskOpen, id, told.size.0 as f64, told.size.1 as f64, 0.0, &format!("{}\n{app}", told.title));
+                }
+            }
             Input::Motion(id, x, y) => {
                 let Some(surface) = surface(desk, id) else { continue };
                 let Some(pointer) = state.seat.get_pointer() else { continue };
@@ -626,6 +671,26 @@ pub unsafe extern "C" fn sp_desk_launch(name: *const c_char) {
         return;
     }
     queue(Input::Launch(CStr::from_ptr(name).to_string_lossy().into_owned()));
+}
+
+/// Open a link in SpatiMesh, in whatever mode the session is in, also before it has started: opened
+/// once it has. `false`, with nothing done, for one SpatiMesh is not given: an address that is not of
+/// the web, one past what it takes (`crate::own::link_entry`), or no SpatiMesh here. Once `true` it is
+/// SpatiMesh's. Never written whole anywhere.
+///
+/// # Safety
+/// `url` is a C string, or null.
+#[no_mangle]
+pub unsafe extern "C" fn sp_open_link(url: *const c_char) -> bool {
+    if url.is_null() {
+        return false;
+    }
+    let Ok(url) = CStr::from_ptr(url).to_str() else { return false };
+    if !(url.starts_with("https://") || url.starts_with("http://")) || crate::own::link_entry(url, None).is_err() {
+        return false;
+    }
+    queue(Input::Link(url.to_owned()));
+    true
 }
 
 /// Spatiand's own applications that are here to run, by name, one a line, into `buffer`.

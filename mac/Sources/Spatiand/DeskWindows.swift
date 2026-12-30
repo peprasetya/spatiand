@@ -166,7 +166,13 @@ final class DeskWindows: NSObject, NSWindowDelegate {
     }
 
     private func open(_ id: UInt32, size: NSSize, title: String, app: String) {
-        if windows[id] != nil { return }
+        if let shown = windows[id] {
+            // Said again of one that is here: a link has gone to it, and it is to be in front.
+            if shown.isMiniaturized { shown.deminiaturize(nil) }
+            shown.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = title.isEmpty ? "Spatiand" : title

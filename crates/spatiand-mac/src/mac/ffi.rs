@@ -69,7 +69,8 @@ pub enum Asked {
     /// Up a level: say that one, or that the menu is done with if this was the top.
     MenuBack = 26,
     /// 2D mode (`desk`): window `id` of the session's is to be shown on the Mac, `a` by `b`
-    /// pixels; `text` is its title, a new line, and its application's id.
+    /// pixels; `text` is its title, a new line, and its application's id. Said again of a window
+    /// that is shown: it is to be brought to the front.
     DeskOpen = 30,
     /// Window `id`'s newest picture is the global `IOSurface` numbered `a`.
     DeskPicture = 31,

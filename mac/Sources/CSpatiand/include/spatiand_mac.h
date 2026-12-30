@@ -44,7 +44,7 @@ enum {
     SP_MENU_CHOOSE = 25,      // row a of the menu last said was chosen
     SP_MENU_BACK = 26,        // up a level, or out from the top
     // 2D mode (sp_desk): the session's windows shown on the Mac's desktop.
-    SP_DESK_OPEN = 30,        // show window id, a by b pixels; text is its title, "\n", its app id
+    SP_DESK_OPEN = 30,        // show window id, a by b pixels; text is its title, "\n", its app id. Said again: bring it forward
     SP_DESK_PICTURE = 31,     // window id's newest picture is the global IOSurface numbered a
     SP_DESK_TITLE = 32,       // window id's title is text
     SP_DESK_SIZE = 33,        // window id is a by b pixels now
@@ -260,6 +260,10 @@ void sp_desk_parked(char *buffer, size_t capacity);
 IOSurfaceRef _Nullable spatiand_surfaces_open(uint32_t number) CF_RETURNS_RETAINED;
 // Open one of Spatiand's own applications by name ("SpatiMesh").
 void sp_desk_launch(const char *name);
+// Open a link in SpatiMesh, as a client of the session asks for one, with the glasses on or in 2D
+// mode; before the session has started it waits for it. False, with nothing done, for one SpatiMesh
+// is not given: not http or https (in small letters), longer than it takes, or no SpatiMesh here.
+bool sp_open_link(const char *url);
 // The names of Spatiand's own applications that are here, one a line.
 void sp_desk_apps(char *buffer, size_t capacity);
 void sp_desk_motion(uint32_t id, double x, double y);
