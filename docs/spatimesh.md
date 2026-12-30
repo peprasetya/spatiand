@@ -636,8 +636,8 @@ and size with what they were when the viewer last had it -- as its loader said t
 (`Last-Modified`, whole seconds), or as the last Save left them -- and answers `changed`; for a file it was saved as, the
 viewer looks itself (`File.lastModified` and size). The note says it, with one button, "Save over it"; Save as... keeps
 both; the changes stay unsaved until one of them. SpatiLoupe's Save is told the same as why it was not saved.
-Read, compiled and tried on Linux as far as "The second batch of 2026-12-30" says; not yet built for the Beam Pro or the
-Mac.
+Read, compiled and tried on Linux as far as "The second batch of 2026-12-30" says; built for the Beam Pro and the Mac
+the same day, and installed on the Mac and the Deck that night.
 
 **The PDF viewer's Save and page editing, done properly (patch 0043; 2026-12-05).** What 0040-0042 were built
 with as workarounds, and two of their gaps, done the proper way:
@@ -907,8 +907,8 @@ day too, and tried on neither. On the Mac the place in `BrowserView::Restore()` 
 changed or taken off while `profile.json` cannot be read is written to `lock.json`, which wins; it was not saved at all.
 A `profile.json` that is gone while its folder stays is written there again: as it was, if it was read in this run; missing
 since the start, with the name and the lock this browser knows, dated 1970 so that any other machine's wins.
-Read, compiled and tried on Linux as far as "The second batch of 2026-12-30" says; not yet built for the Beam Pro or the
-Mac.
+Read, compiled and tried on Linux as far as "The second batch of 2026-12-30" says; built for the Beam Pro and the Mac
+the same day, and installed on the Mac and the Deck that night.
 
 **History is one source of truth (patch 0030; the owner, 2026-11-17).** Each machine's history converges to the shared folder: every visit file, its own included, is read when its size, time and SHA-256 say it changed (`local/.../history-seen.json`; the first start of this build reads them all), and what history lacks is added, matched by address and millisecond, doubles of imported visits taken out. A clearing no person made (bounce tracking's, from the start of time) writes no forget-record and history is refilled from the folder; a person's "All time" is written as from 0 and clears every machine; removing single visits from the history page is written per address. A visit dated more than a day ahead is not taken from the folder (2026-12-30): it would stand above everything and never be old enough to go; one taken in before stays until it is removed by hand. Restored visits come back as plain link visits.
 
@@ -1008,7 +1008,11 @@ showed none of it before either), a real SpatiKey, two real machines, a real Goo
 
 **The second batch of 2026-12-30: what was tried, on Linux.** What the same reading had only described, and the decoder's
 fault seen on the Deck. The same machine, rigs and made-up profiles; SpatiMesh with the first batch beside the one with
-both. Not yet built for the Beam Pro or the Mac. None of it adds a condition for one system.
+both. Built for the Beam Pro and the Mac the same day (the Mac: the 11 commits by `git am`, two minutes), installed on
+the Mac and the Deck that night; the phone's package is made and not yet installed. On the Deck, in a scratch room
+with the installed SpatiMesh, the MPEG-TS that had `a pool buffer that is not a surface of ours` logged 429 to 590
+times has it logged not once, decoded by the hardware as before, and so the three other clips; on the Mac four clips
+(H.264, HEVC, VP9, AV1) played with no picture dropped. None of it adds a condition for one system.
 
 | | Before | With the cures |
 |---|---|---|
