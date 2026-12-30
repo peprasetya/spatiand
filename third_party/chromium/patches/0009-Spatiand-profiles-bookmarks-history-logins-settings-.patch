@@ -36,9 +36,9 @@ than removing it from every machine; clearing browsing data is told apart by the
  chrome/browser/spatiand/shared_folder.h       |  57 ++
  chrome/browser/spatiand/spatikey_window.cc    | 110 +++
  chrome/browser/spatiand/spatikey_window.h     |  26 +
- chrome/browser/ui/views/frame/browser_view.cc |  23 +
+ chrome/browser/ui/views/frame/browser_view.cc |  31 +
  components/browsing_data/core/pref_names.cc   |   3 +-
- 28 files changed, 4541 insertions(+), 2 deletions(-)
+ 28 files changed, 4549 insertions(+), 2 deletions(-)
  create mode 100644 chrome/browser/spatiand/bookmark_sync.cc
  create mode 100644 chrome/browser/spatiand/bookmark_sync.h
  create mode 100644 chrome/browser/spatiand/cookie_sync.cc
@@ -4777,7 +4777,7 @@ index 0000000000..0d2e091f9e
 +
 +#endif  // CHROME_BROWSER_SPATIAND_SPATIKEY_WINDOW_H_
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
-index 27d2638697..93f38e43da 100644
+index 27d2638697..f1e05409f7 100644
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
 @@ -4,6 +4,10 @@
@@ -4824,6 +4824,21 @@ index 27d2638697..93f38e43da 100644
    // Attempts to show closed windows should no-op.
    if (browser_widget_->IsClosed() || browser_widget_->IsVisible()) {
      return;
+@@ -2067,6 +2090,14 @@ void BrowserView::Minimize() {
+ }
+ 
+ void BrowserView::Restore() {
++#if BUILDFLAG(IS_LINUX)
++  // Spatiand: restoring shows a window that is hidden: a locked profile's waits for its PIN or
++  // password (Show()).
++  if (!browser_widget_->IsVisible()) {
++    Show();
++    return;
++  }
++#endif
+   browser_widget_->Restore();
+ }
+ 
 diff --git a/components/browsing_data/core/pref_names.cc b/components/browsing_data/core/pref_names.cc
 index 7a288f5df4..9970ee6c34 100644
 --- a/components/browsing_data/core/pref_names.cc

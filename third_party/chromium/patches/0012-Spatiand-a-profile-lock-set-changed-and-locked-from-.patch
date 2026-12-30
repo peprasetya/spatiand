@@ -12,10 +12,10 @@ Subject: [PATCH] Spatiand: a profile lock set, changed and locked from the
  .../settings/people_page/people_page.ts       |   4 +
  .../browser/spatiand/profile_lock_dialog.cc   | 408 ++++++++++++++++--
  chrome/browser/spatiand/profile_lock_dialog.h |  18 +-
- chrome/browser/spatiand/profiles_sync.cc      | 222 +++++++++-
- chrome/browser/spatiand/profiles_sync.h       |  32 ++
+ chrome/browser/spatiand/profiles_sync.cc      | 240 ++++++++++-
+ chrome/browser/spatiand/profiles_sync.h       |  34 ++
  .../ui/views/profiles/profile_menu_view.cc    |  30 ++
- 10 files changed, 709 insertions(+), 108 deletions(-)
+ 10 files changed, 729 insertions(+), 108 deletions(-)
 
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
 index 8fb3d6b35f..74726a53a1 100644
@@ -761,7 +761,7 @@ index 2350d3f843..3c8938fd50 100644
  
  #endif  // CHROME_BROWSER_SPATIAND_PROFILE_LOCK_DIALOG_H_
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index b90c819ccb..38b090fa64 100644
+index b90c819ccb..3505657b9e 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
 @@ -7,6 +7,7 @@
@@ -772,7 +772,15 @@ index b90c819ccb..38b090fa64 100644
  #include "base/files/file_enumerator.h"
  #include "base/files/file_util.h"
  #include "base/functional/bind.h"
-@@ -25,6 +26,9 @@
+@@ -18,6 +19,7 @@
+ #include "base/task/thread_pool.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/profiles/delete_profile_helper.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_attributes_entry.h"
+@@ -25,6 +27,9 @@
  #include "chrome/browser/profiles/profile_manager.h"
  #include "chrome/browser/profiles/profile_metrics.h"
  #include "chrome/browser/spatiand/profile_lock_dialog.h"
@@ -782,7 +790,7 @@ index b90c819ccb..38b090fa64 100644
  #include "chrome/browser/spatiand/shared_folder.h"
  #include "chrome/browser/themes/theme_service.h"
  #include "chrome/browser/themes/theme_service_factory.h"
-@@ -32,6 +36,7 @@
+@@ -32,6 +37,7 @@
  #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
  #include "chrome/browser/ui/profiles/profile_colors_util.h"
@@ -790,7 +798,7 @@ index b90c819ccb..38b090fa64 100644
  #include "chrome/common/pref_names.h"
  #include "components/prefs/pref_service.h"
  #include "crypto/hash.h"
-@@ -160,6 +165,28 @@ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
+@@ -160,6 +166,28 @@ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
    WriteJson(RecordFile(id), base::Value(std::move(dict)));
  }
  
@@ -819,7 +827,7 @@ index b90c819ccb..38b090fa64 100644
  void WriteFirstRecord(const std::string& name, SkColor colour) {
    base::DictValue dict;
    dict.Set("name", name);
-@@ -213,8 +240,9 @@ ProfilesSync::ProfilesSync()
+@@ -213,8 +241,9 @@ ProfilesSync::ProfilesSync()
      known_ = ReadStringSet(KnownFile());
      OnRead(ReadRecords());
    }
@@ -830,7 +838,7 @@ index b90c819ccb..38b090fa64 100644
    browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
    // Opens the last profile used, as SpatiMesh does, rather than asking whose each time; the
    // picker's own checkbox still turns that on.
-@@ -225,6 +253,77 @@ ProfilesSync::ProfilesSync()
+@@ -225,6 +254,77 @@ ProfilesSync::ProfilesSync()
  
  ProfilesSync::~ProfilesSync() = default;
  
@@ -908,7 +916,7 @@ index b90c819ccb..38b090fa64 100644
  void ProfilesSync::Poll() {
    if (reading_) {
      return;
-@@ -517,6 +616,16 @@ void ProfilesSync::OnProfileNameChanged(const base::FilePath& profile_path,
+@@ -517,6 +617,16 @@ void ProfilesSync::OnProfileNameChanged(const base::FilePath& profile_path,
    }
  }
  
@@ -925,7 +933,7 @@ index b90c819ccb..38b090fa64 100644
  void ProfilesSync::OnProfileAdded(Profile* profile) {
    // A profile's colour is its theme once it is open.
    if (!profile->IsRegularProfile()) {
-@@ -535,29 +644,134 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
+@@ -535,29 +645,151 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
    if (it == records_.end() || it->second.lock_hash.empty() || unlocked_.contains(id)) {
      return false;
    }
@@ -942,6 +950,12 @@ index b90c819ccb..38b090fa64 100644
 +bool ProfilesSync::HasLock(const base::FilePath& profile_path) const {
 +  const auto it = records_.find(KnownIdOf(profile_path));
 +  return it != records_.end() && !it->second.lock_hash.empty();
++}
++
++bool ProfilesSync::LockedNow(Profile* profile) const {
++  const std::string id = KnownIdOf(profile->GetOriginalProfile()->GetPath());
++  const auto it = records_.find(id);
++  return it != records_.end() && !it->second.lock_hash.empty() && !unlocked_.contains(id);
 +}
 +
 +bool ProfilesSync::AnyLock() const {
@@ -1011,6 +1025,17 @@ index b90c819ccb..38b090fa64 100644
 +    }
 +    browser->GetWindow()->Hide();
 +  }
++  // A video of one of them in a window of its own (picture in picture) goes too.
++  PictureInPictureWindowManager* in_picture = PictureInPictureWindowManager::GetInstance();
++  if (content::WebContents* shown = in_picture->GetWebContents()) {
++    const std::string id = KnownIdOf(Profile::FromBrowserContext(shown->GetBrowserContext())
++                                         ->GetOriginalProfile()
++                                         ->GetPath());
++    if (const auto it = records_.find(id);
++        it != records_.end() && !it->second.lock_hash.empty()) {
++      in_picture->ExitPictureInPicture();
++    }
++  }
 +  for (const std::string& id : with_windows) {
 +    if (!asking_.contains(id)) {
 +      const ProfileRecord& record = records_.at(id);
@@ -1064,7 +1089,7 @@ index b90c819ccb..38b090fa64 100644
    }
    // Not opened: its waiting windows go, never having been seen.
 diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
-index 464c9166ca..8f909196b1 100644
+index 464c9166ca..4b3fb11383 100644
 --- a/chrome/browser/spatiand/profiles_sync.h
 +++ b/chrome/browser/spatiand/profiles_sync.h
 @@ -17,6 +17,7 @@
@@ -1086,13 +1111,15 @@ index 464c9166ca..8f909196b1 100644
  namespace spatiand {
  
  // A profile as `apps/spatimesh/profiles/<id>/profile.json` has it.
-@@ -75,12 +80,25 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -75,12 +80,27 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    // opens it for the next, until the last of them closes.
    bool DeferShow(Profile* profile, base::OnceClosure show);
  
 +  // Whether this profile's windows ask for something, and whether any profile's do.
 +  bool HasLock(const base::FilePath& profile_path) const;
 +  bool AnyLock() const;
++  // Whether this profile has a lock that has not been opened: its windows are out of sight.
++  bool LockedNow(Profile* profile) const;
 +  // What this profile's windows ask for, in a window of its own, for every machine.
 +  void EditLock(const base::FilePath& profile_path);
 +  // Every profile with a PIN or password locked: its windows out of sight and out of hearing until
@@ -1112,7 +1139,7 @@ index 464c9166ca..8f909196b1 100644
    void Apply(const std::string& id, const ProfileRecord& record, bool changed);
    void Remove(const std::string& id);
    void ApplyOrder(const std::map<std::string, ProfileRecord>& records);
-@@ -93,6 +111,11 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -93,6 +113,11 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
  
    void AskToUnlock(const std::string& id, const std::u16string& name, const ProfileRecord& record);
    void Unlocked(const std::string& id, bool opened);
@@ -1124,7 +1151,7 @@ index 464c9166ca..8f909196b1 100644
  
    // ProfileAttributesStorage::Observer:
    void OnProfileAdded(const base::FilePath& profile_path) override;
-@@ -103,6 +126,10 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -103,6 +128,10 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
  
    // ProfileManagerObserver:
    void OnProfileAdded(Profile* profile) override;
@@ -1135,7 +1162,7 @@ index 464c9166ca..8f909196b1 100644
  
    // BrowserCollectionObserver:
    void OnBrowserClosed(BrowserWindowInterface* browser) override;
-@@ -122,10 +149,15 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -122,10 +151,15 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    std::set<std::string> removing_;
  
    std::set<std::string> unlocked_;

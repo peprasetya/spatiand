@@ -15,10 +15,10 @@ crashed or slept still made the holder close everything, for nobody.
  2 files changed, 19 insertions(+), 7 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index 77797e220e..e3536a7219 100644
+index b12cc20589..7049c4ed79 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
-@@ -412,23 +412,28 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
+@@ -421,23 +421,28 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
    return u"another machine";
  }
  
@@ -51,7 +51,7 @@ index 77797e220e..e3536a7219 100644
  }
  
  void ProfileHold::NoteBeats() {
-@@ -1059,10 +1064,13 @@ void ProfileHold::Look(Entry& entry) {
+@@ -1076,10 +1081,13 @@ void ProfileHold::Look(Entry& entry) {
              return;
            }
          }

@@ -16,10 +16,10 @@ before this, and still does.
  1 file changed, 15 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index 38b090fa64..526a369451 100644
+index 3505657b9e..a6ed71a659 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
-@@ -264,12 +264,22 @@ void ProfilesSync::ForgetLockedAsLastUsed() {
+@@ -265,12 +265,22 @@ void ProfilesSync::ForgetLockedAsLastUsed() {
    PrefService* local_state = g_browser_process->local_state();
    ProfileManager* manager = g_browser_process->profile_manager();
    const base::FilePath& user_data_dir = manager->user_data_dir();
@@ -45,7 +45,7 @@ index 38b090fa64..526a369451 100644
    }
    std::set<base::FilePath> open;
    if (local_state->HasPrefPath(prefs::kProfilesLastActive)) {
-@@ -484,7 +494,8 @@ void ProfilesSync::ApplyOrder(const std::map<std::string, ProfileRecord>& record
+@@ -485,7 +495,8 @@ void ProfilesSync::ApplyOrder(const std::map<std::string, ProfileRecord>& record
      }
      const size_t from = static_cast<size_t>(it - shown.begin());
      if (from != place) {

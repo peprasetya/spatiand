@@ -26,10 +26,10 @@ Finding 4 of the 2026-12-17 review; the owner chose this (option c).
  7 files changed, 174 insertions(+)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index 9c3ee3ed5d..3a92d1b0ee 100644
+index 04c3fd3c3d..753672fa5c 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
-@@ -89,6 +89,12 @@ constexpr int kMostEntries = 25;
+@@ -90,6 +90,12 @@ constexpr int kMostEntries = 25;
  constexpr base::TimeDelta kSettle = base::Milliseconds(1500);
  // A page's state (form fields, scroll) beyond this is left out of an entry.
  constexpr int kMostEntryBytes = 16 * 1024;
@@ -42,7 +42,7 @@ index 9c3ee3ed5d..3a92d1b0ee 100644
  
  constexpr char kHolding[] = "holding";
  constexpr char kAsking[] = "asking";
-@@ -214,6 +220,30 @@ std::map<std::string, std::map<std::string, HoldRecord>> ReadAll() {
+@@ -215,6 +221,30 @@ std::map<std::string, std::map<std::string, HoldRecord>> ReadAll() {
    return all;
  }
  
@@ -73,7 +73,7 @@ index 9c3ee3ed5d..3a92d1b0ee 100644
  void WriteRecord(const std::string& id, const std::string& machine, base::DictValue dict) {
    WriteJson(HoldDir(id).Append(machine + ".json"), base::Value(std::move(dict)));
  }
-@@ -380,6 +410,10 @@ ProfileHold::ProfileHold()
+@@ -383,6 +413,10 @@ ProfileHold::ProfileHold()
    browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
    manager_observation_.Observe(g_browser_process->profile_manager());
    timer_.Start(FROM_HERE, kPoll, base::BindRepeating(&ProfileHold::Poll, base::Unretained(this)));
@@ -84,7 +84,7 @@ index 9c3ee3ed5d..3a92d1b0ee 100644
  }
  
  ProfileHold::~ProfileHold() = default;
-@@ -443,6 +477,57 @@ bool ProfileHold::Alive(const std::string& id,
+@@ -446,6 +480,57 @@ bool ProfileHold::Alive(const std::string& id,
    return static_cast<double>(NowMs()) - record.beat < stale.InMillisecondsF() + kClockSlackMs;
  }
  
@@ -142,7 +142,7 @@ index 9c3ee3ed5d..3a92d1b0ee 100644
  void ProfileHold::NoteBeats() {
    const base::TimeTicks now = base::TimeTicks::Now();
    for (const auto& [id, machines] : records_) {
-@@ -628,6 +713,8 @@ void ProfileHold::OnChoice(const std::string& id, MoveChoice choice) {
+@@ -631,6 +716,8 @@ void ProfileHold::OnChoice(const std::string& id, MoveChoice choice) {
          LOG(WARNING) << "SpatiMesh: profile " << id << " opened here without an answer from "
                       << entry->from;
          BeginTake(*entry, Latest(id), From::kGone);
@@ -151,7 +151,7 @@ index 9c3ee3ed5d..3a92d1b0ee 100644
        }
        return;
      case MoveChoice::kCancel:
-@@ -657,6 +744,7 @@ void ProfileHold::StopWaiting(Entry& entry) {
+@@ -660,6 +747,7 @@ void ProfileHold::StopWaiting(Entry& entry) {
  
  void ProfileHold::BeginTake(Entry& entry, const HoldRecord* from, From kind) {
    entry.phase = Phase::kTaking;
@@ -159,7 +159,7 @@ index 9c3ee3ed5d..3a92d1b0ee 100644
    base::DictValue saved = from ? from->saved.Clone() : base::DictValue();
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " being taken from "
                 << (from ? from->name + " (" + from->machine + ", " + from->state + ")"
-@@ -774,6 +862,15 @@ void ProfileHold::Taken(const std::string& id, From kind, bool taken) {
+@@ -777,6 +865,15 @@ void ProfileHold::Taken(const std::string& id, From kind, bool taken) {
              if (entry->dialog) {
                entry->dialog->Done();
              }
@@ -176,10 +176,10 @@ index 9c3ee3ed5d..3a92d1b0ee 100644
            weak_factory_.GetWeakPtr(), id, open_session));
  }
 diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
-index c43e5fd11e..557408a29d 100644
+index 6b1fc621ca..e69b36da72 100644
 --- a/chrome/browser/spatiand/profile_hold.h
 +++ b/chrome/browser/spatiand/profile_hold.h
-@@ -103,6 +103,11 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -104,6 +104,11 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
    // profile is here, or never.
    bool DeferShow(Profile* profile, base::OnceClosure show);
  
@@ -191,7 +191,7 @@ index c43e5fd11e..557408a29d 100644
   private:
    enum class Phase {
      // Not held here.
-@@ -136,6 +141,9 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -137,6 +142,9 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
      base::WeakPtr<ProfileMoveDialog> dialog;
      // The machine it is coming from, and what it said it saved.
      std::string from;
@@ -201,7 +201,7 @@ index c43e5fd11e..557408a29d 100644
      // The windows and tabs as last seen while held here, and when they were last written.
      base::DictValue session;
      std::string session_written;
-@@ -197,6 +205,9 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -198,6 +206,9 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
    bool HasWindows(Profile* profile, BrowserWindowInterface* except) const;
    void Beat(Entry& entry, bool save_session);
    void WriteMine(const std::string& id, HoldRecord record);
@@ -211,7 +211,7 @@ index c43e5fd11e..557408a29d 100644
  
    // BrowserCollectionObserver:
    void OnBrowserClosed(BrowserWindowInterface* browser) override;
-@@ -219,6 +230,13 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -220,6 +231,13 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
      base::TimeTicks changed;
    };
    std::map<std::pair<std::string, std::string>, Seen> seen_;
@@ -292,10 +292,10 @@ index acf3fe146c..6a8ce8c59e 100644
  
  #endif  // CHROME_BROWSER_SPATIAND_PROFILE_LOCK_DIALOG_H_
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index d937571da4..ed4d5f7c56 100644
+index aa5e4ee36a..4cd3f15c72 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
-@@ -792,6 +792,11 @@ bool ProfilesSync::AnyLock() const {
+@@ -911,6 +911,11 @@ bool ProfilesSync::AnyLock() const {
                               [](const auto& record) { return !record.second.lock_hash.empty(); });
  }
  
@@ -308,13 +308,13 @@ index d937571da4..ed4d5f7c56 100644
    const std::string id = IdOf(profile_path);
    const auto it = records_.find(id);
 diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
-index f011ce24e8..e440b385ba 100644
+index 1a273eaf82..e14ad2a216 100644
 --- a/chrome/browser/spatiand/profiles_sync.h
 +++ b/chrome/browser/spatiand/profiles_sync.h
-@@ -83,6 +83,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
-   // Whether this profile's windows ask for something, and whether any profile's do.
-   bool HasLock(const base::FilePath& profile_path) const;
+@@ -85,6 +85,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    bool AnyLock() const;
+   // Whether this profile has a lock that has not been opened: its windows are out of sight.
+   bool LockedNow(Profile* profile) const;
 +  // What the profile menu says when no other machine has been heard from for a while
 +  // (ProfileHold::QuietNote), or nothing.
 +  std::u16string QuietNote() const;

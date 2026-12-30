@@ -13,10 +13,10 @@ is cut at 200 characters.
  1 file changed, 5 insertions(+), 2 deletions(-)
 
 diff --git a/chrome/browser/spatiand/describe.cc b/chrome/browser/spatiand/describe.cc
-index 949e225dd6..0132e05f8d 100644
+index 3003b7c8c6..73b24af431 100644
 --- a/chrome/browser/spatiand/describe.cc
 +++ b/chrome/browser/spatiand/describe.cc
-@@ -62,7 +62,7 @@ constexpr char kPageDescription[] =
+@@ -70,7 +70,7 @@ constexpr char kPageDescription[] =
      "l=e.getAttribute('aria-label')||e.placeholder||e.name||''}"
      "else if(e&&e.isContentEditable){f=e.innerText||'';l=e.getAttribute('aria-label')||''}return{f:f.slice(-2000),l:l}}"
      "var a=go(document);var h=[].slice.call(document.querySelectorAll('h1,h2,h3')).slice(0,40)"
@@ -25,7 +25,7 @@ index 949e225dd6..0132e05f8d 100644
      "var b=document.body?document.body.innerText:'';"
      "return JSON.stringify({title:document.title,url:location.href,field:a.f,label:a.l,heads:h,text:b.slice(0,8000)})})()";
  
-@@ -119,7 +119,10 @@ std::string Description(const std::string& said, const std::string& title, const
+@@ -127,7 +127,10 @@ std::string Description(const std::string& said, const std::string& title, const
    out.Set("app", "SpatiMesh");
    out.Set("title", title);
    out.Set("directory", url);

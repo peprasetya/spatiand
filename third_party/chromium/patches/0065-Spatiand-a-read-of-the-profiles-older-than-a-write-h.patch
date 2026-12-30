@@ -16,10 +16,10 @@ next one taken.
  2 files changed, 14 insertions(+), 4 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index f24ef1d335..03c76d4a94 100644
+index d3c22c3af8..2f92f84d01 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
-@@ -301,7 +301,7 @@ ProfilesSync::ProfilesSync()
+@@ -302,7 +302,7 @@ ProfilesSync::ProfilesSync()
      base::ScopedAllowBlockingForTesting allowed;
      dirs_ = ReadStringMap(DirsFile());
      known_ = ReadStringSet(KnownFile());
@@ -28,7 +28,7 @@ index f24ef1d335..03c76d4a94 100644
    }
    ForgetLockedAsLastUsed();
    storage_observation_.Observe(&manager->GetProfileAttributesStorage());
-@@ -404,11 +404,16 @@ void ProfilesSync::Poll() {
+@@ -405,11 +405,16 @@ void ProfilesSync::Poll() {
    reading_ = true;
    files_->PostTaskAndReplyWithResult(FROM_HERE, base::BindOnce(&ReadList),
                                       base::BindOnce(&ProfilesSync::OnRead,
@@ -47,7 +47,7 @@ index f24ef1d335..03c76d4a94 100644
    std::map<std::string, ProfileRecord>& records = list.records;
    ProfileManager* manager = g_browser_process->profile_manager();
    ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
-@@ -630,6 +635,7 @@ void ProfilesSync::SaveDirs() {
+@@ -631,6 +636,7 @@ void ProfilesSync::SaveDirs() {
  }
  
  void ProfilesSync::WriteRecord(const std::string& id, const ProfileRecord& record) {
@@ -55,7 +55,7 @@ index f24ef1d335..03c76d4a94 100644
    files_->PostTask(FROM_HERE, base::BindOnce(&UpdateRecordFile, id, record));
  }
  
-@@ -683,6 +689,7 @@ void ProfilesSync::OnProfileWasRemoved(const base::FilePath& profile_path,
+@@ -684,6 +690,7 @@ void ProfilesSync::OnProfileWasRemoved(const base::FilePath& profile_path,
    // record stays, saying so; the rest of its shared folder goes.
    records_.erase(id);
    known_.erase(id);
@@ -63,7 +63,7 @@ index f24ef1d335..03c76d4a94 100644
    files_->PostTask(FROM_HERE, base::BindOnce(&MarkRemoved, id, NowMs()));
    files_->PostTask(FROM_HERE, base::BindOnce(&RemovePath, LocalProfileDir(id)));
  }
-@@ -778,6 +785,7 @@ void ProfilesSync::LockChanged(const std::string& id,
+@@ -785,6 +792,7 @@ void ProfilesSync::LockChanged(const std::string& id,
    }
    // Whoever just said this is looking at it: its windows stay open, until the last of them closes.
    unlocked_.insert(id);
@@ -72,10 +72,10 @@ index f24ef1d335..03c76d4a94 100644
  }
  
 diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
-index 6e44aa4d23..f011ce24e8 100644
+index 9fa1187bf6..2772b7e8d1 100644
 --- a/chrome/browser/spatiand/profiles_sync.h
 +++ b/chrome/browser/spatiand/profiles_sync.h
-@@ -106,7 +106,7 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -108,7 +108,7 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    ~ProfilesSync() override;
  
    void Poll();
@@ -84,7 +84,7 @@ index 6e44aa4d23..f011ce24e8 100644
    // At start: what this machine remembers as last used and last open, and the start's own
    // --profile-directory, name no profile with a lock, which would otherwise greet the start with
    // its PIN window. With every profile locked, the start makes a new one.
-@@ -150,6 +150,8 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -152,6 +152,8 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    base::RepeatingTimer timer_;
    bool reading_ = false;
    bool applying_ = false;

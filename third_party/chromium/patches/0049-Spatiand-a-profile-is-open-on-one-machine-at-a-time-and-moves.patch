@@ -46,7 +46,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  chrome/browser/spatiand/cookie_sync.cc        |  369 ++++-
  chrome/browser/spatiand/cookie_sync.h         |   54 +-
  chrome/browser/spatiand/main_parts.cc         |    2 +
- chrome/browser/spatiand/profile_hold.cc       | 1190 +++++++++++++++++
+ chrome/browser/spatiand/profile_hold.cc       | 1202 +++++++++++++++++
  chrome/browser/spatiand/profile_hold.h        |  208 +++
  .../browser/spatiand/profile_lock_dialog.cc   |  122 ++
  chrome/browser/spatiand/profile_lock_dialog.h |   21 +
@@ -55,7 +55,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  chrome/browser/spatiand/profiles_sync.cc      |    6 +-
  chrome/browser/spatiand/shared_folder.cc      |    9 +
  chrome/browser/spatiand/shared_folder.h       |    2 +
- 13 files changed, 1945 insertions(+), 53 deletions(-)
+ 13 files changed, 1957 insertions(+), 53 deletions(-)
  create mode 100644 chrome/browser/spatiand/profile_hold.cc
  create mode 100644 chrome/browser/spatiand/profile_hold.h
 
@@ -787,10 +787,10 @@ index 3b8eb2609a..097e4c1294 100644
    ShowSpatiKeyProblems();
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
 new file mode 100644
-index 0000000000..30a0b1ba07
+index 0000000000..0ee3f0668e
 --- /dev/null
 +++ b/chrome/browser/spatiand/profile_hold.cc
-@@ -0,0 +1,1190 @@
+@@ -0,0 +1,1202 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -844,6 +844,7 @@ index 0000000000..30a0b1ba07
 +#include "content/public/browser/navigation_entry.h"
 +#include "content/public/browser/reload_type.h"
 +#include "content/public/browser/web_contents.h"
++#include "third_party/blink/public/common/page_state/page_state.h"
 +#include "ui/base/base_window.h"
 +
 +namespace spatiand {
@@ -1051,6 +1052,14 @@ index 0000000000..30a0b1ba07
 +  sessions::SerializedNavigationEntry entry;
 +  if (!entry.ReadFromPickle(&iterator)) {
 +    return std::nullopt;
++  }
++  // A page's state may name files (those chosen in a form), which the browser lets the page read
++  // when it is restored: another machine's word is not enough for that, and its files are not
++  // here. Such a page is loaded from its address.
++  const std::string& state = entry.encoded_page_state();
++  if (!state.empty() &&
++      !blink::PageState::CreateFromEncodedData(state).GetReferencedFiles().empty()) {
++    entry.set_encoded_page_state(std::string());
 +  }
 +  return entry;
 +}
@@ -1561,7 +1570,10 @@ index 0000000000..30a0b1ba07
 +        browser->GetTabStripModel()->ChangeTabGroupVisuals(
 +            id, tab_groups::TabGroupVisualData(
 +                    title ? base::UTF8ToUTF16(*title) : std::u16string(),
-+                    static_cast<tab_groups::TabGroupColorId>(look->FindInt("color").value_or(0)),
++                    // Read from the folder: only a colour there is.
++                    static_cast<tab_groups::TabGroupColorId>(
++                        std::clamp(look->FindInt("color").value_or(0), 0,
++                                   static_cast<int>(tab_groups::TabGroupColorId::kNumEntries) - 1)),
 +                    look->FindBool("collapsed").value_or(false)));
 +      }
 +    }
@@ -2419,10 +2431,10 @@ index a290fd02e6..159fa1117d 100644
    std::unique_ptr<BookmarkSync> bookmarks_;
    std::unique_ptr<HistorySync> history_;
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index 526a369451..e6d1faaea5 100644
+index a6ed71a659..cd15418b60 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
-@@ -25,6 +25,7 @@
+@@ -26,6 +26,7 @@
  #include "chrome/browser/profiles/profile_attributes_init_params.h"
  #include "chrome/browser/profiles/profile_manager.h"
  #include "chrome/browser/profiles/profile_metrics.h"
@@ -2430,7 +2442,7 @@ index 526a369451..e6d1faaea5 100644
  #include "chrome/browser/spatiand/profile_lock_dialog.h"
  #include "content/public/browser/web_contents.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
-@@ -653,7 +654,10 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
+@@ -654,7 +655,10 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
    const std::string id = KnownIdOf(profile->GetOriginalProfile()->GetPath());
    const auto it = records_.find(id);
    if (it == records_.end() || it->second.lock_hash.empty() || unlocked_.contains(id)) {

@@ -24,13 +24,13 @@ are still discarded.
  media/filters/demuxer_manager.h               |   1 +
  media/filters/ffmpeg_demuxer.cc               | 257 +++++++++++++++++-
  media/filters/ffmpeg_demuxer.h                |  18 ++
- .../core/html/media/html_media_element.cc     |  29 ++
+ .../core/html/media/html_media_element.cc     |  35 +++
  .../core/html/media/html_media_element.h      |   1 +
  .../core/html/track/text_track_list.cc        |  40 ++-
  .../core/html/track/text_track_list.h         |   4 +
  .../platform/media/web_media_player_impl.cc   |   4 +
  .../platform/media/web_media_player_impl.h    |   1 +
- 12 files changed, 391 insertions(+), 3 deletions(-)
+ 12 files changed, 397 insertions(+), 3 deletions(-)
 
 diff --git a/media/base/media_track.cc b/media/base/media_track.cc
 index 420ed2deab..b6a035ccb0 100644
@@ -497,7 +497,7 @@ index 0d330deb08..e4fb9a56ac 100644
    // FFmpegDemuxerStreams encapsluating AVStream objects at the same index.
    //
 diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
-index 504c6b8476..6fc5c3c8e7 100644
+index 504c6b8476..bb7af44491 100644
 --- a/third_party/blink/renderer/core/html/media/html_media_element.cc
 +++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
 @@ -99,6 +99,7 @@
@@ -508,7 +508,7 @@ index 504c6b8476..6fc5c3c8e7 100644
  #include "third_party/blink/renderer/core/html/track/video_track.h"
  #include "third_party/blink/renderer/core/html/track/video_track_list.h"
  #include "third_party/blink/renderer/core/html_names.h"
-@@ -3820,6 +3821,31 @@ void HTMLMediaElement::AddTrack(const media::MediaTrack& track) {
+@@ -3820,6 +3821,37 @@ void HTMLMediaElement::AddTrack(const media::MediaTrack& track) {
    }
  }
  
@@ -517,6 +517,12 @@ index 504c6b8476..6fc5c3c8e7 100644
 +// controls' captions menu -- as SpatiReel shows none until one is chosen; its cues are added as
 +// the demuxer reads them, ahead of the picture.
 +void HTMLMediaElement::AddInbandText(const media::InbandText& text) {
++  // A text track's words are the page's to read: only those of a film whose data is the page's
++  // too (its own origin's, or given with CORS) -- as its pictures are. A film shown by itself has
++  // no page around it.
++  if (!IsMediaDataCorsSameOrigin() && !GetDocument().IsMediaDocument()) {
++    return;
++  }
 +  const AtomicString id(String::FromUtf8WithLatin1Fallback(text.track_id));
 +  if (!text.has_cue) {
 +    auto* track = MakeGarbageCollected<TextTrack>(
@@ -540,7 +546,7 @@ index 504c6b8476..6fc5c3c8e7 100644
  void HTMLMediaElement::RemoveTrack(const media::MediaTrack& track) {
    switch (track.type()) {
      case media::MediaTrack::Type::kVideo: {
-@@ -3856,6 +3882,9 @@ void HTMLMediaElement::SetTrackState(const media::MediaTrack& track,
+@@ -3856,6 +3888,9 @@ void HTMLMediaElement::SetTrackState(const media::MediaTrack& track,
  void HTMLMediaElement::ForgetResourceSpecificTracks() {
    audio_tracks_->RemoveAll();
    video_tracks_->RemoveAll();

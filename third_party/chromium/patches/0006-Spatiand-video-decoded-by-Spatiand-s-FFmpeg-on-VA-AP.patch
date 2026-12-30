@@ -10,10 +10,10 @@ nothing copied. H.264, HEVC (8 and 10 bit), VP8, VP9 and AV1, as far as the GPU 
 ---
  media/gpu/chromeos/video_decoder_pipeline.cc |   4 +-
  media/gpu/vaapi/BUILD.gn                     |   3 +
- media/gpu/vaapi/spatiand_video_decoder.cc    | 589 +++++++++++++++++++
- media/gpu/vaapi/spatiand_video_decoder.h     | 141 +++++
+ media/gpu/vaapi/spatiand_video_decoder.cc    | 601 +++++++++++++++++++
+ media/gpu/vaapi/spatiand_video_decoder.h     | 142 +++++
  media/gpu/vaapi/vaapi_wrapper.h              |   4 +
- 5 files changed, 740 insertions(+), 1 deletion(-)
+ 5 files changed, 753 insertions(+), 1 deletion(-)
  create mode 100644 media/gpu/vaapi/spatiand_video_decoder.cc
  create mode 100644 media/gpu/vaapi/spatiand_video_decoder.h
 
@@ -63,15 +63,16 @@ index 9853222271..d390919faa 100644
      "//third_party/libyuv",
 diff --git a/media/gpu/vaapi/spatiand_video_decoder.cc b/media/gpu/vaapi/spatiand_video_decoder.cc
 new file mode 100644
-index 0000000000..5767233bd1
+index 0000000000..8bf901ab7e
 --- /dev/null
 +++ b/media/gpu/vaapi/spatiand_video_decoder.cc
-@@ -0,0 +1,589 @@
+@@ -0,0 +1,601 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +#include "media/gpu/vaapi/spatiand_video_decoder.h"
 +
++#include <memory>
 +#include <utility>
 +
 +#include "base/compiler_specific.h"
@@ -139,7 +140,9 @@ index 0000000000..5767233bd1
 +// and for reference. The frame goes back to the pool once the screen is done with it too.
 +struct Held {
 +  scoped_refptr<FrameResource> frame;
-+  VASurfaceID surface;
++  // Kept while FFmpeg holds the picture: a stream that changes its size gets a new pool
++  // (ChooseFormat()) while pictures of the old one are still to come out, or are referred to.
++  std::shared_ptr<ScopedVASurface> surface;
 +};
 +
 +void ReleaseHeld(void* opaque, uint8_t* /*data*/) {
@@ -380,7 +383,7 @@ index 0000000000..5767233bd1
 +    return AVERROR(EINVAL);
 +  }
 +  const VASurfaceID surface = it->second->id();
-+  auto* held = new Held{std::move(resource), surface};
++  auto* held = new Held{std::move(resource), it->second};
 +  frame->buf[0] = av_buffer_create(nullptr, 0, &ReleaseHeld, held, 0);
 +  if (!frame->buf[0]) {
 +    delete held;
@@ -492,6 +495,7 @@ index 0000000000..5767233bd1
 +  }
 +
 +  bool ok;
++  // (`buffer` is gone once Fail() has run: it is not used after SendAndReceive().)
 +  if (buffer.end_of_stream()) {
 +    // Everything still inside FFmpeg comes out, and it starts again for what follows.
 +    ok = SendAndReceive(nullptr);
@@ -506,6 +510,10 @@ index 0000000000..5767233bd1
 +    packet->pts = buffer.timestamp().InMicroseconds();
 +    ok = SendAndReceive(packet);
 +    av_packet_free(&packet);
++  }
++  if (failed_) {
++    // Said already, by OutputFrame(), and the task answered with it.
++    return;
 +  }
 +  if (!ok) {
 +    Fail("error decoding the stream");
@@ -549,6 +557,10 @@ index 0000000000..5767233bd1
 +    }
 +    OutputFrame(av_frame_);
 +    av_frame_unref(av_frame_);
++    if (failed_) {
++      // The task, and the packet's data with it, are gone.
++      return false;
++    }
 +  }
 +}
 +
@@ -561,7 +573,7 @@ index 0000000000..5767233bd1
 +    return;
 +  }
 +  // The picture is finished before anything else reads its buffer.
-+  if (!vaapi_wrapper_->SyncSurface(held->surface)) {
++  if (!vaapi_wrapper_->SyncSurface(held->surface->id())) {
 +    Fail("the GPU did not finish a picture");
 +    return;
 +  }
@@ -658,10 +670,10 @@ index 0000000000..5767233bd1
 +}  // namespace media
 diff --git a/media/gpu/vaapi/spatiand_video_decoder.h b/media/gpu/vaapi/spatiand_video_decoder.h
 new file mode 100644
-index 0000000000..c2308da2f2
+index 0000000000..e5467ac312
 --- /dev/null
 +++ b/media/gpu/vaapi/spatiand_video_decoder.h
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,142 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -782,8 +794,9 @@ index 0000000000..c2308da2f2
 +  int pool_format_ = -1;
 +  gfx::Size pool_size_;
 +
-+  // The pool's buffers by tracking token, each with the VA surface it is.
-+  std::map<base::UnguessableToken, std::unique_ptr<ScopedVASurface>> surfaces_;
++  // The pool's buffers by tracking token, each with the VA surface it is (shared with the
++  // pictures FFmpeg holds).
++  std::map<base::UnguessableToken, std::shared_ptr<ScopedVASurface>> surfaces_;
 +
 +  VideoCodec codec_ = VideoCodec::kUnknown;
 +  VideoColorSpace color_space_;

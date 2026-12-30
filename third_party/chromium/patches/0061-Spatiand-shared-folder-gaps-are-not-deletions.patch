@@ -326,10 +326,10 @@ index 636ac1f815..113274d7f6 100644
    void CheckWaiting();
    void OnChecked(const std::string& extension_id, const std::string& signature, bool complete);
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index e6d1faaea5..f24ef1d335 100644
+index cd15418b60..d3c22c3af8 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
-@@ -89,8 +89,9 @@ SkColor ColourOf(const base::DictValue& file) {
+@@ -90,8 +90,9 @@ SkColor ColourOf(const base::DictValue& file) {
    return SkColorSetRGB((*colour)[0].GetInt(), (*colour)[1].GetInt(), (*colour)[2].GetInt());
  }
  
@@ -341,7 +341,7 @@ index e6d1faaea5..f24ef1d335 100644
    base::FileEnumerator folders(SharedDir().Append("profiles"), /*recursive=*/false,
                                 base::FileEnumerator::DIRECTORIES);
    for (base::FilePath folder = folders.Next(); !folder.empty(); folder = folders.Next()) {
-@@ -100,9 +101,17 @@ std::map<std::string, ProfileRecord> ReadRecords() {
+@@ -101,9 +102,17 @@ std::map<std::string, ProfileRecord> ReadRecords() {
      }
      std::optional<base::Value> file = ReadJson(folder.Append("profile.json"));
      if (!file || !file->is_dict()) {
@@ -359,7 +359,7 @@ index e6d1faaea5..f24ef1d335 100644
      ProfileRecord record;
      if (const std::string* name = dict.FindString("name")) {
        record.name = *name;
-@@ -122,7 +131,7 @@ std::map<std::string, ProfileRecord> ReadRecords() {
+@@ -123,7 +132,7 @@ std::map<std::string, ProfileRecord> ReadRecords() {
      }
      records.emplace(id, std::move(record));
    }
@@ -368,7 +368,7 @@ index e6d1faaea5..f24ef1d335 100644
  }
  
  std::map<std::string, std::string> ReadStringMap(const base::FilePath& file) {
-@@ -153,7 +162,8 @@ std::set<std::string> ReadStringSet(const base::FilePath& file) {
+@@ -154,7 +163,8 @@ std::set<std::string> ReadStringSet(const base::FilePath& file) {
  // list) as it is.
  void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
    base::DictValue dict;
@@ -378,7 +378,7 @@ index e6d1faaea5..f24ef1d335 100644
      dict = std::move(*old).TakeDict();
    } else {
      dict.Set("created", record.created);
-@@ -188,6 +198,54 @@ void UpdateLockFile(const std::string& id,
+@@ -189,6 +199,54 @@ void UpdateLockFile(const std::string& id,
    WriteJson(RecordFile(id), base::Value(std::move(dict)));
  }
  
@@ -433,7 +433,7 @@ index e6d1faaea5..f24ef1d335 100644
  void WriteFirstRecord(const std::string& name, SkColor colour) {
    base::DictValue dict;
    dict.Set("name", name);
-@@ -206,6 +264,10 @@ ProfileRecord::ProfileRecord(const ProfileRecord&) = default;
+@@ -207,6 +265,10 @@ ProfileRecord::ProfileRecord(const ProfileRecord&) = default;
  ProfileRecord& ProfileRecord::operator=(const ProfileRecord&) = default;
  ProfileRecord::~ProfileRecord() = default;
  bool ProfileRecord::operator==(const ProfileRecord&) const = default;
@@ -444,7 +444,7 @@ index e6d1faaea5..f24ef1d335 100644
  
  std::string LockHash(const std::string& salt, const std::string& secret) {
    std::array<uint8_t, crypto::hash::kSha256Size> digest =
-@@ -239,7 +301,7 @@ ProfilesSync::ProfilesSync()
+@@ -240,7 +302,7 @@ ProfilesSync::ProfilesSync()
      base::ScopedAllowBlockingForTesting allowed;
      dirs_ = ReadStringMap(DirsFile());
      known_ = ReadStringSet(KnownFile());
@@ -453,7 +453,7 @@ index e6d1faaea5..f24ef1d335 100644
    }
    ForgetLockedAsLastUsed();
    storage_observation_.Observe(&manager->GetProfileAttributesStorage());
-@@ -340,18 +402,19 @@ void ProfilesSync::Poll() {
+@@ -341,18 +403,19 @@ void ProfilesSync::Poll() {
      return;
    }
    reading_ = true;
@@ -476,7 +476,7 @@ index e6d1faaea5..f24ef1d335 100644
      // Nothing shared yet: the first profile, which every machine makes for itself.
      ProfileAttributesEntry* entry =
          storage.GetProfileAttributesWithPath(PathOf(kFirstId));
-@@ -370,22 +433,23 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
+@@ -371,22 +434,23 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
      Apply(id, record, old == records_.end() || !(old->second == record));
      known_changed |= known_.insert(id).second;
    }
@@ -511,7 +511,7 @@ index e6d1faaea5..f24ef1d335 100644
    records_ = std::move(records);
  
    // A profile this browser has that the list does not: one it made before it was told of the
-@@ -393,7 +457,21 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
+@@ -394,7 +458,21 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
    for (ProfileAttributesEntry* entry : storage.GetAllProfilesAttributes()) {
      const base::FilePath path = entry->GetPath();
      const std::string id = IdOf(path);
@@ -534,7 +534,7 @@ index e6d1faaea5..f24ef1d335 100644
        ProfileRecord record;
        record.name = base::UTF16ToUTF8(entry->GetLocalProfileName());
        const std::array<uint8_t, 3>& colour = kColours[records_.size() % kColours.size()];
-@@ -406,15 +484,15 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
+@@ -407,15 +485,15 @@ void ProfilesSync::OnRead(std::map<std::string, ProfileRecord> records) {
    }
  
    if (known_changed) {
@@ -553,7 +553,7 @@ index e6d1faaea5..f24ef1d335 100644
    }
  }
  
-@@ -601,10 +679,11 @@ void ProfilesSync::OnProfileWasRemoved(const base::FilePath& profile_path,
+@@ -602,10 +680,11 @@ void ProfilesSync::OnProfileWasRemoved(const base::FilePath& profile_path,
    if (id.empty() || !records_.contains(id)) {
      return;
    }
@@ -568,10 +568,10 @@ index e6d1faaea5..f24ef1d335 100644
  }
  
 diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
-index 8f909196b1..6e44aa4d23 100644
+index 4b3fb11383..9fa1187bf6 100644
 --- a/chrome/browser/spatiand/profiles_sync.h
 +++ b/chrome/browser/spatiand/profiles_sync.h
-@@ -89,12 +89,24 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -91,12 +91,24 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    // it is given. Their pages run on behind the lock.
    void LockNow();
  

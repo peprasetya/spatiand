@@ -32,14 +32,14 @@ it was working are not worked again.
  .../extension_dev_tools_infobar_delegate.cc   |  13 +
  .../extension_dev_tools_infobar_delegate.h    |   1 +
  chrome/browser/spatiand/main_parts.cc         |   2 +
- chrome/browser/spatiand/page.cc               | 653 ++++++++++++++++++
+ chrome/browser/spatiand/page.cc               | 767 ++++++++++++++++++
  chrome/browser/spatiand/page.h                |  28 +
- .../spatiand/spatiand-xr-v1.xml               | 133 +++-
+ .../spatiand/spatiand-xr-v1.xml               | 133 ++-
  ui/ozone/platform/wayland/host/spatiand_xr.cc |  16 +-
  ui/ozone/platform/wayland/host/spatiand_xr.h  |   6 +-
  ui/platform_window/platform_window.cc         |  17 +
  ui/platform_window/platform_window.h          |  12 +
- 12 files changed, 883 insertions(+), 8 deletions(-)
+ 12 files changed, 997 insertions(+), 8 deletions(-)
  create mode 100644 chrome/browser/spatiand/page.cc
  create mode 100644 chrome/browser/spatiand/page.h
 
@@ -140,10 +140,10 @@ index 097e4c1294..d5a1c70faf 100644
  }
 diff --git a/chrome/browser/spatiand/page.cc b/chrome/browser/spatiand/page.cc
 new file mode 100644
-index 0000000000..8cab117bad
+index 0000000000..5d6cdc227e
 --- /dev/null
 +++ b/chrome/browser/spatiand/page.cc
-@@ -0,0 +1,653 @@
+@@ -0,0 +1,767 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -152,6 +152,7 @@ index 0000000000..8cab117bad
 +#include <sys/socket.h>
 +#include <unistd.h>
 +
++#include <algorithm>
 +#include <map>
 +#include <memory>
 +#include <optional>
@@ -160,6 +161,7 @@ index 0000000000..8cab117bad
 +#include <utility>
 +#include <vector>
 +
++#include "base/barrier_callback.h"
 +#include "base/callback_list.h"
 +#include "base/containers/span.h"
 +#include "base/files/file_util.h"
@@ -181,6 +183,8 @@ index 0000000000..8cab117bad
 +#include "base/task/thread_pool.h"
 +#include "base/values.h"
 +#include "chrome/browser/extensions/api/debugger/extension_dev_tools_infobar_delegate.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/spatiand/profiles_sync.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 +#include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -189,12 +193,16 @@ index 0000000000..8cab117bad
 +#include "content/public/browser/devtools_agent_host.h"
 +#include "content/public/browser/devtools_agent_host_client.h"
 +#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
 +#include "content/public/browser/web_contents.h"
 +#include "content/public/browser/web_contents_observer.h"
++#include "mojo/public/cpp/bindings/callback_helpers.h"
++#include "services/network/public/mojom/web_sandbox_flags.mojom.h"
 +#include "ui/aura/window.h"
 +#include "ui/aura/window_tree_host.h"
 +#include "ui/platform_window/platform_window.h"
 +#include "url/gurl.h"
++#include "url/origin.h"
 +
 +namespace spatiand {
 +
@@ -278,6 +286,14 @@ index 0000000000..8cab117bad
 +    "if(/password|one-time-code|cc-/i.test(e.autocomplete||''))return true;"
 +    "var r=/pass(word|wd)?|pwd|otp|cvc|cvv|csc|card.?num|cc.?num|(^|[^a-z])pin$/i;"
 +    "if(r.test(e.name||'')||r.test(e.id||''))return true;"
++    // One shown as text whose name says nothing (a framework's mat-input-0): by what it is called
++    // on the page. Not for a checkbox ("Show password").
++    "if(/^(text|tel|number)$/.test(e.type)){"
++    "var h=/pass(word|code|phrase)|pwd|kata sandi|one.?time (pass|code)|(security|verification) "
++    "code|\\b(sandi|otp|cvv|cvc)\\b/i,"
++    "w=[e.getAttribute('formcontrolname'),e.getAttribute('aria-label'),e.placeholder],k;"
++    "for(k=0;e.labels&&k<e.labels.length;k++)w.push(e.labels[k].textContent);"
++    "for(k=0;k<w.length;k++)if(w[k]&&h.test(w[k]))return true}"
 +    "try{var t=e.ownerDocument.defaultView.getComputedStyle(e).webkitTextSecurity;if(t&&t!=='none')return true}catch(x){}"
 +    "return false}"
 +    "var out=[];function go(d){var a=d.querySelectorAll('*');for(var i=0;i<a.length;i++){var e=a[i];"
@@ -378,6 +394,48 @@ index 0000000000..8cab117bad
 +
 +bool MayBeSpokenFor(const GURL& url) {
 +  return url.is_empty() || url.IsAboutBlank() || IsWeb(url) || url.SchemeIsFile();
++}
++
++// The browser's own (its settings, DevTools) or an extension's: what is neither of the web, nor a
++// file, nor of no origin at all (a data: or sandboxed frame). A blob is its maker's.
++bool OfTheBrowserOrAnExtension(const GURL& url) {
++  const std::string scheme = url::Origin::Create(url).scheme();
++  return !scheme.empty() && scheme != url::kHttpScheme && scheme != url::kHttpsScheme &&
++         scheme != url::kFileScheme;
++}
++
++// Whether `context` is a profile whose PIN or password is still to be given: its windows are out of
++// sight, and its pages are no assistant's either.
++bool Locked(content::BrowserContext* context) {
++  Profile* profile = context ? Profile::FromBrowserContext(context) : nullptr;
++  ProfilesSync* profiles = ProfilesSync::Get();
++  return profile && profiles && profiles->LockedNow(profile);
++}
++
++// `text` percent-encoded as a form sends it (spaces as `space`).
++std::string PercentEncoded(std::string_view text, std::string_view space) {
++  std::string out;
++  for (const char c : text) {
++    if (base::IsAsciiAlpha(c) || base::IsAsciiDigit(c) || c == '*' || c == '-' || c == '.' ||
++        c == '_') {
++      out += c;
++    } else if (c == ' ') {
++      out += space;
++    } else {
++      out += '%';
++      base::AppendHexEncodedByte(static_cast<uint8_t>(c), out);
++    }
++  }
++  return out;
++}
++
++// `text` as a page's HTML has it in an attribute (DOM.getOuterHTML).
++std::string AsInHtml(std::string text) {
++  base::ReplaceSubstringsAfterOffset(&text, 0, "&", "&amp;");
++  base::ReplaceSubstringsAfterOffset(&text, 0, "<", "&lt;");
++  base::ReplaceSubstringsAfterOffset(&text, 0, ">", "&gt;");
++  base::ReplaceSubstringsAfterOffset(&text, 0, "\"", "&quot;");
++  return text;
 +}
 +
 +// The room's end of the way, shared with the threads that read and write it: closed when the last
@@ -554,6 +612,17 @@ index 0000000000..8cab117bad
 +    return !is_webui && MayBeSpokenFor(url);
 +  }
 +
++  // Asked as a session begins on any target (a tab, a frame, a worker), and as one of its pages
++  // commits; MayAttachToURL alone is asked only as a page sets out for an address.
++  bool MayAttachToRenderFrameHost(content::RenderFrameHost* frame) override {
++    return !frame->GetWebUI() && !OfTheBrowserOrAnExtension(frame->GetLastCommittedURL()) &&
++           !Locked(frame->GetBrowserContext());
++  }
++  bool MayAttachToWorker(content::DevToolsAgentHost* agent_host) override {
++    return !OfTheBrowserOrAnExtension(agent_host->GetURL()) &&
++           !Locked(agent_host->GetBrowserContext());
++  }
++
 +  bool IsTrusted() override { return wide_; }
 +  bool MayReadLocalFiles() override { return false; }
 +  bool MayWriteLocalFiles() override { return false; }
@@ -635,6 +704,13 @@ index 0000000000..8cab117bad
 +      Error(id, "a question names a method");
 +      return;
 +    }
++    // A message inside a message would not be looked at (a session is spoken to by its
++    // `sessionId`), and no page is handed this protocol.
++    if (*method == "Target.sendMessageToTarget" || *method == "Target.exposeDevToolsProtocol") {
++      Error(id, *method + " is not answered: a target is attached with `flatten` and spoken to by "
++                          "its sessionId");
++      return;
++    }
 +    // In either access, a page is sent only to the web, and a tab is opened only there (or
 +    // empty): never at a file, which attaching to it would then read.
 +    if (*method == "Page.navigate" || *method == "Target.createTarget") {
@@ -675,13 +751,34 @@ index 0000000000..8cab117bad
 +      Error(id, "the page is not there to ask");
 +      return;
 +    }
-+    frame->ExecuteJavaScriptInIsolatedWorld(
-+        base::UTF8ToUTF16(std::string_view(kSecretValues)),
-+        base::BindOnce(&PageBridge::AskedWithSecrets, weak_.GetWeakPtr(), std::move(*asked)),
-+        ISOLATED_WORLD_ID_CHROME_INTERNAL);
++    // Every frame that shares the page's renderer is asked, not only those of its origin: the
++    // DevTools protocol shows them all (DOM.getDocument with `pierce`). But for one kept from
++    // running any script (`sandbox` without `allow-scripts`, as mail is shown in), which this one
++    // is too: it would never say, and the page would never be read. (One of the page's own origin
++    // is read from the page.)
++    std::vector<content::RenderFrameHost*> frames;
++    frame->ForEachRenderFrameHost([&frames, frame](content::RenderFrameHost* one) {
++      if (one == frame ||
++          (one->IsRenderFrameLive() && one->GetProcess() == frame->GetProcess() &&
++           !one->IsSandboxed(network::mojom::WebSandboxFlags::kScripts))) {
++        frames.push_back(one);
++      }
++    });
++    const auto each = base::BarrierCallback<base::Value>(
++        frames.size(),
++        base::BindOnce(&PageBridge::AskedWithSecrets, weak_.GetWeakPtr(), std::move(*asked)));
++    for (content::RenderFrameHost* one : frames) {
++      // One that goes before it has said holds nothing any more; the page itself has to say.
++      one->ExecuteJavaScriptInIsolatedWorld(
++          base::UTF8ToUTF16(std::string_view(kSecretValues)),
++          mojo::WrapCallbackWithDefaultInvokeIfNotRun(
++              base::OnceCallback<void(base::Value)>(each),
++              one == frame ? base::Value() : base::Value("[]")),
++          ISOLATED_WORLD_ID_CHROME_INTERNAL);
++    }
 +  }
 +
-+  void AskedWithSecrets(base::DictValue asked, base::Value found) {
++  void AskedWithSecrets(base::DictValue asked, std::vector<base::Value> found) {
 +    if (ended_ || !host_) {
 +      return;
 +    }
@@ -689,19 +786,36 @@ index 0000000000..8cab117bad
 +    const std::string* method = asked.FindString("method");
 +    // Not read (the page went meanwhile, or would not say): nothing is passed on unscrubbed that
 +    // could have been, so the question is refused rather than answered blind.
-+    std::optional<base::ListValue> values;
-+    if (found.is_string()) {
-+      values = base::JSONReader::ReadList(found.GetString(), base::JSON_PARSE_RFC |
-+                                                                 base::JSON_REPLACE_INVALID_CHARACTERS);
++    std::vector<std::string> values;
++    bool read = !found.empty();
++    for (const base::Value& one : found) {
++      std::optional<base::ListValue> list =
++          one.is_string() ? base::JSONReader::ReadList(
++                                one.GetString(),
++                                base::JSON_PARSE_RFC | base::JSON_REPLACE_INVALID_CHARACTERS)
++                          : std::nullopt;
++      if (!list) {
++        read = false;
++        break;
++      }
++      for (const base::Value& value : *list) {
++        if (value.is_string() && !value.GetString().empty()) {
++          values.push_back(value.GetString());
++        }
++      }
 +    }
-+    if (!values || !method) {
++    if (!read || !method) {
 +      Error(id, "the page could not be asked what its fields hold, so it is not asked this");
 +      return;
 +    }
 +    secrets_.clear();
-+    for (const base::Value& value : *values) {
-+      if (value.is_string() && !value.GetString().empty()) {
-+        secrets_.push_back(value.GetString());
++    for (const std::string& value : values) {
++      // As it is, and as it would be found in an answer's HTML or in a request's address.
++      for (std::string& form : std::vector<std::string>{
++               value, AsInHtml(value), PercentEncoded(value, "+"), PercentEncoded(value, "%20")}) {
++        if (!std::ranges::contains(secrets_, form)) {
++          secrets_.push_back(std::move(form));
++        }
 +      }
 +    }
 +    if (!secrets_.empty() && RunsScript(*method)) {

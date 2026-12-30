@@ -10,7 +10,10 @@ hex>.json, one file per key holding {"key", "value"}, so that two machines setti
 apart both keep theirs. Every change to the area is told to SpatiMesh (StorageFrontend, a callback
 of Spatiand's) and written there; every three seconds what another machine wrote is taken in,
 through StorageFrontend, so that the extension's pages hear storage.onChanged. A key gone from the
-folder that was in it was removed elsewhere; one set here before the folder had it goes into it.
+folder that was in it was removed elsewhere (since 2026-12-30 only one whose file says "removed": the
+patch "storage.sync keeps a key changed here after the folder was read"); one set here before the
+folder had it goes into it. A key longer than 118 bytes, whose name in hex no file system takes, has a
+file named by its SHA-256 (2026-12-30).
 
 Checked headless (2026-11-10) with an extension of a fixed key: storage.sync.set wrote both keys'
 files; a key written into the folder, a value changed there and a file removed came back into the
@@ -19,11 +22,11 @@ extension's storage.sync within seconds, and its onChanged heard all three.
  chrome/browser/BUILD.gn                       |   2 +
  chrome/browser/spatiand/profile_service.cc    |   2 +
  chrome/browser/spatiand/profile_service.h     |   2 +
- chrome/browser/spatiand/storage_sync.cc       | 210 ++++++++++++++++++
+ chrome/browser/spatiand/storage_sync.cc       | 217 ++++++++++++++++++
  chrome/browser/spatiand/storage_sync.h        |  66 ++++++
  .../browser/api/storage/storage_frontend.cc   |  17 ++
  .../browser/api/storage/storage_frontend.h    |   6 +
- 7 files changed, 305 insertions(+)
+ 7 files changed, 312 insertions(+)
  create mode 100644 chrome/browser/spatiand/storage_sync.cc
  create mode 100644 chrome/browser/spatiand/storage_sync.h
 
@@ -82,10 +85,10 @@ index f5c06ba963..a290fd02e6 100644
  
 diff --git a/chrome/browser/spatiand/storage_sync.cc b/chrome/browser/spatiand/storage_sync.cc
 new file mode 100644
-index 0000000000..bde210ac11
+index 0000000000..bd37db5650
 --- /dev/null
 +++ b/chrome/browser/spatiand/storage_sync.cc
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,217 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -102,6 +105,7 @@ index 0000000000..bde210ac11
 +#include "base/strings/string_number_conversions.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/browser/spatiand/shared_folder.h"
++#include "crypto/hash.h"
 +#include "extensions/browser/api/storage/storage_area_namespace.h"
 +#include "extensions/browser/api/storage/storage_frontend.h"
 +#include "extensions/browser/extension_registry.h"
@@ -127,7 +131,13 @@ index 0000000000..bde210ac11
 +  }
 +}
 +
++// The key in hexadecimal, which every file system takes; one too long for a file's name (255 bytes,
++// WriteJson's own while it writes included) by its hash. The key itself is in the file.
 +std::string FileName(const std::string& key) {
++  constexpr size_t kLongest = 118;
++  if (key.size() > kLongest) {
++    return "sha256-" + base::HexEncodeLower(crypto::hash::Sha256(key)) + ".json";
++  }
 +  return base::HexEncodeLower(base::as_byte_span(key)) + ".json";
 +}
 +

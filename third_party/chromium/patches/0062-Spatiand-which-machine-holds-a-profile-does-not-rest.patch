@@ -20,10 +20,10 @@ a build without turns).
  2 files changed, 110 insertions(+), 7 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index 30a0b1ba07..75c917e5f8 100644
+index 0ee3f0668e..c27f847781 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
-@@ -67,6 +67,10 @@ constexpr base::TimeDelta kBeat = base::Seconds(5);
+@@ -68,6 +68,10 @@ constexpr base::TimeDelta kBeat = base::Seconds(5);
  // A holder not heard from for this long is gone: eight beats, for a beat's way through the folder,
  // a sync that was slow and clocks a few seconds apart.
  constexpr double kStaleMs = 40 * 1000;
@@ -34,7 +34,7 @@ index 30a0b1ba07..75c917e5f8 100644
  // A holder that is alive but has not answered in this long: offered to be done without.
  constexpr base::TimeDelta kNoAnswer = base::Seconds(45);
  // A question is said again this often while it waits, and is no question after this long.
-@@ -148,6 +152,7 @@ HoldRecord RecordOf(const base::DictValue& dict) {
+@@ -149,6 +153,7 @@ HoldRecord RecordOf(const base::DictValue& dict) {
    record.to = text("to");
    record.answers = text("answers");
    record.at = dict.FindDouble("at").value_or(0);
@@ -42,7 +42,7 @@ index 30a0b1ba07..75c917e5f8 100644
    if (const base::DictValue* saved = dict.FindDict("saved")) {
      record.saved = saved->Clone();
    }
-@@ -167,6 +172,9 @@ base::DictValue DictOf(const HoldRecord& record) {
+@@ -168,6 +173,9 @@ base::DictValue DictOf(const HoldRecord& record) {
    if (record.beat) {
      dict.Set("beat", record.beat);
    }
@@ -52,7 +52,7 @@ index 30a0b1ba07..75c917e5f8 100644
    if (!record.ask.empty()) {
      dict.Set("ask", record.ask);
      dict.Set("asked", record.asked);
-@@ -273,6 +281,21 @@ double Ms(const HoldRecord& record) {
+@@ -282,6 +290,21 @@ double Ms(const HoldRecord& record) {
    return 0;
  }
  
@@ -74,7 +74,7 @@ index 30a0b1ba07..75c917e5f8 100644
  }  // namespace
  
  HoldRecord::HoldRecord() = default;
-@@ -287,6 +310,7 @@ HoldRecord::HoldRecord(const HoldRecord& other)
+@@ -296,6 +319,7 @@ HoldRecord::HoldRecord(const HoldRecord& other)
        to(other.to),
        answers(other.answers),
        at(other.at),
@@ -82,7 +82,7 @@ index 30a0b1ba07..75c917e5f8 100644
        saved(other.saved.Clone()) {}
  HoldRecord& HoldRecord::operator=(const HoldRecord& other) {
    if (this != &other) {
-@@ -300,6 +324,7 @@ HoldRecord& HoldRecord::operator=(const HoldRecord& other) {
+@@ -309,6 +333,7 @@ HoldRecord& HoldRecord::operator=(const HoldRecord& other) {
      to = other.to;
      answers = other.answers;
      at = other.at;
@@ -90,7 +90,7 @@ index 30a0b1ba07..75c917e5f8 100644
      saved = other.saved.Clone();
    }
    return *this;
-@@ -333,6 +358,7 @@ ProfileHold::ProfileHold()
+@@ -342,6 +367,7 @@ ProfileHold::ProfileHold()
      machine_ = MachineId();
      records_ = ReadAll();
    }
@@ -98,7 +98,7 @@ index 30a0b1ba07..75c917e5f8 100644
    // A question this machine left behind (killed while it waited) is asked no more: a holder
    // answering it would close its windows for nobody.
    for (auto& [id, machines] : records_) {
-@@ -386,23 +412,70 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
+@@ -395,23 +421,70 @@ std::u16string ProfileHold::MachineNameOf(const std::string& id,
    return u"another machine";
  }
  
@@ -173,7 +173,7 @@ index 30a0b1ba07..75c917e5f8 100644
        return nullptr;
      }
    }
-@@ -416,7 +489,7 @@ const HoldRecord* ProfileHold::Latest(const std::string& id) const {
+@@ -425,7 +498,7 @@ const HoldRecord* ProfileHold::Latest(const std::string& id) const {
    }
    const HoldRecord* latest = nullptr;
    for (const auto& [machine, record] : profile->second) {
@@ -182,7 +182,7 @@ index 30a0b1ba07..75c917e5f8 100644
        latest = &record;
      }
    }
-@@ -516,6 +589,8 @@ void ProfileHold::Ask(Entry& entry) {
+@@ -525,6 +598,8 @@ void ProfileHold::Ask(Entry& entry) {
    mine.ask = entry.ask;
    mine.asked = static_cast<double>(NowMs());
    mine.beat = mine.asked;
@@ -191,7 +191,7 @@ index 30a0b1ba07..75c917e5f8 100644
    WriteMine(entry.id, mine);
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " asked of " << entry.from;
    if (!entry.dialog) {
-@@ -797,11 +872,13 @@ void ProfileHold::OpenSession(Entry& entry, const base::DictValue& session) {
+@@ -809,11 +884,13 @@ void ProfileHold::OpenSession(Entry& entry, const base::DictValue& session) {
  void ProfileHold::Claim(Entry& entry, bool first_ever) {
    entry.phase = Phase::kHeld;
    entry.since = static_cast<double>(NowMs());
@@ -206,7 +206,7 @@ index 30a0b1ba07..75c917e5f8 100644
          entry.answered.insert(record.ask);
        }
      }
-@@ -824,6 +901,7 @@ void ProfileHold::Beat(Entry& entry, bool save_session) {
+@@ -836,6 +913,7 @@ void ProfileHold::Beat(Entry& entry, bool save_session) {
    mine.name = machine_name_;
    mine.state = kHolding;
    mine.since = entry.since;
@@ -214,7 +214,7 @@ index 30a0b1ba07..75c917e5f8 100644
    mine.beat = static_cast<double>(NowMs());
    WriteMine(entry.id, mine);
    if (save_session && !entry.session.empty()) {
-@@ -952,6 +1030,7 @@ void ProfileHold::OnRead(std::map<std::string, std::map<std::string, HoldRecord>
+@@ -964,6 +1042,7 @@ void ProfileHold::OnRead(std::map<std::string, std::map<std::string, HoldRecord>
      }
    }
    records_ = std::move(records);
@@ -222,7 +222,7 @@ index 30a0b1ba07..75c917e5f8 100644
    std::vector<std::string> ids;
    for (const auto& [id, entry] : entries_) {
      ids.push_back(id);
-@@ -971,7 +1050,8 @@ void ProfileHold::Look(Entry& entry) {
+@@ -983,7 +1062,8 @@ void ProfileHold::Look(Entry& entry) {
        if (profile != records_.end()) {
          // Taken by another machine since: this one was thought gone. It lets go.
          for (const auto& [machine, record] : profile->second) {
@@ -232,7 +232,7 @@ index 30a0b1ba07..75c917e5f8 100644
              Yield(entry, record);
              return;
            }
-@@ -1097,6 +1177,7 @@ void ProfileHold::Gave(const std::string& id,
+@@ -1109,6 +1189,7 @@ void ProfileHold::Gave(const std::string& id,
              mine.to = to;
              mine.answers = answers;
              mine.at = static_cast<double>(NowMs());
@@ -240,7 +240,7 @@ index 30a0b1ba07..75c917e5f8 100644
              mine.saved.Set("session", session);
              mine.saved.Set("cookies", std::move(cookies));
              self->WriteMine(id, mine);
-@@ -1128,6 +1209,7 @@ void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
+@@ -1140,6 +1221,7 @@ void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
    mine.state = kReleased;
    mine.to = to.machine;
    mine.at = static_cast<double>(NowMs());
@@ -248,7 +248,7 @@ index 30a0b1ba07..75c917e5f8 100644
    WriteMine(entry.id, mine);
    entry.phase = Phase::kIdle;
    entry.cookies->SetHeld(false);
-@@ -1154,6 +1236,7 @@ void ProfileHold::Release(Entry& entry) {
+@@ -1166,6 +1248,7 @@ void ProfileHold::Release(Entry& entry) {
    mine.name = machine_name_;
    mine.state = kReleased;
    mine.at = static_cast<double>(NowMs());
