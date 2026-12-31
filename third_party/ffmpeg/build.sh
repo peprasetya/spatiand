@@ -137,16 +137,18 @@ fetch_jxl() {
     rm -rf "$part"
 }
 # Spatiand-sound's source, with that of every crate it is made of beside it (vendor/, by cargo from
-# its Cargo.lock), so that it is built with no network.
+# its Cargo.lock), so that it is built with no network. cargo looks for rustc on the PATH: where cargo
+# is not on it (the Deck's build container), its folder is put there for it.
 sound_src=$src/spatiand-sound-$SOUND_REVISION
 cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
+cargo_path=$(dirname "$(command -v "$cargo" || echo "$cargo")"):$PATH
 fetch_sound() {
     [ -d "$sound_src" ] && return
     command -v "$cargo" >/dev/null || { echo "Spatiand-sound is built with Rust's cargo: none on the PATH, nor in ~/.cargo/bin (or CARGO=<one>)" >&2; exit 1; }
     part=$(mktemp -d "$src/.fetch.XXXXXX")
     checked sound "$SOUND_URL" "$SOUND_SHA" "$part"
     (cd "$part/spatiand-sound-$SOUND_REVISION" && mkdir .cargo &&
-        "$cargo" vendor --locked --versioned-dirs vendor > .cargo/config.toml) || { rm -rf "$part"; exit 1; }
+        PATH=$cargo_path "$cargo" vendor --locked --versioned-dirs vendor > .cargo/config.toml) || { rm -rf "$part"; exit 1; }
     [ -d "$sound_src" ] || mv "$part/spatiand-sound-$SOUND_REVISION" "$sound_src"
     rm -rf "$part"
 }
@@ -302,7 +304,7 @@ dav1d="--enable-libdav1d"
 # hidden as the others' are (--exclude-libs; on the Mac FFmpeg exports only its own).
 build_sound() { # what it links, [cargo's arguments for the platform]
     libs=$1; shift
-    (cd "$sound_src" && CARGO_HOME="$build/cargo" CARGO_TARGET_DIR="$build/sound" \
+    (cd "$sound_src" && CARGO_HOME="$build/cargo" CARGO_TARGET_DIR="$build/sound" PATH=$cargo_path \
         "$cargo" build --release --frozen -p spatiand-sound-c "$@")
     mkdir -p "$build/sound/lib" "$build/pkgconfig"
     cp "$(find "$build/sound" -path '*release/libspatiand_sound_c.a' | head -1)" "$build/sound/lib/"
