@@ -796,6 +796,30 @@ impl Drop for Sound {
     }
 }
 
+/// Whether sound from overhead is heard as such, so that a track with objects is worth twelve channels
+/// (`crate::objects`): where a room of Spatiand's places it. On Linux the room, and a host for the
+/// room at its other end, names the sink of what it starts in its environment. Without one the
+/// sound goes to the machine's own output, which hardly ever has a ceiling, and there PipeWire
+/// folds twelve channels down: before 1.4.10 it left the four overhead out, and it halves them
+/// since, where FFmpeg's own decoder gives all of the track in the channels under the objects.
+#[cfg(target_os = "linux")]
+pub(crate) fn overhead_is_heard() -> bool {
+    room_is_named(|name| std::env::var(name).ok())
+}
+
+/// Whether an environment names a sink of the room's (`spatiand.window.7`) or a host's
+/// (`spatiand-host.<application>`), in PipeWire's way or PulseAudio's.
+#[cfg(target_os = "linux")]
+fn room_is_named(environment: impl Fn(&str) -> Option<String>) -> bool {
+    ["PIPEWIRE_PROPS", "PULSE_SINK"].iter().any(|name| environment(name).is_some_and(|sink| sink.contains("spatiand")))
+}
+
+/// Elsewhere what the output takes says it: a room's twelve channels, or the device's own.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn overhead_is_heard() -> bool {
+    true
+}
+
 /// The bus, once a voice in it has sound to give; none once the output is closed. Until then it rests
 /// on the bus's bell. The bus is held only while it is looked at -- it closes its output when it goes,
 /// which is what wakes this.
@@ -991,6 +1015,18 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A track with objects is worth twelve channels where a room or a host has named a sink for the
+    /// sound; on a desktop they went to two loudspeakers, and what was overhead was lost on the way.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn overhead_is_heard_where_a_room_is_named() {
+        let heard = |name: &'static str, sink: &'static str| room_is_named(|asked| (asked == name).then(|| sink.to_string()));
+        assert!(heard("PIPEWIRE_PROPS", "{ target.object = \"spatiand.window.7\" }"));
+        assert!(heard("PULSE_SINK", "spatiand-host.film"));
+        assert!(!heard("PULSE_SINK", "alsa_output.pci-0000_04_00.5.analog-stereo"));
+        assert!(!room_is_named(|_| None));
+    }
 
     /// A voice of more channels than an output whose count has no names here (a device of four)
     /// is mixed into the channels it has, and nothing is written past them: it indexed past the

@@ -542,7 +542,10 @@ track, it is FFmpeg's own decoder, sample for sample, in the track's own layout 
 own are still there by name (`eac3`, `truehd`, `dca`), without the objects, and with their private
 options (`drc_scale`, `downmix`). A program that allows only some decoders (`codec_whitelist`, as
 Chromium does) must allow these three. SpatiReel hears the objects where the sound goes out in twelve
-channels and names FFmpeg's own where it goes out in fewer; SpatiMesh hears them in every such track.
+channels and names FFmpeg's own where it goes out in fewer, and, on Linux, where no room or host has
+named a sink for it (`PIPEWIRE_PROPS`, `PULSE_SINK`): the machine's own output has no ceiling, and
+PipeWire before 1.4.10 leaves the overhead channels out as it folds them down. SpatiMesh hears them in
+every such track.
 
 There is no protocol yet for an object's own sound and place. An application with a decoder of its
 own sends 7.1.4 or 5.1.4, and the height channels are placed properly.

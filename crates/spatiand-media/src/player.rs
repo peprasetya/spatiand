@@ -928,6 +928,8 @@ impl Player {
                 let rate = if (*format).bit_rate > 0 { (*format).bit_rate as f64 / 8.0 } else { remote.size() as f64 / info.duration };
                 remote.set_rate(rate);
             }
+            // A test's voice is heard as the room hears one.
+            let overhead = !matches!(heard, Heard::Out) || crate::sound::overhead_is_heard();
             for (index, stream) in streams.iter().enumerate() {
                 let parameters = (**stream).codecpar;
                 if (*parameters).codec_type == ffi::AVMEDIA_TYPE_SUBTITLE {
@@ -953,7 +955,7 @@ impl Player {
                     codec: text(ffi::avcodec_get_name((*parameters).codec_id)).unwrap_or_default(),
                     profile: text(profile),
                     channels: (*parameters).ch_layout.nb_channels.max(0) as u16,
-                    heard: crate::objects::channels(parameters),
+                    heard: if overhead { crate::objects::channels(parameters) } else { (*parameters).ch_layout.nb_channels.max(0) as u16 },
                     language: tag((**stream).metadata, c"language"),
                     title: tag((**stream).metadata, c"title"),
                 });
@@ -2500,7 +2502,8 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
     let Some(sound) = shared.sound.clone() else { return };
     unsafe {
         let mut frame = ffi::av_frame_alloc();
-        let mut decoder: Option<(u64, Decoder)> = None;
+        // Which track it is of, and whether the voice it was made for has a place for what is overhead.
+        let mut decoder: Option<((u64, bool), Decoder)> = None;
         // The track whose sound cannot be made, if one has been found so, and why.
         let mut broken: Option<(u64, String)> = None;
         let mut resampler: *mut ffi::SwrContext = ptr::null_mut();
@@ -2518,8 +2521,15 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
         // the reader read the whole file in no time, and the song "ended" with nothing said.
         let (mut made_any, mut failures, mut last_failure) = (false, 0u32, 0 as c_int);
         while !shared.stop.load(Ordering::Relaxed) {
+            let Ok((packet, packet_serial)) = shared.audio.pop(&shared.reader) else { continue };
+            if packet_serial != shared.serial.load(Ordering::Relaxed) {
+                continue;
+            }
             // What the voice takes, which a track of other channels chosen changes
-            // (`Sound::reshape`): the resampler and the stretcher made for it again.
+            // (`Sound::reshape`): the resampler and the stretcher made for it again. Asked once the
+            // packet is here, for it may have been waited for while another track was chosen (at a
+            // film's end, or while the network was slow): the new track's decoder was then opened
+            // for the old voice, and one with objects was heard without them to its end.
             if (sound.rate() as c_int, sound.channels() as c_int) != (rate, channels) {
                 (rate, channels) = (sound.rate() as c_int, sound.channels() as c_int);
                 stretch = crate::stretch::Stretch::new(rate as u32, channels as u16);
@@ -2537,17 +2547,14 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                     ffi::av_channel_layout_default(&mut to, channels);
                 }
             }
-            let Ok((packet, packet_serial)) = shared.audio.pop(&shared.reader) else { continue };
-            if packet_serial != shared.serial.load(Ordering::Relaxed) {
-                continue;
-            }
             // The decoder is for whichever stream is chosen, made when its first packet comes.
             let wanted = shared.audio_stream.load(Ordering::Relaxed);
+            let overhead = channels == crate::objects::CHANNELS as c_int;
             let is_broken = |broken: &Option<(u64, String)>| broken.as_ref().is_some_and(|(stream, _)| *stream == wanted);
-            if !is_broken(&broken) && decoder.as_ref().map(|(stream, _)| *stream) != Some(wanted) {
+            if !is_broken(&broken) && decoder.as_ref().map(|(made_as, _)| *made_as) != Some((wanted, overhead)) {
                 let mut why = String::from("it has no such track");
                 decoder = streams.get(wanted as usize).and_then(|stream| match open_sound(stream.of, channels) {
-                    Ok((decoder, _)) => Some((wanted, decoder)),
+                    Ok((decoder, _)) => Some(((wanted, overhead), decoder)),
                     Err(e) => {
                         log::warn!("no sound from this track: {e}; the film keeps time without it");
                         why = e;
@@ -3494,6 +3501,51 @@ pub(crate) mod tests {
                 assert!(now > at + 1.0 && now < at + 4.5, "at {now:.2} s, four seconds after {at} s");
             }
             assert_eq!(player.failed(), None);
+        }
+    }
+
+    /// A track with objects chosen while the sound's thread waits for a packet -- the film has ended, or
+    /// its server is slow -- is heard overhead too: its decoder was opened for the voice there had been
+    /// before the wait, two channels, and was FFmpeg's own to the track's end.
+    #[test]
+    fn a_track_with_objects_chosen_at_a_films_end_is_heard_overhead() {
+        let Some(films) = std::env::var_os("SPATIAND_SOUND_FILM") else {
+            eprintln!("not run: SPATIAND_SOUND_FILM names no film");
+            return;
+        };
+        for film in std::env::split_paths(&films) {
+            let named = film.display().to_string();
+            let Some(film) = made("chosen", "tracks.mkv", &[
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-ss", "20", "-t", "3", "-i", &named,
+                "-map", "0:a", "-map", "1:a:0", "-ac:a:0", "2", "-c:a:0", "flac", "-c:a:1", "copy",
+                "-disposition:a:0", "default", "-disposition:a:1", "0",
+            ]) else { return };
+            let _gone = Gone(film.parent().unwrap().to_path_buf());
+            let mut player = open(&film, Heard::Unpulled);
+            assert_eq!(player.info().audio.iter().map(|t| t.heard).collect::<Vec<_>>(), [2, 12], "{named}");
+            assert_eq!(player.info().audio_playing, Some(0), "{named}");
+            let hear = |player: &mut Player, until: &dyn Fn(&Player) -> bool| {
+                let (sound, started) = (player.shared.sound.clone().unwrap(), Instant::now());
+                let mut overhead = 0f32;
+                while started.elapsed() < Duration::from_secs(20) && !until(player) {
+                    let heard = sound.pull(0.01, Instant::now());
+                    if sound.channels() == 12 {
+                        overhead = heard.chunks(12).flat_map(|c| &c[8..]).fold(overhead, |most, s| most.max(s.abs()));
+                    }
+                    player.picture();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                overhead
+            };
+            hear(&mut player, &|player| player.ended());
+            assert!(player.ended(), "{named}");
+            player.set_audio(1);
+            // The last quarter of a second, by the decoder that is made now, and from the start with it.
+            let chosen = Instant::now();
+            hear(&mut player, &|_| chosen.elapsed() > Duration::from_millis(400));
+            player.seek(0.5);
+            let overhead = hear(&mut player, &|player| player.position() > 2.0);
+            assert!(overhead > 0.001, "nothing overhead in {named}");
         }
     }
 
