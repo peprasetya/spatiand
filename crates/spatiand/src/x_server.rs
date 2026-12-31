@@ -7,9 +7,11 @@
 use std::time::{Duration, Instant};
 
 use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
+use smithay::output::Output;
 use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::utils::Rectangle;
 use smithay::wayland::xwayland_shell::XWaylandShellHandler;
-use smithay::xwayland::{X11Wm, XWayland, XWaylandEvent, XwmHandler};
+use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
 
 /// How long an X server has to have been there for another to be started when it ends: one that cannot
 /// live here is not started over and over.
@@ -108,4 +110,22 @@ pub fn after<D>(ended: Option<Running<D>>, start: impl FnOnce() -> Option<Runnin
     }
     log::error!("it did not last {} s: no other is started, and applications that only speak X11 will not start", LASTED.as_secs());
     None
+}
+
+/// **A window that fills the screen is told its size anew.** It keeps the size it has, and an SDL 2 game takes a window that
+/// fills the screen to be as large as the screen, whatever it was told: it drew 1280x800 into a window of 640x480, of which a
+/// corner was seen. It believes a size that is another than the last, so it is told of one a pixel taller, and at once of its
+/// own. A window as large as the screen is told nothing.
+///
+/// A WORKAROUND: the proper way is an output of its own for each X11 window, of that window's size.
+pub fn tell_size_anew(window: &X11Surface, screen: &Output) {
+    let size = window.geometry().size;
+    if screen.current_mode().is_none_or(|screen| (screen.size.w, screen.size.h) == (size.w, size.h)) {
+        return;
+    }
+    for size in [(size.w, size.h + 1).into(), size] {
+        if let Err(e) = window.configure(Rectangle::new((0, 0).into(), size)) {
+            log::warn!("could not say an X11 window's size anew: {e}");
+        }
+    }
 }

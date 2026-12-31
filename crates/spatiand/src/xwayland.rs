@@ -412,15 +412,19 @@ impl XwmHandler for Spatiand {
 
     /// "Make me fullscreen."
     ///
-    /// Granted, and it changes nothing about the size: the X screen is already exactly one
-    /// window (see `Spatiand::screen`), so a client that fullscreens itself is asking for the
-    /// size it already has. What the property buys is the client's own behaviour -- Kodi and
+    /// Granted, and the window keeps the size it has, which the buddy decides here and not the
+    /// screen's -- and is told it anew, because an SDL 2 game takes itself to be as large as the
+    /// screen from then on ([`crate::x_server::tell_size_anew`]): the screen is as large as the
+    /// largest window and never smaller than 1280x800 (`Spatiand::fit_screen_to_windows`), and of
+    /// a game in a smaller window a corner was seen. What the property buys is the client's own
+    /// behaviour -- Kodi and
     /// VLC both drop their window chrome and hide the cursor when they believe they are
     /// fullscreen, which is the useful half of the request.
     ///
     /// Saying nothing at all, which is the default, leaves a player waiting for a resize that
     /// is never coming and toggling itself back out again.
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        crate::x_server::tell_size_anew(&window, &self.screen);
         Self::grant(&window, true, X11Surface::set_fullscreen);
     }
 
@@ -685,7 +689,8 @@ mod tests {
     use smithay::reexports::wayland_server::Display;
     use std::time::{Duration, Instant};
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, WindowClass};
+    use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
 
     /// The room as its loop turns it, with nothing drawn.
@@ -729,7 +734,9 @@ mod tests {
     fn a_program(number: u32) -> RustConnection {
         let (x, _) = RustConnection::connect(Some(&format!(":{number}"))).expect("the X server");
         let (window, root) = (x.generate_id().unwrap(), x.setup().roots[0].root);
-        x.create_window(0, window, root, 0, 0, 200, 100, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+        // And it hears what is done with it.
+        let hears = CreateWindowAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
+        x.create_window(0, window, root, 0, 0, 200, 100, 0, WindowClass::INPUT_OUTPUT, 0, &hears).unwrap();
         x.map_window(window).unwrap();
         x.flush().unwrap();
         x
@@ -938,6 +945,42 @@ mod tests {
         room.until("the new number is told", |_| told() == "--systemd DISPLAY=:5\n");
         room.runtime.state.x11_display_is(None);
         room.until("that there is none is told", |_| told() == "--systemd DISPLAY=:5\n--user unset-environment DISPLAY\n");
+    }
+
+    /// **A game that asks to fill the screen is told what size that is**: an SDL 2 one takes itself to be
+    /// as large as the screen, and believes a size that is not the one it was told last, and no other.
+    #[test]
+    fn a_window_that_fills_the_screen_hears_its_size_anew() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        let mut room = Turned::new();
+        let number = start(&mut room.runtime.state).expect("a server");
+        room.until("the X server is ready", |state| state.xwm.is_some());
+        let game = a_program(number);
+        room.until("the game is here", |state| state.space.elements().any(|window| state.layout.id_of(window).is_some()));
+        let window = room.runtime.state.space.elements().next().unwrap().x11_surface().cloned().expect("an X11 window");
+        let atom = |name: &[u8]| game.intern_atom(false, name).unwrap().reply().unwrap().atom;
+        let (state, full) = (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_FULLSCREEN"));
+        // What it was told as it opened.
+        while game.poll_for_event().unwrap().is_some() {}
+        // Asked for as every program asks: by a message to the window manager (1: to have it).
+        let asks = ClientMessageEvent::new(32, window.window_id(), state, [1, full, 0, 1, 0]);
+        let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        game.send_event(false, game.setup().roots[0].root, to, asks).unwrap();
+        game.flush().unwrap();
+        room.until("it fills the screen", |_| window.is_fullscreen());
+        // (An answer comes after all that was said before it.)
+        game.get_input_focus().unwrap().reply().unwrap();
+        let mut told = Vec::new();
+        while let Some(event) = game.poll_for_event().unwrap() {
+            if let Event::ConfigureNotify(size) = event {
+                told.push((size.width, size.height));
+            }
+        }
+        assert!(told.iter().any(|size| *size != (200, 100)), "it was told {told:?}");
+        assert_eq!(told.last(), Some(&(200, 100)), "it was told {told:?}");
+        assert_eq!(window.geometry().size, (200, 100).into());
     }
 
     /// **One that ends before it is ready** is not named to anybody: nothing is behind that number.

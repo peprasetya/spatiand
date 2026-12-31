@@ -195,19 +195,9 @@ impl XwmHandler for Host {
         self.x11_menu_moved(&window);
     }
 
-    /// The window keeps the size that the session gave it, and an SDL 2 game takes a window that fills the screen to be as
-    /// large as the screen, whatever it was told: it drew 1280x800 into a window of 640x480, of which a corner was seen.
-    /// It believes a size that is another than the last, so it is told of one, and then of its own.
+    /// The window keeps the size that the session gave it, and is told it anew ([`crate::x_server::tell_size_anew`]).
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
-        let size = window.geometry().size;
-        if self.output.current_mode().is_some_and(|screen| (screen.size.w, screen.size.h) != (size.w, size.h)) {
-            if let Err(e) = window.configure(Rectangle::new((0, 0).into(), (size.w, size.h + 1).into())) {
-                log::warn!("could not say an X11 window's size anew: {e}");
-            }
-            if let Err(e) = window.configure(Rectangle::new((0, 0).into(), size)) {
-                log::warn!("could not say an X11 window's size: {e}");
-            }
-        }
+        crate::x_server::tell_size_anew(&window, &self.output);
         grant(&window, true, X11Surface::set_fullscreen);
     }
 
