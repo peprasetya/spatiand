@@ -37,7 +37,7 @@
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
-use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
+use smithay::xwayland::{X11Surface, X11Wm, XwmHandler};
 
 use crate::state::Spatiand;
 use crate::Runtime;
@@ -48,12 +48,6 @@ use crate::Runtime;
 /// pixels stretched across a quad, not a size on any screen.
 const DEFAULT_SIZE: (i32, i32) = (1280, 800);
 
-/// Start an X server for this session.
-///
-/// Returns the display number, which is what `DISPLAY` has to be set to for a client to find
-/// it. Failure is reported and swallowed: a session with no X server is a session where X11
-/// applications do not start, which is exactly where we were before, and is much better than
-/// no session at all.
 /// Set to `off` to run the session without an X server.
 ///
 /// An escape hatch, and it exists because of how this fails when it fails. A compositor that
@@ -62,77 +56,46 @@ const DEFAULT_SIZE: (i32, i32) = (1280, 800);
 /// without a rebuild is what turns that into a diagnosis.
 pub const DISABLE_ENV: &str = "SPATIAND_XWAYLAND";
 
-/// The X servers' sources in the event loop, taken out as the room ends ([`stop`]).
-static RUNNING: std::sync::Mutex<Vec<smithay::reexports::calloop::RegistrationToken>> = std::sync::Mutex::new(Vec::new());
+/// The room's X server, for as long as this is there ([`crate::x_server`], the host's file too).
+pub type Running = crate::x_server::Running<Runtime>;
 
-/// **The X server's lock and socket go with the room** (`/tmp/.X<n>-lock`, `/tmp/.X11-unix/X<n>`):
-/// its source taken out of the event loop, which drops the display's lock, whose `Drop` removes
-/// both. Not by itself: the source's own callback holds a handle of the loop, the loop holds the
-/// source, and neither was ever dropped -- every test room a rig ran left its display's two files
-/// behind (2026-12-24: nine in /tmp after a day, the oldest two days old). A room killed outright
-/// still leaves them; the next X server to want that display finds its process gone and takes it.
-pub fn stop(loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Runtime>) {
-    for token in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
-        loop_handle.remove(token);
-    }
-}
-
-pub fn start(
-    display_handle: &smithay::reexports::wayland_server::DisplayHandle,
-    loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Runtime>,
-) -> Option<u32> {
+/// Start an X server for this session.
+///
+/// Returns the display number, which is what `DISPLAY` has to be set to for a client to find
+/// it -- as long as this X server lasts: `Spatiand::x11_display` is the one there is now. Failure is
+/// reported and swallowed: a session with no X server is a session where X11 applications do not
+/// start, which is much better than no session at all.
+pub fn start(state: &mut Spatiand) -> Option<u32> {
     if std::env::var(DISABLE_ENV).as_deref() == Ok("off") {
         log::info!("{DISABLE_ENV}=off: no X server, so X11-only applications will not start");
         return None;
     }
-    let (xwayland, client) = match XWayland::spawn(
-        display_handle,
-        None,
-        std::iter::empty::<(String, String)>(),
-        true,
-        // X server chatter is voluminous and almost never the thing that is wrong. When it is,
-        // it is reachable by running Xwayland by hand.
-        std::process::Stdio::null(),
-        std::process::Stdio::null(),
-        |_| (),
-    ) {
-        Ok(pair) => pair,
-        Err(e) => {
-            log::warn!("no X server: {e}; applications that only speak X11 will not start");
-            return None;
-        }
-    };
+    state.x_server = run(state);
+    state.x11_display = state.x_server.as_ref().map(|x| x.number);
+    state.x11_display
+}
 
-    // The display number is known before the server finishes starting, which matters: the
-    // launcher needs `DISPLAY` from the moment the session is up, and waiting for readiness
-    // would mean the first application launched had no X server to find.
-    let number = xwayland.display_number();
+/// The X server goes with the room, and its display's two files with it.
+pub fn stop(state: &mut Spatiand) {
+    state.x_server = None;
+}
 
-    let handle = loop_handle.clone();
-    let inserted = loop_handle.insert_source(xwayland, move |event, _, runtime| match event {
-        XWaylandEvent::Ready {
-            x11_socket,
-            display_number,
-        } => match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
-            Ok(wm) => {
-                log::info!("X server ready on :{display_number}");
-                runtime.state.xwm = Some(wm);
-                runtime.state.x11_display = Some(display_number);
+fn run(state: &Spatiand) -> Option<Running> {
+    crate::x_server::start(&state.display_handle, &state.loop_handle, |runtime: &mut Runtime, wm| {
+        let state = &mut runtime.state;
+        match wm {
+            Some(wm) => {
+                state.xwm = Some(wm);
+                // What was copied before it was there can be pasted in it.
+                state.clipboard.tell_new_x11(state.xwm.as_mut());
             }
-            Err(e) => log::warn!("could not manage the X server's windows: {e}"),
-        },
-        XWaylandEvent::Error => {
-            log::warn!("the X server failed to start; X11 applications will not run");
+            // It never came: a `DISPLAY` that points at nothing is worse than none.
+            None => {
+                state.x_server = None;
+                state.x11_display_is(None);
+            }
         }
-    });
-    match inserted {
-        Ok(token) => RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(token),
-        Err(e) => {
-            log::warn!("could not watch the X server: {e}");
-            return None;
-        }
-    }
-    Some(number)
+    })
 }
 
 /// Whether an X11 window has asked to be kept above the others: `_NET_WM_STATE_ABOVE` among its
@@ -471,9 +434,47 @@ impl XwmHandler for Spatiand {
     }
 
     fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
+
+    /// **The X server has ended by itself** -- a fault of its own, or the GPU's reset, which it does not
+    /// live through -- with every application that had a window there. Nobody is left to say that those
+    /// have gone, so it is said here: they stood in the room as they were last drawn, and could not be
+    /// closed. And another server is started, for the next application that speaks only X11.
+    fn disconnected(&mut self, xwm: XwmId) {
+        let gone: Vec<X11Surface> = self.space.elements().filter_map(|w| w.x11_surface().cloned()).collect();
+        log::error!("the X server has ended, and {} window(s) with it", gone.len());
+        for window in &gone {
+            self.forget_x11_window(window);
+        }
+        // What is kept of windows by a number of the server's, or of one never closed: the next
+        // server gives the same numbers again.
+        self.x11_popups.clear();
+        self.x11_sizing.borrow_mut().clear();
+        self.x11_pids.clear();
+        // What was copied in one of them cannot be pasted any more.
+        self.cleared_selection(xwm, smithay::wayland::selection::SelectionTarget::Clipboard);
+        // (The window manager stays until the next is there: what was being pasted asks for it still.)
+        self.x_server = crate::x_server::after(self.x_server.take(), || run(self));
+        self.x11_display_is(self.x_server.as_ref().map(|x| x.number));
+    }
 }
 
 impl Spatiand {
+    /// The X server's number is this now, or there is none: `DISPLAY` for what is launched from here on,
+    /// and for the session's services where they were told the one before.
+    fn x11_display_is(&mut self, number: Option<u32>) {
+        if std::mem::replace(&mut self.x11_display, number) == number || !self.x11_display_told {
+            return;
+        }
+        // Two short programs, waited for: not on the thread that draws.
+        let told = std::thread::Builder::new().name("x11-display".into()).spawn(move || match number {
+            Some(number) => spatiand_platform::publish_session_environment(&[("DISPLAY", &format!(":{number}"))]),
+            None => spatiand_platform::withdraw_session_environment(&["DISPLAY"]),
+        });
+        if let Err(e) = told {
+            log::warn!("the session's services were not told of the X server's new number: {e}");
+        }
+    }
+
     /// Say yes to a window-state request, and confirm the size while doing it.
     ///
     /// The size never changes -- it is already the whole screen -- but an X11 client that
@@ -594,6 +595,9 @@ impl XwmHandler for Runtime {
     fn move_request(&mut self, xwm: XwmId, window: X11Surface, button: u32) {
         self.state.move_request(xwm, window, button)
     }
+    fn disconnected(&mut self, xwm: XwmId) {
+        self.state.disconnected(xwm)
+    }
 }
 
 /// What to put in a launched application's environment so it can reach the X server.
@@ -654,5 +658,149 @@ mod tests {
         assert!(get("GDK_BACKEND").starts_with("wayland"));
         assert!(get("QT_QPA_PLATFORM").contains("xcb"));
         assert!(get("GDK_BACKEND").contains("x11"));
+    }
+
+    // --- a room of this process's own, with an X server ---
+
+    use crate::x_server::LASTED;
+    use smithay::reexports::calloop::EventLoop;
+    use smithay::reexports::wayland_server::Display;
+    use std::time::{Duration, Instant};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+    use x11rb::rust_connection::RustConnection;
+
+    /// The room as its loop turns it, with nothing drawn.
+    struct Turned {
+        event_loop: EventLoop<'static, Runtime>,
+        display: Display<Spatiand>,
+        runtime: Runtime,
+    }
+
+    impl Turned {
+        fn new() -> Turned {
+            let event_loop = EventLoop::<'static, Runtime>::try_new().expect("an event loop");
+            let mut display = Display::<Spatiand>::new().expect("a display");
+            let state = Spatiand::new(&mut display, &event_loop.handle());
+            let display_handle = display.handle();
+            Turned { event_loop, display, runtime: Runtime { state, display_handle } }
+        }
+
+        fn until(&mut self, what: &str, is: impl Fn(&Spatiand) -> bool) {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !is(&self.runtime.state) {
+                assert!(Instant::now() < end, "waited for in vain: {what}");
+                self.event_loop.dispatch(Some(Duration::from_millis(5)), &mut self.runtime).expect("a turn of the loop");
+                self.runtime.state.space.refresh();
+                self.runtime.state.settle_keyboard_focus();
+                self.display.dispatch_clients(&mut self.runtime.state).expect("the room's dispatch");
+                self.display.flush_clients().expect("the room's events sent");
+            }
+        }
+    }
+
+    fn there_is_an_xwayland() -> bool {
+        let there = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file()));
+        if !there {
+            eprintln!("no Xwayland here: not tried");
+        }
+        there
+    }
+
+    /// An application that speaks X11 alone, with a window: for as long as this is there.
+    fn a_program(number: u32) -> RustConnection {
+        let (x, _) = RustConnection::connect(Some(&format!(":{number}"))).expect("the X server");
+        let (window, root) = (x.generate_id().unwrap(), x.setup().roots[0].root);
+        x.create_window(0, window, root, 0, 0, 200, 100, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+        x.map_window(window).unwrap();
+        x.flush().unwrap();
+        x
+    }
+
+    /// The X server on this number, which is this process's, is ended.
+    fn ends(number: u32) {
+        let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).expect("its lock");
+        assert_eq!(lock.trim(), std::process::id().to_string(), "this test's own");
+        let runs = |pid: &i32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.starts_with(format!("Xwayland\0:{number}\0").as_bytes()));
+        let pid = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|at| at.file_name().to_str()?.parse().ok()).find(runs).expect("the server");
+        // SAFETY: the server that this test has started.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    }
+
+    /// **An X server that ends takes its windows out of the room**, with all the room had of them, and the
+    /// next application finds another, which has the clipboard too.
+    #[test]
+    fn an_x_server_that_has_ended_is_followed_by_another() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        const TEXT: &str = "text/plain;charset=utf-8";
+        let mut room = Turned::new();
+        let wm = |state: &Spatiand| state.xwm.as_ref().map(|wm| wm.id());
+        let focus = |state: &Spatiand| state.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
+        let first = start(&mut room.runtime.state).expect("a server");
+        room.until("the X server is ready", |state| state.xwm.is_some());
+        let program = a_program(first);
+        room.until("its window is here and has the keyboard", |state| {
+            state.space.elements().any(|window| state.layout.id_of(window).is_some()) && focus(state).is_some()
+        });
+        let id = room.runtime.state.layout.id_of(room.runtime.state.space.elements().next().unwrap()).unwrap();
+        // And it has copied something.
+        room.runtime.state.clipboard.copied_here(vec![TEXT.into()], true, None);
+        let was = wm(&room.runtime.state);
+        // It has been here for a while.
+        room.runtime.state.x_server.as_mut().unwrap().since -= LASTED;
+        ends(first);
+        room.until("its window has gone", |state| state.space.elements().next().is_none());
+        drop(program);
+        assert!(room.runtime.state.departed_windows.contains(&id), "closed as any other");
+        assert!(room.runtime.state.x11_pids.is_empty());
+        assert_eq!(room.runtime.state.clipboard.describe(), "nobody");
+        room.until("nor has it the keyboard", |state| focus(state).is_none());
+        // What is copied before the next one is there can be pasted there.
+        room.runtime.state.clipboard.copied_here(vec![TEXT.into()], false, None);
+        room.until("another is ready", |state| wm(state) != was);
+        let second = room.runtime.state.x11_display.expect("another");
+        assert_eq!(room.runtime.state.x_server.as_ref().map(|x| x.number), Some(second));
+        let program = a_program(second);
+        room.until("the next program's window", |state| state.space.elements().any(|window| state.layout.id_of(window).is_some()));
+        let clipboard = program.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+        assert_ne!(program.get_selection_owner(clipboard).unwrap().reply().unwrap().owner, x11rb::NONE, "the clipboard is offered there");
+        // And one that did not last is the last.
+        ends(second);
+        room.until("that has gone too", |state| state.space.elements().next().is_none() && state.x11_display.is_none());
+        assert!(room.runtime.state.x_server.is_none());
+    }
+
+    /// **One that ends before it is ready** is not named to anybody: nothing is behind that number.
+    #[test]
+    fn an_x_server_that_never_comes_is_not_named() {
+        use std::os::unix::fs::PermissionsExt;
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let place = std::env::temp_dir().join(format!("room-no-x-{}", std::process::id()));
+        std::fs::create_dir_all(&place).unwrap();
+        let program = place.join("Xwayland");
+        std::fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The search path is all of a program's, so this one's is another program's: this test, again.
+        let path = std::env::join_paths([place.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "xwayland::tests::with_an_x_server_that_ends_at_once"])
+            .env("PATH", path)
+            .output();
+        let _ = std::fs::remove_dir_all(&place);
+        let ran = ran.unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    #[ignore = "run by the one before it, with its own search path"]
+    fn with_an_x_server_that_ends_at_once() {
+        let mut room = Turned::new();
+        assert!(start(&mut room.runtime.state).is_some(), "it was found");
+        room.until("it is known to have failed", |state| state.x11_display.is_none() && state.x_server.is_none());
     }
 }

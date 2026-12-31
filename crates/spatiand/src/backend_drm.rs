@@ -314,7 +314,7 @@ pub fn run(
     // launched, so the first application already has a DISPLAY to find. `None` means there is
     // no X server, which is a session where such applications do not start -- and everything
     // else is untouched.
-    let x_display = crate::xwayland::start(&runtime.display_handle, &event_loop.handle());
+    let x_display = crate::xwayland::start(&mut runtime.state);
     // Now that both displays exist, tell the session's own services about them.
     //
     // Only the DRM backend does this, and the distinction matters: this is the session, so
@@ -338,6 +338,8 @@ pub fn run(
         let mut names = vec!["WAYLAND_DISPLAY", "XDG_SESSION_TYPE"];
         if display.is_some() {
             names.push("DISPLAY");
+            // Another X server's number, if this one ends, is told as this one's was.
+            runtime.state.x11_display_told = true;
         }
         names
     };
@@ -1531,7 +1533,7 @@ pub fn run(
                         let mut env: Vec<(String, String)> =
                             claim.as_ref().map(|(_, e)| e.clone()).unwrap_or_default();
                         // Where the X server is, for anything that cannot speak Wayland.
-                        env.extend(crate::xwayland::client_environment(x_display));
+                        env.extend(crate::xwayland::client_environment(runtime.state.x11_display));
                         // And that the virtual pad is the only controller there is. Steam
                         // hands its own environment to every game it starts, so this reaches
                         // a game launched through it too -- as long as Steam is also told to
@@ -1571,7 +1573,7 @@ pub fn run(
                         if crate::own::is_installed(&app) {
                             // Not one of Spatiand's own: started as any program is, with the X
                             // server named and the virtual pad as the only controller.
-                            env.extend(crate::xwayland::client_environment(x_display));
+                            env.extend(crate::xwayland::client_environment(runtime.state.x11_display));
                             env.extend(crate::controls::Controls::launch_environment());
                         }
                         match spatiand_platform::launch_named_in(Some(&app.name), &app.exec, &runtime.state.socket_name, &env, app.working_dir.as_deref()) {

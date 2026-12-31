@@ -148,6 +148,8 @@ mod wake;
 mod window;
 #[path = "../../spatiand/src/xr.rs"]
 mod xr;
+#[path = "../../spatiand/src/x_server.rs"]
+mod x_server;
 #[path = "../../spatiand/src/xwayland.rs"]
 mod xwayland;
 

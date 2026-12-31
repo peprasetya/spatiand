@@ -12,94 +12,30 @@
 //! unchanged. Override-redirect windows (X11's menus, dropdowns and tooltips) are drawn into
 //! the window they belong to; see [`crate::menus`].
 
-use std::time::{Duration, Instant};
-
 use smithay::wayland::selection::SelectionTarget;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
 use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
-use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
+use smithay::xwayland::{X11Surface, X11Wm, XwmHandler};
 
 use crate::state::Host;
-
-/// How long an X server has to have been there for another to be started when it ends: one that cannot
-/// live here is not started over and over.
-const LASTED: Duration = Duration::from_secs(10);
 
 /// The size an X11 window is told it has when it asks for nothing better.
 const DEFAULT_SIZE: (i32, i32) = (1280, 800);
 
-/// The host's X server, for as long as this is there: with it go its display's lock and socket,
-/// `/tmp/.X<n>-lock` and `/tmp/.X11-unix/X<n>`.
-///
-/// Its source is taken out of the event loop, which drops the lock, whose `Drop` removes both. That did
-/// not come by itself: the source's callback holds a handle of the loop, which holds the source, so
-/// neither was ever dropped, and every host that ended left its two files (as every room did:
-/// `spatiand`'s `xwayland::stop`). One that is killed still leaves them. The next X server to want that
-/// number finds that the process is gone and takes it, and a display on whose socket nobody listens is
-/// no desktop's to the portal ([`crate::displays`]).
-pub struct Running {
-    pub number: u32,
-    since: Instant,
-    source: smithay::reexports::calloop::RegistrationToken,
-    of: smithay::reexports::calloop::LoopHandle<'static, Host>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.of.remove(self.source);
-    }
-}
+/// The host's X server, for as long as this is there ([`crate::x_server`], the room's file too).
+pub type Running = crate::x_server::Running<Host>;
 
 /// Start an X server for the host's applications: it is there until what is returned is dropped.
-///
-/// Failure is said and survived: without it, X11-only applications do not start, which is where
-/// the host was before, and everything else carries on.
 pub fn start(
     display_handle: &smithay::reexports::wayland_server::DisplayHandle,
     loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Host>,
 ) -> Option<Running> {
-    let (xwayland, client) = match XWayland::spawn(
-        display_handle,
-        None,
-        std::iter::empty::<(String, String)>(),
-        true,
-        std::process::Stdio::null(),
-        std::process::Stdio::null(),
-        |_| (),
-    ) {
-        Ok(pair) => pair,
-        Err(e) => {
-            log::warn!("no X server ({e}); applications that only speak X11 will not start");
-            return None;
+    crate::x_server::start(display_handle, loop_handle, |host: &mut Host, wm| {
+        if wm.is_some() {
+            host.xwm = wm;
         }
-    };
-    // Known before the server is ready, which matters: an application launched in the first
-    // moments needs `DISPLAY` too.
-    let number = xwayland.display_number();
-    let handle = loop_handle.clone();
-    let inserted = loop_handle.insert_source(xwayland, move |event, _, host| match event {
-        XWaylandEvent::Ready {
-            x11_socket,
-            display_number,
-        } => match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
-            Ok(wm) => {
-                log::info!("X server ready on :{display_number}");
-                host.xwm = Some(wm);
-            }
-            Err(e) => log::warn!("could not manage the X server's windows: {e}"),
-        },
-        XWaylandEvent::Error => {
-            log::warn!("the X server failed to start; X11 applications will not run");
-        }
-    });
-    match inserted {
-        Ok(source) => Some(Running { number, since: Instant::now(), source, of: loop_handle.clone() }),
-        Err(e) => {
-            log::warn!("could not watch the X server: {e}");
-            None
-        }
-    }
+    })
 }
 
 impl XWaylandShellHandler for Host {
@@ -298,13 +234,7 @@ impl XwmHandler for Host {
         }
         self.x11_menus.clear();
         // (The window manager stays until the next is there: what was being pasted asks for it still.)
-        // Its number is given back before the next one takes one.
-        let lasted = self.x_server.take().is_some_and(|ended| ended.since.elapsed() >= LASTED);
-        if lasted {
-            self.x_server = start(&self.display_handle.clone(), &self.loop_handle.clone());
-        } else {
-            log::error!("it did not last {} s: no other is started, and applications that only speak X11 will not start", LASTED.as_secs());
-        }
+        self.x_server = crate::x_server::after(self.x_server.take(), || start(&self.display_handle, &self.loop_handle));
         self.x11_display = self.x_server.as_ref().map(|x| x.number);
     }
 
@@ -350,8 +280,10 @@ pub fn client_environment(display_number: Option<u32>) -> Vec<(String, String)> 
 mod tests {
     use super::*;
     use crate::input::played;
+    use crate::x_server::LASTED;
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
 
     /// The X server's answer to `QueryKeymap`: whether this key, as X counts them, is down.
     fn is_down(x: &mut UnixStream, key: u8) -> bool {

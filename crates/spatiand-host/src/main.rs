@@ -31,6 +31,9 @@ mod away;
 mod clipboard;
 mod closing;
 mod xwayland;
+/// The X server itself: the room's file.
+#[path = "../../spatiand/src/x_server.rs"]
+mod x_server;
 mod compose;
 mod control;
 mod displays;

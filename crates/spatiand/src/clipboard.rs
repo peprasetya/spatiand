@@ -370,6 +370,20 @@ impl Board {
         self.paste_from_a_host(mime_type, fd)
     }
 
+    /// **An X server has come**, the room's first or one after another that ended: it is told what is on
+    /// the clipboard already, as it is told of every copy from then on.
+    pub fn tell_new_x11(&self, xwm: Option<&mut smithay::xwayland::X11Wm>) {
+        match &self.owner {
+            Some(Owner::Here(forms)) => tell_x11(xwm, forms),
+            Some(Owner::Host(_) | Owner::Kept) => {
+                if let Some(held) = &self.held {
+                    tell_x11(xwm, &held.mime_types);
+                }
+            }
+            Some(Owner::HereX11(_)) | None => {}
+        }
+    }
+
     /// The part of a paste that a host has to answer, which is all of it when a host owns the
     /// clipboard, or text the session holds. Separated so it can be tested without a compositor to hand.
     fn paste_from_a_host(&mut self, mime_type: String, fd: OwnedFd) -> Option<Say> {

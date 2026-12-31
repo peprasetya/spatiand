@@ -89,6 +89,7 @@ mod volume_shown;
 mod waiting;
 mod wake;
 mod window;
+mod x_server;
 mod xr;
 mod xwayland;
 
@@ -254,8 +255,8 @@ fn main() {
         }
     }
 
-    // (Its X server's lock and socket with it: `crate::xwayland::stop`.)
-    crate::xwayland::stop(&event_loop.handle());
+    // (Its X server's lock and socket with it: `crate::x_server::Running`.)
+    crate::xwayland::stop(&mut runtime.state);
     log::info!("spatiand exited (socket was {socket})");
 }
 

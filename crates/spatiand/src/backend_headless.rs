@@ -49,7 +49,7 @@ pub fn run(
     crate::dmabuf::advertise(&mut runtime.state, &renderer);
     log::info!("headless: renderer on {node}, nothing will be drawn");
 
-    let x_display = crate::xwayland::start(&runtime.display_handle, &event_loop.handle());
+    let x_display = crate::xwayland::start(&mut runtime.state);
     log::info!(
         "headless: run a client with  WAYLAND_DISPLAY={}{}",
         runtime.state.socket_name,

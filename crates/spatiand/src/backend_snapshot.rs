@@ -906,7 +906,7 @@ pub fn run(
         // could only ever test half the applications on the machine -- and the half it could
         // not test is the half whose bugs were being fixed by reasoning. `SPATIAND_XWAYLAND=off`
         // still turns it off, which is how a Wayland-only run is asked for.
-        let x_display = crate::xwayland::start(&runtime.display_handle, &event_loop.handle());
+        let x_display = crate::xwayland::start(&mut runtime.state);
         let mut environment = crate::xwayland::client_environment(x_display);
         // The assistant, if that is what is photographed, is given the room's key, as the room
         // gives it (`crate::own::launch`).

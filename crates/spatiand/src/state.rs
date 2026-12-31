@@ -351,9 +351,14 @@ pub struct Spatiand {
     pub pip_head: Option<(glam::DQuat, spatiand_render::pip::View)>,
     /// When windows were last looked at for saying they are picture in picture.
     pub pip_looked: Option<std::time::Instant>,
-    /// The X server's display number, once it is up. The one thing that is read from it is
-    /// whether a window asked to be kept above the others.
+    /// The X server's display number, from when it is started: `DISPLAY` for what is launched. What
+    /// is read from that server directly is whether a window asked to be kept above the others.
     pub x11_display: Option<u32>,
+    /// Whether the session's services were told that number, and so are told when it changes
+    /// ([`Spatiand::x11_display_is`]).
+    pub x11_display_told: bool,
+    /// And the X server itself, for as long as it is wanted.
+    pub x_server: Option<crate::xwayland::Running>,
 }
 
 impl Spatiand {
@@ -534,6 +539,8 @@ impl Spatiand {
             pip_head: None,
             pip_looked: None,
             x11_display: None,
+            x11_display_told: false,
+            x_server: None,
         }
     }
 
