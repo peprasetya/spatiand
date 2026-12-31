@@ -43,7 +43,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use spatiand_stream::{Eyes, Layer};
+use spatiand_stream::{Eyes, HostMessage, Layer};
 
 use crate::state::{surface_of, Host, Tracked};
 
@@ -79,6 +79,19 @@ pub fn presented(host: &Host, tracked: &Tracked) -> (Eyes, Layer) {
 /// Whether the pointer over this window is drawn by its application.
 pub fn draws_the_pointer(host: &Host, tracked: &Tracked) -> bool {
     host.cursor_drawn.iter().any(|who| who.has(tracked))
+}
+
+/// What a session is to be told of this window as it hears of it: what its application has said of its windows before.
+pub fn said_before(host: &Host, tracked: &Tracked) -> Vec<HostMessage> {
+    let mut said = Vec::new();
+    let layer = presented(host, tracked).1;
+    if layer != Layer::Window {
+        said.push(HostMessage::Layer { window: tracked.id, layer });
+    }
+    if draws_the_pointer(host, tracked) {
+        said.push(HostMessage::CursorDrawn { window: tracked.id, drawn: true });
+    }
+    said
 }
 
 /// A connected pair, both ends close-on-exec: `(ours, theirs)`.
@@ -364,6 +377,24 @@ mod tests {
         drop(second);
         event_loop.dispatch(Some(std::time::Duration::ZERO), &mut host).expect("a turn");
         assert!(host.presentation.is_empty() && host.app_controls.is_empty());
+    }
+
+    /// A viewer that draws its own pointer has it over its second window as well: the room drew another beside it there.
+    #[test]
+    fn a_window_that_opens_later_is_told_with_all_its_application_has_said() {
+        let mut played = crate::input::played::a_host();
+        let mut client = played.client();
+        let _first = played.window(&mut client);
+        say_cursor(&mut played.host, "viewer", Who::App("viewer".into()), true);
+        say_layer(&mut played.host, "viewer", Who::App("viewer".into()), Layer::Projection);
+        let (second, _second) = played.window(&mut client);
+        let (other, _other) = played.window(&mut client);
+        for tracked in &mut played.host.windows {
+            tracked.app = if tracked.id == other { "another" } else { "viewer" }.into();
+        }
+        let said = |id| said_before(&played.host, played.host.windows.iter().find(|tracked| tracked.id == id).expect("the window"));
+        assert_eq!(said(second), [HostMessage::Layer { window: second, layer: Layer::Projection }, HostMessage::CursorDrawn { window: second, drawn: true }]);
+        assert_eq!(said(other), []);
     }
 
     #[test]

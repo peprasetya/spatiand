@@ -1342,9 +1342,8 @@ fn run_host(
                 if let Some(tracked) = host.windows.iter().find(|t| t.id == *id) {
                     net.send(ToSession::Control(HostMessage::Opened(info(tracked))));
                     // A window that opens after its application said what it is.
-                    let layer = presented(&host, id.0).1;
-                    if layer != spatiand_stream::Layer::Window {
-                        net.send(ToSession::Control(HostMessage::Layer { window: *id, layer }));
+                    for said in appcontrol::said_before(&host, tracked) {
+                        net.send(ToSession::Control(said));
                     }
                 }
             }
@@ -2204,18 +2203,8 @@ fn greet(
         }
         // And what it is in the room, if it is anything other than a window: a session that
         // arrives while a viewer is already the world has to be told, or it sees a window.
-        let layer = presented(host, tracked.id.0).1;
-        if layer != spatiand_stream::Layer::Window {
-            net.send(ToSession::Control(HostMessage::Layer {
-                window: tracked.id,
-                layer,
-            }));
-        }
-        if appcontrol::draws_the_pointer(host, tracked) {
-            net.send(ToSession::Control(HostMessage::CursorDrawn {
-                window: tracked.id,
-                drawn: true,
-            }));
+        for said in appcontrol::said_before(host, tracked) {
+            net.send(ToSession::Control(said));
         }
     }
     for stream in streams.values_mut() {
