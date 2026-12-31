@@ -166,22 +166,22 @@ pub struct Host {
     /// A read-only descriptor onto the head-pose ring, handed to each application that takes
     /// the view. The ring itself lives on the network thread, which writes it. See `pose`.
     pub pose_fd: Option<std::os::fd::OwnedFd>,
-    /// What each application that takes the view has said it is: its eye layout and layer, by
-    /// catalogue id. See `appcontrol`.
-    pub presentation: HashMap<String, (spatiand_stream::Eyes, spatiand_stream::Layer)>,
-    /// Applications whose presentation changed since the main loop last looked, so it can
+    /// What each application that takes the view, or a surface of one, has said it is: its eye
+    /// layout and layer. See `appcontrol`.
+    pub presentation: HashMap<crate::appcontrol::Who, (spatiand_stream::Eyes, spatiand_stream::Layer)>,
+    /// Those whose presentation changed since the main loop last looked, so it can
     /// re-announce their streams and tell the session.
-    pub presentation_changed: Vec<String>,
+    pub presentation_changed: Vec<crate::appcontrol::Who>,
     /// Pose channels asked for over `spatiand_xr_v1`, to be told the session's render size. See `xr`.
     pub xr_channels: Vec<crate::xr::Channel>,
-    /// The viewport each application's latest picture was drawn for (`set_frame_pose`), by catalogue
-    /// id, so the stream can say which head it was drawn for.
-    pub frame_viewports: HashMap<String, u32>,
-    /// Applications that draw the pointer over their windows themselves, by catalogue id.
+    /// The viewport each surface's latest picture was drawn for (`set_frame_pose`), so the stream
+    /// can say which head it was drawn for.
+    pub frame_viewports: HashMap<WlSurface, u32>,
+    /// Those that draw the pointer over their windows themselves.
     /// Kept apart from `presentation` because changing it must not restart a stream.
-    pub cursor_drawn: std::collections::HashSet<String>,
-    /// Applications whose `cursor_drawn` changed since the main loop last looked.
-    pub cursor_changed: Vec<String>,
+    pub cursor_drawn: std::collections::HashSet<crate::appcontrol::Who>,
+    /// Those whose `cursor_drawn` changed since the main loop last looked.
+    pub cursor_changed: Vec<crate::appcontrol::Who>,
     /// Our end of each view-taking application's control socket, for saying things to it, and
     /// the render size it was last told. See `appcontrol`.
     pub app_controls: HashMap<String, (std::os::fd::OwnedFd, Option<(u32, u32)>)>,

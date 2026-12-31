@@ -30,7 +30,8 @@
 //! shape is stretched to fit them.
 //!
 //! One message per datagram (it is a `SOCK_SEQPACKET`), no framing to get wrong. Whatever is
-//! said applies to every window the application has, which for a viewer is its one window. The
+//! said applies to every window the application has, which for a viewer is its one window; what is
+//! said through `spatiand_xr_v1` applies to the surface it is said of and no other ([`Who`]). The
 //! host passes it on as the stream's eye layout and a [`HostMessage::Layer`], and the session
 //! claims it through `spatiand_xr_v1` on its own side — so what the application asked for is
 //! judged by exactly the rules a local application's request would be.
@@ -41,9 +42,44 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use spatiand_stream::{Eyes, Layer};
 
-use crate::state::Host;
+use crate::state::{surface_of, Host, Tracked};
+
+/// **Of what a thing is said**: of every window an application has, down its socket, where it cannot
+/// name one; or of one surface, by `spatiand_xr_v1`, as in the room.
+///
+/// Not of all the application's windows there too: a game that draws the two eyes through the OpenXR
+/// runtime has a window of its own beside that picture, and the launcher it was started from has
+/// others, all of one catalogue entry. Said of each, the first of them was the room, its flat picture
+/// cut in two for the eyes, and the game's was refused, since there is one room to be.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Who {
+    App(String),
+    Surface(WlSurface),
+}
+
+impl Who {
+    /// Whether this window is one of those it was said of.
+    pub fn has(&self, tracked: &Tracked) -> bool {
+        match self {
+            Who::App(app) => *app == tracked.app,
+            Who::Surface(surface) => surface_of(&tracked.window).as_ref() == Some(surface),
+        }
+    }
+}
+
+/// What this window has been said to be: its eye layout and its layer.
+pub fn presented(host: &Host, tracked: &Tracked) -> (Eyes, Layer) {
+    let of_it = surface_of(&tracked.window).and_then(|surface| host.presentation.get(&Who::Surface(surface)));
+    of_it.or_else(|| host.presentation.get(&Who::App(tracked.app.clone()))).copied().unwrap_or_default()
+}
+
+/// Whether the pointer over this window is drawn by its application.
+pub fn draws_the_pointer(host: &Host, tracked: &Tracked) -> bool {
+    host.cursor_drawn.iter().any(|who| who.has(tracked))
+}
 
 /// A connected pair, both ends close-on-exec: `(ours, theirs)`.
 pub fn pair() -> std::io::Result<(OwnedFd, OwnedFd)> {
@@ -92,36 +128,46 @@ fn parse(message: &str) -> Option<Said> {
     }
 }
 
-/// An application said, over `spatiand_xr_v1`, how its eyes are packed.
-pub fn say_eyes(host: &mut Host, app: &str, eyes: Eyes) {
-    let now = host.presentation.entry(app.to_string()).or_default();
+/// `app` said, of `who`, how the eyes are packed.
+pub fn say_eyes(host: &mut Host, app: &str, who: Who, eyes: Eyes) {
+    let now = host.presentation.entry(who.clone()).or_default();
     if now.0 != eyes {
         now.0 = eyes;
         log::info!("{app} says set_eye_layout {eyes:?}");
-        host.presentation_changed.push(app.to_string());
+        host.presentation_changed.push(who);
     }
 }
 
 /// ...and what it is in the room.
-pub fn say_layer(host: &mut Host, app: &str, layer: Layer) {
-    let now = host.presentation.entry(app.to_string()).or_default();
+pub fn say_layer(host: &mut Host, app: &str, who: Who, layer: Layer) {
+    let now = host.presentation.entry(who.clone()).or_default();
     if now.1 != layer {
         now.1 = layer;
         log::info!("{app} says set_layer {layer:?}");
-        host.presentation_changed.push(app.to_string());
+        host.presentation_changed.push(who);
     }
 }
 
 /// ...whether it draws the pointer itself where the pointer is over it.
-pub fn say_cursor(host: &mut Host, app: &str, drawn: bool) {
+pub fn say_cursor(host: &mut Host, app: &str, who: Who, drawn: bool) {
     let changed = if drawn {
-        host.cursor_drawn.insert(app.to_string())
+        host.cursor_drawn.insert(who.clone())
     } else {
-        host.cursor_drawn.remove(app)
+        host.cursor_drawn.remove(&who)
     };
     if changed {
         log::info!("{app} says set_cursor_drawn {}", drawn as u32);
-        host.cursor_changed.push(app.to_string());
+        host.cursor_changed.push(who);
+    }
+}
+
+/// Whoever said it has gone, and whatever it claimed is given back.
+pub fn give_back(host: &mut Host, who: &Who) {
+    if host.presentation.remove(who).is_some() {
+        host.presentation_changed.push(who.clone());
+    }
+    if host.cursor_drawn.remove(who) {
+        host.cursor_changed.push(who.clone());
     }
 }
 
@@ -157,12 +203,7 @@ pub fn watch(host: &mut Host, app: String, ours: OwnedFd) {
             let reset = n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock;
             if n == 0 || reset {
                 log::info!("{app} closed its control socket; whatever it claimed is given back");
-                if host.presentation.remove(&app).is_some() {
-                    host.presentation_changed.push(app.clone());
-                }
-                if host.cursor_drawn.remove(&app) {
-                    host.cursor_changed.push(app.clone());
-                }
+                give_back(host, &Who::App(app.clone()));
                 host.app_controls.remove(&app);
                 return Ok(PostAction::Remove);
             }
@@ -171,20 +212,9 @@ pub fn watch(host: &mut Host, app: String, ours: OwnedFd) {
             }
             let message = String::from_utf8_lossy(&buffer[..n as usize]);
             match parse(&message) {
-                Some(Said::CursorDrawn(drawn)) => say_cursor(host, &app, drawn),
-                Some(said) => {
-                    let now = host.presentation.entry(app.clone()).or_default();
-                    let before = *now;
-                    match said {
-                        Said::Eyes(eyes) => now.0 = eyes,
-                        Said::Layer(layer) => now.1 = layer,
-                        Said::CursorDrawn(_) => unreachable!("handled above"),
-                    }
-                    if *now != before {
-                        log::info!("{app} says {}", message.trim());
-                        host.presentation_changed.push(app.clone());
-                    }
-                }
+                Some(Said::CursorDrawn(drawn)) => say_cursor(host, &app, Who::App(app.clone()), drawn),
+                Some(Said::Eyes(eyes)) => say_eyes(host, &app, Who::App(app.clone()), eyes),
+                Some(Said::Layer(layer)) => say_layer(host, &app, Who::App(app.clone()), layer),
                 None => log::warn!("{app} said something this host does not know: {:?}", message.trim()),
             }
         }

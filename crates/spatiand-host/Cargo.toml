@@ -57,3 +57,7 @@ features = [
 
 [dev-dependencies]
 spatiand-pipewire = { path = "../spatiand-pipewire", features = ["made-up"] }
+# A client of the host's compositor, in this process, for what a window's application is told (`input::played`).
+spatiand-proto = { path = "../spatiand-proto", features = ["client"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }

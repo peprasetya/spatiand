@@ -1422,10 +1422,10 @@ fn run_host(
         // exactly that -- and the session is told what each window now is in the room. The
         // viewer resizes itself at the same moment, so the restart costs nothing that the
         // resize was not going to cost anyway.
-        for app in std::mem::take(&mut host.presentation_changed) {
-            let (eyes, layer) = host.presentation.get(&app).copied().unwrap_or_default();
-            log::info!("{app} is now {layer:?}, eyes {eyes:?}");
-            for tracked in host.windows.iter().filter(|t| t.app == app) {
+        for who in std::mem::take(&mut host.presentation_changed) {
+            for tracked in host.windows.iter().filter(|t| who.has(t)) {
+                let (eyes, layer) = appcontrol::presented(&host, tracked);
+                log::info!("window {} of {} is now {layer:?}, eyes {eyes:?}", tracked.id.0, tracked.app);
                 streams.remove(&tracked.id.0);
                 if let (Some(net), true) = (&net, attached) {
                     net.send(ToSession::Control(HostMessage::Layer {
@@ -1437,9 +1437,9 @@ fn run_host(
         }
 
         // --- who draws the pointer over whose windows ---
-        for app in std::mem::take(&mut host.cursor_changed) {
-            let drawn = host.cursor_drawn.contains(&app);
-            for tracked in host.windows.iter().filter(|t| t.app == app) {
+        for who in std::mem::take(&mut host.cursor_changed) {
+            for tracked in host.windows.iter().filter(|t| who.has(t)) {
+                let drawn = appcontrol::draws_the_pointer(&host, tracked);
                 if let (Some(net), true) = (&net, attached) {
                     net.send(ToSession::Control(HostMessage::CursorDrawn {
                         window: tracked.id,
@@ -1596,7 +1596,7 @@ fn run_host(
                                     .windows
                                     .iter()
                                     .find(|t| t.id.0 == id)
-                                    .and_then(|t| host.frame_viewports.get(&t.app))
+                                    .and_then(|t| host.frame_viewports.get(&state::surface_of(&t.window)?))
                                     .copied()
                                     .unwrap_or(0);
                                 net.send(ToSession::Video {
@@ -2140,19 +2140,12 @@ fn these_are_trusted(paired: &pair::Paired, gate: &Gate, net: Option<&Net>, mind
     }
 }
 
-/// Everything a session is told when it is let in.
-/// What a window's application has said it is: its eye layout and its layer.
-///
-/// By application rather than by window, because that is who says it; a viewer has one window
-/// and says it of that one.
+/// What a window has been said to be: its eye layout and its layer.
 fn presented(host: &state::Host, window: u32) -> (spatiand_stream::Eyes, spatiand_stream::Layer) {
-    host.windows
-        .iter()
-        .find(|t| t.id.0 == window)
-        .and_then(|t| host.presentation.get(&t.app).copied())
-        .unwrap_or_default()
+    host.windows.iter().find(|t| t.id.0 == window).map(|t| appcontrol::presented(host, t)).unwrap_or_default()
 }
 
+/// Everything a session is told when it is let in.
 fn greet(
     net: &Net,
     host: &state::Host,
@@ -2198,7 +2191,7 @@ fn greet(
                 layer,
             }));
         }
-        if host.cursor_drawn.contains(&tracked.app) {
+        if appcontrol::draws_the_pointer(host, tracked) {
             net.send(ToSession::Control(HostMessage::CursorDrawn {
                 window: tracked.id,
                 drawn: true,

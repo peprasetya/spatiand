@@ -4958,6 +4958,8 @@ dependencies = [
  "spatipal-host",
  "tokio",
  "toml",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

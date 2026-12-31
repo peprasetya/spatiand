@@ -500,3 +500,146 @@ fn focus_keyboard(
     }
     keyboard.set_focus(host, Some(wanted), SERIAL_COUNTER.next_serial());
 }
+
+/// A client of this host's own compositor, in the test's own thread: what a window's application is told.
+#[cfg(test)]
+pub(crate) mod played {
+    use super::*;
+    use crate::state::ClientState;
+    use smithay::reexports::calloop::EventLoop;
+    use smithay::reexports::wayland_server::Display;
+    use spatiand_proto::client::{spatiand_xr_surface_v1, spatiand_xr_v1};
+    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface};
+    use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+    /// A host with nothing to draw with and nobody attached, and nothing run but what a test asks of it.
+    pub struct Played {
+        _event_loop: EventLoop<'static, Host>,
+        display: Display<Host>,
+        pub host: Host,
+    }
+
+    pub fn a_host() -> Played {
+        let event_loop = EventLoop::<'static, Host>::try_new().expect("an event loop");
+        let mut display = Display::<Host>::new().expect("a display");
+        let host = Host::new(&mut display, &event_loop.handle());
+        Played { _event_loop: event_loop, display, host }
+    }
+
+    #[derive(Default)]
+    struct Seen {
+        globals: Vec<(u32, String, u32)>,
+    }
+
+    pub struct Client {
+        connection: Connection,
+        queue: EventQueue<Seen>,
+        registry: wl_registry::WlRegistry,
+        seen: Seen,
+    }
+
+    impl Played {
+        pub fn client(&mut self) -> Client {
+            let (server, client) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+            self.display.handle().insert_client(server, std::sync::Arc::new(ClientState::default())).expect("the client");
+            let connection = Connection::from_socket(client).expect("a connection");
+            let queue = connection.new_event_queue();
+            let registry = connection.display().get_registry(&queue.handle(), ());
+            let mut client = Client { connection, queue, registry, seen: Seen::default() };
+            self.turn(&mut client);
+            client
+        }
+
+        /// What each side has to say, said and answered, a few times over.
+        pub fn turn(&mut self, client: &mut Client) {
+            for _ in 0..4 {
+                client.connection.flush().expect("the client's requests sent");
+                self.display.dispatch_clients(&mut self.host).expect("the host's dispatch");
+                self.display.flush_clients().expect("the host's events sent");
+                if let Some(guard) = client.queue.prepare_read() {
+                    let _ = guard.read();
+                }
+                client.queue.dispatch_pending(&mut client.seen).expect("the client's dispatch");
+            }
+        }
+
+        /// The client has gone, whether it said so or not.
+        pub fn hangs_up(&mut self, client: Client) {
+            drop(client);
+            for _ in 0..4 {
+                self.display.dispatch_clients(&mut self.host).expect("the host's dispatch");
+            }
+        }
+
+        /// A window of the client's, with a picture of 64 by 64 in it.
+        pub fn window(&mut self, client: &mut Client) -> (WindowId, Shown) {
+            let qh = client.queue.handle();
+            let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor", 4);
+            let wm: xdg_wm_base::XdgWmBase = client.bind("xdg_wm_base", 3);
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let toplevel = xdg.get_toplevel(&qh, ());
+            surface.commit();
+            self.turn(client);
+            let shm: wl_shm::WlShm = client.bind("wl_shm", 1);
+            // SAFETY: a new descriptor, owned from here.
+            let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"played".as_ptr(), libc::MFD_CLOEXEC)) });
+            file.set_len(64 * 64 * 4).expect("the picture's memory");
+            let pool = shm.create_pool(file.as_fd(), 64 * 64 * 4, &qh, ());
+            let buffer = pool.create_buffer(0, 64, 64, 64 * 4, wl_shm::Format::Xrgb8888, &qh, ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.commit();
+            self.turn(client);
+            (self.host.windows.last().expect("the host's window").id, Shown { surface, _xdg: xdg, _toplevel: toplevel })
+        }
+    }
+
+    pub struct Shown {
+        pub surface: wl_surface::WlSurface,
+        _xdg: xdg_surface::XdgSurface,
+        _toplevel: xdg_toplevel::XdgToplevel,
+    }
+
+    impl Client {
+        fn bind<I: Proxy + 'static>(&self, interface: &str, most: u32) -> I
+        where
+            Seen: Dispatch<I, ()>,
+        {
+            let (name, _, version) = self.seen.globals.iter().find(|(_, i, _)| i == interface).cloned().expect("the global");
+            self.registry.bind::<I, (), Seen>(name, version.min(most), &self.queue.handle(), ())
+        }
+
+        pub fn xr(&self, shown: &Shown) -> spatiand_xr_surface_v1::SpatiandXrSurfaceV1 {
+            let xr: spatiand_xr_v1::SpatiandXrV1 = self.bind("spatiand_xr_v1", 5);
+            xr.get_xr_surface(&shown.surface, &self.queue.handle(), ())
+        }
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, ()> for Seen {
+        fn event(seen: &mut Self, _: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let wl_registry::Event::Global { name, interface, version } = event {
+                seen.globals.push((name, interface, version));
+            }
+        }
+    }
+
+    impl Dispatch<xdg_surface::XdgSurface, ()> for Seen {
+        fn event(_: &mut Self, xdg: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                xdg.ack_configure(serial);
+            }
+        }
+    }
+
+    delegate_noop!(Seen: ignore wl_compositor::WlCompositor);
+    delegate_noop!(Seen: ignore wl_surface::WlSurface);
+    delegate_noop!(Seen: ignore wl_shm::WlShm);
+    delegate_noop!(Seen: ignore wl_shm_pool::WlShmPool);
+    delegate_noop!(Seen: ignore wl_buffer::WlBuffer);
+    delegate_noop!(Seen: ignore xdg_wm_base::XdgWmBase);
+    delegate_noop!(Seen: ignore xdg_toplevel::XdgToplevel);
+    delegate_noop!(Seen: ignore spatiand_xr_v1::SpatiandXrV1);
+    delegate_noop!(Seen: ignore spatiand_xr_surface_v1::SpatiandXrSurfaceV1);
+}
