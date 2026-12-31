@@ -77,7 +77,7 @@ final class Model {
 
     /// Whether the owner has asked to be connected, so a link that drops is brought back and one
     /// the owner ended is not.
-    private var wantConnection = false
+    private(set) var wantConnection = false
     private var retry: Timer?
 
     func connect(_ host: PairedHost) {

@@ -469,7 +469,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(menu, "Computers", enabled: false)
         if Hosts.all.isEmpty { add(menu, "   None paired yet", enabled: false) }
         for host in Hosts.all {
-            let isCurrent = model.host == host
+            // (Not one that was disconnected, by hand or for the glasses: it is kept, and was said to be connecting
+            // for ever, with no way to connect to it again.)
+            let isCurrent = model.host == host && (model.wantConnection || model.takenOver)
             let state = isCurrent ? (model.connected ? "  \u{2014} connected" : model.takenOver ? "  \u{2014} in use on another device" : "  \u{2014} connecting\u{2026}") : ""
             let entry = NSMenuItem(title: "   " + host.name + state, action: nil, keyEquivalent: "")
             let sub = NSMenu()
