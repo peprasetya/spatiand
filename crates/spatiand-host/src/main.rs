@@ -33,6 +33,7 @@ mod xwayland;
 mod compose;
 mod control;
 mod displays;
+mod ended;
 mod encode;
 mod folders;
 mod input;
@@ -724,6 +725,7 @@ fn run_host(
         .as_ref()
         .map(std::fs::File::create)
         .transpose()?;
+    let mut ending = ended::Ending::new();
     let mut encode_ms: Vec<f32> = Vec::new();
     let mut compose_ms: Vec<f32> = Vec::new();
     let mut sent_bytes: u64 = 0;
@@ -1056,6 +1058,7 @@ fn run_host(
                 if host.starting.get(&app).is_some_and(|(started, _)| *started == pid) {
                     host.starting.remove(&app);
                 }
+                ending.one_has(&host.started, &app);
             } else if failed_to_open {
                 portal::log_for_a_caller(&format!("what opened a link here for a program that is no application of this host's (pid {pid}) ended with {how}"));
             }
@@ -1321,6 +1324,13 @@ fn run_host(
             }
             for id in &departed {
                 net.send(ToSession::Control(HostMessage::Closed { window: *id }));
+            }
+        }
+        // The last of its programs, and its windows said to be closed: what the session kept for it is over.
+        for app in ending.have(&host.started, &host.keys, |app| host.windows.iter().any(|window| window.app == app)) {
+            log_sparingly!(info, "{app} has ended: nothing of it runs here");
+            if let (Some(net), true) = (&net, attached) {
+                net.send(ToSession::Control(HostMessage::Exited { app, status: None }));
             }
         }
         for id in departed {

@@ -18,8 +18,9 @@
 //! bring that back, in both ears at its full volume: it stays muted, and what was turned down stays turned down, for
 //! as long as that sound goes on. (The owner, 2026-12-28.) It has no end but the sound's own: the next that comes
 //! under its name is another. Nor does it outlast a window: one that the name gets has a setting of its own.
-//! (A host's application has one for as long as the link lasts, and no host says that an application has ended
-//! ([`spatiand_stream::control::HostMessage::Exited`]): started again there, it is quiet until a window of it opens.)
+//! (A host's application has one sound for as long as the link lasts. That the application has ended there the host says
+//! ([`spatiand_stream::control::HostMessage::Exited`], [`ended`]): started again, it is another. From a host that does
+//! not say it, it is quiet until a window of it opens.)
 //!
 //! **An application of the Mac's is taken off the Mac's own speakers only while the room has its sound**, and that is
 //! while it has a window on show here -- and for as long as it goes on after that, if it was muted or turned down
@@ -37,6 +38,8 @@ struct Room {
     /// How loud a window was as it closed, by its sink, for those that were muted (0) or turned down: until each
     /// sound that was there has looked, which one that pauses does when it goes on. No sink is numbered again.
     left: HashMap<String, f32>,
+    /// How many times what sounds under a name has ended, for those that ended while their sound went on ([`ended`]).
+    ended: HashMap<String, u64>,
     /// How often it has been round its windows.
     rounds: u64,
     kept: handed::Kept,
@@ -84,6 +87,12 @@ pub fn closes(sink: &str, muted: bool, gain: f32) {
     }
 }
 
+/// **The application whose sound comes under this name has ended**, a host's, whose sound goes on: with the next one that
+/// is started there, which nobody has muted. Its window may be on show here for a moment still, and until then it counts.
+pub fn ended(name: &str) {
+    *room().ended.entry(name.to_string()).or_default() += 1;
+}
+
 /// The room has been round its windows, those among them that have opened since the last time, and has said which
 /// have a sink; or it has none to go round, as with no glasses. This is not for where it sets out: a round that is
 /// left half way, as for glasses that have just come, has not seen them all.
@@ -129,6 +138,8 @@ struct Name {
     at: Option<String>,
     /// How loud that was as it closed, where it was muted or turned down.
     left: Option<f32>,
+    /// How many times what sounds here had ended when it was at that window ([`ended`]).
+    ended: u64,
     /// How much of the sound has come with no window for it, in frames.
     without: usize,
 }
@@ -150,13 +161,21 @@ impl Name {
     /// Where the next so many frames of it are heard.
     fn place(&mut self, frames: usize) -> Place {
         let room = room();
+        let ended = room.ended.get(&self.name).copied().unwrap_or(0);
         if let Some(sink) = room.sink_of(&self.name) {
+            if self.at.as_ref() != Some(sink) {
+                self.ended = ended;
+            }
             (self.since, self.had_one, self.without) = (None, true, 0);
             (self.at, self.left) = (Some(sink.clone()), None);
             return Place::At(sink.clone());
         }
         if let Some(sink) = self.at.take() {
             self.left = room.left.get(&sink).copied();
+        }
+        if self.ended != ended {
+            // (The last of it may still be on its way, as when a window has closed.)
+            (self.ended, self.left, self.without) = (ended, None, 0);
         }
         // When the name came the room may have been on its way round, and past the window: that one is not enough.
         if self.since.is_some_and(|since| room.rounds < since + 2) {
@@ -797,6 +816,42 @@ pub mod tests {
                 until("nothing of it waits", || next.is_handed_on());
                 assert_eq!(heard(), (LOUD, 480), "{what}, the next");
             }
+        }
+    }
+
+    #[test]
+    fn an_application_of_a_hosts_that_has_ended_is_heard_when_it_is_started_again() {
+        // Its sound goes on for as long as the link does. The host may say that it has ended before the room has seen its
+        // window go.
+        const NAME: &str = "remote.host.player";
+        for before in [true, false] {
+            let mut windows = Windows::none();
+            let sound = Sound::new(Player::local());
+            let shows = |windows: &mut Windows, slot| {
+                windows.opens(NAME, slot, 1.0);
+                windows.engine.set_muted(slot, true);
+                windows.goes_round();
+                sound.feed(NAME, &PIECE, 2);
+                heard();
+            };
+            shows(&mut windows, 1);
+            if before {
+                ended(NAME);
+                sound.feed(NAME, &PIECE, 2);
+                assert_eq!(heard().0, 0.0, "it is muted while its window is there");
+            }
+            windows.closes(NAME);
+            windows.goes_round();
+            if !before {
+                assert_eq!(goes_on(&sound, NAME), (0.0, 0), "it goes on there with no window");
+                ended(NAME);
+            }
+            assert_eq!(goes_on(&sound, NAME), (LOUD, 480), "started again, it is quiet: {before}");
+            // The next one's window is its own: muted as that closes, it stays so.
+            shows(&mut windows, 2);
+            windows.closes(NAME);
+            windows.goes_round();
+            assert_eq!(goes_on(&sound, NAME), (0.0, 0));
         }
     }
 

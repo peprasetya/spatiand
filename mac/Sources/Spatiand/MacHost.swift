@@ -250,6 +250,14 @@ final class MacHost {
                 self.followCurtain()
             },
             centre.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.screensWoke(after: 1) },
+            // The last of an application has ended: the session is told, as by a Linux host, and what it kept
+            // for it (its sound muted as its window closed) is over.
+            centre.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self, self.attached, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let bundle = app.bundleIdentifier,
+                      !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).contains(where: { !$0.isTerminated && $0 != app }) else { return }
+                self.link?.say(["Exited": ["app": bundle]])
+            },
         ]
         Curtain.shared.onHand = { [weak self] what in
             guard let self else { return }

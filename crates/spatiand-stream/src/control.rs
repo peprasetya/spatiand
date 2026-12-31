@@ -248,7 +248,9 @@ pub enum HostMessage {
     /// true: a microphone in someone's room should not be open because a program on another
     /// machine happens to be running. See the host's `route` and `microphone`.
     Microphone { wanted: bool },
-    /// The application exited by itself.
+    /// The application has ended, the last of its programs, by itself or not: what a session kept for it is over, such as
+    /// that its sound was muted as its window closed. It may be started again. (`status`: how, where that is known. No
+    /// host said any of this before 2027, and a session from before passes it over.)
     Exited { app: String, status: Option<i32> },
     /// A game asked the pad to rumble. Two motor strengths, as a force-feedback effect gives
     /// them; the headset end decides what its own hardware does with them.

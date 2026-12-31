@@ -651,6 +651,11 @@ async fn serve(
                                     presented.remove(&window.0);
                                     parts.remove(&window.0);
                                 }
+                                // What was done to the sound of its windows went with it.
+                                HostMessage::Exited { app, .. } => {
+                                    log::info!("remote {}: {} has ended", config.host, in_a_line(&app, 100));
+                                    crate::heard::ended(&super::app_id(&config.host, &app));
+                                }
                                 HostMessage::Layer { window, layer } => {
                                     let before = presented.get(&window.0).copied().unwrap_or_default();
                                     let after = (before.0, layer);

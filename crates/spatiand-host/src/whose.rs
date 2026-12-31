@@ -143,7 +143,7 @@ impl Started {
 pub struct Process {
     pub pid: i32,
     /// When it began, as [`parent_and_began`] has it. No two that had the same number began together.
-    began: Option<u64>,
+    pub began: Option<u64>,
     key: Option<Key>,
     /// It was told that its links open on this computer (`SPATIAND_LINKS=here`).
     pub keeps: bool,
