@@ -236,4 +236,20 @@ mod tests {
         let _starts_so = played.asked_for(&mut client, |starts_so| starts_so.set_fullscreen(None));
         assert_eq!(client.told(), [(1280, 800, vec![Told::Fullscreen])]);
     }
+
+    /// **The screen is as large as the largest window**, an application's menus being kept on it, and small again after.
+    #[test]
+    fn the_screen_holds_every_window() {
+        let mut played = crate::input::played::a_host();
+        let mut client = played.client();
+        let (_, window) = played.window(&mut client);
+        let mut screen = |width, height| {
+            played.drawn(&mut client, &window, width, height);
+            played.host.fit_screen_to_windows();
+            played.host.output.current_mode().expect("a mode").size
+        };
+        assert_eq!(screen(64, 64), DEFAULT_WINDOW_SIZE.into());
+        assert_eq!(screen(1900, 1100), (2048, 1280).into());
+        assert_eq!(screen(640, 480), DEFAULT_WINDOW_SIZE.into());
+    }
 }

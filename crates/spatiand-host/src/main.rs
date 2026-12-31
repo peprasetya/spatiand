@@ -1380,7 +1380,7 @@ fn run_host(
         }
 
         // X11's pointer cannot leave its screen, so the screen has to be big enough.
-        host.fit_screen_to_x11();
+        host.fit_screen_to_windows();
 
         // --- let the windows draw ---
         let watching = attached || options.run.is_some();

@@ -427,7 +427,7 @@ impl Host {
             .find(|t| surface_of(&t.window).as_ref() == Some(surface))
     }
 
-    /// Keep the screen X11 sees at least as big as the biggest X11 window.
+    /// Keep the screen that applications see at least as big as the biggest window.
     ///
     /// X11's pointer lives on a screen and cannot leave it. XWayland takes its screen from the
     /// output it is shown, which starts at one window's worth — so Firestorm's 1421x954 login
@@ -435,12 +435,15 @@ impl Host {
     /// boundary: the picture was whole, the pointer could not reach the bottom of it. Grown in
     /// steps rather than fitted exactly, because the size is also the answer to "how big is the
     /// display", which Wine hands to a game. Spatiand does the same; see `docs/x11.md`.
-    pub fn fit_screen_to_x11(&mut self) {
+    ///
+    /// **A Wayland window's size counts as an X11 window's does**: Qt keeps its menus on the screen it was told of, and in
+    /// a window made larger than that a menu asked for near the corner opened 340 across and 290 up from the pointer.
+    pub fn fit_screen_to_windows(&mut self) {
         const STEP: i32 = 256;
         let up = |n: i32| (n + STEP - 1) / STEP * STEP;
         let mut size = DEFAULT_WINDOW_SIZE;
-        for x11 in self.space.elements().filter_map(|w| w.x11_surface()) {
-            let geometry = x11.geometry().size;
+        for window in self.space.elements() {
+            let geometry = window.x11_surface().map_or_else(|| window.geometry(), |x11| x11.geometry()).size;
             size.0 = size.0.max(up(geometry.w));
             size.1 = size.1.max(up(geometry.h));
         }
@@ -453,7 +456,7 @@ impl Host {
             size,
             refresh: current.map(|m| m.refresh).unwrap_or(60_000),
         };
-        log::info!("the screen X11 sees is now {}x{}", size.w, size.h);
+        log::info!("the screen applications see is now {}x{}", size.w, size.h);
         self.output.change_current_state(Some(mode), None, None, None);
         self.output.set_preferred(mode);
     }
