@@ -999,11 +999,23 @@ impl Remotes {
 
     /// Pair with the host at `address`, proving `code`: the digits it shows, as the buddy typed them.
     pub fn pair(&mut self, address: String, code: String) {
+        self.pair_as(address, code, spatiand_track::config::config_dir());
+    }
+
+    /// The same, by the identity kept in this folder.
+    fn pair_as(&mut self, address: String, code: String, identity_dir: std::path::PathBuf) {
         log::info!("pairing with {address}");
-        self.pairing = Some(PairingInProgress {
-            pairing: pairing::Pairing::start(address, code, spatiand_track::config::config_dir()),
-            finished: None,
-        });
+        self.pairing = Some(PairingInProgress { pairing: pairing::Pairing::start(address, code, identity_dir), finished: None });
+        // The page says itself that this one is under way: what it was given of the one before is not on it any more.
+        // (One that failed within a frame, in the same words, was taken for shown, and the page went on proving.)
+        self.shown_pairing = None;
+    }
+
+    /// What the pairing page is to show from now on, if that is not what it was given last.
+    fn pairing_news(&mut self) -> Option<PairingView> {
+        let view = self.pairing_view().filter(|view| self.shown_pairing.as_ref() != Some(view))?;
+        self.shown_pairing = Some(view.clone());
+        Some(view)
     }
 
     pub fn cancel(&mut self) {
@@ -1213,11 +1225,8 @@ impl Remotes {
             shell.set_hosts(rows.clone(), tabs.clone());
             self.shown = Some((rows, tabs));
         }
-        if let Some(view) = self.pairing_view() {
-            if self.shown_pairing.as_ref() != Some(&view) {
-                shell.set_pairing(view.clone());
-                self.shown_pairing = Some(view);
-            }
+        if let Some(view) = self.pairing_news() {
+            shell.set_pairing(view);
         }
     }
 
@@ -1439,6 +1448,22 @@ mod tests {
         // Not knowing itself yet, it hides nothing.
         let (rows, _) = Remotes::default().describe(&prefs);
         assert_eq!(rows.len(), 2);
+    }
+
+    /// **A code typed again that fails at once, in the same words, is shown as the first was**: the page, which says by
+    /// itself that the code is being proved, said so until it was left.
+    #[test]
+    fn a_pairing_tried_again_that_fails_in_the_same_words_is_shown() {
+        // (Where no identity can be: nobody is called.)
+        let nowhere = std::env::current_exe().unwrap().join("identity");
+        let mut remotes = Remotes::default();
+        for _ in 0..2 {
+            remotes.pair_as("workshop".into(), "482913".into(), nowhere.clone());
+            remotes.pairing.as_mut().unwrap().finished = Some(Err("workshop did not answer".into()));
+            let shown = remotes.pairing_news().expect("the page is not told how it ended");
+            assert!(shown.finished && shown.status.starts_with("workshop did not answer"), "{shown:?}");
+            assert_eq!(remotes.pairing_news(), None, "told once");
+        }
     }
 
     #[test]
