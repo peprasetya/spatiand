@@ -43,8 +43,8 @@ pub struct Sounds {
     attached: Arc<AtomicBool>,
     /// None where there is no graph, which has been said ([`crate::route`]).
     client: Option<Arc<Client>>,
-    /// By catalogue id.
-    sinks: HashMap<String, Pieces>,
+    /// By catalogue id: with how many channels each was made.
+    sinks: HashMap<String, (u16, Pieces)>,
 }
 
 impl Sounds {
@@ -61,13 +61,21 @@ impl Sounds {
     /// started, so that the sink is there for it. Nobody waits for that here: this is the main loop.
     pub fn prepare(&mut self, app: &App) -> Option<Instant> {
         // Where PipeWire is not installed the application is started at once, and plays wherever it would have.
-        if self.sinks.contains_key(&app.id) || spatiand_pipewire::usable().is_err() {
+        // As wide as the catalogue entry says, and stereo when it says nothing: an application
+        // that mixes for however many speakers it is told about is given the speakers it was
+        // asked to be, and the session places them. See `spatiand_stream::audio::channels_for`.
+        let channels = channels_for(app.audio);
+        // One that has another width than the entry says by now is made again: nothing plays into it, as this is for an
+        // application that is to be started.
+        if self.sinks.get(&app.id).is_some_and(|(wide, _)| *wide == channels) || spatiand_pipewire::usable().is_err() {
             return None;
         }
-        let sink = self.open(self.client.as_ref()?, app);
-        match sink {
+        let client = self.client.clone()?;
+        // First: the two have one name.
+        self.sinks.remove(&app.id);
+        match self.open(&client, app, channels) {
             Ok(sink) => {
-                self.sinks.insert(app.id.clone(), sink);
+                self.sinks.insert(app.id.clone(), (channels, sink));
                 Some(Instant::now() + UNTIL_THERE)
             }
             Err(e) => {
@@ -98,12 +106,8 @@ impl Sounds {
         self.sinks.keys().map(|app| (app.clone(), sink_name(app))).collect()
     }
 
-    fn open(&self, client: &Client, app: &App) -> std::io::Result<Pieces> {
+    fn open(&self, client: &Client, app: &App, channels: u16) -> std::io::Result<Pieces> {
         let node = sink_name(&app.id);
-        // As wide as the catalogue entry says, and stereo when it says nothing: an application
-        // that mixes for however many speakers it is told about is given the speakers it was
-        // asked to be, and the session places them. See `spatiand_stream::audio::channels_for`.
-        let channels = channels_for(app.audio);
         let positions: Vec<u32> = positions(channels).split(' ').filter_map(position::named).collect();
         let properties = [
             ("media.class", "Audio/Sink"),
@@ -248,6 +252,27 @@ mod tests {
         // The first begins and the last ends somewhere within it.
         let lasts: Vec<usize> = left.chunk_by(|one, next| one == next).map(<[bool]>::len).collect();
         assert_eq!(lasts[1..lasts.len() - 1], vec![TENTH; lasts.len() - 2]);
+    }
+
+    #[test]
+    fn a_sink_is_as_wide_as_the_entry_says_when_its_application_is_started() {
+        let Some(made) = PipeWire::made_up() else { return };
+        let client = Arc::new(Client::start(made.options()).expect("a thread"));
+        let (out, mut session) = tokio::sync::mpsc::unbounded_channel();
+        let mut sounds = Sounds::new(out, Some(client.clone()));
+        sounds.set_attached(true);
+        let mut film = App::new("film", "A film", "/bin/true");
+        assert!(sounds.prepare(&film).is_some());
+        let _sound = plays(&client, "plays", 0.5);
+        made.join("plays:output_MONO", "spatiand-host.film:playback_FL");
+        sent(&mut session, "film", 2, 2 * PIECE);
+        // It has ended, and its entry is another before it is started again.
+        film.audio = spatiand_stream::AudioMode::Surround51;
+        assert!(sounds.prepare(&film).is_some(), "its sink has only just been made");
+        assert_eq!(sounds.prepare(&film), None, "it has one");
+        made.join("plays:output_MONO", "spatiand-host.film:playback_RL");
+        while session.try_recv().is_ok() {}
+        sent(&mut session, "film", 6, 6 * PIECE);
     }
 
     #[test]
