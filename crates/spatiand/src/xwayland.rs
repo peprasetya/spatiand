@@ -983,6 +983,86 @@ mod tests {
         assert_eq!(window.geometry().size, (200, 100).into());
     }
 
+    /// **A question answered with Enter does not leave Enter down in the X server**: its window is gone at
+    /// the press, and the key comes up when a Wayland window has the keyboard already, or nobody yet.
+    #[test]
+    fn a_key_whose_x11_window_has_closed_comes_up_in_the_x_server() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        const ENTER: u32 = 28;
+        let mut room = Turned::new();
+        let number = start(&mut room.runtime.state).expect("a server");
+        room.until("the X server is ready", |state| state.xwm.is_some());
+        // A Wayland window, which is behind the question.
+        let mut behind = crate::state::away_tests::Client::joining(&room.runtime.display_handle);
+        fn turns(room: &mut Turned, client: &mut crate::state::away_tests::Client) {
+            for _ in 0..4 {
+                client.connection.flush().unwrap();
+                room.display.dispatch_clients(&mut room.runtime.state).unwrap();
+                room.display.flush_clients().unwrap();
+                if let Some(guard) = client.queue.prepare_read() {
+                    let _ = guard.read();
+                }
+                client.queue.dispatch_pending(&mut client.seen).unwrap();
+            }
+        }
+        turns(&mut room, &mut behind);
+        let (surface, _xdg, _toplevel) = behind.toplevel(6);
+        surface.commit();
+        turns(&mut room, &mut behind);
+        behind.draw(&surface);
+        turns(&mut room, &mut behind);
+        assert_eq!(room.runtime.state.space.elements().count(), 1);
+
+        // Another program, which asks what is down. It has no window.
+        let (asks, _) = RustConnection::connect(Some(&format!(":{number}"))).unwrap();
+        let is_down = || {
+            let keys = asks.query_keymap().unwrap().reply().unwrap().keys;
+            keys[(ENTER as usize + 8) / 8] >> ((ENTER + 8) % 8) & 1 == 1
+        };
+        let comes = |room: &mut Turned, down: bool, when: &str| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while is_down() != down {
+                assert!(Instant::now() < end, "{when}: Enter is {}", if down { "never down" } else { "down still" });
+                let turn = Instant::now();
+                room.until("a moment", |_| turn.elapsed() > Duration::from_millis(10));
+            }
+        };
+        let enter = |room: &mut Turned, down: bool| {
+            use smithay::backend::input::KeyState;
+            let state = &mut room.runtime.state;
+            let keyboard = state.seat.get_keyboard().unwrap();
+            let to = if down { KeyState::Pressed } else { KeyState::Released };
+            keyboard.input::<(), _>(state, (ENTER + 8).into(), to, smithay::utils::SERIAL_COUNTER.next_serial(), 0, |_, _, _| {
+                smithay::input::keyboard::FilterResult::Forward
+            });
+        };
+        let on_x11 = |state: &Spatiand| matches!(state.seat.get_keyboard().and_then(|k| k.current_focus()), Some(crate::state::KeyboardFocus::X11(_)));
+
+        for at_once in [false, true] {
+            let when = if at_once { "let go of before the keyboard went on" } else { "let go of on the Wayland window" };
+            let question = a_program(number);
+            room.until("the question has the keyboard", on_x11);
+            enter(&mut room, true);
+            comes(&mut room, true, when);
+            drop(question);
+            if at_once {
+                // Not a turn of the room's between: only what the X server says is heard.
+                let end = Instant::now() + Duration::from_secs(5);
+                while room.runtime.state.space.elements().count() > 1 {
+                    assert!(Instant::now() < end, "the question stays");
+                    room.event_loop.dispatch(Some(Duration::from_millis(5)), &mut room.runtime).unwrap();
+                }
+                enter(&mut room, false);
+            } else {
+                room.until("the Wayland window has the keyboard", |state| state.space.elements().count() == 1 && !on_x11(state));
+                enter(&mut room, false);
+            }
+            comes(&mut room, false, when);
+        }
+    }
+
     /// **One that ends before it is ready** is not named to anybody: nothing is behind that number.
     #[test]
     fn an_x_server_that_never_comes_is_not_named() {
