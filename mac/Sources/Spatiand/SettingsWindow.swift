@@ -10,6 +10,8 @@ import SwiftUI
 final class SettingsLocal: ObservableObject {
     @Published var atLogin = SMAppService.mainApp.status == .enabled
     @Published var loginProblem = ""
+    /// The switch is being put back to how it stands, by no hand: nothing is asked of macOS for that.
+    var loginPutBack = false
     /// Which page is open; a test may say which to begin on.
     @Published var page = Int(ProcessInfo.processInfo.environment["SPATIAND_SETTINGS_PAGE"] ?? "") ?? 0
     /// How things stand with the driver of the buddy's microphone (`HostMicrophone`), what
@@ -87,6 +89,7 @@ struct SettingsView: View {
     @AppStorage("deepClickTwoFingersPressure", store: Defaults.store) private var deepClickTwoFingersPressure = 0.6
     @StateObject private var local = SettingsLocal()
     let hotkeyStatus: () -> String
+    let hotkeysChanged: () -> Void
 
     @AppStorage("hostEnabled", store: Defaults.store) private var hostEnabled = false
     @AppStorage("hostMaxKbit", store: Defaults.store) private var hostMaxKbit = 25_000
@@ -127,6 +130,7 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Show this Mac\u{2019}s notifications under the clock", isOn: $notifications)
+                    .onChange(of: notifications) { _ in Notices.shared.settingChanged() }
                 note("In the room, and on a device this Mac\u{2019}s windows are used from. macOS shows no banner while a screen is mirrored or shared, which Spatiand\u{2019}s virtual screen and the windows it shows elsewhere count as: turn on System Settings \u{203A} Notifications \u{203A} \u{201C}Allow notifications when mirroring or sharing the display\u{201D}, or they are heard and not seen.")
                 Toggle("Remind me about this", isOn: Binding(get: { !mirroringReminderDeclined }, set: { mirroringReminderDeclined = !$0 }))
             }
@@ -336,18 +340,25 @@ struct SettingsView: View {
             Section {
                 Toggle("Start Spatiand when I log in", isOn: $local.atLogin)
                     .onChange(of: local.atLogin) { wanted in
+                        if local.loginPutBack { local.loginPutBack = false; return }
                         do {
                             if wanted { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                             local.loginProblem = ""
                         } catch {
                             local.loginProblem = "Could not change it: \(error.localizedDescription)"
-                            local.atLogin = SMAppService.mainApp.status == .enabled
+                            let now = SMAppService.mainApp.status == .enabled
+                            if now != wanted {
+                                local.loginPutBack = true
+                                local.atLogin = now
+                            }
                         }
                     }
                 if !local.loginProblem.isEmpty { note(local.loginProblem, colour: .red) }
             }
             Section("Keys") {
                 Toggle("Control-Space opens the menu, Control-Tab these settings", isOn: $hotkeys)
+                    // (And said again how it stands: the line below was made before they were asked for.)
+                    .onChange(of: hotkeys) { _ in hotkeysChanged(); local.objectWillChange.send() }
                 if hotkeys { note(hotkeyStatus()) }
             }
         }
@@ -358,15 +369,19 @@ struct SettingsView: View {
 final class SettingsWindow {
     private var window: NSWindow?
     private let hotkeyStatus: () -> String
+    private let hotkeysChanged: () -> Void
     /// Told the window's number as it is opened, and nil as it closes: this Mac as a host shows it to
     /// a device like any other window (`MacHost.settingsWindow`).
     var onShown: ((CGWindowID?) -> Void)?
 
-    init(hotkeyStatus: @escaping () -> String) { self.hotkeyStatus = hotkeyStatus }
+    init(hotkeyStatus: @escaping () -> String, hotkeysChanged: @escaping () -> Void = {}) {
+        self.hotkeyStatus = hotkeyStatus
+        self.hotkeysChanged = hotkeysChanged
+    }
 
     func show() {
         if window == nil {
-            let host = NSHostingController(rootView: SettingsView(hotkeyStatus: hotkeyStatus))
+            let host = NSHostingController(rootView: SettingsView(hotkeyStatus: hotkeyStatus, hotkeysChanged: hotkeysChanged))
             let w = NSWindow(contentViewController: host)
             w.title = "Spatiand Settings"
             w.styleMask = [.titled, .closable]

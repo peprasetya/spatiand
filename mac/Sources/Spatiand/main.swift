@@ -55,6 +55,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !menu { problems.append("Ctrl-Space is taken by macOS (Keyboard \u{2192} Keyboard Shortcuts \u{2192} Input Sources)") }
         if !tab { problems.append("Ctrl-Tab could not be registered") }
         return problems.joined(separator: "; ") + "."
+    }, hotkeysChanged: { [unowned self] in
+        if Settings.hotkeys { hotkeys.enable() } else { hotkeys.disable() }
     })
 
     private var signalSources: [DispatchSourceSignal] = []

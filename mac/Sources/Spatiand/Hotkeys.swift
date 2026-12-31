@@ -42,7 +42,7 @@ final class Hotkeys {
 
     func enable() {
         disable()
-        install()
+        if handler == nil { install() }
         register(.menu, key: UInt32(kVK_Space))
         register(.settings, key: UInt32(kVK_Tab))
     }

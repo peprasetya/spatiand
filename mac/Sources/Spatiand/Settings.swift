@@ -136,7 +136,8 @@ enum Settings {
 
     /// The UID of the device Spatiand's sound plays into; `nil` follows the Mac's own output.
     static var audioOutputUID: String? {
-        get { defaults.string(forKey: "audioOutputUID") }
+        // (The settings window's "Same as this Mac" is kept as no letters at all.)
+        get { defaults.string(forKey: "audioOutputUID").flatMap { $0.isEmpty ? nil : $0 } }
         set { defaults.set(newValue, forKey: "audioOutputUID") }
     }
 }
