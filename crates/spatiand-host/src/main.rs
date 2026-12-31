@@ -1484,7 +1484,7 @@ fn run_host(
                 if unchanged && !refresh_all {
                     continue;
                 }
-                // **At most one picture per display frame.** The pacer holds back frame
+                // **At most one picture per display frame, and no more than the buddy allows.** The pacer holds back frame
                 // callbacks, but an application is free to commit without waiting for one, and
                 // Chrome does: a busy page committed ~220 times a second, every commit was
                 // encoded, and the stream ran at 90 Mbit/s against a 25 Mbit ceiling — because
@@ -1495,9 +1495,9 @@ fn run_host(
                 // **The slots are those the window is woken by**, and a picture has its own whenever in it that
                 // is. Counted from the last picture instead, one that came late once made each after it wait for
                 // so long too: a film's 7 ms, half of all that an application's picture took to be on the wire.
-                let interval = Duration::from_micros(
-                    1_000_000_000 / u64::from(pacer.rates().refresh_mhz.max(1)),
-                );
+                // (As long as those of a window in front, which is the display's rate and no more than the buddy's ceiling:
+                // waking it seldom holds back only a program that waits to be woken before it draws.)
+                let interval = pacer.rates().interval(Attention::Focused);
                 let not_before = streams.get(&id).and_then(|stream| stream.not_before).filter(|at| now < *at);
                 if not_before.is_some() && !refresh_all {
                     due.at(not_before.map(|at| started + at));

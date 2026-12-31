@@ -269,6 +269,27 @@ mod tests {
         assert_eq!(rates.fps(Attention::Focused), 30.0);
     }
 
+    /// **A program that draws as fast as it likes and waits for nobody is held to the buddy's ceiling too**: how many of its
+    /// pictures are sent in ten seconds, by a loop that comes round every four milliseconds.
+    #[test]
+    fn a_program_that_waits_for_nobody_is_held_to_the_ceiling_too() {
+        for (refresh_mhz, max_fps, most) in [(90_000, 30, 300), (90_000, 72, 720), (60_000, 72, 600), (72_000, 72, 720), (120_000, 10, 100)] {
+            let (mut pacer, one) = (Pacer::new(Rates { refresh_mhz, max_fps, ..Default::default() }), WindowId(1));
+            pacer.set_attention(one, Attention::Focused);
+            let slot = pacer.rates().interval(Attention::Focused);
+            let (mut sent, mut not_before) = (0, Duration::ZERO);
+            for now in (0..2500).map(|turn| Duration::from_millis(turn * 4)) {
+                pacer.asks(one, now);
+                pacer.due(one, now);
+                if now >= not_before {
+                    sent += 1;
+                    not_before = pacer.end_of_slot(one, now, slot);
+                }
+            }
+            assert!((most - 3..=most + 3).contains(&sent), "{sent} pictures in ten seconds, for {most}, on a display of {refresh_mhz} mHz");
+        }
+    }
+
     #[test]
     fn a_new_window_draws_at_once() {
         let mut pacer = Pacer::new(glasses());
