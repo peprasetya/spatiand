@@ -238,15 +238,17 @@ mod tests {
         let roster = Roster::open(&apps, &local);
         roster.note(&phone.to_string(), "lost phone", "", true);
         roster.note(&host.to_string(), "host", "somewhere", true);
-        link_is_with(FROM_A_SESSION, phone);
-        link_is_with(TO_A_HOST, host);
+        // (Of no other test, some of which have sessions of their own meanwhile.)
+        let (its, another) = (71, 72);
+        link_is_with(its, phone);
+        link_is_with(another, host);
         let mut sync = Sync::open(apps.clone(), local);
         let mut hello = |link| unless_removed(link, &mut sync, |sync| vec![sync.hello_on(app_link(link))]).len();
-        assert_eq!((hello(FROM_A_SESSION), hello(TO_A_HOST)), (1, 1));
+        assert_eq!((hello(its), hello(another)), (1, 1));
         roster.remove("lost phone").unwrap();
-        assert_eq!((hello(FROM_A_SESSION), hello(TO_A_HOST)), (0, 1), "it was told what is here");
+        assert_eq!((hello(its), hello(another)), (0, 1), "it was told what is here");
         let from_it = ConfigSync::File { path: "from-it.json".into(), modified_ms: 5, bytes: Some(b"{}".to_vec()) };
-        unless_removed(FROM_A_SESSION, &mut sync, |sync| sync.handle_on(app_link(FROM_A_SESSION), from_it));
+        unless_removed(its, &mut sync, |sync| sync.handle_on(app_link(its), from_it));
         assert!(!apps.join("from-it.json").exists(), "what it says was taken");
         let _ = std::fs::remove_dir_all(&root);
     }
