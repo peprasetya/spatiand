@@ -531,12 +531,14 @@ environment it follows that.
 
 ### Objects
 
-**Not supported, and not for want of trying.** Atmos and DTS:X do not reach a
-Linux application as objects — every decoder available renders them to channels
-first. Send 7.1.4 or 5.1.4 and the height channels are placed properly, which is
-most of what object audio buys on headphones. A protocol for per-object
-positions would be straightforward to add to the geometry that already exists;
-what does not exist is anything to feed it.
+**Mixed to 7.1.4, for Dolby Digital Plus with Atmos.** Spatiand's own player (`spatiand-media`:
+SpatiReel) decodes such a track with Spatiand-sound, a library of its own in the folder beside
+this one's, which mixes the objects to 7.1.4 through OpenJOC. It is used only where the sound goes
+out in twelve channels; otherwise, and for a track it cannot decode, FFmpeg's decoder gives the
+channels under the objects. TrueHD with Atmos and DTS:X are still heard as those channels alone.
+
+There is no protocol yet for an object's own sound and place. An application with a decoder of its
+own sends 7.1.4 or 5.1.4, and the height channels are placed properly.
 
 ### Mute and status
 

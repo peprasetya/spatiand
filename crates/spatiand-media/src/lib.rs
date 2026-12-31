@@ -27,6 +27,8 @@ mod deinterlace;
 #[cfg(feature = "engine")]
 pub mod fetch;
 #[cfg(feature = "engine")]
+mod objects;
+#[cfg(feature = "engine")]
 pub mod player;
 #[cfg(feature = "engine")]
 pub mod screen;

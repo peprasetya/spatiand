@@ -621,9 +621,10 @@ impl Sound {
 
     /// Hear `seconds` of what is waiting, as an output's call does, heard from `at`.
     #[cfg(test)]
-    pub(crate) fn pull(&self, seconds: f64, at: Instant) {
+    pub(crate) fn pull(&self, seconds: f64, at: Instant) -> Vec<f32> {
         let mut out = vec![0f32; (seconds * self.voice().rate as f64) as usize * self.voice().channels as usize];
         self.voice().fill(&mut out, at);
+        out
     }
 
     /// The output gone, as when PipeWire is stopped.

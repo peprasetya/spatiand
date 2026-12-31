@@ -83,6 +83,21 @@ codegen-units = 1
 opt-level = 2
 [profile.dev.package.glam]
 opt-level = 3
+# Dolby Atmos (`spatiand-media`'s objects): unoptimised it decodes at half the pace it is heard.
+[profile.dev.package.openjoc-api]
+opt-level = 3
+[profile.dev.package.openjoc-eac3]
+opt-level = 3
+[profile.dev.package.openjoc-joc]
+opt-level = 3
+[profile.dev.package.openjoc-qmf]
+opt-level = 3
+[profile.dev.package.openjoc-render]
+opt-level = 3
+[profile.dev.package.openjoc-scene]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
 
 # rsmpeg with the few changes FFmpeg 9 needs (third_party/rsmpeg/PATCHES.md); dropped when an
 # rsmpeg release supports FFmpeg 9.

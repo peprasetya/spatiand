@@ -224,6 +224,8 @@ pub struct Track {
     pub codec: String,
     pub profile: Option<String>,
     pub channels: u16,
+    /// How many channels it is heard with: more than `channels` where objects are mixed to them.
+    pub heard: u16,
     pub language: Option<String>,
     pub title: Option<String>,
 }
@@ -914,6 +916,7 @@ impl Player {
                         codec: text(ffi::avcodec_get_name((*parameters).codec_id)).unwrap_or_default(),
                         profile: None,
                         channels: 0,
+                        heard: 0,
                         language: tag((**stream).metadata, c"language"),
                         title: tag((**stream).metadata, c"title"),
                     });
@@ -930,12 +933,13 @@ impl Player {
                     codec: text(ffi::avcodec_get_name((*parameters).codec_id)).unwrap_or_default(),
                     profile: text(profile),
                     channels: (*parameters).ch_layout.nb_channels.max(0) as u16,
+                    heard: crate::objects::channels(parameters),
                     language: tag((**stream).metadata, c"language"),
                     title: tag((**stream).metadata, c"title"),
                 });
             }
 
-            let wanted = info.audio_playing.and_then(|index| info.audio.get(index)).map_or(2, |track| track.channels);
+            let wanted = info.audio_playing.and_then(|index| info.audio.get(index)).map_or(2, |track| track.heard);
             let opened = |wanted| match heard {
                 Heard::Out => Sound::open_in(group, wanted),
                 #[cfg(test)]
@@ -1224,8 +1228,8 @@ impl Player {
         let now = self.position();
         // Its own channels, where it has others than the track before.
         if let Some(sound) = self.shared.sound.as_ref() {
-            if let Err(e) = sound.reshape(track.channels) {
-                log::warn!("the track's sound would not open with its {} channels: {e}", track.channels);
+            if let Err(e) = sound.reshape(track.heard) {
+                log::warn!("the track's sound would not open with its {} channels: {e}", track.heard);
             }
         }
         self.info.audio_playing = Some(index);
@@ -2477,6 +2481,9 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
     unsafe {
         let mut frame = ffi::av_frame_alloc();
         let mut decoder: Option<(u64, Decoder)> = None;
+        // The same track's objects, where it has them and they can be heard (`crate::objects`):
+        // they are asked first, and `decoder` is for when they turn out not to be decodable.
+        let mut objects: Option<crate::objects::Objects> = None;
         // The track whose sound cannot be made, if one has been found so, and why.
         let mut broken: Option<(u64, String)> = None;
         let mut resampler: *mut ffi::SwrContext = ptr::null_mut();
@@ -2533,6 +2540,10 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                 if decoder.is_none() {
                     broken = Some((wanted, why));
                 }
+                objects = match streams.get(wanted as usize) {
+                    Some(stream) if channels == crate::objects::CHANNELS as c_int => crate::objects::Objects::open((*stream.of).codecpar),
+                    _ => None,
+                };
                 (made_any, failures) = (false, 0);
             }
             // A track that cannot be heard is asked again of nobody, and is done with at once:
@@ -2550,6 +2561,9 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
             };
             if packet_serial != serial {
                 ffi::avcodec_flush_buffers(decoder.context);
+                if let Some(objects) = objects.as_mut() {
+                    objects.flush();
+                }
                 serial = packet_serial;
                 stretch.reset();
                 stretched_to = None;
@@ -2560,21 +2574,32 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                     continue;
                 }
             }
-            let sent = ffi::avcodec_send_packet(decoder.context, packet.as_ref().map_or(ptr::null(), |p| p.0));
+            let given = packet.as_ref().map_or(ptr::null(), |p| p.0 as *const ffi::AVPacket);
+            if objects.as_mut().is_some_and(|objects| !objects.send(given, decoder.time_base)) {
+                objects = None;
+            }
+            let sent = if objects.is_some() { 0 } else { ffi::avcodec_send_packet(decoder.context, given) };
             let mut failed = sent < 0 && sent != ffi::AVERROR(libc::EAGAIN as u32) && sent != ffi::AVERROR_EOF;
             if failed {
                 last_failure = sent;
             }
             let mut made_now = false;
             loop {
-                let received = ffi::avcodec_receive_frame(decoder.context, frame);
-                if received < 0 {
-                    if received != ffi::AVERROR(libc::EAGAIN as u32) && received != ffi::AVERROR_EOF {
-                        failed = true;
-                        last_failure = received;
+                let time = if let Some(objects) = objects.as_mut() {
+                    let Some(time) = objects.receive(frame) else { break };
+                    time - start
+                } else {
+                    let received = ffi::avcodec_receive_frame(decoder.context, frame);
+                    if received < 0 {
+                        if received != ffi::AVERROR(libc::EAGAIN as u32) && received != ffi::AVERROR_EOF {
+                            failed = true;
+                            last_failure = received;
+                        }
+                        break;
                     }
-                    break;
-                }
+                    let stamp = (*frame).best_effort_timestamp;
+                    if stamp == ffi::AV_NOPTS_VALUE { f64::NAN } else { stamp as f64 * decoder.time_base - start }
+                };
                 made_now = true;
                 let shape = ((*frame).format, (*frame).sample_rate, (*frame).ch_layout.nb_channels);
                 if resampler.is_null() || shape != made_for {
@@ -2599,8 +2624,6 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                     }
                     made_for = shape;
                 }
-                let stamp = (*frame).best_effort_timestamp;
-                let time = if stamp == ffi::AV_NOPTS_VALUE { f64::NAN } else { stamp as f64 * decoder.time_base - start };
                 let room = ffi::swr_get_out_samples(resampler, (*frame).nb_samples).max(0) as usize;
                 let mut samples = vec![0f32; room * channels as usize];
                 let mut out = samples.as_mut_ptr() as *mut u8;
@@ -2661,6 +2684,9 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
             }
             if ending {
                 ffi::avcodec_flush_buffers(decoder.context);
+                if let Some(objects) = objects.as_mut() {
+                    objects.flush();
+                }
                 if serial == shared.serial.load(Ordering::Relaxed) {
                     shared.audio_out.store(true, Ordering::Relaxed);
                     shared.news();
@@ -3414,6 +3440,34 @@ pub(crate) mod tests {
         // some earlier, between its second line and its third.
         assert_eq!(said(2.0), words("one"), "at {at:.2} s, asked for 2 s");
         assert!(said(9.5).is_empty(), "at {at:.2} s, asked for 9.5 s");
+    }
+
+    /// A film with Atmos is heard in 7.1.4, with sound overhead, after a move too, and keeps time.
+    /// `SPATIAND_SOUND_FILM` names one of 40 seconds or more: no sample is kept here.
+    #[test]
+    fn a_film_with_atmos_is_heard_overhead() {
+        let Some(film) = std::env::var_os("SPATIAND_SOUND_FILM") else {
+            eprintln!("not run: SPATIAND_SOUND_FILM names no film");
+            return;
+        };
+        let mut player = open(std::path::Path::new(&film), Heard::Unpulled);
+        let sound = player.shared.sound.clone().unwrap();
+        assert_eq!((player.info().audio[0].heard, sound.channels()), (12, 12));
+        for at in [15.0, 30.0] {
+            player.seek(at);
+            let started = Instant::now();
+            let mut overhead = 0f32;
+            while started.elapsed() < Duration::from_secs(4) {
+                let heard = sound.pull(0.01, Instant::now());
+                overhead = heard.chunks(12).flat_map(|c| &c[8..]).fold(overhead, |most, s| most.max(s.abs()));
+                player.picture();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(overhead > 0.001, "nothing overhead from {at} s");
+            let now = player.position();
+            assert!(now > at + 1.0 && now < at + 4.5, "at {now:.2} s, four seconds after {at} s");
+        }
+        assert_eq!(player.failed(), None);
     }
 
     /// A sound track chosen with more channels than the one before is heard with all of them:

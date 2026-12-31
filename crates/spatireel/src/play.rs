@@ -1097,7 +1097,7 @@ impl Playing {
             rows.push((Row::heading("Sound"), None));
             for (index, track) in info.audio.iter().enumerate() {
                 let what = track.title.clone().or(track.language.clone()).unwrap_or_else(|| format!("Track {}", index + 1));
-                let label = format!("{what} \u{b7} {} {}", track.codec, spatiand_media::audio::layout_name(track.channels));
+                let label = format!("{what} \u{b7} {} {}", track.codec, spatiand_media::audio::layout_name(track.heard));
                 rows.push((Row::with(label, mark(info.audio_playing == Some(index))), Some(Choice::Sound(index))));
             }
         }
