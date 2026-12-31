@@ -14,12 +14,13 @@
 //! resized by a pixel, or up to 160x120, the first time the room says its size again.
 
 use smithay::desktop::Window;
-use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::utils::{Logical, Size};
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use spatiand_stream::sizes::Asked;
 
 use crate::proof::LARGEST;
+use crate::state::DEFAULT_WINDOW_SIZE;
 
 /// The most that this host's encoder takes ([`crate::proof::largest`]), which it finds out as it starts.
 static MOST: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
@@ -61,6 +62,55 @@ fn wanted(width: u32, height: u32, is: (i32, i32), most: (u32, u32)) -> (i32, i3
         return is;
     }
     ((width.clamp(160, most.0) as i32) & !1, (height.clamp(120, most.1) as i32) & !1)
+}
+
+/// **What a window is first told**, when it has asked with its first commit, which shows nothing -- and again when it was
+/// taken off and is to be shown once more. By then it has said what it is, and is offered what fits it: a dialog, which
+/// has a window it belongs to, the size it chooses itself; any other window the first offer, within the least and the most
+/// that it said it can be, as the room offers its own windows (its `ensure_initial_configure`). Every one was offered
+/// 1280x800 before it had said anything, and a question of six words came as large as that, with the words in one corner
+/// and the button in the other.
+pub fn first_said(window: &Window) {
+    let Some(toplevel) = window.toplevel() else { return };
+    if toplevel.is_initial_configure_sent() {
+        return;
+    }
+    let (least, most) = smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+        (wh(cached.current().min_size), wh(cached.current().max_size))
+    });
+    let belongs = toplevel.parent().is_some();
+    toplevel.with_pending_state(|state| {
+        let fills = state.states.contains(State::Fullscreen) || state.states.contains(State::Maximized);
+        // A size the room asked already stands.
+        if state.size.is_none() && (fills || !belongs) {
+            state.size = Some(offered(least, most).into());
+        }
+    });
+    toplevel.send_configure();
+}
+
+/// The first offer to a window that can be from `least` to `most`: 0 is no such end.
+fn offered(least: (i32, i32), most: (i32, i32)) -> (i32, i32) {
+    let fit = |offer: i32, least: i32, most: i32| if most > 0 { offer.min(most) } else { offer }.max(least);
+    (fit(DEFAULT_WINDOW_SIZE.0, least.0, most.0), fit(DEFAULT_WINDOW_SIZE.1, least.1, most.1))
+}
+
+/// **Full screen, or maximised, or no longer**: as asked, at the size that the window has, there being no screen for it to
+/// fill. An application that is told nothing of it stays as it was: the full-screen button of a film in a browser did
+/// nothing.
+pub fn becomes(toplevel: &ToplevelSurface, what: State, on: bool) {
+    toplevel.with_pending_state(|state| {
+        if on {
+            state.states.set(what);
+        } else {
+            state.states.unset(what);
+        }
+    });
+    // Answered always, and with the first of all where there was none yet.
+    if toplevel.is_initial_configure_sent() {
+        toplevel.send_configure();
+    }
 }
 
 /// The room asks a window to be this size (`ClientMessage::Configure`).
@@ -115,7 +165,7 @@ pub fn keep_in_step(window: &Window) {
         return;
     }
     toplevel.with_pending_state(|s| {
-        let floating = !s.states.contains(xdg_toplevel::State::Fullscreen) && !s.states.contains(xdg_toplevel::State::Maximized);
+        let floating = !s.states.contains(State::Fullscreen) && !s.states.contains(State::Maximized);
         if floating && s.size != Some(size) {
             s.size = Some(size);
         }
@@ -144,5 +194,46 @@ mod tests {
         assert_eq!(wanted(5120, 1440, (1920, 1080), h264), (4096, 1440));
         assert_eq!(wanted(5120, 1440, (5120, 1440), h264), (4096, 1440), "it opened so");
         assert_eq!(wanted(4096, 1441, (4096, 1441), h264), (4096, 1441));
+    }
+
+    /// **A dialog is as large as it chooses**, and a window that can be no larger than so much is offered no more: it is
+    /// offered when it has said what it is, once.
+    #[test]
+    fn a_window_is_offered_what_fits_it() {
+        let mut played = crate::input::played::a_host();
+        let mut client = played.client();
+        let main = played.asked_for(&mut client, |_| ());
+        assert_eq!(client.told(), [(1280, 800, vec![])]);
+        let _question = played.asked_for(&mut client, |question| question.set_parent(Some(&main.toplevel)));
+        assert_eq!(client.told(), [(0, 0, vec![])], "a dialog");
+        let _fixed = played.asked_for(&mut client, |fixed| {
+            fixed.set_min_size(300, 226);
+            fixed.set_max_size(300, 226);
+        });
+        assert_eq!(client.told(), [(300, 226, vec![])], "a window of one size");
+        let _large = played.asked_for(&mut client, |large| large.set_min_size(1400, 0));
+        assert_eq!(client.told(), [(1400, 800, vec![])]);
+    }
+
+    /// **Full screen is granted, and taken back**, at the size the window has; and maximised alike.
+    #[test]
+    fn full_screen_is_granted_and_taken_back() {
+        use wayland_protocols::xdg::shell::client::xdg_toplevel::State as Told;
+        let mut played = crate::input::played::a_host();
+        let mut client = played.client();
+        let (_, film) = played.window(&mut client);
+        client.told();
+        let mut answer = |asks: &dyn Fn()| {
+            asks();
+            played.turn(&mut client);
+            client.told()
+        };
+        assert_eq!(answer(&|| film.toplevel.set_fullscreen(None)), [(64, 64, vec![Told::Fullscreen])]);
+        assert_eq!(answer(&|| film.toplevel.unset_fullscreen()), [(64, 64, vec![])]);
+        assert_eq!(answer(&|| film.toplevel.set_maximized()), [(64, 64, vec![Told::Maximized])]);
+        assert_eq!(answer(&|| film.toplevel.unset_maximized()), [(64, 64, vec![])]);
+        // One that asks before it is shown is told with the first word, at the first offer.
+        let _starts_so = played.asked_for(&mut client, |starts_so| starts_so.set_fullscreen(None));
+        assert_eq!(client.told(), [(1280, 800, vec![Told::Fullscreen])]);
     }
 }

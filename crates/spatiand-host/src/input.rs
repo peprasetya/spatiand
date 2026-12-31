@@ -542,6 +542,8 @@ pub(crate) mod played {
         /// Where the pointer was said to be on its windows, and how far to have moved.
         places: Vec<(f64, f64)>,
         moved: Vec<(f64, f64)>,
+        /// What its windows were told to be: across, down, and in which states.
+        told: Vec<(i32, i32, Vec<xdg_toplevel::State>)>,
     }
 
     pub struct Client {
@@ -596,33 +598,46 @@ pub(crate) mod played {
             }
         }
 
-        /// A window of the client's, with a picture of 64 by 64 in it.
+        /// A window of the client's, with a picture in it.
         pub fn window(&mut self, client: &mut Client) -> (WindowId, Shown) {
+            let shown = self.asked_for(client, |_| ());
+            self.drawn(client, &shown, 64, 64);
+            (self.host.windows.last().expect("the host's window").id, shown)
+        }
+
+        /// A window that says this of itself and asks what it is to be, with nothing in it yet.
+        pub fn asked_for(&mut self, client: &mut Client, says: impl FnOnce(&xdg_toplevel::XdgToplevel)) -> Shown {
             let qh = client.queue.handle();
             let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor", 4);
             let wm: xdg_wm_base::XdgWmBase = client.bind("xdg_wm_base", 3);
             let surface = compositor.create_surface(&qh, ());
             let xdg = wm.get_xdg_surface(&surface, &qh, ());
             let toplevel = xdg.get_toplevel(&qh, ());
+            says(&toplevel);
             surface.commit();
             self.turn(client);
+            Shown { surface, _xdg: xdg, toplevel }
+        }
+
+        /// A picture of this size in it.
+        pub fn drawn(&mut self, client: &mut Client, shown: &Shown, width: i32, height: i32) {
+            let (qh, surface) = (client.queue.handle(), &shown.surface);
             let shm: wl_shm::WlShm = client.bind("wl_shm", 1);
             // SAFETY: a new descriptor, owned from here.
             let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"played".as_ptr(), libc::MFD_CLOEXEC)) });
-            file.set_len(64 * 64 * 4).expect("the picture's memory");
-            let pool = shm.create_pool(file.as_fd(), 64 * 64 * 4, &qh, ());
-            let buffer = pool.create_buffer(0, 64, 64, 64 * 4, wl_shm::Format::Xrgb8888, &qh, ());
+            file.set_len((width * height * 4) as u64).expect("the picture's memory");
+            let pool = shm.create_pool(file.as_fd(), width * height * 4, &qh, ());
+            let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Xrgb8888, &qh, ());
             surface.attach(Some(&buffer), 0, 0);
             surface.commit();
             self.turn(client);
-            (self.host.windows.last().expect("the host's window").id, Shown { surface, _xdg: xdg, _toplevel: toplevel })
         }
     }
 
     pub struct Shown {
         pub surface: wl_surface::WlSurface,
         _xdg: xdg_surface::XdgSurface,
-        _toplevel: xdg_toplevel::XdgToplevel,
+        pub toplevel: xdg_toplevel::XdgToplevel,
     }
 
     impl Client {
@@ -650,6 +665,11 @@ pub(crate) mod played {
             (std::mem::take(&mut self.seen.places), std::mem::take(&mut self.seen.moved))
         }
 
+        /// What its windows were told to be since this was last asked.
+        pub fn told(&mut self) -> Vec<(i32, i32, Vec<xdg_toplevel::State>)> {
+            std::mem::take(&mut self.seen.told)
+        }
+
         pub fn xr(&self, shown: &Shown) -> spatiand_xr_surface_v1::SpatiandXrSurfaceV1 {
             let xr: spatiand_xr_v1::SpatiandXrV1 = self.bind("spatiand_xr_v1", 5);
             xr.get_xr_surface(&shown.surface, &self.queue.handle(), ())
@@ -668,6 +688,15 @@ pub(crate) mod played {
         fn event(_: &mut Self, xdg: &xdg_surface::XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
             if let xdg_surface::Event::Configure { serial } = event {
                 xdg.ack_configure(serial);
+            }
+        }
+    }
+
+    impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Seen {
+        fn event(seen: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_toplevel::Event::Configure { width, height, states } = event {
+                let states = states.chunks_exact(4).filter_map(|n| u32::from_ne_bytes([n[0], n[1], n[2], n[3]]).try_into().ok());
+                seen.told.push((width, height, states.collect()));
             }
         }
     }
@@ -698,7 +727,6 @@ pub(crate) mod played {
     delegate_noop!(Seen: ignore wl_shm_pool::WlShmPool);
     delegate_noop!(Seen: ignore wl_buffer::WlBuffer);
     delegate_noop!(Seen: ignore xdg_wm_base::XdgWmBase);
-    delegate_noop!(Seen: ignore xdg_toplevel::XdgToplevel);
     delegate_noop!(Seen: ignore spatiand_xr_v1::SpatiandXrV1);
     delegate_noop!(Seen: ignore spatiand_xr_surface_v1::SpatiandXrSurfaceV1);
 }

@@ -25,6 +25,7 @@ use smithay::backend::renderer::ImportDma;
 use smithay::desktop::{PopupManager, Space, Window};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
@@ -60,7 +61,7 @@ use crate::whose;
 /// A number has to be chosen, because an application asked for no size at all picks its own
 /// and some pick something enormous. The session replaces it with the size the window really
 /// occupies as soon as it has placed it.
-const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
+pub(crate) const DEFAULT_WINDOW_SIZE: (i32, i32) = (1280, 800);
 
 #[derive(Default)]
 pub struct ClientState {
@@ -779,6 +780,9 @@ impl CompositorHandler for Host {
             .cloned()
         {
             window.on_commit();
+            if window.toplevel().is_some_and(|toplevel| toplevel.wl_surface() == surface) {
+                crate::sizing::first_said(&window);
+            }
             crate::sizing::keep_in_step(&window);
         }
         self.popups.commit(surface);
@@ -855,11 +859,8 @@ impl XdgShellHandler for Host {
         let window = Window::new_wayland_window(surface.clone());
         // Somewhere to be. The space's coordinates mean nothing here — the session decides
         // where a window is in the room — but smithay's window bookkeeping wants a position.
+        // (It is told its size as it asks what that is, with its first commit: `sizing::first_said`.)
         self.space.map_element(window.clone(), (0, 0), false);
-        surface.with_pending_state(|state| {
-            state.size = Some(DEFAULT_WINDOW_SIZE.into());
-        });
-        surface.send_configure();
 
         let app = self.app_for(surface.wl_surface().client().as_ref());
         self.track(window, app);
@@ -895,6 +896,22 @@ impl XdgShellHandler for Host {
             state.positioner = positioner;
         });
         surface.send_repositioned(token);
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>) {
+        crate::sizing::becomes(&surface, State::Fullscreen, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        crate::sizing::becomes(&surface, State::Fullscreen, false);
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        crate::sizing::becomes(&surface, State::Maximized, true);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        crate::sizing::becomes(&surface, State::Maximized, false);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
