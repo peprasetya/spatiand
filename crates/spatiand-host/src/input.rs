@@ -38,6 +38,11 @@ pub fn release_everything(host: &mut Host, time_ms: u32) {
         }
         pointer.frame(host);
     }
+    // The next session's pointer comes in somewhere else, and that is no movement: a locked one, which is told of movement
+    // alone, was told of one across the window, and a game's view was thrown round by it.
+    if let Some((_, _, last)) = &mut host.pointer_last {
+        *last = None;
+    }
     if let Some(keyboard) = host.seat.get_keyboard() {
         // **Every key still down is let go of, on the keyboard itself.** Taking the focus
         // away tells the client that had it that nothing is held, but the keyboard goes on
@@ -138,7 +143,7 @@ fn under_the_pointer_again(
     let Some(pointer) = host.seat.get_pointer() else {
         return;
     };
-    let Some((held, _, location)) = host.pointer_last.clone() else {
+    let Some((held, _, Some(location))) = host.pointer_last.clone() else {
         return;
     };
     // A surface taken away is looked for again whatever it was; one still there, only where
@@ -176,7 +181,7 @@ fn under_the_pointer_again(
         },
     );
     pointer.frame(host);
-    host.pointer_last = Some((focus.0, focus.1, location));
+    host.pointer_last = Some((focus.0, focus.1, Some(location)));
 }
 
 /// Apply one event to one window.
@@ -225,7 +230,8 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
             let delta = host
                 .pointer_last
                 .as_ref()
-                .map(|(_, _, last)| location - *last)
+                .and_then(|(_, _, last)| *last)
+                .map(|last| location - last)
                 .unwrap_or_default();
             // Locked -- see `PointerConstraintsHandler` in state.rs -- the pointer stays where
             // it is and only the movement is passed on.
@@ -264,7 +270,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                     },
                 );
                 pointer.frame(host);
-                host.pointer_last = Some((held, origin, location));
+                host.pointer_last = Some((held, origin, Some(location)));
                 return;
             }
             // **Coming onto a surface is not a movement on it.** Its place there comes with the enter,
@@ -306,7 +312,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                     }
                 },
             );
-            host.pointer_last = Some((focus.0, focus.1, location));
+            host.pointer_last = Some((focus.0, focus.1, Some(location)));
         }
         Input::Leave => {
             // Coming back in is a new position, not a movement from where it left.
@@ -510,8 +516,10 @@ pub(crate) mod played {
     use smithay::reexports::wayland_server::Display;
     use spatiand_proto::client::{spatiand_xr_surface_v1, spatiand_xr_v1};
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
-    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface};
+    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface};
     use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
+    use wayland_protocols::wp::pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1};
+    use wayland_protocols::wp::relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1};
     use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
     /// A host with nothing to draw with and nobody attached, and nothing run but what a test asks of it.
@@ -531,6 +539,9 @@ pub(crate) mod played {
     #[derive(Default)]
     struct Seen {
         globals: Vec<(u32, String, u32)>,
+        /// Where the pointer was said to be on its windows, and how far to have moved.
+        places: Vec<(f64, f64)>,
+        moved: Vec<(f64, f64)>,
     }
 
     pub struct Client {
@@ -623,6 +634,22 @@ pub(crate) mod played {
             self.registry.bind::<I, (), Seen>(name, version.min(most), &self.queue.handle(), ())
         }
 
+        /// It listens to the pointer, and locks it on this window as a game does, for as long as these are kept.
+        pub fn locks_the_pointer(&self, shown: &Shown) -> impl Sized {
+            let qh = self.queue.handle();
+            let seat: wl_seat::WlSeat = self.bind("wl_seat", 5);
+            let relative: zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1 = self.bind("zwp_relative_pointer_manager_v1", 1);
+            let constraints: zwp_pointer_constraints_v1::ZwpPointerConstraintsV1 = self.bind("zwp_pointer_constraints_v1", 1);
+            let pointer = seat.get_pointer(&qh, ());
+            let lock = constraints.lock_pointer(&shown.surface, &pointer, None, zwp_pointer_constraints_v1::Lifetime::Persistent, &qh, ());
+            (relative.get_relative_pointer(&pointer, &qh, ()), lock, pointer)
+        }
+
+        /// The places and the movements told since this was last asked.
+        pub fn pointed(&mut self) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+            (std::mem::take(&mut self.seen.places), std::mem::take(&mut self.seen.moved))
+        }
+
         pub fn xr(&self, shown: &Shown) -> spatiand_xr_surface_v1::SpatiandXrSurfaceV1 {
             let xr: spatiand_xr_v1::SpatiandXrV1 = self.bind("spatiand_xr_v1", 5);
             xr.get_xr_surface(&shown.surface, &self.queue.handle(), ())
@@ -645,6 +672,26 @@ pub(crate) mod played {
         }
     }
 
+    impl Dispatch<wl_pointer::WlPointer, ()> for Seen {
+        fn event(seen: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let wl_pointer::Event::Enter { surface_x, surface_y, .. } | wl_pointer::Event::Motion { surface_x, surface_y, .. } = event {
+                seen.places.push((surface_x, surface_y));
+            }
+        }
+    }
+
+    impl Dispatch<zwp_relative_pointer_v1::ZwpRelativePointerV1, ()> for Seen {
+        fn event(seen: &mut Self, _: &zwp_relative_pointer_v1::ZwpRelativePointerV1, event: zwp_relative_pointer_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+                seen.moved.push((dx, dy));
+            }
+        }
+    }
+
+    delegate_noop!(Seen: ignore wl_seat::WlSeat);
+    delegate_noop!(Seen: ignore zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1);
+    delegate_noop!(Seen: ignore zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
+    delegate_noop!(Seen: ignore zwp_locked_pointer_v1::ZwpLockedPointerV1);
     delegate_noop!(Seen: ignore wl_compositor::WlCompositor);
     delegate_noop!(Seen: ignore wl_surface::WlSurface);
     delegate_noop!(Seen: ignore wl_shm::WlShm);
@@ -654,4 +701,33 @@ pub(crate) mod played {
     delegate_noop!(Seen: ignore xdg_toplevel::XdgToplevel);
     delegate_noop!(Seen: ignore spatiand_xr_v1::SpatiandXrV1);
     delegate_noop!(Seen: ignore spatiand_xr_surface_v1::SpatiandXrSurfaceV1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A game that has the pointer locked is told of movement alone**, and where the pointer of a session comes in is none:
+    /// from where the last session's was left it is any distance, and threw the game's view round.
+    #[test]
+    fn where_a_sessions_pointer_comes_in_is_no_movement_for_a_locked_one() {
+        let mut played = played::a_host();
+        let mut client = played.client();
+        let (game, shown) = played.window(&mut client);
+        let _locked = client.locks_the_pointer(&shown);
+        played.turn(&mut client);
+        let mut points = |played: &mut played::Played, to: [(f64, f64); 2]| {
+            for (x, y) in to {
+                apply(&mut played.host, game, Input::Motion { x, y }, 0);
+            }
+            played.turn(&mut client);
+            client.pointed()
+        };
+        assert_eq!(points(&mut played, [(10.0, 10.0), (12.0, 11.0)]), (vec![(10.0, 10.0)], vec![(2.0, 1.0)]));
+        release_everything(&mut played.host, 0);
+        // It comes in, and moves by three: that is all there is to tell, and never a place, as the pointer is locked still.
+        let (places, moved) = points(&mut played, [(50.0, 60.0), (53.0, 60.0)]);
+        assert_eq!(places, []);
+        assert_eq!(moved.into_iter().filter(|moved| *moved != (0.0, 0.0)).collect::<Vec<_>>(), [(3.0, 0.0)]);
+    }
 }

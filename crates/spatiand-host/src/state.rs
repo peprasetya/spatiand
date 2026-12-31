@@ -206,8 +206,9 @@ pub struct Host {
     pub held_buttons: Vec<u32>,
     /// Where the session last put the pointer, and what it was over there, so a movement can
     /// also be told as a relative one -- which is all a locked pointer is told. See
-    /// `PointerConstraintsHandler` below.
-    pub pointer_last: Option<(WlSurface, Point<f64, smithay::utils::Logical>, Point<f64, smithay::utils::Logical>)>,
+    /// `PointerConstraintsHandler` below. No place of a session's that has gone: where the next one's
+    /// pointer comes in is no movement from there.
+    pub pointer_last: Option<(WlSurface, Point<f64, smithay::utils::Logical>, Option<Point<f64, smithay::utils::Logical>>)>,
     /// Held because the globals live as long as they do.
     pub _relative_pointer: smithay::wayland::relative_pointer::RelativePointerManagerState,
     pub _pointer_constraints: smithay::wayland::pointer_constraints::PointerConstraintsState,
