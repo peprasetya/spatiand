@@ -685,6 +685,24 @@ desktop does, a curtain:
 4. By whoever has a monitor on a Mac: the black on it, the mouse moved, a key alone, a full-screen
    application, a second Space, and the monitor plugged in and out meanwhile.
 
+**Run on the owner's Mac, 2026-12-31** (no monitor; the glasses plugged in, nobody at it), with the app installed that
+day:
+
+* 1: `--selftest-local` passes with the rule's cases. `--selftest-curtain` lists Spatiand's own screen and the
+  glasses and covers neither. `--selftest-curtain --every` covers Spatiand's own screen and not the glasses; the
+  cover is in the window server's list at the shield's level, over all of the screen, in nothing the host reads,
+  and gone after. The picture of a covered screen was not taken (run over ssh the test is not allowed to record
+  the screen). **It is to be run with the screens settled**: started a second after the room had been stopped it
+  found macOS's stand-in screen, which gave way to the glasses while the cover was up; the cover was laid anew,
+  off the glasses, as it is meant to, and the test's two counts of covers failed for it.
+* 2: `--selftest-host` with the display put to sleep six seconds in: **348 pictures** in the eight seconds
+  (106 before the curtain, 399 with the display awake throughout); the host said that the screens were asleep
+  and woken under the curtain, and took the window anew; `pmset -g log` has the display off and on in the same
+  second. With `SPATIAND_TEST_TYPE`: **not run** -- it sends a press and two keys through macOS, which is not
+  done on that Mac without the owner's word; that a session's own presses are no hand is so far the rule's
+  cases alone.
+* 3 and 4: not run.
+
 ## 2026-11-18: what the Mac does now, and what has not run
 
 Written in `crates/spatiand-mac` and `mac/Sources`, built on littleotter (its last install was at

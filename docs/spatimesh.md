@@ -1141,8 +1141,12 @@ faults it had brought in, which the Deck and the Mac ran from the same night, an
 the order of holds was first played out in a model, against every pairing of builds, and each cure tried with SpatiMesh
 as it was before all batches, with the second, with the third and with the fourth. A third reading (hunt 32, the same
 morning, before it was installed anywhere) found three faults that the fourth itself had brought in and that have small
-cures; they are cured in it (the last three rows of the table), the rest is under "Left as they are". Not yet built for the
-Beam Pro or the Mac. **A machine on the build from before all batches is to be updated first, or all at once**: beside the
+cures; they are cured in it (the last three rows of the table), the rest is under "Left as they are". A fourth reading
+(hunt 33, of those three cures) found the one case named under "Left as they are" and nothing else. Built for the Beam Pro
+and the Mac the same afternoon (the Mac: the 13 commits by `git am`, a build of half a minute) and installed on all
+three: the Beam Pro first, being the one on the build from before all batches (no profile's record in the shared folder
+was in the state hunt 33 names), then the Deck and the Mac. The cures themselves -- two machines and a shared folder --
+are tried on Linux alone, by rigs; on the devices each build was started and plays. **A machine on the build from before all batches is to be updated first, or all at once**: beside the
 fourth, such a one that opens a profile of few logins before its folder has caught up loses every one of them, on both
 machines and in the folder; beside the third it happened not to. The same kind of rig as above: headless machines with the rig's stand-in for spatiand-sync, and the snapshot room.
 None of it adds a condition for one system.
