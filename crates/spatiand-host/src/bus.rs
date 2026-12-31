@@ -16,10 +16,10 @@
 //! **And nobody can have it do more than it can bear.** A message is read up to [`LONGEST`] and none sent
 //! that is longer; while an answer is waited for, [`KEPT`] calls are kept and the rest refused at once; and a
 //! question is given up on when its time is over, however much else arrives: one that the bus itself does not
-//! answer with the connection it was put on ([`HEARS`]). What descriptors
-//! come with a message are closed, but for the bus's own, and not here, as that may take as long as their sender
-//! likes (`closing`). Where more of them wait for it than may, the connection is given up, and the one after it
-//! takes none: then the bus refuses whatever has any.
+//! answer with the connection it was put on ([`HEARS`]). What descriptors come with a message are closed, but for
+//! the bus's own and a service's answer, and not here, as that may take as long as their sender likes (`closing`).
+//! Where more of them wait for it than may, the connection is given up, and the one after it takes none: then the
+//! bus refuses whatever has any.
 //!
 //! **A bus that has gone is come back to when it is there again**, told by the system and by no clock
 //! ([`Door`]).
@@ -509,8 +509,8 @@ impl Bus {
                 return Err(said);
             }
         };
-        if !m.from_the_bus() {
-            // Nothing is asked for here with one.
+        // A service that is followed may answer with one: logind's lock is that (`awake`).
+        if !m.from_the_bus() && !self.is_an_answer_of_its(&m) {
             m.descriptors.clear();
         }
         Ok(Some(match m.kind {
@@ -523,6 +523,12 @@ impl Bus {
             }
             _ => Heard::Nothing,
         }))
+    }
+
+    /// Whether this is the answer of the service that was asked.
+    fn is_an_answer_of_its(&self, m: &Msg) -> bool {
+        let question = self.questions.iter().find(|question| m.reply_serial == Some(question.serial));
+        m.kind == RETURN && m.sender.is_some() && question.is_some_and(|question| self.owner(question.of) == m.sender.as_deref())
     }
 
     /// A message that calls itself an answer. One that does not count leaves its question open.

@@ -79,6 +79,23 @@ machine in another room — once, with your password:
 And let your account use the GPU while nobody is, if this system does not: see
 "What you need". `spatiand-host --check` says whether that is to be done here.
 
+Sleep
+-----
+
+While a device is connected, a desktop here (GNOME, KDE) and the system itself
+do not put the computer to sleep because nobody has touched its keyboard. The
+screen still goes dark and locks as you have set it, and a computer that you put
+to sleep yourself goes to sleep. With no device connected everything is as it
+was: a computer that sleeps then cannot be reached from the glasses until
+somebody wakes it, so set one that is to be there at any time not to sleep.
+
+GNOME's login screen is an account of its own, which no program of yours can ask:
+a computer that stands there with nobody logged in goes to sleep by that
+account's own setting (`sleep-inactive-ac-type` in
+`org.gnome.settings-daemon.plugins.power`), also while a device is connected.
+GNOME's System Administration Guide says how a login screen's settings are
+changed.
+
 The controller
 --------------
 

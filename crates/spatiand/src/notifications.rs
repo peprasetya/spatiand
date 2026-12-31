@@ -824,6 +824,8 @@ pub(crate) struct Header<'a> {
     pub(crate) destination: Option<&'a str>,
     /// For a test that plays the bus. The bus writes its own over whatever a connection says here.
     pub(crate) sender: Option<&'a str>,
+    /// How many descriptors go with it, or a bus hands on none.
+    pub(crate) descriptors: u32,
 }
 
 pub(crate) fn encode(kind: u8, flags: u8, serial: u32, h: &Header, signature: &str, body: &[u8]) -> Vec<u8> {
@@ -864,6 +866,9 @@ pub(crate) fn encode(kind: u8, flags: u8, serial: u32, h: &Header, signature: &s
         }
         if !signature.is_empty() {
             field(w, 8, "g", |w| w.g(signature));
+        }
+        if h.descriptors > 0 {
+            field(w, 9, "u", |w| w.u(h.descriptors));
         }
     });
     w.pad(8);

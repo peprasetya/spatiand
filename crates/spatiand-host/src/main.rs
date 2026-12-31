@@ -26,6 +26,7 @@ mod budget;
 mod bus;
 mod appcontrol;
 mod audio;
+mod awake;
 mod away;
 mod clipboard;
 mod closing;
@@ -639,6 +640,8 @@ fn run_host(
     let mut reported = Instant::now();
     let mut pairing: Option<Pairing> = None;
     let mut attached = false;
+    // Held for as long as that: the computer is kept from going to sleep by itself.
+    let mut awake: Option<awake::Awake> = None;
     // What was last said to the session of this machine's notifications.
     let mut noticed = String::new();
     if net.is_some() {
@@ -959,6 +962,10 @@ fn run_host(
                     }
                 }
             }
+        }
+
+        if attached != awake.is_some() {
+            awake = attached.then(awake::Awake::begin);
         }
 
         let list = roster.try_iter().last().or_else(|| if std::mem::take(&mut list_again) { last_list.take() } else { None });
