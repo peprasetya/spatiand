@@ -1639,6 +1639,8 @@ fn run_host(
                     }
                     Err(why) => log::error!("the GPU was reset, and cannot be used yet: {why}"),
                 }
+                // Every window is to be drawn again, those too that nothing happens in.
+                wake::up();
             }
         }
 
