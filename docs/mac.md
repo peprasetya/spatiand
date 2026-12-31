@@ -322,13 +322,12 @@ Pro it is a host like the Linux one, with these differences, which are a Mac's:
   like any other. No other window of Spatiand's is: the pairing code is shown at the Mac only. In
   the picture of a whole screen they are not, with the rest of Spatiand's own, and so are shown
   beside it.
-* **The Mac stays awake while a device is attached** -- its screens may sleep (the owner, 2026-12-30) -- and is
+* **The Mac stays awake while a device is attached** -- its screens may go to sleep (the owner, 2026-12-30) -- and is
   not slowed down as a program out of sight (`MacHost.stayAwake`; `pmset -g assertions` shows it).
 * **While its screens sleep, or it is locked, what the device was shown stays on the device** with the
   picture it had, and is captured anew when they are awake or it is unlocked (`MacHost.nothingIsCaptured`):
-  macOS has no display to capture by then. Nothing a device does wakes the Mac's screens (the owner, 2026-12-31): a press from a device woke them
-  for one night (2026-12-30, hunt 29) and no longer does. Written 2026-12-30, compiled on the Mac and installed that night, **not tried with a device**: whether macOS ends captures as the
-  screens go to sleep has not been watched.
+  macOS draws no window by then. A Mac that is used by a device is therefore not left asleep: **its screens
+  are awake and black** (`Curtain`; "The Mac's own screens, dark while a device uses it" below).
 * **Before Spatiand is ended on a Mac from outside -- an install -- `sh tools/mac-in-use.sh` is asked there**
   what that would cut off: a device that uses the Mac's windows, which the app writes down as one attaches
   and as it leaves (`MacHost.sayUse`, `~/Library/Application Support/Spatiand/host-in-use`), and each of
@@ -629,6 +628,62 @@ plays nowhere, for one that is not to:
   application (`capturesAudio`), which names no output; nothing of Apple's was found that says what a silent one does to it. Since
   macOS 14.2 developers report its level to depend on the output's number of channels (half of it at
   four), which is one reason for this one to have two.
+
+### The Mac's own screens, dark while a device uses it -- 2026-12-31
+
+**Compiled nowhere yet, and never run on a Mac.** The owner: "If the Mac only as a host, if a device connect
+to the Mac and wake it up, the display should not be wake up. Set the display in sleep."
+
+**A display that sleeps and a device that sees the Mac's windows exclude each other.** Measured that morning
+on littleotter with `--selftest-host com.apple.calculator`, pictures of one window arriving in 8 s: 399 with
+the display awake; 106 with the display put to sleep 6 s in (`pmset displaysleepnow`), all of them from
+before that. macOS draws no window while the display sleeps. So what is built is what Apple's own remote
+desktop does, a curtain:
+
+* **When**: a device comes while the screens are asleep, or they go to sleep while one is here, and the Mac is
+  not locked. Then every screen of the Mac's own is covered in black, the display is woken and kept from
+  sleeping by itself, and what the device is shown is captured anew. With the screens awake as a device comes
+  nothing changes: nobody's screen goes black in front of them. (`CurtainRule.next`, asked by
+  `MacHost.followCurtain`; its cases are in `--selftest-local`.)
+* **It ends** when the device leaves, the host stops, the Mac is locked or the setting is turned off, and the
+  display is put to sleep again (`/usr/bin/pmset displaysleepnow`, run as a program: macOS has no public call
+  for it); not where the Mac's own room is in the glasses then, which would go dark too.
+* **And when a hand is at the Mac**: a press, a key, a scroll or a movement of its own mouse or keyboard. The
+  screens are then as for anybody who sits down at a Mac, and the curtain does not come back before they have
+  slept again. A hand is any event that Spatiand did not send, by the mark it puts on its own and by the
+  process macOS writes into each (`CurtainRule.isHand`); what another program sends, Screen Sharing's among
+  them, counts as one. It is heard by a tap that is there while the curtain is up and at no other time, by
+  the Accessibility permission that is in hand. **Without that permission there is no curtain**; a Spatiand
+  that ends takes its windows with it; and one that has not answered ten seconds after a hand ends itself.
+* **What is covered**: a screen that is built in, or whose maker and product one of the Mac's framebuffers has
+  read from a monitor plugged in (`CurtainRule.isOwn`). Not Spatiand's virtual screen, not glasses, not the
+  stand-in macOS has with no monitor ("unkn", "virt"), and nothing that is only not known: another
+  program's virtual screen, one over the network (AirPlay, Sidecar), a monitor behind a USB adapter that
+  draws by itself, any external monitor of an Intel Mac. The display is woken and kept awake on a Mac with
+  nothing to cover too, a Mac mini without a monitor: its device sees nothing otherwise.
+* **The device does not see it**: a window is captured by itself; a whole screen is captured without
+  Spatiand's own windows, as before, and begun again once the curtain is there; no list of windows has it.
+* **The setting**: Settings, Computers, "Keep this Mac's screen dark while a device uses it"
+  (`hostDarkScreens`), on unless turned off. Off, the screens stay asleep until the device presses, types or
+  scrolls, or asks for a window, and are then woken as they are, uncovered (as from 2026-12-30).
+* **What it cannot do**: the light of the monitor is on behind the black, for as long as the device is here;
+  the Mac's pointer shows on it; a press by hand goes to what is under the black, the first one too; and
+  while something asks for a password with secure input a key is not heard, though the mouse is. Between
+  the waking and the first cover, where macOS places the screens anew, the desktop might be seen for a moment.
+
+**Nobody has seen it on a monitor**: the owner's Mac has none. What there is to run, in order:
+
+1. `Spatiand --selftest-local`, the rule's cases; then `--selftest-curtain`, which lists the screens and says
+   which are the Mac's own, covers those for two seconds and finds the covers in the window server's list
+   (level, place, process) and then finds none. It wakes nothing. On a Mac with no screen of its own it has
+   nothing to cover: `--selftest-curtain --every` covers all but the glasses, and, with Screen Recording
+   allowed, takes a picture of a covered screen, which is not to be black.
+2. `--selftest-host` with the display put to sleep on the way, against the 106 pictures above; and with
+   `SPATIAND_TEST_TYPE`, whose presses are not to be taken for a hand.
+3. With a device: attached while the display sleeps; the display put to sleep while it is attached; the
+   device leaving, after which `pmset -g log` is to say that the display is off.
+4. By whoever has a monitor on a Mac: the black on it, the mouse moved, a key alone, a full-screen
+   application, a second Space, and the monitor plugged in and out meanwhile.
 
 ## 2026-11-18: what the Mac does now, and what has not run
 
