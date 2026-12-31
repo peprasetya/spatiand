@@ -92,6 +92,9 @@ void sp_screen(void *layer, int32_t width, int32_t height);
 void sp_screen_gone(void);
 // Whether the glasses' sensors are to be held at all.
 void sp_hold_glasses(bool hold);
+// How many of the glasses' USB interfaces are there, each time that changes: they come one after
+// another, and the room looks for the glasses again as each comes.
+void sp_glasses_interfaces(int32_t count);
 // The glasses are plugged in and macOS shows no display of theirs: they plug themselves in again,
 // by a change of mode of their own -- in two eyes, or (false) in whichever mode they are not in.
 // Returns at once. Dropped if sp_glasses or sp_hold_glasses(false) comes before it is done.

@@ -220,7 +220,8 @@ pub fn desk_on() -> bool {
 }
 
 /// When the loop is next to go round with nothing to draw into and nothing else happening: 2D mode's
-/// next frame or list ([`desk::due`]), or glasses that would not open tried once more ([`Again`]).
+/// next frame or list ([`desk::due`]), or glasses that are there and would not open tried once
+/// more ([`Again`]).
 pub fn desk_due() -> Option<Duration> {
     let again = AGAIN.lock().unwrap().due(Instant::now());
     [desk::due(), again].into_iter().flatten().min()
@@ -340,14 +341,25 @@ fn glasses_present() -> bool {
     }
 }
 
-/// **Glasses that would not open are tried again**, a second later and so many times. Plugged in, their
-/// interfaces come one after another and the app starts at the first; opened then, one is missing. With a
-/// display of theirs there the frames come round and try again; with none -- and macOS may be keeping it
-/// back, which only glasses that are open can be asked about -- the loop sleeps until something happens,
-/// and nothing did.
+/// **When glasses that did not open are tried again.** Plugged in, their interfaces come one after
+/// another and the app starts at the first; opened then, one is missing. With a display of theirs there
+/// the frames come round and try again; with none -- and macOS may be keeping it back, which only glasses
+/// that are open can be asked about -- the loop sleeps until something happens. An interface coming is
+/// that something: the app says each (`sp_glasses_interfaces`), and they are looked for again at once.
+///
+/// **A workaround, for the rest**: all their interfaces are there and they do not open -- another program
+/// has seized them, or they do not answer yet -- and nothing here says when that is over: tried again a
+/// second later and so many times. The proper way for the first: `kIOMessageServiceWasClosed`, by
+/// `IOServiceAddInterestNotification` (`kIOGeneralInterest`) on each interface, sent as whoever had it
+/// closes it. It is sent for this program's own closing too, and a refused open is closed as well
+/// (IOHIDFamily counts it among the device's clients), so every try would bring on the next: such a
+/// message has to be told from another program's, which is to be measured on the Mac. For glasses that do
+/// not answer yet macOS has no message.
 struct Again {
     at: Option<Instant>,
     left: u32,
+    /// How many of their interfaces are there, as the app last said.
+    interfaces: i32,
 }
 
 impl Again {
@@ -355,11 +367,32 @@ impl Again {
     const TIMES: u32 = 30;
 
     const fn new() -> Again {
-        Again { at: None, left: Again::TIMES }
+        Again { at: None, left: Again::TIMES, interfaces: 0 }
     }
 
-    /// They did not open, just now.
-    fn failed(&mut self, now: Instant) {
+    /// They are open, or to be held or let go of from now: nothing that was due is.
+    fn anew(&mut self) {
+        *self = Again { interfaces: self.interfaces, ..Again::new() };
+    }
+
+    /// So many of their interfaces are there now. Whether they are to be looked for at once: one has come.
+    /// (One gone opens nothing.)
+    fn interfaces(&mut self, now: i32) -> bool {
+        let come = now > std::mem::replace(&mut self.interfaces, now);
+        if come {
+            self.anew();
+        }
+        come
+    }
+
+    /// They did not open, just now. With an interface missing, or none there, it is its coming that is
+    /// waited for, and no time.
+    fn failed(&mut self, why: &spatiand_hmd::HmdError, now: Instant) {
+        use spatiand_hmd::HmdError::{InterfaceMissing, NotFound};
+        if matches!(why, InterfaceMissing { .. } | NotFound) {
+            self.at = None;
+            return;
+        }
         self.at = (self.left > 0).then(|| now + LOOK_EVERY);
         self.left = self.left.saturating_sub(1);
     }
@@ -402,8 +435,8 @@ pub fn take_glasses(
     // Whichever headset the device table knows is plugged in, by its driver.
     let opened = spatiand_hmd::open_any();
     match &opened {
-        Ok(_) => *AGAIN.lock().unwrap() = Again::new(),
-        Err(_) => AGAIN.lock().unwrap().failed(Instant::now()),
+        Ok(_) => AGAIN.lock().unwrap().anew(),
+        Err(why) => AGAIN.lock().unwrap().failed(why, Instant::now()),
     }
     Some(opened.map(|mut glasses| {
         log::info!("glasses opened: {}", glasses.info().name);
@@ -1031,12 +1064,51 @@ pub fn audio_devices_changed() -> Option<Vec<(String, bool, bool)>> {
 mod tests {
     use super::*;
 
+    fn seized() -> spatiand_hmd::HmdError {
+        spatiand_hmd::HmdError::Io { path: "interface 3".into(), source: std::io::Error::other("seized") }
+    }
+
     #[test]
-    fn glasses_that_would_not_open_are_tried_again_and_not_for_ever() {
+    fn an_interface_missing_is_waited_for_by_its_coming_and_not_by_time() {
+        let start = Instant::now();
+        let mut again = Again::new();
+        // The first of three has come, and they are opened too early.
+        assert!(again.interfaces(1));
+        again.failed(&spatiand_hmd::HmdError::InterfaceMissing { device: "glasses".into(), interface: 4 }, start);
+        assert_eq!(again.due(start), None);
+        // Each one more is looked at; the same count again, and one gone, are not.
+        assert!(again.interfaces(2));
+        assert!(again.interfaces(3));
+        assert!(!again.interfaces(3));
+        assert!(!again.interfaces(2));
+        assert!(again.interfaces(3));
+        // Held or let go of, what is there is still there.
+        again.anew();
+        assert!(!again.interfaces(3));
+        // Gone while they were being opened: nothing to wait for but their coming.
+        again.failed(&spatiand_hmd::HmdError::NotFound, start);
+        assert_eq!(again.due(start), None);
+        assert!(!again.interfaces(0));
+        assert!(again.interfaces(1));
+    }
+
+    #[test]
+    fn an_interface_that_comes_is_looked_at_now_and_the_tries_begin_anew() {
+        let start = Instant::now();
+        let mut again = Again::new();
+        again.failed(&seized(), start);
+        assert!(again.due(start).is_some());
+        assert!(again.interfaces(1));
+        assert_eq!(again.due(start), None);
+        assert_eq!(again.left, Again::TIMES);
+    }
+
+    #[test]
+    fn glasses_that_are_there_and_would_not_open_are_tried_again_and_not_for_ever() {
         let start = Instant::now();
         let mut again = Again::new();
         assert_eq!(again.due(start), None);
-        again.failed(start);
+        again.failed(&seized(), start);
         assert_eq!(again.due(start), Some(LOOK_EVERY));
         // Come round for something else before that, they are tried when it is time.
         again.round(start + LOOK_EVERY / 2);
@@ -1047,11 +1119,11 @@ mod tests {
         let mut tries = 0;
         let mut now = start;
         let mut again = Again::new();
-        again.failed(now);
+        again.failed(&seized(), now);
         while let Some(wait) = again.due(now) {
             now += wait;
             again.round(now);
-            again.failed(now);
+            again.failed(&seized(), now);
             tries += 1;
         }
         assert_eq!(tries, Again::TIMES);

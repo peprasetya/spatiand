@@ -312,7 +312,7 @@ pub extern "C" fn sp_screen_gone() {
 #[no_mangle]
 pub extern "C" fn sp_hold_glasses(hold: bool) {
     shared().glasses_wanted.store(hold, Ordering::SeqCst);
-    *super::AGAIN.lock().unwrap() = super::Again::new();
+    super::AGAIN.lock().unwrap().anew();
     // (Nor is what was seen a moment ago true of them now: unplugged and plugged in within a second, they were
     // not there by it, and with no display of theirs nothing looks a second time.)
     *super::LOOKED.lock().unwrap() = None;
@@ -321,6 +321,17 @@ pub extern "C" fn sp_hold_glasses(hold: bool) {
         shared().usb_gone.store(true, Ordering::SeqCst);
     }
     crate::wake::room();
+}
+
+/// How many of the glasses' USB interfaces are there, each time that changes: they come one after another,
+/// and glasses that could not be opened for want of one are looked for again as it comes ([`super::Again`]).
+#[no_mangle]
+pub extern "C" fn sp_glasses_interfaces(count: i32) {
+    if super::AGAIN.lock().unwrap().interfaces(count) {
+        // (What was seen a moment ago was seen without it.)
+        *super::LOOKED.lock().unwrap() = None;
+        crate::wake::room();
+    }
 }
 
 /// The glasses are plugged in and macOS shows no display of theirs: they are to plug themselves in
