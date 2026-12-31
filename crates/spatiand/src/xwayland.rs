@@ -772,6 +772,88 @@ mod tests {
         assert!(room.runtime.state.x_server.is_none());
     }
 
+    /// **A paste that waits for an application of a server that has ended is over**: who pastes reads the
+    /// end of it, and does not wait for good.
+    #[test]
+    fn a_paste_from_an_x_server_that_has_ended_is_over() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        use std::io::Read;
+        let mut room = Turned::new();
+        let number = start(&mut room.runtime.state).expect("a server");
+        room.until("the X server is ready", |state| state.xwm.is_some());
+        // It has the clipboard, and never answers.
+        let program = a_program(number);
+        let (window, root) = (program.generate_id().unwrap(), program.setup().roots[0].root);
+        program.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+        let clipboard = program.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+        program.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME).unwrap();
+        program.flush().unwrap();
+        let (read, write) = std::os::unix::net::UnixStream::pair().unwrap();
+        read.set_nonblocking(true).unwrap();
+        let state = &mut room.runtime.state;
+        let target = smithay::wayland::selection::SelectionTarget::Clipboard;
+        state.xwm.as_mut().unwrap().send_selection(target, "text/plain".into(), write.into(), state.loop_handle.clone()).unwrap();
+        ends(number);
+        room.until("the paste is over", |_| matches!((&read).read(&mut [0]), Ok(0)));
+    }
+
+    /// A button held in a window whose X server ends is let go of, and the next server's windows are
+    /// pointed at and pressed as any.
+    #[test]
+    fn a_button_held_as_the_x_server_ends_does_not_keep_the_pointer() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        use smithay::input::pointer::{ButtonEvent, MotionEvent};
+        use smithay::utils::SERIAL_COUNTER;
+        use smithay::wayland::seat::WaylandFocus;
+        use x11rb::protocol::xproto::EventMask;
+        let point = |room: &mut Turned| {
+            let state = &mut room.runtime.state;
+            let focus = state.space.elements().next().and_then(|w| w.wl_surface()).map(|s| (s.into_owned(), (0.0, 0.0).into()));
+            let pointer = state.seat.get_pointer().unwrap();
+            pointer.motion(state, focus, &MotionEvent { location: (20.0, 20.0).into(), serial: SERIAL_COUNTER.next_serial(), time: 1 });
+            pointer.frame(state);
+        };
+        let button = |room: &mut Turned, pressed: bool| {
+            let state = &mut room.runtime.state;
+            let pointer = state.seat.get_pointer().unwrap();
+            let to = if pressed { smithay::backend::input::ButtonState::Pressed } else { smithay::backend::input::ButtonState::Released };
+            pointer.button(state, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time: 2, button: 0x110, state: to });
+            pointer.frame(state);
+        };
+        let mut room = Turned::new();
+        let first = start(&mut room.runtime.state).expect("a server");
+        room.until("ready", |state| state.xwm.is_some());
+        let program = a_program(first);
+        let placed = |state: &Spatiand| state.space.elements().any(|w| state.layout.id_of(w).is_some());
+        room.until("its window", placed);
+        point(&mut room);
+        button(&mut room, true);
+        assert!(room.runtime.state.seat.get_pointer().unwrap().is_grabbed());
+        let was = room.runtime.state.xwm.as_ref().map(|wm| wm.id());
+        room.runtime.state.x_server.as_mut().unwrap().since -= LASTED;
+        ends(first);
+        room.until("another", |state| state.xwm.as_ref().map(|wm| wm.id()) != was);
+        drop(program);
+        let second = room.runtime.state.x11_display.unwrap();
+        // A window that hears presses.
+        let (x, _) = RustConnection::connect(Some(&format!(":{second}"))).unwrap();
+        let (window, root) = (x.generate_id().unwrap(), x.setup().roots[0].root);
+        x.create_window(0, window, root, 0, 0, 200, 100, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new().event_mask(EventMask::BUTTON_PRESS)).unwrap();
+        x.map_window(window).unwrap();
+        x.flush().unwrap();
+        room.until("the next window", placed);
+        point(&mut room);
+        button(&mut room, false);
+        assert!(!room.runtime.state.seat.get_pointer().unwrap().is_grabbed());
+        point(&mut room);
+        button(&mut room, true);
+        room.until("the press is heard", |_| matches!(x.poll_for_event().unwrap(), Some(x11rb::protocol::Event::ButtonPress(_))));
+    }
+
     /// **One that ends before it is ready** is not named to anybody: nothing is behind that number.
     #[test]
     fn an_x_server_that_never_comes_is_not_named() {

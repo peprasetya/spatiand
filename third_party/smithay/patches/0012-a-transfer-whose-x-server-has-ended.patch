@@ -1,0 +1,38 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -639,6 +639,23 @@ impl XWmSelection {
+     }
+ }
+ 
++impl XWmSelection {
++    /// The connection has ended: what was being read by a client of the server, and what was being
++    /// read from one and has not come whole, is over. What has come whole is still written to its reader.
++    fn end_transfers<D>(&mut self, handle: &LoopHandle<'_, D>) {
++        for transfer in std::mem::take(&mut self.outgoing) {
++            transfer.destroy(handle);
++        }
++        for transfer in std::mem::take(&mut self.incoming) {
++            if !transfer.source_data.is_empty() && (!transfer.incr || transfer.incr_done) {
++                self.incoming.push(transfer);
++            } else {
++                transfer.destroy(handle);
++            }
++        }
++    }
++}
++
+ impl Drop for XWmSelection {
+     fn drop(&mut self) {
+         let _ = self.conn.destroy_window(self.window);
+@@ -915,6 +932,11 @@ impl X11Wm {
+                 }
+             }
+             calloop::channel::Event::Closed => {
++                // Spatiand: a transfer that waits for a client of the server has nobody to wait for.
++                let xwm = data.xwm_state(id);
++                for selection in [&mut xwm.clipboard, &mut xwm.primary] {
++                    selection.end_transfers(&event_handle);
++                }
+                 data.disconnected(id);
+             }
+         })?;
