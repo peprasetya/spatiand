@@ -60,6 +60,13 @@ was_running=false
 if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet spatiand-host 2>/dev/null; then
     was_running=true
 fi
+# One that somebody started in a terminal, which systemd knows nothing of: it listens at the host's socket. A second
+# beside it ends at once, five times, and then is not started again.
+socket=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/spatiand-host/control
+by_hand=false
+if ! $was_running && grep -qF " $socket" /proc/net/unix 2>/dev/null; then
+    by_hand=true
+fi
 
 say "the programs, to $dest"
 # Made whole beside the old one and swapped in: a host that is running keeps the files it has
@@ -86,6 +93,11 @@ say "what this computer can do"
 
 say "starting it"
 if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
+    if $by_hand; then
+        echo "A host is running, and is left running: ending it closes the applications it holds open."
+        echo "The new one is what you start next."
+        echo
+    fi
     cat <<EOT
 There is no systemd for your account here (or none reachable from this terminal), so nothing
 starts it by itself. Start it with
@@ -110,6 +122,14 @@ A host is running, and is left running: restarting it closes the applications it
 The new one starts when you say so:
 
     systemctl --user restart spatiand-host
+EOT
+    elif $by_hand; then
+        systemctl --user enable spatiand-host >/dev/null 2>&1
+        cat <<EOT
+A host that was started by hand is running, and is left running: ending it closes the applications
+it holds open. The new one is started at your next login, or when you have ended that one and say so:
+
+    systemctl --user start spatiand-host
 EOT
     elif systemctl --user enable --now spatiand-host >/dev/null 2>&1; then
         sleep 1
