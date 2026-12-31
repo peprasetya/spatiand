@@ -128,26 +128,33 @@ final class GlassesScreen {
         return glassesFramebuffer()
     }
 
-    /// Whether a framebuffer has the glasses' EDID (IOMobileFramebuffer's DisplayAttributes).
+    /// Whether a framebuffer has the glasses' EDID.
     private static func glassesFramebuffer() -> Bool {
+        guard plugged().contains(where: { Headsets.isHeadsetDisplay(vendor: $0.vendor, product: $0.product) }) else { return false }
+        if !lostIdentitySaid {
+            lostIdentitySaid = true
+            print("glasses: macOS has lost their display's name (it says unkn/virt); known by the framebuffer's EDID")
+        }
+        return true
+    }
+
+    /// The maker and the product of each display that is plugged into this Mac, by the EDID its framebuffers
+    /// have read (IOMobileFramebuffer's DisplayAttributes): the numbers CoreGraphics gives of it. A screen
+    /// that is made by a program, or comes over the network, has no framebuffer.
+    static func plugged() -> [(vendor: UInt32, product: UInt32)] {
         var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMobileFramebuffer"), &iterator) == KERN_SUCCESS else { return false }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMobileFramebuffer"), &iterator) == KERN_SUCCESS else { return [] }
         defer { IOObjectRelease(iterator) }
+        var out: [(vendor: UInt32, product: UInt32)] = []
         while case let entry = IOIteratorNext(iterator), entry != 0 {
             defer { IOObjectRelease(entry) }
             guard let value = IORegistryEntryCreateCFProperty(entry, "DisplayAttributes" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
                   let attributes = value as? [String: Any],
-                  let product = attributes["ProductAttributes"] as? [String: Any] else { continue }
-            if let vendor = product["LegacyManufacturerID"] as? Int, let model = product["ProductID"] as? Int,
-               Headsets.isHeadsetDisplay(vendor: UInt32(vendor), product: UInt32(model)) {
-                if !lostIdentitySaid {
-                    lostIdentitySaid = true
-                    print("glasses: macOS has lost their display's name (it says unkn/virt); known by the framebuffer's EDID")
-                }
-                return true
-            }
+                  let product = attributes["ProductAttributes"] as? [String: Any],
+                  let vendor = product["LegacyManufacturerID"] as? Int, let model = product["ProductID"] as? Int else { continue }
+            out.append((UInt32(truncatingIfNeeded: vendor), UInt32(truncatingIfNeeded: model)))
         }
-        return false
+        return out
     }
     private static var lostIdentitySaid = false
 
@@ -320,7 +327,7 @@ final class GlassesScreen {
         missingDue = nil
     }
 
-    private static func appKitFrame(of id: CGDirectDisplayID) -> NSRect {
+    static func appKitFrame(of id: CGDirectDisplayID) -> NSRect {
         let bounds = CGDisplayBounds(id)
         let primary = CGDisplayBounds(CGMainDisplayID()).height
         return NSRect(x: bounds.origin.x, y: primary - bounds.maxY, width: bounds.width, height: bounds.height)
