@@ -47,7 +47,9 @@ enum SystemGestures {
     private static let savedKey = "systemSwipesWhileRoomHeld"
 
     static func swipesOff(_ off: Bool) {
-        let defaults = UserDefaults.standard
+        // (Under Spatiand's name whichever copy runs: a test run from the build folder that ended badly kept them
+        // under its own, where Spatiand never looked, and they stayed off.)
+        let defaults = Defaults.store
         if off {
             guard defaults.dictionary(forKey: savedKey) == nil else { return }
             var saved: [String: Int] = [:]
