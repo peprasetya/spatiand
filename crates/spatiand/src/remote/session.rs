@@ -509,7 +509,16 @@ async fn serve(
                 ))
             }
         };
-        let mut control = Box::pin(hear(control));
+        // What it says of the settings waits for the disk, on a thread of its own: more is heard while there is room for it.
+        let waiting = spatiand_stream::link::Waiting::default();
+        let on = |rest| {
+            let waiting = waiting.clone();
+            Box::pin(async move {
+                waiting.room().await;
+                hear(rest).await
+            })
+        };
+        let mut control = on(control);
 
         while !stop.load(Ordering::Relaxed) {
             tokio::select! {
@@ -517,7 +526,7 @@ async fn serve(
                 message = &mut control, if asked.len() < super::LINKS_WAITING => {
                     match message {
                         Some((message, rest)) => {
-                            control = Box::pin(hear(rest));
+                            control = on(rest);
                             match message {
                                 HostMessage::Welcome { version, host, reattached, reads_away: reads } => {
                                     let name = host_name(&host);
@@ -608,7 +617,9 @@ async fn serve(
                                     }
                                 }
                                 HostMessage::ConfigSync(what) => {
-                                    settings.said(what);
+                                    let long = spatiand_stream::to_bytes(&what).map_or(0, |bytes| bytes.len());
+                                    let held = waiting.holds_of_the_settings(&what, long);
+                                    settings.said(what, held);
                                 }
                                 HostMessage::Clipboard(what) => {
                                     // Queued for the compositor, which owns the selection and

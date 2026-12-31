@@ -32,6 +32,74 @@ pub const DEFAULT_PORT: u16 = 47600;
 /// stopped listening on the control stream for good, with the link still up.
 pub const MAX_CONTROL: usize = crate::clipboard::LARGEST + (1 << 20);
 
+/// **What has come on one connection and waits to be dealt with**, by what it weighs in memory. Whoever reads the connection
+/// reads on only while there is [room](Waiting::room): what the other end says beyond that waits there, as QUIC has it, and not
+/// in this program's memory, which one that said more than was dealt with -- a paired machine whose own side has gone wrong --
+/// could fill. Nothing is refused or left out, and nothing here is timed.
+#[derive(Clone, Default)]
+pub struct Waiting(std::sync::Arc<Waits>);
+
+#[derive(Default)]
+struct Waits {
+    weight: std::sync::atomic::AtomicUsize,
+    less: tokio::sync::Notify,
+}
+
+/// Goes with a message from the wire to whoever deals with it, and is dropped with it.
+pub struct Held(std::sync::Arc<Waits>, usize);
+
+/// How much may wait before no more is read: with the message that passes it, which may be of any size.
+const MOST_WAITING: usize = 64 << 20;
+
+impl Waiting {
+    /// A message that was `bytes` long on the wire waits from now on. (It weighs what the worst of them does in memory: a list of
+    /// empty names is 24 bytes there for each one here, see [`crate::MOST_LISTED`].)
+    pub fn holds(&self, bytes: usize) -> Held {
+        self.weighs(128 + 24 * bytes)
+    }
+
+    /// The same of something said of the settings. **A file, or some of one, weighs what it is**: it is bytes here as there, and
+    /// taken for the worst, a few of them would keep back whatever comes after them on the same stream -- the keys that somebody
+    /// types -- until the disk has them.
+    pub fn holds_of_the_settings(&self, what: &crate::ConfigSync, bytes: usize) -> Held {
+        match what {
+            crate::ConfigSync::File { .. } | crate::ConfigSync::Part { .. } => self.weighs(128 + bytes),
+            _ => self.holds(bytes),
+        }
+    }
+
+    fn weighs(&self, weight: usize) -> Held {
+        self.0.weight.fetch_add(weight, std::sync::atomic::Ordering::AcqRel);
+        Held(self.0.clone(), weight)
+    }
+
+    /// Until there is room for more.
+    pub async fn room(&self) {
+        loop {
+            let mut less = std::pin::pin!(self.0.less.notified());
+            // From here on it is told, also of what is dealt with between the look and the wait.
+            less.as_mut().enable();
+            if self.0.weight.load(std::sync::atomic::Ordering::Acquire) < MOST_WAITING {
+                return;
+            }
+            less.await;
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.weight.fetch_sub(self.1, std::sync::atomic::Ordering::AcqRel);
+        self.0.less.notify_waiters();
+    }
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Held({})", self.1)
+    }
+}
+
 /// Say one thing to the host.
 pub async fn say(connection: &quinn::Connection, message: &ClientMessage) -> Result<(), String> {
     let bytes = crate::to_bytes(message).map_err(|e| format!("could not encode: {e}"))?;

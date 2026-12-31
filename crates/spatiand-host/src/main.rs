@@ -859,7 +859,7 @@ fn run_host(
                         admitted = false;
                         net.set_admitted(here_session, false);
                     }
-                    FromSession::Said { session, message }
+                    FromSession::Said { session, message, held }
                         if admitted && here.is_some() && session == here_session =>
                     {
                         let Some(who) = here else { continue };
@@ -869,13 +869,13 @@ fn run_host(
                             notifications::pressed();
                             continue;
                         }
-                        said(&mut host, &disk, (here_session, who), &library.served, message, &mut streams, &mut pads, &mut pacer);
+                        said(&mut host, &disk, (here_session, who), &library.served, (message, held), &mut streams, &mut pads, &mut pacer);
                     }
                     // **The one waiting to pair.** Only its pairing is listened to, and it is
                     // answered by its number, so that no answer can reach the session. What
                     // anybody else says -- a session not let in, a connection that has gone
                     // -- is dropped here.
-                    FromSession::Said { session, message } => {
+                    FromSession::Said { session, message, .. } => {
                         let Some((_, who)) = stranger.filter(|(waiting, _)| *waiting == session) else {
                             continue;
                         };
@@ -2282,7 +2282,7 @@ fn said(
     disk: &disk::Disk,
     session: (u64, Fingerprint),
     catalog: &Catalog,
-    message: spatiand_stream::ClientMessage,
+    (message, held): (spatiand_stream::ClientMessage, spatiand_stream::link::Held),
     streams: &mut HashMap<u32, Stream>,
     pads: &mut pad::Pads,
     pacer: &mut Pacer,
@@ -2292,7 +2292,7 @@ fn said(
         Says::Clipboard(what) => clipboard_said(host, what),
         Says::ConfigSync(what) => {
             // What there is to say to that comes back as something found, for this session alone.
-            disk.said(session, what);
+            disk.said(session, what, held);
         }
         Says::Bandwidth(b) => {
             let kbit = b.max_kbit.clamp(1_000, 400_000);

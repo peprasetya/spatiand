@@ -228,6 +228,30 @@ fn whatever_a_session_says() {
     many("a session's message", &written(&said), said_again::<ClientMessage>);
 }
 
+/// **The longest message there may be is not a gigabyte and a half in memory** (hunt 27's list): 33 MB of empty names are 33
+/// million of them, at 24 bytes and more each. And what honest ends say is taken as it was: the largest paste, and a settings
+/// folder of far more files than anybody has.
+#[test]
+fn the_longest_message_is_not_many_times_as_long_in_memory() {
+    // A `Want` of as many empty paths as fit: how many (a varint of four bytes), and a nought for each.
+    let most = spatiand_stream::link::MAX_CONTROL;
+    let mut names = spatiand_stream::to_bytes(&Side::Sync(ConfigSync::Want { paths: Vec::new() })).unwrap();
+    assert_eq!(names.pop(), Some(0));
+    let count = most - names.len() - 4;
+    names.extend((0..4).map(|n| (count >> (7 * n)) as u8 & 0x7f | if n < 3 { 0x80 } else { 0 }));
+    names.resize(most, 0);
+    let (good, had) = memory(|| spatiand_stream::from_bytes::<Side>(&names).is_ok());
+    assert!(!good && had < 64 << 20, "{had} bytes");
+
+    let files: Vec<_> = (0..100_000).map(|n| file(&format!("assistant/pals/somebody/pictures/{n}.png"))).collect();
+    let paste = Clipboard::Data { mime_type: "image/png".into(), bytes: vec![7; spatiand_stream::clipboard::LARGEST] };
+    for said in [ClientMessage::ConfigSync(ConfigSync::Manifest { files, reads_changes: true }), ClientMessage::Clipboard(paste)] {
+        let bytes = spatiand_stream::to_bytes(&said).unwrap();
+        let (read, had) = memory(|| spatiand_stream::from_bytes::<ClientMessage>(&bytes).unwrap());
+        assert!(read == said && had < 64 << 20, "{had} bytes for {}", bytes.len());
+    }
+}
+
 #[test]
 fn whatever_a_host_says() {
     let window = WindowId(3);

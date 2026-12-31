@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use spatiand_host_catalog::Settings;
+use spatiand_stream::link::Held;
 use spatiand_stream::{Catalog, ConfigSync, Fingerprint};
 use spatiand_sync::roster::Roster;
 
@@ -38,7 +39,8 @@ enum Ask {
     /// Any of it may be another than was read, for all that is known.
     Look,
     /// The session of this number, which is this device's, says this of the settings, and keeps them from its first word on.
-    Said((u64, Fingerprint), ConfigSync),
+    /// (It waits until it is dealt with: no more is read of the session than may.)
+    Said((u64, Fingerprint), ConfigSync, Held),
     /// The session that kept them has gone, or another has come: it does not send the rest of a file that was arriving.
     Left,
     /// These are trusted now; one who has just been paired goes on the list of the owner's devices too.
@@ -119,8 +121,8 @@ impl Disk {
         self.ask(Ask::Look);
     }
 
-    pub fn said(&self, session: (u64, Fingerprint), what: ConfigSync) {
-        self.ask(Ask::Said(session, what));
+    pub fn said(&self, session: (u64, Fingerprint), what: ConfigSync, held: Held) {
+        self.ask(Ask::Said(session, what, held));
     }
 
     pub fn left(&self) {
@@ -207,7 +209,7 @@ impl Thread {
                 self.changed.store(true, Ordering::Release);
                 self.look();
             }
-            Ask::Said(session, what) => {
+            Ask::Said(session, what, _held) => {
                 self.keeps = Some(session);
                 let replies = {
                     let mut all = self.all();
@@ -321,6 +323,10 @@ fn is_removed(all: &spatiand_sync::Sync, who: &Fingerprint) -> bool {
 mod tests {
     use super::*;
 
+    fn held() -> Held {
+        spatiand_stream::link::Waiting::default().holds(1)
+    }
+
     /// The files that are named or sent to the session.
     fn files(found: &[Found]) -> Vec<String> {
         let mut files = Vec::new();
@@ -351,7 +357,7 @@ mod tests {
         let mut theirs = spatiand_sync::Sync::open(root.join("theirs/apps"), root.join("theirs/local"));
         let session = (7, device);
         // On the list, it is told of the list's key, and given it, and of what changes.
-        disk.said(session, theirs.hello());
+        disk.said(session, theirs.hello(), held());
         until(&disk, |found| files(std::slice::from_ref(found)).contains(&KEY.to_string()));
         std::fs::write(apps.join("ai.json"), "{}").unwrap();
         until(&disk, |found| files(std::slice::from_ref(found)).contains(&"ai.json".to_string()));
@@ -362,8 +368,8 @@ mod tests {
         roster.remove("lost phone").unwrap();
         disk.found().count();
         std::fs::write(apps.join("sign-ins.json"), "{}").unwrap();
-        disk.said(session, ConfigSync::Want { paths: vec![KEY.into()] });
-        disk.said(session, ConfigSync::File { path: "from-it.json".into(), modified_ms: 5, bytes: Some(b"{}".to_vec()) });
+        disk.said(session, ConfigSync::Want { paths: vec![KEY.into()] }, held());
+        disk.said(session, ConfigSync::File { path: "from-it.json".into(), modified_ms: 5, bytes: Some(b"{}".to_vec()) }, held());
         // (Whatever it would be told of all that, it would be by the time that something asked after it, and a change since, have been
         // seen to.)
         let mut told = Vec::new();
@@ -411,7 +417,7 @@ mod tests {
         until(&disk, |found| is(found, &[1]));
         // The settings' files are at somebody else's disposal, for long: nothing here waits for that.
         let busy = all.lock().unwrap();
-        disk.said((7, Fingerprint([9; 32])), ConfigSync::Manifest { files: Vec::new(), reads_changes: true });
+        disk.said((7, Fingerprint([9; 32])), ConfigSync::Manifest { files: Vec::new(), reads_changes: true }, held());
         of(&[1, 2]).save(&list).unwrap();
         disk.trusts(&of(&[1, 3]), None);
         assert_eq!(disk.found().count(), 0);
@@ -426,7 +432,7 @@ mod tests {
         assert!(sent, "it was not sent what it has not got");
         // What was arriving of a file as the session went is let go of.
         let arriving = || std::fs::read_dir(&shared).unwrap().flatten().any(|file| file.file_name().to_string_lossy().starts_with("large.glb"));
-        disk.said((7, Fingerprint([9; 32])), ConfigSync::Part { path: "large.glb".into(), modified_ms: 1, hash: 1, total: 4, offset: 0, bytes: vec![1, 2] });
+        disk.said((7, Fingerprint([9; 32])), ConfigSync::Part { path: "large.glb".into(), modified_ms: 1, hash: 1, total: 4, offset: 0, bytes: vec![1, 2] }, held());
         until(&disk, |found| matches!(found, Found::Say(7, ConfigSync::More { offset: 2, .. })));
         assert!(arriving());
         disk.left();
@@ -437,7 +443,7 @@ mod tests {
         }
         // A host that ends has written down whom it trusts.
         let busy = all.lock().unwrap();
-        disk.said((7, Fingerprint([9; 32])), ConfigSync::Want { paths: vec!["ai.json".into()] });
+        disk.said((7, Fingerprint([9; 32])), ConfigSync::Want { paths: vec!["ai.json".into()] }, held());
         disk.trusts(&of(&[3]), None);
         std::thread::scope(|scope| {
             scope.spawn(move || drop(disk));

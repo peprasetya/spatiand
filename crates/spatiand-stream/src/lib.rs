@@ -76,7 +76,45 @@ pub fn to_bytes<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, postcard::Err
     postcard::to_allocvec(value)
 }
 
-/// Decode a message from the wire.
+/// **How many entries all the lists of one message have at the most**, the lists in lists with them: files of the settings,
+/// applications, forms of a clipboard. In a message an entry can be a byte, an empty name, and in memory it is twenty to three
+/// hundred of them: the largest message there may be ([`link::MAX_CONTROL`], for the sake of a paste) was read into a gigabyte
+/// and a half. An honest list is of files that somebody has: at a hundred bytes each, so many of them are 26 MB.
+/// (Bytes themselves, a paste, a picture or a file, are as many in memory as in the message, and are not counted.)
+pub const MOST_LISTED: usize = 1 << 18;
+
+thread_local! {
+    /// How many more entries the message being read may have. What is read from anywhere else is not bounded.
+    static MAY_LIST: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// Decode a message from the wire. One that lists more than [`MOST_LISTED`] is none.
 pub fn from_bytes<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, postcard::Error> {
-    postcard::from_bytes(bytes)
+    MAY_LIST.set(MOST_LISTED);
+    let message = postcard::from_bytes(bytes);
+    MAY_LIST.set(usize::MAX);
+    message
+}
+
+/// A list in a message, read as any `Vec` is, and no further than [`MOST_LISTED`] allows.
+pub(crate) fn listed<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(from: D) -> Result<Vec<T>, D::Error> {
+    struct Listed<T>(std::marker::PhantomData<T>);
+    impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for Listed<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut entries: A) -> Result<Vec<T>, A::Error> {
+            let mut list = Vec::new();
+            while let Some(entry) = entries.next_element()? {
+                let more = MAY_LIST.get().checked_sub(1).ok_or_else(|| serde::de::Error::custom("it lists too much"))?;
+                MAY_LIST.set(more);
+                list.push(entry);
+            }
+            Ok(list)
+        }
+    }
+    from.deserialize_seq(Listed(std::marker::PhantomData))
 }

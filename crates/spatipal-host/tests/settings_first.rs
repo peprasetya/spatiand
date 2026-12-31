@@ -46,7 +46,7 @@ fn tasks(second_done: bool) -> String {
 fn tend(sides: &Sides, events: &Receiver<Event>, time: Duration, is: impl Fn() -> bool) {
     let until = Instant::now() + time;
     while Instant::now() < until && !is() {
-        if let Ok(Event::Said { link, said: Side::Pal(json) }) = events.recv_timeout(Duration::from_millis(50)) {
+        if let Ok(Event::Said { link, said: Side::Pal(json), .. }) = events.recv_timeout(Duration::from_millis(50)) {
             if let Ok(Down::Room { id, .. }) = serde_json::from_str::<Down>(&json) {
                 sides.say(link, Side::Pal(serde_json::to_string(&Up::Room { id, answer: "{}".into() }).unwrap()));
             }

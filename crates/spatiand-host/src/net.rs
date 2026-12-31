@@ -50,6 +50,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 
 use quinn::Connection;
+use spatiand_stream::link::{Held, Waiting};
 use spatiand_stream::transport::{Arrivals, Trust, CLOSE_TAKEN_OVER};
 use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
 use spatiand_stream::{ClientMessage, Fingerprint, HostMessage, Identity};
@@ -115,7 +116,8 @@ pub enum FromSession {
     },
     /// What a connection said. From the session, anything; from the one waiting, only its
     /// pairing messages ever get this far ([`heard_from`]).
-    Said { session: u64, message: ClientMessage },
+    /// (`held` until it is dealt with: no more is read of a connection than may wait, `link::Waiting`.)
+    Said { session: u64, message: ClientMessage, held: Held },
     /// That connection is gone, whichever of the two it was.
     Left { session: u64 },
 }
@@ -286,13 +288,14 @@ fn heard_from(
     serial: u64,
     standing: &Standing,
     message: ClientMessage,
+    held: Held,
     inbox: &Inbox,
 ) -> bool {
     if !standing.is_session() && !pairing_message(&message) {
         log::debug!("a connection waiting to pair said something else; not listened to");
         return true;
     }
-    inbox.send(FromSession::Said { session: serial, message }).is_ok()
+    inbox.send(FromSession::Said { session: serial, message, held }).is_ok()
 }
 
 /// The way from the network to the compositor's loop, which wakes for whatever is put in it (`wake`).
@@ -671,12 +674,13 @@ async fn attend(
         let admitted = admitted.clone();
         let standing = standing.clone();
         async move {
+            let waiting = Waiting::default();
             loop {
                 let stream = match connection.accept_uni().await {
                     Ok(stream) => stream,
                     Err(_) => return,
                 };
-                tokio::spawn(heard(stream, serial, inbox.clone(), admitted.clone(), standing.clone()));
+                tokio::spawn(heard(stream, serial, inbox.clone(), admitted.clone(), standing.clone(), waiting.clone()));
             }
         }
     });
@@ -987,6 +991,7 @@ async fn heard(
     inbox: Inbox,
     admitted: Admission,
     standing: Standing,
+    waiting: Waiting,
 ) {
     // Enough to tell the two apart, and read in a way that tolerates a message shorter than
     // the magic: `Detach` is a couple of bytes.
@@ -1001,7 +1006,7 @@ async fn heard(
     // Everything the session says comes down one ordered stream; see
     // `spatiand_stream::CONTROL_MAGIC` for why it has to be one.
     if first.len() >= 8 && first[..4] == spatiand_stream::CONTROL_MAGIC {
-        listen_control(stream, first[4..].to_vec(), serial, inbox, admitted, standing).await;
+        listen_control(stream, first[4..].to_vec(), serial, inbox, admitted, standing, waiting).await;
         return;
     }
     let magic = first.len() >= 8
@@ -1013,12 +1018,13 @@ async fn heard(
         return;
     }
     if !magic {
+        waiting.room().await;
         match stream.read_to_end(64 * 1024).await {
             Ok(rest) => {
                 first.extend_from_slice(&rest);
                 match spatiand_stream::from_bytes::<ClientMessage>(&first) {
                     Ok(message) => {
-                        heard_from(serial, &standing, message, &inbox);
+                        heard_from(serial, &standing, message, waiting.holds(first.len()), &inbox);
                     }
                     Err(e) => log::warn!("a session sent something unreadable: {e}"),
                 }
@@ -1042,6 +1048,7 @@ async fn listen_control(
     inbox: Inbox,
     admitted: Admission,
     standing: Standing,
+    waiting: Waiting,
 ) {
     /// All a session not let in may say at once: its pairing messages are a few dozen bytes,
     /// and anything longer would be an allocation a stranger chose.
@@ -1075,13 +1082,18 @@ async fn listen_control(
             }
             match spatiand_stream::from_bytes::<ClientMessage>(&held[4..4 + length]) {
                 Ok(message) => {
-                    if !heard_from(serial, &standing, message, &inbox) {
+                    let held = match &message {
+                        ClientMessage::ConfigSync(what) => waiting.holds_of_the_settings(what, length),
+                        _ => waiting.holds(length),
+                    };
+                    if !heard_from(serial, &standing, message, held, &inbox) {
                         return;
                     }
                 }
                 Err(e) => log::warn!("a session sent something unreadable: {e}"),
             }
             held.drain(..4 + length);
+            waiting.room().await;
         }
         match stream.read(&mut buffer).await {
             Ok(Some(n)) => held.extend_from_slice(&buffer[..n]),
@@ -1369,20 +1381,20 @@ mod tests {
         let (inbox, heard) = std::sync::mpsc::channel();
         let inbox = Inbox(inbox);
         let standing = Standing::new(false);
-        assert!(heard_from(5, &standing, ClientMessage::Launch { app: "anything".into() }, &inbox));
-        assert!(heard_from(5, &standing, ClientMessage::Detach, &inbox));
+        assert!(heard_from(5, &standing, ClientMessage::Launch { app: "anything".into() }, Waiting::default().holds(1), &inbox));
+        assert!(heard_from(5, &standing, ClientMessage::Detach, Waiting::default().holds(1), &inbox));
         assert!(heard.try_recv().is_err(), "nothing was passed on");
-        assert!(heard_from(5, &standing, ClientMessage::PairStart { spake: vec![1] }, &inbox));
+        assert!(heard_from(5, &standing, ClientMessage::PairStart { spake: vec![1] }, Waiting::default().holds(1), &inbox));
         assert!(matches!(
             heard.try_recv(),
-            Ok(FromSession::Said { session: 5, message: ClientMessage::PairStart { .. } })
+            Ok(FromSession::Said { session: 5, message: ClientMessage::PairStart { .. }, .. })
         ));
         // Once it is the session, what it says is a session's.
         standing.now_the_session();
-        assert!(heard_from(5, &standing, ClientMessage::Detach, &inbox));
+        assert!(heard_from(5, &standing, ClientMessage::Detach, Waiting::default().holds(1), &inbox));
         assert!(matches!(
             heard.try_recv(),
-            Ok(FromSession::Said { session: 5, message: ClientMessage::Detach })
+            Ok(FromSession::Said { session: 5, message: ClientMessage::Detach, .. })
         ));
     }
 
@@ -1439,7 +1451,7 @@ mod tests {
             let address = endpoint.local_addr().unwrap();
             let (out, outbox) = unbounded_channel();
             let (inbox, heard) = std::sync::mpsc::channel();
-        let inbox = Inbox(inbox);
+            let inbox = Inbox(inbox);
             let admitted = Admission::default();
             let known = Known::default();
             known.set(vec![paired.fingerprint()]);
@@ -1655,7 +1667,7 @@ mod tests {
         rig.say(&stranger, ClientMessage::Launch { app: "anything".into() });
         rig.say(&stranger, ClientMessage::PairStart { spake: vec![7; 33] });
         match rig.next() {
-            FromSession::Said { session: from, message: ClientMessage::PairStart { .. } } => {
+            FromSession::Said { session: from, message: ClientMessage::PairStart { .. }, .. } => {
                 assert_eq!(from, waiting);
             }
             _ => panic!("something other than its pairing was passed on"),
@@ -1705,7 +1717,7 @@ mod tests {
         rig.say(&stranger, ClientMessage::Detach);
         assert!(matches!(
             rig.next(),
-            FromSession::Said { session: from, message: ClientMessage::Detach } if from == waiting
+            FromSession::Said { session: from, message: ClientMessage::Detach, .. } if from == waiting
         ));
     }
 
@@ -1785,7 +1797,7 @@ mod tests {
         loop {
             match rig.next() {
                 FromSession::Knocked { session, who, .. } => waiting = Some((session, who)),
-                FromSession::Said { session: from, message } => {
+                FromSession::Said { session: from, message, .. } => {
                     let (number, who) = waiting.expect("it knocked first");
                     assert_eq!(from, number);
                     match message {

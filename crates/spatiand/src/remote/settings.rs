@@ -12,13 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
+use spatiand_stream::link::Held;
 use spatiand_stream::{ConfigSync, Fingerprint};
 use spatiand_sync::roster::Roster;
 use spatiand_sync::{Link, Sync};
 
 enum Job {
-    /// The other end has said this.
-    Said(ConfigSync),
+    /// The other end has said this, which waits until it is dealt with.
+    Said(ConfigSync, #[allow(dead_code)] Held),
     /// What has changed here is to be said.
     Look,
     /// Something else that has its place among them.
@@ -56,7 +57,7 @@ impl Exchange {
                     continue;
                 }
                 match job {
-                    Job::Said(what) => link.handle(what).into_iter().for_each(&say),
+                    Job::Said(what, _held) => link.handle(what).into_iter().for_each(&say),
                     Job::Look => link.changed().into_iter().for_each(&say),
                     Job::Then(what) => what(&of),
                 }
@@ -69,8 +70,8 @@ impl Exchange {
     }
 
     /// The other end has said this.
-    pub fn said(&self, what: ConfigSync) {
-        let _ = self.jobs.send(Job::Said(what));
+    pub fn said(&self, what: ConfigSync, held: Held) {
+        let _ = self.jobs.send(Job::Said(what, held));
     }
 
     /// Say what has changed here since it was last said.

@@ -66,10 +66,10 @@ pub struct App {
     #[serde(default)]
     pub icon_png: Option<Vec<u8>>,
     pub exec: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::listed")]
     pub args: Vec<String>,
     /// Extra environment, on top of what the host sets for routing and for the pad.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::listed")]
     pub env: Vec<(String, String)>,
     #[serde(default)]
     pub workdir: Option<String>,

@@ -359,7 +359,7 @@ impl Minder {
                         self.settle();
                     }
                 }
-                Event::Said { link, said: Side::Sync(what) } => {
+                Event::Said { link, said: Side::Sync(what), .. } => {
                     let who = self.state.lock().unwrap().links.get(&link).copied();
                     let Some(who) = who.filter(|who| self.may_hear(who)) else { continue };
                     let told = Told::of(&what);
@@ -378,7 +378,7 @@ impl Minder {
                         self.service.settings_are_here(attached, changed);
                     }
                 }
-                Event::Said { link, said: Side::Pal(json) } => match serde_json::from_str::<Up>(&json) {
+                Event::Said { link, said: Side::Pal(json), .. } => match serde_json::from_str::<Up>(&json) {
                     Ok(up) => self.pal_said(link, up),
                     Err(e) => log::debug!("pal: something this host does not know: {e}"),
                 },
@@ -574,7 +574,7 @@ mod tests {
                     Event::Unlinked { link } => {
                         self.hosts.remove(&link);
                     }
-                    Event::Said { link, said: Side::Pal(json) } => {
+                    Event::Said { link, said: Side::Pal(json), .. } => {
                         let down: Down = serde_json::from_str(&json).unwrap();
                         if let Down::Room { id, .. } = &down {
                             self.pal(link, &Up::Room { id: *id, answer: "{}".into() });

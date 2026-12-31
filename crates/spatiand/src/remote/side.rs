@@ -206,12 +206,12 @@ impl SideLinks {
                         crate::assist::tell(json!({"host": {"unlinked": who.to_string()}}));
                     }
                 }
-                Event::Said { link, said: Side::Sync(what) } => {
+                Event::Said { link, said: Side::Sync(what), held } => {
                     if let Some(linked) = self.links.get(&link) {
-                        linked.settings.said(what);
+                        linked.settings.said(what, held);
                     }
                 }
-                Event::Said { link, said: Side::Pal(said) } => {
+                Event::Said { link, said: Side::Pal(said), .. } => {
                     if let (Some(Linked { who, .. }), Ok(said)) = (self.links.get(&link), serde_json::from_str::<Value>(&said)) {
                         crate::assist::tell(json!({"host": {"from": who.to_string(), "said": said}}));
                     }

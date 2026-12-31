@@ -47,6 +47,7 @@ pub enum ClientMessage {
     Hello {
         version: u32,
         /// In preference order, best first.
+        #[serde(deserialize_with = "crate::listed")]
         codecs: Vec<Codec>,
         /// The largest picture this end's decoder will take, in pixels.
         max_size: (u32, u32),
@@ -71,7 +72,7 @@ pub enum ClientMessage {
     /// How big each window looks from where the buddy is, and whether it is in view at all.
     ///
     /// Sent when it changes by enough to matter, not every frame.
-    Visibility { windows: Vec<Seen> },
+    Visibility { #[serde(deserialize_with = "crate::listed")] windows: Vec<Seen> },
     /// Move the ceiling. Everything under it is the host's decision.
     Bandwidth(Bandwidth),
     /// Something was lost or a window is about to be looked at. Answered with a keyframe.
@@ -199,7 +200,7 @@ pub enum ClientMessage {
     /// ([`HostMessage::Welcome`]'s `reads_away`); one that never hears it is as it was before.
     ///
     /// Last, and must stay so: a host built before it passes it over.
-    Away { windows: Vec<WindowId> },
+    Away { #[serde(deserialize_with = "crate::listed")] windows: Vec<WindowId> },
 }
 
 /// What the host sends.
@@ -219,7 +220,7 @@ pub enum HostMessage {
     Refused { version: u32, reason: String },
     /// Everything this host can run. Sent after `Welcome`, and again whenever it changes —
     /// which is what makes the configurator's edits appear in the launcher without a restart.
-    Catalog { apps: Vec<App> },
+    Catalog { #[serde(deserialize_with = "crate::listed")] apps: Vec<App> },
     Opened(WindowInfo),
     Closed { window: WindowId },
     Retitled { window: WindowId, title: String },
@@ -346,6 +347,7 @@ pub enum HostMessage {
         source: (u32, u32, u32, u32),
         across: (u32, u32),
         inside: (i32, i32, i32, i32),
+        #[serde(deserialize_with = "crate::listed")]
         beside: Vec<(i32, i32, i32, i32)>,
     },
     /// **A link an application here asked to open**, for the session to open in SpatiMesh on
@@ -374,6 +376,7 @@ pub enum HostMessage {
         /// `http://localhost:PORT/...`): for ten minutes the session listens on its own loopback
         /// at each and carries every connection to the host ([`crate::way_back`]). Empty for an
         /// ordinary link.
+        #[serde(deserialize_with = "crate::listed")]
         back: Vec<u16>,
     },
     /// **This host is being stopped**: the last thing it says, after all it sent before, and it waits
@@ -503,6 +506,7 @@ pub enum MenuSaid {
     /// absent from an older host.
     Level {
         title: String,
+        #[serde(deserialize_with = "crate::listed")]
         rows: Vec<MenuRow>,
         #[serde(default, deserialize_with = "absent_at_end")]
         level: Option<u32>,
@@ -744,6 +748,7 @@ pub enum Clipboard {
     /// What is on the clipboard now, with the text included when it is small enough to be
     /// worth sending unasked.
     Offer {
+        #[serde(deserialize_with = "crate::listed")]
         mime_types: Vec<String>,
         /// `text/plain;charset=utf-8`, when it is under the eager limit.
         text: Option<String>,
@@ -770,12 +775,13 @@ pub enum ConfigSync {
     /// after this as that. At the end, and absent from an older end's, which reads none: it is
     /// told every change by a whole manifest, as before. An older end passes it over.
     Manifest {
+        #[serde(deserialize_with = "crate::listed")]
         files: Vec<ConfigFile>,
         #[serde(default, deserialize_with = "absent_at_end")]
         reads_changes: bool,
     },
     /// Send these.
-    Want { paths: Vec<String> },
+    Want { #[serde(deserialize_with = "crate::listed")] paths: Vec<String> },
     /// One file, or its deletion when there are no bytes.
     File { path: String, modified_ms: u64, bytes: Option<Vec<u8>> },
     /// A piece of a file too large to be one message, from `offset`, of the version said by
@@ -794,7 +800,7 @@ pub enum ConfigSync {
     /// link opens. Said only to an end that has said it reads it (`Manifest::reads_changes`, or a
     /// `Changes` of its own); an end that says one reads it. Last, and must stay so: an end that
     /// predates it would pass it over, which is why it is never said to one.
-    Changes { files: Vec<ConfigFile> },
+    Changes { #[serde(deserialize_with = "crate::listed")] files: Vec<ConfigFile> },
 }
 
 /// One file of the settings: its path under the folder, when it last changed (ms since 1970),

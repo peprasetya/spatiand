@@ -121,7 +121,8 @@ pub enum Event {
     /// A link is up, with `who` -- which has said its name, and whether it is a host; `dialled`
     /// when this end made it.
     Linked { link: u64, who: Fingerprint, name: String, host: bool, dialled: bool },
-    Said { link: u64, said: Side },
+    /// (`held` until it is dealt with: no more is read on the link than may wait, [`crate::link::Waiting`].)
+    Said { link: u64, said: Side, held: crate::link::Held },
     Unlinked { link: u64 },
 }
 
@@ -449,8 +450,10 @@ async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dial
             }
         }
     };
+    let waiting = crate::link::Waiting::default();
     let reading = async {
         loop {
+            waiting.room().await;
             let mut length = [0u8; 4];
             if receive.read_exact(&mut length).await.is_err() {
                 return;
@@ -471,7 +474,13 @@ async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dial
                     shared.happened(Event::Linked { link, who, name, host, dialled });
                 }
                 Ok(_) if !up => return,
-                Ok(said) => shared.happened(Event::Said { link, said }),
+                Ok(said) => {
+                    let held = match &said {
+                        Side::Sync(what) => waiting.holds_of_the_settings(what, length),
+                        _ => waiting.holds(length),
+                    };
+                    shared.happened(Event::Said { link, said, held });
+                }
                 Err(e) => log::debug!("side: a message this end does not know: {e}"),
             }
         }
@@ -663,6 +672,46 @@ mod tests {
         assert!(matches!(next(&device_events), Event::Unlinked { .. }));
         at_device.dial(host.fingerprint(), &session);
         assert!(matches!(next(&host_events), Event::Linked { .. }));
+    }
+
+    /// **What a machine says faster than it is dealt with waits there, not in this one's memory** (hunt 27's list): everything
+    /// that came on a link was read and kept until somebody took it, 100 MB of it here in a second. Nothing of it is lost.
+    #[test]
+    fn what_is_said_faster_than_it_is_dealt_with_waits_where_it_is_said() {
+        const FILES: u64 = 200;
+        let (host, device) = (Identity::new().unwrap(), Identity::new().unwrap());
+        let gate = Arc::new(Gate::new(vec![device.fingerprint()]));
+        let (at_host, events) = Sides::start(&host, "host", Some(("127.0.0.1:0".parse().unwrap(), gate)), || {}).unwrap();
+        let (at, who) = (at_host.listening.unwrap(), host.fingerprint());
+        let (tell, told) = channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                let endpoint = transport::client_with(&device, vec![who], &[ALPN], "127.0.0.1:0".parse().unwrap()).unwrap();
+                let connection = endpoint.connect(at, transport::CERT_NAME).unwrap().await.unwrap();
+                let (mut send, _receive) = connection.open_bi().await.unwrap();
+                let mut all = MAGIC.to_vec();
+                let mut say = |said: Side| {
+                    let bytes = crate::to_bytes(&said).unwrap();
+                    all.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                    all.extend_from_slice(&bytes);
+                };
+                say(Side::Hello { name: "deck".into(), host: false });
+                for n in 0..FILES {
+                    say(Side::Sync(ConfigSync::File { path: "a".into(), modified_ms: n, bytes: Some(vec![7; 512 << 10]) }));
+                }
+                send.write_all(&all).await.unwrap();
+                tell.send(()).unwrap();
+                let _ = connection.closed().await;
+            });
+        });
+        assert!(matches!(next(&events), Event::Linked { .. }));
+        assert!(told.recv_timeout(Duration::from_secs(4)).is_err(), "all of it was taken, with nobody to deal with any");
+        for n in 0..FILES {
+            let Event::Said { said: Side::Sync(ConfigSync::File { modified_ms, .. }), .. } = next(&events) else { panic!("{n} was lost") };
+            assert_eq!(modified_ms, n);
+        }
+        told.recv_timeout(Duration::from_secs(10)).unwrap();
     }
 
     /// **A host dialled at another address is let go of where it was** (hunt 27): its address changed on
