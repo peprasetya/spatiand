@@ -62,7 +62,8 @@ impl Node {
     /// sound beside it so, and a mixer its meters. It is one that says so, of itself or by PipeWire's PulseAudio.
     pub fn listens_to_outputs(&self) -> bool {
         self.class() == "Stream/Input/Audio" && ["stream.capture.sink", "stream.monitor"].iter().any(|key| matches!(self.says(key), "true" | "1"))
-    }}
+    }
+}
 
 /// Whether applications can play into this, or record from it.
 pub(crate) fn is_device(class: &str) -> bool {
@@ -98,7 +99,17 @@ impl Graph {
     /// computer's default, and played there from then on, since a stream without a process was nobody's
     /// (2026-12-22).
     pub fn process_of(&self, node: &Node) -> Option<i32> {
-        node.number("application.process.id").or_else(|| self.clients.get(&node.client()?)?.get("application.process.id")?.parse().ok())
+        self.says_of(node, "application.process.id")?.parse().ok()
+    }
+
+    /// The program that a stream is of: the name of its file.
+    pub fn program_of<'a>(&'a self, node: &'a Node) -> Option<&'a str> {
+        self.says_of(node, "application.process.binary")
+    }
+
+    /// What a stream says of whose it is, or else its connection.
+    fn says_of<'a>(&'a self, node: &'a Node, key: &str) -> Option<&'a str> {
+        node.properties.get(key).or_else(|| self.clients.get(&node.client()?)?.get(key)).map(String::as_str)
     }
 
     /// Whether these two are joined, either way round.

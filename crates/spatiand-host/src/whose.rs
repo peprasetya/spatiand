@@ -80,7 +80,7 @@ impl Key {
 
 /// The keys of this host's launches, and which application each launch was of. Kept for as long as the
 /// host runs: what an application leaves behind when it ends goes on having its key.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Keys(HashMap<Key, String>);
 
 impl Keys {
@@ -376,6 +376,23 @@ fn read_environ(pid: i32, until: Instant) -> Option<Vec<u8>> {
     })
 }
 
+/// The processes that know themselves by this number and run a program of this name. In a sandbox it is not the number
+/// that they have here: what a Flatpak says of itself is that it is the second or the third process there is.
+pub fn who_says_to_be(pid: i32, program: &str) -> Vec<i32> {
+    let says = |here: &i32| {
+        std::fs::read_to_string(format!("/proc/{here}/status")).is_ok_and(|status| own_number(&status) == Some(pid))
+            && std::fs::read_link(format!("/proc/{here}/exe")).is_ok_and(|runs| runs.file_name() == Some(OsStr::new(program)))
+    };
+    let Ok(all) = std::fs::read_dir("/proc") else { return Vec::new() };
+    all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).filter(says).collect()
+}
+
+/// By which number a process knows itself, from its `/proc/<pid>/status`: `NSpid` has its number here and in each pid
+/// namespace inside this one that it is in, its own last.
+fn own_number(status: &str) -> Option<i32> {
+    status.lines().find_map(|line| line.strip_prefix("NSpid:"))?.split_whitespace().last()?.parse().ok()
+}
+
 /// Every process of this computer as [`line_of`] has it, with the name the kernel has for it. There are
 /// hundreds: not for the main loop.
 pub fn everything_here() -> std::io::Result<Vec<(Vec<Process>, String)>> {
@@ -402,6 +419,13 @@ pub fn whose(line: &[Process], started: &Started, keys: &Keys) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_in_a_sandbox_knows_itself_by_another_number() {
+        assert_eq!(own_number("Name:\tcat\nNStgid:\t48213\t2\nNSpid:\t48213\t2\nNSpgid:\t48213\t2\n"), Some(2));
+        assert_eq!(own_number("Name:\tcat\nNSpid:\t48213\n"), Some(48213));
+        assert_eq!((own_number("Name:\tcat\nNSpid:\n"), own_number("")), (None, None));
+    }
 
     /// A process with this environment, as `/proc` would have it.
     fn with(pid: i32, env: &[(&str, &str)]) -> Process {

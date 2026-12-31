@@ -1097,6 +1097,7 @@ fn run_host(
             sinks: host.sounds.as_ref().map(|s| s.sinks()).unwrap_or_default(),
             source: renderer.is_some().then(|| microphone::NODE.to_string()),
             apps: host.started.clone(),
+            keys: host.keys.clone(),
         };
         if now_wiring != wiring {
             wiring = now_wiring.clone();

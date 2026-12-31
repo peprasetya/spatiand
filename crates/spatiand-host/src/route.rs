@@ -39,9 +39,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use spatiand_pipewire::{Client, Graph, Options};
+use spatiand_pipewire::{Client, Graph, Node, Options};
 
-use crate::whose::Started;
+use crate::whose::{line_of, who_says_to_be, whose, Keys, Started};
 
 /// How long the session manager is given to join a stream to the device it was sent to, and one that
 /// has just begun to the device it asks for: a stream is in the graph a moment before it is joined to
@@ -61,8 +61,26 @@ pub struct Wiring {
     pub sinks: HashMap<String, String>,
     /// The node every application here should record from, once there is one.
     pub source: Option<String>,
-    /// Which application each process that the host started is.
+    /// Which application each process that the host started is, and each launch.
     pub apps: Started,
+    pub keys: Keys,
+}
+
+impl Wiring {
+    /// Which application of this host's a stream is, by the process that it says it is of. That is looked for among the
+    /// processes here, which may take a moment.
+    fn whose(&self, graph: &Graph, stream: &Node) -> Option<String> {
+        let pid = graph.process_of(stream)?;
+        let is = |pid| whose(&line_of(pid), &self.apps, &self.keys);
+        if let Some(app) = self.apps.above(pid).map(str::to_string).or_else(|| is(pid)) {
+            return Some(app);
+        }
+        // Or one in a sandbox, by its number there. Two may have the same, and may both run the same program, one of them
+        // for whoever sits at this computer: then it is not to be known.
+        let mut all = who_says_to_be(pid, graph.program_of(stream)?).into_iter().map(is);
+        let app = all.next()??;
+        all.all(|other| other.as_ref() == Some(&app)).then_some(app)
+    }
 }
 
 pub struct Router {
@@ -120,8 +138,18 @@ struct Watch {
     recording: bool,
     /// The streams that are not where they belong, by their ids.
     astray: HashMap<u32, Astray>,
+    /// Whose each stream is, by its id: found once for each as it comes, and again when an application comes or goes.
+    known: HashMap<u32, Known>,
+    wired: Wiring,
     /// Whose graph was told last.
     of: Option<u32>,
+}
+
+/// Whose a stream is, that has this serial and says that it is of this process.
+struct Known {
+    serial: Option<u64>,
+    of: Option<i32>,
+    app: Option<String>,
 }
 
 /// A stream that is not where it belongs.
@@ -136,7 +164,7 @@ struct Astray {
 
 impl Watch {
     fn new(wiring: Arc<Mutex<Wiring>>, say: Sender<bool>) -> Watch {
-        Watch { wiring, say, recording: false, astray: HashMap::new(), of: None }
+        Watch { wiring, say, recording: false, astray: HashMap::new(), known: HashMap::new(), wired: Wiring::default(), of: None }
     }
 
     /// The graph has changed, or what is known of the applications here has; or PipeWire has gone. In
@@ -146,7 +174,12 @@ impl Watch {
         if self.of != graph.map(|graph| graph.cookie) {
             // What was tried in the one before is nothing to this one, whose numbers are its own.
             self.astray.clear();
+            self.known.clear();
             self.of = graph.map(|graph| graph.cookie);
+        }
+        if self.wired != wiring {
+            self.known.clear();
+            self.wired = wiring.clone();
         }
         let none = Graph::default();
         let graph = graph.unwrap_or(&none);
@@ -164,6 +197,7 @@ impl Watch {
         let mut recording = false;
         // Only what is still astray is kept.
         let mut before = std::mem::take(&mut self.astray);
+        self.known.retain(|id, _| graph.nodes.contains_key(id));
         for (&id, stream) in graph.nodes.iter().filter(|(_, node)| node.is_stream()) {
             // The host's own sinks and sources are not applications.
             if stream.name().starts_with("spatiand-host.") {
@@ -173,7 +207,14 @@ impl Watch {
             if stream.listens_to_outputs() {
                 continue;
             }
-            let Some(app) = graph.process_of(stream).and_then(|pid| wiring.apps.above(pid)) else { continue };
+            let (serial, of) = (stream.serial(), graph.process_of(stream));
+            let known = self.known.entry(id).and_modify(|known| {
+                if (known.serial, known.of) != (serial, of) {
+                    *known = Known { serial, of, app: wiring.whose(graph, stream) };
+                }
+            });
+            let known = known.or_insert_with(|| Known { serial, of, app: wiring.whose(graph, stream) });
+            let Some(app) = known.app.as_ref() else { continue };
             let records = stream.class() == "Stream/Input/Audio";
             recording |= records;
             let wanted = if records { wiring.source.as_ref() } else { wiring.sinks.get(app) };
@@ -254,6 +295,7 @@ mod tests {
             sinks: [("firestorm".to_string(), "spatiand-host.firestorm".to_string())].into(),
             source: Some("spatiand-host.microphone".into()),
             apps: started("firestorm"),
+            keys: Keys::default(),
         }
     }
 
@@ -313,6 +355,94 @@ mod tests {
         assert_eq!(looks.told(Some(&graph), 0).0, [(81, 470)]);
         graph.clients.insert(66, [("application.process.id".to_string(), application().to_string())].into());
         assert_eq!(looks.told(Some(&graph), 1).0, [(80, 450)]);
+    }
+
+    /// A process that ends with this.
+    struct Runs(i32);
+
+    impl Drop for Runs {
+        fn drop(&mut self) {
+            // SAFETY: a number, of a process of this test's.
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+
+    /// The name of the program's file that a process runs, as its streams say it.
+    fn program(pid: i32) -> String {
+        std::fs::read_link(format!("/proc/{pid}/exe")).expect("it runs").file_name().unwrap().to_str().unwrap().to_string()
+    }
+
+    /// [`graph`], whose streams are of this process.
+    fn of(pid: i32, program: &str) -> Graph {
+        let mut graph = graph();
+        for id in [80, 81] {
+            let says = &mut graph.nodes.get_mut(&id).expect("it is there").properties;
+            says.insert("application.process.id".into(), pid.to_string());
+            says.insert("application.process.binary".into(), program.into());
+        }
+        graph
+    }
+
+    #[test]
+    fn a_program_that_has_left_its_parents_is_known_by_the_key_of_its_launch() {
+        // As one is that a launcher starts and does not wait for, or that is started again by itself.
+        let mut keys = Keys::default();
+        let key = keys.cut("firestorm").expect("random bytes");
+        let left = Command::new("sh").args(["-c", "sleep 1000 >/dev/null 2>&1 & echo $!"]).env(crate::whose::KEY, key).output().expect("it starts");
+        let runs = Runs(String::from_utf8_lossy(&left.stdout).trim().parse().expect("its number"));
+        let mut looks = Looks::with(Wiring { apps: Started::default(), keys, ..wiring() });
+        assert_eq!(looks.told(Some(&of(runs.0, "sleep")), 0).0, [(80, 450), (81, 470)]);
+        assert_eq!(looks.said(), [true], "its buddy is not asked for a microphone");
+    }
+
+    #[test]
+    fn a_program_in_a_sandbox_says_another_number_than_it_has() {
+        // As `flatpak run` has it: the first process there is `bwrap`, and it calls itself the second.
+        let sandbox = |of: &str| Command::new("bwrap").args(["--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc", "--die-with-parent", of, "1000"]).stderr(Stdio::null()).spawn();
+        let Ok(mut app) = sandbox("sleep") else { return eprintln!("left out: there is no bwrap") };
+        let runs = Runs(app.id() as i32);
+        let end = Instant::now() + LONG;
+        let program = loop {
+            if app.try_wait().expect("it is this one's").is_some() {
+                return eprintln!("left out: no sandbox can be made here");
+            }
+            let of_it = |pid: &i32| std::fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|status| status.lines().any(|line| line.starts_with("NSpid:") && line.ends_with("\t2")));
+            let everything = std::fs::read_dir("/proc").unwrap().filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
+            let is_its = |pid: &i32| {
+                let mut apps = Started::default();
+                apps.insert(runs.0, "its".into());
+                apps.above(*pid).is_some()
+            };
+            let its = everything.filter(of_it).find(is_its).map(program);
+            if let Some(program) = its.filter(|program| program != "bwrap") {
+                break program;
+            }
+            assert!(Instant::now() < end, "nothing runs in it");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let mut apps = Started::default();
+        apps.insert(runs.0, "firestorm".into());
+        let mut looks = Looks::with(Wiring { apps, ..wiring() });
+        assert_eq!(looks.told(Some(&of(2, "some-other")), 0).0, [], "another program has that number in a sandbox of its own");
+        assert!(looks.said().is_empty());
+        let mut streams = of(2, &program);
+        // They come as others.
+        for (id, serial) in [(80, "900"), (81, "901")] {
+            streams.nodes.get_mut(&id).unwrap().properties.insert("object.serial".into(), serial.into());
+        }
+        assert_eq!(looks.told(Some(&streams), 0).0, [(80, 450), (81, 470)]);
+        assert_eq!(looks.said(), [true], "its buddy is not asked for a microphone");
+        // The same one is run in another sandbox by whoever sits here: which of the two it is nobody can say.
+        let theirs = sandbox("sleep").expect("a second");
+        let theirs = Runs(theirs.id() as i32);
+        let end = Instant::now() + LONG;
+        while who_says_to_be(2, &program).len() < 2 {
+            assert!(Instant::now() < end, "nothing runs in the second");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut looks = Looks::with(looks.watch.wired.clone());
+        assert_eq!(looks.told(Some(&streams), 0).0, []);
+        drop(theirs);
     }
 
     #[test]
