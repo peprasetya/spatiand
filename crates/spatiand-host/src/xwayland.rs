@@ -259,7 +259,19 @@ impl XwmHandler for Host {
         self.x11_menu_moved(&window);
     }
 
+    /// The window keeps the size that the session gave it, and an SDL 2 game takes a window that fills the screen to be as
+    /// large as the screen, whatever it was told: it drew 1280x800 into a window of 640x480, of which a corner was seen.
+    /// It believes a size that is another than the last, so it is told of one, and then of its own.
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        let size = window.geometry().size;
+        if self.output.current_mode().is_some_and(|screen| (screen.size.w, screen.size.h) != (size.w, size.h)) {
+            if let Err(e) = window.configure(Rectangle::new((0, 0).into(), (size.w, size.h + 1).into())) {
+                log::warn!("could not say an X11 window's size anew: {e}");
+            }
+            if let Err(e) = window.configure(Rectangle::new((0, 0).into(), size)) {
+                log::warn!("could not say an X11 window's size: {e}");
+            }
+        }
         grant(&window, true, X11Surface::set_fullscreen);
     }
 
@@ -393,6 +405,40 @@ mod tests {
         comes(&mut played, false);
     }
 
+    /// **A game that fills the screen is told what size that is**: an SDL 2 one believes a size that is not the one it was
+    /// told last, and no other.
+    #[test]
+    fn a_window_that_fills_the_screen_hears_its_size_anew() {
+        if !std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file())) {
+            eprintln!("no Xwayland here: not tried");
+            return;
+        }
+        let mut played = played::a_host();
+        played.host.x_server = start(&played.host.display_handle.clone(), &played.host.loop_handle.clone());
+        played.until("the X server is ready", |host| host.xwm.is_some());
+        let number = played.host.x_server.as_ref().expect("a server").number;
+        let mut game = a_program(number);
+        played.until("the game is here", |host| host.windows.first().is_some_and(|window| crate::state::surface_of(&window.window).is_some()));
+        let window = played.host.windows[0].window.x11_surface().cloned().expect("an X11 window");
+        let xwm = window.xwm_id().expect("its window manager");
+        // What it was told as it opened.
+        let _ = is_down(&mut game, 8);
+        played.host.fullscreen_request(xwm, window.clone());
+        assert!(window.is_fullscreen());
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut told = Vec::new();
+        while told.last() != Some(&(200, 100)) || told.len() < 2 {
+            assert!(Instant::now() < end, "it was told {told:?}");
+            let mut said = [0u8; 32];
+            game.read_exact(&mut said).unwrap_or_else(|e| panic!("{e}: it was told {told:?}"));
+            if said[0] & 0x7f == 22 {
+                told.push((u16::from_le_bytes([said[20], said[21]]), u16::from_le_bytes([said[22], said[23]])));
+            }
+        }
+        assert_ne!(told[0], (200, 100));
+        assert_eq!(window.geometry().size, (200, 100).into());
+    }
+
     /// An application that speaks X11 alone, with a window: for as long as this is there.
     fn a_program(number: u32) -> UnixStream {
         let mut x = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).expect("the X server");
@@ -408,13 +454,14 @@ mod tests {
         // Behind the vendor's name and the formats of pictures is the one screen, which begins with its root.
         let vendor = u16::from_le_bytes([body[16], body[17]]) as usize;
         let root = at(32 + vendor.div_ceil(4) * 4 + body[21] as usize * 8);
-        let mut says = vec![1u8, 0, 8, 0];
+        let mut says = vec![1u8, 0, 9, 0];
         says.extend(window.to_le_bytes());
         says.extend(root.to_le_bytes());
         for n in [0u16, 0, 200, 100, 0, 1] {
             says.extend(n.to_le_bytes());
         }
-        says.extend([0u8; 8]);
+        // And it hears what is done with it (StructureNotify).
+        says.extend([0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 2, 0]);
         says.extend([8, 0, 2, 0]);
         says.extend(window.to_le_bytes());
         x.write_all(&says).unwrap();
