@@ -516,7 +516,7 @@ pub(crate) mod played {
 
     /// A host with nothing to draw with and nobody attached, and nothing run but what a test asks of it.
     pub struct Played {
-        _event_loop: EventLoop<'static, Host>,
+        event_loop: EventLoop<'static, Host>,
         display: Display<Host>,
         pub host: Host,
     }
@@ -525,7 +525,7 @@ pub(crate) mod played {
         let event_loop = EventLoop::<'static, Host>::try_new().expect("an event loop");
         let mut display = Display::<Host>::new().expect("a display");
         let host = Host::new(&mut display, &event_loop.handle());
-        Played { _event_loop: event_loop, display, host }
+        Played { event_loop, display, host }
     }
 
     #[derive(Default)]
@@ -562,6 +562,18 @@ pub(crate) mod played {
                     let _ = guard.read();
                 }
                 client.queue.dispatch_pending(&mut client.seen).expect("the client's dispatch");
+            }
+        }
+
+        /// Everything that comes, by the event loop, until this is so.
+        pub fn until(&mut self, what: &str, is: impl Fn(&Host) -> bool) {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !is(&self.host) {
+                assert!(std::time::Instant::now() < end, "waited for in vain: {what}");
+                self.event_loop.dispatch(Some(std::time::Duration::from_millis(5)), &mut self.host).expect("a turn of the loop");
+                self.display.dispatch_clients(&mut self.host).expect("the host's dispatch");
+                self.host.go_on_with_the_known();
+                self.display.flush_clients().expect("the host's events sent");
             }
         }
 

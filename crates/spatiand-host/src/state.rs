@@ -199,6 +199,8 @@ pub struct Host {
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
     /// The X server's display number, for `DISPLAY`.
     pub x11_display: Option<u32>,
+    /// And itself, for as long as it is wanted.
+    pub x_server: Option<crate::xwayland::Running>,
     /// Pointer buttons a session has pressed and not released, so they can be let go of if
     /// it leaves while one is down. See `input::release_everything`.
     pub held_buttons: Vec<u32>,
@@ -367,6 +369,7 @@ impl Host {
             xwm: None,
             xwayland_shell_state,
             x11_display: None,
+            x_server: None,
             held_buttons: Vec::new(),
             pointer_last: None,
             _relative_pointer: relative_pointer,

@@ -12,6 +12,8 @@
 //! unchanged. Override-redirect windows (X11's menus, dropdowns and tooltips) are drawn into
 //! the window they belong to; see [`crate::menus`].
 
+use std::time::{Duration, Instant};
+
 use smithay::wayland::selection::SelectionTarget;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
@@ -19,6 +21,10 @@ use smithay::xwayland::xwm::{Reorder, ResizeEdge, XwmId};
 use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
 
 use crate::state::Host;
+
+/// How long an X server has to have been there for another to be started when it ends: one that cannot
+/// live here is not started over and over.
+const LASTED: Duration = Duration::from_secs(10);
 
 /// The size an X11 window is told it has when it asks for nothing better.
 const DEFAULT_SIZE: (i32, i32) = (1280, 800);
@@ -34,6 +40,7 @@ const DEFAULT_SIZE: (i32, i32) = (1280, 800);
 /// no desktop's to the portal ([`crate::displays`]).
 pub struct Running {
     pub number: u32,
+    since: Instant,
     source: smithay::reexports::calloop::RegistrationToken,
     of: smithay::reexports::calloop::LoopHandle<'static, Host>,
 }
@@ -87,7 +94,7 @@ pub fn start(
         }
     });
     match inserted {
-        Ok(source) => Some(Running { number, source, of: loop_handle.clone() }),
+        Ok(source) => Some(Running { number, since: Instant::now(), source, of: loop_handle.clone() }),
         Err(e) => {
             log::warn!("could not watch the X server: {e}");
             None
@@ -268,6 +275,27 @@ impl XwmHandler for Host {
         grant(&window, false, X11Surface::set_maximized);
     }
 
+    /// **The X server has ended by itself**, with every application that had a window there. Nobody is left to say
+    /// that those have gone, so it is said here -- they stood in the room as they were last drawn, and could not
+    /// be closed -- and another server is started, for the next application that speaks only X11.
+    fn disconnected(&mut self, _xwm: XwmId) {
+        let gone: Vec<X11Surface> = self.space.elements().filter_map(|w| w.x11_surface().cloned()).collect();
+        log::error!("the X server has ended, and {} window(s) with it", gone.len());
+        for window in &gone {
+            self.forget_x11(window);
+        }
+        self.x11_menus.clear();
+        // (The window manager stays until the next is there: what was being pasted asks for it still.)
+        // Its number is given back before the next one takes one.
+        let lasted = self.x_server.take().is_some_and(|ended| ended.since.elapsed() >= LASTED);
+        if lasted {
+            self.x_server = start(&self.display_handle.clone(), &self.loop_handle.clone());
+        } else {
+            log::error!("it did not last {} s: no other is started, and applications that only speak X11 will not start", LASTED.as_secs());
+        }
+        self.x11_display = self.x_server.as_ref().map(|x| x.number);
+    }
+
     /// Declined: the session moves and resizes windows, not the applications in them.
     fn resize_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32, _edge: ResizeEdge) {}
 
@@ -304,4 +332,80 @@ pub fn client_environment(display_number: Option<u32>) -> Vec<(String, String)> 
         ("QT_QPA_PLATFORM".to_string(), "wayland;xcb".to_string()),
         ("GDK_BACKEND".to_string(), "wayland,x11".to_string()),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::played;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    /// An application that speaks X11 alone, with a window: for as long as this is there.
+    fn a_program(number: u32) -> UnixStream {
+        let mut x = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).expect("the X server");
+        x.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        x.write_all(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        let mut head = [0u8; 8];
+        x.read_exact(&mut head).unwrap();
+        assert_eq!(head[0], 1, "let in");
+        let mut body = vec![0u8; u16::from_le_bytes([head[6], head[7]]) as usize * 4];
+        x.read_exact(&mut body).unwrap();
+        let at = |i: usize| u32::from_le_bytes(body[i..i + 4].try_into().unwrap());
+        let window = at(4);
+        // Behind the vendor's name and the formats of pictures is the one screen, which begins with its root.
+        let vendor = u16::from_le_bytes([body[16], body[17]]) as usize;
+        let root = at(32 + vendor.div_ceil(4) * 4 + body[21] as usize * 8);
+        let mut says = vec![1u8, 0, 8, 0];
+        says.extend(window.to_le_bytes());
+        says.extend(root.to_le_bytes());
+        for n in [0u16, 0, 200, 100, 0, 1] {
+            says.extend(n.to_le_bytes());
+        }
+        says.extend([0u8; 8]);
+        says.extend([8, 0, 2, 0]);
+        says.extend(window.to_le_bytes());
+        x.write_all(&says).unwrap();
+        x
+    }
+
+    /// **An X server that ends takes its windows out of the room**, and the next application finds another.
+    #[test]
+    fn an_x_server_that_has_ended_is_followed_by_another() {
+        if !std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file())) {
+            eprintln!("no Xwayland here: not tried");
+            return;
+        }
+        let mut played = played::a_host();
+        let number_of = |host: &Host| host.x_server.as_ref().map(|x| x.number);
+        played.host.x_server = start(&played.host.display_handle.clone(), &played.host.loop_handle.clone());
+        played.until("the X server is ready", |host| host.xwm.is_some());
+        let first = number_of(&played.host).expect("a server");
+        let program = a_program(first);
+        played.until("its window is here", |host| host.windows.len() == 1);
+        let ends = |number: u32| {
+            // The one on the number that this test has the lock of.
+            let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).expect("its lock");
+            assert_eq!(lock.trim(), std::process::id().to_string());
+            let runs = |pid: &i32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.starts_with(format!("Xwayland\0:{number}\0").as_bytes()));
+            let pid = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|at| at.file_name().to_str()?.parse().ok()).find(runs).expect("the server");
+            // SAFETY: the server that this test has started.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        };
+        // It has been here for a while.
+        played.host.x_server.as_mut().unwrap().since -= LASTED;
+        let was = played.host.xwm.as_ref().map(|wm| wm.id());
+        ends(first);
+        played.until("its window has gone", |host| host.windows.is_empty() && host.space.elements().next().is_none());
+        drop(program);
+        played.until("another is ready", |host| host.xwm.as_ref().map(|wm| wm.id()) != was);
+        let second = number_of(&played.host).expect("another");
+        assert_eq!(played.host.x11_display, Some(second));
+        let _program = a_program(second);
+        played.until("the next program's window", |host| host.windows.len() == 1);
+        // And one that did not last is the last.
+        ends(second);
+        played.until("that has gone too", |host| host.windows.is_empty() && host.x11_display.is_none());
+        assert!(played.host.x_server.is_none());
+    }
 }

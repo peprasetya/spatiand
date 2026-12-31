@@ -493,10 +493,9 @@ fn run_host(
         libc::signal(libc::SIGINT, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
     }
     // An X server for applications that only speak X11 — Firestorm, and most games.
-    let mut x_server = None;
     if renderer.is_some() {
-        x_server = xwayland::start(&display.handle(), &event_loop.handle());
-        host.x11_display = x_server.as_ref().map(|x| x.number);
+        host.x_server = xwayland::start(&display.handle(), &event_loop.handle());
+        host.x11_display = host.x_server.as_ref().map(|x| x.number);
     }
     let mut composer = Composer::new();
 
@@ -1693,7 +1692,7 @@ fn run_host(
     }
     // The rest of what the portal still has to say, within a bound.
     drop(portal);
-    drop(x_server);
+    drop(host.x_server.take());
     Ok(())
 }
 
