@@ -95,6 +95,7 @@ struct SettingsView: View {
     @AppStorage("hostMicrophone", store: Defaults.store) private var hostMicrophone = true
     @AppStorage("hostGamepad", store: Defaults.store) private var hostGamepad = true
     @AppStorage("hostSoundOnDeviceOnly", store: Defaults.store) private var hostSoundOnDeviceOnly = false
+    @AppStorage("hostDarkScreens", store: Defaults.store) private var hostDarkScreens = true
     @AppStorage("virtualScreen", store: Defaults.store) private var virtualScreen = "1920x1080"
 
     /// The small print under a setting: wrapped, never cut off.
@@ -245,6 +246,13 @@ struct SettingsView: View {
                 if hostGamepad { note(HostPad.shared.state, colour: HostPad.shared.refused ? .orange : .secondary) }
             }
             Section("This Mac\u{2019}s sound, while a device uses it") { hostSpeakersRows }
+            Section("This Mac\u{2019}s screen, while a device uses it") {
+                Toggle("Keep this Mac\u{2019}s screen dark while a device uses it", isOn: $hostDarkScreens)
+                    .onChange(of: hostDarkScreens) { _ in MacHost.shared.darkScreensChanged() }
+                note(hostDarkScreens
+                    ? "When its screen has gone to sleep: macOS draws no window while it sleeps, so it is woken and covered in black, and sleeps again when the device leaves. Moving this Mac\u{2019}s own mouse, or pressing a key of its own, takes the black away. Its light stays on behind the black, and the pointer shows on it."
+                    : "Its screen, once asleep, is woken by a press, a key or a scroll on the device, and shows what is done there.")
+            }
             Section("Links pressed on this Mac") { linkRows }
         }
         .formStyle(.grouped)

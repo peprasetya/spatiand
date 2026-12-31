@@ -22,6 +22,7 @@ import AppKit
 import CSpatiand
 import ApplicationServices
 import CoreMedia
+import IOKit.pwr_mgt
 import ScreenCaptureKit
 
 final class MacHost {
@@ -240,11 +241,20 @@ final class MacHost {
         let centre = NSWorkspace.shared.notificationCenter
         screensHeard = [
             centre.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.screensAsleep = true
-                self?.sleeps += 1
+                guard let self else { return }
+                self.screensAsleep = true
+                self.sleeps += 1
+                self.handSeen = false
+                self.followCurtain()
             },
             centre.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.screensWoke(after: 1) },
         ]
+        Curtain.shared.onHand = { [weak self] what in
+            guard let self else { return }
+            print("host: a hand is at this Mac (\(what)); its screens are its own again")
+            self.handSeen = true
+            self.followCurtain()
+        }
         let (shared, _) = Self.configFolders()
         try? FileManager.default.createDirectory(atPath: shared, withIntermediateDirectories: true)
         configWatch = FolderWatch([shared], latency: 1.0) { [weak self] in self?.configChanged() }
@@ -493,6 +503,7 @@ final class MacHost {
         question = ""
         bannerSaid = false
         if macLocked { sayHeld() }
+        followCurtain()
         reconcile()
         microphoneLook()
         followRoster()
@@ -513,6 +524,7 @@ final class MacHost {
         attached = false
         sayUse()
         stayAwake()
+        followCurtain()
         // The next session is sent the catalogue whatever this one was sent.
         lastCatalog = ""
         // And is held to what it asks for, not to what this one did.
@@ -530,7 +542,8 @@ final class MacHost {
     /// clock may put it to sleep in the middle of a film watched on the device; and macOS slows down a
     /// program with no window of its own in front (App Nap), which is what this one is then. Said to
     /// macOS as the device attaches and taken back as it leaves. **Its screens may sleep** (the owner,
-    /// 2026-12-30: "yes it may sleep"): nothing here keeps them on. On the main thread.
+    /// 2026-12-30: "yes it may sleep"): nothing here keeps them on; what is done then is `followCurtain`'s.
+    /// On the main thread.
     private func stayAwake() {
         if let awake { ProcessInfo.processInfo.endActivity(awake) }
         awake = nil
@@ -547,7 +560,8 @@ final class MacHost {
     /// ends or does not begin while the Mac is locked (`macLocked`).
     private var screensAsleep = false
     /// Whether macOS captures nothing now. (Its word that the screens sleep may come after the captures' end.)
-    private var nothingIsCaptured: Bool { macLocked || screensAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+    private var nothingIsCaptured: Bool { macLocked || screensSleep }
+    private var screensSleep: Bool { screensAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
 
     /// They are awake, or taken to be: what waited is seen to. After a moment, as the displays come back
     /// one after another, and not where they have gone to sleep again meanwhile.
@@ -558,16 +572,92 @@ final class MacHost {
             self.screensAsleep = false
             self.soundFailed = [:]
             self.captureFailed = [:]
+            Curtain.shared.lay()
+            // **Every picture anew**: whether macOS ends a capture as the display sleeps, or leaves it standing
+            // with no picture more, is not relied on; and a whole screen's begins with the curtain there to be
+            // left out of it (`MacCapture.startScreen`).
+            for s in self.shared.values where !s.away { s.ended = true }
             self.reconcile()
         }
     }
     /// How many times they have gone to sleep.
     private var sleeps = 0
 
-    /// **Nothing the session does at this Mac wakes its screens** (the owner, 2026-12-31: "if a device connect
-    /// to the Mac and wake it up, the display should not be wake up"). A press from a device woke them for a
-    /// night (hunt 29); they are left as they are, and what is shown stays with the picture it had
-    /// (`nothingIsCaptured`) until a hand at the Mac wakes them.
+    /// **A Mac that a device uses keeps its own screens dark** (the owner, 2026-12-31: "if a device connect to
+    /// the Mac and wake it up, the display should not be wake up. Set the display in sleep"). macOS draws no
+    /// window while the display sleeps, so it is not left asleep: screens that sleep as a device comes, or go
+    /// to sleep while one is here, are woken under a black curtain and kept awake for as long as it is up;
+    /// and sleep again as the device leaves, the host stops, the Mac is locked or the setting is turned off.
+    /// A hand at the Mac takes the curtain away, and it does not come back before the screens have slept
+    /// again. Screens that are awake as a device comes stay as they are. `CurtainRule` has all of it; this
+    /// asks it, as any of that changes, and does what it says. On the main thread.
+    ///
+    /// Without the setting, or where a hand could not be seen (no Accessibility), there is no curtain, and the
+    /// screens are woken by what the session does (`wokenByTheSession`).
+    private func followCurtain() {
+        let curtain = Curtain.shared
+        var now = CurtainRule.Now(attached: attached, asleep: screensSleep, locked: macLocked, hand: handSeen, wanted: Settings.darkScreens)
+        var step = CurtainRule.next(now, up: curtain.isUp)
+        if step.up, !curtain.raise() {
+            if !blindSaid { print("host: this Mac's screens are not kept dark: a hand at it could not be seen (Accessibility is not allowed)") }
+            blindSaid = true
+            now.wanted = false
+            step = CurtainRule.next(now, up: false)
+        }
+        if !step.up { curtain.lower() }
+        // (Kept from sleeping by themselves, which would end what the curtain is for.)
+        if step.awake, lit == nil {
+            lit = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "A device is using this Mac\u{2019}s windows, its own screens kept dark")
+        } else if !step.awake, let lit {
+            ProcessInfo.processInfo.endActivity(lit)
+            self.lit = nil
+        }
+        if step.wake { wakeScreens() }
+        if step.sleep { sleepScreens() }
+    }
+    private var handSeen = false
+    private var blindSaid = false
+    private var lit: NSObjectProtocol?
+
+    /// The setting was turned on or off.
+    func darkScreensChanged() { followCurtain() }
+
+    /// As a hand on this Mac's own mouse or keys wakes them. (`nothingIsCaptured` ends with macOS's word of it,
+    /// or here should it say nothing.)
+    private func wakeScreens() {
+        if wokenIn != sleeps || !screensAsleep {
+            wokenIn = sleeps
+            // (macOS's word of their sleeping may still be to come.)
+            screensAsleep = true
+            print("host: a device uses this Mac, whose screens are asleep: they are woken\(Curtain.shared.isUp ? ", under the curtain" : "")")
+            screensWoke(after: 5)
+        }
+        IOPMAssertionDeclareUserActivity("A device is using this Mac\u{2019}s windows" as CFString, kIOPMUserActiveLocal, &wokenBy)
+    }
+    private var wokenIn = -1
+    private var wokenBy = IOPMAssertionID(0)
+
+    /// The session has pressed, typed or scrolled, or asked for something, with the screens asleep. Under the
+    /// curtain they are asked awake again, should the first time have come to nothing. Without one this is
+    /// what wakes them, once for each time they sleep, and macOS puts them to sleep again after its own time.
+    private func wokenByTheSession() {
+        followCurtain()
+        if !Curtain.shared.isUp, screensAsleep, !handSeen, wokenIn != sleeps { wakeScreens() }
+    }
+
+    /// As they were before the curtain. macOS has no public call for it; `pmset` is its own program for the
+    /// purpose. Not while the Mac's room is shown in the glasses, which would go dark as well.
+    private func sleepScreens() {
+        guard !Room.shared.screen.isShowing else {
+            print("host: this Mac's screens are left awake: its room is in the glasses")
+            return
+        }
+        print("host: this Mac's screens are put to sleep again")
+        let program = Process()
+        program.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        program.arguments = ["displaysleepnow"]
+        do { try program.run() } catch { print("host: this Mac's screens could not be put to sleep: \(error.localizedDescription)") }
+    }
 
     /// Let go of the mouse buttons and the keys the session has down.
     private func releaseEverything(_ why: String = "the session left") { letGo(of: nil, why) }
@@ -758,6 +848,7 @@ final class MacHost {
             guard macLocked != oldValue else { return }
             toldLocked = false
             stayAwake()
+            followCurtain()
             // **Locked, nothing more of this Mac is sent**: no picture of a window already
             // shown (each paused, a key picture asked for at the unlock) and no sound (taken
             // again by `reconcile` once it is unlocked).
@@ -1467,6 +1558,9 @@ final class MacHost {
             if !name.hasPrefix("Input") || !toldLocked { sayHeld() }
             return
         }
+        // (Not by pointing alone: where the pointer is, is said every frame, moved or not.)
+        if !macLocked, ["Launch", "Show", "Close", "Menu", "Button", "Key", "Text", "Scroll", "FingerScroll"].contains((fields["input"] as? [String: Any])?.first?.key ?? name),
+           screensSleep { wokenByTheSession() }
         switch name {
         case "Hello":
             // **Its display's rate is the rate here**, up to the owner's limit, as on a Linux
