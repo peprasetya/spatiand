@@ -57,7 +57,12 @@ impl Node {
     pub fn is_stream(&self) -> bool {
         is_stream(self.class())
     }
-}
+
+    /// Whether this is a stream that records what outputs play, and not an input: a recording of the screen's has the
+    /// sound beside it so, and a mixer its meters. It is one that says so, of itself or by PipeWire's PulseAudio.
+    pub fn listens_to_outputs(&self) -> bool {
+        self.class() == "Stream/Input/Audio" && ["stream.capture.sink", "stream.monitor"].iter().any(|key| matches!(self.says(key), "true" | "1"))
+    }}
 
 /// Whether applications can play into this, or record from it.
 pub(crate) fn is_device(class: &str) -> bool {

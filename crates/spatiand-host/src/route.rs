@@ -169,6 +169,10 @@ impl Watch {
             if stream.name().starts_with("spatiand-host.") {
                 continue;
             }
+            // What an application records of what is played is where it wants it, and no microphone.
+            if stream.listens_to_outputs() {
+                continue;
+            }
             let Some(app) = graph.process_of(stream).and_then(|pid| wiring.apps.above(pid)) else { continue };
             let records = stream.class() == "Stream/Input/Audio";
             recording |= records;
@@ -309,6 +313,19 @@ mod tests {
         assert_eq!(looks.told(Some(&graph), 0).0, [(81, 470)]);
         graph.clients.insert(66, [("application.process.id".to_string(), application().to_string())].into());
         assert_eq!(looks.told(Some(&graph), 1).0, [(80, 450)]);
+    }
+
+    #[test]
+    fn what_records_the_sound_that_is_played_is_left_where_it_is_and_wants_no_microphone() {
+        // A recording of the screen, as PipeWire's PulseAudio says it; a mixer's meter.
+        for says in ["stream.capture.sink", "stream.monitor"] {
+            let mut graph = graph();
+            graph.nodes.get_mut(&81).expect("it is there").properties.insert(says.into(), "true".into());
+            graph.links.insert(901, (56, 81));
+            let mut looks = Looks::with(wiring());
+            assert_eq!(looks.told(Some(&graph), 0).0, [(80, 450)]);
+            assert!(looks.said().is_empty(), "its buddy is asked for a microphone");
+        }
     }
 
     #[test]
