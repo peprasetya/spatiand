@@ -361,11 +361,15 @@ impl Minder {
                 }
                 Event::Said { link, said: Side::Sync(what) } => {
                     let who = self.state.lock().unwrap().links.get(&link).copied();
-                    if !who.is_some_and(|who| self.may_hear(&who)) {
-                        continue;
-                    }
+                    let Some(who) = who.filter(|who| self.may_hear(who)) else { continue };
                     let told = Told::of(&what);
-                    let replies = self.sync.lock().unwrap().handle_on(link, what);
+                    let replies = {
+                        let (mut sync, who) = (self.sync.lock().unwrap(), who.to_string());
+                        sync.crossed(&who, [&what]);
+                        let replies = sync.handle_on(link, what);
+                        sync.crossed(&who, &replies);
+                        replies
+                    };
                     let settled = self.state.lock().unwrap().devices.get_mut(&link).and_then(|d| d.opening.said(&told, &replies).map(|changed| (d.attached, changed)));
                     for reply in replies {
                         self.sides.say(link, Side::Sync(reply));
@@ -450,9 +454,17 @@ impl Minder {
     /// to show what was made a moment ago.
     fn tell(&self, link: u64, down: Down) {
         if matches!(down, Down::Room { .. }) {
-            let since = self.state.lock().unwrap().devices.get(&link).map(|d| d.asked_ms);
+            let (since, who) = {
+                let state = self.state.lock().unwrap();
+                (state.devices.get(&link).map(|d| d.asked_ms), state.links.get(&link).map(|who| who.to_string()).unwrap_or_default())
+            };
             if let Some(since) = since.filter(|s| *s > 0) {
-                let files = self.sync.lock().unwrap().files_since(since, PALS_FOLDER);
+                let files = {
+                    let mut sync = self.sync.lock().unwrap();
+                    let files = sync.files_since(since, PALS_FOLDER);
+                    sync.crossed(&who, files.iter().map(|(_, _, message)| message));
+                    files
+                };
                 let mut state = self.state.lock().unwrap();
                 if let Some(device) = state.devices.get_mut(&link) {
                     for (path, modified, message) in files {
@@ -594,6 +606,11 @@ mod tests {
         std::fs::create_dir_all(other.shared.join("assistant")).unwrap();
         std::fs::write(other.shared.join("assistant/note.json"), "{\"kept\":1}").unwrap();
         until("the file to reach the other host", || std::fs::read_to_string(holder.shared.join("assistant/note.json")).is_ok_and(|t| t == "{\"kept\":1}"));
+        // And each knows that a file went by between them, for whoever asks before it is restarted.
+        for (one, its_other) in [(&a, &b), (&b, &a)] {
+            let lately = one.minder.sync.lock().unwrap().crossings().lately(Duration::from_secs(60));
+            assert_eq!(lately.into_iter().map(|(with, _)| with).collect::<Vec<_>>(), [its_other.identity.fingerprint().to_string()]);
+        }
 
         // A device links to both; each says whether it holds the session.
         let (sides, events) = Sides::start(&device, "deck", None, || {}).unwrap();

@@ -671,6 +671,7 @@ fn run_host(
     // Whom it trusts, the applications it offers and its settings may be others at any time: `--trust` and `--forget`
     // edit the paired list from another process, and a service holding applications open is not something to have to
     // restart for that. All of it, and what all the owner's machines have, is read and written by a thread (`disk`).
+    let crossings = all_settings.lock().unwrap_or_else(|e| e.into_inner()).crossings();
     let mut disk = disk::Disk::new(library.own.clone(), all_settings, &spatiand_sync::default_folders().0)?;
     // Who is here now, and the list of the owner's devices: one paired with any of their machines
     // is paired with this one, and one removed on any is removed here, and hung up on.
@@ -1187,6 +1188,14 @@ fn run_host(
                         }
                         Err(e) => control.tell(client, &format!("failed the processes here cannot be read: {e}")),
                     },
+                    control::Asked::Settings { client } => {
+                        for (with, ago) in crossings.lately(SETTINGS_LATELY) {
+                            let entry = last_list.iter().flatten().find(|entry| entry.fp == with);
+                            let name = entry.map(|entry| entry.label()).unwrap_or_default();
+                            control.tell(client, &format!("settings {} {} {name}", ago.as_secs(), with.get(..8).unwrap_or(&with)));
+                        }
+                        control.tell(client, "settings end");
+                    }
                     control::Asked::Close { client, window } => {
                         match host.windows.iter().find(|t| t.id.0 == window) {
                             Some(tracked) => {
@@ -1686,6 +1695,10 @@ fn run_host(
     drop(x_server);
     Ok(())
 }
+
+/// A machine whose files of the settings crossed within this time is taken to be about to say more: an open SpatiMesh profile's
+/// session goes by here every half minute.
+const SETTINGS_LATELY: Duration = Duration::from_secs(120);
 
 /// How soon it is tried again to write to a connection that is full and of which nobody says when it is not.
 const UNTIL_THERE_IS_ROOM: Duration = Duration::from_millis(4);

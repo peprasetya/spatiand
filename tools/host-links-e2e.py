@@ -3706,12 +3706,15 @@ def inside(work, folder, run, only):
                 if then_closes:
                     kept[-1].shutdown(socket.SHUT_RDWR)
 
+            none = b"settings end\n"
             window, program = b"window 3 linker a page\n", b"program 7 linker python3\n"
             for name, answer, closes, restarted in [
-                    ("says that nothing is open -> restarted", b"end\nend\n", False, True),
-                    ("has a window open -> not restarted", window + b"end\n" + program + b"end\n", False, False),
-                    ("does not answer to the end -> not restarted", b"end\n" + program, False, False),
-                    ("closes before it has answered -> not restarted", b"end\n", True, False),
+                    ("says that nothing is open -> restarted", none + b"end\nend\n", False, True),
+                    ("has a window open -> not restarted", none + window + b"end\n" + program + b"end\n", False, False),
+                    ("has a machine's settings go by -> not restarted", b"settings 12 3f9a1c20 a phone\n" + none + b"end\nend\n", False, False),
+                    ("does not answer to the end -> not restarted", none + b"end\n" + program, False, False),
+                    ("closes before it has answered -> not restarted", none + b"end\n", True, False),
+                    ("was built before it could say whose settings go by -> not restarted", b"end\nend\n", False, False),
                     ("was built before it could say what runs without a window -> not restarted", b"end\n", False, False)]:
                 threading.Thread(target=answered, args=(answer, closes), daemon=True).start()
                 got = install_script(runtime)

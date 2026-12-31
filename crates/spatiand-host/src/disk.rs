@@ -211,7 +211,13 @@ impl Thread {
                 self.keeps = Some(session);
                 let replies = {
                     let mut all = self.all();
-                    let replies = if is_removed(&all, &session.1) { Vec::new() } else { all.handle(what) };
+                    let mut replies = Vec::new();
+                    if !is_removed(&all, &session.1) {
+                        let whose = session.1.to_string();
+                        all.crossed(&whose, [&what]);
+                        replies = all.handle(what);
+                        all.crossed(&whose, &replies);
+                    }
                     // (Asked after too: a new key is written after the removal it is for.)
                     if is_removed(&all, &session.1) { Vec::new() } else { replies }
                 };
@@ -349,6 +355,9 @@ mod tests {
         until(&disk, |found| files(std::slice::from_ref(found)).contains(&KEY.to_string()));
         std::fs::write(apps.join("ai.json"), "{}").unwrap();
         until(&disk, |found| files(std::slice::from_ref(found)).contains(&"ai.json".to_string()));
+
+        // And whoever asks what restarting this host would end is told whose files went by.
+        assert_eq!(all.lock().unwrap().crossings().lately(Duration::from_secs(60)).into_iter().map(|(with, _)| with).collect::<Vec<_>>(), [device.to_string()]);
 
         roster.remove("lost phone").unwrap();
         disk.found().count();

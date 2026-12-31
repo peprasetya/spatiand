@@ -34,6 +34,9 @@
 //! → running                         what runs here for an application, with a window or without
 //! ← program 4711 chrome <name>      its processes, one line each, then
 //! ← end | failed <why>
+//! → settings                        whose files of the shared settings went to or came from here in the last two minutes
+//! ← settings 12 3f9a1c20 <name>     how many seconds ago, and the device: one line each, then
+//! ← settings end                    (its own end, as a host from before the question says nothing to it)
 //! → close 3                         ask window 3 to close, as its close button would
 //! → kill chrome                     kill the application and everything it started
 //! ← done | failed <why>
@@ -143,6 +146,8 @@ pub enum Asked {
     List { client: u64 },
     /// What runs here for the applications, one line per process. `here`: every process there is.
     Running { client: u64, here: std::io::Result<Vec<(Vec<Process>, String)>> },
+    /// Which of the owner's machines keep their settings in step with this one's just now.
+    Settings { client: u64 },
     /// Ask a window to close, the way its own close button would.
     Close { client: u64, window: u32 },
     /// Kill an application and everything it started.
@@ -597,6 +602,7 @@ fn question(client: u64, process: Option<i32>, word: &str, rest: &str) -> Option
         "launch" if !rest.is_empty() => Asked::Launch { client, app: rest.to_string() },
         "pictures" => Asked::Pictures { client },
         "list" => Asked::List { client },
+        "settings" => Asked::Settings { client },
         "close" => Asked::Close { client, window: rest.parse().ok()? },
         "kill" if !rest.is_empty() => Asked::Kill { client, app: rest.to_string() },
         "restart" => Asked::Restart { client },

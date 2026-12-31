@@ -30,8 +30,8 @@
 #   SPATIAND_VERSION  today's date and the commit: this is a development install, not a release
 #
 # A host that is running is restarted only once it has said that nothing it started is running, with
-# a window or without, as restarting closes that (tools/host-in-use.py); otherwise this says what
-# is, and how to restart it when it may close.
+# a window or without, and that no machine's settings went by it in the last two minutes, as
+# restarting ends that (tools/host-in-use.py); otherwise this says what is, and how to restart it later.
 # With --no-restart it is never restarted, nor started.
 set -euo pipefail
 
@@ -103,18 +103,18 @@ if $running && $restart; then
     echo
     case $in_use in
         0)
-            echo "== restarting the host (nothing is open in it) =="
+            echo "== restarting the host (nothing is open in it, nor goes by it) =="
             systemctl --user restart spatiand-host
             restarted=true
             ;;
         3)
-            echo "== not restarted: these are open in the host, and restarting it closes them =="
+            echo "== not restarted: this is open in the host or goes by it, and restarting it ends that =="
             echo "$open" | sed 's/^/    /'
-            echo "When they may close:  systemctl --user restart spatiand-host"
+            echo "When it may end:  systemctl --user restart spatiand-host"
             ;;
         *)
-            echo "== not restarted: the host did not say what is open in it, and restarting it closes that =="
-            echo "When it may close:  systemctl --user restart spatiand-host"
+            echo "== not restarted: the host did not say all that is open in it or goes by it, and restarting it ends that =="
+            echo "When it may end:  systemctl --user restart spatiand-host"
             ;;
     esac
 fi

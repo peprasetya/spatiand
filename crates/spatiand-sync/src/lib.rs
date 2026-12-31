@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use spatiand_stream::{ConfigFile, ConfigSync};
@@ -137,6 +137,22 @@ enum LinkKey {
     Side(u64),
 }
 
+/// **When a file of the settings last went to each of the owner's machines or came from it**, on whichever link. For whoever is
+/// about to end this program, and would end that with it: to be asked while the settings themselves are at somebody's disposal.
+#[derive(Clone, Default)]
+pub struct Crossings(Arc<Mutex<BTreeMap<String, Instant>>>);
+
+impl Crossings {
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Instant>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The machines, by their fingerprints, that a file went to or came from within this time, and how long ago it did last.
+    pub fn lately(&self, within: Duration) -> Vec<(String, Duration)> {
+        self.held().iter().map(|(with, at)| (with.clone(), at.elapsed())).filter(|(_, ago)| *ago <= within).collect()
+    }
+}
+
 pub struct Sync {
     shared: PathBuf,
     bin: PathBuf,
@@ -147,6 +163,7 @@ pub struct Sync {
     /// side links' were said one account between them, and a side link opening took a change
     /// that the session had not been told yet for one it had.
     peers: BTreeMap<LinkKey, Peer>,
+    crossings: Crossings,
     /// What each file was found to hold, by its size and when it last changed: a file is read
     /// and hashed again only when either differs. The folder is looked at every few seconds, and
     /// with figures in it that was tens of megabytes read and hashed each time.
@@ -395,7 +412,7 @@ impl Sync {
             slots.insert(free);
             free
         };
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), hashes: BTreeMap::new(), dated: BTreeMap::new(), before, remembered: std::time::Instant::now(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot, #[cfg(test)] ignores_case: false }
+        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), crossings: Crossings::default(), hashes: BTreeMap::new(), dated: BTreeMap::new(), before, remembered: Instant::now(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot, #[cfg(test)] ignores_case: false }
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -428,6 +445,19 @@ impl Sync {
     /// The shared folder that it keeps.
     pub fn folder(&self) -> &Path {
         &self.shared
+    }
+
+    /// This is said to the machine `with` (its fingerprint), or was said by it: remembered where a file goes with it, or
+    /// some of one ([`Crossings`]).
+    pub fn crossed<'a>(&mut self, with: &str, what: impl IntoIterator<Item = &'a ConfigSync>) {
+        if what.into_iter().any(|what| matches!(what, ConfigSync::File { .. } | ConfigSync::Part { .. })) {
+            self.crossings.held().insert(with.to_string(), Instant::now());
+        }
+    }
+
+    /// Which machines files go to and come from, for somebody who does not wait for this.
+    pub fn crossings(&self) -> Crossings {
+        self.crossings.clone()
     }
 
     /// Where a file of the settings is on this disk.
