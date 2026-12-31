@@ -39,8 +39,13 @@ pub fn launch(
 ) -> std::io::Result<Launched> {
     let mut command = Command::new(&app.exec);
     command.args(&app.args);
-    if let Some(dir) = &app.workdir {
-        command.current_dir(dir);
+    match app.workdir.as_ref().map(std::path::Path::new) {
+        Some(dir) if dir.is_dir() => {
+            command.current_dir(dir);
+        }
+        // (As a desktop starts one: an entry's folder may have gone since it was added here.)
+        Some(dir) => log::warn!("{} is to be started in {}, which is not there: started here", app.id, dir.display()),
+        None => {}
     }
     for (key, value) in environment(app, wayland_display, x11_display, links) {
         command.env(key, value);

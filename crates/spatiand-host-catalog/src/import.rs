@@ -59,6 +59,8 @@ pub fn from_entry(entry: &DesktopEntry) -> Option<App> {
     let mut app = App::new(id, entry.name.clone(), program.clone());
     app.args = args.to_vec();
     app.icon = entry.icon.clone();
+    // Its `Path` key: a game or a packed program looks for its files where it is started.
+    app.workdir = entry.working_dir.as_ref().map(|folder| folder.to_string_lossy().into_owned());
     Some(app)
 }
 
@@ -137,6 +139,19 @@ mod tests {
         assert_eq!(app.exec, "/usr/bin/google-chrome-stable");
         assert_eq!(app.args, vec!["--incognito"]);
         assert_eq!(app.icon.as_deref(), Some("some-icon"));
+        assert_eq!(app.workdir, None);
+    }
+
+    /// **What a desktop entry is to be started in goes with it into the catalogue**, and its file; it was read of the entry
+    /// and left there, and the application was started in the host's own folder.
+    #[test]
+    fn a_desktop_entrys_own_folder_goes_with_it() {
+        let game = DesktopEntry { working_dir: Some("/opt/old game".into()), ..entry("game.desktop", "Old Game", "./game") };
+        let app = from_entry(&game).unwrap();
+        assert_eq!(app.workdir.as_deref(), Some("/opt/old game"));
+        let written = toml::to_string(&Catalog { apps: vec![app] }).unwrap();
+        assert!(written.contains("workdir = \"/opt/old game\""), "{written}");
+        assert_eq!(toml::from_str::<Catalog>(&written).unwrap().apps[0].workdir.as_deref(), Some("/opt/old game"));
     }
 
     #[test]
