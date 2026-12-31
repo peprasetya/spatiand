@@ -1416,6 +1416,46 @@ mod tests {
         }
     }
 
+    /// Until there is an output for the cues, or is none.
+    fn output_is(there: bool, cues: &Cues) {
+        let end = std::time::Instant::now() + LONG;
+        while cues.sound.away.load(Ordering::Acquire) == there {
+            assert!(std::time::Instant::now() < end, "{}", if there { "no output is made" } else { "the output does not go" });
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Have the ears at the speaker, hearing it already: the cues are to be joined to an output that runs. Ears that are
+    /// joined to them alone start with them, and on a slow machine missed their first cycle, and a click with it.
+    fn hears_the_speaker(made: &PipeWire, ears: &Heard) {
+        lock(&ears.0).clear();
+        made.join("speaker:monitor_FL", "ears:input_FL");
+        let end = std::time::Instant::now() + LONG;
+        while lock(&ears.0).is_empty() {
+            assert!(std::time::Instant::now() < end, "the speaker is not heard");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// How many samples are heard of what was asked for before now. Silence cannot be waited for; but the cues are played
+    /// one after another, so a sound of its own is asked for, and all that is heard once that has been is all there was.
+    /// To be called with their output there: until then they keep the last alone.
+    fn heard_before_a_new_one(cues: &Cues, ears: &Heard) -> usize {
+        const NEW: f32 = 4000.0 / 32768.0;
+        cues.play(&[4000; 432]);
+        let end = std::time::Instant::now() + LONG;
+        loop {
+            let (new, others) = lock(&ears.0).iter().filter(|sample| **sample != 0.0).partition::<Vec<f32>, _>(|sample| **sample == NEW);
+            if new.len() >= 432 {
+                assert_eq!(new.len(), 432, "a new one");
+                lock(&ears.0).clear();
+                return others.len();
+            }
+            assert!(std::time::Instant::now() < end, "of a new one {} samples are heard, and {} of others", new.len(), others.len());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn each_short_sound_is_heard_whole_and_the_output_sleeps_after_it() {
         let Some(mut made) = PipeWire::made_up() else { return };
@@ -1474,28 +1514,45 @@ mod tests {
         let Some(mut made) = PipeWire::made_up() else { return };
         let hears = Arc::new(Client::start(made.options()).expect("a thread"));
         let ears = Heard::of(&hears);
-        let heard_first = |made: &PipeWire, wait: u64, ears: &Heard| {
+        hears_the_speaker(&made, &ears);
+        // Whether it is fresh when its output is there is the machine's doing: one that took longer, by a clock that
+        // was started before the cues' and is read after it, has shown nothing, and there is another.
+        let end = std::time::Instant::now() + LONG;
+        loop {
             let cues = Cues::over(Arc::new(Client::start(made.options()).expect("a thread")));
+            let asked = std::time::Instant::now();
             cues.play(&[8000; 432]);
-            std::thread::sleep(std::time::Duration::from_millis(wait));
-            made.join("spatiand.cues:output_MONO", "ears:input_FL");
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            lock(&ears.0).drain(..).filter(|sample| *sample != 0.0).count()
-        };
-        assert_eq!(heard_first(&made, 0, &ears), 432, "the first of all");
+            output_is(true, &cues);
+            let took = asked.elapsed();
+            made.join("spatiand.cues:output_MONO", "speaker:playback_FL");
+            let heard = heard_before_a_new_one(&cues, &ears);
+            if took < FRESH {
+                assert_eq!(heard, 432, "the first of all, whose output was there after {took:?}");
+                println!("the first of all had its output after {took:?}");
+                break;
+            }
+            println!("one whose output was there only after {took:?}: {heard} samples of it are heard");
+            assert!(heard == 0 || heard == 432, "{heard} samples of the first of all");
+            assert!(std::time::Instant::now() < end, "no output is there within {FRESH:?}, the last after {took:?}");
+            // The next is called the same, and is not to be taken for this one.
+            drop(cues);
+            let there = |made: &PipeWire| made.run("pw-link").arg("-o").stdout(std::process::Stdio::piped()).output().expect("pw-link").stdout;
+            while String::from_utf8_lossy(&there(&made)).contains(CUES) {
+                assert!(std::time::Instant::now() < end + LONG, "the output of cues that are gone stays");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
         made.stop();
         let cues = Cues::over(Arc::new(Client::start(made.options()).expect("a thread")));
         for _ in 0..3 {
             cues.play(&[8000; 432]);
         }
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(FRESH + std::time::Duration::from_millis(150));
         made.start();
-        made.join("spatiand.cues:output_MONO", "ears:input_FL");
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert_eq!(lock(&ears.0).iter().filter(|sample| **sample != 0.0).count(), 0, "clicks of before are heard");
-        cues.play(&[8000; 432]);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert_eq!(lock(&ears.0).iter().filter(|sample| **sample != 0.0).count(), 432, "nor is a new one");
+        hears_the_speaker(&made, &ears);
+        output_is(true, &cues);
+        made.join("spatiand.cues:output_MONO", "speaker:playback_FL");
+        assert_eq!(heard_before_a_new_one(&cues, &ears), 0, "clicks of before are heard");
     }
 
     #[test]
