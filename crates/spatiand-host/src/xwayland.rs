@@ -408,4 +408,41 @@ mod tests {
         played.until("that has gone too", |host| host.windows.is_empty() && host.x11_display.is_none());
         assert!(played.host.x_server.is_none());
     }
+
+    /// **One that ends before it is ready** -- it finds no `xkbcomp`, or no GPU that it can use -- is said to have
+    /// failed, and then the loop sleeps again.
+    #[test]
+    fn an_x_server_that_never_comes_does_not_keep_the_host_awake() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = std::env::temp_dir().join(format!("host-no-x-{}", std::process::id()));
+        std::fs::create_dir_all(&place).unwrap();
+        let program = place.join("Xwayland");
+        std::fs::write(&program, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The search path is all of a program's, so this one's is another program's: this test, again.
+        let path = std::env::join_paths([place.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "xwayland::tests::with_an_x_server_that_ends_at_once"])
+            .env("PATH", path)
+            .output();
+        let _ = std::fs::remove_dir_all(&place);
+        let ran = ran.unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+    }
+
+    #[test]
+    #[ignore = "run by the one before it, with its own search path"]
+    fn with_an_x_server_that_ends_at_once() {
+        let mut event_loop = smithay::reexports::calloop::EventLoop::<'static, Host>::try_new().unwrap();
+        let mut display = smithay::reexports::wayland_server::Display::<Host>::new().unwrap();
+        let mut host = Host::new(&mut display, &event_loop.handle());
+        host.x_server = start(&host.display_handle.clone(), &host.loop_handle.clone());
+        assert!(host.x_server.is_some(), "it was found");
+        let (began, mut woken) = (Instant::now(), 0);
+        while began.elapsed() < Duration::from_secs(1) {
+            event_loop.dispatch(Some(Duration::from_secs(1).saturating_sub(began.elapsed())), &mut host).unwrap();
+            woken += 1;
+        }
+        assert!(woken < 10, "woken {woken} times in a second");
+    }
 }

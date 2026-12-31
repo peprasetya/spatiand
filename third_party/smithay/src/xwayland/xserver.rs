@@ -358,7 +358,9 @@ impl Instance {
             trace!(?res, "read from XWayland displayfd");
 
             match res {
-                Ok(0) => return Ok(None),
+                // Its end was closed with nothing said: the server has ended before it was ready. Taken for "not
+                // yet", the loop was woken by that without end, and nobody was told.
+                Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
                 Ok(len) if (buf[..len]).contains(&b'\n') => return Ok(self.x11_socket.take()),
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
                 Err(err) => return Err(err.into()),
