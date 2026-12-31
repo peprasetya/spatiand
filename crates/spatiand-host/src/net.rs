@@ -685,14 +685,16 @@ async fn attend(
         }
     });
 
-    // A sign-in's ways back, each a two-way stream the device opens: see [`way_back`].
+    // A sign-in's ways back, each a two-way stream the device opens: see `spatiand_stream::way_back::answer`.
     let carrying = tokio::spawn({
         let connection = connection.clone();
         let admitted = admitted.clone();
         let standing = standing.clone();
         async move {
             while let Ok((send, recv)) = connection.accept_bi().await {
-                tokio::spawn(way_back(send, recv, serial, admitted.clone(), standing.clone(), ways.clone()));
+                let (admitted, standing) = (admitted.clone(), standing.clone());
+                let is_in = move || standing.is_session() && admitted.is(serial);
+                tokio::spawn(spatiand_stream::way_back::answer(send, recv, serial, is_in, ways.clone()));
             }
         }
     });
@@ -703,57 +705,6 @@ async fn attend(
     reading.abort();
     carrying.abort();
     let _ = ended.send(serial);
-}
-
-/// **One connection of a sign-in's way back** (`spatiand_stream::way_back`): a two-way stream the
-/// device opened, carried to the port it names on this computer's loopback -- 127.0.0.1, else `::1`
-/// -- both ways until either end closes. Only from the session that has been let in, never from a
-/// connection waiting to pair; only to a port offered that same session for a link of its, and not
-/// yet closed or past its time ([`crate::links::WaysBack`]); a few at once. Anything else is closed
-/// unanswered. What it carries is a sign-in, and is never logged.
-async fn way_back(
-    send: quinn::SendStream,
-    mut recv: quinn::RecvStream,
-    serial: u64,
-    admitted: Admission,
-    standing: Standing,
-    ways: crate::links::WaysBack,
-) {
-    let refuse = |mut send: quinn::SendStream, mut recv: quinn::RecvStream| {
-        let _ = send.reset(1u32.into());
-        let _ = recv.stop(1u32.into());
-    };
-    let mut head = [0u8; 6];
-    let read = tokio::time::timeout(std::time::Duration::from_secs(5), recv.read_exact(&mut head)).await;
-    let port = match read {
-        Ok(Ok(())) => spatiand_stream::way_back::port_of(&head),
-        _ => None,
-    };
-    let Some(port) = port else {
-        log::warn!("a two-way stream that is not a way back; closed");
-        return refuse(send, recv);
-    };
-    if !standing.is_session() || !admitted.is(serial) || !ways.allows(serial, port, std::time::Instant::now()) {
-        log::warn!("a way back to port {port} that this host did not offer this session; closed");
-        return refuse(send, recv);
-    }
-    let Some(_carrying) = ways.carry() else {
-        log::warn!("a way back to port {port} past the most carried at once; closed");
-        return refuse(send, recv);
-    };
-    let tcp = match tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await {
-        Ok(tcp) => tcp,
-        Err(_) => match tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await {
-            Ok(tcp) => tcp,
-            Err(e) => {
-                log::info!("a way back to port {port}: nothing answers there ({e})");
-                return refuse(send, recv);
-            }
-        },
-    };
-    if let Err(e) = spatiand_stream::way_back::carry(send, recv, tcp).await {
-        log::debug!("a way back to port {port} ended: {e}");
-    }
 }
 
 /// How long a connection may wait to pair before it is hung up on whatever else happens: no

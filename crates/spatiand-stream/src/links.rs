@@ -343,6 +343,69 @@ pub struct Crossed {
     pub unsaid: bool,
 }
 
+/// **What a host keeps of the links that went to the device**: how many lately, those that may come back, and the ways back of
+/// their sign-ins. A host has one, for the session that is in.
+#[derive(Default)]
+pub struct Sent {
+    /// When links were sent, by any application of this host's.
+    when: VecDeque<Instant>,
+    /// The number of the last one.
+    last: u32,
+    /// The links that crossed in this session, newest last, [`CROSSED_KEPT`] at most.
+    crossed: VecDeque<Crossed>,
+    /// The ways back offered to the session, shared with the network thread.
+    pub ways: WaysBack,
+    /// Whether the session says of each link that it has it (`ClientMessage::Links`'s `says_had`):
+    /// one built before that does not, and is not waited for.
+    pub says_had: bool,
+}
+
+impl Sent {
+    /// Whether this link goes ([`decide`]), at `now`: with the ports its sign-in comes back to.
+    pub fn may(&mut self, url: &str, session: Session, now: Instant) -> Result<Vec<u16>, Stays> {
+        decide(url, session, lately(&mut self.when, now))
+    }
+
+    /// It goes, from the application `app`: counted, kept for its `LinkHere`, and given its number.
+    pub fn goes(&mut self, app: &str, url: &str, now: Instant) -> u32 {
+        self.when.push_back(now);
+        self.last = self.last.wrapping_add(1).max(1);
+        if self.crossed.len() >= CROSSED_KEPT {
+            self.crossed.pop_front();
+        }
+        self.crossed.push_back(Crossed { id: self.last, app: app.into(), url: url.into(), at: now, unsaid: self.says_had });
+        self.last
+    }
+
+    /// The session has the link `id`.
+    pub fn had(&mut self, id: u32) {
+        if let Some(crossed) = self.crossed.iter_mut().find(|c| c.id == id) {
+            crossed.unsaid = false;
+        }
+    }
+
+    /// The link `id`, to be opened here: kept no longer, and its ways back closed.
+    pub fn take(&mut self, id: u32) -> Option<Crossed> {
+        self.ways.close(id);
+        let at = self.crossed.iter().position(|c| c.id == id)?;
+        self.crossed.remove(at)
+    }
+
+    /// The session went, or another came: what crossed to it, and its ways back, are let go of.
+    /// The links it says of each that it has it, and never said it of, oldest first: they did not
+    /// arrive, and the caller opens them here.
+    pub fn session_changed(&mut self) -> Vec<Crossed> {
+        self.ways.forget();
+        self.says_had = false;
+        self.crossed.drain(..).filter(|c| c.unsaid).collect()
+    }
+
+    /// The links that are kept.
+    pub fn kept(&self) -> impl Iterator<Item = &Crossed> {
+        self.crossed.iter()
+    }
+}
+
 /// **The ways back this host offered the session**: which ports of its loopback, for which link,
 /// until when -- shared with the network thread, which carries a session's way-back stream only to
 /// a port offered to that same session and not yet closed or past its time

@@ -18,6 +18,8 @@
 
 use std::time::Duration;
 
+use crate::links::WaysBack;
+
 /// What a way-back stream begins with, as [`crate::CONTROL_MAGIC`] does the control stream.
 pub const MAGIC: [u8; 4] = *b"SPwb";
 
@@ -64,6 +66,48 @@ pub async fn carry(
 ) -> std::io::Result<(u64, u64)> {
     let mut stream = tokio::io::join(recv, send);
     tokio::io::copy_bidirectional(&mut stream, &mut tcp).await
+}
+
+/// **One connection of a sign-in's way back, as a host carries it**: a two-way stream that the connection numbered
+/// `session` opened, to the port it names on this computer's loopback -- 127.0.0.1, else `::1` -- both ways until
+/// either end closes. Only while that connection `is_in`, the session; only to a port offered to that same one and
+/// not yet closed or past its time ([`WaysBack`]); a few at once. Anything else is closed unanswered. What it
+/// carries is a sign-in, and is never logged.
+pub async fn answer(send: quinn::SendStream, mut recv: quinn::RecvStream, session: u64, is_in: impl Fn() -> bool, ways: WaysBack) {
+    let refuse = |mut send: quinn::SendStream, mut recv: quinn::RecvStream| {
+        let _ = send.reset(1u32.into());
+        let _ = recv.stop(1u32.into());
+    };
+    let mut head = [0u8; 6];
+    let port = match tokio::time::timeout(Duration::from_secs(5), recv.read_exact(&mut head)).await {
+        Ok(Ok(())) => port_of(&head),
+        _ => None,
+    };
+    let Some(port) = port else {
+        log::warn!("a two-way stream that is not a way back; closed");
+        return refuse(send, recv);
+    };
+    if !is_in() || !ways.allows(session, port, std::time::Instant::now()) {
+        log::warn!("a way back to port {port} that this host did not offer this session; closed");
+        return refuse(send, recv);
+    }
+    let Some(_carrying) = ways.carry() else {
+        log::warn!("a way back to port {port} past the most carried at once; closed");
+        return refuse(send, recv);
+    };
+    let tcp = match tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await {
+        Ok(tcp) => tcp,
+        Err(_) => match tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await {
+            Ok(tcp) => tcp,
+            Err(e) => {
+                log::info!("a way back to port {port}: nothing answers there ({e})");
+                return refuse(send, recv);
+            }
+        },
+    };
+    if let Err(e) = carry(send, recv, tcp).await {
+        log::debug!("a way back to port {port} ended: {e}");
+    }
 }
 
 #[cfg(test)]

@@ -19,10 +19,10 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use spatiand_stream::control::link_for_log;
-use spatiand_stream::links::{decide, lately, Crossed, Session, WaysBack, CROSSED_KEPT, SENT_AT_MOST};
+use spatiand_stream::links::{lately, Crossed, Sent, Session, WaysBack, SENT_AT_MOST};
 use spatiand_stream::{way_back, ClientMessage, HostMessage};
 use tokio::sync::mpsc::WeakUnboundedSender;
 
@@ -80,31 +80,19 @@ pub struct Links {
 struct State {
     /// The number of the connection that is the session now, if one is in.
     session: Option<u64>,
-    /// It said that it opens links, and that it says of each that it has it.
+    /// It said that it opens links.
     opens: bool,
-    says_had: bool,
-    /// When links were sent, by any application of this Mac.
-    sent: VecDeque<Instant>,
+    /// The links that went to it, and what of them may come back.
+    sent: Sent,
     /// When a line was written about one that stayed.
     logged: VecDeque<Instant>,
-    /// The number the next link to cross is given.
-    next_id: u32,
-    /// The links that crossed in this session, newest last, [`CROSSED_KEPT`] at most.
-    crossed: VecDeque<Crossed>,
 }
 
 impl Links {
     pub fn new(out: WeakUnboundedSender<ToSession>) -> Links {
-        let state = State {
-            session: None,
-            opens: false,
-            says_had: false,
-            sent: VecDeque::new(),
-            logged: VecDeque::new(),
-            next_id: 1,
-            crossed: VecDeque::new(),
-        };
-        Links { state: Arc::new(Mutex::new(state)), ways: WaysBack::default(), out }
+        let sent = Sent::default();
+        let ways = sent.ways.clone();
+        Links { state: Arc::new(Mutex::new(State { session: None, opens: false, sent, logged: VecDeque::new() })), ways, out }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -128,7 +116,7 @@ impl Links {
             return Err("Spatiand on this Mac asked for it itself".into());
         }
         let used = !app.is_empty() && (asker.is(Asker::SHOWN) || asker.is(Asker::LAUNCHED));
-        let decided = decide(url, who, lately(&mut state.sent, now)).map_err(|stays| stays.why());
+        let decided = state.sent.may(url, who, now).map_err(|stays| stays.why());
         let back = match decided {
             Ok(_) if !used => return Err("the application that asked for it is not in use on the device".into()),
             Ok(back) => back,
@@ -143,23 +131,16 @@ impl Links {
         let (Some(session), Some(out)) = (state.session, self.out.upgrade()) else {
             return Err("this Mac is not serving a session".into());
         };
-        let id = state.next_id;
+        let id = state.sent.goes(app, url, now);
         // Its sign-in's way back, for as long as a sign-in takes, to this session and no other
         // connection: open before the device can hear of it.
         self.ways.offer(session, id, &back, now + way_back::OPEN_FOR);
         // Under the lock, so that it is in the queue of the session it was decided for: the next
         // one's begins only after this one has left (`left`).
         if out.send(ToSession::Control(HostMessage::OpenLink { id, app: app.into(), url: url.into(), back: back.clone() })).is_err() {
-            self.ways.close(id);
+            state.sent.take(id);
             return Err("this Mac is not serving a session".into());
         }
-        state.sent.push_back(now);
-        state.next_id = id.wrapping_add(1).max(1);
-        if state.crossed.len() >= CROSSED_KEPT {
-            state.crossed.pop_front();
-        }
-        let unsaid = state.says_had;
-        state.crossed.push_back(Crossed { id, app: app.into(), url: url.into(), at: now, unsaid });
         log::info!(
             "links: {app} opens a link to {}: sent to the session, for SpatiMesh{}",
             link_for_log(url),
@@ -174,18 +155,18 @@ impl Links {
         let mut state = self.state();
         state.session = Some(session);
         state.opens = false;
-        state.says_had = false;
+        state.sent.says_had = false;
     }
 
     /// Whether the connection numbered `session` is the session now.
-    fn is_in(&self, session: u64) -> bool {
+    pub fn is_in(&self, session: u64) -> bool {
         self.state().session == Some(session)
     }
 
     /// Whether the session has said that it has the link `id`.
     #[cfg(test)]
     pub fn has(&self, id: u32) -> bool {
-        self.state().crossed.iter().any(|c| c.id == id && !c.unsaid)
+        self.state().sent.kept().any(|c| c.id == id && !c.unsaid)
     }
 
     /// **The session has left**: its ways back close, and what it says of each that it has it and
@@ -195,11 +176,9 @@ impl Links {
         if state.session != Some(session) {
             return Vec::new();
         }
-        self.ways.forget();
         state.session = None;
         state.opens = false;
-        state.says_had = false;
-        let unheard: Vec<Back> = state.crossed.drain(..).filter(|c| c.unsaid).map(|c| back(c, "unheard")).collect();
+        let unheard: Vec<Back> = state.sent.session_changed().into_iter().map(|c| back(c, "unheard")).collect();
         for link in &unheard {
             log::info!(
                 "links: {}'s link to {} is to be opened here: the session has gone, and never said that it had it",
@@ -222,7 +201,7 @@ impl Links {
         match *message {
             ClientMessage::Links { opens, says_had } => {
                 state.opens = opens;
-                state.says_had = says_had;
+                state.sent.says_had = says_had;
                 log::info!(
                     "links: the session {}",
                     if opens { "opens links: those the applications in use on it ask for go to it" } else { "opens no links: they open here" }
@@ -230,15 +209,12 @@ impl Links {
                 Said::Taken
             }
             ClientMessage::LinkHad { id } => {
-                if let Some(crossed) = state.crossed.iter_mut().find(|c| c.id == id) {
-                    crossed.unsaid = false;
-                }
+                state.sent.had(id);
                 Said::Taken
             }
             // The link `id` here instead: kept no longer, and its ways back closed.
             ClientMessage::LinkHere { id } => {
-                self.ways.close(id);
-                let Some(at) = state.crossed.iter().position(|c| c.id == id) else {
+                let Some(crossed) = state.sent.take(id) else {
                     log::info!("links: the session asked for a link to be opened here that is no longer kept");
                     if let Some(out) = self.out.upgrade() {
                         let text = format!("{}\nA link was not opened here: that link is no longer kept here", crate::host::machine_name());
@@ -246,54 +222,11 @@ impl Links {
                     }
                     return Said::Taken;
                 };
-                let link = back(state.crossed.remove(at).expect("it is there"), "asked");
+                let link = back(crossed, "asked");
                 log::info!("links: {}'s link to {} is to be opened here, as the session asked", link.app, link_for_log(&link.url));
                 Said::Open(link)
             }
             _ => Said::Other,
-        }
-    }
-
-    /// **One connection of a sign-in's way back** (`spatiand_stream::way_back`), as the Linux host
-    /// carries one (its `net::way_back`): a two-way stream that the connection numbered `session`
-    /// opened, to the port it names on this Mac's loopback -- 127.0.0.1, else `::1` -- both ways
-    /// until either end closes. Only from the session that is in, only to a port offered to that
-    /// same session and not yet closed or past its time, a few at once; anything else is closed
-    /// unanswered. What it carries is a sign-in, and is never logged.
-    pub async fn carry_back(self, session: u64, send: quinn::SendStream, mut recv: quinn::RecvStream) {
-        let refuse = |mut send: quinn::SendStream, mut recv: quinn::RecvStream| {
-            let _ = send.reset(1u32.into());
-            let _ = recv.stop(1u32.into());
-        };
-        let mut head = [0u8; 6];
-        let port = match tokio::time::timeout(Duration::from_secs(5), recv.read_exact(&mut head)).await {
-            Ok(Ok(())) => way_back::port_of(&head),
-            _ => None,
-        };
-        let Some(port) = port else {
-            log::warn!("links: a two-way stream that is not a way back; closed");
-            return refuse(send, recv);
-        };
-        if !self.is_in(session) || !self.ways.allows(session, port, Instant::now()) {
-            log::warn!("links: a way back to port {port} that this Mac did not offer this session; closed");
-            return refuse(send, recv);
-        }
-        let Some(_carrying) = self.ways.carry() else {
-            log::warn!("links: a way back to port {port} past the most carried at once; closed");
-            return refuse(send, recv);
-        };
-        let tcp = match tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await {
-            Ok(tcp) => tcp,
-            Err(_) => match tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await {
-                Ok(tcp) => tcp,
-                Err(e) => {
-                    log::info!("links: a way back to port {port}: nothing answers there ({e})");
-                    return refuse(send, recv);
-                }
-            },
-        };
-        if let Err(e) = way_back::carry(send, recv, tcp).await {
-            log::debug!("links: a way back to port {port} ended: {e}");
         }
     }
 }

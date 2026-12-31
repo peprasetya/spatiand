@@ -580,7 +580,7 @@ fn run_host(
         )?;
         // The ways back a link's sign-in may take, which the network thread carries; one never
         // offered where this host sends no links.
-        let ways = host.links.as_ref().map(|links| links.ways.clone()).unwrap_or_default();
+        let ways = host.links.as_ref().map(|links| links.sent.ways.clone()).unwrap_or_default();
         Some(Net::start(bind, identity, trust, paired.fingerprints(), poses, ways)?)
     } else {
         None
@@ -2320,13 +2320,13 @@ fn said(
             );
             host.session_opens_links = opens;
             if let Some(links) = host.links.as_mut() {
-                links.says_had = says_had;
+                links.sent.says_had = says_had;
             }
         }
         // It has that link: not one to be opened here when it goes.
         Says::LinkHad { id } => {
             if let Some(links) = host.links.as_mut() {
-                links.had(id);
+                links.sent.had(id);
             }
         }
         // **That link, here instead**: the buddy asked from the application's window's menu, or
@@ -2441,7 +2441,7 @@ fn send_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, ap
             // Its sign-in's way back, for as long as a sign-in takes, to this session and no other
             // connection.
             if let (false, Some(session)) = (back.is_empty(), session) {
-                links.ways.offer(session, id, &back, now + spatiand_stream::way_back::OPEN_FOR);
+                links.sent.ways.offer(session, id, &back, now + spatiand_stream::way_back::OPEN_FOR);
             }
             log::info!(
                 "{app} opens a link to {site}: sent to the session, for SpatiMesh{}",
@@ -2519,7 +2519,7 @@ fn portal_link(host: &mut state::Host, net: Option<&Net>, session: Option<u64>, 
 /// card.
 fn link_here(host: &mut state::Host, id: u32) {
     let Some(links) = host.links.as_mut() else { return };
-    let opened = match links.take(id) {
+    let opened = match links.sent.take(id) {
         None => Err("that link is no longer kept here".to_string()),
         Some(crossed) => {
             let what = format!("{} opens a link to {} here", crossed.app, link_for_log(&crossed.url));
@@ -2541,7 +2541,7 @@ fn link_here(host: &mut state::Host, id: u32) {
 /// it is opened here, as [`link_here`] would have.
 fn links_left(host: &mut state::Host) {
     host.session_opens_links = false;
-    for crossed in host.links.as_mut().map(|links| links.session_changed()).unwrap_or_default() {
+    for crossed in host.links.as_mut().map(|links| links.sent.session_changed()).unwrap_or_default() {
         let what = format!("{}'s link to {}", crossed.app, link_for_log(&crossed.url));
         match open_crossed(host, crossed) {
             Ok(pid) => log::info!("{what} is opened here (pid {pid}): the session has gone, and never said that it had it"),
