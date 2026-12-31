@@ -92,6 +92,10 @@ const ACROSS_MOST: u32 = 16384;
 /// so by less than one of them each way.
 const BLOCK: u32 = 64;
 
+/// The least picture a Linux host makes (`LEAST` in its `encode.rs`): no encoder takes a smaller one, so a window smaller than this,
+/// either way, is drawn in the corner of one, with nothing beside it.
+const LEAST: (u32, u32) = (144, 128);
+
 /// The size of the window in a decoded picture of `picture` pixels, whose host `said` its stream is
 /// of that size (`HostMessage::Stream`): the size said, where the picture is that and the codec's
 /// padding to its right and below; else the picture's, which is then of another size than the one
@@ -102,10 +106,13 @@ const BLOCK: u32 = 64;
 /// was built against a libva older than 2.21, does), and an odd size cannot be said there, only pairs
 /// of pixels. A window of 1000x600 was shown as 1024x608, its edge drawn out, and then, its size said
 /// again, asked to be larger (2026-12-24).
+///
+/// And a window smaller than any picture of an encoder's has more beside it than its codec pads: up to [`LEAST`], itself in whole
+/// blocks. A panel 80 across was shown with 64 of black at its side.
 fn unpadded(said: Option<(u32, u32)>, picture: (u32, u32)) -> (u32, u32) {
-    let pads = |said: u32, is: u32| said > 0 && is >= said && is - said < BLOCK;
+    let pads = |said: u32, is: u32, least: u32| said > 0 && is >= said && (is - said < BLOCK || is <= least.next_multiple_of(BLOCK));
     match said {
-        Some((w, h)) if pads(w, picture.0) && pads(h, picture.1) => (w, h),
+        Some((w, h)) if pads(w, picture.0, LEAST.0) && pads(h, picture.1, LEAST.1) => (w, h),
         _ => picture,
     }
 }
@@ -1616,7 +1623,12 @@ mod tests {
     #[test]
     fn a_picture_padded_by_its_codec_is_shown_at_the_size_its_host_said() {
         // As a Radeon pads HEVC, to 64 across and 16 down; and an odd size, which no stream can say.
-        for (said, picture) in [((1000, 600), (1024, 608)), ((1366, 768), (1408, 768)), ((1200, 700), (1216, 704)), ((1001, 601), (1002, 602))] {
+        for (said, picture) in [((1000, 600), (1024, 608)), ((1366, 768), (1408, 768)), ((1200, 700), (1216, 704)), ((1001, 601), (1002, 602))]
+            .into_iter()
+            // And as a Linux host draws a window smaller than any picture of its encoder's, in the corner of the least there is:
+            // H.264's as it is, HEVC's padded as well. A narrow panel, a tooltip's size, a line of a bar.
+            .chain([((80, 64), (144, 128)), ((80, 64), (192, 128)), ((24, 24), (192, 128)), ((60, 900), (192, 912)), ((900, 40), (960, 128))])
+        {
             assert_eq!(unpadded(Some(said), picture), said);
             let fitted = Fitted::unpadded(said, picture);
             assert_eq!(fitted.viewport, Some(((0, 0, said.0, said.1), said)));
@@ -1628,9 +1640,10 @@ mod tests {
         assert_eq!(unpadded(Some((1280, 720)), (1280, 720)), (1280, 720));
         assert!(Fitted::unpadded((1280, 720), (1280, 720)).is_plain());
         // Nothing said, or said of another size than this picture's: the picture is what there is.
-        for said in [None, Some((0, 0)), Some((1280, 720)), Some((900, 600)), Some((960, 600))] {
+        for said in [None, Some((0, 0)), Some((1280, 720)), Some((900, 600)), Some((960, 600)), Some((80, 64)), Some((1000, 64))] {
             assert_eq!(unpadded(said, (1024, 608)), (1024, 608), "{said:?}");
         }
+        assert_eq!(unpadded(Some((150, 100)), (144, 128)), (144, 128));
     }
 
     /// Of the keys down as the keyboard arrives, the host is told the modifiers and no others.
