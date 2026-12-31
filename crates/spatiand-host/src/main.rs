@@ -656,7 +656,7 @@ fn run_host(
     let _watches_again = portal.as_ref().map(|portal| {
         let look = portal.to_look();
         spatiand_sync::on_change(&spatiand_sync::default_folders().0, move |what| {
-            if what.is_none() {
+            if what == spatiand_sync::Change::Watched {
                 look();
             }
         })

@@ -103,7 +103,7 @@ impl Folders {
             let _ = watcher.lock().unwrap().watch(&self.folder, notify::RecursiveMode::Recursive);
             self.counts.any.fetch_add(1, Ordering::SeqCst);
             self.counts.roster_changed();
-            tell(&self.folder, None);
+            tell(&self.folder, Change::Any);
         }
     }
 }
@@ -174,7 +174,18 @@ impl Watched {
 }
 
 /// What is told of a change ([`on_change`]).
-type Hears = dyn Fn(Option<&Path>) + Send + Sync;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change<'a> {
+    /// Of this, by its path in the folder.
+    Of(&'a Path),
+    /// Of what, is not known: the watch lost track, or a folder was made and something may have been put in it
+    /// before that was watched. Everything is to be looked at.
+    Any,
+    /// The folder is watched, which it was not until now: for the first time, or again. Everything is to be looked at.
+    Watched,
+}
+
+type Hears = dyn Fn(Change) + Send + Sync;
 
 /// Everybody who is told, each by its number, with the folder it asked for.
 static HEARERS: Mutex<Vec<(u64, PathBuf, Arc<Hears>)>> = Mutex::new(Vec::new());
@@ -188,11 +199,9 @@ impl Drop for Heard {
     }
 }
 
-/// **Be told of each change in this folder**, on the watch's own thread: of what, by its path in the folder, or
-/// `None` where that is not known -- the watch lost track, there is one (again) after a while without, or a folder was made --
-/// and everything is to be looked at. By the one watch that this program has for its settings' sync and its roster, so
+/// **Be told of each change in this folder**, on the watch's own thread. By the one watch that this program has for its settings' sync and its roster, so
 /// that it costs none of the system's more; where there can be none yet, from when there is (the roster's thread asks).
-pub fn on_change(folder: &Path, heard: impl Fn(Option<&Path>) + Send + Sync + 'static) -> Heard {
+pub fn on_change(folder: &Path, heard: impl Fn(Change) + Send + Sync + 'static) -> Heard {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     HEARERS.lock().unwrap().push((number, folder.to_path_buf(), Arc::new(heard)));
@@ -205,7 +214,7 @@ pub fn is_watched(folder: &Path) -> bool {
     shared(folder).is_some()
 }
 
-fn tell(folder: &Path, what: Option<&Path>) {
+fn tell(folder: &Path, what: Change) {
     // (Not called under the lock: who is told may ask for something here.)
     let theirs: Vec<Arc<Hears>> = HEARERS.lock().unwrap().iter().filter(|(_, f, _)| f == folder).map(|(.., heard)| heard.clone()).collect();
     for heard in theirs {
@@ -227,7 +236,7 @@ pub(crate) fn shared(folder: &Path) -> Option<Arc<Watched>> {
     let watched = Arc::new(watch(folder)?);
     all.push((folder.to_path_buf(), watched.clone()));
     drop(all);
-    tell(folder, None);
+    tell(folder, Change::Watched);
     Some(watched)
 }
 
@@ -249,14 +258,14 @@ fn watch(folder: &Path) -> Option<Watched> {
                 told.went.lock().unwrap().clear();
                 told.any.fetch_add(1, Ordering::SeqCst);
                 told.roster_changed();
-                tell(&of, None);
+                tell(&of, Change::Any);
             }
             Ok(event) => {
                 // The folder itself removed or moved away: nothing more will be told of it.
                 let gone = matches!(event.kind, notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_)));
                 if gone && event.paths.iter().any(|p| roots.contains(p)) {
                     told.lose();
-                    tell(&of, None);
+                    tell(&of, Change::Any);
                     return;
                 }
                 // (Before it is counted: whoever looks because of the count finds when it went.)
@@ -274,7 +283,7 @@ fn watch(folder: &Path) -> Option<Watched> {
                 // (A file only opened or closed is none; it is not asked for, and one told anyway is let go.)
                 if !matches!(event.kind, notify::EventKind::Access(_)) {
                     for path in &event.paths {
-                        tell(&of, roots.iter().find_map(|root| path.strip_prefix(root).ok()));
+                        tell(&of, roots.iter().find_map(|root| path.strip_prefix(root).ok()).map_or(Change::Any, Change::Of));
                     }
                 }
                 if is_a_new_folder(event) {
@@ -284,7 +293,7 @@ fn watch(folder: &Path) -> Option<Watched> {
             // Events lost, or the watch broken: made again by the next to ask.
             Err(_) => {
                 told.lose();
-                tell(&of, None);
+                tell(&of, Change::Any);
             }
         },
         config,
@@ -310,6 +319,45 @@ fn watch(folder: &Path) -> Option<Watched> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder that is made, or lost track of, is no sign that there is a watch where there was none: the host has its
+    /// portal ask the system's bus everything again for that one.
+    #[test]
+    fn only_a_folder_that_was_not_watched_is_told_of_as_watched() {
+        let dir = std::env::temp_dir().join(format!("spatiand-watched-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (says, told) = std::sync::mpsc::channel();
+        let _heard = on_change(&dir, move |what| {
+            let _ = says.send(match what {
+                Change::Of(path) => path.display().to_string(),
+                other => format!("{other:?}"),
+            });
+        });
+        let until = |last: &str| {
+            let mut all = Vec::new();
+            while all.last().is_none_or(|one| one != last) {
+                all.push(told.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("no {last} after {all:?}")));
+            }
+            all
+        };
+        assert_eq!(until("Watched"), ["Watched"]);
+        std::fs::create_dir(dir.join("profile")).unwrap();
+        let made = until("Any");
+        assert!(made.contains(&"profile".to_string()) && !made.contains(&"Watched".to_string()), "{made:?}");
+        // One that has gone, and is there again: from when somebody asks.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let gone = until("Any");
+        assert!(!gone.contains(&"Watched".to_string()), "{gone:?}");
+        std::fs::create_dir_all(&dir).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !told.try_iter().any(|one| one == "Watched") {
+            assert!(Instant::now() < end, "watched again, and nobody was told");
+            is_watched(&dir);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Whoever looks when told finds what is there, also in a folder that was made just before: some of those were told to nobody.
     #[test]

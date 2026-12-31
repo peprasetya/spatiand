@@ -30,7 +30,7 @@
 
 pub mod roster;
 mod watched;
-pub use watched::{is_watched, on_change, Heard};
+pub use watched::{is_watched, on_change, Change, Heard};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -2499,7 +2499,7 @@ pub(crate) mod tests {
         let _sync = Sync::open_with(dir.join("apps"), dir.join("local"), true);
         let (tell, told) = std::sync::mpsc::channel();
         let heard = on_change(&dir.join("apps"), move |what| {
-            let _ = tell.send(what.map(Path::to_path_buf));
+            let _ = tell.send(if let Change::Of(path) = what { Some(path.to_path_buf()) } else { None });
         });
         std::fs::write(dir.join("apps/assistant/reminders.json"), "[]").unwrap();
         let within = std::time::Duration::from_secs(5);

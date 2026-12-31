@@ -3238,6 +3238,7 @@ def inside(work, folder, run, only):
         if wanted("portal"):
             pressed()
             gone_for_a_moment()
+        if wanted("portal, other hosts"):
             mark = rig.log_size(rig.host_log)
             other_hosts()
             check("each of those hosts had displays of its own, which are no desktop's -> the first host had the name all along",

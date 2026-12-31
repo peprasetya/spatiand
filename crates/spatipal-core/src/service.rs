@@ -1796,7 +1796,8 @@ impl Service {
         // By the watch that the settings' sync has of the shared folder, in which it is: of what is in this one
         // itself, not in the chats' folder below it.
         let _heard = spatiand_sync::on_change(&store::shared(), move |what| {
-            if what.is_none_or(|what| what.parent() == Some(std::path::Path::new("assistant"))) {
+            // (Anything but one file: it may have been of these.)
+            if !matches!(what, spatiand_sync::Change::Of(path) if path.parent() != Some(std::path::Path::new("assistant"))) {
                 let _ = look.send(());
             }
         });
