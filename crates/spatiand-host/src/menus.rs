@@ -135,6 +135,15 @@ impl Host {
         }
     }
 
+    /// **It is known which surface an X11 window or menu is drawn into**, of which the X server tells on one connection
+    /// and draws on another: what it drew there before this was nobody's, and it waits to be told when to draw again.
+    pub fn x11_has_a_surface(&mut self, surface: &X11Surface) {
+        match self.windows.iter().find(|t| t.window.x11_surface() == Some(surface)).map(|t| t.id) {
+            Some(window) => self.redraw(window),
+            None => self.x11_menu_moved(surface),
+        }
+    }
+
     /// The menus shown on a window, oldest first, each with its place in the window's picture.
     pub fn x11_menus_on(&self, window: WindowId) -> Vec<(WlSurface, Point<i32, Logical>)> {
         let Some(rect) = self

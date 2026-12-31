@@ -107,6 +107,7 @@ impl XWaylandShellHandler for Host {
         surface: X11Surface,
     ) {
         log::info!("X11 window {:?} has a surface to draw into", surface.title());
+        self.x11_has_a_surface(&surface);
     }
 }
 
