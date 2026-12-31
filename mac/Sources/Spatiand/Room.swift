@@ -163,7 +163,7 @@ final class Room {
                     RoomTap.shared.hold(false)
                 }
             }
-            screen.start()
+            screen.start(pluggedIn: true)
             // Every window open on this Mac, in the room's list of windows.
             if MacWindows.allowed(ask: true) { RoomWindows.shared.start() }
         }
@@ -282,7 +282,7 @@ final class Room {
         RoomWindows.shared.clear()
         DeskWindows.shared.closeAll()
         desk = false
-        screen.stop()
+        screen.stop(ending: true)
         OwnScreen.shared.hide()
         sp_end()
         // A moment for the session to put the glasses back in 2D before the process goes.
@@ -309,6 +309,8 @@ final class Room {
             DispatchQueue.main.async { OwnScreen.shared.show() }
         case SP_SCREEN_HIDE:
             DispatchQueue.main.async { OwnScreen.shared.hide() }
+        case SP_GLASSES_HELD:
+            DispatchQueue.main.async { self.screen.glassesHeld() }
         case SP_LAUNCH:
             DispatchQueue.main.async { self.launch(path: text) }
         case SP_SYSTEM_SETTINGS:

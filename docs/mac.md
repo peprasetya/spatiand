@@ -855,7 +855,8 @@ timer?" (and 12-08: "could it just check event based?"). macOS is listened to in
 * RoomWindows: a window missing from one listing, or one whose kind is not yet known, is looked at
   again 2 s later, until that is settled.
 * The glasses: the two-eye mode asked for is asked again 1.1 s later while not taken; parting a
-  mirror at most every 2 s; the "no display" warning once, 30 s on.
+  mirror at most every 2 s; with no display, one deadline at a time for the next step due
+  (`ReplugRule`, 2027-01-01, below), the last of them the "no display" warning, once, 30 s on.
 * Sound: ten seconds into an application playing with nothing heard through its tap (then while
   it plays, every ten seconds or so), and the minute a tap rests. (Not for one that is muted or
   turned down in the room: a quiet moment is no reason to give it the speakers.)
@@ -1113,3 +1114,87 @@ host; the Beam Pro was not reachable), the glasses, and the Mac crate's own test
 A test room on the Mac still looks for the computers the app is paired with, under an identity of
 its own that none of them trusts, and the owner's running room shows a test's windows as it
 shows any new window: both were so before, and both happened here.
+
+## 2027-01-01: Glasses plugged in while Spatiand runs
+
+**NOT TRIED ON GLASSES.** Built without the Mac: the Rust type-checked, the Swift read, not compiled. It is
+tried by the owner plugging the glasses in with Spatiand running.
+
+### What was found (littleotter, macOS 27.2.1)
+
+Spatiand was running, its virtual screen the Mac's main display, the glasses unplugged for two hours.
+Plugged in, five times, they stayed dark: their USB was there and the port had their picture's cable up, but
+macOS kept the display *offline*, as a "TV" (Control Center: `tvConnected: 1, needsAlert: false`,
+`.noChoiceMade`). It asked nothing, so `DisplayPrompt.swift` had nothing to answer, and no program was told of
+a display. The room said to unplug them and plug them in again, which did the same again. What macOS brought on
+and what it did not, that night:
+
+| The glasses' display comes | Spatiand's virtual screen | |
+|---|---|---|
+| in one eye, plugged in by hand: after two hours away, then again and again | there | **kept offline**, each time |
+| the same display, already plugged in | goes (Spatiand stopped) | stays offline; also after the displays slept and woke |
+| in one eye, plugged in by hand | not there | on at once |
+| in two eyes, by the glasses' own change of mode, seconds after they were on in one | there | on, at every start |
+
+Why macOS decides so is not known. Its stored arrangement had the glasses as "inactive". **What the last row
+shows is less than it seems**: those glasses had been on a moment before, which macOS may go by, and not by
+their being in two eyes. (To macOS they are one display in both: `findDisplay` knows the product 0x3132 alone,
+and finds them in two eyes at every start. The 0x3231 noted for two eyes is the same number with its bytes the
+other way round.) So the first step below may come to nothing; the second makes what was seen to work.
+
+### What is done
+
+`GlassesScreen.missing` does it, as `ReplugRule` says (its cases are in `--selftest-local`). A change of mode
+is an unplugging and a plugging in to macOS, and the glasses do that when asked over their USB
+(`sp_glasses_replug`, `spatiand_hmd::replug`). With the glasses open, no display of theirs, the Mac's screens
+awake and no question of macOS's up:
+
+1. **After 5 s** (12 s where their display had been there and went) they are asked to come back in two eyes.
+2. **12 s later, still no display**: the virtual screen is let go of, whichever way it was asked for, and once
+   macOS no longer lists it the glasses are asked to come back in the mode they are not in: one eye, after
+   which the room asks for two as at every start. The virtual screen is made again once they show two eyes,
+   or after 12 s without a display. macOS's stand-in for a Mac with no screen ("unkn", "virt") is not taken for
+   the glasses meanwhile (`findDisplay(named:)`).
+3. **Both come to nothing**: the room says that the Mac keeps the display back, and what brought them on that
+   night: unplugged, Spatiand quit and opened again, then plugged in. Said 30 s after the plugging in at the
+   earliest, once. Glasses that could not be asked anything are still said to want plugging in again, and
+   macOS's question is still said as that.
+
+Each step once for a plugging in (an unlock counts as one: the glasses are the room's anew). No step is taken,
+and nothing said, while the Mac's screens sleep; nor a step for glasses left plugged in since before the screens
+last slept while a device uses this Mac, which stay as dark as they were. The second step is not taken while a
+device is shown the virtual screen.
+
+**The price of the second step**, in the failing case only: macOS moves the windows on the virtual screen
+elsewhere, and whether it puts them back is macOS's (the log counts them before and after); a window of the room
+that shows that screen closes; and the Mac's desktop is on the glasses, under the room, until they show two eyes.
+
+### What macOS was told to remember
+
+Every change of the displays that the app's Swift makes is for this login (`.forSession`), but for one in
+`--selftest-screen-windows --sizes`. **`SPVirtualDisplay.m` made two for good**: the virtual screen's size
+(`selectWidth`, each time the screen is made and each time it is asked back to its size as the displays
+change) and the parting of mirrors as it is made. What is kept for good may be how all the displays stand at
+that moment, the glasses among them. All three are for this login now. That one of them wrote the "inactive"
+arrangement is likely and not shown; what macOS has stored already is not undone by this.
+
+### What to read in the logs
+
+The room's (`~/Library/Logs/Spatiand/spatiand.log`), in this order as far as it goes:
+
+- `glasses: plugged in, their display kept back by macOS; they are asked to plug themselves in again (two eyes)`,
+  with whether a framebuffer has their EDID: not, and the cable is down, which is another fault.
+- `the glasses were asked to plug themselves in again (TwoEyes): display mode -> Stereo`, or that they did not
+  take it. Before it, `the glasses say they are in mode ..`.
+- `glasses: their display N, 3840 wide, came .. s after the last thing done for them (twoEyes)`: **the first
+  step works.** Then the window of 3840x1080, two eyes.
+- Else `glasses: no display 12 s after that; the virtual screen is let go of`, `screens: the virtual screen,
+  display N, is let go of ..; M window(s) were on it`, `glasses: the virtual screen is gone; they are asked ..
+  (the other mode)`, `.. (Other): display mode -> Mono`, `their display N, 1920 wide, came ..` (**the
+  second step works**), one eye, two eyes, `screens: the virtual screen is there again ..; M window(s) were on
+  it before, K now`.
+- Else `glasses: no display without the virtual screen either` and the words said.
+
+macOS's own side of it, where a display that is kept back is a line and one that comes on is none:
+
+    log show --last 10m --predicate 'process == "ControlCenter" AND category == "offlineDisplays"'

@@ -101,6 +101,8 @@ final class MacHost {
         return Self.isOn(displays, MacWindows.bounds(info.windowID) ?? info.frame)
     }
     private func sharedScreens() -> Set<CGDirectDisplayID> { Set(shared.values.compactMap { $0.info.display }.compactMap { MacScreens.current($0) }) }
+    /// Whether the device is shown Spatiand's virtual screen (`MacScreens`). On the main thread.
+    var showsVirtualScreen: Bool { MacScreens.virtualDisplay.map { sharedScreens().contains($0) } ?? false }
     private static func isOn(_ displays: Set<CGDirectDisplayID>, _ frame: CGRect) -> Bool {
         var found: CGDirectDisplayID = 0
         var count: UInt32 = 0

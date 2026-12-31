@@ -101,13 +101,20 @@ final class GlassesScreen {
     var windowNumber: CGWindowID? { window.map { CGWindowID($0.windowNumber) } }
 
     /// The headset's display, by the EDID the device table has for it (Headsets.swift).
-    static func findDisplay() -> CGDirectDisplayID? {
+    ///
+    /// `named`: by the numbers CoreGraphics gives, or as wide as only two eyes are. While Spatiand's
+    /// virtual screen is let go of for the glasses (`missing`), macOS may have a stand-in for a Mac with
+    /// no screen, "unkn"/"virt" as well and one eye's size, though the glasses are plugged in
+    /// (littleotter, 2027-01-01): that one is not theirs, whatever a framebuffer has read.
+    static func findDisplay(named: Bool = false) -> CGDirectDisplayID? {
         // For the test of glasses whose display never comes (`wait`): their USB alone.
         if ProcessInfo.processInfo.environment["SPATIAND_TEST_NO_GLASSES_DISPLAY"] != nil { return nil }
         var count: UInt32 = 0
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return nil }
-        return ids.prefix(Int(count)).first { isGlasses($0) }
+        let active = ids.prefix(Int(count))
+        let own = active.first { Headsets.isHeadsetDisplay(vendor: CGDisplayVendorNumber($0), product: CGDisplayModelNumber($0)) }
+        return own ?? active.first { isGlasses($0) && (!named || (CGDisplayCopyDisplayMode($0)?.pixelWidth ?? 0) >= 3000) }
     }
 
     /// Whether a display is the glasses': by the numbers CoreGraphics gives, or -- when it has
@@ -169,8 +176,14 @@ final class GlassesScreen {
     }
 
     /// Put a window on the glasses' display as soon as there is one. Safe to call again.
-    func start() {
+    /// `pluggedIn`: the glasses are the room's from now, not only their display gone for a moment: what
+    /// is done for glasses without a display (`missing`) may be done anew.
+    func start(pluggedIn: Bool = false) {
         guard window == nil, !opening else { return }
+        if pluggedIn {
+            forgetSteps()
+            byHand = !screensAsleep
+        }
         opening = true
         wait()
     }
@@ -214,7 +227,8 @@ final class GlassesScreen {
     /// waiting now (the display can still come), and says aloud what to do -- the one way to reach
     /// someone looking at blank glasses -- once the Mac's screens have been awake 30 seconds
     /// without it: asleep, no display is there, and that is no fault.
-    private static let missingAfter: TimeInterval = 30
+    ///
+    /// **But first the glasses are asked to plug themselves in again** (2027-01-01): `missing`.
     private var missingSince: Date?
     private var missingSaid = false
     private var screensAsleep = false
@@ -225,12 +239,14 @@ final class GlassesScreen {
         let centre = NSWorkspace.shared.notificationCenter
         centre.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
             self?.screensAsleep = true
+            self?.byHand = false
         }
         centre.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.screensAsleep = false
             // Counted from the wake: the display is given a moment to come back as it does.
-            if self.missingSince != nil { self.missingSince = Date(); self.missingLater() }
+            self.missingSince = nil
+            if self.waitHeard != nil { self.wait() }
         }
     }
 
@@ -262,10 +278,11 @@ final class GlassesScreen {
 
     /// **Waited for by what the Mac says**, not looked for every half second, then every two: a
     /// display come, gone or changed (`DisplayEvents`), a window come or gone (macOS's question
-    /// of what to show on them is one), the screens waking; and once, 30 seconds on, to say so.
+    /// of what to show on them is one), the screens waking, the glasses open (`glassesHeld`); and
+    /// once at a time where a step is due (`ReplugRule`), the last to say so.
     private func wait() {
         guard opening else { stopWaiting(); missingSince = nil; return }
-        guard let id = Self.findDisplay() else {
+        guard let id = Self.findDisplay(named: taken == .letGo || taken == .again) else {
             if waitHeard == nil {
                 waitHeard = DisplayEvents.subscribe { [weak self] _, _ in self?.wait() }
                 WindowEvents.shared.start()
@@ -281,26 +298,20 @@ final class GlassesScreen {
             // macOS may be holding the display back behind its question of what to show on it,
             // put where nobody can see it (DisplayPrompt.swift): answered for the buddy.
             DisplayPrompt.answerForHeadset()
-            if screensAsleep {
-                missingSince = nil
-            } else if missingSince == nil {
-                missingSince = Date()
-                missingLater()
-            } else if let since = missingSince, Date().timeIntervalSince(since) > Self.missingAfter, !missingSaid {
-                missingSaid = true
-                // Plugging them in again would only bring macOS's question back, were that it.
-                let asked = DisplayPrompt.isUp
-                let text = asked
-                    ? "The Mac is asking what to show on the glasses, on its own screen. Choose an additional display there."
-                    : "The glasses are plugged in, but their screen has not come on. Unplug them, and plug them in again."
-                print("glasses: plugged in (USB) for \(Int(Self.missingAfter)) s awake with no display: \(text)")
-                say(asked ? "The Mac is asking what to show on the glasses" : "The glasses' display has not come on: unplug them and plug them in again")
-                voice.speak(AVSpeechUtterance(string: text))
-            }
+            missing()
             if !missingSaid { say("Waiting for the glasses' display") }
             return
         }
         stopWaiting()
+        if let stepAt, !stepAnswered {
+            stepAnswered = true
+            let wide = CGDisplayCopyDisplayMode(id)?.pixelWidth ?? 0
+            let after = String(format: "%.1f", Date().timeIntervalSince(stepAt))
+            print("glasses: their display \(id), \(wide) wide, came \(after) s after the last thing done for them (\(taken))")
+        }
+        // Come by itself as the virtual screen went, they are not asked any more.
+        if taken == .letGo { taken = .again }
+        came = true
         if missingSaid { print("glasses: their display came on after all") }
         partSaid = false
         missingSince = nil
@@ -310,12 +321,150 @@ final class GlassesScreen {
     private var lastPart = Date.distantPast
     private var missingDue: DispatchWorkItem?
 
-    /// Looked at again once the display has been missing long enough to say so.
-    private func missingLater() {
+    // MARK: glasses plugged in, and no display
+
+    /// What was done for the glasses since they were plugged in, when the last of it was, and whether
+    /// their display has come after it.
+    private var taken = ReplugRule.Taken.nothing
+    private var stepAt: Date?
+    private var stepAnswered = false
+    /// Since when they are open (`glassesHeld`), and when macOS's question was last seen up: neither is
+    /// time that their display was waited for.
+    private var heldSince: Date?
+    private var questionAt: Date?
+    /// Their display has been there since they were plugged in.
+    private var came = false
+    /// Somebody plugged them in (or unlocked this Mac) since its screens last slept.
+    private var byHand = false
+    /// The virtual screen's number before it was let go of.
+    private var letGoOf: CGDirectDisplayID?
+
+    private func forgetSteps() {
+        taken = .nothing
+        stepAt = nil
+        stepAnswered = false
+        heldSince = nil
+        questionAt = nil
+        came = false
+        letGoOf = nil
+    }
+
+    /// The room has the glasses open over their USB (`SP_GLASSES_HELD`): they can be asked something. On
+    /// the main thread.
+    func glassesHeld() {
+        heldSince = Date()
+        if waitHeard != nil { wait() }
+    }
+
+    /// **The glasses are there and their display is not**: what `ReplugRule` says is done. macOS 27.2.1
+    /// keeps glasses plugged in while the virtual screen is there out of use, with no question for
+    /// anybody (littleotter, 2027-01-01: plugged in five times, dark each time). Their own change of mode
+    /// is a plugging in too, and as two eyes macOS has always brought them on beside the virtual screen,
+    /// at every start. Should it not, they are plugged in again with the virtual screen let go of,
+    /// as they came on that night with Spatiand stopped; it is made again once they show two eyes
+    /// (`open`), or once that has come to nothing as well. Each at most once for a plugging in.
+    private func missing() {
+        let question = DisplayPrompt.isUp
+        if question { questionAt = Date() }
+        if screensAsleep { missingSince = nil } else if missingSince == nil { missingSince = Date() }
         missingDue?.cancel()
+        missingDue = nil
+        while true {
+            switch ReplugRule.next(known(question: question)) {
+            case .look(let seconds):
+                if let seconds { lookAgain(in: seconds) }
+                return
+            case .twoEyes:
+                print("glasses: plugged in, their display kept back by macOS; they are asked to plug themselves in again (two eyes)\(Self.cable())")
+                step(.twoEyes)
+                sp_glasses_replug(true)
+            case .letGo:
+                print("glasses: no display \(Int(ReplugRule.comesIn)) s after that; the virtual screen is let go of, and they are asked once more")
+                letGoOf = MacScreens.setAside()
+                step(.letGo)
+            case .again:
+                let listed = Self.isListed(letGoOf)
+                print("glasses: the virtual screen is \(listed ? "still listed by macOS" : "gone"); they are asked to plug themselves in again (the other mode)")
+                step(.again)
+                sp_glasses_replug(false)
+            case .bringBack:
+                print("glasses: no display without the virtual screen either, \(Int(ReplugRule.comesIn)) s after they were asked; it is made again")
+                step(.broughtBack)
+                MacScreens.takeBack()
+            case .say(let words):
+                missingSaid = true
+                sayMissing(words)
+            }
+        }
+    }
+
+    /// For the log: whether their picture's cable is up at all, by a framebuffer that has read their EDID.
+    private static func cable() -> String {
+        let read = plugged().contains { Headsets.isHeadsetDisplay(vendor: $0.vendor, product: $0.product) }
+        return read ? "; a framebuffer has their EDID" : "; no framebuffer has their EDID"
+    }
+
+    private func step(_ now: ReplugRule.Taken) {
+        taken = now
+        stepAt = Date()
+        stepAnswered = false
+    }
+
+    private func known(question: Bool) -> ReplugRule.Now {
+        let host = MacHost.shared
+        var now = ReplugRule.Now()
+        now.held = heldSince != nil
+        now.question = question
+        now.asleep = screensAsleep
+        now.left = host.attached && !byHand
+        now.came = came
+        now.virtual = MacScreens.virtualDisplay != nil && !host.showsVirtualScreen
+        now.leaving = Self.isListed(letGoOf)
+        now.taken = taken
+        now.said = missingSaid
+        // Counted from the last of these; for the second step, begun, not from macOS's question.
+        let begun = taken == .letGo || taken == .again
+        let since: [Date?] = begun ? [missingSince, stepAt] : [missingSince, stepAt, heldSince, questionAt]
+        let from = since.compactMap { $0 }.max()
+        now.waited = from.map { Date().timeIntervalSince($0) } ?? 0
+        now.missing = missingSince.map { Date().timeIntervalSince($0) } ?? 0
+        return now
+    }
+
+    /// Whether macOS has a display of this number, in use or not.
+    private static func isListed(_ id: CGDirectDisplayID?) -> Bool {
+        guard let id else { return false }
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).contains(id)
+    }
+
+    private func sayMissing(_ words: ReplugRule.Words) {
+        let text: String, short: String
+        switch words {
+        case .question:
+            // Plugging them in again would only bring macOS's question back.
+            text = "The Mac is asking what to show on the glasses, on its own screen. Choose an additional display there."
+            short = "The Mac is asking what to show on the glasses"
+        case .keptBack:
+            text = "The Mac is keeping the glasses' display back. Unplug them, quit Spatiand and open it again, and then plug them in."
+            short = "The Mac keeps the glasses' display back: unplug them, quit and open Spatiand, then plug them in"
+        case .replug:
+            text = "The glasses are plugged in, but their screen has not come on. Unplug them, and plug them in again."
+            short = "The glasses' display has not come on: unplug them and plug them in again"
+        }
+        let done = "done for them: \(taken), open: \(heldSince != nil), a device uses this Mac: \(MacHost.shared.attached)"
+        print("glasses: plugged in (USB) for \(Int(ReplugRule.saidIn)) s awake with no display (\(done)\(Self.cable())): \(text)")
+        say(short)
+        voice.speak(AVSpeechUtterance(string: text))
+    }
+
+    /// Looked at again once the next step is due, should nothing be heard before.
+    private func lookAgain(in seconds: TimeInterval) {
         let due = DispatchWorkItem { [weak self] in self?.wait() }
         missingDue = due
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.missingAfter + 0.5, execute: due)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.1, execute: due)
     }
 
     private func stopWaiting() {
@@ -393,8 +542,11 @@ final class GlassesScreen {
         // With nothing else to show the Mac's desktop on, a virtual screen takes it (MacScreens):
         // **once the glasses show two eyes**, not before. Rearranged while they were changing to
         // it, the glasses' display never came back (an M6 Mac mini, 2026-11-09), until Spatiand quit.
-        if (CGDisplayCopyDisplayMode(id)?.pixelWidth ?? 0) >= 3000, MacScreens.leadIfAlone(besides: id) {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        if (CGDisplayCopyDisplayMode(id)?.pixelWidth ?? 0) >= 3000 {
+            if MacScreens.leadIfAlone(besides: id) { RunLoop.current.run(until: Date().addingTimeInterval(0.3)) }
+            // And one that was let go of for the glasses to come on is there again, main screen or not.
+            MacScreens.takeBack()
+            if taken == .again { taken = .broughtBack }
         }
         // AppKit's screen list lags a display that has just changed; wait until it agrees.
         let expected = Self.appKitFrame(of: id)
@@ -537,9 +689,13 @@ final class GlassesScreen {
         for case let w as GlassesWindow in NSApp.windows { w.orderOut(nil) }
     }
 
-    func stop() {
+    /// `ending`: Spatiand is, and makes no screen any more.
+    func stop(ending: Bool = false) {
         opening = false
         stopWaiting()
+        // (Unplugged, or locked, with the virtual screen let go of for them.)
+        if !ending { MacScreens.takeBack() }
+        forgetSteps()
         missingSince = nil
         missingSaid = false
         partSaid = false

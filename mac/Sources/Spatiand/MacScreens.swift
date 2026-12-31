@@ -168,6 +168,64 @@ enum MacScreens {
         if made != nil { print("screens: locked; the virtual screen made for the glasses is let go of, the glasses the only screen") }
     }
 
+    /// The virtual screen is let go of for the glasses to come on (`setAside`): whether it was there for
+    /// them alone, and how many windows were on it.
+    private static var aside: (leading: Bool, windows: Int)?
+
+    /// **Let go of while glasses are plugged in that macOS keeps back beside it** (`GlassesScreen.missing`),
+    /// whichever way it was asked for, until `takeBack`. macOS moves the windows on it to what screen it
+    /// has meanwhile. Its number, or nil where there is none. On the main thread.
+    static func setAside() -> CGDirectDisplayID? {
+        guard let id = virtualDisplay else { return nil }
+        let windows = windowCount(on: id)
+        lock.lock()
+        let made = virtual
+        virtual = nil
+        aside = (leading, windows)
+        leading = false
+        lock.unlock()
+        withExtendedLifetime(made) {}
+        print("screens: the virtual screen, display \(id), is let go of for the glasses to come on; \(windows) window(s) were on it")
+        return id
+    }
+
+    /// There again after `setAside`: made now, where the glasses have not had it made (`leadIfAlone`). Does
+    /// nothing where it was not let go of. Not while the Mac is locked, if it was there for the glasses
+    /// alone (`letGoForLock`). On the main thread.
+    static func takeBack() {
+        lock.lock()
+        let was = aside
+        aside = nil
+        let there = virtual != nil
+        lock.unlock()
+        guard let was else { return }
+        if there { sayWindows(before: was.windows); return }
+        if was.leading, MacHost.shared.macLocked { return }
+        // (Off the main thread: it takes some seconds to have its size.)
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard resolve(virtualToBe) != nil else { return }
+            if was.leading { lock.lock(); leading = true; lock.unlock() }
+            DispatchQueue.main.async {
+                if MacHost.shared.macLocked { letGoForLock() }
+                sayWindows(before: was.windows)
+            }
+        }
+    }
+
+    /// For the log: what macOS has done with the windows, once it has had a moment.
+    private static func sayWindows(before: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard let id = virtualDisplay else { return }
+            print("screens: the virtual screen is there again, display \(id); \(before) window(s) were on it before, \(windowCount(on: id)) now")
+        }
+    }
+
+    /// How many ordinary windows have their middle on a display.
+    private static func windowCount(on display: CGDirectDisplayID) -> Int {
+        let bounds = CGDisplayBounds(display)
+        return MacWindows.onScreen().filter { $0.layer == 0 && bounds.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }.count
+    }
+
     /// The number a screen goes by among windows: clear of any window's.
     static func windowID(for display: CGDirectDisplayID) -> CGWindowID { 0xD000_0000 | (display & 0x0FFF_FFFF) }
 
