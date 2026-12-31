@@ -114,6 +114,37 @@ impl Silences {
     }
 }
 
+/// **What a piece of a picture leaves of its packet to the sound, while there is any**, on the way from a host. A
+/// packet takes what waits of the pictures first, which are datagrams, and what fits beside that of the streams,
+/// whatever their priority. While the link keeps up nothing waits. But after it stood still, and on one that the
+/// pictures fill, each packet was full of a picture, and the sound came when none was left: a second later, or never as
+/// it should (until 2026-12-31).
+#[derive(Debug, Clone, Default)]
+pub struct Beside {
+    /// When there was a sound to send last.
+    sounded: Option<Instant>,
+}
+
+impl Beside {
+    /// So much is the sound of one application on a link of 8 Mbit/s, and of three on one of 24.
+    const LEFT: usize = 300;
+    /// How long after the last of a sound it may still wait to be sent.
+    const LASTS: Duration = Duration::from_secs(1);
+
+    /// There is sound to send.
+    pub fn a_sound(&mut self) {
+        self.sounded = Some(Instant::now());
+    }
+
+    /// How large a piece of a picture is made now, where the path takes one of so much.
+    pub fn a_picture(&self, path: Option<usize>) -> usize {
+        let path = path.unwrap_or(1200);
+        let sounds = self.sounded.is_some_and(|at| at.elapsed() < Beside::LASTS);
+        let left = if sounds { path.saturating_sub(Beside::LEFT).max(path / 2) } else { path };
+        left.min(1400)
+    }
+}
+
 /// A sound that is held until an output asks for it, in so many channels; and beside it the same sound as so
 /// many speakers, frame for frame, while a recording wants it.
 ///
@@ -517,6 +548,18 @@ mod tests {
                 assert!(sent <= frames(SILENCE_MS + MADE_UP_MS));
             }
         }
+    }
+
+    #[test]
+    fn a_picture_leaves_room_for_the_sound_there_is() {
+        let mut beside = Beside::default();
+        assert_eq!((beside.a_picture(Some(1414)), beside.a_picture(None)), (1400, 1200));
+        beside.a_sound();
+        assert_eq!((beside.a_picture(Some(1414)), beside.a_picture(Some(1162))), (1114, 862));
+        // A path of the least there is, or of what no path is.
+        assert_eq!((beside.a_picture(Some(400)), beside.a_picture(Some(9000))), (200, 1400));
+        beside.sounded = beside.sounded.and_then(|at| at.checked_sub(Beside::LASTS));
+        assert_eq!(beside.a_picture(Some(1414)), 1400);
     }
 
     #[test]

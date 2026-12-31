@@ -796,6 +796,7 @@ async fn session(
     // whole life, so an application whose sink changed shape is given a new one.
     let mut sounds: HashMap<String, (u16, tokio::sync::mpsc::Sender<Vec<u8>>)> = HashMap::new();
     let mut sound_dropped: u64 = 0;
+    let mut beside = spatiand_audio::cushion::Beside::default();
     loop {
         tokio::select! {
             handed = fed.recv() => {
@@ -842,6 +843,7 @@ async fn session(
                         }
                     }
                     ToSession::Audio { app, channels, pcm } => {
+                        beside.a_sound();
                         let alive = sounds
                             .get(&app)
                             .is_some_and(|(width, s)| *width == channels && !s.is_closed());
@@ -867,10 +869,7 @@ async fn session(
                         // One frame, cut to the path's own packet size. Asking the connection
                         // each time rather than assuming an MTU: it changes when the route
                         // does, and a datagram over the limit is refused outright.
-                        let room = connection
-                            .max_datagram_size()
-                            .unwrap_or(1200)
-                            .min(1400);
+                        let room = beside.a_picture(connection.max_datagram_size());
                         let mut sent_all = true;
                         for (parts, part, chunk) in split(&bytes, room) {
                             let mut packet = Vec::with_capacity(room);
@@ -1156,8 +1155,8 @@ fn sound_stream(
                 return;
             }
         };
-        // Sound goes ahead of anything else queued on the connection: a gap in it is heard, and
-        // a late picture is only seen.
+        // Sound goes ahead of any other stream: a gap in it is heard, and a late picture is only
+        // seen. (Those are no stream: see `cushion::Beside`.)
         let _ = stream.set_priority(10);
         let header = spatiand_stream::audio::AudioHeader {
             app: app.clone(),

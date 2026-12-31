@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
-use spatiand_audio::cushion::Silences;
+use spatiand_audio::cushion::{Beside, Silences};
 use spatiand_stream::transport::{Arrivals, Trust, CLOSE_TAKEN_OVER};
 use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
 use spatiand_stream::pairing::{Verdict, Window};
@@ -647,12 +647,14 @@ async fn session(
         }
     });
     let mut sounds: HashMap<String, (u16, tokio::sync::mpsc::Sender<Vec<u8>>)> = HashMap::new();
+    let mut beside = Beside::default();
     loop {
         tokio::select! {
             out = outbox.recv() => {
                 let Some(out) = out else { break };
                 match out {
                     ToSession::Audio { app, channels, pcm } => {
+                        beside.a_sound();
                         let alive = sounds.get(&app).is_some_and(|(width, s)| *width == channels && !s.is_closed());
                         if !alive {
                             let stream = sound_stream(connection, app.clone(), channels);
@@ -670,7 +672,8 @@ async fn session(
                         }
                     }
                     ToSession::Video { window, frame, keyframe, captured_us, bytes } => {
-                        send_picture(connection, window, frame, keyframe, captured_us, &bytes);
+                        let room = beside.a_picture(connection.max_datagram_size());
+                        send_picture(connection, room, window, frame, keyframe, captured_us, &bytes);
                     }
                     // One built before it knew the word does not hang up, nor one out of reach.
                     ToSession::Stopping(_told) => {
@@ -726,8 +729,7 @@ fn sound_stream(connection: &quinn::Connection, app: String, channels: u16) -> t
     tx
 }
 
-fn send_picture(connection: &quinn::Connection, window: u16, frame: u32, keyframe: bool, captured_us: u64, bytes: &[u8]) {
-    let room = connection.max_datagram_size().unwrap_or(1200).min(1400);
+fn send_picture(connection: &quinn::Connection, room: usize, window: u16, frame: u32, keyframe: bool, captured_us: u64, bytes: &[u8]) {
     for (parts, part, chunk) in split(bytes, room) {
         let mut packet = Vec::with_capacity(room);
         Packet {
