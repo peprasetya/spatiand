@@ -10084,7 +10084,7 @@ index ddbf81d2d5..2346056aeb 100644
  // static
 diff --git a/media/audio/spatiand/audio_manager_spatiand.cc b/media/audio/spatiand/audio_manager_spatiand.cc
 new file mode 100644
-index 0000000000..0d1cfdb6cd
+index 0000000000..74f67850ab
 --- /dev/null
 +++ b/media/audio/spatiand/audio_manager_spatiand.cc
 @@ -0,0 +1,125 @@
