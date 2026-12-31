@@ -312,6 +312,7 @@ pub extern "C" fn sp_screen_gone() {
 #[no_mangle]
 pub extern "C" fn sp_hold_glasses(hold: bool) {
     shared().glasses_wanted.store(hold, Ordering::SeqCst);
+    *super::AGAIN.lock().unwrap() = super::Again::new();
     if !hold {
         super::REPLUG.store(0, Ordering::SeqCst);
         shared().usb_gone.store(true, Ordering::SeqCst);

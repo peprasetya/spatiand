@@ -219,9 +219,11 @@ pub fn desk_on() -> bool {
     desk::on()
 }
 
-/// When 2D mode is next to be gone round with nothing else happening ([`desk::due`]).
+/// When the loop is next to go round with nothing to draw into and nothing else happening: 2D mode's
+/// next frame or list ([`desk::due`]), or glasses that would not open tried once more ([`Again`]).
 pub fn desk_due() -> Option<Duration> {
-    desk::due()
+    let again = AGAIN.lock().unwrap().due(Instant::now());
+    [desk::due(), again].into_iter().flatten().min()
 }
 
 /// The Mac's pasteboard, a peer of the session's clipboard as a host is ([`pasteboard`]).
@@ -338,6 +340,45 @@ fn glasses_present() -> bool {
     }
 }
 
+/// **Glasses that would not open are tried again**, a second later and so many times. Plugged in, their
+/// interfaces come one after another and the app starts at the first; opened then, one is missing. With a
+/// display of theirs there the frames come round and try again; with none -- and macOS may be keeping it
+/// back, which only glasses that are open can be asked about -- the loop sleeps until something happens,
+/// and nothing did.
+struct Again {
+    at: Option<Instant>,
+    left: u32,
+}
+
+impl Again {
+    /// (As long as the app waits for their display before it says aloud that there is none.)
+    const TIMES: u32 = 30;
+
+    const fn new() -> Again {
+        Again { at: None, left: Again::TIMES }
+    }
+
+    /// They did not open, just now.
+    fn failed(&mut self, now: Instant) {
+        self.at = (self.left > 0).then(|| now + LOOK_EVERY);
+        self.left = self.left.saturating_sub(1);
+    }
+
+    /// How long until they are to be tried again.
+    fn due(&self, now: Instant) -> Option<Duration> {
+        self.at.map(|at| at.saturating_duration_since(now))
+    }
+
+    /// The loop has come round and looks for them: what was due is done, whether they are there or not.
+    fn round(&mut self, now: Instant) {
+        if self.at.is_some_and(|at| at <= now) {
+            self.at = None;
+        }
+    }
+}
+
+static AGAIN: Mutex<Again> = Mutex::new(Again::new());
+
 /// Whether there are glasses to open that the session has not opened yet.
 pub fn glasses_waiting(shared: &Shared, holding: bool) -> bool {
     !holding && shared.glasses_wanted.load(Ordering::SeqCst) && glasses_present()
@@ -348,6 +389,7 @@ pub fn take_glasses(
     shared: &Shared,
     held: &mut Option<Box<dyn spatiand_hmd::Hmd>>,
 ) -> Option<spatiand_hmd::Result<Box<dyn spatiand_hmd::Hmd>>> {
+    AGAIN.lock().unwrap().round(Instant::now());
     if !glasses_waiting(shared, held.is_some()) {
         return None;
     }
@@ -358,7 +400,12 @@ pub fn take_glasses(
         return Some(spatiand_hmd::open_any());
     }
     // Whichever headset the device table knows is plugged in, by its driver.
-    Some(spatiand_hmd::open_any().map(|mut glasses| {
+    let opened = spatiand_hmd::open_any();
+    match &opened {
+        Ok(_) => *AGAIN.lock().unwrap() = Again::new(),
+        Err(_) => AGAIN.lock().unwrap().failed(Instant::now()),
+    }
+    Some(opened.map(|mut glasses| {
         log::info!("glasses opened: {}", glasses.info().name);
         glasses.prefer_refresh((REFRESH_MHZ / 1000) as u32);
         // Glasses left in a two-eye mode by whatever had them last do nothing when asked for
@@ -978,4 +1025,35 @@ pub fn audio_devices_changed() -> Option<Vec<(String, bool, bool)>> {
         return None;
     }
     Some(devices.0.iter().map(|(_, name, input, current)| (name.clone(), *input, *current)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glasses_that_would_not_open_are_tried_again_and_not_for_ever() {
+        let start = Instant::now();
+        let mut again = Again::new();
+        assert_eq!(again.due(start), None);
+        again.failed(start);
+        assert_eq!(again.due(start), Some(LOOK_EVERY));
+        // Come round for something else before that, they are tried when it is time.
+        again.round(start + LOOK_EVERY / 2);
+        assert_eq!(again.due(start + LOOK_EVERY / 2), Some(LOOK_EVERY / 2));
+        // Come round for them, nothing is due any more: not there, the loop sleeps.
+        again.round(start + LOOK_EVERY);
+        assert_eq!(again.due(start + LOOK_EVERY), None);
+        let mut tries = 0;
+        let mut now = start;
+        let mut again = Again::new();
+        again.failed(now);
+        while let Some(wait) = again.due(now) {
+            now += wait;
+            again.round(now);
+            again.failed(now);
+            tries += 1;
+        }
+        assert_eq!(tries, Again::TIMES);
+    }
 }
