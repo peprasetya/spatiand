@@ -249,6 +249,17 @@ fn main() {
     }
 }
 
+/// Where this program was when it started. **Asked of the system once**, before anything else is done: what is installed
+/// over a running host takes the folder's name, and the one that it runs from is moved aside and removed. The system's
+/// answer goes with that; what is beside this program is to be looked for where the new ones are.
+fn program() -> std::io::Result<std::path::PathBuf> {
+    static AT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    match AT.get() {
+        Some(at) => Ok(at.clone()),
+        None => std::env::current_exe().map(|at| AT.get_or_init(|| at).clone()),
+    }
+}
+
 /// How this program was started, for it to be started the same way again, in its own place: as the same process, so that
 /// whoever looks after it goes on doing so.
 struct Begun {
@@ -259,7 +270,7 @@ struct Begun {
 
 impl Begun {
     fn now() -> Begun {
-        Begun { program: std::env::current_exe(), libraries: ["LD_LIBRARY_PATH", "SPATIAND_HOST_LIBRARY_PATH_WAS"].map(|name| (name, std::env::var_os(name))) }
+        Begun { program: program(), libraries: ["LD_LIBRARY_PATH", "SPATIAND_HOST_LIBRARY_PATH_WAS"].map(|name| (name, std::env::var_os(name))) }
     }
 
     /// This returns only if it could not be.
@@ -330,7 +341,7 @@ fn read_catalog(path: &std::path::Path) -> Option<Catalog> {
     };
     let entries = spatiand_platform::scan();
     let mut apps = Vec::new();
-    if let Some(settings) = std::env::current_exe()
+    if let Some(settings) = program()
         .ok()
         .and_then(|exe| spatiand_host_catalog::settings_app(&exe))
     {
@@ -2769,6 +2780,41 @@ mod tests {
         assert_eq!(other.wait().expect("this one's to collect").code(), Some(4));
         assert_eq!(ended, [(pid, 3 << 8)]);
         assert_eq!(collect([pid]), [], "collected already");
+    }
+
+    /// **"Host settings" stays in the launcher when another release is installed over a running host**, as
+    /// `tools/install-host.sh` does it. (Tried by another process, which is in a folder of its own.)
+    #[test]
+    fn what_is_beside_this_program_is_found_after_another_was_installed_over_it() {
+        let me = std::env::current_exe().unwrap();
+        let folder = me.with_extension(format!("installed-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let there = folder.join("spatiand-host");
+        // (A copy is 200 MB.)
+        std::fs::hard_link(&me, &there).unwrap();
+        let ran = std::process::Command::new(&there).args(["--exact", "--ignored", "--nocapture", "tests::installed_over"]).output();
+        for folder in [&folder, &folder.with_extension("old")] {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        let ran = ran.unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by the one before it, from a folder that it may move"]
+    fn installed_over() {
+        let folder = program().unwrap().parent().unwrap().to_path_buf();
+        let settings = |at: &std::path::Path| std::fs::write(at.join("spatiand-host-config"), "").unwrap();
+        settings(&folder);
+        let offered = || read_catalog(&folder.join("no-apps.toml")).unwrap().apps.iter().any(|app| app.name == "Host settings");
+        assert!(offered(), "as it starts");
+        let old = folder.with_extension("old");
+        std::fs::rename(&folder, &old).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        settings(&folder);
+        let _ = std::fs::remove_dir_all(&old);
+        assert!(offered(), "when another is installed");
     }
 
     #[test]

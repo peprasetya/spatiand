@@ -91,7 +91,7 @@ const UNASKED: [&str; 6] = ["http", "https", "ftp", "mailto", "webcal", "calenda
 
 /// `spatiand-host-open`, beside this program, if it is there.
 pub fn opener() -> Option<PathBuf> {
-    let opener = std::env::current_exe().ok()?.parent()?.join(spatiand_host_open::PROGRAM);
+    let opener = crate::program().ok()?.parent()?.join(spatiand_host_open::PROGRAM);
     opener.is_file().then_some(opener)
 }
 
