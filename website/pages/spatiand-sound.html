@@ -1,0 +1,44 @@
+---
+title: Spatiand-sound: an open source decoder for Dolby Atmos and DTS:X objects, in Rust
+crumb: Spatiand-sound
+description: Spatiand-sound is an open source library in Rust, with a C interface, that decodes Dolby Atmos (Dolby Digital Plus and TrueHD) and DTS:X with their objects and mixes them to 7.1.4.
+path: spatiand-sound/
+nav: room
+---
+<section class="page-head"><div class="wrap">
+  <span class="eyebrow">Spatiand-sound</span>
+  <h1>The sound above you, <span class="grad">decoded.</span></h1>
+  <p class="lede">A film in Dolby Atmos or DTS:X carries sounds with places of their own, overhead too. An ordinary decoder plays only the channels under them. Spatiand-sound reads the objects as well, and mixes them to 7.1.4: twelve channels, four of them on the ceiling.</p>
+  <div class="btns"><a class="btn primary" href="https://github.com/peprasetya/spatiand-sound">Spatiand-sound on GitHub</a><a class="btn" href="/room/">Back to the room</a></div>
+</div></section>
+
+<section style="padding-top:0"><div class="wrap">
+  <div class="sec-head rv"><span class="eyebrow">Formats</span><h2>What it decodes.</h2></div>
+  <div class="glass rv table-wrap"><table>
+    <tr><th>Sound track</th><th>State</th><th>What to know</th></tr>
+    <tr><td>Dolby Digital Plus with Atmos</td><td><span class="pill ok"><i></i>Works</span></td><td>Heard in the glasses. The usual one in streaming.</td></tr>
+    <tr><td>Dolby TrueHD with Atmos</td><td><span class="pill part"><i></i>In tests</span></td><td>From Blu-ray. An object's size is not followed.</td></tr>
+    <tr><td>DTS:X, on DTS-HD Master Audio</td><td><span class="pill part"><i></i>In tests</span></td><td>From Blu-ray. Moving objects were never tried, for want of a film with any.</td></tr>
+  </table></div>
+</div></section>
+
+<section><div class="wrap split">
+  <div class="rv"><span class="eyebrow">In Spatiand</span><h2>Twelve points in the room.</h2>
+    <p class="lede">The library is built into Spatiand's FFmpeg. The room then gives each of the twelve channels a place round the window and plays it through a measured HRTF, so what is overhead in the film is over your head, and stays there when you turn.</p>
+    <p class="muted">SpatiReel plays all three this way. SpatiMesh follows with its next build. The release of 2026-12-12 has neither yet: this is in the source, and comes with the next one.</p></div>
+  <div class="rv"><span class="eyebrow">In your own project</span><h2>It does not need Spatiand.</h2>
+    <p class="lede">Nor FFmpeg. Packets of a track go in, sound comes out, whatever read the file.</p>
+<pre><code><span class="c"># Cargo.toml</span>
+[dependencies.spatiand-sound]
+git = "https://github.com/peprasetya/spatiand-sound"</code></pre>
+    <p>For C and C++ there is a static library and one header, in <code>capi</code>.</p></div>
+</div></section>
+
+<section><div class="wrap"><div class="honest rv"><span class="eyebrow">Said plainly</span><h2>What to know before you use it</h2>
+  <ul class="ticks open">
+    <li><b>Objects are mixed, not handed out.</b> What comes out is always 7.1.4. A sound of its own for each object is not made yet.</li>
+    <li><b>Only for tracks with objects.</b> Any other is refused, and is for an ordinary decoder.</li>
+    <li><b>The license is MIT</b>, and the libraries it stands on keep theirs: OpenJOC and truehd are Apache-2.0. The DTS:X part is LGPL-2.1-or-later, and can be left out.</li>
+    <li><b>Nobody's official decoder.</b> It has no tie to Dolby or DTS, whose names and trademarks these are.</li>
+  </ul>
+</div></div></section>

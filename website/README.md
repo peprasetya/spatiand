@@ -67,6 +67,10 @@ Two sentences say that the release of 2026-12-12 still has Pixel in Spati's plac
 `pages/install.html` (under "Which download is for you") and in `apps.py` (SpatiPal's "Spati, and
 pals of your own"). Both go when a release with Spati is out.
 
+Two more say that it has no objects of Dolby Atmos and DTS:X: in `pages/room.html` ("A place for each
+object") and in `pages/spatiand-sound.html` ("In Spatiand", which also says that SpatiMesh is to follow).
+They go with the release that has them.
+
 ## Being found
 
 - Every page's `title:` carries the words people search for (XREAL glasses, Steam Deck, Beam Pro, Mac); an
