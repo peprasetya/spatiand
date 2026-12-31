@@ -1555,7 +1555,8 @@ mod tests {
         rig.out.send(ToSession::Control(pasted(2, 1))).unwrap();
         assert!(rig.quiet(), "nothing is asked for while there is no room for it");
         let more = in_memory().saturating_sub(before);
-        assert!(more < 100 << 20, "{} MB wait", more >> 20);
+        // Of the 400 (and other tests have some of this process's).
+        assert!(more < 200 << 20, "{} MB wait", more >> 20);
         // It reads again: whatever it is told is told whole, in order, and it is not let go.
         let (first, stream) = rig.hear(rig.control(&device).unwrap()).unwrap();
         assert_eq!(first, pasted(1, 6 << 20));

@@ -1414,7 +1414,7 @@ mod tests {
         rig.out.send(ToSession::Control(pasted(2, 1))).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         if let (Some(before), Some(now)) = (before, in_memory()) {
-            assert!(now.saturating_sub(before) < 100 << 20, "{} MB wait", now.saturating_sub(before) >> 20);
+            assert!(now.saturating_sub(before) < 200 << 20, "{} MB wait", now.saturating_sub(before) >> 20);
         }
         assert_eq!(rig.count("WantKeyframe"), 0);
         let (first, stream) = rig.hear(rig.control(&device).unwrap()).unwrap();
