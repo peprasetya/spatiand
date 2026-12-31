@@ -1194,7 +1194,11 @@ have to be kept and compared with that of the clearing. A machine that wakes wit
 turned away by a site with its old login writes the cookie the site gives it instead, and that one is newer than the login
 made elsewhere meanwhile (hunt 32; since the fourth batch, and before it beside a machine on the build from before them all). A machine on the build from before all batches that
 slept with a profile of few logins open while another used and closed it loses them all, everywhere, as it opens the profile
-again: only its own update cures that. A page with some 2000 password fields that writes texts of 1 MB holds the browser up for
+again: its own update cures that only when it comes before the machine has woken and been told (hunt 33: one that woke,
+let its logins go and is updated before the profile is opened again claims its empty store, in this build as in its own;
+told from outside by its own record `hold/<machine>.json` -- released, `to` empty, no `saved`, its `turn` the highest --
+and avoided by opening and closing that profile once on another machine first; a cure by code, untried: an own newest
+release without the field `hold` lets the logins be taken from the folder once). A page with some 2000 password fields that writes texts of 1 MB holds the browser up for
 half a minute and more while a narrow assistant is attached, in every build. A text of one letter
 a megabyte long beside a field with 100,000 of it takes a narrow assistant 0.8 s of the browser's thread. A profile with a guessed record and no place in the list stands first in it. And what the third batch left.
 
