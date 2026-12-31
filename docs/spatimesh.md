@@ -785,10 +785,12 @@ Settings.
 killed before it wrote them, a key it cannot read them with) is told apart from a buddy logging out: that
 happens during a session, one site at a time, or by clearing browsing data, which is recorded. The cookies
 come back from the folder instead of being removed from it. A profile with no folder at all changes nothing.
-Of fewer than 20 cookies none was enough to go by, and a small profile's empty store was a logout of everything; since the
-fourth batch (0080) all of them gone as the browser starts is a loss, however few they were. (So the setting that deletes
-what sites saved as the browser closes does not log out the other machines either; the logins come back here from the
-folder, as for a larger profile before.)
+Fewer than 20 cookies are not enough to go by: a small profile's store that is empty at a start is a logout of everything,
+on every machine. The fourth batch took all of them gone at a start for a loss however few they were, and that was taken out
+again before it was installed anywhere: it is as often the wearer's own doing. Browsing data cleared, or every login ended,
+and the browser closed within two seconds, or the setting that deletes what sites saved as the browser closes: all of it
+came back at the next start. (From 20 up it still does: "Left as they are" below.) The loss it was for, logins let go of
+here and the browser closed before others were taken, is told by `let-go.json` (below).
 **What the first merge of a run takes for changed elsewhere (0080, the fourth batch).** A file is seen to change by its
 time, and at a start this browser has seen none of them: every one was taken as it had been when this browser last ran.
 What another machine had left there, come before that machine's word of its use, was written over with the old logins here,
@@ -855,7 +857,13 @@ machine fell back to a sign-in of its own.
   in its record), and its `turn` is that and a half: every older build, which does not know `hold`, reads it as after a
   hold of that number and before the next. A holder told of a release of its own number **takes the logins that one
   left**: its windows, tabs and what is typed in them stay, nothing is loaded again, a window opened meanwhile shows at
-  once, and the machine says all the while that it holds the profile. Only a release that does not say which hold it ended
+  once, and the machine says all the while that it holds the profile. They are taken at once: the other machine's windows
+  and tabs, which are not taken, are not waited for (the file of them is this machine's own by then, and the wait ran its
+  ten seconds, in which nothing logged in to or out of here was kept). That rests on the synchroniser's order: what was
+  logged out of there is gone from this folder before that machine's record is in it (seen with two and three real ends of
+  `spatiand-sync`, whoever speaks first); a deletion that came later would be undone after 15 s. A site logged in to here so lately that it has no
+  file in the folder yet keeps its login (0080). Each take has a number, known to this browser alone: closed and opened again
+  within two seconds, the profile was held by what was left of the first take, and the window of the second never shown. Only a release that does not say which hold it ended
   (an older build's), by a machine this hold was taken over from, is passed over as before. No clock is asked. So
   is a hold left behind by a browser that was killed: it does not stand before a release of its number.
 * **A record that cannot be read is no word that nobody holds the profile** (2026-12-30, patch 0081). One cut off or
@@ -1131,8 +1139,12 @@ already on a tab of that profile until its page goes elsewhere.
 **The fourth batch, 2026-12-31: what was tried, on Linux.** A second reading of the third batch (hunt 31) found three
 faults it had brought in, which the Deck and the Mac ran from the same night, and some left from before. So the rule for
 the order of holds was first played out in a model, against every pairing of builds, and each cure tried with SpatiMesh
-as it was before all batches, with the second, with the third and with the fourth. Not yet built for the Beam Pro or the
-Mac. The same kind of rig as above: headless machines with the rig's stand-in for spatiand-sync, and the snapshot room.
+as it was before all batches, with the second, with the third and with the fourth. A third reading (hunt 32, the same
+morning, before it was installed anywhere) found three faults that the fourth itself had brought in and that have small
+cures; they are cured in it (the last three rows of the table), the rest is under "Left as they are". Not yet built for the
+Beam Pro or the Mac. **A machine on the build from before all batches is to be updated first, or all at once**: beside the
+fourth, such a one that opens a profile of few logins before its folder has caught up loses every one of them, on both
+machines and in the folder; beside the third it happened not to. The same kind of rig as above: headless machines with the rig's stand-in for spatiand-sync, and the snapshot room.
 None of it adds a condition for one system.
 
 | | Before | With the cures |
@@ -1141,12 +1153,15 @@ None of it adds a condition for one system.
 | The same, B's logins in A's folder before its word of the use (0080) | the renewed login written over with the old one, in every build | B's stays, on both |
 | The same, A's browser killed before it was told, and started again (0081; brought in by the third) | the old logins | B's |
 | While they are taken: a window opened, text typed in a page, then B asks for it; and A's last window closed | - | the window shows at once, the text stays, the profile moves with A's tabs; opened again it has B's logins, the folder loses none |
-| A closed while it waits for a record it cannot read, which is whole at the next start; three logins (0081, 0080; brought in by the third) | none left, in the folder neither | all three; also for a machine updated in between |
+| A closed while it waits for a record it cannot read, which is whole at the next start; three logins (0081; brought in by the third) | none left, in the folder neither | all three. Not for a machine closed so on the third batch and updated before its next start: that one had not written down that it had let them go |
 | A machine's own record cut off, after it had handed the profile over or only asked for it (0081) | every login gone from the folder | all there |
 | Its own record and one site's file cut off, as power is lost while it holds the profile | all there | the same |
 | A machine with no key gets it as it opens a profile another one had meanwhile (0080) | its three logins gone, which were nowhere else | there, and in the folder |
 | A profile handed over to a machine that went before it took it, opened again (0081) | the page asked for alone; on the build before all batches its logins gone as well | its three tabs, in place of the page asked for, as when a profile moves |
 | Narrow: a page with a password in a field writes 20 MB with 51 copies of it to its console every 3 s (0082; brought in by the third) | the browser did not answer for 13.6 s, then no more | it answers all the while, once after 1.4 s (nothing over 0.25 s with 5 MB); the texts are not passed on |
+| Three logins; browsing data cleared, or logged out of all, and the browser closed within two seconds; or cookies set to be deleted as it closes (0080; brought in by the fourth as it was first) | all three back at the next start, on both machines; with that setting at every start | gone, on both, as on the third |
+| A opens a profile before its folder has heard of B's use of it and logs in to a new site as the folder catches up; or logs out of one and in to another three seconds after it was told (0080, 0081; the same) | the new login gone, the old one back | as the wearer left them, and in the folder |
+| A's window closed while B's logins are being taken, and opened again within two seconds, another profile being open (0081; the same) | the window never shown | shown |
 
 The model: two and three machines at random, 20,000 runs of 40 steps a mix; asleep, or cut off; clocks agreeing, or five
 minutes apart. Counted: letting go for a use that did not come after its own, and going on though told of a use before its
@@ -1169,8 +1184,18 @@ those are left to be told of as fewer holds end wrongly for one it knew of (776 
 continues where it was left: Chromium deletes them as the last window closes, before the logins are written
 (`SessionDataDeleter`; seen in the rig, the exception by reading). A second profile of a machine that had no key, first opened after the key had come and after
 another machine had it, loses the logins it had here alone. A page opened from outside in a profile that moves here gives
-way to the tabs that come with it. Logins made here in the ten seconds in which the ones another machine left are being taken
-are not kept. A text of one letter
+way to the tabs that come with it. Logged out of here in the moment in which the logins another machine left are taken, or in the two seconds before, a site is
+logged in again as that machine left it, and one renewed or logged in to again here then, which has a file there, is as it was
+there. (Where that machine had handed the profile over to a third, which never took it, the list of its logins is waited
+for, up to ten seconds, and so long that holds.) From 20 cookies up a store emptied by the wearer -- browsing data cleared
+more than ten minutes before the next start, everything logged out of, or deleted as the browser closes -- and not merged
+before it closed is still taken for a loss, and comes back, in every build; to tell them apart the time of the last merge would
+have to be kept and compared with that of the clearing. A machine that wakes with its network not up yet and is
+turned away by a site with its old login writes the cookie the site gives it instead, and that one is newer than the login
+made elsewhere meanwhile (hunt 32; since the fourth batch, and before it beside a machine on the build from before them all). A machine on the build from before all batches that
+slept with a profile of few logins open while another used and closed it loses them all, everywhere, as it opens the profile
+again: only its own update cures that. A page with some 2000 password fields that writes texts of 1 MB holds the browser up for
+half a minute and more while a narrow assistant is attached, in every build. A text of one letter
 a megabyte long beside a field with 100,000 of it takes a narrow assistant 0.8 s of the browser's thread. A profile with a guessed record and no place in the list stands first in it. And what the third batch left.
 
 **A page's WebXR session in the room (patch 0084; 2026-12-23).** The owner, 2026-12-22: "enable webxr and test
