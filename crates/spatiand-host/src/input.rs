@@ -399,12 +399,15 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                 return;
             };
             under_the_pointer_again(host, window, &target, &surface, time_ms);
+            // And in notches, 15 each, as the room says a wheel's to its own applications: X11 counts one from the
+            // length alone at 10, and a wheel turned by three notches was five.
             let mut frame = AxisFrame::new(time_ms).source(AxisSource::Wheel);
+            let notches = |length: f64| (length / 15.0 * 120.0).round() as i32;
             if horizontal != 0.0 {
-                frame = frame.value(Axis::Horizontal, horizontal);
+                frame = frame.value(Axis::Horizontal, horizontal).v120(Axis::Horizontal, notches(horizontal));
             }
             if vertical != 0.0 {
-                frame = frame.value(Axis::Vertical, vertical);
+                frame = frame.value(Axis::Vertical, vertical).v120(Axis::Vertical, notches(vertical));
             }
             pointer.axis(host, frame);
             pointer.frame(host);
@@ -542,6 +545,8 @@ pub(crate) mod played {
         /// Where the pointer was said to be on its windows, and how far to have moved.
         places: Vec<(f64, f64)>,
         moved: Vec<(f64, f64)>,
+        /// The wheel's notches, down.
+        notches: Vec<i32>,
         /// What its windows were told to be: across, down, and in which states.
         told: Vec<(i32, i32, Vec<xdg_toplevel::State>)>,
     }
@@ -660,6 +665,16 @@ pub(crate) mod played {
             (relative.get_relative_pointer(&pointer, &qh, ()), lock, pointer)
         }
 
+        /// It listens to the pointer.
+        pub fn listens(&self) -> wl_pointer::WlPointer {
+            self.bind::<wl_seat::WlSeat>("wl_seat", 5).get_pointer(&self.queue.handle(), ())
+        }
+
+        /// The notches told since this was last asked.
+        pub fn notches(&mut self) -> Vec<i32> {
+            std::mem::take(&mut self.seen.notches)
+        }
+
         /// The places and the movements told since this was last asked.
         pub fn pointed(&mut self) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
             (std::mem::take(&mut self.seen.places), std::mem::take(&mut self.seen.moved))
@@ -705,6 +720,9 @@ pub(crate) mod played {
         fn event(seen: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
             if let wl_pointer::Event::Enter { surface_x, surface_y, .. } | wl_pointer::Event::Motion { surface_x, surface_y, .. } = event {
                 seen.places.push((surface_x, surface_y));
+            }
+            if let wl_pointer::Event::AxisDiscrete { discrete, .. } = event {
+                seen.notches.push(discrete);
             }
         }
     }
@@ -757,5 +775,21 @@ mod tests {
         let (places, moved) = points(&mut played, [(50.0, 60.0), (53.0, 60.0)]);
         assert_eq!(places, []);
         assert_eq!(moved.into_iter().filter(|moved| *moved != (0.0, 0.0)).collect::<Vec<_>>(), [(3.0, 0.0)]);
+    }
+
+    /// **A wheel's notch is one notch**, however far it goes in pixels.
+    #[test]
+    fn a_wheel_is_told_in_its_notches() {
+        let mut played = played::a_host();
+        let mut client = played.client();
+        let (page, _shown) = played.window(&mut client);
+        let _pointer = client.listens();
+        played.turn(&mut client);
+        apply(&mut played.host, page, Input::Motion { x: 10.0, y: 10.0 }, 0);
+        for vertical in [15.0, 15.0, -30.0] {
+            apply(&mut played.host, page, Input::Scroll { horizontal: 0.0, vertical }, 0);
+        }
+        played.turn(&mut client);
+        assert_eq!(client.notches(), [1, 1, -2]);
     }
 }
