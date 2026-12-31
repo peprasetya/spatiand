@@ -1,11 +1,13 @@
 Sound with objects in it (Dolby Atmos in E-AC-3 and TrueHD, DTS:X) mixed to 7.1.4 by
-Spatiand-sound (https://github.com/peprasetya/spatiand-sound), as decoders asked for by name:
-spatiand_eac3, spatiand_truehd, spatiand_dca. avcodec_find_decoder gives FFmpeg's own as before.
-A track without objects goes to FFmpeg's own decoder inside them.
+Spatiand-sound (https://github.com/peprasetya/spatiand-sound), as decoders of their own:
+spatiand_eac3, spatiand_truehd, spatiand_dca. They are the default of their codecs, the ones
+avcodec_find_decoder gives (the owner, 2026-12-31). Opened for a track with objects, one gives 7.1.4;
+opened for any other, it is FFmpeg's own decoder, sample for sample. FFmpeg's own are still there
+by their names: eac3, truehd, dca.
 
-diff -ruN -x .spatiand-patches a/configure b/configure
---- a/configure	2026-12-29 06:47:03.325472050 +0700
-+++ b/configure	2026-12-31 15:13:08.668916780 +0700
+diff -ruN a/configure b/configure
+--- a/configure	2026-12-31 21:01:58.640360920 +0700
++++ b/configure	2026-12-31 21:01:58.710362857 +0700
 @@ -279,6 +279,7 @@
    --enable-libsmbclient    enable Samba protocol via libsmbclient [no]
    --enable-libsnappy       enable Snappy compression, needed for hap encoding [no]
@@ -40,23 +42,24 @@ diff -ruN -x .spatiand-patches a/configure b/configure
  enabled libspeex          && require_pkg_config libspeex speex speex/speex.h speex_decoder_init
  enabled libsrt            && require_pkg_config libsrt "srt >= 1.3.0" srt/srt.h srt_socket
  enabled libsvtav1         && require_pkg_config libsvtav1 "SvtAv1Enc >= 0.9.0" EbSvtAv1Enc.h svt_av1_enc_init_handle
-diff -ruN -x .spatiand-patches a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
---- a/libavcodec/allcodecs.c	2026-11-20 07:01:47.000000000 +0700
-+++ b/libavcodec/allcodecs.c	2026-12-31 15:13:08.667227252 +0700
-@@ -811,6 +811,9 @@
- extern const FFCodec ff_librav1e_encoder;
- extern const FFCodec ff_librsvg_decoder;
- extern const FFCodec ff_libshine_encoder;
+diff -ruN a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
+--- a/libavcodec/allcodecs.c	2026-12-31 21:01:58.647361113 +0700
++++ b/libavcodec/allcodecs.c	2026-12-31 21:01:58.754364075 +0700
+@@ -423,6 +423,10 @@
+ extern const FFCodec ff_zmbv_decoder;
+ 
+ /* audio codecs */
++/* Before FFmpeg's own of these codecs, so that they are the ones avcodec_find_decoder() gives. */
 +extern const FFCodec ff_libspatiandsound_dca_decoder;
 +extern const FFCodec ff_libspatiandsound_eac3_decoder;
 +extern const FFCodec ff_libspatiandsound_truehd_decoder;
- extern const FFCodec ff_libspeex_encoder;
- extern const FFCodec ff_libspeex_decoder;
- extern const FFCodec ff_libsvtav1_encoder;
-diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libspatiandsound.c
+ extern const FFCodec ff_aac_encoder;
+ extern const FFCodec ff_aac_decoder;
+ extern const FFCodec ff_aac_fixed_decoder;
+diff -ruN a/libavcodec/libspatiandsound.c b/libavcodec/libspatiandsound.c
 --- a/libavcodec/libspatiandsound.c	1970-01-01 07:00:00.000000000 +0700
-+++ b/libavcodec/libspatiandsound.c	2026-12-31 15:13:08.657403870 +0700
-@@ -0,0 +1,315 @@
++++ b/libavcodec/libspatiandsound.c	2026-12-31 21:01:58.760364241 +0700
+@@ -0,0 +1,416 @@
 +/*
 + * Sound with objects in it (Dolby Atmos, DTS:X) mixed to 7.1.4 by Spatiand-sound
 + * Copyright (c) 2026 Paulus Edwin Prasetya
@@ -80,11 +83,19 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +
 +/**
 + * @file
-+ * What comes out is always 7.1.4. A track that turns out to have no objects, or whose objects
-+ * cannot be decoded, is decoded by FFmpeg's own decoder from there on, its channels put in their
-+ * places among the twelve: a player's output need not change under it.
++ * These are the decoders avcodec_find_decoder() gives for E-AC-3, TrueHD and DTS. Which of two
++ * things one does is settled when it is opened, and never changes under a player:
 + *
-+ * These decoders are asked for by name. avcodec_find_decoder() gives FFmpeg's own.
++ * - Opened for a track with objects -- its profile says so, as avformat_find_stream_info() leaves it
++ *   in the stream's parameters, or its layout has twelve channels -- what comes out is always 7.1.4,
++ *   which the context says once it is open. If the track turns out to have no objects, or they cannot
++ *   be decoded, FFmpeg's own decoder decodes it from there on, its channels put in their places among
++ *   the twelve.
++ * - Opened for any other, it is FFmpeg's own decoder: the same samples, format, layout, times and
++ *   profile. avformat_find_stream_info() opens decoders so, and learns of the objects by the profile.
++ *
++ * FFmpeg's own have their names as before: eac3, truehd, dca. Their private options (drc_scale,
++ * downmix, core_only) are theirs alone: a caller that sets them asks for them by name.
 + */
 +
 +#include <math.h>
@@ -93,6 +104,7 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +#include "libavutil/channel_layout.h"
 +#include "libavutil/mathematics.h"
 +#include "libavutil/mem.h"
++#include "libavutil/samplefmt.h"
 +#include "avcodec.h"
 +#include "codec_internal.h"
 +#include "codec_par.h"
@@ -116,10 +128,83 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +    /* FFmpeg's own decoder, once the track is its. */
 +    AVCodecContext *own;
 +    AVFrame *own_frame;
++    /* Not opened for objects: `own` is there from the start, and what it gives is given as it is. */
++    int plain;
 +    /* A sound to give once the silence before it has been. */
 +    SpatiandSoundBlock held;
 +    int holding;
 +} SpatiandSoundContext;
++
++static int for_objects(const AVCodecContext *avctx)
++{
++    if (avctx->ch_layout.nb_channels == SPATIAND_SOUND_CHANNELS)
++        return 1;
++    switch (avctx->codec_id) {
++    case AV_CODEC_ID_EAC3:   return avctx->profile == AV_PROFILE_EAC3_DDP_ATMOS;
++    case AV_CODEC_ID_TRUEHD: return avctx->profile == AV_PROFILE_TRUEHD_ATMOS;
++    case AV_CODEC_ID_DTS:    return avctx->profile == AV_PROFILE_DTS_HD_MA_X ||
++                                    avctx->profile == AV_PROFILE_DTS_HD_MA_X_IMAX;
++    }
++    return 0;
++}
++
++/* FFmpeg's own decoder of the codec, opened as this one was. */
++static int open_own(AVCodecContext *avctx)
++{
++    SpatiandSoundContext *s = avctx->priv_data;
++    const AVCodec *codec = avcodec_find_decoder_by_name(avctx->codec_id == AV_CODEC_ID_EAC3   ? "eac3" :
++                                                        avctx->codec_id == AV_CODEC_ID_TRUEHD ? "truehd" : "dca");
++    int ret;
++
++    if (!codec)
++        return AVERROR_DECODER_NOT_FOUND;
++    s->own = avcodec_alloc_context3(codec);
++    if (!s->own)
++        return AVERROR(ENOMEM);
++    s->own->sample_rate     = avctx->sample_rate;
++    s->own->pkt_timebase    = avctx->pkt_timebase;
++    s->own->err_recognition = avctx->err_recognition;
++    s->own->flags           = avctx->flags;
++    s->own->flags2          = avctx->flags2;
++    if (s->plain) {
++        s->own->sample_fmt         = avctx->sample_fmt;
++        s->own->request_sample_fmt = avctx->request_sample_fmt;
++        s->own->profile            = avctx->profile;
++        s->own->bit_rate           = avctx->bit_rate;
++        s->own->block_align        = avctx->block_align;
++        ret = av_channel_layout_copy(&s->own->ch_layout, &avctx->ch_layout);
++        if (ret < 0)
++            return ret;
++    }
++    if (avctx->extradata_size > 0) {
++        s->own->extradata = av_mallocz(avctx->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
++        if (!s->own->extradata)
++            return AVERROR(ENOMEM);
++        memcpy(s->own->extradata, avctx->extradata, avctx->extradata_size);
++        s->own->extradata_size = avctx->extradata_size;
++    }
++    ret = avcodec_open2(s->own, codec, NULL);
++    if (ret < 0)
++        avcodec_free_context(&s->own);
++    return ret;
++}
++
++/* What FFmpeg's own decoder says of the track, said by this one. */
++static int say_own(AVCodecContext *avctx)
++{
++    const AVCodecContext *own = ((SpatiandSoundContext *)avctx->priv_data)->own;
++
++    avctx->sample_fmt          = own->sample_fmt;
++    avctx->sample_rate         = own->sample_rate;
++    avctx->profile             = own->profile;
++    avctx->bit_rate            = own->bit_rate;
++    avctx->frame_size          = own->frame_size;
++    avctx->bits_per_raw_sample = own->bits_per_raw_sample;
++    avctx->audio_service_type  = own->audio_service_type;
++    if (av_channel_layout_compare(&avctx->ch_layout, &own->ch_layout))
++        return av_channel_layout_copy(&avctx->ch_layout, &own->ch_layout);
++    return 0;
++}
 +
 +static av_cold int spatiand_sound_init(AVCodecContext *avctx)
 +{
@@ -132,6 +217,11 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +    s->own_frame = av_frame_alloc();
 +    if (!s->pkt || !s->own_frame)
 +        return AVERROR(ENOMEM);
++    s->plain = !for_objects(avctx);
++    if (s->plain) {
++        int ret = open_own(avctx);
++        return ret < 0 ? ret : say_own(avctx);
++    }
 +    s->sound = spatiand_sound_new(codec);
 +    if (!s->sound)
 +        return AVERROR(ENOSYS);
@@ -161,42 +251,18 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +{
 +    SpatiandSoundContext *s = avctx->priv_data;
 +
-+    /* The place sought may have objects where the one before had none. */
-+    avcodec_free_context(&s->own);
 +    av_frame_unref(s->own_frame);
 +    av_packet_unref(s->pkt);
++    if (s->plain) {
++        avcodec_flush_buffers(s->own);
++        s->ended = 0;
++        return;
++    }
++    /* The place sought may have objects where the one before had none. */
++    avcodec_free_context(&s->own);
 +    spatiand_sound_flush(s->sound);
 +    s->broken = s->ended = s->holding = 0;
 +    s->next = NAN;
-+}
-+
-+/* The track is FFmpeg's own decoder's from this packet on. */
-+static int open_own(AVCodecContext *avctx, const char *why)
-+{
-+    SpatiandSoundContext *s = avctx->priv_data;
-+    const AVCodec *codec = avcodec_find_decoder(avctx->codec_id);
-+    int ret;
-+
-+    av_log(avctx, AV_LOG_WARNING, "%s: only the track's channels are heard\n", why);
-+    if (!codec || codec == avctx->codec)
-+        return AVERROR_DECODER_NOT_FOUND;
-+    s->own = avcodec_alloc_context3(codec);
-+    if (!s->own)
-+        return AVERROR(ENOMEM);
-+    s->own->sample_rate  = avctx->sample_rate;
-+    s->own->pkt_timebase = avctx->pkt_timebase;
-+    s->own->err_recognition = avctx->err_recognition;
-+    if (avctx->extradata_size > 0) {
-+        s->own->extradata = av_mallocz(avctx->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
-+        if (!s->own->extradata)
-+            return AVERROR(ENOMEM);
-+        memcpy(s->own->extradata, avctx->extradata, avctx->extradata_size);
-+        s->own->extradata_size = avctx->extradata_size;
-+    }
-+    ret = avcodec_open2(s->own, codec, NULL);
-+    if (ret < 0)
-+        avcodec_free_context(&s->own);
-+    return ret;
 +}
 +
 +static float sample_of(const AVFrame *f, int channel, int i)
@@ -256,6 +322,34 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +    return 0;
 +}
 +
++/* As FFmpeg's own decoder gave it, in memory of the caller's (its get_buffer2). */
++static int give_plain(AVCodecContext *avctx, AVFrame *frame)
++{
++    static const enum AVFrameSideDataType said[] = { AV_FRAME_DATA_DOWNMIX_INFO, AV_FRAME_DATA_MATRIXENCODING };
++    const AVFrame *own = ((SpatiandSoundContext *)avctx->priv_data)->own_frame;
++    int ret;
++
++    if ((ret = say_own(avctx)) < 0)
++        return ret;
++    frame->nb_samples = own->nb_samples;
++    if ((ret = ff_get_buffer(avctx, frame, 0)) < 0)
++        return ret;
++    av_samples_copy(frame->extended_data, own->extended_data, 0, 0, own->nb_samples,
++                    own->ch_layout.nb_channels, own->format);
++    for (int i = 0; i < FF_ARRAY_ELEMS(said); i++) {
++        const AVFrameSideData *from = av_frame_get_side_data(own, said[i]);
++        AVFrameSideData *to = from ? av_frame_new_side_data(frame, said[i], from->size) : NULL;
++        if (from && !to)
++            return AVERROR(ENOMEM);
++        if (to)
++            memcpy(to->data, from->data, from->size);
++    }
++    frame->pts      = own->pts;
++    frame->pkt_dts  = own->pkt_dts;
++    frame->duration = own->duration;
++    return 0;
++}
++
 +static int give(AVCodecContext *avctx, AVFrame *frame, double time, int rate, int count, const float *samples)
 +{
 +    AVRational tb = avctx->pkt_timebase;
@@ -307,7 +401,7 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +        if (s->own) {
 +            ret = avcodec_receive_frame(s->own, s->own_frame);
 +            if (ret >= 0) {
-+                ret = give_own(avctx, frame);
++                ret = s->plain ? give_plain(avctx, frame) : give_own(avctx, frame);
 +                av_frame_unref(s->own_frame);
 +                return ret;
 +            }
@@ -341,13 +435,23 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +            }
 +            if (ret != SPATIAND_SOUND_NO_OBJECTS && ++s->broken < MAX_BROKEN)
 +                continue;
-+            ret = open_own(avctx, ret == SPATIAND_SOUND_NO_OBJECTS ? "There are no objects" : "The objects cannot be decoded");
++            av_log(avctx, AV_LOG_WARNING, "%s: only the track's channels are heard\n",
++                   ret == SPATIAND_SOUND_NO_OBJECTS ? "There are no objects" : "The objects cannot be decoded");
++            ret = open_own(avctx);
 +            if (ret < 0)
 +                return ret;
 +        }
++        /* What a container has left out at the ends is left out once, by libavcodec around this. */
++        av_packet_side_data_remove(s->pkt->side_data, &s->pkt->side_data_elems, AV_PKT_DATA_SKIP_SAMPLES);
 +        ret = avcodec_send_packet(s->own, s->pkt);
++        if (s->plain) {
++            /* The profile is known even where a packet gives no sound. */
++            int said = say_own(avctx);
++            if (said < 0)
++                return said;
++        }
 +        /* A packet that is damaged is left out, as FFmpeg's programs leave it out. */
-+        if (ret < 0 && ret != AVERROR_INVALIDDATA)
++        if (ret < 0 && (s->plain || ret != AVERROR_INVALIDDATA))
 +            return ret;
 +    }
 +}
@@ -372,9 +476,9 @@ diff -ruN -x .spatiand-patches a/libavcodec/libspatiandsound.c b/libavcodec/libs
 +DECODER(eac3,   "Dolby Digital Plus", AV_CODEC_ID_EAC3)
 +DECODER(truehd, "Dolby TrueHD",       AV_CODEC_ID_TRUEHD)
 +DECODER(dca,    "DTS-HD (DTS:X)",     AV_CODEC_ID_DTS)
-diff -ruN -x .spatiand-patches a/libavcodec/Makefile b/libavcodec/Makefile
---- a/libavcodec/Makefile	2026-11-20 07:01:47.000000000 +0700
-+++ b/libavcodec/Makefile	2026-12-31 15:13:08.667672810 +0700
+diff -ruN a/libavcodec/Makefile b/libavcodec/Makefile
+--- a/libavcodec/Makefile	2026-12-31 21:01:58.659361444 +0700
++++ b/libavcodec/Makefile	2026-12-31 21:01:58.730363410 +0700
 @@ -1223,6 +1223,9 @@
  OBJS-$(CONFIG_LIBRAV1E_ENCODER)           += librav1e.o
  OBJS-$(CONFIG_LIBRSVG_DECODER)            += librsvgdec.o

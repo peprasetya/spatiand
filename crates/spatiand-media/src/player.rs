@@ -665,7 +665,7 @@ unsafe fn open_sound(stream: *mut ffi::AVStream, channels: c_int) -> Result<(Dec
             Err(e) => log::warn!("the track's objects are not heard, only its channels: {e}"),
         }
     }
-    open_decoder(stream, false)
+    open_decoder_named(stream, false, crate::objects::own((*stream).codecpar))
 }
 
 unsafe fn open_decoder(stream: *mut ffi::AVStream, hardware: bool) -> Result<(Decoder, bool), String> {
@@ -2833,6 +2833,31 @@ pub(crate) mod tests {
             }
             // Every other codec as FFmpeg names it.
             assert_eq!(film_decoder(ffi::AV_CODEC_ID_HEVC), ffi::avcodec_find_decoder(ffi::AV_CODEC_ID_HEVC));
+        }
+    }
+
+    /// Spatiand's FFmpeg gives Spatiand-sound's decoders for the three codecs that carry objects; a
+    /// voice with fewer than twelve channels is given FFmpeg's own for such a track.
+    #[test]
+    fn the_decoders_of_objects_are_the_default_and_the_own_is_named() {
+        unsafe {
+            for (codec, profile, objects, own) in [
+                (ffi::AV_CODEC_ID_EAC3, ffi::AV_PROFILE_EAC3_DDP_ATMOS, c"spatiand_eac3", c"eac3"),
+                (ffi::AV_CODEC_ID_TRUEHD, ffi::AV_PROFILE_TRUEHD_ATMOS, c"spatiand_truehd", c"truehd"),
+                (ffi::AV_CODEC_ID_DTS, ffi::AV_PROFILE_DTS_HD_MA_X, c"spatiand_dca", c"dca"),
+            ] {
+                // The system's FFmpeg, in development, has none of them.
+                if ffi::avcodec_find_decoder_by_name(objects.as_ptr()).is_null() {
+                    return;
+                }
+                assert_eq!(CStr::from_ptr((*ffi::avcodec_find_decoder(codec)).name), objects);
+                let mut track: ffi::AVCodecParameters = std::mem::zeroed();
+                track.codec_id = codec;
+                track.profile = profile as c_int;
+                assert_eq!(crate::objects::own(&track).map(|c| CStr::from_ptr((*c).name)), Some(own));
+                track.profile = ffi::AV_PROFILE_UNKNOWN;
+                assert!(crate::objects::own(&track).is_none() && crate::objects::decoder(&track).is_none());
+            }
         }
     }
 

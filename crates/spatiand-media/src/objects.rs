@@ -3,7 +3,8 @@
 //! FFmpeg's own decoders give only the channels under the objects, with nothing overhead.
 //!
 //! They are used only where the voice takes 7.1.4: folded down to fewer, the sound overhead would
-//! be lost, and FFmpeg's own decoder makes a better 5.1 or stereo of the same track.
+//! be lost, and FFmpeg's own decoder makes a better 5.1 or stereo of the same track. As Spatiand's
+//! FFmpeg gives a track with objects to them unasked (since 2026-12-31), its own is then named.
 
 use std::ffi::CStr;
 
@@ -20,6 +21,19 @@ pub(crate) unsafe fn decoder(parameters: *const ffi::AVCodecParameters) -> Optio
         (ffi::AV_CODEC_ID_TRUEHD, ffi::AV_PROFILE_TRUEHD_ATMOS) => c"spatiand_truehd",
         (ffi::AV_CODEC_ID_DTS, ffi::AV_PROFILE_DTS_HD_MA_X | ffi::AV_PROFILE_DTS_HD_MA_X_IMAX) => c"spatiand_dca",
         _ => return None,
+    };
+    let codec = ffi::avcodec_find_decoder_by_name(name.as_ptr());
+    (!codec.is_null()).then_some(codec)
+}
+
+/// FFmpeg's own decoder of a stream with objects, for a voice with no place for what is overhead;
+/// none where it has no objects: the decoder FFmpeg gives for its codec is then the one.
+pub(crate) unsafe fn own(parameters: *const ffi::AVCodecParameters) -> Option<*const ffi::AVCodec> {
+    decoder(parameters)?;
+    let name = match (*parameters).codec_id {
+        ffi::AV_CODEC_ID_EAC3 => c"eac3",
+        ffi::AV_CODEC_ID_TRUEHD => c"truehd",
+        _ => c"dca",
     };
     let codec = ffi::avcodec_find_decoder_by_name(name.as_ptr());
     (!codec.is_null()).then_some(codec)

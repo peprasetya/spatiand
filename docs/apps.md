@@ -533,10 +533,16 @@ environment it follows that.
 
 **Mixed to 7.1.4, for Dolby Atmos (in Dolby Digital Plus and TrueHD) and DTS:X.** Spatiand's
 FFmpeg has a decoder for each, made of Spatiand-sound (https://github.com/peprasetya/spatiand-sound),
-asked for by name: `spatiand_eac3`, `spatiand_truehd`, `spatiand_dca`. What comes out is always
-7.1.4; a track that has no objects after all is given its channels in their places. SpatiReel uses
-them where the sound goes out in twelve channels, SpatiMesh for every such track. FFmpeg's own
-decoders, which `avcodec_find_decoder` gives as before, decode only the channels under the objects.
+`spatiand_eac3`, `spatiand_truehd`, `spatiand_dca`, and they are the default of their codecs: the ones
+`avcodec_find_decoder` gives (the owner, 2026-12-31). Opened for a track with objects -- its profile
+says so, as `avformat_find_stream_info` leaves it in the stream's parameters, or its layout has twelve
+channels -- one gives 7.1.4 from its first frame to its last, and the context says so once it is open;
+if the track has no objects after all, its channels are put in their places. Opened for any other
+track, it is FFmpeg's own decoder, sample for sample, in the track's own layout and format. FFmpeg's
+own are still there by name (`eac3`, `truehd`, `dca`), without the objects, and with their private
+options (`drc_scale`, `downmix`). A program that allows only some decoders (`codec_whitelist`, as
+Chromium does) must allow these three. SpatiReel hears the objects where the sound goes out in twelve
+channels and names FFmpeg's own where it goes out in fewer; SpatiMesh hears them in every such track.
 
 There is no protocol yet for an object's own sound and place. An application with a decoder of its
 own sends 7.1.4 or 5.1.4, and the height channels are placed properly.
