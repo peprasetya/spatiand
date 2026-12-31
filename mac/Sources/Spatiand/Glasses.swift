@@ -8,6 +8,7 @@
 //  Detected the way HoloFrame does it: the glasses' own USB HID interface, by the vendor and
 //  product the device table has for each headset it knows (Headsets.swift).
 
+import CSpatiand
 import Foundation
 import IOKit.hid
 
@@ -56,6 +57,9 @@ final class GlassesWatcher {
 
     private func apply(_ now: Int) {
         let before = isPluggedIn
+        // Each that comes, and not only the first: opened at the first, the glasses lack an interface,
+        // and the room tries again as it comes.
+        if now != count { sp_glasses_interfaces(Int32(now)) }
         count = now
         if isPluggedIn != before { onChange?(isPluggedIn) }
     }
