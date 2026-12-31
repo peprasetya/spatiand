@@ -137,13 +137,24 @@ impl Sounds {
     }
 }
 
-/// The sink's name in the audio graph.
+/// The sink's name in the audio graph: **each application's its own**. Whatever is no letter, digit, `-` or `_` is a point
+/// and its bytes, which nothing else is: "a b" and "a.b" were both `a_b`, and so had one sink, and what one played was
+/// heard at the other's window. Nor is it ever the microphone's ([`crate::microphone::NODE`]).
 pub fn sink_name(app: &str) -> String {
-    let safe: String = app
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
-        .collect();
-    format!("spatiand-host.{safe}")
+    let mut name = String::from("spatiand-host.");
+    for c in app.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            name.push(c);
+        } else {
+            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                name.push_str(&format!(".{byte:02x}"));
+            }
+        }
+    }
+    if name == crate::microphone::NODE {
+        name.push('.');
+    }
+    name
 }
 
 #[cfg(test)]
@@ -208,6 +219,15 @@ mod tests {
         made.start();
         made.join("plays:output_MONO", "spatiand-host.film:playback_FL");
         sent(&mut session, "film", 6, 6 * RATE as usize / 5);
+    }
+
+    #[test]
+    fn no_two_applications_have_one_sink() {
+        let apps = ["a b", "a_b", "a.b", "a-b", "a.20b", "\u{65e5}\u{672c}", "\u{4e2d}\u{56fd}", "microphone", "microphone.", "film"];
+        let names: std::collections::BTreeSet<String> = apps.iter().map(|app| sink_name(app)).chain([crate::microphone::NODE.to_string()]).collect();
+        assert_eq!(names.len(), apps.len() + 1, "{names:?}");
+        assert!(names.iter().all(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))), "{names:?}");
+        assert_eq!(sink_name("second-life_2"), "spatiand-host.second-life_2");
     }
 
     #[test]
