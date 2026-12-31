@@ -129,6 +129,8 @@ pub enum Asked {
     ScreenShow = 48,
     /// It is no longer to be shown: `sp_screen_gone`, and the window closed.
     ScreenHide = 49,
+    /// The glasses are open: their own controller can be asked something (`sp_glasses_replug`).
+    GlassesHeld = 50,
 }
 
 pub type Callback =
@@ -266,6 +268,8 @@ pub unsafe extern "C" fn sp_glasses(layer: *mut c_void, width: i32, height: i32,
     if !layer.is_null() {
         super::egl::follow_display(display);
     }
+    // Their display is there: they are not to go again for an asking that was still to be done.
+    super::REPLUG.store(0, Ordering::SeqCst);
     shared().glasses.set(Some(NativeWindow::new(layer, (width, height))));
 }
 
@@ -309,8 +313,19 @@ pub extern "C" fn sp_screen_gone() {
 pub extern "C" fn sp_hold_glasses(hold: bool) {
     shared().glasses_wanted.store(hold, Ordering::SeqCst);
     if !hold {
+        super::REPLUG.store(0, Ordering::SeqCst);
         shared().usb_gone.store(true, Ordering::SeqCst);
     }
+    crate::wake::room();
+}
+
+/// The glasses are plugged in and macOS shows no display of theirs: they are to plug themselves in
+/// again, by a change of mode of their own -- in two eyes, or (`two_eyes` false) in whichever mode
+/// they are not in. Returns at once; what they answered is in the log. Dropped if their display is
+/// given (`sp_glasses`) or they are let go of first.
+#[no_mangle]
+pub extern "C" fn sp_glasses_replug(two_eyes: bool) {
+    super::REPLUG.store(if two_eyes { 1 } else { 2 }, Ordering::SeqCst);
     crate::wake::room();
 }
 

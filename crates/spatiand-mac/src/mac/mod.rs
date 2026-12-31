@@ -45,7 +45,7 @@ pub mod remote_video;
 pub mod volume;
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -365,8 +365,39 @@ pub fn take_glasses(
         // it again, and macOS, which only learns of the wide picture when they change, goes on
         // offering one eye: back to one eye first (`Hmd::start_from_one_eye`).
         glasses.start_from_one_eye();
+        // (For the app, which waits for their display: they can be asked something now.)
+        ffi::tell(ffi::Asked::GlassesHeld, "");
         glasses
     }))
+}
+
+/// How the app wants the glasses to plug themselves in again (`sp_glasses_replug`), until the loop
+/// has asked them: 0 not at all, 1 in two eyes, 2 in the mode they are not in.
+pub static REPLUG: AtomicI32 = AtomicI32::new(0);
+
+/// **Glasses whose display macOS keeps back are asked to plug themselves in again**, if the app has
+/// said so (GlassesScreen.swift has when, and why): the change of mode is an unplugging and a
+/// plugging in to macOS ([`spatiand_hmd::replug`]). Says whether they were asked: what the loop knew
+/// of their mode is then to be found out anew.
+///
+/// On the loop's own thread, which may wait here a few seconds for the glasses, as it does when it
+/// opens them: there is no display to draw on meanwhile.
+pub fn replug_glasses(held: &mut Option<Box<dyn spatiand_hmd::Hmd>>) -> bool {
+    use spatiand_hmd::replug::{replug, Replug};
+    let how = match REPLUG.swap(0, Ordering::SeqCst) {
+        1 => Replug::TwoEyes,
+        2 => Replug::Other,
+        _ => return false,
+    };
+    let Some(glasses) = held.as_mut() else {
+        log::warn!("the glasses are to plug themselves in again ({how:?}), and are not open: not asked");
+        return false;
+    };
+    match replug(glasses.as_mut(), how) {
+        Ok(mode) => log::info!("the glasses were asked to plug themselves in again ({how:?}): display mode -> {mode:?}"),
+        Err(e) => log::warn!("the glasses did not take being asked to plug themselves in again ({how:?}): {e}"),
+    }
+    true
 }
 
 /// Say where what the app carries is, for the libraries that look in the environment: the

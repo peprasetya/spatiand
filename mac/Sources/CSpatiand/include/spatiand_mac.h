@@ -64,6 +64,7 @@ enum {
     SP_DESK_EMBED = 47,       // 2D: window id is the inside of a place in window a, at text's "x,y,w,h"
     SP_SCREEN_SHOW = 48,      // a window of the room's is to be shown on a monitor beside the glasses: sp_screen
     SP_SCREEN_HIDE = 49,      // no longer: sp_screen_gone, and the window closed
+    SP_GLASSES_HELD = 50,     // the glasses are open: they can be asked to plug themselves in again (sp_glasses_replug)
 };
 
 typedef void (*sp_asked_fn)(void *user, int32_t what, uint32_t id, double a, double b, double c,
@@ -91,6 +92,10 @@ void sp_screen(void *layer, int32_t width, int32_t height);
 void sp_screen_gone(void);
 // Whether the glasses' sensors are to be held at all.
 void sp_hold_glasses(bool hold);
+// The glasses are plugged in and macOS shows no display of theirs: they plug themselves in again,
+// by a change of mode of their own -- in two eyes, or (false) in whichever mode they are not in.
+// Returns at once. Dropped if sp_glasses or sp_hold_glasses(false) comes before it is done.
+void sp_glasses_replug(bool two_eyes);
 
 // The Mac's pointer: travel in points (+y down), the buttons down (1 primary, 2 secondary,
 // 4 middle), scrolling in wheel notches (+ right, + up).

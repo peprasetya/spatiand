@@ -402,6 +402,13 @@ pub fn run(
             }
         }
 
+        // A Mac's glasses whose display macOS keeps back, asked to plug themselves in again: what
+        // comes back may be one eye, of which two are then to be asked anew.
+        #[cfg(target_os = "macos")]
+        if super::replug_glasses(&mut hmd) {
+            stereo_asked = false;
+        }
+
         // The glasses lent to one of the phone's apps, flat (`apps`): mono for as long, and side
         // by side asked for again once they are given back and the room's window is there again.
         #[cfg(target_os = "android")]

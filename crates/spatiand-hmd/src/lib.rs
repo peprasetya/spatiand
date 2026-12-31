@@ -22,6 +22,7 @@ pub mod hid;
 pub mod iohid;
 pub mod null;
 pub mod port;
+pub mod replug;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod usbfs;
 pub mod xreal;
