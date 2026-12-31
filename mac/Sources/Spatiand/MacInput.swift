@@ -19,6 +19,16 @@ enum MacInput {
     }
 
     private static let source = CGEventSource(stateID: .privateState)
+    /// **A hand at this Mac is heard while a device uses it.** For a quarter of a second after an event is
+    /// posted, or the pointer put somewhere, macOS may hold back what the Mac's own mouse and keys say
+    /// (`RoomTap.hold`); a device's pointer is posted many times a second, and a hand was then not to be
+    /// seen at all. For what is posted from here on.
+    static func leaveHandsHeard() {
+        real.async {
+            source?.localEventsSuppressionInterval = 0
+            CGEventSource(stateID: .combinedSessionState)?.localEventsSuppressionInterval = 0
+        }
+    }
     // The fields that say which window a mouse event is for. Not in the public header; the same
     // numbers every tool that clicks in a background window uses.
     private static let windowUnderPointer = CGEventField(rawValue: 91)!
@@ -61,12 +71,14 @@ enum MacInput {
 
     /// The window on top at a point of the Mac's screen, and whose it is: among ordinary windows
     /// and whatever `pid` has up. (The system's own see-through sheets are over everything; and
-    /// Spatiand's own windows are passed over, but for its own: its settings, used from a device.)
+    /// Spatiand's own windows are passed over, but for its own: its settings, used from a device. The
+    /// curtain over this Mac's screens is over those too, and presses go through it.)
     static func top(at p: CGPoint, for pid: pid_t) -> (pid: pid_t, id: CGWindowID)? {
         let mine = ProcessInfo.processInfo.processIdentifier
+        let curtain = Curtain.numbers
         for window in (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? [] {
             guard let owner = window[kCGWindowOwnerPID as String] as? pid_t, owner != mine || owner == pid,
-                  let number = window[kCGWindowNumber as String] as? CGWindowID,
+                  let number = window[kCGWindowNumber as String] as? CGWindowID, !curtain.contains(number),
                   owner == pid || (window[kCGWindowLayer as String] as? Int ?? 0) == 0,
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),

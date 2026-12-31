@@ -156,6 +156,44 @@ enum LocalTests {
         check("not chosen, nothing is done", output(false, now: "speakers") == .nothing)
         check("nor while there is no output to be read", output(true, now: nil) == .nothing && output(false, taken: true, now: nil, kept: "speakers") == .nothing)
 
+        // --- the curtain over this Mac's screens while a device uses it (`CurtainRule`): nothing is covered,
+        // woken or put to sleep here
+        func curtain(up: Bool, attached: Bool = true, asleep: Bool = false, locked: Bool = false, hand: Bool = false, wanted: Bool = true) -> CurtainRule.Step {
+            CurtainRule.next(CurtainRule.Now(attached: attached, asleep: asleep, locked: locked, hand: hand, wanted: wanted), up: up)
+        }
+        let nothing = CurtainRule.Step()
+        let stays = CurtainRule.Step(up: true, awake: true)
+        let rises = CurtainRule.Step(up: true, awake: true, wake: true)
+        let sleeps = CurtainRule.Step(sleep: true)
+        check("a device comes with the screens asleep, or they go to sleep while it is here: woken, black, and kept awake", curtain(up: false, asleep: true) == rises)
+        check("a device comes with the screens awake: nobody's go black", curtain(up: false) == nothing)
+        check("awake under the curtain, it stays", curtain(up: true) == stays)
+        check("asleep under it all the same, they are woken again", curtain(up: true, asleep: true) == rises)
+        check("the device leaves, or the host stops: down, and to sleep again", curtain(up: true, attached: false) == sleeps)
+        check("also where it leaves before they are awake", curtain(up: true, attached: false, asleep: true) == sleeps)
+        check("the Mac is locked: the same", curtain(up: true, locked: true) == sleeps)
+        check("the setting is turned off: the same", curtain(up: true, wanted: false) == sleeps)
+        check("a hand at the Mac: down, and awake for it", curtain(up: true, hand: true) == nothing)
+        check("also before macOS has said that they are awake", curtain(up: true, asleep: true, hand: true) == nothing)
+        check("and none again until they have slept", curtain(up: false, asleep: true, hand: true) == nothing && curtain(up: false, hand: true) == nothing && curtain(up: false, asleep: true) == rises)
+        check("a hand, then the device leaves: they are left awake", curtain(up: false, attached: false, hand: true) == nothing)
+        check("a locked Mac is neither woken nor covered", curtain(up: false, asleep: true, locked: true) == nothing)
+        check("nor one whose owner does not want it", curtain(up: false, asleep: true, wanted: false) == nothing)
+        check("nor one that no device uses", curtain(up: false, attached: false, asleep: true) == nothing && curtain(up: false, attached: false) == nothing)
+        func isOwn(_ change: (inout CurtainRule.Screen) -> Void) -> Bool {
+            var screen = CurtainRule.Screen(id: 1)
+            change(&screen)
+            return CurtainRule.isOwn(screen)
+        }
+        check("a built-in panel and a monitor that is plugged in are the Mac's own", isOwn { $0.builtIn = true } && isOwn { $0.plugged = true })
+        check("a screen that nothing speaks for is not", !isOwn { _ in })
+        check("nor one of Spatiand's, nor glasses, nor what shows another's picture", !isOwn { $0.spatiands = true; $0.plugged = true } && !isOwn { $0.glasses = true; $0.plugged = true } && !isOwn { $0.mirrors = true; $0.builtIn = true })
+        func isHand(sender: Int64, mark: Int64 = 0, still: Bool = false) -> Bool { CurtainRule.isHand(sender: sender, mark: mark, me: 77, still: still) }
+        check("the Mac's own mouse and keys are a hand's", isHand(sender: 0))
+        check("what Spatiand sends for the device is not, by its mark or by who sent it", !isHand(sender: 77, mark: spatiandEventMark) && !isHand(sender: 0, mark: spatiandEventMark) && !isHand(sender: 77))
+        check("another program's is taken for a hand's", isHand(sender: 5) && isHand(sender: 5, mark: 9))
+        check("a movement by nothing is nobody's", !isHand(sender: 0, still: true))
+
         // --- clipboard
         let board = NSPasteboard.general
         let before = board.string(forType: .string)

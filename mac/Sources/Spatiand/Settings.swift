@@ -118,6 +118,11 @@ enum Settings {
         defaults.object(forKey: "hostSoundOnDeviceOnly") as? Bool ?? false
     }
 
+    /// Whether this Mac's own screens are kept black while a device uses it and nobody is at it (`Curtain`).
+    static var darkScreens: Bool {
+        defaults.object(forKey: "hostDarkScreens") as? Bool ?? true
+    }
+
     /// The Mac's sound output before Spatiand's own was made that (`HostSpeakers`), by its UID; nil where
     /// there is none to put back.
     static var outputBefore: String? {

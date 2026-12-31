@@ -1665,6 +1665,15 @@ if CommandLine.arguments.contains("--selftest-local") {
     exit(LocalTests.run())
 }
 
+if CommandLine.arguments.contains("--selftest-curtain") {
+    // --selftest-curtain [--every]: the black over this Mac's own screens while a device uses it, up for
+    // two seconds with nothing woken or put to sleep (`CurtainTest`).
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    DispatchQueue.main.async { CurtainTest.run(every: CommandLine.arguments.contains("--every")) }
+    application.run()
+}
+
 if CommandLine.arguments.contains("--selftest-host-mic") {
     // The buddy's microphone as a device of this Mac's, with no session: a tone is played into
     // it as a session's voice is, and what an application would record from it is measured

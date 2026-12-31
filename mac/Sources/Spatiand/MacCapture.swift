@@ -208,10 +208,12 @@ enum MacWindows {
         let frame: CGRect
     }
 
-    /// Everything on the screen, front to back.
-    static func onScreen() -> [OnScreen] {
-        ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []).compactMap { w in
-            guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+    /// Everything on the screen, front to back; without the curtain over this Mac's screens (`Curtain`),
+    /// which is nothing of anybody's.
+    static func onScreen(withCurtain: Bool = false) -> [OnScreen] {
+        let curtain: Set<CGWindowID> = withCurtain ? [] : Curtain.numbers
+        return ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []).compactMap { w in
+            guard let id = w[kCGWindowNumber as String] as? CGWindowID, !curtain.contains(id), let pid = w[kCGWindowOwnerPID as String] as? pid_t,
                   let bounds = w[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
             return OnScreen(id: id, pid: pid, layer: w[kCGWindowLayer as String] as? Int ?? 0, alpha: w[kCGWindowAlpha as String] as? Double ?? 1, frame: frame)
         }
@@ -744,7 +746,9 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let found, let all else { throw CaptureError.gone }
         if isEnded { return }
         display = id
+        // (The curtain over this Mac's screens among them, while a device uses it: `Curtain`.)
         let mine = all.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+        if mine.isEmpty, !Curtain.numbers.isEmpty { print("capture: macOS does not list this program; the curtain may be in the screen's picture") }
         let filter = SCContentFilter(display: found, excludingApplications: mine, exceptingWindows: [])
         let config = SCStreamConfiguration()
         let mode = CGDisplayCopyDisplayMode(id)
@@ -1241,7 +1245,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         var found: [CGRect] = []
         let near = window.insetBy(dx: -8, dy: -8)
         for other in (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? [] {
-            guard (other[kCGWindowOwnerPID as String] as? pid_t) == info.pid, let number = other[kCGWindowNumber as String] as? CGWindowID, number != info.windowID, !shown.contains(number),
+            guard (other[kCGWindowOwnerPID as String] as? pid_t) == info.pid, let number = other[kCGWindowNumber as String] as? CGWindowID, number != info.windowID, !shown.contains(number), !Curtain.numbers.contains(number),
                   let bounds = other[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
                   frame.intersects(near), frame.width < window.width * 1.5 else { continue }
             all = all.union(frame)
