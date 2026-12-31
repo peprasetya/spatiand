@@ -183,7 +183,15 @@ final class GlassesScreen {
         if pluggedIn {
             forgetSteps()
             byHand = !screensAsleep
+        } else if taken == .twoEyes || taken == .broughtBack, let shownSince, Date().timeIntervalSince(shownSince) >= Self.stayed {
+            // They were on, and stayed: what was done to bring them on is over, and going now is another matter.
+            // Kept, the virtual screen was let go of at once, or nothing was done.
+            taken = .nothing
+            stepAt = nil
+            stepAnswered = false
+            letGoOf = nil
         }
+        shownSince = nil
         opening = true
         wait()
     }
@@ -338,6 +346,9 @@ final class GlassesScreen {
     private var byHand = false
     /// The virtual screen's number before it was let go of.
     private var letGoOf: CGDirectDisplayID?
+    /// Since when the room is on them in two eyes, and how long that is until they are said to have stayed on.
+    private var shownSince: Date?
+    private static let stayed: TimeInterval = 60
 
     private func forgetSteps() {
         taken = .nothing
@@ -347,6 +358,7 @@ final class GlassesScreen {
         questionAt = nil
         came = false
         letGoOf = nil
+        shownSince = nil
     }
 
     /// The room has the glasses open over their USB (`SP_GLASSES_HELD`): they can be asked something. On
@@ -631,6 +643,19 @@ final class GlassesScreen {
         // while this waited for AppKit, by nobody; nothing changes after it, and one eye it stayed.
         if !twoEyes, Self.wideMode(of: id) != nil {
             DispatchQueue.main.async { [weak self] in self?.check() }
+        }
+        if twoEyes { shownSince = Date() }
+        // **On without the virtual screen, and two eyes never come** (the glasses refused them, or macOS does):
+        // it is made again all the same, once a change of mode would be long over. It stayed let go of until
+        // the glasses were unplugged, and the Mac's desktop on them.
+        if !twoEyes, taken == .again {
+            let step = stepAt
+            DispatchQueue.main.asyncAfter(deadline: .now() + ReplugRule.comesIn) { [weak self] in
+                guard let self, self.window != nil, self.taken == .again, self.stepAt == step else { return }
+                print("glasses: still one eye, \(Int(ReplugRule.comesIn)) s after they came on; the virtual screen is made again")
+                self.taken = .broughtBack
+                MacScreens.takeBack()
+            }
         }
     }
 

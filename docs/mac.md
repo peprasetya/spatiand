@@ -1153,14 +1153,15 @@ awake and no question of macOS's up:
 2. **12 s later, still no display**: the virtual screen is let go of, whichever way it was asked for, and once
    macOS no longer lists it the glasses are asked to come back in the mode they are not in: one eye, after
    which the room asks for two as at every start. The virtual screen is made again once they show two eyes,
-   or after 12 s without a display. macOS's stand-in for a Mac with no screen ("unkn", "virt") is not taken for
+   or after 12 s without a display, or in one eye. macOS's stand-in for a Mac with no screen ("unkn", "virt") is not taken for
    the glasses meanwhile (`findDisplay(named:)`).
 3. **Both come to nothing**: the room says that the Mac keeps the display back, and what brought them on that
    night: unplugged, Spatiand quit and opened again, then plugged in. Said 30 s after the plugging in at the
    earliest, once. Glasses that could not be asked anything are still said to want plugging in again, and
    macOS's question is still said as that.
 
-Each step once for a plugging in (an unlock counts as one: the glasses are the room's anew). No step is taken,
+Each step once for a plugging in (an unlock counts as one: the glasses are the room's anew; and so does their
+display going after a minute and more of the room on it in two eyes). No step is taken,
 and nothing said, while the Mac's screens sleep; nor a step for glasses left plugged in since before the screens
 last slept while a device uses this Mac, which stay as dark as they were. The second step is not taken while a
 device is shown the virtual screen.
