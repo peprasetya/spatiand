@@ -102,6 +102,11 @@ impl Rates {
         fps.max(FLOOR_FPS)
     }
 
+    /// How many pictures a second an encoder's bits are shared out over: as many as are ever sent of a window.
+    pub fn budgeted(&self) -> u32 {
+        self.fps(Attention::Focused).round() as u32
+    }
+
     pub fn interval(&self, attention: Attention) -> Duration {
         Duration::from_secs_f32(1.0 / self.fps(attention))
     }
@@ -267,6 +272,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(rates.fps(Attention::Focused), 30.0);
+    }
+
+    /// Its encoder shares out what it may use over the pictures there are: over the display's 90 a second, a window held to 30 of
+    /// them used a third of its bits, and was as blurred as if the link were three times as slow.
+    #[test]
+    fn a_ceiling_on_the_pictures_leaves_each_of_them_more_bits() {
+        for (refresh_mhz, max_fps, over) in [(90_000, 30, 30), (72_000, 72, 72), (60_000, 72, 60), (59_940, 72, 60), (144_000, 0, 1)] {
+            assert_eq!(Rates { refresh_mhz, max_fps, ..Default::default() }.budgeted(), over, "{refresh_mhz} mHz, {max_fps} at the most");
+        }
     }
 
     /// **A program that draws as fast as it likes and waits for nobody is held to the buddy's ceiling too**: how many of its

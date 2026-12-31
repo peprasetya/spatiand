@@ -1562,7 +1562,7 @@ fn run_host(
                     &host.x11_menus_on(WindowId(id)),
                     size,
                     now.as_millis() as i64,
-                    (pacer.rates().refresh_mhz / 1000).max(1),
+                    pacer.rates().budgeted(),
                     // The ceiling is for everything together, so each window gets its share.
                     budget.get(&id).copied().unwrap_or(ceiling),
                 ) {
@@ -2667,8 +2667,8 @@ fn encode_window(
         0
     };
     if !streams.contains_key(&id) {
-        // The rate the session's display runs at, which is what the ceiling is shared out
-        // over. Not how often this window will actually draw.
+        // The rate the session's display runs at, or the buddy's ceiling where that is lower, which is
+        // what the bits are shared out over. Not how often this window will actually draw.
         let encoder = Encoder::new(node, codec, size.0, size.1, kbit.max(500), fps)
             .map_err(|e| e.to_string())?;
         streams.insert(
