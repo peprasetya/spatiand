@@ -134,6 +134,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         MacHost.shared.openSettings = { [weak self] in self?.settings.show() }
         // (Before a device can come, and also where this Mac is no host any more.)
         HostSpeakers.shared.start()
+        HostMicrophone.shared.begin()
         MacHost.shared.useFile = NSString("~/Library/Application Support/Spatiand/host-in-use").expandingTildeInPath
         MacHost.shared.sayUse()
         if Settings.hostEnabled { MacHost.shared.start() }

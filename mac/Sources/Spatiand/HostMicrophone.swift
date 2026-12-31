@@ -133,6 +133,17 @@ final class HostMicrophone {
 
     // MARK: the Mac's microphone while a device is using it
 
+    /// Whether this is the app itself, which alone changes the Mac's microphone, as its output (`HostSpeakers`):
+    /// a test host left the Mac on the buddy's as it ended, and as it began took it from a session of the app's.
+    private var changes = false
+
+    /// Spatiand has started, whether or not this Mac is a host: a Mac left on the buddy's microphone by a
+    /// Spatiand that ended badly gets its own back.
+    func begin() {
+        changes = true
+        restoreInput()
+    }
+
     /// The microphone this Mac had before a device began using it, by UID: kept on disk, so that
     /// a Spatiand that ended badly does not leave the Mac listening to a device nobody feeds.
     private static var previousInput: String? {
@@ -148,9 +159,10 @@ final class HostMicrophone {
 
     /// Make the buddy's microphone this Mac's, remembering the one it had.
     private func take() {
-        guard Self.wanted, let mine = device() else { return }
+        guard changes, Self.wanted, let mine = device() else { return }
         if let now = Self.defaultInput(), now != mine {
-            Self.previousInput = Self.uid(of: now)
+            // (With no name, still one that was there: `restoreInput` finds another.)
+            Self.previousInput = Self.uid(of: now) ?? ""
             if Self.setDefaultInput(mine) {
                 print("host: microphone: this Mac's microphone is the buddy's while the device is here")
             } else {
@@ -180,8 +192,10 @@ final class HostMicrophone {
     }
 
     /// Give the Mac its own microphone back, if it is still on the buddy's: the one it had, or,
-    /// that one gone, any other. Also done when Spatiand starts (`start`).
+    /// that one gone, any other. Also done when Spatiand starts (`begin`). Not where nothing was kept: the
+    /// buddy's was this Mac's by the owner's own hand then, and stays.
     private func restoreInput() {
+        guard changes, Self.previousInput != nil else { return }
         guard let mine = device(), Self.defaultInput() == mine else { Self.previousInput = nil; return }
         let was = Self.previousInput.flatMap { Self.device(withUID: $0) }
         let other = was ?? Self.objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices).first {
@@ -263,12 +277,8 @@ final class HostMicrophone {
         }
     }
 
-    /// Spatiand has started: a Mac left on the buddy's microphone by a Spatiand that ended
-    /// badly gets its own back.
-    func start() {
-        listen()
-        restoreInput()
-    }
+    /// This Mac is a host.
+    func start() { listen() }
 
     /// One piece of the buddy's voice (on `queue`).
     private func heard(coding: Int32, rate: Double, channels: Int, _ bytes: Data) {
