@@ -3286,6 +3286,17 @@ mod tests {
             self.until(|m| m.kind == CALL && m.member.as_deref() == Some(member));
         }
 
+        /// Be the bus until the host has asked nothing of it for a while.
+        fn until_nothing_is_asked(&mut self) {
+            loop {
+                match self.conn.next().unwrap() {
+                    Some(m) => self.answer(&m),
+                    None if wait(&[self.conn.stream.as_raw_fd()], libc::POLLIN, Some(Instant::now() + A_WHILE)) => {}
+                    None => return,
+                }
+            }
+        }
+
         /// Be the bus for a while: whether the host has asked this of it.
         fn is_asked(&mut self, member: &str) -> bool {
             let (end, before) = (Instant::now() + A_WHILE, self.asked.len());
@@ -3777,6 +3788,9 @@ mod tests {
             drop(listens);
         }
 
+        // (What happens in any folder that this program watches has a look begin again, another test's too: what was asked in the
+        // first is answered all the same, and that is news, for which it looks once more.)
+        bus.until_nothing_is_asked();
         // One of which nobody tells: it is named to the user manager. The next who calls hears that this host
         // is not here, after it is not; and the one after.
         let at = elsewhere.join("a-desktops");
