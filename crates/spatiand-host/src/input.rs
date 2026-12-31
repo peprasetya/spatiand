@@ -552,6 +552,8 @@ pub(crate) mod played {
     }
 
     pub struct Client {
+        /// What the host knows it by.
+        id: smithay::reexports::wayland_server::backend::ClientId,
         connection: Connection,
         queue: EventQueue<Seen>,
         registry: wl_registry::WlRegistry,
@@ -561,11 +563,11 @@ pub(crate) mod played {
     impl Played {
         pub fn client(&mut self) -> Client {
             let (server, client) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
-            self.display.handle().insert_client(server, std::sync::Arc::new(ClientState::default())).expect("the client");
+            let id = self.display.handle().insert_client(server, std::sync::Arc::new(ClientState::default())).expect("the client").id();
             let connection = Connection::from_socket(client).expect("a connection");
             let queue = connection.new_event_queue();
             let registry = connection.display().get_registry(&queue.handle(), ());
-            let mut client = Client { connection, queue, registry, seen: Seen::default() };
+            let mut client = Client { id, connection, queue, registry, seen: Seen::default() };
             self.turn(&mut client);
             client
         }
@@ -595,11 +597,16 @@ pub(crate) mod played {
             }
         }
 
-        /// The client has gone, whether it said so or not.
+        /// The client has gone, whether it said so or not. (The host hears of that a moment later where another test
+        /// starts a program just now: that has a copy of the client's end, until it is what it is to be.)
         pub fn hangs_up(&mut self, client: Client) {
+            let id = client.id.clone();
             drop(client);
-            for _ in 0..4 {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while self.display.handle().backend_handle().get_client_data(id.clone()).is_ok() {
+                assert!(std::time::Instant::now() < end, "the host still has the client");
                 self.display.dispatch_clients(&mut self.host).expect("the host's dispatch");
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
 
