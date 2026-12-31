@@ -895,13 +895,14 @@ if CommandLine.arguments.contains("--selftest-screen-windows") {
             for (i, size) in sizes.enumerated() {
                 after(5 + Double(i) * 7) {
                     guard let display = MacScreens.virtualDisplay else { check("there is a virtual screen to resize", false); return }
-                    // As macOS's Displays settings do it: the display's mode set, by nobody Spatiand knows.
+                    // As macOS's Displays settings do it: the display's mode set, by nobody Spatiand knows
+                    // (for this login only: a test leaves nothing in what macOS remembers of the displays).
                     let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
                     let mode = ((CGDisplayCopyAllDisplayModes(display, options) as? [CGDisplayMode]) ?? []).first { $0.width == size.0 && $0.height == size.1 && $0.pixelWidth == size.0 }
                     var config: CGDisplayConfigRef?
                     guard let mode, CGBeginDisplayConfiguration(&config) == .success else { check("the virtual screen offers \(size.0)x\(size.1)", false); return }
                     CGConfigureDisplayWithDisplayMode(config, display, mode, nil)
-                    check("the virtual screen takes \(size.0)x\(size.1)", CGCompleteDisplayConfiguration(config, .permanently) == .success)
+                    check("the virtual screen takes \(size.0)x\(size.1)", CGCompleteDisplayConfiguration(config, .forSession) == .success)
                 }
                 after(5 + Double(i) * 7 + 5) {
                     let bounds = MacScreens.virtualDisplay.map { CGDisplayBounds($0) } ?? .zero

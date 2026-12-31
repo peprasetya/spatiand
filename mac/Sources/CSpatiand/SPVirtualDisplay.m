@@ -153,7 +153,10 @@
         CGDisplayConfigRef config;
         if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess) {
             CGConfigureDisplayWithDisplayMode(config, did, found, NULL);
-            ok = CGCompleteDisplayConfiguration(config, kCGConfigurePermanently) == kCGErrorSuccess;
+            // For this login, as every change of the displays that Spatiand makes: the size is asked for
+            // each time the screen is made (MacScreens.settle). Kept for good, macOS keeps with it how
+            // all the displays stand at that moment, glasses that are changing their mode among them.
+            ok = CGCompleteDisplayConfiguration(config, kCGConfigureForSession) == kCGErrorSuccess;
         }
     }
     CFRelease(modes);
@@ -179,7 +182,8 @@
     for (uint32_t i = 0; i < n; i++) {
         CGConfigureDisplayMirrorOfDisplay(config, ids[i], kCGNullDirectDisplay);
     }
-    return CGCompleteDisplayConfiguration(config, kCGConfigurePermanently) == kCGErrorSuccess;
+    // (For this login: see selectWidth.)
+    return CGCompleteDisplayConfiguration(config, kCGConfigureForSession) == kCGErrorSuccess;
 }
 
 @end
