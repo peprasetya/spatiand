@@ -279,7 +279,11 @@ enum MacScreens {
         // The glasses by what they are, not by number: changing to two eyes they come back as
         // another display, and the one they were is still listed for a moment.
         func isGlasses(_ id: CGDirectDisplayID) -> Bool { GlassesScreen.isGlasses(id) }
-        let others = ids.prefix(Int(count)).filter { $0 != glasses && $0 != made && !isGlasses($0) && CGDisplayMirrorsDisplay($0) != glasses }
+        // Nor is Spatiand's own screen, let go of for them (`setAside`) and listed for some seconds more, another
+        // one: taken for it, the new one was not the main screen, and the Mac's desktop stayed on the glasses.
+        // (By the numbers Spatiand gives its own, as `Curtain.screens`: SPVirtualDisplay.m.)
+        func isSpatiands(_ id: CGDirectDisplayID) -> Bool { CGDisplayVendorNumber(id) == 0xF0F0 && CGDisplayModelNumber(id) == 0x0F10 }
+        let others = ids.prefix(Int(count)).filter { $0 != glasses && $0 != made && !isGlasses($0) && !isSpatiands($0) && CGDisplayMirrorsDisplay($0) != glasses }
         if !others.isEmpty { print("screens: \(others.count) other screen(s) here; the virtual one is not made the main one") }
         guard others.isEmpty, let virtual = resolve(virtualToBe) else { return false }
         lock.lock(); let screen = Self.virtual; lock.unlock()
