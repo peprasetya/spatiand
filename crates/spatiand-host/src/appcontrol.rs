@@ -375,8 +375,12 @@ mod tests {
         assert_eq!(host.presentation.get(&who).map(|said| said.1), Some(Layer::Projection));
         assert!(host.app_controls.contains_key("viewer"), "it is told of the glasses and of its size still");
         drop(second);
-        event_loop.dispatch(Some(std::time::Duration::ZERO), &mut host).expect("a turn");
-        assert!(host.presentation.is_empty() && host.app_controls.is_empty());
+        // (A program that another test starts just now has a copy of that end, until it is what it is to be.)
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !(host.presentation.is_empty() && host.app_controls.is_empty()) {
+            assert!(std::time::Instant::now() < end, "its claims are kept");
+            event_loop.dispatch(Some(std::time::Duration::from_millis(5)), &mut host).expect("a turn");
+        }
     }
 
     /// A viewer that draws its own pointer has it over its second window as well: the room drew another beside it there.
