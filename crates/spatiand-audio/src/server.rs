@@ -1495,14 +1495,14 @@ mod tests {
         }
         // What is asked for while there is no PipeWire is not heard as there is one again.
         made.stop();
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        output_is(false, &cues);
         lock(&ears.0).clear();
         cues.play(&click);
         made.start();
-        join(&made);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(lock(&ears.0).iter().all(|sample| *sample == 0.0), "it comes late");
-        lock(&ears.0).clear();
+        hears_the_speaker(&made, &ears);
+        output_is(true, &cues);
+        made.join("spatiand.cues:output_MONO", "speaker:playback_FL");
+        assert_eq!(heard_before_a_new_one(&cues, &ears), 0, "it comes late");
         cues.play(&click);
         heard_of(&ears, 1).iter().for_each(is_whole);
     }
