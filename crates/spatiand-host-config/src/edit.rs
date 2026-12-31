@@ -10,8 +10,8 @@ use crate::Config;
 /// An entry being edited. Kept apart from the catalogue until Save, so Cancel means cancel.
 pub struct Editing {
     app: App,
-    /// Where it sits in the catalogue, or `None` for a new one.
-    index: Option<usize>,
+    /// The entry of the catalogue it was, or `None` for a new one.
+    was: Option<App>,
     args: String,
     env: String,
     workdir: String,
@@ -28,7 +28,7 @@ enum Target {
 }
 
 impl Editing {
-    pub fn new(app: App, index: Option<usize>) -> Editing {
+    pub fn new(app: App, was: Option<App>) -> Editing {
         Editing {
             args: join_args(&app.args),
             env: app
@@ -40,7 +40,7 @@ impl Editing {
             workdir: app.workdir.clone().unwrap_or_default(),
             icon: app.icon.clone().unwrap_or_default(),
             app,
-            index,
+            was,
             browsing: None,
             problem: None,
         }
@@ -66,12 +66,13 @@ impl Editing {
         if icons::resolve_program(&app.exec).is_none() {
             return Err(format!("There is no program at {}.", app.exec));
         }
+        let was = self.was.as_ref().and_then(|was| spatiand_host_catalog::place_of(&config.catalog, was));
         let clash = config
             .catalog
             .apps
             .iter()
             .enumerate()
-            .any(|(i, a)| a.id == app.id && Some(i) != self.index);
+            .any(|(i, a)| a.id == app.id && Some(i) != was);
         if clash || app.id == spatiand_host_catalog::SETTINGS_APP_ID {
             return Err(format!("Another application is already called {}.", app.id));
         }
@@ -150,7 +151,7 @@ pub fn show(config: &mut Config, ui: &mut egui::Ui) {
         return;
     }
 
-    ui.heading(if editing.index.is_some() {
+    ui.heading(if editing.was.is_some() {
         format!("Edit {}", editing.app.name)
     } else {
         "Add an application".into()
@@ -350,22 +351,24 @@ pub fn show(config: &mut Config, ui: &mut egui::Ui) {
     });
 
     match done {
-        Some(true) => match editing.finish(config) {
-            Ok(app) => {
-                let name = app.name.clone();
-                match editing.index {
-                    Some(i) if i < config.catalog.apps.len() => config.catalog.apps[i] = app,
-                    _ => config.catalog.apps.push(app),
+        Some(true) => {
+            config.read_again();
+            match editing.finish(config) {
+                Ok(app) => {
+                    config.change(format!("Saved {}. The headset's launcher updates in a moment.", app.name), |catalog| {
+                        match editing.was.as_ref().and_then(|was| spatiand_host_catalog::place_of(catalog, was)) {
+                            Some(at) => catalog.apps[at] = app,
+                            None => catalog.apps.push(app),
+                        }
+                    });
+                    config.textures.clear();
                 }
-                config.save_catalog();
-                config.status = format!("Saved {name}. The headset's launcher updates in a moment.");
-                config.textures.clear();
+                Err(problem) => {
+                    editing.problem = Some(problem);
+                    config.editing = Some(editing);
+                }
             }
-            Err(problem) => {
-                editing.problem = Some(problem);
-                config.editing = Some(editing);
-            }
-        },
+        }
         Some(false) => {}
         None => config.editing = Some(editing),
     }

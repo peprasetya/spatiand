@@ -118,14 +118,21 @@ impl Config {
         }
     }
 
-    fn save_catalog(&mut self) {
-        match spatiand_host_catalog::save_catalog(
-            &spatiand_host_catalog::catalog_path(),
-            &self.catalog,
-        ) {
-            Ok(()) => {
+    /// The list as its file has it now: this window may have been open for days.
+    fn read_again(&mut self) {
+        match spatiand_host_catalog::load_catalog(&spatiand_host_catalog::catalog_path()) {
+            Ok(catalog) => self.catalog = catalog,
+            Err(e) => self.trouble = Some(e),
+        }
+    }
+
+    /// Do this to the list, in its file, and say this of it.
+    fn change(&mut self, said: String, change: impl FnOnce(&mut Catalog)) {
+        match spatiand_host_catalog::change_catalog(&spatiand_host_catalog::catalog_path(), change) {
+            Ok(catalog) => {
+                self.catalog = catalog;
                 self.trouble = None;
-                self.status = "Saved. The headset's launcher updates in a moment.".into();
+                self.status = said;
             }
             Err(e) => self.status = format!("Could not save: {e}"),
         }
@@ -244,8 +251,10 @@ impl eframe::App for Config {
                         self.editing = None;
                         self.status.clear();
                         self.restart_armed = false;
-                        if page == Page::Running {
-                            self.refresh_running();
+                        match page {
+                            Page::Running => self.refresh_running(),
+                            Page::Apps | Page::Import => self.open_list(),
+                            _ => {}
                         }
                     }
                 }
@@ -291,6 +300,12 @@ impl Config {
         }
     }
 
+    /// As one of the pages with applications on it is opened: what is in the list and what is installed, now.
+    fn open_list(&mut self) {
+        self.read_again();
+        self.entries = None;
+    }
+
     fn apps_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.heading("Applications");
@@ -302,6 +317,7 @@ impl Config {
                 }
                 if ui.button("Add installed").clicked() {
                     self.page = Page::Import;
+                    self.open_list();
                 }
             });
         });
@@ -316,7 +332,7 @@ impl Config {
         let apps = self.catalog.apps.clone();
         let mut remove = None;
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            for (index, app) in apps.iter().enumerate() {
+            for app in &apps {
                 ui.group(|ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -356,10 +372,10 @@ impl Config {
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
                                 if ui.button("Remove").clicked() {
-                                    remove = Some(index);
+                                    remove = Some(app);
                                 }
                                 if ui.button("Edit").clicked() {
-                                    self.editing = Some(edit::Editing::new(app.clone(), Some(index)));
+                                    self.editing = Some(edit::Editing::new(app.clone(), Some(app.clone())));
                                 }
                                 if ui.button("Open").clicked() {
                                     self.open_on_headset(&app.id);
@@ -370,10 +386,12 @@ impl Config {
                 });
             }
         });
-        if let Some(index) = remove {
-            let gone = self.catalog.apps.remove(index);
-            self.save_catalog();
-            self.status = format!("Removed {}. Anything of it already open keeps running.", gone.name);
+        if let Some(gone) = remove {
+            self.change(format!("Removed {}. Anything of it already open keeps running.", gone.name), |catalog| {
+                if let Some(at) = spatiand_host_catalog::place_of(catalog, gone) {
+                    catalog.apps.remove(at);
+                }
+            });
         }
     }
 
@@ -533,11 +551,10 @@ impl Config {
             }
         });
         if let Some(mut app) = add {
-            app.id = import::unique_id(&app.id, &self.catalog);
-            let name = app.name.clone();
-            self.catalog.apps.push(app);
-            self.save_catalog();
-            self.status = format!("Added {name}.");
+            self.change(format!("Added {}.", app.name), |catalog| {
+                app.id = import::unique_id(&app.id, catalog);
+                catalog.apps.push(app);
+            });
         }
     }
 

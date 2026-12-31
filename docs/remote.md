@@ -489,7 +489,9 @@ any other application, so it arrives in the headset as an ordinary window:
 
 It writes `apps.toml` and `host.toml` atomically; the host is told by the system when either has
 changed (`kept.rs`; it looked once a second until 2026-12-25), re-serves the catalogue to a
-connected headset, and restarts streams when the bandwidth changes.
+connected headset, and restarts streams when the bandwidth changes. Each change is made to the list
+as the file has it at that moment, so it may be edited by hand while the window is open; and a file
+that does not parse is kept beside the new one, as `apps.toml.unread` (both since 2026-12-31).
 
 **Icons** are found by `spatiand-host-catalog::icons`, in order: the one chosen in the settings
 app (a path or a theme name — this is what makes them replaceable), the application's desktop

@@ -72,14 +72,40 @@ pub fn load_catalog(path: &Path) -> Result<Catalog, String> {
 }
 
 /// Write the catalogue. Atomically — written beside and renamed over — because the host reads
-/// this file whenever it changes, and must never read half of one.
+/// this file whenever it changes, and must never read half of one. One there that does not parse
+/// is not written over: it is moved aside ([`unread`]).
 pub fn save_catalog(path: &Path, catalog: &Catalog) -> std::io::Result<()> {
     let mut clean = catalog.clone();
     for app in &mut clean.apps {
         app.icon_png = None;
     }
     clean.apps.retain(|a| a.id != SETTINGS_APP_ID);
-    write_atomically(path, &to_toml(&clean)?)
+    let text = to_toml(&clean)?;
+    keep_unread::<Catalog>(path)?;
+    write_atomically(path, &text)
+}
+
+/// Do this to the catalogue **as its file has it now**, write it back, and give what it holds then.
+///
+/// Not to a copy read a while ago: the settings app is a window like any other, open for days, and
+/// may be open twice; and the file may be edited by hand. What was changed meanwhile stays.
+pub fn change_catalog(path: &Path, change: impl FnOnce(&mut Catalog)) -> Result<Catalog, String> {
+    let mut catalog = match load_catalog(path) {
+        Ok(catalog) => catalog,
+        // It is there and may be read, only makes no sense: `save_catalog` keeps it.
+        Err(_) if std::fs::read_to_string(path).is_ok() => Catalog::default(),
+        Err(e) => return Err(e),
+    };
+    change(&mut catalog);
+    save_catalog(path, &catalog).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(catalog)
+}
+
+/// Where this entry is in the catalogue now: the one that is the same in everything, or else the one
+/// of its id.
+pub fn place_of(catalog: &Catalog, entry: &App) -> Option<usize> {
+    let place = |is: &dyn Fn(&App) -> bool| catalog.apps.iter().position(is);
+    place(&|a| a == entry).or_else(|| place(&|a| a.id == entry.id))
 }
 
 /// How the host uses the network. Every field falls back to its default on its own, so a file
@@ -133,8 +159,11 @@ pub fn load_settings(path: &Path) -> Result<Settings, String> {
     }
 }
 
+/// As [`save_catalog`] writes the catalogue.
 pub fn save_settings(path: &Path, settings: &Settings) -> std::io::Result<()> {
-    write_atomically(path, &to_toml(settings)?)
+    let text = to_toml(settings)?;
+    keep_unread::<Settings>(path)?;
+    write_atomically(path, &text)
 }
 
 /// The settings app's own entry, pointing at the program beside the host's.
@@ -153,6 +182,27 @@ pub fn settings_app(host_program: &Path) -> Option<App> {
 fn to_toml<T: Serialize>(value: &T) -> std::io::Result<String> {
     toml::to_string_pretty(value)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Where a file that does not parse is kept when another takes its place: beside it, under the first
+/// of these names that is free.
+fn unread(path: &Path) -> PathBuf {
+    let named = |n: u32| path.with_extension(if n == 1 { "toml.unread".to_string() } else { format!("toml.unread-{n}") });
+    (1..).map(named).find(|p| std::fs::symlink_metadata(p).is_err()).expect("some number is free")
+}
+
+/// Move the file that is there aside if it does not parse: somebody wrote it by hand, and one letter
+/// in it may be wrong.
+fn keep_unread<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<()> {
+    let is_nothing = |text: &[u8]| std::str::from_utf8(text).map_or(true, |text| toml::from_str::<T>(text).is_err());
+    match std::fs::read(path) {
+        Ok(text) if is_nothing(&text) => {
+            let kept = unread(path);
+            log::warn!("{} does not parse, and is kept as {}", path.display(), kept.display());
+            std::fs::rename(path, kept)
+        }
+        _ => Ok(()),
+    }
 }
 
 fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
@@ -209,6 +259,54 @@ mod tests {
         assert!(load_catalog(&dir.join("nope.toml")).unwrap().apps.is_empty());
         std::fs::write(dir.join("bad.toml"), "[[app]\nid=").unwrap();
         assert!(load_catalog(&dir.join("bad.toml")).is_err());
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_kept_when_another_is_written_in_its_place() {
+        let dir = temp("kept");
+        let path = dir.join("apps.toml");
+        let kept = |dir: &Path| {
+            let mut kept: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path() != path)
+                .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                .collect();
+            kept.sort();
+            kept
+        };
+        for text in ["[[app]]\nid = \"a\"\nname = \"A\n", "[[app]]\nid = \"b\n"] {
+            std::fs::write(&path, text).unwrap();
+            save_catalog(&path, &Catalog { apps: vec![App::new("c", "C", "c")] }).unwrap();
+            assert_eq!(load_catalog(&path).unwrap().apps.len(), 1);
+        }
+        assert_eq!(kept(&dir), ["[[app]]\nid = \"a\"\nname = \"A\n", "[[app]]\nid = \"b\n"]);
+        save_catalog(&path, &Catalog::default()).unwrap();
+        assert_eq!(kept(&dir).len(), 2, "one that does parse is only replaced");
+    }
+
+    #[test]
+    fn a_change_is_made_to_what_the_file_has_now() {
+        let dir = temp("change");
+        let path = dir.join("apps.toml");
+        let app = |id: &str| App::new(id, id, id);
+        change_catalog(&path, |c| c.apps.push(app("a"))).unwrap();
+        // Somebody else, meanwhile.
+        change_catalog(&path, |c| c.apps.push(app("b"))).unwrap();
+        let a = app("a");
+        let now = change_catalog(&path, |c| {
+            let at = place_of(c, &a).unwrap();
+            c.apps[at].name = "Another name".into();
+        })
+        .unwrap();
+        assert_eq!(now.apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Another name", "b"]);
+        assert_eq!(load_catalog(&path).unwrap(), now);
+        assert_eq!(place_of(&now, &a), Some(0), "by its id");
+        assert_eq!(place_of(&now, &app("c")), None);
+        // A file that may not be read is not one that makes no sense.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(change_catalog(&path, |c| c.apps.clear()).is_err());
     }
 
     #[test]
