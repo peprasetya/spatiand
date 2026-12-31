@@ -254,8 +254,9 @@ mod tests {
         let readable = |awaited: &Awaited| {
             use std::os::fd::AsRawFd;
             let mut fd = libc::pollfd { fd: awaited.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: one descriptor is asked about, for no time.
-            unsafe { libc::poll(&mut fd, 1, 0) == 1 }
+            // (Soon, and not at once: another test may be passing on what it has just read for both, of the one instance.)
+            // SAFETY: one descriptor is asked about.
+            unsafe { libc::poll(&mut fd, 1, 10_000) == 1 }
         };
         let place = crate::bus::played::Place::new("nodes");
         let (folder, node) = (place.0.join("dri"), place.0.join("dri/renderD128"));
