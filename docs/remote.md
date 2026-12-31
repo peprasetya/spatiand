@@ -2431,3 +2431,19 @@ it, for as long as it stayed. (One that answers nothing is let go after 15 s.) N
 
 A long message (a pasted picture) and the pictures of the windows are written by the same task, so these wait while it is
 written, as before; now those that do not fit are left out and a whole one follows, where all came at once afterwards.
+
+## The computer stays awake while a device uses it -- 2027-01-01
+
+Nobody touches a host's own keyboard while its windows are used from the glasses, so its desktop put it to sleep under
+them. From the moment a session is let in until it has gone, whoever looks after an idle computer there is asked not to
+(`crates/spatiand-host/src/awake.rs`), as the Mac's host asks its own system (`MacHost.stayAwake`):
+
+| asked | for | what stays as it was |
+|---|---|---|
+| GNOME's session manager | "suspend"; "idle" where it is older than 50 and systemd is 257 or newer | the screen goes dark and locks ("idle": it stays lit); one's own Suspend, the lid, the button |
+| `org.freedesktop.PowerManagement` (KDE, XFCE) | its `Inhibit` | the same, all of it |
+| logind, where KDE is not | a lock for "idle", which its `IdleAction` waits for | the same |
+
+Never a lock for "sleep": that is somebody's own Suspend refused. Each forgets what was asked as the connection ends that
+asked it, so nothing is left behind by a host that ends in any way. What GNOME's login screen does by itself no program of
+yours is asked about: [install-host.md](install-host.md), "Sleep".
