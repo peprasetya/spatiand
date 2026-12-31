@@ -36,6 +36,7 @@ mod displays;
 mod ended;
 mod encode;
 mod folders;
+mod gpu;
 mod input;
 mod links;
 mod menus;
@@ -72,12 +73,9 @@ mod notifications;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use smithay::backend::allocator::gbm::GbmDevice;
-use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::Display;
-use smithay::utils::DeviceFd;
 
 use compose::Composer;
 use encode::{Coded, Encoder};
@@ -1477,6 +1475,7 @@ fn run_host(
                 let shares = budget::shares(ceiling, &sized, host.session_focus);
                 sized.iter().map(|(id, _)| id.0).zip(shares).collect()
             };
+            let mut reset = false;
             for (id, window, size, commits) in work {
                 if size.0 == 0 || size.1 == 0 {
                     continue;
@@ -1609,6 +1608,12 @@ fn run_host(
                             }
                         }
                     }
+                    // Of the GPU's reset is asked before the encoder has the picture (`gpu`).
+                    Err(_) if gpu::was_reset(renderer) => {
+                        encoder_failed.insert(id, (now, size));
+                        reset = true;
+                        break;
+                    }
                     Err(e) => {
                         log::error!("window {id}: {e}");
                         // It was let in as it started: whoever was logged in at the computer's own
@@ -1622,6 +1627,17 @@ fn run_host(
                         encoder_failed.insert(id, (now, size));
                         due.at(started + now + ENCODER_RETRY);
                     }
+                }
+            }
+            if reset {
+                gpu::let_go(streams.drain().map(|(_, stream)| stream));
+                match gpu::renderer(&node) {
+                    Ok(another) => {
+                        log::warn!("the GPU was reset: every window's picture begins anew");
+                        *renderer = another;
+                        encoder_failed.clear();
+                    }
+                    Err(why) => log::error!("the GPU was reset, and cannot be used yet: {why}"),
                 }
             }
         }
@@ -1839,22 +1855,7 @@ fn shown_in_the_glasses(now: &Result<String, String>, running: &Option<Result<St
 /// words for the person whose machine it is. An NVIDIA card on its own driver draws and has no VA-API
 /// encoder; a server may have no GPU at all.
 fn open_renderer(node: &str) -> Result<Pictures, String> {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(node)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::PermissionDenied => format!("this account may not use its GPU ({node}: {e})"),
-            _ => format!("no GPU to draw with ({node}: {e})"),
-        })?;
-    let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(file)))
-        .map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
-    let egl_display =
-        unsafe { EGLDisplay::new(gbm) }.map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
-    let egl_context =
-        EGLContext::new(&egl_display).map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
-    let renderer = unsafe { GlesRenderer::new(egl_context) }
-        .map_err(|e| format!("{node} could not be used to draw with ({e})"))?;
+    let renderer = gpu::renderer(node)?;
     // Asked before the encoder asks it, or its answer would be put down to the driver.
     spatiand_ffmpeg::usable()?;
     // Opened once here, at an ordinary size, tried and let go: a window's own is opened when it has a
@@ -2621,6 +2622,9 @@ fn encode_window(
     fps: u32,
     kbit: u32,
 ) -> Result<Vec<Coded>, String> {
+    // Asked before an encoder may be let go of, and before one has what was drawn: see `gpu`.
+    let reset = |renderer: &mut GlesRenderer| if gpu::was_reset(renderer) { Err("the GPU was reset".to_string()) } else { Ok(()) };
+    reset(renderer)?;
     // An encoder is fixed to one picture size, so a resized window gets a new one rather than a
     // stretched stream. It also owns the buffer everything is drawn into.
     let stale = streams.get(&id).is_some_and(|s| {
@@ -2664,6 +2668,7 @@ fn encode_window(
     let stream = streams.get_mut(&id).expect("just made one");
     let drawing = Instant::now();
     composer.compose_into(renderer, window, menus, stream.encoder.canvas(), size)?;
+    reset(renderer)?;
     compose_ms.push(drawing.elapsed().as_secs_f32() * 1000.0);
     let key = std::mem::take(&mut stream.wants_keyframe);
     stream

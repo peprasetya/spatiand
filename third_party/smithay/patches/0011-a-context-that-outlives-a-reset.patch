@@ -1,0 +1,46 @@
+--- a/src/backend/egl/context.rs
++++ b/src/backend/egl/context.rs
+@@ -120,6 +120,18 @@ impl EGLContext {
+         Self::new_internal(display, None, None, None)
+     }
+ 
++    /// Creates a new configless `EGLContext` that outlives a reset of the GPU: nothing it is asked to draw comes of
++    /// anything from then on, and `glGetGraphicsResetStatus` says so. Without it Mesa's drivers end the program as it
++    /// next draws. Where the display has no `EGL_EXT_create_context_robustness` it is one as [`EGLContext::new`]'s.
++    pub fn new_that_outlives_a_reset(display: &EGLDisplay) -> Result<EGLContext, Error> {
++        let known = display.extensions().iter().any(|x| x == "EGL_EXT_create_context_robustness");
++        let tells = [
++            ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32,
++            ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32,
++        ];
++        Self::new_with_attributes(display, None, None, None, if known { &tells } else { &[] })
++    }
++
+     /// Creates a new configless `EGLContext` with the specified priority from a given `EGLDisplay`
+     ///
+     /// Note: The priority is a hint that might be ignored by the underlying platform.
+@@ -200,6 +212,16 @@ impl EGLContext {
+         shared: Option<&EGLContext>,
+         config: Option<(GlAttributes, PixelFormatRequirements)>,
+         priority: Option<ContextPriority>,
++    ) -> Result<EGLContext, Error> {
++        Self::new_with_attributes(display, shared, config, priority, &[])
++    }
++
++    fn new_with_attributes(
++        display: &EGLDisplay,
++        shared: Option<&EGLContext>,
++        config: Option<(GlAttributes, PixelFormatRequirements)>,
++        priority: Option<ContextPriority>,
++        more: &[i32],
+     ) -> Result<EGLContext, Error> {
+         let span = info_span!(parent: &display.span, "egl_context", ptr = tracing::field::Empty, shared = tracing::field::Empty);
+         let _guard = span.enter();
+@@ -287,6 +309,7 @@ impl EGLContext {
+             }
+         }
+ 
++        context_attributes.extend(more);
+         context_attributes.push(ffi::egl::NONE as i32);
+ 
+         trace!("Creating EGL context...");

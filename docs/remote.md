@@ -1597,6 +1597,13 @@ before it got that far and no longer do: no keyboard layouts (xkbcommon then cra
 a keyboard: none is made) and no `XDG_RUNTIME_DIR` (the host makes `/tmp/spatiand-host-<uid>`,
 this account's alone, and `--pair` finds the running host there).
 
+**A reset of the GPU is lived through** (since 2026-12-31, `gpu.rs`): the system resets a GPU that
+hangs, whoever's work it hung on, and Mesa ends a program that draws after one unless its context asked
+to be told. The host's asks, and after each picture the host does; then it has another renderer and
+other encoders, and the windows' pictures begin anew. An application that draws with the GPU and asks no
+such thing is ended by the same reset. A reset in the millisecond or two between a picture's drawing and
+its encoding still ends the host: an encoder cannot ask, and would have to be in a process of its own.
+
 **[verified]** on deepmagpie, with the package built from this tree against FFmpeg 9.1:
 
 - In bare containers of Ubuntu 22.04 and 24.04, Debian 13, Fedora 43 and Arch, as a made-up user:
