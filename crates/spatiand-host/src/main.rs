@@ -697,6 +697,9 @@ fn run_host(
         );
         roster
     };
+    // That list as it was last told, and who was paired here, which it may not have yet.
+    let (mut last_list, mut list_again) = (None, false);
+    let mut just_paired = pair::JustPaired::default();
     // Whether the session that is here has been let in.
     let mut admitted = false;
     // A stranger that came through an open pairing gate, if one is waiting: which connection
@@ -896,6 +899,7 @@ fn run_host(
                                 Verdict::Paired(who) => {
                                     log::info!("session {} proved the code; pairing with it", who.short());
                                     admit_pairing(&mut paired, &mut disk, &gate, &who);
+                                    just_paired.paired(who);
                                     these_are_trusted(&paired, &gate, Some(net), minder.as_ref());
                                     if let Some(control) = &control {
                                         control.tell(p.client, &format!("paired {}", who.short()));
@@ -945,7 +949,10 @@ fn run_host(
             }
         }
 
-        if let Some(entries) = roster.try_iter().last() {
+        let list = roster.try_iter().last().or_else(|| if std::mem::take(&mut list_again) { last_list.take() } else { None });
+        if let Some(list) = list {
+            last_list = Some(list.clone());
+            let entries = just_paired.on(list);
             let me = this_host.to_string();
             let i_am_gone = entries.iter().any(|e| e.fp == me && e.removed());
             let mut changed = false;
@@ -1004,6 +1011,12 @@ fn run_host(
                     // An encoder's bitrate is fixed when it is made, so new settings mean new
                     // encoders. Each starts on a keyframe and tells the session what it is.
                     streams.clear();
+                }
+                disk::Found::Listed(who, at) => {
+                    just_paired.listed(who, at);
+                    // What it said while that was not known may count after all.
+                    list_again = true;
+                    due.now();
                 }
                 disk::Found::Say(session, what) => {
                     if let Some(net) = net.as_ref().filter(|_| here.is_some() && session == here_session) {

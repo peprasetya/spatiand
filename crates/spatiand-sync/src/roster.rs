@@ -314,10 +314,11 @@ impl Roster {
         self.write(&seed, entry);
     }
 
-    /// Paired, by the owner, now: a member again even if it was removed.
-    pub fn pair(&self, fp: &str, name: &str, address: &str) {
+    /// Paired, by the owner, now: a member again even if it was removed. When that was, as the list has it (`added_ms`),
+    /// or `None` where it could not be put there.
+    pub fn pair(&self, fp: &str, name: &str, address: &str) -> Option<u64> {
         let fp = fp.trim().to_lowercase();
-        let Some(seed) = self.settle() else { return };
+        let seed = self.settle()?;
         let mut entry = std::fs::read(self.entry_path(&fp))
             .ok()
             .and_then(|b| serde_json::from_slice::<Entry>(&b).ok())
@@ -333,7 +334,10 @@ impl Roster {
         if !address.is_empty() {
             entry.address = address.to_string();
         }
+        let added_ms = entry.added_ms;
         self.write(&seed, entry);
+        let kept = std::fs::read(self.entry_path(&fp)).ok().and_then(|b| serde_json::from_slice::<Entry>(&b).ok());
+        kept.filter(|e| e.added_ms == added_ms).map(|e| e.added_ms)
     }
 
     /// The one member that `which` means. People know their devices by name: its whole name, then

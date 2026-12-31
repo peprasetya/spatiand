@@ -46,6 +46,8 @@ pub enum Found {
     Paired(Paired),
     Catalog(Catalog),
     Settings(Settings),
+    /// Who has just been paired is on the list of the owner's devices from this time on, or could not be put there.
+    Listed(Fingerprint, Option<u64>),
     /// This is for the session of this number, if it is here yet.
     Say(u64, ConfigSync),
 }
@@ -213,7 +215,8 @@ impl Thread {
             }
             Ask::Trusts(paired, new) => {
                 if let Some(new) = new {
-                    spatiand_sync::roster::Roster::open_default().pair(&new.to_string(), "", "");
+                    let at = spatiand_sync::roster::Roster::open_default().pair(&new.to_string(), "", "");
+                    self.says(Found::Listed(new, at));
                 }
                 self.writes += 1;
                 match paired.save(&self.own.paired) {

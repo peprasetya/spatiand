@@ -26,10 +26,11 @@
 //! host is never left standing open. Two minutes is long enough to put a headset on; three
 //! wrong codes close it early (`spatiand_stream::pairing::ATTEMPTS`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use spatiand_stream::Fingerprint;
+use spatiand_sync::roster::Entry;
 
 /// How long `--pair` waits for a session to appear.
 pub const PAIRING_WINDOW: std::time::Duration = spatiand_stream::pairing::WINDOW;
@@ -132,9 +133,72 @@ impl Paired {
     }
 }
 
+/// **Who was paired here, and since when the list of the owner's devices has it**, or not yet: `disk` puts it there
+/// after, and the list is read by a thread of its own. One read before that says of a device that was removed, and has
+/// just been paired again, that it is removed: it was taken off again here, and hung up on.
+#[derive(Default)]
+pub struct JustPaired(HashMap<Fingerprint, Option<u64>>);
+
+impl JustPaired {
+    /// It is let in now, and will be on the list.
+    pub fn paired(&mut self, who: Fingerprint) {
+        self.0.insert(who, None);
+    }
+
+    /// It is on the list, from then on; or it could not be put there, and what the list says of it holds.
+    pub fn listed(&mut self, who: Fingerprint, at: Option<u64>) {
+        match at {
+            Some(_) => self.0.insert(who, at),
+            None => self.0.remove(&who),
+        };
+    }
+
+    /// The list, as it is with those on it: a removal does not count against a later pairing, as in the list itself.
+    pub fn on(&self, mut list: Vec<Entry>) -> Vec<Entry> {
+        for entry in list.iter_mut().filter(|entry| entry.removed()) {
+            let paired = entry.fp.parse().ok().and_then(|who: Fingerprint| self.0.get(&who));
+            if paired.is_some_and(|at| at.is_none_or(|at| at > entry.removed_ms)) {
+                entry.removed_ms = 0;
+            }
+        }
+        list
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_read_before_a_pairing_does_not_take_it_back() {
+        let dir = std::env::temp_dir().join(format!("spatiand-just-paired-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let roster = spatiand_sync::roster::Roster::open(&dir.join("apps"), &dir.join("local"));
+        let (who, other) = (fingerprint(0xab), fingerprint(0x01));
+        let off = |list: Vec<Entry>, who: Fingerprint| list.iter().any(|e| e.fp == who.to_string() && e.removed());
+        for (who, name) in [(who, "phone"), (other, "deck")] {
+            roster.note(&who.to_string(), name, "", true);
+            roster.remove(name).unwrap();
+        }
+        let before = roster.all();
+        let mut just = JustPaired::default();
+        assert!(off(just.on(before.clone()), who));
+        // Paired again: the disk has not got to it yet; and it has, and the older list comes only then.
+        just.paired(who);
+        assert!(!off(just.on(before.clone()), who), "taken off again by the list from before");
+        just.listed(who, roster.pair(&who.to_string(), "", ""));
+        assert!(!off(just.on(before.clone()), who), "taken off again by the list from before");
+        assert!(!off(roster.all(), who));
+        assert!(off(just.on(before.clone()), other), "of another that list still holds");
+        // Removed again after that it is, by the list as it is then.
+        roster.remove("phone").unwrap();
+        assert!(off(just.on(roster.all()), who));
+        // One that could not be put on the list is what the list says.
+        just.paired(other);
+        just.listed(other, None);
+        assert!(off(just.on(before), other));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn fingerprint(byte: u8) -> Fingerprint {
         Fingerprint([byte; 32])
