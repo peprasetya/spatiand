@@ -1,10 +1,12 @@
 //! Spatiand's applications' settings, for this Mac as a host: the same logic as every other
 //! end's (`spatiand-sync`), reached from the Mac app's Swift host by two calls with JSON.
 
+use std::collections::BTreeMap;
 use std::ffi::{c_char, CStr, CString};
 use std::sync::{Arc, Mutex};
 
-use spatiand_stream::ConfigSync;
+use spatiand_stream::{ConfigSync, Fingerprint};
+use spatiand_sync::roster::Roster;
 use spatiand_sync::Sync;
 
 /// The settings, opened the first time they are wanted: one for the Mac app's two links (the calls
@@ -28,6 +30,32 @@ pub const FROM_A_SESSION: u32 = 2;
 /// The account of the app's link `link`: numbered apart from the side links', which count from 1.
 fn app_link(link: u32) -> u64 {
     (1 << 63) | u64::from(link)
+}
+
+/// Whose the other end of each of the app's links is, by its number.
+static OTHER_ENDS: Mutex<BTreeMap<u32, Fingerprint>> = Mutex::new(BTreeMap::new());
+
+/// The app's link `link` is with `who` from now on: said by whoever connects it, before the app hears that it is up.
+pub(crate) fn link_is_with(link: u32, who: Fingerprint) {
+    OTHER_ENDS.lock().unwrap().insert(link, who);
+}
+
+/// **Nothing is said on a link to a machine that is off the owner's list, nor taken from it**: the list on the disk is
+/// asked, as the side links and the room ask it. A removal is written there with its new key, and the app says what has
+/// changed in that folder as soon as it has -- before this Mac has hung up on the one removed, which was told the key.
+fn is_removed(link: u32, shared: &std::path::Path) -> bool {
+    let other = OTHER_ENDS.lock().unwrap().get(&link).copied();
+    other.is_some_and(|who| Roster::is_removed(shared, &who.to_string()))
+}
+
+/// What `of` says on the app's link `link`, or nothing to a machine that is off the list. (Asked after too: a new key is
+/// written after the removal it is for.)
+fn unless_removed(link: u32, sync: &mut Sync, of: impl FnOnce(&mut Sync) -> Vec<ConfigSync>) -> Vec<ConfigSync> {
+    if is_removed(link, sync.folder()) {
+        return Vec::new();
+    }
+    let said = of(sync);
+    if is_removed(link, sync.folder()) { Vec::new() } else { said }
 }
 
 fn reply(messages: Vec<ConfigSync>) -> *mut c_char {
@@ -138,16 +166,14 @@ pub unsafe extern "C" fn sp_settings_said_on(link: u32, json: *const c_char) -> 
         log::warn!("settings: a message from the other end could not be read");
         return reply(Vec::new());
     };
-    let replies = shared().lock().unwrap().handle_on(app_link(link), message);
-    reply(replies)
+    reply(unless_removed(link, &mut shared().lock().unwrap(), |sync| sync.handle_on(app_link(link), message)))
 }
 
 /// The app's link `link` has opened and this end speaks first -- this Mac connected to a host: the
 /// manifest, whatever was said before. An array of one `ConfigSync`, to be freed with `sp_settings_free`.
 #[no_mangle]
 pub extern "C" fn sp_settings_hello_on(link: u32) -> *mut c_char {
-    let hello = shared().lock().unwrap().hello_on(app_link(link));
-    reply(vec![hello])
+    reply(unless_removed(link, &mut shared().lock().unwrap(), |sync| vec![sync.hello_on(app_link(link))]))
 }
 
 /// The app's link `link` has opened and the other end speaks first -- a session that keeps the
@@ -168,8 +194,7 @@ pub extern "C" fn sp_settings_unlinked(link: u32) {
 /// that -- to be freed with `sp_settings_free`.
 #[no_mangle]
 pub extern "C" fn sp_settings_changed_on(link: u32) -> *mut c_char {
-    let changed = shared().lock().unwrap().changed_on(app_link(link));
-    reply(changed.into_iter().collect())
+    reply(unless_removed(link, &mut shared().lock().unwrap(), |sync| sync.changed_on(app_link(link)).into_iter().collect()))
 }
 
 /// # Safety
@@ -199,5 +224,30 @@ mod tests {
         let deleted = r#"{"File":{"path":"a/b.json","modified_ms":5,"bytes":null}}"#;
         assert!(matches!(said(deleted), Some(ConfigSync::File { bytes: None, .. })));
         assert!(matches!(said(r#"{"Want":{"paths":["x"]}}"#), Some(ConfigSync::Want { .. })));
+    }
+
+    /// **A machine that was just removed is told nothing more on the app's links**, the list's new key least of all, and
+    /// what it says is not taken; the other link goes on.
+    #[test]
+    fn a_machine_that_is_removed_is_told_nothing_more() {
+        let root = std::env::temp_dir().join(format!("spatiand-mac-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (apps, local) = (root.join("apps"), root.join("local"));
+        let new = || spatiand_stream::Identity::new().unwrap().fingerprint();
+        let (phone, host) = (new(), new());
+        let roster = Roster::open(&apps, &local);
+        roster.note(&phone.to_string(), "lost phone", "", true);
+        roster.note(&host.to_string(), "host", "somewhere", true);
+        link_is_with(FROM_A_SESSION, phone);
+        link_is_with(TO_A_HOST, host);
+        let mut sync = Sync::open(apps.clone(), local);
+        let mut hello = |link| unless_removed(link, &mut sync, |sync| vec![sync.hello_on(app_link(link))]).len();
+        assert_eq!((hello(FROM_A_SESSION), hello(TO_A_HOST)), (1, 1));
+        roster.remove("lost phone").unwrap();
+        assert_eq!((hello(FROM_A_SESSION), hello(TO_A_HOST)), (0, 1), "it was told what is here");
+        let from_it = ConfigSync::File { path: "from-it.json".into(), modified_ms: 5, bytes: Some(b"{}".to_vec()) };
+        unless_removed(FROM_A_SESSION, &mut sync, |sync| sync.handle_on(app_link(FROM_A_SESSION), from_it));
+        assert!(!apps.join("from-it.json").exists(), "what it says was taken");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

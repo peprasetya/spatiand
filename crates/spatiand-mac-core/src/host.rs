@@ -399,6 +399,7 @@ async fn serve(
         serial += 1;
         links.joined(serial);
         *seat.lock().unwrap() = Some(connection.clone());
+        crate::settings::link_is_with(crate::settings::FROM_A_SESSION, who);
         callbacks.say(&json!({ "attached": { "who": who.to_string() } }));
         // **A stranger through the open pairing gate waits beside the session**, and takes it over
         // only once it has proved the code: any connection made while pairing was open used to

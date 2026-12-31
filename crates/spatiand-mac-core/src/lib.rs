@@ -174,6 +174,7 @@ async fn run_session(
         },
     )
     .await?;
+    settings::link_is_with(settings::TO_A_HOST, host);
     callbacks.core("connected", json!(address));
 
     // Whatever the app says goes out in the order it was said.

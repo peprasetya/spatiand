@@ -861,13 +861,14 @@ fn run_host(
                     FromSession::Said { session, message }
                         if admitted && here.is_some() && session == here_session =>
                     {
+                        let Some(who) = here else { continue };
                         // The card this machine's notification is on was pressed there: its
                         // default action, where this host is the one that was told of it.
                         if matches!(message, spatiand_stream::ClientMessage::NoticePress {}) {
                             notifications::pressed();
                             continue;
                         }
-                        said(&mut host, &disk, here_session, &library.served, message, &mut streams, &mut pads, &mut pacer);
+                        said(&mut host, &disk, (here_session, who), &library.served, message, &mut streams, &mut pads, &mut pacer);
                     }
                     // **The one waiting to pair.** Only its pairing is listened to, and it is
                     // answered by its number, so that no answer can reach the session. What
@@ -2262,11 +2263,11 @@ fn arrival_ms() -> u32 {
         .unwrap_or(0)
 }
 
-/// Act on one thing the session said.
+/// Act on one thing the session said: its number, and whose it is.
 fn said(
     host: &mut state::Host,
     disk: &disk::Disk,
-    session: u64,
+    session: (u64, Fingerprint),
     catalog: &Catalog,
     message: spatiand_stream::ClientMessage,
     streams: &mut HashMap<u32, Stream>,
