@@ -80,8 +80,8 @@ final class MacAudio: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, CMSampleBufferIsValid(sample), let data = Self.pcm16(sample) else { return }
-        // Silence is not sent; a window that makes no noise costs nothing.
-        if data.allSatisfy({ $0 == 0 }) { return }
+        // Its silences too: which of them are sent is the core's to say (`HostCore::audio`). A window that makes no
+        // noise costs nothing.
         onSound?(data)
     }
 

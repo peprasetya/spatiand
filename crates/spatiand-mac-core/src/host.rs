@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
+use spatiand_audio::cushion::Silences;
 use spatiand_stream::transport::{Arrivals, Trust, CLOSE_TAKEN_OVER};
 use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
 use spatiand_stream::pairing::{Verdict, Window};
@@ -90,6 +91,7 @@ pub struct HostCore {
     /// The next frame number of each window, kept across a restarted encoder: a session drops
     /// any frame numbered at or below the last it showed.
     frames: Mutex<HashMap<u16, u32>>,
+    silences: Mutex<HashMap<String, Silences>>,
     /// SpatiPal's session and the side links, as a Linux host keeps them (`spatipal_host`).
     minder: Option<spatipal_host::Minder>,
     /// Who is told what happens, as `serve` tells it: hushed as the host is stopped.
@@ -292,7 +294,7 @@ impl HostCore {
             gate.clone(),
             window.clone(),
         ));
-        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), minder, callbacks, links, seat })
+        Ok(HostCore { runtime, out, gate, identity, paired, paired_path, window, frames: Mutex::new(HashMap::new()), silences: Mutex::default(), minder, callbacks, links, seat })
     }
 
     fn say(&self, message: HostMessage) {
@@ -304,7 +306,16 @@ impl HostCore {
         let _ = self.out.send(ToSession::Video { window, frame, keyframe, captured_us, bytes });
     }
 
-    fn audio(&self, app: String, channels: u16, pcm: Vec<u8>) {
+    /// The pauses within a sound go with it, and a silence that lasts does not ([`Silences`]), as from the Linux host.
+    fn audio(&self, app: String, channels: u16, mut pcm: Vec<u8>) {
+        let frame = spatiand_stream::audio::frame_bytes(channels.max(1));
+        let before = {
+            let mut silences = self.silences.lock().unwrap();
+            let of = silences.entry(app.clone()).or_insert_with(|| Silences::new(spatiand_stream::audio::RATE as usize));
+            of.sends(pcm.len() / frame, spatiand_stream::audio::is_silent(&pcm))
+        };
+        let Some(before) = before else { return };
+        pcm.splice(..0, std::iter::repeat_n(0, before * frame));
         let _ = self.out.send(ToSession::Audio { app, channels, pcm });
     }
 

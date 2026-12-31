@@ -14,13 +14,15 @@
 //! handed anything and costs nothing. Until 2026-12-24 it was a `pw-record` for each application, read
 //! through a pipe.
 //!
-//! Silence is dropped here, so an app that is not playing costs nothing on the link.
+//! Silence that lasts is dropped here, so an app that is not playing costs nothing on the link; the pauses
+//! within a sound are sent with it ([`Silences`]).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use spatiand_audio::cushion::Silences;
 use spatiand_pipewire::{position, Client, Pieces, State, Wish};
 use spatiand_stream::audio::{channels_for, positions, RATE};
 use spatiand_stream::App;
@@ -110,9 +112,12 @@ impl Sounds {
             ("node.latency", "480/48000"),
         ];
         let (out, attached, id) = (self.out.clone(), self.attached.clone(), app.id.clone());
+        let mut silences = Silences::new(RATE as usize);
         let takes = move |sound: &[i16]| {
-            if attached.load(Ordering::Relaxed) && sound.iter().any(|sample| *sample != 0) {
-                let pcm = sound.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+            let before = silences.sends(PIECE, sound.iter().all(|sample| *sample == 0));
+            if let (true, Some(before)) = (attached.load(Ordering::Relaxed), before) {
+                let silence = std::iter::repeat_n(0, before * usize::from(channels) * 2);
+                let pcm = silence.chain(sound.iter().flat_map(|sample| sample.to_le_bytes())).collect();
                 // Nobody takes it any more as the host ends.
                 let _ = out.send(ToSession::Audio { app: id.clone(), channels, pcm });
             }
@@ -217,6 +222,32 @@ mod tests {
         let _click = plays(&client, "says-something", 1.0 / 32768.0);
         made.join("says-something:output_MONO", "spatiand-host.quiet:playback_FR");
         sent(&mut session, "quiet", 2, 2 * PIECE);
+    }
+
+    #[test]
+    fn a_pause_in_a_sound_is_sent_with_it() {
+        let Some(made) = PipeWire::made_up() else { return };
+        let client = Arc::new(Client::start(made.options()).expect("a thread"));
+        let (out, mut session) = tokio::sync::mpsc::unbounded_channel();
+        let mut sounds = Sounds::new(out, Some(client.clone()));
+        sounds.set_attached(true);
+        sounds.prepare(&App::new("beeps", "Beeps", "/bin/true"));
+        // A tenth of a second of sound and as much of none, by turns.
+        const TENTH: usize = RATE as usize / 10;
+        let mut at = 0;
+        let beeps = move |out: &mut [f32]| {
+            for sample in out {
+                *sample = if at / TENTH % 2 == 0 { 0.5 } else { 0.0 };
+                at += 1;
+            }
+        };
+        let _sound = client.plays(&Wish { name: "beeps", properties: &[("node.name", "beeps"), ("node.autoconnect", "false")], rate: RATE, positions: &[position::MONO] }, beeps, |_| {});
+        made.join("beeps:output_MONO", "spatiand-host.beeps:playback_FL");
+        let heard = sent(&mut session, "beeps", 2, 2 * RATE as usize);
+        let left: Vec<bool> = heard.iter().step_by(2).map(|sample| *sample != 0).collect();
+        // The first begins and the last ends somewhere within it.
+        let lasts: Vec<usize> = left.chunk_by(|one, next| one == next).map(<[bool]>::len).collect();
+        assert_eq!(lasts[1..lasts.len() - 1], vec![TENTH; lasts.len() - 2]);
     }
 
     #[test]

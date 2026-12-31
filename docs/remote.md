@@ -560,7 +560,8 @@ itself. (The host's tests of it pass with the library, daemon and tools of 0.3.4
 | cable | 73 ms, none missing | 68 ms, none missing |
 | wireless | 87 or 88 ms, one gap of 4 ms | 68 to 79 ms, one gap of 5 ms |
 
-Silence is dropped on the host. Everything else goes as raw s16 48 kHz stereo (1.5 Mbit/s) on one
+Silence that lasts longer than a second is dropped on the host; the pauses within a sound go with it (since
+2026-12-31: every ten milliseconds of silence was left out, and the pause with it). Everything else goes as raw s16 48 kHz stereo (1.5 Mbit/s) on one
 QUIC stream per application, opened when it first makes a sound (`spatiand_stream::audio`). On the
 Deck each stream is played into that application's window sink — the same kind
 of sink a local window gets — so it is placed at the window. (By a `pw-cat` until 2026-12-24; what that

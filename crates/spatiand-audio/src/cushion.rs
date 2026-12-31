@@ -71,6 +71,49 @@ impl Cushion {
     }
 }
 
+/// Which silences of a sound are sent to another computer: those within it, so that what follows one is not
+/// heard sooner than it was played. Silence costs as much on the link as sound does, and one that lasts is not
+/// sent; but the other end is told of it by nothing else than that nothing comes. What it had in hand it plays on, and
+/// what came next lay directly behind that: a pause was shorter by as much as was in hand, up to [`FROM_AFAR_MS`], or
+/// gone, what followed was so much before its picture, and there was that much less in hand for what the link brings
+/// late. Until 2026-12-31 no silence was sent.
+#[derive(Debug, Clone)]
+pub struct Silences {
+    /// How much silence it has been since the last sound, and how much of that was left out, in frames. More than there
+    /// can be, where there has been no sound.
+    lasts: usize,
+    left_out: usize,
+    rate: usize,
+}
+
+/// So much of a silence is sent, in milliseconds.
+const SILENCE_MS: usize = 1000;
+/// What was left out of one is made up for as the sound goes on, up to so much: more than any other end has in hand,
+/// [`FROM_AFAR_MS`] and what an output asks for at a time. After a longer one it begins as a sound does.
+const MADE_UP_MS: usize = 300;
+
+impl Silences {
+    pub fn new(rate: usize) -> Silences {
+        Silences { lasts: usize::MAX, left_out: usize::MAX, rate }
+    }
+
+    /// The next so many frames of the sound, silent or not: whether they are sent, and if so after how many frames of
+    /// silence.
+    pub fn sends(&mut self, frames: usize, silent: bool) -> Option<usize> {
+        if !silent {
+            self.lasts = 0;
+            let left_out = std::mem::take(&mut self.left_out);
+            return Some(if left_out <= self.rate * MADE_UP_MS / 1000 { left_out } else { 0 });
+        }
+        self.lasts = self.lasts.saturating_add(frames);
+        if self.lasts <= self.rate * SILENCE_MS / 1000 {
+            return Some(0);
+        }
+        self.left_out = self.left_out.saturating_add(frames);
+        None
+    }
+}
+
 /// A sound that is held until an output asks for it, in so many channels; and beside it the same sound as so
 /// many speakers, frame for frame, while a recording wants it.
 ///
@@ -434,6 +477,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two sounds of 300 ms with a silence of so much between them, as a host sends them: how long it is between the two
+    /// where they are played, how much was in hand at the end, and how much silence was sent.
+    fn with_a_silence_between(cushion: Cushion, asks: usize, ms: usize, mut sends: impl FnMut(usize, bool) -> Option<usize>) -> (usize, usize, usize) {
+        let held = Held::new(12_000, 2, 0);
+        let (mut heard, mut silence) = (Vec::new(), 0);
+        let all = 300 + ms + 300;
+        for piece in 0..all / 10 {
+            let silent = (30..30 + ms / 10).contains(&piece);
+            if let Some(before) = sends(480, silent) {
+                silence += before + if silent { 480 } else { 0 };
+                held.write(&vec![0.0; before * 2], None);
+                held.write(&vec![if silent { 0.0 } else { 0.5 }; 480 * 2], None);
+            }
+            while heard.len() < piece * 480 * 2 {
+                let mut out = vec![9.0; asks * 2];
+                held.read(cushion, &mut out, None);
+                heard.extend(out);
+            }
+        }
+        let in_hand = held.sound.available() / 2;
+        let loud: Vec<usize> = heard.chunks(2).enumerate().filter(|(_, frame)| frame[0] != 0.0).map(|(at, _)| at).collect();
+        let between = loud.windows(2).map(|two| two[1] - two[0] - 1).max().unwrap();
+        (between, in_hand, silence)
+    }
+
+    #[test]
+    fn a_silence_within_a_sound_is_as_long_as_it_was() {
+        for (cushion, asks) in [(FROM_AFAR, 480), (FROM_AFAR, 1024), (FROM_AFAR_LINUX, 480), (FROM_AFAR_LINUX, 1024)] {
+            for ms in (0..1000).step_by(10).chain([1010, 1050, 1100, 1300, 1400, 2000]) {
+                let mut silences = Silences::new(RATE);
+                let (between, in_hand, sent) = with_a_silence_between(cushion, asks, ms, |frames, silent| silences.sends(frames, silent));
+                // One that was left out for longer than the most in hand begins as a sound does, which is a piece early or late.
+                let off = between.abs_diff(frames(ms));
+                assert!(off <= if ms <= 1000 { 0 } else { frames(70) + 480 }, "{between} frames, of {ms} ms, {asks} at a time, {cushion:?}");
+                assert!(in_hand + 480 + asks >= cushion.ahead, "{in_hand} in hand after {ms} ms, {asks} at a time, {cushion:?}");
+                assert!(sent <= frames(SILENCE_MS + MADE_UP_MS));
+            }
+        }
+    }
+
+    #[test]
+    fn a_silence_that_lasts_is_not_sent_nor_one_before_there_was_a_sound() {
+        let mut silences = Silences::new(RATE);
+        assert_eq!((0..1000).filter_map(|_| silences.sends(480, true)).count(), 0);
+        assert_eq!(silences.sends(480, false), Some(0));
+        assert_eq!((0..100_000).filter_map(|_| silences.sends(480, true)).count(), SILENCE_MS / 10);
+        assert_eq!(silences.sends(480, false), Some(0), "it begins as a sound does");
     }
 
     #[test]
