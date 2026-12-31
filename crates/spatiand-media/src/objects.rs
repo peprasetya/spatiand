@@ -1,4 +1,4 @@
-//! Sound with objects in it (Dolby Atmos), through Spatiand-sound: FFmpeg's decoders give only
+//! Sound with objects in it (Dolby Atmos, DTS:X), through Spatiand-sound: FFmpeg's decoders give only
 //! the channels under the objects, with nothing overhead.
 //!
 //! It is used only where the voice takes 7.1.4: folded down to fewer, the sound overhead would be
@@ -16,7 +16,12 @@ const FAILED: u32 = 4;
 
 /// What a stream is, for Spatiand-sound; nothing for all that FFmpeg is to decode.
 fn codec(id: ffi::AVCodecID, profile: i32) -> Option<Codec> {
-    (id == ffi::AV_CODEC_ID_EAC3 && profile == ffi::AV_PROFILE_EAC3_DDP_ATMOS as i32).then_some(Codec::DolbyDigitalPlus)
+    match (id, profile as u32) {
+        (ffi::AV_CODEC_ID_EAC3, ffi::AV_PROFILE_EAC3_DDP_ATMOS) => Some(Codec::DolbyDigitalPlus),
+        (ffi::AV_CODEC_ID_TRUEHD, ffi::AV_PROFILE_TRUEHD_ATMOS) => Some(Codec::DolbyTrueHd),
+        (ffi::AV_CODEC_ID_DTS, ffi::AV_PROFILE_DTS_HD_MA_X | ffi::AV_PROFILE_DTS_HD_MA_X_IMAX) => Some(Codec::DtsX),
+        _ => None,
+    }
 }
 
 /// How many channels a stream is to be heard with.

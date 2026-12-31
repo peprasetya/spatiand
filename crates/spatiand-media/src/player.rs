@@ -3442,32 +3442,35 @@ pub(crate) mod tests {
         assert!(said(9.5).is_empty(), "at {at:.2} s, asked for 9.5 s");
     }
 
-    /// A film with Atmos is heard in 7.1.4, with sound overhead, after a move too, and keeps time.
-    /// `SPATIAND_SOUND_FILM` names one of 40 seconds or more: no sample is kept here.
+    /// A film with Atmos or DTS:X is heard in 7.1.4, with sound overhead, after a move too, and keeps time.
+    /// `SPATIAND_SOUND_FILM` names one of 40 seconds or more, or several as PATH has its folders: no
+    /// sample is kept here.
     #[test]
-    fn a_film_with_atmos_is_heard_overhead() {
-        let Some(film) = std::env::var_os("SPATIAND_SOUND_FILM") else {
+    fn a_film_with_objects_is_heard_overhead() {
+        let Some(films) = std::env::var_os("SPATIAND_SOUND_FILM") else {
             eprintln!("not run: SPATIAND_SOUND_FILM names no film");
             return;
         };
-        let mut player = open(std::path::Path::new(&film), Heard::Unpulled);
-        let sound = player.shared.sound.clone().unwrap();
-        assert_eq!((player.info().audio[0].heard, sound.channels()), (12, 12));
-        for at in [15.0, 30.0] {
-            player.seek(at);
-            let started = Instant::now();
-            let mut overhead = 0f32;
-            while started.elapsed() < Duration::from_secs(4) {
-                let heard = sound.pull(0.01, Instant::now());
-                overhead = heard.chunks(12).flat_map(|c| &c[8..]).fold(overhead, |most, s| most.max(s.abs()));
-                player.picture();
-                std::thread::sleep(Duration::from_millis(10));
+        for film in std::env::split_paths(&films) {
+            let mut player = open(&film, Heard::Unpulled);
+            let sound = player.shared.sound.clone().unwrap();
+            assert_eq!((player.info().audio[0].heard, sound.channels()), (12, 12));
+            for at in [15.0, 30.0] {
+                player.seek(at);
+                let started = Instant::now();
+                let mut overhead = 0f32;
+                while started.elapsed() < Duration::from_secs(4) {
+                    let heard = sound.pull(0.01, Instant::now());
+                    overhead = heard.chunks(12).flat_map(|c| &c[8..]).fold(overhead, |most, s| most.max(s.abs()));
+                    player.picture();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(overhead > 0.001, "nothing overhead from {at} s");
+                let now = player.position();
+                assert!(now > at + 1.0 && now < at + 4.5, "at {now:.2} s, four seconds after {at} s");
             }
-            assert!(overhead > 0.001, "nothing overhead from {at} s");
-            let now = player.position();
-            assert!(now > at + 1.0 && now < at + 4.5, "at {now:.2} s, four seconds after {at} s");
+            assert_eq!(player.failed(), None);
         }
-        assert_eq!(player.failed(), None);
     }
 
     /// A sound track chosen with more channels than the one before is heard with all of them:
