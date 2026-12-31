@@ -202,6 +202,12 @@ pub fn watch(host: &mut Host, app: String, ours: OwnedFd) {
             // file: it has gone just the same, and what it claimed must not outlive it.
             let reset = n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock;
             if n == 0 || reset {
+                // Unless it is another's by now: a helper that the application left behind when it
+                // crashed has this end's other half still, and it may go long after the application
+                // was started again, whose claims these are then.
+                if host.app_controls.get(&app).is_some_and(|(writer, _)| socket(writer.as_raw_fd()) != socket(fd.as_fd().as_raw_fd())) {
+                    return Ok(PostAction::Remove);
+                }
                 log::info!("{app} closed its control socket; whatever it claimed is given back");
                 give_back(host, &Who::App(app.clone()));
                 host.app_controls.remove(&app);
@@ -221,6 +227,15 @@ pub fn watch(host: &mut Host, app: String, ours: OwnedFd) {
     });
     if let Err(e) = inserted {
         log::warn!("could not listen to an application's control socket: {}", e.error);
+    }
+}
+
+/// Which socket a descriptor is onto: the same for every descriptor onto it.
+fn socket(fd: std::os::fd::RawFd) -> Option<u64> {
+    // SAFETY: a libc call filling a struct we own, for a number that is looked up and no more.
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        (libc::fstat(fd, &mut stat) == 0).then_some(stat.st_ino)
     }
 }
 
@@ -320,6 +335,35 @@ mod tests {
         assert_eq!(parse("set_layer projection please"), None);
         assert_eq!(parse("make_it_so"), None);
         assert_eq!(parse("set_cursor_drawn yes"), None);
+    }
+
+    /// **A viewer that crashed and was started again keeps the room when the last of the first is gone**: a helper of
+    /// the first one's, which had its end of the socket too.
+    #[test]
+    fn what_the_first_left_behind_does_not_take_the_claims_of_the_second() {
+        let mut event_loop = smithay::reexports::calloop::EventLoop::<'static, Host>::try_new().expect("an event loop");
+        let mut display = smithay::reexports::wayland_server::Display::<Host>::new().expect("a display");
+        let mut host = Host::new(&mut display, &event_loop.handle());
+        let mut viewer = |host: &mut Host| {
+            let (ours, theirs) = pair().expect("pair");
+            watch(host, "viewer".into(), ours);
+            // SAFETY: writing a buffer we own to a descriptor we own.
+            let sent = unsafe { libc::send(theirs.as_raw_fd(), c"set_layer projection".as_ptr().cast(), 20, 0) };
+            assert_eq!(sent, 20);
+            event_loop.dispatch(Some(std::time::Duration::ZERO), host).expect("a turn");
+            theirs
+        };
+        let who = Who::App("viewer".into());
+        let helper_of_the_first = viewer(&mut host);
+        let second = viewer(&mut host);
+        assert_eq!(host.presentation.get(&who).map(|said| said.1), Some(Layer::Projection));
+        drop(helper_of_the_first);
+        event_loop.dispatch(Some(std::time::Duration::ZERO), &mut host).expect("a turn");
+        assert_eq!(host.presentation.get(&who).map(|said| said.1), Some(Layer::Projection));
+        assert!(host.app_controls.contains_key("viewer"), "it is told of the glasses and of its size still");
+        drop(second);
+        event_loop.dispatch(Some(std::time::Duration::ZERO), &mut host).expect("a turn");
+        assert!(host.presentation.is_empty() && host.app_controls.is_empty());
     }
 
     #[test]
