@@ -15,18 +15,17 @@ use spatiand_stream::{App, Catalog};
 pub struct Candidate {
     pub app: App,
     pub categories: Vec<String>,
-    /// Already in the catalogue — by id, or because it runs the same program.
+    /// Already in the catalogue — by id, or because it runs the same program with the same arguments.
     pub already: bool,
 }
 
 /// Everything installed, as entries ready to add, alphabetically.
 pub fn candidates(entries: &[DesktopEntry], catalog: &Catalog) -> Vec<Candidate> {
     let taken_ids: HashSet<&str> = catalog.apps.iter().map(|a| a.id.as_str()).collect();
-    let taken_programs: HashSet<std::path::PathBuf> = catalog
-        .apps
-        .iter()
-        .filter_map(|a| crate::icons::resolve_program(&a.exec))
-        .collect();
+    // With what they are given: every Flatpak is run by one program, and every Snap, and an office
+    // suite's word processor and its spreadsheet.
+    let taken_commands: HashSet<(std::path::PathBuf, &[String])> =
+        catalog.apps.iter().filter_map(|a| Some((crate::icons::resolve_program(&a.exec)?, a.args.as_slice()))).collect();
     let mut seen = HashSet::new();
     let mut out: Vec<Candidate> = entries
         .iter()
@@ -39,7 +38,7 @@ pub fn candidates(entries: &[DesktopEntry], catalog: &Catalog) -> Vec<Candidate>
             }
             let already = taken_ids.contains(app.id.as_str())
                 || crate::icons::resolve_program(&app.exec)
-                    .is_some_and(|p| taken_programs.contains(&p));
+                    .is_some_and(|p| taken_commands.contains(&(p, app.args.as_slice())));
             Some(Candidate {
                 app,
                 categories: entry.categories.clone(),
@@ -56,8 +55,16 @@ pub fn from_entry(entry: &DesktopEntry) -> Option<App> {
     let command = spatiand_platform::launch::split_command(&entry.exec);
     let (program, args) = command.split_first()?;
     let id = id_for(entry);
-    let mut app = App::new(id, entry.name.clone(), program.clone());
+    // Started where its entry says (Path), as the room starts one of its own machine's: a game that looks for
+    // its files beside itself. A program that is named from there is named whole, for whoever else looks for it.
+    let started_in = entry.working_dir.as_deref();
+    let program = match started_in {
+        Some(dir) if program.contains('/') => dir.join(program).components().collect::<std::path::PathBuf>().to_string_lossy().into_owned(),
+        _ => program.clone(),
+    };
+    let mut app = App::new(id, entry.name.clone(), program);
     app.args = args.to_vec();
+    app.workdir = started_in.map(|dir| dir.to_string_lossy().into_owned());
     app.icon = entry.icon.clone();
     // Its `Path` key: a game or a packed program looks for its files where it is started.
     app.workdir = entry.working_dir.as_ref().map(|folder| folder.to_string_lossy().into_owned());
@@ -115,6 +122,32 @@ pub fn unique_id(base: &str, catalog: &Catalog) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// A game or a packed program that looks for its files beside itself, as the room starts it.
+    #[test]
+    fn a_program_whose_entry_names_the_folder_it_is_started_in_is_started_there() {
+        let mut game = entry("old-game.desktop", "Old Game", "./game --window");
+        game.working_dir = Some("/opt/old game".into());
+        let app = from_entry(&game).unwrap();
+        assert_eq!(app.workdir.as_deref(), Some("/opt/old game"));
+        assert_eq!(app.exec, "/opt/old game/game", "whole: the settings window and the icons look for it from elsewhere");
+        game.exec = "game".into();
+        assert_eq!(from_entry(&game).unwrap().exec, "game", "found on the path");
+    }
+
+    /// Writer and Calc are one program, as are every Flatpak and every Snap.
+    #[test]
+    fn an_application_is_not_there_already_because_another_is_run_by_the_same_program() {
+        let entries = vec![
+            entry("org.gimp.GIMP.desktop", "GIMP", "/bin/sh run org.gimp.GIMP"),
+            entry("org.inkscape.Inkscape.desktop", "Inkscape", "/bin/sh run org.inkscape.Inkscape"),
+            entry("shell.desktop", "Shell", "sh"),
+        ];
+        let mut gimp = App::new("pictures", "My pictures", "/bin/sh");
+        gimp.args = vec!["run".into(), "org.gimp.GIMP".into()];
+        let already: Vec<bool> = candidates(&entries, &Catalog { apps: vec![gimp] }).iter().map(|c| c.already).collect();
+        assert_eq!(already, [true, false, false], "GIMP by its command, and no other");
+    }
 
     fn entry(file: &str, name: &str, exec: &str) -> DesktopEntry {
         DesktopEntry {
