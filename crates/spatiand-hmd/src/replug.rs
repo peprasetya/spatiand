@@ -25,6 +25,11 @@ pub enum Replug {
 pub fn replug(glasses: &mut dyn Hmd, how: Replug) -> Result<DisplayMode> {
     let put_back = glasses.start_from_one_eye();
     if how == Replug::Other && put_back {
+        // (It says that it asked, and not whether they took it: one that did not is asked again, and what
+        // comes of that is the answer.)
+        if glasses.display_mode() != DisplayMode::Mono {
+            return glasses.set_display_mode(DisplayMode::Mono);
+        }
         return Ok(DisplayMode::Mono);
     }
     glasses.set_display_mode(DisplayMode::Stereo)
@@ -42,11 +47,13 @@ mod tests {
         mode: DisplayMode,
         came: Vec<DisplayMode>,
         deaf: bool,
+        /// How many of the next askings they do not take.
+        misses: u32,
     }
 
     impl Asked {
         fn new(mode: DisplayMode) -> Self {
-            Asked { null: NullHmd::new(), mode, came: Vec::new(), deaf: false }
+            Asked { null: NullHmd::new(), mode, came: Vec::new(), deaf: false, misses: 0 }
         }
     }
 
@@ -55,7 +62,8 @@ mod tests {
             self.null.info()
         }
         fn set_display_mode(&mut self, mode: DisplayMode) -> Result<DisplayMode> {
-            if self.deaf {
+            if self.deaf || self.misses > 0 {
+                self.misses = self.misses.saturating_sub(1);
                 return Err(HmdError::NoAck { what: "display mode", msgid: 8 });
             }
             // (Asked for the mode they are in, they do nothing.)
@@ -72,7 +80,12 @@ mod tests {
             Ok(None)
         }
         fn start_from_one_eye(&mut self) -> bool {
-            self.mode == DisplayMode::Stereo && self.set_display_mode(DisplayMode::Mono).is_ok()
+            // (As the XREAL's: that it asked, whether or not they took it.)
+            let two = self.mode == DisplayMode::Stereo;
+            if two {
+                let _ = self.set_display_mode(DisplayMode::Mono);
+            }
+            two
         }
     }
 
@@ -99,6 +112,19 @@ mod tests {
         let mut glasses = Asked::new(DisplayMode::Mono);
         assert_eq!(replug(&mut glasses, Replug::Other).unwrap(), DisplayMode::Stereo);
         assert_eq!(glasses.came, [DisplayMode::Stereo]);
+    }
+
+    /// Not taken the first time, one eye is asked for again; and not taken then either, it is not said to be so.
+    #[test]
+    fn one_eye_that_was_not_taken_is_not_said_to_be() {
+        let mut glasses = Asked::new(DisplayMode::Stereo);
+        glasses.misses = 1;
+        assert_eq!(replug(&mut glasses, Replug::Other).unwrap(), DisplayMode::Mono);
+        assert_eq!(glasses.came, [DisplayMode::Mono]);
+        let mut glasses = Asked::new(DisplayMode::Stereo);
+        glasses.deaf = true;
+        assert!(replug(&mut glasses, Replug::Other).is_err());
+        assert!(glasses.came.is_empty());
     }
 
     #[test]
