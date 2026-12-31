@@ -24,6 +24,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use spatiand_audio::cushion::{Beside, Silences};
 use spatiand_stream::transport::{Arrivals, Trust, CLOSE_TAKEN_OVER};
+use spatiand_stream::unsent::{Bounds, Shown, Unsent, Word};
 use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
 use spatiand_stream::pairing::{Verdict, Window};
 use spatiand_stream::{ClientMessage, Fingerprint, Gate, HostMessage, Identity};
@@ -607,6 +608,14 @@ async fn prove(
     }
 }
 
+/// What is handed to whoever writes to the session, each with its place among what waits.
+enum Fed {
+    Word(Word),
+    Picture { window: u16, frame: u32, keyframe: bool, captured_us: u64, bytes: Vec<u8>, shown: Shown },
+    Sound { app: String, channels: u16, pcm: Vec<u8>, shown: Shown },
+    Stopping(std::sync::mpsc::Sender<()>),
+}
+
 async fn session(
     connection: &quinn::Connection,
     serial: u64,
@@ -628,6 +637,7 @@ async fn session(
         },
     };
     let hears = Hears { callbacks, links: links.clone(), serial };
+    let asks = hears.clone();
     let reading = tokio::spawn({
         let connection = connection.clone();
         async move {
@@ -646,48 +656,75 @@ async fn session(
             }
         }
     });
+    // **What the app posts is handed on at once, and waits here for the device to take it, so much of it** (`Unsent`): what is told
+    // whole is, or the link is let go; a picture or a piece of a sound that there is no room for is left out. As on a Linux host.
+    let unsent = Unsent::on(connection.clone(), Bounds::default());
+    let (feed, mut fed) = unbounded_channel::<Fed>();
     let mut sounds: HashMap<String, (u16, tokio::sync::mpsc::Sender<Vec<u8>>)> = HashMap::new();
     let mut beside = Beside::default();
+    let writing = async {
+        while let Some(out) = fed.recv().await {
+            let shown = match out {
+                Fed::Word(word) => {
+                    if word.write(&mut control).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Fed::Sound { app, channels, pcm, shown } => {
+                    beside.a_sound();
+                    let alive = sounds.get(&app).is_some_and(|(width, s)| *width == channels && !s.is_closed());
+                    if !alive {
+                        let stream = sound_stream(connection, app.clone(), channels);
+                        sounds.insert(app.clone(), (channels, stream));
+                    }
+                    if let Some((_, s)) = sounds.get(&app) {
+                        let _ = s.try_send(pcm);
+                    }
+                    shown
+                }
+                Fed::Picture { window, frame, keyframe, captured_us, bytes, shown } => {
+                    let room = beside.a_picture(connection.max_datagram_size());
+                    send_picture(connection, room, window, frame, keyframe, captured_us, &bytes);
+                    shown
+                }
+                // One built before it knew the word does not hang up, nor one out of reach.
+                Fed::Stopping(_told) => {
+                    spatiand_stream::link::goodbye(connection, &mut control).await;
+                    match connection.close_reason() {
+                        Some(quinn::ConnectionError::ApplicationClosed(_)) => {
+                            log::info!("host: the session was told this host is being stopped, and hung up")
+                        }
+                        _ => log::info!("host: the session was told this host is being stopped, and was hung up on"),
+                    }
+                    break;
+                }
+            };
+            // Pictures were left out while there was no room for them: as if the session had missed them itself, which it would not
+            // see of a window that stands still since.
+            for window in shown.sent() {
+                asks.message(&ClientMessage::WantKeyframe { window: spatiand_stream::WindowId(window.into()) });
+            }
+        }
+    };
+    tokio::pin!(writing);
     loop {
         tokio::select! {
             out = outbox.recv() => {
-                let Some(out) = out else { break };
-                match out {
-                    ToSession::Audio { app, channels, pcm } => {
-                        beside.a_sound();
-                        let alive = sounds.get(&app).is_some_and(|(width, s)| *width == channels && !s.is_closed());
-                        if !alive {
-                            let stream = sound_stream(connection, app.clone(), channels);
-                            sounds.insert(app.clone(), (channels, stream));
-                        }
-                        if let Some((_, s)) = sounds.get(&app) {
-                            let _ = s.try_send(pcm);
-                        }
+                let fed = match out {
+                    None => break,
+                    Some(ToSession::Control(message)) => spatiand_stream::to_bytes(&message).ok().and_then(|bytes| unsent.says(bytes)).map(Fed::Word),
+                    Some(ToSession::Audio { app, channels, pcm }) => unsent.plays(pcm.len()).map(|shown| Fed::Sound { app, channels, pcm, shown }),
+                    Some(ToSession::Video { window, frame, keyframe, captured_us, bytes }) => {
+                        unsent.shows(window, keyframe, bytes.len()).map(|shown| Fed::Picture { window, frame, keyframe, captured_us, bytes, shown })
                     }
-                    ToSession::Control(message) => {
-                        let Ok(bytes) = spatiand_stream::to_bytes(&message) else { continue };
-                        let length = (bytes.len() as u32).to_le_bytes();
-                        if control.write_all(&length).await.is_err() || control.write_all(&bytes).await.is_err() {
-                            break;
-                        }
-                    }
-                    ToSession::Video { window, frame, keyframe, captured_us, bytes } => {
-                        let room = beside.a_picture(connection.max_datagram_size());
-                        send_picture(connection, room, window, frame, keyframe, captured_us, &bytes);
-                    }
-                    // One built before it knew the word does not hang up, nor one out of reach.
-                    ToSession::Stopping(_told) => {
-                        spatiand_stream::link::goodbye(connection, &mut control).await;
-                        match connection.close_reason() {
-                            Some(quinn::ConnectionError::ApplicationClosed(_)) => {
-                                log::info!("host: the session was told this host is being stopped, and hung up")
-                            }
-                            _ => log::info!("host: the session was told this host is being stopped, and was hung up on"),
-                        }
-                        break;
-                    }
+                    Some(ToSession::Stopping(told)) => Some(Fed::Stopping(told)),
+                };
+                if let Some(fed) = fed {
+                    let _ = feed.send(fed);
                 }
             }
+            _ = &mut writing => break,
             // Datagrams from the session (a head's pose) are of no use here; read so they do not pile up.
             datagram = connection.read_datagram() => {
                 if datagram.is_err() { break }
@@ -1346,6 +1383,45 @@ mod tests {
 
     fn welcome() -> HostMessage {
         HostMessage::Welcome { version: spatiand_stream::VERSION, host: "littleotter".into(), reattached: false, reads_away: true }
+    }
+
+    /// As a Linux host (its `net.rs`): pictures and sound that a session does not take are left out past a bound, what it is told is
+    /// not, and the app is asked for a whole picture once there is room again.
+    #[test]
+    fn a_session_that_takes_nothing_has_no_more_wait_for_it_than_may_and_goes_on_where_it_reads_again() {
+        // How much of this process is in memory, without what it has let go of. (Of a Mac's this cannot be asked so.)
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        let in_memory = || None::<usize>;
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        let in_memory = || {
+            extern "C" {
+                fn malloc_trim(pad: usize) -> std::ffi::c_int;
+            }
+            // SAFETY: glibc's own; nothing but free memory is given back to the system.
+            unsafe { malloc_trim(0) };
+            let pages = std::fs::read_to_string("/proc/self/statm").ok()?;
+            pages.split(' ').nth(1)?.parse::<usize>().ok().map(|pages| pages * 4096)
+        };
+        let pasted = |n: u8, bytes| HostMessage::Clipboard(spatiand_stream::control::Clipboard::Data { mime_type: "image/png".into(), bytes: vec![n; bytes] });
+        let rig = Rig::start();
+        let (_endpoint, device) = rig.paired_session();
+        rig.out.send(ToSession::Control(pasted(1, 6 << 20))).unwrap();
+        let before = in_memory();
+        for frame in 0..400 {
+            rig.out.send(ToSession::Video { window: 7, frame, keyframe: frame == 0, captured_us: 0, bytes: vec![frame as u8; 1 << 20] }).unwrap();
+            rig.out.send(ToSession::Audio { app: "film".into(), channels: 2, pcm: vec![1; 3840] }).unwrap();
+        }
+        rig.out.send(ToSession::Control(pasted(2, 1))).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        if let (Some(before), Some(now)) = (before, in_memory()) {
+            assert!(now.saturating_sub(before) < 100 << 20, "{} MB wait", now.saturating_sub(before) >> 20);
+        }
+        assert_eq!(rig.count("WantKeyframe"), 0);
+        let (first, stream) = rig.hear(rig.control(&device).unwrap()).unwrap();
+        assert_eq!(first, pasted(1, 6 << 20));
+        assert_eq!(rig.hear(stream).unwrap().0, pasted(2, 1));
+        assert!(rig.told_of("WantKeyframe", 1), "a window that stands still since would stay as it was");
+        assert!(device.close_reason().is_none());
     }
 
     /// What a Mac that is stopped says last, after what it said before, and what it waits for: as

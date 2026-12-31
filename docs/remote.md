@@ -2414,3 +2414,20 @@ What still wakes a host with somebody attached and nothing to show is the connec
 end (`KEEPALIVE_MS`): nine or ten wakes of the network's threads a second, and
 1.6 ms of a processor in each second. With nobody attached there is none.
 
+
+## A session that does not take what it is sent -- 2027-01-01
+
+What a host says to its session waits for the connection to have room, and nothing limited how much did: a device that
+answered the link's keep-alives but read nothing had every picture, every sound and every message of its host's kept for
+it, for as long as it stayed. (One that answers nothing is let go after 15 s.) Now each has a bound, in
+`crates/spatiand-stream/src/unsent.rs`, which the side link, the Linux host and the Mac's host share:
+
+- **what is told whole or not at all** -- windows, the clipboard, links, everything that is a `HostMessage` -- is never
+  left out. Past 64 MiB with nothing taken for 15 s, or past 1 GiB, the session is let go (close code 3), as a side link
+  is; its room comes back by itself and is told everything from the start;
+- **pictures and sound** wait up to 4 MiB together, which is what the link itself keeps of them. Past that they are left
+  out. A window that lost a picture so is sent no more until a whole one, and that is asked for as there is room again:
+  one that stands still would otherwise have stayed as it was.
+
+A long message (a pasted picture) and the pictures of the windows are written by the same task, so these wait while it is
+written, as before; now those that do not fit are left out and a whole one follows, where all came at once afterwards.

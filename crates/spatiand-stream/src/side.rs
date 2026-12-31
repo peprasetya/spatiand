@@ -19,7 +19,6 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,6 +29,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use crate::control::ConfigSync;
 use crate::link::MAX_CONTROL;
 use crate::transport::{self, peer_fingerprint, Fingerprint, Gate, Identity, Trust};
+use crate::unsent::{Bounds, Unsent, Word};
 
 /// The protocol's name in the handshake.
 pub const ALPN: &[u8] = b"spatiand-side/1";
@@ -56,51 +56,6 @@ pub fn listening_here() -> Option<(Fingerprint, u16)> {
 /// [`RETRY_MOST`]: as a session comes back to its host.
 const RETRY: Duration = Duration::from_secs(2);
 const RETRY_MOST: Duration = Duration::from_secs(30);
-
-/// **How much may wait to be written on one link before the link is let go** (the review of round
-/// 3B, 2026-12-23). Whatever is said on a link waits until the other end has taken it, and nothing
-/// held that back: an end alive enough to answer the link's keep-alives but taking nothing -- or
-/// taking it slower than it is said -- had all of it kept, for as long as it stayed. (One that
-/// answers nothing at all is let go after the link's 15 s of silence, which ends this with it: what
-/// 15 s hold is what was said meanwhile, whatever that was.) A link is let go -- closed with
-/// [`CLOSE_BEHIND`], what waited gone with it, and made again as one that ended is (`RETRY`), its
-/// session and its settings begun afresh -- when what waits on it passes
-///
-/// - [`Bounds::still_most`] while nothing of it has been written for [`Bounds::still`]: an end
-///   that takes nothing (not one that takes a long message slowly: [`PIECE`]);
-/// - [`Bounds::most`] however it goes: an end too slow for what it is told.
-///
-/// Never single messages left out: what an end is told is whole or not at all. Looked at as a
-/// message is said, with no timer: what nobody says more to does not grow.
-#[derive(Clone, Copy, Debug)]
-struct Bounds {
-    /// 1 GiB: far more than the settings' link says at once -- every file of 512 KiB or less that
-    /// a new machine lacks, at its first link -- so that a link that goes on, however slowly, is
-    /// not let go in the middle of that, again at each new beginning.
-    most: usize,
-    /// 64 MiB: a couple of the largest messages there are (`MAX_CONTROL`, 33 MB).
-    still_most: usize,
-    /// 15 s, as long as the link's own silence.
-    still: Duration,
-}
-
-impl Default for Bounds {
-    fn default() -> Bounds {
-        Bounds { most: 1 << 30, still_most: 64 << 20, still: Duration::from_secs(15) }
-    }
-}
-
-/// The close code of a link let go for what waits on it ([`Bounds`]).
-pub const CLOSE_BEHIND: u32 = 3;
-
-/// **A message is written this much at a time, and each piece counts as written when it is**
-/// (2026-12-24): "nothing written for [`Bounds::still`]" is then an end that took less than this
-/// in that time, 64 KiB in 15 s. Counted once a message was written whole, one of megabytes on a
-/// slow link -- the largest there is, 33 MB, at 1 MB a second is half a minute in the writing --
-/// stood for an end that takes nothing, and its link was let go as soon as more was said to it
-/// with [`Bounds::still_most`] waiting: in the middle of the settings' first copy to a new
-/// machine, and again at each new beginning.
-const PIECE: usize = 64 << 10;
 
 /// One thing said. New kinds go last.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,56 +98,19 @@ pub struct Sides {
 
 type Links = Arc<Mutex<HashMap<u64, Queue>>>;
 
-/// A link's way out: what is to be written on it, each message as it goes; how many bytes of them
-/// wait; and since when nothing has been written while something waited ([`Bounds`]).
+/// A link's way out: what is to be written on it, each message as it goes, and how much of that waits ([`Bounds`]).
 #[derive(Clone)]
 struct Queue {
-    say: UnboundedSender<Vec<u8>>,
-    waiting: Arc<AtomicUsize>,
-    /// When the last message was written, or something began to wait: milliseconds since `begun`.
-    moved: Arc<std::sync::atomic::AtomicU64>,
-    begun: std::time::Instant,
-    /// Let go already: nothing more is said on it.
-    gone: Arc<std::sync::atomic::AtomicBool>,
-    connection: quinn::Connection,
+    say: UnboundedSender<Word>,
+    unsent: Unsent,
 }
 
 impl Queue {
-    fn new(say: UnboundedSender<Vec<u8>>, connection: quinn::Connection) -> Queue {
-        Queue { say, waiting: Default::default(), moved: Default::default(), begun: std::time::Instant::now(), gone: Default::default(), connection }
-    }
-
-    fn now(&self) -> u64 {
-        self.begun.elapsed().as_millis() as u64
-    }
-
-    /// `bytes` to be written -- unless with them more would wait than `bounds` allow: then the link
-    /// is let go instead. Whether it was.
-    fn say(&self, bytes: Vec<u8>, bounds: Bounds) -> bool {
-        if self.gone.load(Ordering::Relaxed) {
-            return true;
+    /// `bytes` to be written -- unless with them more would wait than may: then the link is let go instead.
+    fn say(&self, bytes: Vec<u8>) {
+        if let Some(word) = self.unsent.says(bytes) {
+            let _ = self.say.send(word);
         }
-        let before = self.waiting.fetch_add(bytes.len(), Ordering::Relaxed);
-        if before == 0 {
-            self.moved.store(self.now(), Ordering::Relaxed);
-        }
-        let waiting = before + bytes.len();
-        let still = Duration::from_millis(self.now().saturating_sub(self.moved.load(Ordering::Relaxed)));
-        if waiting > bounds.most || (waiting > bounds.still_most && still >= bounds.still) {
-            if !self.gone.swap(true, Ordering::Relaxed) {
-                log::warn!("side: {} MB waiting to be written on a link, {:.1} s since any of it was taken: let go", waiting >> 20, still.as_secs_f32());
-                self.connection.close(CLOSE_BEHIND.into(), b"too far behind");
-            }
-            return true;
-        }
-        let _ = self.say.send(bytes);
-        false
-    }
-
-    /// `bytes` of what waited were written.
-    fn written(&self, bytes: usize) {
-        self.waiting.fetch_sub(bytes, Ordering::Relaxed);
-        self.moved.store(self.now(), Ordering::Relaxed);
     }
 }
 
@@ -326,7 +244,7 @@ async fn run(mut asked: UnboundedReceiver<Ask>, shared: Shared) {
                 if let Some(to) = to {
                     // (Its length counts against what may wait: `Bounds`.)
                     if let Ok(bytes) = crate::to_bytes(&what) {
-                        to.say(bytes, shared.bounds);
+                        to.say(bytes);
                     }
                 }
             }
@@ -426,27 +344,17 @@ async fn doorway(endpoint: quinn::Endpoint, shared: Shared) {
 
 /// One link, for as long as it lasts. Whether it was ever up.
 async fn attend(link: u64, connection: quinn::Connection, who: Fingerprint, dialled: bool, mut send: quinn::SendStream, mut receive: quinn::RecvStream, shared: &Shared) -> bool {
-    let (say, mut to_say) = unbounded_channel::<Vec<u8>>();
-    let queue = Queue::new(say, connection.clone());
+    let (say, mut to_say) = unbounded_channel::<Word>();
+    let queue = Queue { say, unsent: Unsent::on(connection.clone(), shared.bounds) };
     if let Ok(hello) = crate::to_bytes(&shared.hello) {
-        queue.say(hello, shared.bounds);
+        queue.say(hello);
     }
     shared.all.lock().unwrap().insert(link, connection.clone());
     let mut up = false;
-    let writer = queue.clone();
     let writing = async {
-        while let Some(bytes) = to_say.recv().await {
-            if send.write_all(&(bytes.len() as u32).to_le_bytes()).await.is_err() {
+        while let Some(word) = to_say.recv().await {
+            if word.write(&mut send).await.is_err() {
                 return;
-            }
-            // A piece at a time (`PIECE`): what is written of a long message counts as it is
-            // written, not once the whole of it is.
-            for piece in bytes.chunks(PIECE) {
-                if send.write_all(piece).await.is_err() {
-                    return;
-                }
-                // Written: the other end's to take, no longer this one's to keep.
-                writer.written(piece.len());
             }
         }
     };
@@ -567,7 +475,7 @@ mod tests {
         // The device's connection ends: told why -- or, now and then when it is let go in the middle
         // of being written to, reset, the host's end of it gone before its word reached the device.
         let let_go = |ended: Receiver<quinn::ConnectionError>, which: &str| match ended.recv_timeout(Duration::from_secs(10)).expect("the device's connection did not end") {
-            quinn::ConnectionError::ApplicationClosed(closed) => assert_eq!((u64::from(closed.error_code), &closed.reason[..]), (CLOSE_BEHIND as u64, &b"too far behind"[..])),
+            quinn::ConnectionError::ApplicationClosed(closed) => assert_eq!((u64::from(closed.error_code), &closed.reason[..]), (crate::unsent::CLOSE_BEHIND as u64, &b"too far behind"[..])),
             quinn::ConnectionError::Reset => {}
             other => panic!("{which}: {other:?}"),
         };
@@ -617,8 +525,8 @@ mod tests {
     }
 
     /// **A long message taken slowly is not an end that takes nothing** (2026-12-24, the review of
-    /// the bound above): what is written of a message counts as it is written, [`PIECE`] by
-    /// [`PIECE`]. Counted only once a message was written whole, a device taking one of megabytes
+    /// the bound above): what is written of a message counts as it is written, piece by
+    /// piece (`unsent`). Counted only once a message was written whole, a device taking one of megabytes
     /// at its own pace for longer than [`Bounds::still`] -- 33 MB at 1 MB a second is half a minute
     /// -- had "nothing written" all that while, and was let go as soon as more was said to it with
     /// enough waiting. Shown with 300 KB still for 2 s: 4 MB in one message to a device that takes

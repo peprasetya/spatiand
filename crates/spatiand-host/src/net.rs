@@ -52,8 +52,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use quinn::Connection;
 use spatiand_stream::link::{Held, Waiting};
 use spatiand_stream::transport::{Arrivals, Trust, CLOSE_TAKEN_OVER};
+use spatiand_stream::unsent::{Bounds, Shown, Unsent, Word};
 use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
-use spatiand_stream::{ClientMessage, Fingerprint, HostMessage, Identity};
+use spatiand_stream::{ClientMessage, Fingerprint, HostMessage, Identity, WindowId};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// What the compositor sends out.
@@ -364,7 +365,7 @@ impl Net {
         std::thread::Builder::new()
             .name("spatiand-host-net".into())
             .spawn(move || {
-                runtime.block_on(serve(endpoint, outbox, inbox_tx, poses, admitted_there, known_there, ways));
+                runtime.block_on(serve(endpoint, outbox, inbox_tx, poses, admitted_there, known_there, ways, Bounds::default()));
             })
             .map_err(|e| format!("could not start the network thread: {e}"))?;
         Ok(Net { admitted, known, out, inbox })
@@ -420,11 +421,38 @@ struct There {
     who: Fingerprint,
     standing: Standing,
     feed: UnboundedSender<Fed>,
+    /// How much of what it was handed waits there: this thread never waits for it, so nothing else holds that back.
+    unsent: Unsent,
+}
+
+impl There {
+    /// Hand it this of the compositor's, for the session; or not, where too much waits already.
+    fn hand(&self, posted: ToSession) {
+        let fed = match posted {
+            ToSession::Control(message) => {
+                let for_anybody = matches!(message, HostMessage::Refused { .. });
+                match spatiand_stream::to_bytes(&message) {
+                    Ok(bytes) => self.unsent.says(bytes).map(|word| Fed::Word { word, for_anybody }),
+                    Err(e) => return log::error!("could not encode a message for the session: {e}"),
+                }
+            }
+            ToSession::Video { window, keyframe, ref bytes, .. } => self.unsent.shows(window, keyframe, bytes.len()).map(|shown| Fed::Moment(posted, shown)),
+            ToSession::Audio { ref pcm, .. } => self.unsent.plays(pcm.len()).map(|shown| Fed::Moment(posted, shown)),
+            other => Some(Fed::Out(other)),
+        };
+        if let Some(fed) = fed {
+            let _ = self.feed.send(fed);
+        }
+    }
 }
 
 /// What the network thread hands the task attending to one connection.
 enum Fed {
-    /// From the compositor, for the session.
+    /// From the compositor, for the session: a message, and whether one that is not let in hears it too.
+    Word { word: Word, for_anybody: bool },
+    /// A picture or a piece of a sound.
+    Moment(ToSession, Shown),
+    /// And anything else.
     Out(ToSession),
     /// From the compositor, for the one waiting: a pairing reply or a refusal, checked to be
     /// one before it is put here.
@@ -458,6 +486,7 @@ async fn serve(
     admitted: Admission,
     known: Known,
     ways: crate::links::WaysBack,
+    bounds: Bounds,
 ) {
     // Shared with whichever task is attending to the session: one at a time writes it, the
     // lock is only what lets the ring pass from one session's task to the next.
@@ -535,7 +564,8 @@ async fn serve(
                     ended.clone(),
                     ways.clone(),
                 ));
-                there.insert(serial, There { connection, who, standing, feed });
+                let unsent = Unsent::on(connection.clone(), bounds);
+                there.insert(serial, There { connection, who, standing, feed, unsent });
             }
             Event::Posted(ToSession::Stranger { session, message }) => {
                 // To the one waiting and to nobody else, and only what one waiting may hear.
@@ -586,7 +616,7 @@ async fn serve(
             // that has gone.
             Event::Posted(posted) => {
                 if let Some(session) = seats.session.and_then(|session| there.get(&session)) {
-                    let _ = session.feed.send(Fed::Out(posted));
+                    session.hand(posted);
                 }
             }
             Event::Ended(gone) => {
@@ -700,7 +730,7 @@ async fn attend(
     });
 
     if standing.is_session() || waiting(&connection, &mut control, &mut fed).await {
-        session(&connection, serial, control, &mut fed, poses.as_deref(), &admitted).await;
+        session(&connection, serial, control, &mut fed, &inbox, poses.as_deref(), &admitted).await;
     }
     reading.abort();
     carrying.abort();
@@ -756,7 +786,7 @@ async fn waiting(
                     return false;
                 }
                 // The session's, and never handed to one waiting.
-                Some(Fed::Out(_)) => {}
+                Some(Fed::Out(_) | Fed::Word { .. } | Fed::Moment(..)) => {}
                 // Pushed out by another that came to pair, and closed already.
                 None => return false,
             },
@@ -785,6 +815,7 @@ async fn session(
     serial: u64,
     mut control: quinn::SendStream,
     fed: &mut UnboundedReceiver<Fed>,
+    inbox: &Inbox,
     poses: Option<&Mutex<crate::pose::Poses>>,
     admitted: &Admission,
 ) {
@@ -801,23 +832,32 @@ async fn session(
         tokio::select! {
             handed = fed.recv() => {
                 let Some(handed) = handed else { break };
-                // Only what the compositor posts for the session; the rest was for it while
-                // it waited to pair, and it is past that.
-                let Fed::Out(outgoing) = handed else { continue };
                 // **The only way out.** A session the compositor has not let in -- one the
                 // network took for paired from a list that was behind -- gets its refusal and
                 // nothing else: not a picture, a sound, a window's name or the clipboard.
-                let for_anybody = matches!(
-                    outgoing,
-                    ToSession::Close | ToSession::Control(HostMessage::Refused { .. })
-                );
+                let for_anybody = matches!(handed, Fed::Out(ToSession::Close) | Fed::Word { for_anybody: true, .. });
                 if !for_anybody && !admitted.is(serial) {
                     continue;
                 }
+                let (outgoing, shown) = match handed {
+                    Fed::Word { word, .. } => {
+                        if word.write(&mut control).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Fed::Moment(outgoing, shown) => (outgoing, Some(shown)),
+                    Fed::Out(outgoing) => (outgoing, None),
+                    // Only what the compositor posts for the session; the rest was for it while
+                    // it waited to pair, and it is past that.
+                    Fed::Pairing(_) | Fed::Proved | Fed::TurnedAway => continue,
+                };
                 match outgoing {
                     // For a connection by its number: the network thread deals with these
                     // itself and hands none of them on.
                     ToSession::Stranger { .. } | ToSession::TurnAway { .. } | ToSession::Proved { .. } => {}
+                    // Written above, as it was handed on.
+                    ToSession::Control(_) => {}
                     ToSession::Close => {
                         connection.close(1u32.into(), b"not paired");
                         break;
@@ -826,21 +866,6 @@ async fn session(
                     ToSession::Stopping(_told) => {
                         spatiand_stream::link::goodbye(connection, &mut control).await;
                         break;
-                    }
-                    ToSession::Control(message) => {
-                        let bytes = match spatiand_stream::to_bytes(&message) {
-                            Ok(bytes) => bytes,
-                            Err(e) => {
-                                log::error!("could not encode a message for the session: {e}");
-                                continue;
-                            }
-                        };
-                        let length = (bytes.len() as u32).to_le_bytes();
-                        if control.write_all(&length).await.is_err()
-                            || control.write_all(&bytes).await.is_err()
-                        {
-                            break;
-                        }
                     }
                     ToSession::Audio { app, channels, pcm } => {
                         beside.a_sound();
@@ -904,6 +929,12 @@ async fn session(
                             }
                         }
                     }
+                }
+                // Pictures were left out while there was no room for them: as if the session had missed them itself, which it
+                // would not see of a window that stands still since.
+                for window in shown.map(Shown::sent).into_iter().flatten() {
+                    let message = ClientMessage::WantKeyframe { window: WindowId(window.into()) };
+                    let _ = inbox.send(FromSession::Said { session: serial, message, held: Waiting::default().holds(0) });
                 }
             }
             // **The head.** The only thing the session sends as a datagram: a viewport is only
@@ -1384,6 +1415,11 @@ mod tests {
 
     impl Rig {
         fn start() -> Rig {
+            Rig::within(Bounds::default())
+        }
+
+        /// With so much that may wait for a session.
+        fn within(bounds: Bounds) -> Rig {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -1406,7 +1442,7 @@ mod tests {
             let known = Known::default();
             known.set(vec![paired.fingerprint()]);
             let ways = crate::links::WaysBack::default();
-            runtime.spawn(serve(endpoint, outbox, inbox, None, admitted.clone(), known, ways.clone()));
+            runtime.spawn(serve(endpoint, outbox, inbox, None, admitted.clone(), known, ways.clone(), bounds));
             Rig { runtime, address, host, out, heard, admitted, paired, ways }
         }
 
@@ -1487,6 +1523,72 @@ mod tests {
                 other => panic!("closed another way: {other}"),
             }
         }
+    }
+
+    fn pasted(n: u8, bytes: usize) -> HostMessage {
+        HostMessage::Clipboard(spatiand_stream::control::Clipboard::Data { mime_type: "image/png".into(), bytes: vec![n; bytes] })
+    }
+
+    /// How much of this process is in memory now, without what it has let go of.
+    fn in_memory() -> usize {
+        // SAFETY: nothing but free memory is given back to the system.
+        unsafe { libc::malloc_trim(0) };
+        let pages = std::fs::read_to_string("/proc/self/statm").unwrap();
+        pages.split(' ').nth(1).unwrap().parse::<usize>().unwrap() * 4096
+    }
+
+    /// **What waits for a session that takes nothing has a bound**: alive, its keep-alives answered, and nothing read by it. The
+    /// host's pictures of it all waited behind the first message there was no room for, for as long as it stayed.
+    #[test]
+    fn a_session_that_takes_nothing_has_no_more_wait_for_it_than_may_and_goes_on_where_it_reads_again() {
+        const PICTURE: usize = 1 << 20;
+        let rig = Rig::start();
+        let (_endpoint, device, session) = rig.paired_session();
+        // More than its stream takes before it is read: whatever comes after it waits.
+        rig.out.send(ToSession::Control(pasted(1, 6 << 20))).unwrap();
+        let before = in_memory();
+        let picture = |window, frame, keyframe| ToSession::Video { window, frame, viewport: 0, keyframe, captured_us: 0, bytes: vec![frame as u8; PICTURE] };
+        for frame in 0..400 {
+            rig.out.send(picture(7, frame, frame == 0)).unwrap();
+            rig.out.send(ToSession::Audio { app: "film".into(), channels: 2, pcm: vec![1; 3840] }).unwrap();
+        }
+        rig.out.send(ToSession::Control(pasted(2, 1))).unwrap();
+        assert!(rig.quiet(), "nothing is asked for while there is no room for it");
+        let more = in_memory().saturating_sub(before);
+        assert!(more < 100 << 20, "{} MB wait", more >> 20);
+        // It reads again: whatever it is told is told whole, in order, and it is not let go.
+        let (first, stream) = rig.hear(rig.control(&device).unwrap()).unwrap();
+        assert_eq!(first, pasted(1, 6 << 20));
+        let (last, _stream) = rig.hear(stream).unwrap();
+        assert_eq!(last, pasted(2, 1));
+        // And the window has a whole picture asked for, once: it may stand still from here on.
+        let wanted = |said| matches!(said, FromSession::Said { session: of, message: ClientMessage::WantKeyframe { window: WindowId(7) }, .. } if of == session);
+        assert!(wanted(rig.next()) && rig.quiet());
+        assert!(device.close_reason().is_none());
+    }
+
+    #[test]
+    fn a_session_too_far_behind_what_it_is_told_is_let_go_and_one_that_reads_is_not() {
+        let bounds = Bounds { most: 4 << 20, still_most: 300_000, still: std::time::Duration::from_secs(1) };
+        let rig = Rig::within(bounds);
+        let (endpoint, device, session) = rig.paired_session();
+        for n in 0..90 {
+            rig.out.send(ToSession::Control(pasted(n, 64 << 10))).unwrap();
+        }
+        assert_eq!(rig.closed_with(&device), Some(spatiand_stream::unsent::CLOSE_BEHIND));
+        assert!(matches!(rig.next(), FromSession::Left { session: left } if left == session));
+        // It comes back by itself, and is told everything from the start: more than the bounds in all, as it reads.
+        drop((endpoint, device));
+        let (_endpoint, device, _) = rig.paired_session();
+        rig.out.send(ToSession::Control(pasted(0, 1))).unwrap();
+        let mut stream = rig.control(&device).unwrap();
+        for n in 0..90 {
+            let said;
+            (said, stream) = rig.hear(stream).unwrap();
+            assert_eq!(said, pasted(n, if n == 0 { 1 } else { 64 << 10 }));
+            rig.out.send(ToSession::Control(pasted(n + 1, 64 << 10))).unwrap();
+        }
+        assert!(device.close_reason().is_none());
     }
 
     /// What a host that is stopped says last, after the links it sent, and what it waits for.
