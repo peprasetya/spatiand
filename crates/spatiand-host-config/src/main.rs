@@ -214,12 +214,7 @@ impl eframe::App for Config {
             self.back();
         }
         if let Some(p) = self.pairing.as_mut() {
-            if p.poll() {
-                ctx.request_repaint();
-            }
-            // A pairing only changes when a line arrives; checking a few times a second is
-            // plenty and keeps the window idle — an idle window costs the headset nothing.
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            p.poll();
         }
 
         egui::Panel::left("pages")
@@ -246,7 +241,7 @@ impl eframe::App for Config {
                     if page == self.page && self.keys.take_landing() {
                         response.request_focus();
                     }
-                    if response.clicked() {
+                    if response.clicked() && self.leaves_the_form() {
                         self.page = page;
                         self.editing = None;
                         self.status.clear();
@@ -286,6 +281,17 @@ impl eframe::App for Config {
 }
 
 impl Config {
+    /// Whether another page may be shown: one's own changes to an application are not let go of by a press beside the form.
+    fn leaves_the_form(&mut self) -> bool {
+        match &self.editing {
+            Some(editing) if editing.is_changed() => {
+                self.status = format!("{} is not saved yet: press Save, or Cancel to let the changes go.", editing.name());
+                false
+            }
+            _ => true,
+        }
+    }
+
     /// Escape, which is B on the headset: back one step. Out of the file chooser, out of the
     /// editor without saving, then from a page to the list of pages.
     fn back(&mut self) {
@@ -676,4 +682,38 @@ fn hostname() -> String {
 /// Home, for the file browser to start in.
 pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_to_an_application_are_not_let_go_of_by_a_press_on_another_page() {
+        let app = App { args: vec!["--a value".into()], env: vec![("A".into(), "b".into())], ..App::new("tool", "Tool", "/bin/true") };
+        let mut config = Config {
+            page: Page::Apps,
+            catalog: Catalog::default(),
+            settings: Settings::default(),
+            trouble: None,
+            status: String::new(),
+            editing: None,
+            entries: None,
+            filter: String::new(),
+            textures: HashMap::new(),
+            pairing: None,
+            settings_draft: Settings::default(),
+            fingerprint: String::new(),
+            running: Vec::new(),
+            restart_armed: false,
+            keys: keys::Keys::default(),
+        };
+        assert!(config.leaves_the_form(), "no form is open");
+        config.editing = Some(edit::Editing::new(app.clone(), Some(app)));
+        assert!(config.leaves_the_form(), "nothing has been changed in it");
+        config.editing.as_mut().unwrap().types_arguments(" --more");
+        assert!(!config.leaves_the_form());
+        assert_eq!(config.status, "Tool is not saved yet: press Save, or Cancel to let the changes go.");
+        assert!(config.editing.is_some());
+    }
 }

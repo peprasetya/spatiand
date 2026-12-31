@@ -153,8 +153,22 @@ impl Browser {
     }
 }
 
+/// What can be drawn (`icons::render_png`).
 fn is_image(path: &Path) -> bool {
     path.extension()
         .map(|e| e.to_string_lossy().to_lowercase())
-        .is_some_and(|e| matches!(e.as_str(), "png" | "svg" | "ico" | "jpg" | "jpeg" | "bmp" | "xpm"))
+        .is_some_and(|e| matches!(e.as_str(), "png" | "svg" | "ico" | "jpg" | "jpeg" | "bmp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An old .xpm beside a program was offered, chosen, and then there was no icon.
+    #[test]
+    fn only_what_can_be_drawn_is_offered_as_an_icon() {
+        let offered = |name: &str| is_image(Path::new(name));
+        assert!(["a.png", "a.SVG", "a.ico", "a.jpg", "a.jpeg", "a.bmp"].into_iter().all(offered));
+        assert!(!["a.xpm", "a.gif", "a.desktop", "png"].into_iter().any(offered));
+    }
 }

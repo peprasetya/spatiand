@@ -12,6 +12,8 @@ pub struct Editing {
     app: App,
     /// The entry of the catalogue it was, or `None` for a new one.
     was: Option<App>,
+    /// What the form was opened with.
+    began: App,
     args: String,
     env: String,
     workdir: String,
@@ -39,11 +41,29 @@ impl Editing {
                 .join("\n"),
             workdir: app.workdir.clone().unwrap_or_default(),
             icon: app.icon.clone().unwrap_or_default(),
+            began: app.clone(),
             app,
             was,
             browsing: None,
             problem: None,
         }
+    }
+
+    /// Whether anything of the form is another than it was when it was opened.
+    pub fn is_changed(&self) -> bool {
+        let Editing { app, args, env, workdir, icon, .. } = Editing::new(self.began.clone(), None);
+        (&self.app, &self.args, &self.env, &self.workdir, &self.icon) != (&app, &args, &env, &workdir, &icon)
+    }
+
+    #[cfg(test)]
+    pub fn types_arguments(&mut self, more: &str) {
+        self.args.push_str(more);
+    }
+
+    /// What it is called now.
+    pub fn name(&self) -> &str {
+        let name = self.app.name.trim();
+        if name.is_empty() { "This application" } else { name }
     }
 
     /// Close the file chooser, if it is open. False when there was none to close.

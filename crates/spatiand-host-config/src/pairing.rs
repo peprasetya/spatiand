@@ -30,9 +30,16 @@ pub struct Pairing {
 }
 
 impl Pairing {
-    fn start() -> Result<Pairing, String> {
+    fn start(window: &egui::Context) -> Result<Pairing, String> {
         let stream = UnixStream::connect(spatiand_host_catalog::control_socket_path())
             .map_err(|_| "The host is not running, so it cannot pair.".to_string())?;
+        Pairing::with(stream, window)
+    }
+
+    /// With this host. **The window is drawn anew as a line of it arrives**, and at no other time: it was looked at four times
+    /// a second, for as long as the window was open after a pairing, and drawn as often for a session to be sent.
+    fn with(stream: UnixStream, window: &egui::Context) -> Result<Pairing, String> {
+        let window = window.clone();
         let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
         writeln!(writer, "pair").map_err(|e| e.to_string())?;
         let (tx, lines) = channel();
@@ -40,10 +47,12 @@ impl Pairing {
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 if tx.send(line).is_err() {
-                    break;
+                    return;
                 }
+                window.request_repaint();
             }
             let _ = tx.send("gone".into());
+            window.request_repaint();
         });
         Ok(Pairing {
             stage: Stage::Asking,
@@ -52,11 +61,9 @@ impl Pairing {
         })
     }
 
-    /// Take in whatever the host said. `true` if anything changed.
-    pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+    /// Take in whatever the host said.
+    pub fn poll(&mut self) {
         while let Ok(line) = self.lines.try_recv() {
-            changed = true;
             let mut words = line.split_whitespace();
             self.stage = match words.next() {
                 Some("open") => Stage::Open {
@@ -100,7 +107,6 @@ impl Pairing {
                 _ => continue,
             };
         }
-        changed
     }
 }
 
@@ -128,7 +134,7 @@ pub fn page(config: &mut Config, ui: &mut egui::Ui) {
                 .add(egui::Button::new("Start pairing").min_size(egui::vec2(180.0, 38.0)))
                 .clicked()
             {
-                match Pairing::start() {
+                match Pairing::start(ui.ctx()) {
                     Ok(p) => config.pairing = Some(p),
                     Err(e) => config.status = e,
                 }
@@ -165,5 +171,53 @@ pub fn page(config: &mut Config, ui: &mut egui::Ui) {
                 config.pairing = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn the_window_is_drawn_anew_as_the_host_says_something_and_not_while_it_says_nothing() {
+        let (ours, mut host) = UnixStream::pair().unwrap();
+        let (window, asked) = (egui::Context::default(), Arc::new(AtomicUsize::new(0)));
+        let counts = asked.clone();
+        window.set_request_repaint_callback(move |_| {
+            counts.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut pairing = Pairing::with(ours, &window).unwrap();
+        // Drawn until it asks for no more: it asks once for each time it is drawn.
+        let rests = || {
+            for _ in 0..5 {
+                window.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            }
+            asked.store(0, Ordering::SeqCst);
+        };
+        let comes = |pairing: &mut Pairing| {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while asked.load(Ordering::SeqCst) == 0 {
+                assert!(std::time::Instant::now() < end, "nobody drew it, after {:?}", pairing.stage);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            pairing.poll();
+            rests();
+        };
+        rests();
+        assert_eq!(pairing.stage, Stage::Asking);
+        writeln!(host, "open 120 123456").unwrap();
+        comes(&mut pairing);
+        assert!(matches!(pairing.stage, Stage::Open { seconds: 120, .. }));
+        writeln!(host, "paired").unwrap();
+        comes(&mut pairing);
+        assert!(matches!(pairing.stage, Stage::Over { paired: true, .. }));
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        drop(host);
+        comes(&mut pairing);
+        assert!(matches!(pairing.stage, Stage::Over { paired: true, .. }), "what came of it stays");
     }
 }
