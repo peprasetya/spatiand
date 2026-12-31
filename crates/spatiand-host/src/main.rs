@@ -599,6 +599,9 @@ fn run_host(
         match library.served.get(id) {
             Some(app) => {
                 // Nobody else waits yet.
+                if let Some(looked) = look_for_its_browser(&mut host, app) {
+                    looked.wait();
+                }
                 if let Some(until) = host.sounds.as_mut().and_then(|s| s.prepare(app)) {
                     std::thread::sleep(until.saturating_duration_since(Instant::now()));
                 }
@@ -1099,8 +1102,9 @@ fn run_host(
         }
 
         // --- what was asked for a moment ago ---
-        let not_put_off: Vec<_> = host.put_off.extract_if(.., |one| one.until <= Instant::now()).collect();
-        for state::PutOff { app, client, ended, .. } in not_put_off {
+        // In the order asked: one whose turn has come waits for those before it.
+        while host.put_off.first().is_some_and(|one| one.due() <= Instant::now()) {
+            let state::PutOff { app, client, ended, .. } = host.put_off.remove(0);
             let started = match library.served.get(&app) {
                 _ if ended => Err(format!("{app} was ended before it had started")),
                 None => Err(format!("{app} is not in the catalogue")),
@@ -1628,7 +1632,7 @@ fn run_host(
         }
 
         // --- what else there is a time for ---
-        due.at(host.put_off.iter().map(|one| one.until).min());
+        due.at(host.put_off.first().map(state::PutOff::due));
         due.at(pairing.as_ref().map(|p| Instant::now() + p.window.remaining()));
         due.at(host.clipboard.due());
         due.at(portal.as_ref().and_then(portal::Portal::due));
@@ -1928,8 +1932,8 @@ fn would_answer_the_portal(shows_applications: bool, has_opener: bool, portal: i
 /// know what is already running here. Starting a second copy is the wrong answer, because the
 /// point of the host owning the application is that there is one of it.
 ///
-/// `None`: it is put off until its sink is there, and what comes of it is said then, to this client of the host's own
-/// socket if that is who asks.
+/// `None`: it is put off until its sink is there and its default browser is found, and what comes of it is said then, to
+/// this client of the host's own socket if that is who asks.
 fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str, client: Option<u64>) -> Option<Result<(), String>> {
     if host.windows.iter().any(|w| w.app == app) {
         log_sparingly!(info, "{app} is already running; showing the one that is");
@@ -1944,11 +1948,19 @@ fn start_app(host: &mut state::Host, catalog: &Catalog, app: &str, client: Optio
         return Some(Ok(()));
     }
     let Some(entry) = catalog.get(app) else { return Some(Err(format!("{app} is not in the catalogue"))) };
-    if let Some(until) = host.sounds.as_mut().and_then(|s| s.prepare(entry)) {
-        host.put_off.push(state::PutOff { app: app.to_string(), until, client, ended: false });
+    let until = host.sounds.as_mut().and_then(|s| s.prepare(entry));
+    let looked = look_for_its_browser(host, entry);
+    if until.is_some() || looked.is_some() || !host.put_off.is_empty() {
+        host.put_off.push(state::PutOff { app: app.to_string(), until: until.unwrap_or_else(Instant::now), looked, client, ended: false });
         return None;
     }
     Some(launch_app(host, entry))
+}
+
+/// Have the default browser looked for that this application will have, for its links. See `links::Links::look`.
+fn look_for_its_browser(host: &mut state::Host, entry: &spatiand_stream::App) -> Option<links::Looked> {
+    let env = apps::environment(entry, &host.socket_name, host.x11_display, None).into_iter().collect();
+    host.links.as_mut()?.look(entry, &env, &|key| std::env::var(key).ok())
 }
 
 /// Say to whoever asked for an application that it has been started, or why not: a client of the host's own socket,

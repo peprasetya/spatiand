@@ -59,7 +59,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
 use spatiand_host_open::{opens_with, var, Env};
 use spatiand_stream::control::scheme;
@@ -79,6 +80,10 @@ const NO_BROWSER_ID: &str = "spatiand-host-open.desktop";
 
 /// The schemes whose default application is stood in for.
 const SCHEMES: [&str; 2] = ["x-scheme-handler/https", "x-scheme-handler/http"];
+
+/// How long an application's start waits for its default browser to be found, on a disk that is slow to answer. It is
+/// then started all the same: what stands in for the browser may be the one before, until it is written.
+const FOUND_WITHIN: Duration = Duration::from_secs(10);
 
 /// The schemes that xdg-desktop-portal opens without asking anybody (`should_use_default_app` in its
 /// `open-uri.c`, 1.21.1): the web's, mail's and a calendar's.
@@ -103,11 +108,11 @@ pub struct Links {
     lookups: Vec<Lookup>,
     /// The control socket the opener asks.
     socket: PathBuf,
+    /// The thread that looks for them ([`Browsers`]).
+    looks: Sender<Look>,
     sent: VecDeque<Instant>,
     /// When links were opened here for programs that are no application of this host's.
     for_strangers: VecDeque<Instant>,
-    /// What has been said in the log once, not to be said at every launch.
-    said: HashSet<String>,
     /// The number the next link to cross is given.
     next_id: u32,
     /// The links that crossed in this session, newest last, [`CROSSED_KEPT`] at most.
@@ -157,15 +162,22 @@ impl Links {
         std::fs::create_dir_all(&bin)?;
         std::fs::create_dir_all(share.join("applications"))?;
         std::os::unix::fs::symlink(&opener, bin.join("xdg-open"))?;
+        let (looks, asked) = std::sync::mpsc::channel::<Look>();
+        let mut browsers = Browsers { opener: opener.clone(), said: HashSet::new() };
+        std::thread::Builder::new().name("browser".into()).spawn(move || {
+            for look in asked {
+                browsers.stand_in(&look.lookup, &look.share);
+            }
+        })?;
         Ok(Links {
             opener,
             bin,
             share,
             lookups: Vec::new(),
             socket: socket.to_path_buf(),
+            looks,
             sent: VecDeque::new(),
             for_strangers: VecDeque::new(),
-            said: HashSet::new(),
             next_id: 1,
             crossed: VecDeque::new(),
             started: HashMap::new(),
@@ -296,6 +308,25 @@ impl Links {
             .map_err(|e| format!("{} could not be started ({e})", self.opener.display()))
     }
 
+    /// **Have the default browser found that this application would open a link with, and written what stands in for
+    /// it**, before it is started: `env` and `inherited` as for [`Links::environment`]. At every start, for a default
+    /// changed since; and on a thread of its own, in the order asked, as that reads many small files, of a home that may
+    /// be on a server far away. `None` for one that keeps its links here, which needs none of it.
+    pub fn look(&mut self, app: &App, env: &HashMap<String, String>, inherited: &dyn Fn(&str) -> Option<String>) -> Option<Looked> {
+        let get = |key: &str| env.get(key).cloned().or_else(|| inherited(key));
+        if keeps_its_links(app, &get) {
+            return None;
+        }
+        // As the application will have it: with the opener's folder in its `PATH`.
+        let get = |key: &str| if key == "PATH" { Some(self.path(get(key))) } else { get(key) };
+        let lookup = Lookup::new(&get, get("XDG_DATA_DIRS").filter(|d| !d.is_empty()).as_deref());
+        let (done, looked) = std::sync::mpsc::channel();
+        // (Where that thread has ended, by a fault of its own, what is sent to it is dropped, and with that it is done.)
+        let share = self.share_for(&lookup);
+        let _ = self.looks.send(Look { share, lookup, _done: Done(Some(done)) });
+        Some(Looked { done: looked, within: Instant::now() + FOUND_WITHIN })
+    }
+
     /// **What an application is told, for its links to come here**: added to `env` -- what the
     /// host sets, with the catalogue entry's own applied -- after everything else. `inherited` is
     /// what it would otherwise have from this process's own environment.
@@ -303,21 +334,17 @@ impl Links {
     /// * `PATH` begins with the folder holding `xdg-open` (the opener);
     /// * `BROWSER` is the opener, unless the entry says `BROWSER` itself; what it was is kept;
     /// * `XDG_DATA_DIRS` begins with the folder holding the stand-in for the default browser's
-    ///   entry, which is found again now, for a default changed since; what it was is kept;
+    ///   entry, which [`Links::look`] has had found again for this start; what it was is kept;
     /// * the opener's variables: the control socket, the application, the two folders.
     ///
     /// None of it for an entry that says `SPATIAND_LINKS=here` (or a host started with it), nor for
     /// an entry that is itself `xdg-open`.
     pub fn environment(&mut self, app: &App, env: &mut HashMap<String, String>, inherited: &dyn Fn(&str) -> Option<String>) {
         let get = |env: &HashMap<String, String>, key: &str| env.get(key).cloned().or_else(|| inherited(key));
-        if get(env, var::LINKS).as_deref() == Some("here") {
+        if keeps_its_links(app, &|key| get(env, key)) {
             return;
         }
-        if Path::new(&app.exec).file_name().is_some_and(|f| f == "xdg-open" || f == spatiand_host_open::PROGRAM) {
-            return;
-        }
-        let path = get(env, "PATH").filter(|p| !p.is_empty()).unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
-        env.insert("PATH".into(), format!("{}:{path}", self.bin.display()));
+        env.insert("PATH".into(), self.path(get(env, "PATH")));
         if !env.contains_key("BROWSER") {
             if let Some(was) = inherited("BROWSER") {
                 env.insert(var::BROWSER_WAS.into(), was);
@@ -327,7 +354,6 @@ impl Links {
         let data_was = get(env, "XDG_DATA_DIRS").filter(|d| !d.is_empty());
         let lookup = Lookup::new(&|key| get(env, key), data_was.as_deref());
         let share = self.share_for(&lookup);
-        self.stand_in(&lookup, &share);
         if let Some(was) = &data_was {
             env.insert(var::DATA_DIRS_WAS.into(), was.clone());
         }
@@ -336,6 +362,12 @@ impl Links {
         env.insert(var::APP.into(), app.id.clone());
         env.insert(var::BIN.into(), self.bin.display().to_string());
         env.insert(var::SHARE.into(), share.display().to_string());
+    }
+
+    /// The `PATH` of an application that would have this one.
+    fn path(&self, was: Option<String>) -> String {
+        let was = was.filter(|p| !p.is_empty()).unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+        format!("{}:{was}", self.bin.display())
     }
 
     /// The folder with the stand-ins of the applications that look for their default browser this
@@ -350,7 +382,59 @@ impl Links {
         });
         if n == 0 { self.share.clone() } else { self.share.with_file_name(format!("share-{}", n + 1)) }
     }
+}
 
+/// An application whose links are not to come here: its entry, or this host, says so, or it is itself what opens them.
+fn keeps_its_links(app: &App, get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(var::LINKS).as_deref() == Some("here")
+        || Path::new(&app.exec).file_name().is_some_and(|f| f == "xdg-open" || f == spatiand_host_open::PROGRAM)
+}
+
+/// That the default browser is being looked for, for a start that waits for it.
+pub struct Looked {
+    /// Nothing comes of it but its end, when that is done.
+    done: Receiver<()>,
+    within: Instant,
+}
+
+impl Looked {
+    /// When the start waits for it no longer, if it does still. The main loop is woken as it is done.
+    pub fn waits_until(&self) -> Option<Instant> {
+        (self.done.try_recv() != Err(TryRecvError::Disconnected)).then_some(self.within)
+    }
+
+    /// Wait for it here.
+    pub fn wait(self) {
+        let _ = self.done.recv_timeout(self.within.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// What the thread is asked: to find it this way, and to write into this folder what stands in for it.
+struct Look {
+    lookup: Lookup,
+    share: PathBuf,
+    _done: Done,
+}
+
+/// Dropped, it is done, however it ended.
+struct Done(Option<Sender<()>>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0 = None;
+        crate::wake::up();
+    }
+}
+
+/// What finds the default browsers and writes what stands in for them.
+struct Browsers {
+    /// `spatiand-host-open`, beside this program.
+    opener: PathBuf,
+    /// What has been said in the log once, not to be said at every launch.
+    said: HashSet<String>,
+}
+
+impl Browsers {
     /// Write into `share` the entries that stand in for the default browser of each scheme, as an
     /// application with this `lookup` would find it, and the folder's `mimeinfo.cache`, which GIO
     /// finds them by; and take away any other entry. Where the default's own entry is
@@ -1203,6 +1287,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What a start does: its browser is looked for, and then it is told.
+    fn told(links: &mut Links, app: &App, env: &mut HashMap<String, String>, inherited: &dyn Fn(&str) -> Option<String>) {
+        if let Some(looked) = links.look(app, env, inherited) {
+            looked.wait();
+        }
+        links.environment(app, env, inherited);
+    }
+
+    /// The home does not answer, for as long as nobody writes to that pipe: whoever starts an application waits for
+    /// neither the lookup nor what the application is told; and what was asked first is done first.
+    #[test]
+    fn a_start_is_not_held_up_by_a_disk_that_does_not_answer() {
+        let dir = folder("slow-disk");
+        let data = dir.join("data");
+        browser(&data, "firefox.desktop", "firefox");
+        let list = dir.join("home/.config/mimeapps.list");
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        let pipe = std::ffi::CString::new(list.to_str().unwrap()).unwrap();
+        // SAFETY: a path that is there and whole.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let mut links = Links::at(dir.join("spatiand-host-open"), &dir.join("links"), &dir.join("control")).unwrap();
+        let host = environment_in(&dir, &[("XDG_DATA_DIRS", &data.display().to_string())]);
+        let inherited = |k: &str| host.get(k).cloned();
+        let app = App::new("tool", "Tool", "/usr/bin/tool");
+        let started = Instant::now();
+        let one = links.look(&app, &HashMap::new(), &inherited).unwrap();
+        let mut own = HashMap::from([("XDG_CONFIG_HOME".to_string(), dir.join("own").display().to_string())]);
+        let other = links.look(&app, &own, &inherited).unwrap();
+        links.environment(&app, &mut own, &inherited);
+        assert!(started.elapsed() < Duration::from_secs(5), "it waited for the disk");
+        assert!(one.waits_until().is_some() && other.waits_until().is_some(), "nothing is found yet");
+        // Now it does, for both schemes.
+        for _ in SCHEMES {
+            write(&list, "[Default Applications]\nx-scheme-handler/https=firefox.desktop\nx-scheme-handler/http=firefox.desktop\n");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        other.wait();
+        assert!(one.waits_until().is_none(), "the first asked is the first done");
+        assert!(dir.join("links/share/applications/firefox.desktop").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whatever becomes of the thread that looks, the application is started.
+    #[test]
+    fn a_lookup_that_fails_ends_too() {
+        let dir = folder("lookup-fails");
+        let mut links = Links::at(dir.join("spatiand-host-open"), &dir.join("links"), &dir.join("control")).unwrap();
+        links.looks = std::sync::mpsc::channel().0;
+        let looked = links.look(&App::new("tool", "Tool", "/usr/bin/tool"), &HashMap::new(), &|_| None).unwrap();
+        assert!(looked.waits_until().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn get(env: &[(String, String)], key: &str) -> Option<String> {
         env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
     }
@@ -1222,7 +1359,7 @@ mod tests {
 
         let launch = |links: &mut Links, app: &App| {
             let mut env: HashMap<String, String> = app.env.iter().cloned().collect();
-            links.environment(app, &mut env, &inherited);
+            told(links, app, &mut env, &inherited);
             let mut env: Vec<(String, String)> = env.into_iter().collect();
             env.sort();
             env
@@ -1292,7 +1429,7 @@ mod tests {
         let host = environment_in(&dir, &[("XDG_DATA_DIRS", &data.display().to_string())]);
         let mut launch = |own: &[(&str, &Path)]| {
             let mut env: HashMap<String, String> = own.iter().map(|(k, v)| (k.to_string(), v.display().to_string())).collect();
-            links.environment(&App::new("tool", "Tool", "/usr/bin/tool"), &mut env, &|k| host.get(k).cloned());
+            told(&mut links, &App::new("tool", "Tool", "/usr/bin/tool"), &mut env, &|k| host.get(k).cloned());
             assert_eq!(env["XDG_DATA_DIRS"].split(':').next(), Some(env[var::SHARE].as_str()));
             PathBuf::from(&env[var::SHARE])
         };
@@ -1326,7 +1463,7 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         let host = environment_in(&dir, &[]);
         let mut env = HashMap::from([("XDG_DATA_DIRS".to_string(), empty.display().to_string())]);
-        links.environment(&App::new("tool", "Tool", "/usr/bin/tool"), &mut env, &|k| host.get(k).cloned());
+        told(&mut links, &App::new("tool", "Tool", "/usr/bin/tool"), &mut env, &|k| host.get(k).cloned());
         let entry = std::fs::read_to_string(dir.join("links/share/applications").join(NO_BROWSER_ID)).unwrap();
         assert!(entry.contains(&format!("Exec={} %u\n", opener.display())), "{entry}");
         assert!(entry.contains("MimeType=x-scheme-handler/http;x-scheme-handler/https;\n"), "{entry}");
@@ -1353,7 +1490,7 @@ mod tests {
         );
         let mut links = Links::at(dir.join("spatiand-host-open"), &dir.join("links"), &dir.join("control")).unwrap();
         let host = environment_in(&dir, &[("XDG_DATA_DIRS", &data.display().to_string())]);
-        links.environment(&App::new("tool", "Tool", "/usr/bin/tool"), &mut HashMap::new(), &|k| host.get(k).cloned());
+        told(&mut links, &App::new("tool", "Tool", "/usr/bin/tool"), &mut HashMap::new(), &|k| host.get(k).cloned());
         let applications = dir.join("links/share/applications");
         assert!(applications.join("firefox.desktop").is_file());
         let cache = std::fs::read_to_string(applications.join("mimeinfo.cache")).expect("the stand-in's folder has a cache of its own");

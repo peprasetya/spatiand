@@ -91,15 +91,24 @@ pub struct Tracked {
     pub asks: bool,
 }
 
-/// An application that was asked for, and is started when its sink has had the time to be there: the main loop
-/// goes on meanwhile. See `start_app` in `main.rs`.
+/// An application that was asked for, and is started when its sink has had the time to be there and its default browser
+/// is found: the main loop goes on meanwhile. See `start_app` in `main.rs`.
 pub struct PutOff {
     pub app: String,
     pub until: std::time::Instant,
+    /// The browser being looked for, for its links (`links::Links::look`).
+    pub looked: Option<crate::links::Looked>,
     /// Who asked at the host's own socket, and is told what has come of it.
     pub client: Option<u64>,
     /// It was asked to be ended first.
     pub ended: bool,
+}
+
+impl PutOff {
+    /// When it can be started, for all that is known.
+    pub fn due(&self) -> std::time::Instant {
+        self.looked.as_ref().and_then(crate::links::Looked::waits_until).map_or(self.until, |until| until.max(self.until))
+    }
 }
 
 pub struct Host {

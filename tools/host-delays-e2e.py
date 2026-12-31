@@ -281,7 +281,7 @@ def spread(all_):
     return {"n": len(all_), "median": round(of(0.5), 2), "p95": round(of(0.95), 2), "p99": round(of(0.99), 2), "worst": round(all_[-1], 2)}
 
 
-def slow(a, home, env, say, session):
+def slow(a, home, env, say, session, ask):
     """A film while the disk is read: the loop's longest turn in each part of it."""
     log = open("/tmp/host.log")
     log.read()
@@ -291,7 +291,7 @@ def slow(a, home, env, say, session):
         turns = [float(l.split("longest turn: ")[1].split()[0]) for l in log.read().splitlines() if "longest turn: " in l]
         say("the loop's longest turn, ms: " + what, max(turns) if turns else "it said nothing")
 
-    one = session("film", 45, "--moves", "/tmp/film.moves", "--settings", "/tmp/film.settings")
+    one = session("film", 60, "--moves", "/tmp/film.moves", "--settings", "/tmp/film.settings")
     longest("a session comes, is sent 20 files of the settings and sends 5", 15)
     shared, own = home + "/.config/spatiand/apps", home + "/.config/spatiand-host"
     changed = time.time_ns()
@@ -302,6 +302,10 @@ def slow(a, home, env, say, session):
     longest("an application is added", 8)
     subprocess.run([a["host"], "--trust", "ab" * 32], env=env, stdin=subprocess.DEVNULL, capture_output=True)
     longest("another device is trusted", 6)
+    asked = time.time()
+    ask("launch still")
+    say("an application was started after, ms", round((time.time() - asked) * 1000))
+    longest("an application is started, whose default browser is looked for", 6)
     one.wait()
     ats = [int(l.split()[0]) for l in open("/tmp/film.stamps")]
     say("film: from a picture to the next, ms", spread([(b - a_) / 1e6 for a_, b in zip(ats, ats[1:])]))
@@ -327,6 +331,7 @@ def inside(a):
         os.makedirs(home + "/.config/spatiand/apps")
         for n in range(20):
             open(home + "/.config/spatiand/apps/%d.json" % n, "w").write(json.dumps({"n": n}))
+        open(home + "/.config/mimeapps.list", "w").write("[Default Applications]\nx-scheme-handler/https=none.desktop\n")
     open(home + "/.config/spatiand-host/apps.toml", "w").write("".join(map(app, ("rest", "film", "still"))))
     tell = lambda *argv: subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
     probe = os.path.join(a["programs"], "examples/probe-session")
@@ -340,7 +345,7 @@ def inside(a):
     def ask(line):
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(run + "/spatiand-host/control")
-            s.settimeout(10)
+            s.settimeout(30)
             s.sendall(line.encode() + b"\n")
             return s.recv(4096).decode().strip()
 
@@ -362,7 +367,7 @@ def inside(a):
                                 env=dict(env, RUST_LOG="warn"), stdin=subprocess.DEVNULL, stdout=out, stderr=out)
 
     if a["slow"]:
-        slow(a, home, env, say, session)
+        slow(a, home, env, say, session, ask)
         host.terminate()
         say("the host ended with", host.wait(60))
         json.dump(done, open(os.path.join(a["work"], a["name"] + ".json"), "w"), indent=1)
