@@ -70,8 +70,25 @@ pub fn start(state: &mut Spatiand) -> Option<u32> {
         log::info!("{DISABLE_ENV}=off: no X server, so X11-only applications will not start");
         return None;
     }
+    state.x_server_tried = Some(std::time::Instant::now());
     state.x_server = run(state);
     state.x11_display = state.x_server.as_ref().map(|x| x.number);
+    state.x11_display
+}
+
+/// The X server's number for an application that is being started. **Where there is none any more, one is
+/// tried again**: it ended twice within [`crate::x_server::LASTED`], or could not start, which was the end
+/// of X11 until the room was restarted. Tried by an application's start and nothing else, and as long
+/// after the last try as one has to last, so one that cannot live here is not started over and over.
+pub fn for_an_application(state: &mut Spatiand) -> Option<u32> {
+    let again = state.x_server.is_none() && state.x_server_tried.is_some_and(|at| at.elapsed() >= crate::x_server::LASTED);
+    if again {
+        log::info!("no X server is left: one is tried again, for the application being started");
+        state.x_server_tried = Some(std::time::Instant::now());
+        state.x_server = run(state);
+        let number = state.x_server.as_ref().map(|x| x.number);
+        state.x11_display_is(number);
+    }
     state.x11_display
 }
 
@@ -453,6 +470,7 @@ impl XwmHandler for Spatiand {
         // What was copied in one of them cannot be pasted any more.
         self.cleared_selection(xwm, smithay::wayland::selection::SelectionTarget::Clipboard);
         // (The window manager stays until the next is there: what was being pasted asks for it still.)
+        self.x_server_tried = Some(std::time::Instant::now());
         self.x_server = crate::x_server::after(self.x_server.take(), || run(self));
         self.x11_display_is(self.x_server.as_ref().map(|x| x.number));
     }
@@ -852,6 +870,30 @@ mod tests {
         point(&mut room);
         button(&mut room, true);
         room.until("the press is heard", |_| matches!(x.poll_for_event().unwrap(), Some(x11rb::protocol::Event::ButtonPress(_))));
+    }
+
+    /// **A room left without an X server gets one with the next application that is started**: two ends
+    /// within ten seconds were the end of X11 until the room was restarted.
+    #[test]
+    fn a_room_left_without_an_x_server_has_one_for_the_next_application() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        let mut room = Turned::new();
+        assert_eq!(for_an_application(&mut room.runtime.state), None, "a room that starts none is not given one");
+        let first = start(&mut room.runtime.state).expect("a server");
+        room.until("the X server is ready", |state| state.xwm.is_some());
+        assert_eq!(for_an_application(&mut room.runtime.state), Some(first), "the one there is");
+        ends(first);
+        room.until("it is known to have ended", |state| state.x_server.is_none());
+        assert_eq!(for_an_application(&mut room.runtime.state), None, "not over and over");
+        *room.runtime.state.x_server_tried.as_mut().unwrap() -= LASTED;
+        let was = room.runtime.state.xwm.as_ref().map(|wm| wm.id());
+        let second = for_an_application(&mut room.runtime.state).expect("another");
+        assert_eq!(room.runtime.state.x11_display, Some(second));
+        room.until("it is ready", |state| state.xwm.as_ref().map(|wm| wm.id()) != was);
+        let _program = a_program(second);
+        room.until("the application's window", |state| state.space.elements().next().is_some());
     }
 
     /// **One that ends before it is ready** is not named to anybody: nothing is behind that number.

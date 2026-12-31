@@ -1533,7 +1533,7 @@ pub fn run(
                         let mut env: Vec<(String, String)> =
                             claim.as_ref().map(|(_, e)| e.clone()).unwrap_or_default();
                         // Where the X server is, for anything that cannot speak Wayland.
-                        env.extend(crate::xwayland::client_environment(runtime.state.x11_display));
+                        env.extend(crate::xwayland::client_environment(crate::xwayland::for_an_application(&mut runtime.state)));
                         // And that the virtual pad is the only controller there is. Steam
                         // hands its own environment to every game it starts, so this reaches
                         // a game launched through it too -- as long as Steam is also told to
@@ -1573,7 +1573,7 @@ pub fn run(
                         if crate::own::is_installed(&app) {
                             // Not one of Spatiand's own: started as any program is, with the X
                             // server named and the virtual pad as the only controller.
-                            env.extend(crate::xwayland::client_environment(runtime.state.x11_display));
+                            env.extend(crate::xwayland::client_environment(crate::xwayland::for_an_application(&mut runtime.state)));
                             env.extend(crate::controls::Controls::launch_environment());
                         }
                         match spatiand_platform::launch_named_in(Some(&app.name), &app.exec, &runtime.state.socket_name, &env, app.working_dir.as_deref()) {

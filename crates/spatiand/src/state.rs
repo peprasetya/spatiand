@@ -359,6 +359,9 @@ pub struct Spatiand {
     pub x11_display_told: bool,
     /// And the X server itself, for as long as it is wanted.
     pub x_server: Option<crate::xwayland::Running>,
+    /// When one was last tried, or last ended (`crate::xwayland::for_an_application`). None in a room
+    /// that starts none.
+    pub x_server_tried: Option<std::time::Instant>,
 }
 
 impl Spatiand {
@@ -541,6 +544,7 @@ impl Spatiand {
             x11_display: None,
             x11_display_told: false,
             x_server: None,
+            x_server_tried: None,
         }
     }
 
