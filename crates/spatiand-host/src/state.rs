@@ -205,6 +205,8 @@ pub struct Host {
     /// Pointer buttons a session has pressed and not released, so they can be let go of if
     /// it leaves while one is down. See `input::release_everything`.
     pub held_buttons: Vec<u32>,
+    /// The surface of the X11 window that was last typed into, which may have gone since: whose client is the X server.
+    pub x11_typed: Option<WlSurface>,
     /// Where the session last put the pointer, and what it was over there, so a movement can
     /// also be told as a relative one -- which is all a locked pointer is told. See
     /// `PointerConstraintsHandler` below. No place of a session's that has gone: where the next one's
@@ -373,6 +375,7 @@ impl Host {
             x11_display: None,
             x_server: None,
             held_buttons: Vec::new(),
+            x11_typed: None,
             pointer_last: None,
             _relative_pointer: relative_pointer,
             _pointer_constraints: pointer_constraints,
@@ -1220,7 +1223,21 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
             KeyboardFocus::Wayland(surface) => {
                 KeyboardTarget::key(surface, seat, data, key, state, serial, time)
             }
-            KeyboardFocus::X11(x11) => KeyboardTarget::key(x11, seat, data, key, state, serial, time),
+            // **A key let go of when its window has closed is let go of in the X server too**: that has one keyboard for all
+            // its windows, and has the key down until it is told. A question answered with Enter was gone at the press, and
+            // the Enter that came up after it went nowhere: the window behind was typed Enter for as long as it was open.
+            KeyboardFocus::X11(x11) => match (x11.wl_surface(), state) {
+                (Some(surface), _) => {
+                    data.x11_typed = Some(surface);
+                    KeyboardTarget::key(x11, seat, data, key, state, serial, time)
+                }
+                (None, smithay::backend::input::KeyState::Released) => {
+                    if let Some(gone) = data.x11_typed.clone() {
+                        KeyboardTarget::key(&gone, seat, data, key, state, serial, time)
+                    }
+                }
+                (None, _) => {}
+            },
         }
     }
 

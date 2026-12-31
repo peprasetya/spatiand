@@ -341,6 +341,58 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
 
+    /// The X server's answer to `QueryKeymap`: whether this key, as X counts them, is down.
+    fn is_down(x: &mut UnixStream, key: u8) -> bool {
+        x.write_all(&[44, 0, 1, 0]).unwrap();
+        loop {
+            let mut said = [0u8; 32];
+            x.read_exact(&mut said).unwrap();
+            // Not an event of its window's: the answer, which is longer by two.
+            if said[0] == 1 {
+                let mut more = [0u8; 8];
+                x.read_exact(&mut more).unwrap();
+                return said[8..].iter().chain(&more).nth(key as usize / 8).unwrap() >> (key % 8) & 1 == 1;
+            }
+        }
+    }
+
+    /// **A question answered with Enter does not leave Enter down**: its window is gone at the press, and the session lets
+    /// go of the key as it hears of that.
+    #[test]
+    fn a_key_whose_window_has_closed_comes_up_in_the_x_server() {
+        if !std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file())) {
+            eprintln!("no Xwayland here: not tried");
+            return;
+        }
+        const ENTER: u32 = 28;
+        let mut played = played::a_host();
+        played.host.x_server = start(&played.host.display_handle.clone(), &played.host.loop_handle.clone());
+        played.until("the X server is ready", |host| host.xwm.is_some());
+        let number = played.host.x_server.as_ref().expect("a server").number;
+        let mut behind = a_program(number);
+        played.until("the window behind is here", |host| host.windows.len() == 1);
+        let question = a_program(number);
+        let shown = |host: &Host| host.windows.iter().filter(|window| crate::state::surface_of(&window.window).is_some()).count();
+        played.until("both are", |host| shown(host) == 2);
+        let id = played.host.windows[1].id;
+        let enter = |played: &mut played::Played, pressed| crate::input::apply(&mut played.host, id, spatiand_stream::Input::Key { code: ENTER, pressed }, 0);
+        // The X server reads in its own time what this host has said.
+        let mut comes = |played: &mut played::Played, down: bool| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while is_down(&mut behind, ENTER as u8 + 8) != down {
+                assert!(Instant::now() < end, "Enter is {}", if down { "never down" } else { "down still" });
+                let turn = Instant::now();
+                played.until("a moment", |_| turn.elapsed() > Duration::from_millis(10));
+            }
+        };
+        enter(&mut played, true);
+        comes(&mut played, true);
+        drop(question);
+        played.until("the question has gone", |host| host.windows.len() == 1);
+        enter(&mut played, false);
+        comes(&mut played, false);
+    }
+
     /// An application that speaks X11 alone, with a window: for as long as this is there.
     fn a_program(number: u32) -> UnixStream {
         let mut x = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).expect("the X server");
