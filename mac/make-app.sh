@@ -162,6 +162,12 @@ if [ -n "$spatimesh" ]; then
     echo "the SpatiMesh at $spatimesh has an FFmpeg of its own built in, not Spatiand's: build it with third_party/chromium/mac/ozbuild.sh" >&2
     exit 1
   }
+  # And one that allows the decoders of Spatiand-sound this FFmpeg gives for Dolby Digital Plus,
+  # TrueHD and DTS (its patch 0086): without, a page's film with one of the three is silent.
+  if grep -aq spatiand_eac3 "$app"/Contents/Frameworks/libavcodec.*.dylib && ! grep -aq spatiand_eac3 "$mesh/SpatiMesh Framework"; then
+    echo "the SpatiMesh at $spatimesh is from before patch 0086: it would play Dolby Digital Plus, TrueHD and DTS silent with this FFmpeg" >&2
+    exit 1
+  fi
   otool -l "$mesh/SpatiMesh Framework" | grep -q 'path @loader_path/../../../../../../../Frameworks ' || {
     echo "the SpatiMesh at $spatimesh does not look for FFmpeg in Spatiand.app's Contents/Frameworks: build it with third_party/chromium/mac/ozbuild.sh" >&2
     exit 1

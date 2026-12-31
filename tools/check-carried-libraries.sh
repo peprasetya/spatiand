@@ -8,6 +8,9 @@
 #   - SpatiMesh does not name FFmpeg's libavcodec: it has Chromium's own FFmpeg built in, as the
 #     Mac's had from 2026-12-17 to 12-28 while Spatiand's lay beside it unused (mac/make-app.sh
 #     makes the same check there);
+#   - SpatiMesh does not allow the decoders of Spatiand-sound that this libavcodec gives for Dolby
+#     Digital Plus, TrueHD and DTS (its patch 0086, Chromium's list of decoders): a page's film with
+#     one of the three would be silent. The two go to a device together (mac/make-app.sh, the same);
 #   - a library is there as two files (links to one file are the way to have it in two places);
 #   - a library is there that no other file of the package names, neither as one it needs nor as
 #     one it opens by name. What is loaded by a name that no file has whole is said by the caller:
@@ -47,7 +50,12 @@ while read -r file; do
         "$readelf" -dW "$file" | grep -q 'NEEDED.*\[libavcodec\.so' || {
             echo "$file does not load Spatiand's FFmpeg: Chromium's own is built into it (third_party/chromium/build.sh makes the exchange)" >&2
             bad=1
-        } ;;
+        }
+        avcodec=$(grep -E '/libavcodec\.so[^/]*$' "$work/libraries" | head -1)
+        if [ -n "$avcodec" ] && grep -aq spatiand_eac3 "$avcodec" && ! grep -aq spatiand_eac3 "$file"; then
+            echo "$file is from before patch 0086: it does not allow the decoders this FFmpeg has for Dolby Digital Plus, TrueHD and DTS, and would play them silent" >&2
+            bad=1
+        fi ;;
     esac
 done < "$work/files"
 for java in "$@"; do echo "$java" >> "$work/named"; done
