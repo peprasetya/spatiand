@@ -313,6 +313,9 @@ pub extern "C" fn sp_screen_gone() {
 pub extern "C" fn sp_hold_glasses(hold: bool) {
     shared().glasses_wanted.store(hold, Ordering::SeqCst);
     *super::AGAIN.lock().unwrap() = super::Again::new();
+    // (Nor is what was seen a moment ago true of them now: unplugged and plugged in within a second, they were
+    // not there by it, and with no display of theirs nothing looks a second time.)
+    *super::LOOKED.lock().unwrap() = None;
     if !hold {
         super::REPLUG.store(0, Ordering::SeqCst);
         shared().usb_gone.store(true, Ordering::SeqCst);
