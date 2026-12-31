@@ -72,6 +72,10 @@ final class RoomWindows {
     private var watching = false
     private var windowsHeard: Int?
     private var displaysHeard: Int?
+    /// How many times everything was taken out of the room (`clear`), counted on the main thread and on the
+    /// queue: a look begun before that is not taken after it.
+    private var clearedOnMain = 0
+    private var clearedHere = 0
     /// A look a moment later is due, for what one look could not settle (`lookAgainLater`).
     private var againDue = false
     /// Whether the windows open when the room began have been listed: from then on a new one is shown.
@@ -424,6 +428,7 @@ final class RoomWindows {
         // Every screen but the one the room itself is on. A screen is listed with the windows
         // and waits there: it is never brought out unasked.
         let glasses = Room.shared.screen.display
+        let round = clearedOnMain
         Task {
             // (`SPATIAND_TEST_NO_MAC_WINDOWS`: a test's room that is to have none of this Mac's
             // own -- the window it looks at comes to it from this Mac's host.)
@@ -431,6 +436,9 @@ final class RoomWindows {
             let listed: (windows: [MacWindowInfo], unpictured: [MacWindows.Unpictured]) = none ? ([], []) : await MacWindows.listed()
             let all = none ? [] : listed.windows + MacScreens.list(excluding: glasses)
             queue.async { [self] in
+                // (The room was emptied while the Mac's windows were being listed: they were all announced again to
+                // a session with no glasses, and what was opened until those were back came out as new.)
+                guard round == clearedHere else { return }
                 // **A question of macOS's that no capture is given is told of in words**, under the
                 // clock, for as long as it is on the Mac's screen (`MacWindows.listed`): it waits on
                 // an answer, and without them nobody in the glasses knows it is there.
@@ -875,12 +883,14 @@ final class RoomWindows {
     func clear() {
         DispatchQueue.main.async { [self] in
             watching = false
+            clearedOnMain += 1
             if let windowsHeard { WindowEvents.shared.cancel(windowsHeard) }
             if let displaysHeard { DisplayEvents.cancel(displaysHeard) }
             windowsHeard = nil
             displaysHeard = nil
         }
         queue.async { [self] in
+            clearedHere += 1
             for (id, entry) in entries {
                 entry.capture?.invalidate()
                 sp_window_close(id)
