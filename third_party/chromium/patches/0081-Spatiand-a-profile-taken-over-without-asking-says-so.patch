@@ -16,17 +16,17 @@ machine heard from in 15 minutes: sync may be down".
 
 Finding 4 of the 2026-12-17 review; the owner chose this (option c).
 ---
- chrome/browser/spatiand/profile_hold.cc       | 510 ++++++++++++++++--
- chrome/browser/spatiand/profile_hold.h        |  59 +-
+ chrome/browser/spatiand/profile_hold.cc       | 541 +++++++++++++++---
+ chrome/browser/spatiand/profile_hold.h        |  72 ++-
  .../browser/spatiand/profile_lock_dialog.cc   |  33 ++
  chrome/browser/spatiand/profile_lock_dialog.h |   6 +
  chrome/browser/spatiand/profiles_sync.cc      |   5 +
  chrome/browser/spatiand/profiles_sync.h       |   3 +
  .../ui/views/profiles/profile_menu_view.cc    |  12 +
- 7 files changed, 567 insertions(+), 61 deletions(-)
+ 7 files changed, 599 insertions(+), 73 deletions(-)
 
 diff --git a/chrome/browser/spatiand/profile_hold.cc b/chrome/browser/spatiand/profile_hold.cc
-index e481ba5b30..10fe21ce49 100644
+index e481ba5b30..a0255ccf33 100644
 --- a/chrome/browser/spatiand/profile_hold.cc
 +++ b/chrome/browser/spatiand/profile_hold.cc
 @@ -80,8 +80,9 @@ constexpr double kAskLastsMs = 3 * 60 * 1000;
@@ -368,7 +368,7 @@ index e481ba5b30..10fe21ce49 100644
 +                 << " after this machine: what it says of it cannot be read; its logins here are "
 +                 << "let go";
 +    SetLetGo(*entry, true);
-     cookies->Clear();
++    cookies->Clear();
 +  } else if (was_let_go) {
 +    // Let go of by this browser before it was last closed, and not taken since: what made it let go
 +    // may be known no more (a record that could not be read, whole again), and what is left here is
@@ -376,7 +376,7 @@ index e481ba5b30..10fe21ce49 100644
 +    LOG(WARNING) << "SpatiMesh: profile " << id << ": its logins here were let go of and not taken "
 +                 << "since; they are taken from the folder";
 +    entry->let_go = true;
-+    cookies->Clear();
+     cookies->Clear();
 +  } else if (latest && latest->machine == machine_ && latest->state == kReleased &&
 +             !latest->to.empty()) {
 +    // Handed over by this one, which kept none of its logins (Gave), to one that never took it.
@@ -527,21 +527,28 @@ index e481ba5b30..10fe21ce49 100644
          if (entry->phase == Phase::kAsking) {
            HoldRecord mine;
            mine.machine = machine_;
-@@ -679,13 +931,26 @@ void ProfileHold::StopWaiting(Entry& entry) {
+@@ -679,43 +931,65 @@ void ProfileHold::StopWaiting(Entry& entry) {
  
  void ProfileHold::BeginTake(Entry& entry, const HoldRecord* from, From kind) {
    entry.phase = Phase::kTaking;
++  entry.take = ++takes_;
 +  entry.taken_unasked_from = kind == From::kGone && from ? from->machine : std::string();
    base::DictValue saved = from ? from->saved.Clone() : base::DictValue();
++  if (kind == From::kAgain) {
++    // The windows and tabs that one left are not taken, and the file of them may be this machine's own
++    // by now: waited for, the logins the wearer changes here meanwhile were undone for ten seconds.
++    saved.Remove("session");
++  }
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " being taken from "
 -               << (from ? from->name + " (" + from->machine + ", " + from->state + ")"
 -                        : std::string("nobody"));
+-  FilesHere(entry.id, kind, std::move(saved), 0, false);
 +               << (from ? from->name + " (" + from->machine + ", " +
 +                              (from->readable ? from->state : "not readable") + ")"
 +                        : std::string("the folder, as this machine left it"));
-   FilesHere(entry.id, kind, std::move(saved), 0, false);
- }
- 
++  FilesHere(entry.id, entry.take, kind, std::move(saved), 0, false);
++}
++
 +void ProfileHold::TakeAgain(Entry& entry, const HoldRecord& from) {
 +  LOG(WARNING) << "SpatiMesh: profile " << entry.id << " was open on " << from.name << " ("
 +               << from.machine << ") without this machine having heard of it, and let go of there: "
@@ -551,13 +558,19 @@ index e481ba5b30..10fe21ce49 100644
 +  // Nothing of what is here is written over them meanwhile.
 +  entry.cookies->SetHeld(false);
 +  BeginTake(entry, &from, From::kAgain);
-+}
-+
+ }
+ 
  void ProfileHold::FilesHere(const std::string& id,
++                            int take,
                              From kind,
                              base::DictValue saved,
-@@ -695,7 +960,7 @@ void ProfileHold::FilesHere(const std::string& id,
-   if (!entry || entry->phase != Phase::kTaking) {
+                             int tries,
+                             bool here) {
+   Entry* entry = Find(id);
+-  if (!entry || entry->phase != Phase::kTaking) {
++  if (!entry || entry->phase != Phase::kTaking || entry->take != take) {
++    // (An earlier take, of a profile closed and opened again meanwhile: the windows that wait are the
++    // later one's to show.)
      return;
    }
 -  if (tries > 0 && !here && tries < kFilesTries) {
@@ -565,20 +578,57 @@ index e481ba5b30..10fe21ce49 100644
      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
          FROM_HERE,
          base::BindOnce(
-@@ -737,6 +1002,12 @@ void ProfileHold::Taken(const std::string& id, From kind, bool taken) {
-   if (!entry || entry->phase != Phase::kTaking) {
+-            [](base::WeakPtr<ProfileHold> self, std::string id, From kind,
++            [](base::WeakPtr<ProfileHold> self, std::string id, int take, From kind,
+                base::DictValue saved, int tries) {
+               if (self) {
+                 self->files_->PostTaskAndReplyWithResult(
+                     FROM_HERE, base::BindOnce(&SavedHere, id, saved.Clone()),
+-                    base::BindOnce(&ProfileHold::FilesHere, self, id, kind, saved.Clone(),
++                    base::BindOnce(&ProfileHold::FilesHere, self, id, take, kind, saved.Clone(),
+                                    tries + 1));
+               }
+             },
+-            weak_factory_.GetWeakPtr(), id, kind, std::move(saved), tries),
++            weak_factory_.GetWeakPtr(), id, take, kind, std::move(saved), tries),
+         kPoll);
      return;
    }
+   if (tries == 0) {
+     files_->PostTaskAndReplyWithResult(
+         FROM_HERE, base::BindOnce(&SavedHere, id, saved.Clone()),
+-        base::BindOnce(&ProfileHold::FilesHere, weak_factory_.GetWeakPtr(), id, kind,
++        base::BindOnce(&ProfileHold::FilesHere, weak_factory_.GetWeakPtr(), id, take, kind,
+                        saved.Clone(), 1));
+     return;
+   }
+@@ -728,13 +1002,21 @@ void ProfileHold::FilesHere(const std::string& id,
+   const bool with_session =
+       kind != From::kClosed ||
+       SessionStartupPref::GetStartupPref(entry->profile).ShouldRestoreLastSession();
+-  entry->cookies->Take(with_session, base::BindOnce(&ProfileHold::Taken,
+-                                                    weak_factory_.GetWeakPtr(), id, kind));
++  entry->cookies->Take(with_session,
++                       base::BindOnce(&ProfileHold::Taken, weak_factory_.GetWeakPtr(), id, take,
++                                      kind),
++                       /*in_use=*/kind == From::kAgain);
+ }
+ 
+-void ProfileHold::Taken(const std::string& id, From kind, bool taken) {
++void ProfileHold::Taken(const std::string& id, int take, From kind, bool taken) {
+   Entry* entry = Find(id);
+-  if (!entry || entry->phase != Phase::kTaking) {
++  if (!entry || entry->phase != Phase::kTaking || entry->take != take) {
++    return;
++  }
 +  if (kind == From::kAgain) {
 +    // Taken or not (no key for them here: nothing of this machine's goes to the folder either), it is
 +    // in use here. Its pages are not loaded again under the wearer's hands.
 +    Claim(*entry, /*first_ever=*/false);
-+    return;
-+  }
+     return;
+   }
    if (!taken) {
-     // Its logins are sealed and the wearer did not open SpatiKey: not opened here, and left with
-     // whoever has it.
-@@ -796,6 +1067,15 @@ void ProfileHold::Taken(const std::string& id, From kind, bool taken) {
+@@ -796,6 +1078,15 @@ void ProfileHold::Taken(const std::string& id, From kind, bool taken) {
              if (entry->dialog) {
                entry->dialog->Done();
              }
@@ -594,7 +644,7 @@ index e481ba5b30..10fe21ce49 100644
            },
            weak_factory_.GetWeakPtr(), id, open_session));
  }
-@@ -921,18 +1201,36 @@ void ProfileHold::OpenSession(Entry& entry, const base::DictValue& session) {
+@@ -921,18 +1212,36 @@ void ProfileHold::OpenSession(Entry& entry, const base::DictValue& session) {
  
  void ProfileHold::Claim(Entry& entry, bool first_ever) {
    entry.phase = Phase::kHeld;
@@ -633,7 +683,7 @@ index e481ba5b30..10fe21ce49 100644
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " held here"
                 << (first_ever ? " (the first machine to hold it: its logins as they are here)"
                                : "");
-@@ -1078,6 +1376,19 @@ void ProfileHold::OnRead(std::map<std::string, std::map<std::string, HoldRecord>
+@@ -1078,6 +1387,19 @@ void ProfileHold::OnRead(std::map<std::string, std::map<std::string, HoldRecord>
      if (const auto mine = machines.find(machine_); mine != machines.end()) {
        records[id][machine_] = mine->second;
      }
@@ -653,7 +703,7 @@ index e481ba5b30..10fe21ce49 100644
    }
    records_ = std::move(records);
    NoteBeats();
-@@ -1102,23 +1413,47 @@ void ProfileHold::Look(Entry& entry) {
+@@ -1102,23 +1424,47 @@ void ProfileHold::Look(Entry& entry) {
          // machine has let go of it again since (finding 2 of the 2026-12-17 review: a machine
          // that slept through being taken over kept holding it, and wrote its old windows over the
          // newer ones).
@@ -711,7 +761,7 @@ index e481ba5b30..10fe21ce49 100644
          // Asked for, by a machine still heard from (finding 3 of the 2026-12-17 review: every
          // window was closed for an asker that had crashed or gone to sleep). An asker says its
          // question again once a minute.
-@@ -1167,6 +1502,29 @@ void ProfileHold::Look(Entry& entry) {
+@@ -1167,6 +1513,29 @@ void ProfileHold::Look(Entry& entry) {
        }
        return;
      }
@@ -741,7 +791,7 @@ index e481ba5b30..10fe21ce49 100644
      case Phase::kQuestion:
        if (!LiveHolder(entry.id)) {
          // Closed there, or gone, while the question was up: nothing to ask any more.
-@@ -1175,8 +1533,25 @@ void ProfileHold::Look(Entry& entry) {
+@@ -1175,8 +1544,25 @@ void ProfileHold::Look(Entry& entry) {
                    latest && latest->state == kHolding ? From::kGone : From::kClosed);
        }
        return;
@@ -768,7 +818,7 @@ index e481ba5b30..10fe21ce49 100644
      case Phase::kGiving:
        return;
    }
-@@ -1243,13 +1618,15 @@ void ProfileHold::Gave(const std::string& id,
+@@ -1243,13 +1629,15 @@ void ProfileHold::Gave(const std::string& id,
              mine.to = to;
              mine.answers = answers;
              mine.at = std::max(static_cast<double>(NowMs()), entry->since);
@@ -785,7 +835,7 @@ index e481ba5b30..10fe21ce49 100644
              entry->cookies->Clear();
              // Let go once the record is on disk: with no other window the browser may end now.
              self->files_->PostTaskAndReply(
-@@ -1271,21 +1648,28 @@ void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
+@@ -1271,21 +1659,28 @@ void ProfileHold::Yield(Entry& entry, const HoldRecord& to) {
                 << to.machine << ") while this machine was not heard"
                 << (to.state == kHolding ? "" : ", and let go of there since")
                 << "; its windows here close";
@@ -818,7 +868,7 @@ index e481ba5b30..10fe21ce49 100644
  }
  
  void ProfileHold::CloseWindows(Entry& entry) {
-@@ -1307,11 +1691,12 @@ void ProfileHold::Release(Entry& entry) {
+@@ -1307,11 +1702,12 @@ void ProfileHold::Release(Entry& entry) {
    mine.name = machine_name_;
    mine.state = kReleased;
    mine.at = std::max(static_cast<double>(NowMs()), entry.since);
@@ -833,7 +883,7 @@ index e481ba5b30..10fe21ce49 100644
    LOG(WARNING) << "SpatiMesh: profile " << entry.id << " released: its last window closed";
    if (entry.session.empty()) {
      WriteMine(entry.id, mine);
-@@ -1331,10 +1716,21 @@ void ProfileHold::Release(Entry& entry) {
+@@ -1331,10 +1727,21 @@ void ProfileHold::Release(Entry& entry) {
  void ProfileHold::OnBrowserClosed(BrowserWindowInterface* browser) {
    Profile* profile = browser->GetProfile()->GetOriginalProfile();
    Entry* entry = FindProfile(profile);
@@ -858,7 +908,7 @@ index e481ba5b30..10fe21ce49 100644
  
  void ProfileHold::OnProfileManagerDestroying() {
 diff --git a/chrome/browser/spatiand/profile_hold.h b/chrome/browser/spatiand/profile_hold.h
-index 172c14564d..fed545b44e 100644
+index 172c14564d..455b8fd2bc 100644
 --- a/chrome/browser/spatiand/profile_hold.h
 +++ b/chrome/browser/spatiand/profile_hold.h
 @@ -62,11 +62,19 @@ struct HoldRecord {
@@ -912,13 +962,15 @@ index 172c14564d..fed545b44e 100644
  
    struct Entry {
      Entry();
-@@ -132,12 +148,24 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -132,12 +148,26 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
      Phase phase = Phase::kIdle;
      double since = 0;
      double turn = 0;
 +    // The machines whose hold this one was taken over: a release by one of them may be the end of
 +    // that hold, woken since, and no other use of the profile.
 +    std::set<std::string> taken_over;
++    // Which take is under way (`takes_`): an earlier one's looks at the folder may still come.
++    int take = 0;
 +    // Being taken again (TakeAgain): its windows are here and in use meanwhile.
 +    bool again = false;
 +    // Its logins here were let go of: whatever is known of the profile since, they are taken from
@@ -937,7 +989,7 @@ index 172c14564d..fed545b44e 100644
      // The windows and tabs as last seen while held here, and when they were last written.
      base::DictValue session;
      std::string session_written;
-@@ -175,22 +203,35 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -175,22 +205,40 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
    bool MineAreNewest(const std::string& id) const;
    // The record a take is to be made from: the one that held or released it last.
    const HoldRecord* Latest(const std::string& id) const;
@@ -955,11 +1007,18 @@ index 172c14564d..fed545b44e 100644
    void Ask(Entry& entry);
    void OnChoice(const std::string& id, MoveChoice choice);
    void BeginTake(Entry& entry, const HoldRecord* from, From kind);
+-  void FilesHere(const std::string& id, From kind, base::DictValue saved, int tries, bool here);
+-  void Taken(const std::string& id, From kind, bool taken);
 +  // Held here, and another machine had it before without this one having heard of it, and has let
 +  // go of it: the logins it left are taken, the windows here stay as they are.
 +  void TakeAgain(Entry& entry, const HoldRecord& from);
-   void FilesHere(const std::string& id, From kind, base::DictValue saved, int tries, bool here);
-   void Taken(const std::string& id, From kind, bool taken);
++  void FilesHere(const std::string& id,
++                 int take,
++                 From kind,
++                 base::DictValue saved,
++                 int tries,
++                 bool here);
++  void Taken(const std::string& id, int take, From kind, bool taken);
    void OpenSession(Entry& entry, const base::DictValue& session);
    void Claim(Entry& entry, bool first_ever);
 +  void SetLetGo(Entry& entry, bool let_go);
@@ -973,7 +1032,7 @@ index 172c14564d..fed545b44e 100644
    void Release(Entry& entry);
    void StopWaiting(Entry& entry);
    void CloseWindows(Entry& entry);
-@@ -199,6 +240,9 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -199,6 +247,9 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
    bool HasWindows(Profile* profile, BrowserWindowInterface* except) const;
    void Beat(Entry& entry, bool save_session);
    void WriteMine(const std::string& id, HoldRecord record);
@@ -983,7 +1042,7 @@ index 172c14564d..fed545b44e 100644
  
    // BrowserCollectionObserver:
    void OnBrowserClosed(BrowserWindowInterface* browser) override;
-@@ -221,6 +265,13 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
+@@ -221,7 +272,16 @@ class ProfileHold : public BrowserCollectionObserver, public ProfileManagerObser
      base::TimeTicks changed;
    };
    std::map<std::pair<std::string, std::string>, Seen> seen_;
@@ -995,8 +1054,11 @@ index 172c14564d..fed545b44e 100644
 +  base::TimeTicks started_;
 +  base::RepeatingTimer machine_timer_;
    std::map<std::string, std::unique_ptr<Entry>> entries_;
++  // The takes begun in this run, of every profile (an entry may be made anew between two of one).
++  int takes_ = 0;
  
    base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver> browsers_observation_{
+       this};
 diff --git a/chrome/browser/spatiand/profile_lock_dialog.cc b/chrome/browser/spatiand/profile_lock_dialog.cc
 index 9c94363fbc..9e00c6d4cf 100644
 --- a/chrome/browser/spatiand/profile_lock_dialog.cc

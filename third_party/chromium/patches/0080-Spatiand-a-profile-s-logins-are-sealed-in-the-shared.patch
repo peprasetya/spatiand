@@ -23,14 +23,14 @@ or that is cut off or empty, is not taken and is no logout.
 
 Finding 6 of the 2026-12-17 review; the owner: "Encrypt with spatikey".
 ---
- chrome/browser/spatiand/cookie_sync.cc  | 675 ++++++++++++++++++++++--
- chrome/browser/spatiand/cookie_sync.h   |  43 +-
+ chrome/browser/spatiand/cookie_sync.cc  | 671 ++++++++++++++++++++++--
+ chrome/browser/spatiand/cookie_sync.h   |  47 +-
  chrome/browser/spatiand/profile_hold.cc |  22 +-
  chrome/browser/spatiand/profile_hold.h  |   5 +-
- 4 files changed, 686 insertions(+), 59 deletions(-)
+ 4 files changed, 688 insertions(+), 57 deletions(-)
 
 diff --git a/chrome/browser/spatiand/cookie_sync.cc b/chrome/browser/spatiand/cookie_sync.cc
-index 764272460d..1ac1f80ceb 100644
+index 764272460d..fb36340f23 100644
 --- a/chrome/browser/spatiand/cookie_sync.cc
 +++ b/chrome/browser/spatiand/cookie_sync.cc
 @@ -8,21 +8,31 @@
@@ -401,22 +401,7 @@ index 764272460d..1ac1f80ceb 100644
      // Most of what was agreed gone as the browser starts, or all of it at any time, is no wearer
      // logging out: that is done in a session, a site at a time, or by clearing browsing data, which
      // is told apart. It is a store that lost its cookies (the browser killed before it wrote them,
-@@ -384,8 +676,12 @@ class CookieSync::Files {
-         }
-       }
-     }
--    const bool lost = !push_all && !wearer_cleared && known >= kManyCookies &&
--                      (first_merge_ ? still_here * 2 < known : still_here == 0);
-+    // Where there were few, all of them gone as the browser starts are as much a loss: the last
-+    // merge of the run before had them.
-+    const bool lost = !push_all && !wearer_cleared && known > 0 &&
-+                      (still_here == 0 ? first_merge_ || known >= kManyCookies
-+                                       : first_merge_ && known >= kManyCookies &&
-+                                             still_here * 2 < known);
-     const bool first = first_merge_;
-     first_merge_ = false;
-     if (lost) {
-@@ -404,6 +700,8 @@ class CookieSync::Files {
+@@ -404,6 +696,8 @@ class CookieSync::Files {
  
      ForChromium out;
      bool changed = false;
@@ -425,7 +410,7 @@ index 764272460d..1ac1f80ceb 100644
      for (const std::string& site : sites) {
        Jar base;
        if (const auto it = agreed_.find(site); it != agreed_.end()) {
-@@ -414,16 +712,28 @@ class CookieSync::Files {
+@@ -414,16 +708,28 @@ class CookieSync::Files {
        }
        Jar shared;
        double shared_activated = 0;
@@ -456,7 +441,7 @@ index 764272460d..1ac1f80ceb 100644
              if (auto found = by_site.find(site); found != by_site.end()) {
                shared = std::move(found->second);
              }
-@@ -434,19 +744,70 @@ class CookieSync::Files {
+@@ -434,19 +740,70 @@ class CookieSync::Files {
        if (const auto it = local.find(site); it != local.end()) {
          mine = it->second;
        }
@@ -535,7 +520,7 @@ index 764272460d..1ac1f80ceb 100644
          result = mine;
        } else if (lost) {
          result = shared.empty() ? mine : shared;
-@@ -457,6 +818,16 @@ class CookieSync::Files {
+@@ -457,6 +814,16 @@ class CookieSync::Files {
        } else {
          result = mine;
        }
@@ -552,7 +537,7 @@ index 764272460d..1ac1f80ceb 100644
  
        // The last use anywhere: the file's, or this machine's if it has the site's cookies and used
        // it since. It changes the file at most once a day.
-@@ -466,12 +837,13 @@ class CookieSync::Files {
+@@ -466,12 +833,13 @@ class CookieSync::Files {
            here != activated_here.end() && !mine.empty()) {
          activated = std::max(activated, here->second);
        }
@@ -568,7 +553,7 @@ index 764272460d..1ac1f80ceb 100644
            if (activated > 0) {
              dict.Set("activated", activated);
            }
-@@ -502,42 +874,73 @@ class CookieSync::Files {
+@@ -502,42 +870,74 @@ class CookieSync::Files {
          }
        }
      }
@@ -587,7 +572,8 @@ index 764272460d..1ac1f80ceb 100644
    // The folder's sites as their files have them, in place of what Chromium has: what to set and
    // what to delete, and those are agreed on from now.
 -  ForChromium Take(std::vector<Cookie> jar, bool with_session) {
-+  ForChromium Take(std::vector<Cookie> jar, bool with_session, bool without_key) {
++  // `in_use`: the profile was in use here until just now.
++  ForChromium Take(std::vector<Cookie> jar, bool with_session, bool without_key, bool in_use) {
      ForChromium out;
      if (!base::DirectoryExists(dir_.DirName())) {
        return out;
@@ -656,7 +642,7 @@ index 764272460d..1ac1f80ceb 100644
          }
        }
      }
-@@ -548,11 +951,24 @@ class CookieSync::Files {
+@@ -548,11 +948,26 @@ class CookieSync::Files {
      for (const auto& [site, cookies] : local) {
        sites.insert(site);
      }
@@ -667,10 +653,12 @@ index 764272460d..1ac1f80ceb 100644
        const auto there = folder.find(site);
        const auto here = local.find(site);
 +      if (!unreadable.contains(site) &&
-+          (!key_ || (began_without_key_ && there == folder.end() && !agreed_before.contains(site)))) {
-+        // No file for it, and no key here to have written one, or none until just now: these logins
-+        // never were in the folder, and are nowhere else. Kept, and not agreed on, so that they are
-+        // written there once there is a key and the profile is held.
++          (!key_ || ((began_without_key_ || in_use) && there == folder.end() &&
++                     !agreed_before.contains(site)))) {
++        // No file for it, and no key here to have written one, or none until just now; or logged in to
++        // here just now, too lately to have been written. These logins never were in the folder, and
++        // are nowhere else. Kept, and not agreed on, so that they are written there once there is a
++        // key and the profile is held.
 +        continue;
 +      }
 +      if (unreadable.contains(site)) {
@@ -682,7 +670,7 @@ index 764272460d..1ac1f80ceb 100644
        Tell(there == folder.end() ? Jar() : there->second,
             here == local.end() ? Jar() : here->second, out);
        if (there != folder.end()) {
-@@ -561,11 +977,15 @@ class CookieSync::Files {
+@@ -561,11 +976,15 @@ class CookieSync::Files {
        }
      }
      first_merge_ = false;
@@ -699,7 +687,7 @@ index 764272460d..1ac1f80ceb 100644
      return out;
    }
  
-@@ -595,6 +1015,20 @@ class CookieSync::Files {
+@@ -595,6 +1014,20 @@ class CookieSync::Files {
    }
  
   private:
@@ -720,7 +708,7 @@ index 764272460d..1ac1f80ceb 100644
    // What Chromium is to be given and to lose for one site to have `result` where it has `mine`.
    static void Tell(const Jar& result, const Jar& mine, ForChromium& out) {
      for (const auto& [key, cookie] : result) {
-@@ -647,22 +1081,56 @@ class CookieSync::Files {
+@@ -647,22 +1080,56 @@ class CookieSync::Files {
      WriteJson(agreed_file_, base::Value(std::move(dict)));
    }
  
@@ -778,7 +766,7 @@ index 764272460d..1ac1f80ceb 100644
    files_.AsyncCall(&Files::SignedInAtStart)
        .Then(base::BindOnce(
            [](base::WeakPtr<CookieSync> self, ForChromium out) {
-@@ -672,6 +1140,14 @@ CookieSync::CookieSync(Profile* profile,
+@@ -672,6 +1139,14 @@ CookieSync::CookieSync(Profile* profile,
              }
            },
            weak_factory_.GetWeakPtr()));
@@ -793,7 +781,7 @@ index 764272460d..1ac1f80ceb 100644
    Connect();
    MergeSoon();
    every_minute_.Start(FROM_HERE, kEveryMinute,
-@@ -709,8 +1185,11 @@ void CookieSync::Poll() {
+@@ -709,8 +1184,11 @@ void CookieSync::Poll() {
  }
  
  void CookieSync::OnFolderChanged(base::Time changed) {
@@ -806,7 +794,7 @@ index 764272460d..1ac1f80ceb 100644
      MergeNow();
    }
  }
-@@ -720,6 +1199,8 @@ void CookieSync::SetHeld(bool held, bool push_all) {
+@@ -720,6 +1198,8 @@ void CookieSync::SetHeld(bool held, bool push_all) {
    push_all_ = held && push_all;
    if (held_) {
      MergeNow();
@@ -815,13 +803,14 @@ index 764272460d..1ac1f80ceb 100644
    }
  }
  
-@@ -745,13 +1226,20 @@ void CookieSync::OnHashes(base::DictValue hashes) {
+@@ -745,13 +1225,21 @@ void CookieSync::OnHashes(base::DictValue hashes) {
    }
  }
  
 -void CookieSync::Take(bool with_session, base::OnceClosure done) {
-+void CookieSync::Take(bool with_session, base::OnceCallback<void(bool)> done) {
++void CookieSync::Take(bool with_session, base::OnceCallback<void(bool)> done, bool in_use) {
    taken_.push_back(std::move(done));
++  take_in_use_ = in_use;
 +  TakeNow(with_session, /*without_key=*/false);
 +}
 +
@@ -844,7 +833,7 @@ index 764272460d..1ac1f80ceb 100644
    }
    files_.AsyncCall(&Files::Take)
 -      .WithArgs(std::move(jar), with_session)
-+      .WithArgs(std::move(jar), with_session, without_key)
++      .WithArgs(std::move(jar), with_session, without_key, take_in_use_)
        .Then(base::BindOnce(
 -          [](base::WeakPtr<CookieSync> self, ForChromium out) {
 -            if (self) {
@@ -1005,7 +994,7 @@ index 764272460d..1ac1f80ceb 100644
              },
              std::move(taken)));
 diff --git a/chrome/browser/spatiand/cookie_sync.h b/chrome/browser/spatiand/cookie_sync.h
-index 3ca332a119..e0a7cbda20 100644
+index 3ca332a119..773cb5680e 100644
 --- a/chrome/browser/spatiand/cookie_sync.h
 +++ b/chrome/browser/spatiand/cookie_sync.h
 @@ -28,8 +28,8 @@ namespace spatiand {
@@ -1030,14 +1019,16 @@ index 3ca332a119..e0a7cbda20 100644
  class CookieSync : public network::mojom::CookieChangeListener {
   public:
    CookieSync(Profile* profile,
-@@ -74,10 +78,13 @@ class CookieSync : public network::mojom::CookieChangeListener {
+@@ -74,10 +78,15 @@ class CookieSync : public network::mojom::CookieChangeListener {
    // has no file. `done` once Chromium has them, on disk.
    // `with_session`: the cookies that last only a session too; not when the session they were of
    // ended there (its windows closed, and not to be continued).
 -  void Take(bool with_session, base::OnceClosure done);
 +  // `done` is told whether they were: not, when they are sealed, this machine has no key for them
 +  // yet and the wearer said no to SpatiKey -- the profile is then not to be opened.
-+  void Take(bool with_session, base::OnceCallback<void(bool)> done);
++  // `in_use`: the profile is in use here, and a site logged in to here so lately that its file is
++  // not written yet keeps its logins.
++  void Take(bool with_session, base::OnceCallback<void(bool)> done, bool in_use = false);
    // None of the folder's logins kept here: every unpartitioned cookie deleted, at once,
    // without asking what there is first, so that it reaches the network service before any page of
 -  // a profile just made asks for one.
@@ -1046,7 +1037,7 @@ index 3ca332a119..e0a7cbda20 100644
    void Clear();
  
    struct Cookie {
-@@ -112,6 +119,14 @@ class CookieSync : public network::mojom::CookieChangeListener {
+@@ -112,6 +121,14 @@ class CookieSync : public network::mojom::CookieChangeListener {
      std::set<std::string> sign_in;
      // When each site was last told so here, in ms.
      std::map<std::string, double> signed_in;
@@ -1061,7 +1052,7 @@ index 3ca332a119..e0a7cbda20 100644
    };
  
    class Files;
-@@ -120,7 +135,8 @@ class CookieSync : public network::mojom::CookieChangeListener {
+@@ -120,7 +137,8 @@ class CookieSync : public network::mojom::CookieChangeListener {
    void Connect();
    void MergeNow();
    void OnAllCookies(const net::CookieList& cookies);
@@ -1071,7 +1062,7 @@ index 3ca332a119..e0a7cbda20 100644
    void OnMerged(ForChromium out);
    void Tell(ForChromium out);
    void OnHashes(base::DictValue hashes);
-@@ -131,11 +147,14 @@ class CookieSync : public network::mojom::CookieChangeListener {
+@@ -131,11 +149,14 @@ class CookieSync : public network::mojom::CookieChangeListener {
    void AskActivations(const std::set<std::string>& sites);
    void OnActivation(const std::string& site, bool activated);
    void SignIn(const std::set<std::string>& sites);
@@ -1086,7 +1077,7 @@ index 3ca332a119..e0a7cbda20 100644
    base::SequenceBound<Files> files_;
    mojo::Receiver<network::mojom::CookieChangeListener> listener_{this};
    base::OneShotTimer soon_;
-@@ -146,16 +165,28 @@ class CookieSync : public network::mojom::CookieChangeListener {
+@@ -146,16 +167,30 @@ class CookieSync : public network::mojom::CookieChangeListener {
    // A merge asked for while one was under way, which may have read Chromium's cookies too early.
    bool merge_again_ = false;
    std::vector<base::OnceCallback<void(base::DictValue)>> saved_;
@@ -1094,6 +1085,8 @@ index 3ca332a119..e0a7cbda20 100644
 +  std::vector<base::OnceCallback<void(bool)>> taken_;
 +  // A take that waits for SpatiKey's answer (with the session's cookies or not).
 +  std::optional<bool> take_waits_;
++  // The last take asked for is of a profile in use here (Take).
++  bool take_in_use_ = false;
 +  // What a take took is being given to Chromium: `taken_` is told once that is done.
 +  bool take_told_ = false;
    // What is being told to Chromium: its own change listener hears that too, and it is no news.
