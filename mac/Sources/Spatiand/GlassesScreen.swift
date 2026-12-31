@@ -627,6 +627,11 @@ final class GlassesScreen {
         // **Looked at when the displays change** (`DisplayEvents`), not five times a second: the
         // display gone, its mode, where it is.
         displaysHeard = DisplayEvents.subscribe { [weak self] _, _ in self?.check() }
+        // **And once now, where the glasses offer two eyes and macOS shows one**: as they came on, it was heard
+        // while this waited for AppKit, by nobody; nothing changes after it, and one eye it stayed.
+        if !twoEyes, Self.wideMode(of: id) != nil {
+            DispatchQueue.main.async { [weak self] in self?.check() }
+        }
     }
 
     private func check() {
