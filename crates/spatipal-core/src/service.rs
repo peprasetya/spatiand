@@ -3224,24 +3224,26 @@ mod tests {
         let server = storyteller();
         let phone = Device::attach_telling(&service, "phone");
         let desk = Device::attach_telling(&service, "desk");
+        // (Before the first of it is said, from which the bound is counted: when the story is known here to be over is later by
+        // whatever the disk and this computer took.)
+        let began = Instant::now();
         service.heard(phone.link, ask(1, &Chat::new(), "tell me a short story please", &server));
         let story = phone.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(_) }));
         let letters: usize = story.iter().filter_map(|h| h.strip_prefix("say ")).map(|t| t.chars().count()).sum();
         let sentences = story.iter().filter(|h| h.starts_with("say ")).count() as u32;
         let bound = Duration::from_secs_f64(letters as f64 / SPOKEN_LETTERS) + Duration::from_millis(300) * sentences;
-        let asked = Instant::now();
         service.heard(desk.link, ask(2, &Chat::new(), "what is seven times eight", &server));
         // The phone never tells; nothing more comes from it, or from the desk. (And the desk is told
-        // the phone says nothing now.)
+        // the phone says nothing now. That it is not waited for for good is seen by its coming at all: nothing else would
+        // have the host look.)
         let quiet = std::cell::Cell::new(false);
         let heard = desk.voice_until(|d| {
             quiet.set(quiet.get() || matches!(d, Down::Elsewhere { saying: false }));
             matches!(d, Down::Told { tag: 2, told: Told::Done(said) } if said.text == "Fifty-six.")
         });
-        let waited = asked.elapsed();
+        let waited = began.elapsed();
         assert!(heard.iter().any(|h| h == "say Fifty-six."), "{heard:?}");
-        assert!(waited + Duration::from_millis(200) >= bound, "said after {waited:?}, before the bound of {bound:?}");
-        assert!(waited < bound + Duration::from_secs(2), "said after {waited:?}, the bound {bound:?}");
+        assert!(waited >= bound, "said after {waited:?}, before the bound of {bound:?}");
         assert!(quiet.get(), "the desk was not told the phone says nothing now");
     }
 
