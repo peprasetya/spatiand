@@ -369,11 +369,13 @@ build() {
         "$repo/third_party/ffmpeg/build.sh" fetch
         # Nothing made in the root's own folders: /media is an empty tmpfs with the two put on it,
         # and the home is in /tmp, which is this machine's.
+        # This machine's Rust, for Spatiand-sound inside FFmpeg: the root has none.
+        rust=$(cd "$repo" && PATH="$PATH:$HOME/.cargo/bin" rustc --print sysroot)
         home=$(mktemp -d /tmp/spatiand-ffmpeg-XXXXXX)
         bwrap --unshare-user --uid 1000 --gid 1000 --bind "$root" / --dev /dev --tmpfs /dev/shm --proc /proc \
             --bind /tmp /tmp --tmpfs /media --bind "$repo" "$repo" --ro-bind "$boringssl" "$boringssl" \
-            --setenv HOME "$home" --setenv USER builder --setenv LOGNAME builder \
-            --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            --ro-bind "$rust" /media/rust --setenv HOME "$home" --setenv USER builder --setenv LOGNAME builder \
+            --setenv PATH /media/rust/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             --setenv SPATIAND_BORINGSSL "$boringssl" \
             --chdir "$repo" third_party/ffmpeg/build.sh linux
         rm -rf "$home"

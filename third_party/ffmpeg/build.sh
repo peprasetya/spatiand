@@ -136,6 +136,20 @@ fetch_jxl() {
     [ -d "$jxl_src" ] || mv "$part/libjxl-$JXL_VERSION" "$jxl_src"
     rm -rf "$part"
 }
+# Spatiand-sound's source, with that of every crate it is made of beside it (vendor/, by cargo from
+# its Cargo.lock), so that it is built with no network.
+sound_src=$src/spatiand-sound-$SOUND_REVISION
+cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
+fetch_sound() {
+    [ -d "$sound_src" ] && return
+    command -v "$cargo" >/dev/null || { echo "Spatiand-sound is built with Rust's cargo: none on the PATH, nor in ~/.cargo/bin (or CARGO=<one>)" >&2; exit 1; }
+    part=$(mktemp -d "$src/.fetch.XXXXXX")
+    checked sound "$SOUND_URL" "$SOUND_SHA" "$part"
+    (cd "$part/spatiand-sound-$SOUND_REVISION" && mkdir .cargo &&
+        "$cargo" vendor --locked --versioned-dirs vendor > .cargo/config.toml) || { rm -rf "$part"; exit 1; }
+    [ -d "$sound_src" ] || mv "$part/spatiand-sound-$SOUND_REVISION" "$sound_src"
+    rm -rf "$part"
+}
 # `build.sh fetch`: the source alone, for a build that cannot reach the network itself --
 # third_party/chromium/build.sh builds this inside a root with no name lookup, so it fetches first,
 # on the machine.
@@ -145,13 +159,14 @@ if [ "${1:-}" = fetch ]; then
     fetch_bzip2
     fetch_jxl
     fetch_dav1d
+    fetch_sound
     exit 0
 fi
 platform=${1:?mac, android, linux, fetch or patches}
 out=$work/out/$platform
 # Which BoringSSL: the one the Rust programs' crates are of, which its own script holds the source to.
 read -r boringssl _ < "$here/../boringssl/rust/COMMIT"
-stamp="ffmpeg $FFMPEG_VERSION shared-boringssl $boringssl bzip2 $BZIP2_VERSION jxl $JXL_VERSION highway $HIGHWAY_VERSION brotli $BROTLI_VERSION dav1d $DAV1D_VERSION"
+stamp="ffmpeg $FFMPEG_VERSION shared-boringssl $boringssl bzip2 $BZIP2_VERSION jxl $JXL_VERSION highway $HIGHWAY_VERSION brotli $BROTLI_VERSION dav1d $DAV1D_VERSION sound $SOUND_REVISION"
 # For Android, also the NDK it is built with (android/ndk.sh): another one is a rebuild.
 if [ "$platform" = android ]; then
     . "$here/../../android/ndk.sh"
@@ -178,6 +193,7 @@ fetch "ffmpeg-$FFMPEG_VERSION" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSI
 fetch_bzip2
 fetch_jxl
 fetch_dav1d
+fetch_sound
 
 # The one shared BoringSSL first, before anything that is there is taken away: its script refuses a
 # source of another commit than the Rust programs' crates are of.
@@ -281,6 +297,25 @@ EOF
 }
 dav1d="--enable-libdav1d"
 
+# Spatiand-sound's library for C, by cargo from the source fetched, with no network: static, to go
+# inside libavcodec as dav1d does. Rust code is position-independent as it is, and its C names are
+# hidden as the others' are (--exclude-libs; on the Mac FFmpeg exports only its own).
+build_sound() { # what it links, [cargo's arguments for the platform]
+    libs=$1; shift
+    (cd "$sound_src" && CARGO_HOME="$build/cargo" CARGO_TARGET_DIR="$build/sound" \
+        "$cargo" build --release --frozen -p spatiand-sound-c "$@")
+    mkdir -p "$build/sound/lib" "$build/pkgconfig"
+    cp "$(find "$build/sound" -path '*release/libspatiand_sound_c.a' | head -1)" "$build/sound/lib/"
+    cat > "$build/pkgconfig/spatiand-sound.pc" <<EOF
+Name: spatiand-sound
+Description: Spatiand-sound, for Dolby Atmos and DTS:X
+Version: 0.1.0
+Cflags: -I$sound_src/capi/include
+Libs: -L$build/sound/lib -lspatiand_sound_c $libs
+EOF
+}
+sound="--enable-libspatiandsound"
+
 case $platform in
 # (-dead_strip_dylibs, below: macOS's linker writes every library named on the command line into
 # what it links, used or not, where Linux's is told --as-needed by FFmpeg's configure. Without it
@@ -292,9 +327,10 @@ mac)
     build_bzip2 cc ar $flags
     build_jxl -lc++ -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DCMAKE_OSX_ARCHITECTURES="$(uname -m)"
     build_dav1d "$flags" -Dc_link_args="$flags"
+    MACOSX_DEPLOYMENT_TARGET=$min build_sound "-lm"
     (cd "$src/ffmpeg-$FFMPEG_VERSION" && make distclean >/dev/null 2>&1 || true)
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
-        --enable-videotoolbox --enable-audiotoolbox $bzip2 $jxl $dav1d --enable-iconv \
+        --enable-videotoolbox --enable-audiotoolbox $bzip2 $jxl $dav1d $sound --enable-iconv \
         --install-name-dir=@rpath \
         --extra-cflags="$flags" --extra-ldflags="$flags -Wl,-rpath,@loader_path -Wl,-dead_strip_dylibs" --extra-libs=-liconv)
     ;;
@@ -321,12 +357,13 @@ cpu = 'aarch64'
 endian = 'little'
 EOF
     build_dav1d "" --cross-file "$build/android.meson"
+    build_sound "-ldl -lm" --target aarch64-linux-android
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig" PKG_CONFIG_LIBDIR="$build/pkgconfig" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
         --target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile \
         --cc="$TOOLS/aarch64-linux-android$API-clang" --cxx="$TOOLS/aarch64-linux-android$API-clang++" \
         --ar="$TOOLS/llvm-ar" --nm="$TOOLS/llvm-nm" --ranlib="$TOOLS/llvm-ranlib" --strip="$TOOLS/llvm-strip" \
         --sysroot="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/sysroot" --pkg-config=pkg-config \
-        --enable-jni --enable-mediacodec $bzip2 $jxl $dav1d \
+        --enable-jni --enable-mediacodec $bzip2 $jxl $dav1d $sound \
         --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL")
     ;;
 linux)
@@ -349,8 +386,9 @@ linux)
     build_bzip2 "${CC:-cc}" ar
     build_jxl -lstdc++
     build_dav1d ""
+    build_sound "-lpthread -ldl -lm"
     (cd "$build" && PKG_CONFIG_PATH="$build/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" "$src/ffmpeg-$FFMPEG_VERSION/configure" $common \
-        --enable-vaapi --enable-libdrm $bzip2 $jxl $dav1d --enable-libopus \
+        --enable-vaapi --enable-libdrm $bzip2 $jxl $dav1d $sound --enable-libopus \
         --extra-ldflags=-Wl,--exclude-libs,ALL)
     # No search path in the libraries themselves ($ORIGIN does not survive configure and make
     # alike on every shell): a program finds them by its own, set as DT_RPATH, which -- unlike
@@ -378,6 +416,11 @@ grep -qF -- "-L$build/jxl/lib " "$build/ffbuild/config.mak" && grep -q '^#define
 # And dav1d: the one built here.
 grep -qF -- "-L$build/dav1d/src " "$build/ffbuild/config.mak" && grep -q '^#define CONFIG_LIBDAV1D_DECODER 1' "$build/config_components.h" \
     || { echo "FFmpeg was configured without the dav1d built here; refusing" >&2; exit 1; }
+# And Spatiand-sound, for all three of its codecs.
+for decoder in EAC3 TRUEHD DCA; do
+    grep -q "^#define CONFIG_LIBSPATIANDSOUND_${decoder}_DECODER 1" "$build/config_components.h" \
+        || { echo "FFmpeg was configured without Spatiand-sound; refusing" >&2; exit 1; }
+done
 make -C "$build" -j"$jobs"
 make -C "$build" install
 # And if it ever comes out with a BoringSSL of its own, or on another's: libavformat, and no other of
@@ -398,7 +441,7 @@ for lib in "$out"/lib/libav* "$out"/lib/libsw*; do
         exit 1
     fi
 done
-if exported | grep -E ' _?(SSL|BIO|EVP|X509|PEM|ASN1|RAND|ERR|BN|EC|RSA|CRYPTO|OPENSSL|CBS|CBB)_|bssl|spatiand_'; then
+if exported | grep -E ' _?(SSL|BIO|EVP|X509|PEM|ASN1|RAND|ERR|BN|EC|RSA|CRYPTO|OPENSSL|CBS|CBB)_|bssl|spatiand_|rust_'; then
     echo "BoringSSL's names are exported from FFmpeg's libraries; refusing" >&2
     exit 1
 fi
@@ -427,5 +470,12 @@ cp "$jxl_src/third_party/highway/LICENSE-BSD3" "$out/share/highway/LICENSE"
 cp "$jxl_src/third_party/brotli/LICENSE" "$out/share/brotli/LICENSE"
 mkdir -p "$out/share/dav1d"
 cp "$src/dav1d-$DAV1D_VERSION/COPYING" "$out/share/dav1d/LICENSE"
+mkdir -p "$out/share/spatiand-sound"
+# Its licence, and that of every crate it is made of, in one file.
+(cd "$sound_src" && for crate in vendor/*/Cargo.toml; do
+    echo "$(basename "$(dirname "$crate")"): $(sed -n 's/^license = //p' "$crate" | head -1)"
+done && for text in LICENSE vendor/*/LICEN[CS]E* vendor/*/COPYING* vendor/*/NOTICE*; do
+    [ ! -f "$text" ] || { printf '\n==== %s ====\n\n' "$text"; cat "$text"; }
+done) > "$out/share/spatiand-sound/LICENSES.txt"
 echo "$stamp" > "$out/.version"
 echo "$stamp for $platform in $out"

@@ -191,6 +191,7 @@ cp "$FFMPEG/share/libjxl/PATENTS" "$P/licences/libjxl-PATENTS.txt"
 cp "$FFMPEG/share/highway/LICENSE" "$P/licences/highway-LICENSE.txt"
 cp "$FFMPEG/share/brotli/LICENSE" "$P/licences/brotli-LICENSE.txt"
 cp "$FFMPEG/share/dav1d/LICENSE" "$P/licences/dav1d-LICENSE.txt"
+cp "$FFMPEG/share/spatiand-sound/LICENSES.txt" "$P/licences/spatiand-sound-LICENSES.txt"
 cp third_party/chromium/patches/base/COPYING "$P/licences/COPYING.GPLv3"
 "$CARGO" metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu >"$TARGET/metadata.json"
 python3 -I tools/release-licences.py rust "$TARGET/metadata.json" $PACKAGES \
@@ -217,7 +218,7 @@ FFmpeg $FFMPEG_VERSION -- spatiand/lib/libav*.so.*, libsw*.so.*
     replaced with a build of one's own of the same version. Built from
     https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz, with the patches in
     third_party/ffmpeg/patches/ffmpeg (its TLS code on BoringSSL; two later changes of FFmpeg's own
-    to its streaming playlists; its random bytes from the kernel, not from the TLS library), by third_party/ffmpeg/build.sh, configured as:
+    to its streaming playlists; its random bytes from the kernel, not from the TLS library; its decoders by Spatiand-sound), by third_party/ffmpeg/build.sh, configured as:
         $FFMPEG_CONFIGURATION
     without --enable-gpl or --enable-nonfree; --enable-version3 because the BoringSSL it does https
     with is under the Apache licence, which is compatible with LGPL 3, not 2.1. Its zlib, Opus,
@@ -235,6 +236,10 @@ libjxl $JXL_VERSION, its decoder -- inside libavcodec.so.*, for JPEG XL pictures
 
 dav1d $DAV1D_VERSION -- inside libavcodec.so.*, for AV1 still pictures (AVIF); no film is played with it
     BSD 2-clause (licences/dav1d-LICENSE.txt). $DAV1D_URL
+
+Spatiand-sound -- inside libavcodec.so.*, for Dolby Atmos and DTS:X
+    MIT, with the Rust crates it is made of: MIT and Apache 2.0, and dca, for DTS:X, LGPL 2.1 or
+    later (all of them in licences/spatiand-sound-LICENSES.txt). $SOUND_URL
 
 BoringSSL -- spatiand/lib/libspatiand_boringssl_*.so, one file: the TLS and the cryptography of every
 Rust program in spatiand/bin, and FFmpeg's https

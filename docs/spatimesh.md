@@ -38,6 +38,8 @@ played already (patch 0023); what did not, and the cause:
 | MP2 sound in a VOB or an MPEG program stream, or in Matroska | the film played silent ("skipping invalid or unsupported audio track") | FFmpeg opens the track's decoder to learn its sample format, and the whitelist named decoders FFmpeg has not got (`mp2fixed`; the fixed-point ones are `mp2`, `mp1`) | `mp1,mp1float,mp2,mp2float` (0054) |
 | MP2 in mono at 384 kbit/s (ffmpeg's own encoder's default), in any container | "malformed stream: mpa: invalid Layer 2 bitrate for mono channel mode" | Symphonia, Chromium's MP3 decoder since 157, refuses a rate the standard does not list | MPEG audio by Spatiand's FFmpeg (`SymphoniaMp3Decoding` off by default); FLAC, PCM and Vorbis stay Symphonia's (0054) |
 | MPEG-1 video (`.mpg`, Video CDs) | "no supported streams" | no codec for it | decoded by FFmpeg's MPEG-2 decoder, which is its MPEG-1 decoder too (0054) |
+| Dolby TrueHD (2026-12-31) | the film played silent | no codec for it | decoded by Spatiand's FFmpeg (0086) |
+| Dolby Atmos in Dolby Digital Plus or TrueHD, and DTS:X (2026-12-31) | only the channels under the objects, nothing overhead | FFmpeg's own decoders do not hear objects | heard in 7.1.4 by Spatiand's FFmpeg, whose decoders for them are Spatiand-sound (docs/apps.md); a streamed track is known by its `dec3` box (0086) |
 | A film's own subtitles (SubRip, ASS, WebVTT, mov_text) | no text tracks at all | Chromium removed in-band text tracks long ago; FFmpegDemuxer discarded every subtitle stream | text tracks (0055, below) |
 
 The first-play VOB failure the FFmpeg rebuild check of 12-11 saw ("PTS is not defined", then playing on later tries)

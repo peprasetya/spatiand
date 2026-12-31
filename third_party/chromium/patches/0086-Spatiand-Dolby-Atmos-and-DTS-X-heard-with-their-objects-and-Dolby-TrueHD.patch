@@ -1,0 +1,280 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Spatiand build <spatiand@localhost>
+Date: Thu, 31 Dec 2026 15:30:00 +0700
+Subject: [PATCH] Spatiand: Dolby Atmos and DTS:X heard with their objects, and Dolby TrueHD
+
+The owner, 2026-12-31: "make sure the ffmpeg in spatiand use your library to decode the audio", so that
+SpatiReel and SpatiMesh alike play a film's Dolby Atmos (in Dolby Digital Plus and in TrueHD) and DTS:X.
+Spatiand's FFmpeg has a decoder for each (spatiand_eac3, spatiand_truehd, spatiand_dca: the owner's
+Spatiand-sound, third_party/ffmpeg's patch 0005), asked for by name, which give 7.1.4.
+
+A track FFmpeg finds objects in is described as 7.1.4 from the start (AVCodecContextToAudioDecoderConfig;
+a streamed one by its dec3 box, eac3.cc), and FFmpegAudioDecoder opens the decoder of the objects for
+such a track. From there it is Chromium's own way for 7.1.4: PipeWire on Linux is given twelve
+channels, and so is the room on the phone and the Mac (android-libc/0012, mac/wip). Encrypted tracks
+are as before. Dolby TrueHD, which Chromium does not know, is a codec now, with objects or without.
+---
+diff --git a/media/base/audio_codecs.cc b/media/base/audio_codecs.cc
+--- a/media/base/audio_codecs.cc
++++ b/media/base/audio_codecs.cc
+@@ -61,6 +61,8 @@
+       return "dtse";
+     case AudioCodec::kAC4:
+       return "ac4";
++    case AudioCodec::kTrueHD:  // Spatiand
++      return "truehd";
+   }
+ }
+ 
+diff --git a/media/base/audio_codecs.h b/media/base/audio_codecs.h
+--- a/media/base/audio_codecs.h
++++ b/media/base/audio_codecs.h
+@@ -44,13 +44,14 @@
+   kDTSE = 20,
+   kAC4 = 21,
+   kIAMF = 22,
++  kTrueHD = 23,  // Spatiand: Dolby TrueHD, by Spatiand's FFmpeg.
+   // DO NOT ADD RANDOM AUDIO CODECS!
+   //
+   // The only acceptable time to add a new codec is if there is production code
+   // that uses said codec in the same CL.
+ 
+   // Must always be equal to the largest entry ever logged.
+-  kMaxValue = kIAMF,
++  kMaxValue = kTrueHD,
+ };
+ // LINT.ThenChange(//tools/metrics/histograms/enums.xml:AudioCodec)
+ 
+diff --git a/media/base/demuxer_memory_limit_cast.cc b/media/base/demuxer_memory_limit_cast.cc
+--- a/media/base/demuxer_memory_limit_cast.cc
++++ b/media/base/demuxer_memory_limit_cast.cc
+@@ -22,6 +22,7 @@
+     case AudioCodec::kDTS:
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
++    case AudioCodec::kTrueHD:  // Spatiand
+     case AudioCodec::kMpegHAudio:
+       return internal::kDemuxerStreamAudioMemoryLimitMedium;
+     case AudioCodec::kAAC:
+diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
+--- a/media/base/supported_types.cc
++++ b/media/base/supported_types.cc
+@@ -211,6 +211,7 @@
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
+     case AudioCodec::kAC4:
++    case AudioCodec::kTrueHD:  // Spatiand
+       return true;
+ 
+     case AudioCodec::kFLAC:
+@@ -504,7 +505,8 @@
+ }
+ 
+ bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
+-  if (type.spatial_rendering)
++  // Spatiand: Dolby Atmos in Dolby Digital Plus is rendered (FindObjectsDecoder).
++  if (type.spatial_rendering && type.codec != AudioCodec::kEAC3)
+     return false;
+ 
+ #if !BUILDFLAG(USE_PROPRIETARY_CODECS)
+@@ -535,7 +537,8 @@
+       return true;
+     case AudioCodec::kIAMF:
+       return IsIamfAudioDecodingSupported();
+-    case AudioCodec::kDTS:  // Spatiand: DTS's core, by Spatiand's FFmpeg.
++    case AudioCodec::kDTS:  // Spatiand: by Spatiand's FFmpeg.
++    case AudioCodec::kTrueHD:
+       return true;
+     case AudioCodec::kDTSXP2:
+     case AudioCodec::kDTSE:
+diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+--- a/media/ffmpeg/ffmpeg_common.cc
++++ b/media/ffmpeg/ffmpeg_common.cc
+@@ -146,6 +146,8 @@
+ #endif
+     case AV_CODEC_ID_DTS:  // Spatiand: DTS, decoded by Spatiand's FFmpeg.
+       return AudioCodec::kDTS;
++    case AV_CODEC_ID_TRUEHD:  // Spatiand: and Dolby TrueHD.
++      return AudioCodec::kTrueHD;
+     case AV_CODEC_ID_MP3:
+       return AudioCodec::kMP3;
+     // Spatiand: MPEG-1/2 audio Layers I and II, which Chromium has no codec of their own for: the
+@@ -195,6 +197,8 @@
+       return AV_CODEC_ID_ALAC;
+     case AudioCodec::kDTS:  // Spatiand
+       return AV_CODEC_ID_DTS;
++    case AudioCodec::kTrueHD:  // Spatiand
++      return AV_CODEC_ID_TRUEHD;
+     case AudioCodec::kMP3:
+       return AV_CODEC_ID_MP3;
+     case AudioCodec::kPCM:
+@@ -426,6 +430,44 @@
+   return AV_SAMPLE_FMT_NONE;
+ }
+ 
++const AVCodec* FindObjectsDecoder(AVCodecID codec_id) {
++  switch (codec_id) {
++    case AV_CODEC_ID_EAC3:
++      return avcodec_find_decoder_by_name("spatiand_eac3");
++    case AV_CODEC_ID_TRUEHD:
++      return avcodec_find_decoder_by_name("spatiand_truehd");
++    case AV_CODEC_ID_DTS:
++      return avcodec_find_decoder_by_name("spatiand_dca");
++    default:
++      return nullptr;
++  }
++}
++
++// Spatiand: whether FFmpeg found Dolby Atmos or DTS:X in the track, and it can be heard.
++static bool HasObjects(const AVCodecContext* codec_context) {
++  switch (codec_context->codec_id) {
++    case AV_CODEC_ID_EAC3:
++      if (codec_context->profile != AV_PROFILE_EAC3_DDP_ATMOS) {
++        return false;
++      }
++      break;
++    case AV_CODEC_ID_TRUEHD:
++      if (codec_context->profile != AV_PROFILE_TRUEHD_ATMOS) {
++        return false;
++      }
++      break;
++    case AV_CODEC_ID_DTS:
++      if (codec_context->profile != AV_PROFILE_DTS_HD_MA_X &&
++          codec_context->profile != AV_PROFILE_DTS_HD_MA_X_IMAX) {
++        return false;
++      }
++      break;
++    default:
++      return false;
++  }
++  return FindObjectsDecoder(codec_context->codec_id) != nullptr;
++}
++
+ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
+                                         EncryptionScheme encryption_scheme,
+                                         AudioDecoderConfig* config) {
+@@ -448,6 +490,15 @@
+     channel_layout = GuessChannelLayout(codec_context->ch_layout.nb_channels);
+   }
+ 
++  // Spatiand: a track with objects is heard in 7.1.4 (FindObjectsDecoder). Not an encrypted one,
++  // which another decoder opens.
++  int channels = codec_context->ch_layout.nb_channels;
++  if (encryption_scheme == EncryptionScheme::kUnencrypted &&
++      HasObjects(codec_context)) {
++    channel_layout = CHANNEL_LAYOUT_7_1_4;
++    channels = ChannelLayoutToChannelCount(channel_layout);
++  }
++
+   switch (codec) {
+     // For AC3/EAC3 we enable only demuxing, but not decoding, so FFmpeg does
+     // not fill |sample_fmt|.
+@@ -507,7 +558,7 @@
+   }
+ 
+   config->Initialize(codec, sample_format,
+-                     {channel_layout, codec_context->ch_layout.nb_channels},
++                     {channel_layout, channels},
+                      codec_context->sample_rate, extra_data, encryption_scheme,
+                      seek_preroll, codec_delay);
+ 
+@@ -1222,6 +1273,8 @@
+       // sound, by the names FFmpeg gives their decoders: "mp2" and "mp1" are the fixed-point
+       // ones, which FFmpeg opens to learn a track's sample format; without them a Layer II
+       // track in a program stream (a VOB) or in Matroska was dropped.
++      // And Dolby TrueHD, and the decoders of Atmos and DTS:X (FindObjectsDecoder).
++      ",truehd,spatiand_eac3,spatiand_truehd,spatiand_dca"
+       ",ac3,eac3,dca,alac,mp3float,opus,mp1,mp1float,mp2,mp2float" EXTRA_CODECS;
+ #undef EXTRA_CODECS
+ 
+diff --git a/media/ffmpeg/ffmpeg_common.h b/media/ffmpeg/ffmpeg_common.h
+--- a/media/ffmpeg/ffmpeg_common.h
++++ b/media/ffmpeg/ffmpeg_common.h
+@@ -192,6 +192,12 @@
+ // Returns false if conversion fails, in which case |config| is not modified.
+ MEDIA_EXPORT bool AVStreamToAudioDecoderConfig(const AVStream* stream,
+                                                AudioDecoderConfig* config);
++// Spatiand: the decoder of its FFmpeg that hears the objects of Dolby Atmos (in E-AC-3 or TrueHD) or
++// DTS:X, mixed to 7.1.4; null for any other codec, and with an FFmpeg that has none. FFmpeg's own
++// decoders, which avcodec_find_decoder() gives, decode only the channels under the objects. A config
++// of such a codec whose layout is 7.1.4 is a track with objects: none of them has 7.1.4 channels.
++const AVCodec* FindObjectsDecoder(AVCodecID codec_id);
++
+ void AudioDecoderConfigToAVCodecContext(const AudioDecoderConfig& config,
+                                         AVCodecContext* codec_context);
+ 
+diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_decoder.cc
+--- a/media/filters/ffmpeg_audio_decoder.cc
++++ b/media/filters/ffmpeg_audio_decoder.cc
+@@ -454,6 +454,16 @@
+   }
+ 
+   const AVCodec* codec = avcodec_find_decoder(codec_context_->codec_id);
++  // Spatiand: a track with objects, Dolby Atmos or DTS:X, by the decoder that hears them. It holds
++  // some sound back and may begin some packets after the first, and tells the times of what it
++  // gives by those of the packets, which FFmpegDecode() writes in `time_base`.
++  if (config.channel_layout() == CHANNEL_LAYOUT_7_1_4) {
++    if (const AVCodec* objects = FindObjectsDecoder(codec_context_->codec_id)) {
++      codec = objects;
++      codec_context_->time_base = {1, base::Time::kMicrosecondsPerSecond};
++      codec_context_->pkt_timebase = codec_context_->time_base;
++    }
++  }
+   if (!codec ||
+       avcodec_open2(codec_context_.get(), codec, &codec_options) < 0) {
+ #if DCHECK_ALWAYS_ON
+diff --git a/media/formats/mp4/eac3.cc b/media/formats/mp4/eac3.cc
+--- a/media/formats/mp4/eac3.cc
++++ b/media/formats/mp4/eac3.cc
+@@ -132,6 +132,14 @@
+     }
+   }
+ 
++  // Spatiand: after the substreams, 7 bits reserved, flag_eac3_extension_type_a and the 8 bits of
++  // the objects' complexity, in a stream with Dolby Atmos.
++  has_objects_ = false;
++  if (reader.bits_available() >= 16) {
++    RCHECK(reader.SkipBits(7));
++    RCHECK(reader.ReadBits(1, &has_objects_));
++  }
++
+   channel_layout_ = max_channel_layout;
+   RCHECK(channel_layout_ > CHANNEL_LAYOUT_UNSUPPORTED);
+   channel_count_ = max_channel_count;
+diff --git a/media/formats/mp4/eac3.h b/media/formats/mp4/eac3.h
+--- a/media/formats/mp4/eac3.h
++++ b/media/formats/mp4/eac3.h
+@@ -38,10 +38,14 @@
+   uint32_t GetChannelCount() const;
+   ChannelLayoutConfig GetChannelLayout() const;
+ 
++  // Spatiand: whether there is Dolby Atmos in the stream (ETSI TS 103 420, C.3.2).
++  bool HasObjects() const { return has_objects_; }
++
+  private:
+   // The channel count stored in the compressed audio stream.
+   uint32_t channel_count_ = 0;
+   ChannelLayout channel_layout_ = CHANNEL_LAYOUT_UNSUPPORTED;
++  bool has_objects_ = false;  // Spatiand
+ };
+ 
+ }  // namespace mp4
+diff --git a/media/formats/mp4/mp4_stream_parser.cc b/media/formats/mp4/mp4_stream_parser.cc
+--- a/media/formats/mp4/mp4_stream_parser.cc
++++ b/media/formats/mp4/mp4_stream_parser.cc
+@@ -737,6 +737,15 @@
+           return false;
+       }
+ 
++#if BUILDFLAG(ENABLE_PLATFORM_AC3_EAC3_AUDIO)
++      // Spatiand: Dolby Atmos is heard in 7.1.4 (FindObjectsDecoder, media/ffmpeg/ffmpeg_common.h).
++      if (codec == AudioCodec::kEAC3 && !is_track_encrypted &&
++          entry.eac3.dec3.HasObjects()) {
++        channel_layout_config =
++            ChannelLayoutConfig::FromLayout<CHANNEL_LAYOUT_7_1_4>();
++      }
++#endif
++
+       audio_config.Initialize(codec, sample_format, channel_layout_config,
+                               sample_per_second, extra_data, scheme,
+                               seek_preroll, codec_delay_in_frames);

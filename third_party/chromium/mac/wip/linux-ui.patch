@@ -10087,7 +10087,7 @@ new file mode 100644
 index 0000000000..0d1cfdb6cd
 --- /dev/null
 +++ b/media/audio/spatiand/audio_manager_spatiand.cc
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,125 @@
 +// Copyright 2026 Spatiand. Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
@@ -10193,7 +10193,7 @@ index 0000000000..0d1cfdb6cd
 +AudioParameters AudioManagerSpatiand::GetPreferredOutputStreamParameters(
 +    const std::string& output_device_id,
 +    const AudioParameters& input_params) {
-+  // The room places mono, stereo, 5.1 and 7.1 channel by channel, through its HRTF; anything
++  // The room places mono, stereo, 5.1, 7.1 and 7.1.4 channel by channel, through its HRTF; anything
 +  // else is mixed to stereo by Chromium on the way.
 +  ChannelLayoutConfig layout = ChannelLayoutConfig::Stereo();
 +  if (input_params.IsValid()) {
@@ -10202,6 +10202,7 @@ index 0000000000..0d1cfdb6cd
 +      case CHANNEL_LAYOUT_5_1:
 +      case CHANNEL_LAYOUT_5_1_BACK:
 +      case CHANNEL_LAYOUT_7_1:
++      case CHANNEL_LAYOUT_7_1_4:
 +        layout = input_params.channel_layout_config();
 +        break;
 +      default:

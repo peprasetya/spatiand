@@ -42,6 +42,14 @@ DAV1D_URL=https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VERSION/dav1d
 MESON_VERSION=1.12.1
 MESON_SHA=ab0a6ca09f8ef70c564c8241fb5a23957886a0b53fb58412b5e07eaf07dba743
 MESON_URL=https://github.com/mesonbuild/meson/releases/download/$MESON_VERSION/meson-$MESON_VERSION.tar.gz
+# Sound with objects in it, Dolby Atmos and DTS:X (the owner, 2026-12-31: "make sure the ffmpeg in
+# spatiand use your library to decode the audio"): Spatiand-sound, the owner's own library, in Rust,
+# built here and put inside libavcodec, on every platform alike; patches/ffmpeg/0005 is FFmpeg's side.
+# MIT, on crates under Apache 2.0 and MIT (its Cargo.lock names each), and one, dca, for DTS:X, under
+# LGPL 2.1 or later, as FFmpeg itself is. A commit of it: a new one is this and its checksum.
+SOUND_REVISION=6149990db010fb2bfab82d52bb9b97772a6ac9bd
+SOUND_SHA=0340bfaa46b43844ffbef2ab78afec563290633a6421587fca9301040012704c
+SOUND_URL=https://github.com/peprasetya/spatiand-sound/archive/$SOUND_REVISION.tar.gz
 # TLS: BoringSSL, for FFmpeg's own https (streaming playlists) and, since 2026-12-29, for every Rust
 # program of Spatiand's: one shared file, which third_party/boringssl/build.sh makes. Its source is
 # read from the checkout that lies in the tree SpatiMesh is built from on deepmagpie, so that there is one TLS library's

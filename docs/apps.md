@@ -531,11 +531,12 @@ environment it follows that.
 
 ### Objects
 
-**Mixed to 7.1.4, for Dolby Atmos (Dolby Digital Plus and TrueHD) and DTS:X.** Spatiand's own
-player (`spatiand-media`: SpatiReel) decodes such a track with Spatiand-sound, a library of its own
-(https://github.com/peprasetya/spatiand-sound), which mixes the objects to 7.1.4. It is used only
-where the sound goes out in twelve channels; otherwise, and for a track it cannot decode, FFmpeg's
-decoder gives the channels under the objects.
+**Mixed to 7.1.4, for Dolby Atmos (in Dolby Digital Plus and TrueHD) and DTS:X.** Spatiand's
+FFmpeg has a decoder for each, made of Spatiand-sound (https://github.com/peprasetya/spatiand-sound),
+asked for by name: `spatiand_eac3`, `spatiand_truehd`, `spatiand_dca`. What comes out is always
+7.1.4; a track that has no objects after all is given its channels in their places. SpatiReel uses
+them where the sound goes out in twelve channels, SpatiMesh for every such track. FFmpeg's own
+decoders, which `avcodec_find_decoder` gives as before, decode only the channels under the objects.
 
 There is no protocol yet for an object's own sound and place. An application with a decoder of its
 own sends 7.1.4 or 5.1.4, and the height channels are placed properly.

@@ -653,11 +653,31 @@ pub(crate) unsafe fn film_decoder(id: ffi::AVCodecID) -> *const ffi::AVCodec {
     ffi::avcodec_find_decoder(id)
 }
 
+/// A sound track's decoder, for a voice of so many channels: the one that hears its objects, where
+/// it has them and the voice has a place for what is overhead (`crate::objects`).
+unsafe fn open_sound(stream: *mut ffi::AVStream, channels: c_int) -> Result<(Decoder, bool), String> {
+    if let (true, Some(codec)) = (channels == crate::objects::CHANNELS as c_int, crate::objects::decoder((*stream).codecpar)) {
+        match open_decoder_named(stream, false, Some(codec)) {
+            Ok(opened) => {
+                log::info!("the track's objects are heard: 7.1.4, through Spatiand-sound");
+                return Ok(opened);
+            }
+            Err(e) => log::warn!("the track's objects are not heard, only its channels: {e}"),
+        }
+    }
+    open_decoder(stream, false)
+}
+
 unsafe fn open_decoder(stream: *mut ffi::AVStream, hardware: bool) -> Result<(Decoder, bool), String> {
+    open_decoder_named(stream, hardware, None)
+}
+
+/// With the decoder that is named, or the one for the stream's codec.
+unsafe fn open_decoder_named(stream: *mut ffi::AVStream, hardware: bool, named: Option<*const ffi::AVCodec>) -> Result<(Decoder, bool), String> {
     let parameters = (*stream).codecpar;
     // A song's cover is a picture, and is decoded as its tile is; anything else is played.
     let cover = (*stream).disposition & ffi::AV_DISPOSITION_ATTACHED_PIC as c_int != 0;
-    let find = |id| if cover { ffi::avcodec_find_decoder(id) } else { film_decoder(id) };
+    let find = |id| if let Some(named) = named { named } else if cover { ffi::avcodec_find_decoder(id) } else { film_decoder(id) };
     // On Android the hardware is a decoder of its own, not a mode of FFmpeg's.
     #[cfg(target_os = "android")]
     let android = if hardware && (*parameters).codec_type == ffi::AVMEDIA_TYPE_VIDEO { android_decoder(stream) } else { None };
@@ -2481,9 +2501,6 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
     unsafe {
         let mut frame = ffi::av_frame_alloc();
         let mut decoder: Option<(u64, Decoder)> = None;
-        // The same track's objects, where it has them and they can be heard (`crate::objects`):
-        // they are asked first, and `decoder` is for when they turn out not to be decodable.
-        let mut objects: Option<crate::objects::Objects> = None;
         // The track whose sound cannot be made, if one has been found so, and why.
         let mut broken: Option<(u64, String)> = None;
         let mut resampler: *mut ffi::SwrContext = ptr::null_mut();
@@ -2529,7 +2546,7 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
             let is_broken = |broken: &Option<(u64, String)>| broken.as_ref().is_some_and(|(stream, _)| *stream == wanted);
             if !is_broken(&broken) && decoder.as_ref().map(|(stream, _)| *stream) != Some(wanted) {
                 let mut why = String::from("it has no such track");
-                decoder = streams.get(wanted as usize).and_then(|stream| match open_decoder(stream.of, false) {
+                decoder = streams.get(wanted as usize).and_then(|stream| match open_sound(stream.of, channels) {
                     Ok((decoder, _)) => Some((wanted, decoder)),
                     Err(e) => {
                         log::warn!("no sound from this track: {e}; the film keeps time without it");
@@ -2540,10 +2557,6 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                 if decoder.is_none() {
                     broken = Some((wanted, why));
                 }
-                objects = match streams.get(wanted as usize) {
-                    Some(stream) if channels == crate::objects::CHANNELS as c_int => crate::objects::Objects::open((*stream.of).codecpar),
-                    _ => None,
-                };
                 (made_any, failures) = (false, 0);
             }
             // A track that cannot be heard is asked again of nobody, and is done with at once:
@@ -2561,9 +2574,6 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
             };
             if packet_serial != serial {
                 ffi::avcodec_flush_buffers(decoder.context);
-                if let Some(objects) = objects.as_mut() {
-                    objects.flush();
-                }
                 serial = packet_serial;
                 stretch.reset();
                 stretched_to = None;
@@ -2575,32 +2585,24 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
                 }
             }
             let given = packet.as_ref().map_or(ptr::null(), |p| p.0 as *const ffi::AVPacket);
-            if objects.as_mut().is_some_and(|objects| !objects.send(given, decoder.time_base)) {
-                objects = None;
-            }
-            let sent = if objects.is_some() { 0 } else { ffi::avcodec_send_packet(decoder.context, given) };
+            let sent = ffi::avcodec_send_packet(decoder.context, given);
             let mut failed = sent < 0 && sent != ffi::AVERROR(libc::EAGAIN as u32) && sent != ffi::AVERROR_EOF;
             if failed {
                 last_failure = sent;
             }
             let mut made_now = false;
             loop {
-                let time = if let Some(objects) = objects.as_mut() {
-                    let Some(time) = objects.receive(frame) else { break };
-                    time - start
-                } else {
-                    let received = ffi::avcodec_receive_frame(decoder.context, frame);
-                    if received < 0 {
-                        if received != ffi::AVERROR(libc::EAGAIN as u32) && received != ffi::AVERROR_EOF {
-                            failed = true;
-                            last_failure = received;
-                        }
-                        break;
+                let received = ffi::avcodec_receive_frame(decoder.context, frame);
+                if received < 0 {
+                    if received != ffi::AVERROR(libc::EAGAIN as u32) && received != ffi::AVERROR_EOF {
+                        failed = true;
+                        last_failure = received;
                     }
-                    let stamp = (*frame).best_effort_timestamp;
-                    if stamp == ffi::AV_NOPTS_VALUE { f64::NAN } else { stamp as f64 * decoder.time_base - start }
-                };
+                    break;
+                }
                 made_now = true;
+                let stamp = (*frame).best_effort_timestamp;
+                let time = if stamp == ffi::AV_NOPTS_VALUE { f64::NAN } else { stamp as f64 * decoder.time_base - start };
                 let shape = ((*frame).format, (*frame).sample_rate, (*frame).ch_layout.nb_channels);
                 if resampler.is_null() || shape != made_for {
                     ffi::swr_free(&mut resampler);
@@ -2684,9 +2686,6 @@ fn decode_sound(streams: Vec<Stream>, start: f64, shared: Arc<Shared>) {
             }
             if ending {
                 ffi::avcodec_flush_buffers(decoder.context);
-                if let Some(objects) = objects.as_mut() {
-                    objects.flush();
-                }
                 if serial == shared.serial.load(Ordering::Relaxed) {
                     shared.audio_out.store(true, Ordering::Relaxed);
                     shared.news();

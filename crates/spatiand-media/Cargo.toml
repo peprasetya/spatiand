@@ -13,7 +13,7 @@ description = "What a film is and how it is played: FFmpeg, each platform's deco
 # `cargo test -p spatiand-media --no-default-features`.
 [features]
 default = ["engine"]
-engine = ["sound", "dep:spatiand-ffmpeg", "dep:spatiand-app", "dep:ureq", "dep:spatiand-tls", "dep:spatiand-sound"]
+engine = ["sound", "dep:spatiand-ffmpeg", "dep:spatiand-app", "dep:ureq", "dep:spatiand-tls"]
 # Only the sound out, handed to the room under a name (`SoundGroup::keyed`): no FFmpeg. The
 # assistant speaks through it.
 sound = []
@@ -25,8 +25,6 @@ libc = "0.2"
 spatiand-app = { path = "../spatiand-app", optional = true }
 # The FFmpeg Spatiand ships, as `spatiand-video` and the host use it.
 spatiand-ffmpeg = { path = "../spatiand-ffmpeg", optional = true }
-# Sound with objects in it (`objects`): a project of its own, in the folder beside this one's.
-spatiand-sound = { path = "../../../spatiand-sound", optional = true }
 # Films on web servers, fetched in pieces (`fetch`).
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"], optional = true }
 spatiand-tls = { path = "../spatiand-tls", features = ["https"], optional = true }

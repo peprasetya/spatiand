@@ -50,6 +50,7 @@ cp "$FFMPEG/share/libjxl/PATENTS" "$app/Contents/Resources/licences/libjxl-PATEN
 cp "$FFMPEG/share/highway/LICENSE" "$app/Contents/Resources/licences/highway-LICENSE.txt"
 cp "$FFMPEG/share/brotli/LICENSE" "$app/Contents/Resources/licences/brotli-LICENSE.txt"
 cp "$FFMPEG/share/dav1d/LICENSE" "$app/Contents/Resources/licences/dav1d-LICENSE.txt"
+cp "$FFMPEG/share/spatiand-sound/LICENSES.txt" "$app/Contents/Resources/licences/spatiand-sound-LICENSES.txt"
 cp Resources/hrtf/NOTICE.txt "$app/Contents/Resources/licences/mysofa-NOTICE.txt" 2>/dev/null || true
 OWN="spatireel spatiloupe spatiquill spatishelf spatipal spatikey spatiand-choose"
 for own in $OWN; do

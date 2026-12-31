@@ -196,6 +196,7 @@ if [ -f "$FFMPEG/share/libjxl/LICENSE" ]; then
     cp "$FFMPEG/share/brotli/LICENSE" "$P/licences/brotli-LICENSE.txt"
 fi
 [ ! -f "$FFMPEG/share/dav1d/LICENSE" ] || cp "$FFMPEG/share/dav1d/LICENSE" "$P/licences/dav1d-LICENSE.txt"
+[ ! -f "$FFMPEG/share/spatiand-sound/LICENSES.txt" ] || cp "$FFMPEG/share/spatiand-sound/LICENSES.txt" "$P/licences/spatiand-sound-LICENSES.txt"
 "$CARGO_HOME/bin/cargo" metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu >"$TARGET/metadata.json"
 python3 -I tools/release-licences.py rust "$TARGET/metadata.json" $PACKAGES \
     --list "$TARGET/rust-crates.list" --texts "$P/licences/rust-crates.txt"
@@ -215,7 +216,8 @@ FFmpeg $FFMPEG_VERSION -- spatiand-host/lib/libav*.so.*, libsw*.so.*
     build of FFmpeg. Inside them, where licences/bzip2-LICENSE.txt is present, bzip2; where licences/libjxl-LICENSE.txt
     is, libjxl's decoder (BSD 3-clause, with libjxl-PATENTS.txt) with Highway (BSD 3-clause:
     highway-LICENSE.txt) and Brotli's decoder (MIT: brotli-LICENSE.txt); where
-    licences/dav1d-LICENSE.txt is, dav1d (BSD 2-clause).
+    licences/dav1d-LICENSE.txt is, dav1d (BSD 2-clause); where licences/spatiand-sound-LICENSES.txt
+    is, Spatiand-sound (MIT), with the crates it is made of (MIT, Apache 2.0, and dca, LGPL 2.1 or later).
 
 BoringSSL -- spatiand-host/lib/libspatiand_boringssl_*.so, one file: the TLS and the cryptography of the
 host's programs, and FFmpeg's https

@@ -10,13 +10,11 @@
 //! which is on that list, and the symptom is a film with no sound at all. So the counts
 //! are pinned rather than left to negotiation.
 //!
-//! **The honesty.** No decoder on Linux renders Atmos or DTS:X objects. FFmpeg detects
-//! both and decodes neither: `ac3dec.c` labels E-AC-3 with JOC as
-//! `AV_PROFILE_EAC3_DDP_ATMOS` and decodes its 5.1 bed, `mlpdec.c` limits TrueHD to three
-//! substreams "as the 4th is used by Dolby Atmos for non-audio data", and `dca_exss.c`
-//! parses DTS's extension substreams without any X object handling. What arrives is the
-//! bed. Since Vibrefy serves only MP4 - where Atmos is almost always E-AC-3 with JOC -
-//! that bed is usually 5.1. Saying so is better than a badge claiming Atmos.
+//! **The honesty.** Atmos and DTS:X are heard with their objects where the sound goes out in twelve
+//! channels: Spatiand's FFmpeg has decoders for them (`crate::objects`). FFmpeg's own decoders,
+//! which are used otherwise, detect both and give only the bed, the channels under the objects:
+//! 5.1 of a Dolby Digital Plus track, 7.1 of a TrueHD or DTS one. Saying so is better than a
+//! badge claiming Atmos.
 
 /// The counts Spatiand's mixer recognises, and the layout each one means.
 ///
@@ -142,10 +140,11 @@ pub fn summarise(codec: &str, profile: Option<&str>, channels: u16, passthrough:
                 "{codec} is being passed through untouched; the objects are placed by the receiver, not here."
             )),
         },
+        (Some(format), false) if channels == 12 => AudioSummary { heading: format!("{format}, in {layout}"), note: None },
         (Some(format), false) => AudioSummary {
             heading: format!("{format} - playing its {layout} bed"),
             note: Some(format!(
-                "No decoder on Linux renders {format} objects; FFmpeg detects the extension and decodes the bed underneath it. Passthrough to a receiver is the only way to hear the objects.",
+                "The {format} objects are heard only where the sound goes out in twelve channels; here FFmpeg decodes the bed underneath them.",
             )),
         },
         (None, true) => AudioSummary {
@@ -268,6 +267,7 @@ mod tests {
         let summary = summarise("eac3", Some("Dolby Digital Plus + Dolby Atmos"), 6, false);
         assert_eq!("Atmos - playing its 5.1 bed", summary.heading);
         assert!(summary.note.unwrap().contains("decodes the bed"));
+        assert_eq!("Atmos, in 7.1.4", summarise("eac3", Some("Dolby Digital Plus + Dolby Atmos"), 12, false).heading);
     }
 
     #[test]
