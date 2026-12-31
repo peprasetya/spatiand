@@ -47,8 +47,8 @@ MESON_URL=https://github.com/mesonbuild/meson/releases/download/$MESON_VERSION/m
 # built here and put inside libavcodec, on every platform alike; patches/ffmpeg/0005 is FFmpeg's side.
 # MIT, on crates under Apache 2.0 and MIT (its Cargo.lock names each), and one, dca, for DTS:X, under
 # LGPL 2.1 or later, as FFmpeg itself is. A commit of it: a new one is this and its checksum.
-SOUND_REVISION=6149990db010fb2bfab82d52bb9b97772a6ac9bd
-SOUND_SHA=0340bfaa46b43844ffbef2ab78afec563290633a6421587fca9301040012704c
+SOUND_REVISION=ad34c0e7125a445be6eda56793d1f796ed678ae4
+SOUND_SHA=14f3ad4354669659b978294950b8f342d2ebfef42002836a01fd4ad8538a5d5c
 SOUND_URL=https://github.com/peprasetya/spatiand-sound/archive/$SOUND_REVISION.tar.gz
 # TLS: BoringSSL, for FFmpeg's own https (streaming playlists) and, since 2026-12-29, for every Rust
 # program of Spatiand's: one shared file, which third_party/boringssl/build.sh makes. Its source is
