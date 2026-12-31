@@ -148,6 +148,7 @@ pub struct Encoder {
     filter: Filter,
     packet: *mut ffi::AVPacket,
     pub codec: Codec,
+    /// The window's size, of which its picture may be the corner ([`LEAST`]).
     pub width: u32,
     pub height: u32,
     next_pts: i64,
@@ -169,8 +170,16 @@ pub fn quietly<T>(what: impl FnOnce() -> T) -> T {
     }
 }
 
+/// No encoder's picture is made smaller than this, each way in whole blocks of sixteen: a GPU's takes none that is
+/// (HEVC's on a Radeon from 130x128 on, H.264's from 128x128).
+const LEAST: (u32, u32) = (144, 128);
+
 impl Encoder {
-    /// Open an encoder on `node`, for pictures of exactly this size.
+    /// Open an encoder on `node`, for a window of exactly this size.
+    ///
+    /// **One smaller than any picture is drawn in the corner of the least.** Its encoder would not open, and a
+    /// question of two lines (400x120) or a narrow panel was never seen; the application waited behind it. The
+    /// session is told the window's size with the stream, and takes the rest for the codec's padding.
     pub fn new(
         node: &str,
         codec: Codec,
@@ -200,6 +209,8 @@ impl Encoder {
             }
 
             let device = made.device;
+            let window = (width, height);
+            let (width, height) = (width.max(LEAST.0), height.max(LEAST.1));
 
             // What the encoder reads: NV12, its own pool.
             made.frames = hw_frames_of(device, ffi::AV_PIX_FMT_NV12, width, height, 8)?;
@@ -311,8 +322,8 @@ impl Encoder {
                 filter,
                 packet,
                 codec,
-                width,
-                height,
+                width: window.0,
+                height: window.1,
                 next_pts: 0,
             })
         }

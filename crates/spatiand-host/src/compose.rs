@@ -14,6 +14,7 @@
 //! [`crate::encode`].
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::allocator::Buffer as _;
 use smithay::backend::renderer::element::surface::{
     render_elements_from_surface_tree, WaylandSurfaceRenderElement,
 };
@@ -102,7 +103,8 @@ impl Composer {
             1.0,
         ));
 
-        let physical: Size<i32, Physical> = (size.0 as i32, size.1 as i32).into();
+        // The whole of the buffer, which is larger than a window that is smaller than any picture.
+        let physical: Size<i32, Physical> = (target.width() as i32, target.height() as i32).into();
         let whole = Rectangle::from_size(physical);
 
         let mut framebuffer = renderer

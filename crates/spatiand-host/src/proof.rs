@@ -273,10 +273,14 @@ mod tests {
     fn this_gpus_encoders_give_a_picture_for_each() {
         let node = std::env::var("SPATIAND_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
         for codec in CODECS {
-            for (width, height) in [(1280, 720), (1000, 600), (1366, 768), (1001, 601)] {
-                let Ok(mut encoder) = Encoder::new(&node, codec, width, height, 4000, 60) else {
-                    eprintln!("no {} by VA-API here: not tried", codec.label());
-                    break;
+            for (width, height) in [(1280, 720), (1000, 600), (1366, 768), (1001, 601), (400, 120), (97, 73)] {
+                let mut encoder = match Encoder::new(&node, codec, width, height, 4000, 60) {
+                    Ok(encoder) => encoder,
+                    Err(why) => {
+                        assert_eq!((width, height), (1280, 720), "a window of this size has no {}: {why}", codec.label());
+                        eprintln!("no {} by VA-API here: not tried", codec.label());
+                        break;
+                    }
                 };
                 if (width, height) == (1280, 720) {
                     // And at the widest that it is said to take.
