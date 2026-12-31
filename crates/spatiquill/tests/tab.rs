@@ -162,6 +162,21 @@ impl Tab {
         self.screen.iter().any(|row| row.contains(text))
     }
 
+    /// The last line with anything on it: the shell's prompt, and what is typed at it.
+    fn last_line(&self) -> &str {
+        self.screen.iter().rev().find(|row| !row.is_empty()).map_or("", String::as_str)
+    }
+
+    /// Control-C at a shell's prompt with something typed there, until the shell has dealt with it:
+    /// it has written its `prompt` anew, with nothing at it, and brackets pastes there. What comes
+    /// before that may be read wrongly, in any terminal: bash and dash lose or mix up what arrives
+    /// while they deal with an interrupt. On GitHub's machine a paste lost its first letter so.
+    fn interrupt(&mut self, prompt: &str) {
+        assert_ne!(self.last_line(), prompt, "nothing is typed: a new prompt could not be told from this one");
+        self.key('c', true);
+        assert!(self.hear(LONG, |t| t.last_line() == prompt && t.bracketed), "{:?}", self.screen);
+    }
+
     fn title(&self) -> &str {
         self.titles.last().map_or("", String::as_str)
     }
@@ -305,7 +320,10 @@ fn a_pasted_control_c_runs_nothing() {
     }
     let mut tab = Tab::start("paste", shell, &[]);
     assert!(tab.hear(LONG, |t| t.title() == "~"), "{:?} {:?}", tab.titles, tab.screen);
+    // At its prompt, whatever this machine's shells say there.
+    assert!(tab.hear(LONG, |t| t.bracketed && !t.last_line().is_empty()), "{:?}", tab.screen);
     tab.hear(Duration::from_millis(500), |_| false);
+    let prompt = tab.last_line().to_string();
     let made = tab.home.join("pwned");
     tab.paste(format!("echo safe\x03\ntouch {}\n", made.display()).as_bytes());
     // On the line, as text.
@@ -313,16 +331,20 @@ fn a_pasted_control_c_runs_nothing() {
     tab.hear(Duration::from_secs(1), |_| false);
     assert!(!made.exists(), "the paste's second line was run: {:?}", tab.screen);
     // And the same of the other bytes the driver acts on: quit, suspend, stop.
-    tab.key('c', true);
-    let made = tab.home.join("pwned-2");
-    tab.paste(format!("echo safe\x1c\x1a\x13\ntouch {}\n", made.display()).as_bytes());
+    tab.interrupt(&prompt);
+    let made_2 = tab.home.join("pwned-2");
+    tab.paste(format!("echo safe\x1c\x1a\x13\ntouch {}\n", made_2.display()).as_bytes());
+    let lines = |t: &Tab| t.screen.iter().filter(|row| row.contains("echo safe")).count();
+    assert!(tab.hear(LONG, |t| lines(t) == 2 && t.last_line() != prompt), "{:?}", tab.screen);
     tab.hear(Duration::from_secs(1), |_| false);
-    assert!(!made.exists(), "{:?}", tab.screen);
+    assert!(!made_2.exists(), "{:?}", tab.screen);
     // The shell is there still, and not stopped: it runs what is typed.
-    tab.key('c', true);
+    tab.interrupt(&prompt);
     tab.paste(b"echo alive-$((2+3))");
     tab.key('\r', false);
     assert!(tab.hear(LONG, |t| t.shows("alive-5")), "{:?}", tab.screen);
+    // And by now it would have run what came before.
+    assert!(!made.exists() && !made_2.exists(), "{:?}", tab.screen);
 }
 
 /// A shell started where nothing says what characters are (an application a Mac starts) reads a
