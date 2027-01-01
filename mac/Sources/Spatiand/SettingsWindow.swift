@@ -77,7 +77,6 @@ struct SettingsView: View {
     @AppStorage("audioOutputUID", store: Defaults.store) private var output = ""
     @AppStorage("commandIsControl", store: Defaults.store) private var commandIsControl = true
     @AppStorage("maxKbit", store: Defaults.store) private var maxKbit = 10_000
-    @AppStorage("glassesStereo", store: Defaults.store) private var glassesStereo = true
     @AppStorage("captureInput", store: Defaults.store) private var captureInput = true
     @AppStorage("hostControlIsCommand", store: Defaults.store) private var hostControlIsCommand = true
     @AppStorage("hotkeys", store: Defaults.store) private var hotkeys = true
@@ -125,8 +124,6 @@ struct SettingsView: View {
                 }
                 // (Heard as the glasses coming or going is: the windows go where they now belong.)
                 .onChange(of: presentation) { _ in Room.shared.onChange?() }
-                Toggle("Show the glasses in 3D", isOn: $glassesStereo)
-                note("Applies the next time the glasses are plugged in.")
             }
             Section {
                 Toggle("Show this Mac\u{2019}s notifications under the clock", isOn: $notifications)
