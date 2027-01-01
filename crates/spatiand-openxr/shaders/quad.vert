@@ -4,7 +4,8 @@
 layout(push_constant) uniform Quad {
     mat4 mvp;
     vec4 uv_rect;   // u0, v0, u1, v1 of the part of the image to show
-    vec4 flags;     // x: 1 if the image's alpha is used, y: 1 if it is not premultiplied
+    vec4 flags;     // x: 1 if the image's alpha is used, y: 1 if it is not premultiplied,
+                    // z: 1 if its colours are to be encoded as sRGB
 } q;
 layout(location = 0) out vec2 uv;
 

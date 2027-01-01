@@ -794,6 +794,7 @@ pub unsafe extern "system" fn create_session(
             waits: 0,
             last_index: 0,
             next_frame_ns: 0,
+            last_predicted_ns: 0,
             frame_period_ns: 13_888_889,
             local_origin: None,
             warned_layers: false,
@@ -1552,12 +1553,11 @@ pub unsafe extern "system" fn wait_frame(
     let history = s.now_history();
     let period = estimate_period(&history).unwrap_or(period);
     let now = now_ns();
-    let predicted = match history.newest() {
-        Some(newest) if newest.predicted_ns > now => newest.predicted_ns,
-        _ => now + period,
-    };
+    let predicted;
     {
         let mut run = s.run.lock().unwrap();
+        predicted = display_time(history.newest().map(|newest| newest.predicted_ns), now, period, run.last_predicted_ns);
+        run.last_predicted_ns = predicted;
         run.last_index = index;
         run.frame_period_ns = period;
         run.next_frame_ns = now.max(next_due) + period;
@@ -1568,6 +1568,15 @@ pub unsafe extern "system" fn wait_frame(
     out.should_render = Bool32::from(true);
     s.run.lock().unwrap().waits += 1;
     R::SUCCESS
+}
+
+/// When the frame waited for is to be seen: when the compositor says, `told`, if that is still to
+/// come, else a `period` from now. Always after `last`, the frame before's: a compositor that
+/// stalled is guessed for, and what it says once it goes on may be before the last guess. A game's
+/// clock went back then, or stood still, which OpenXR promises it does not. A millisecond on, less
+/// than any display's period, so that it is the compositor's own time again within a few frames.
+fn display_time(told: Option<i64>, now: i64, period: i64, last: i64) -> i64 {
+    told.filter(|&told| told > now).unwrap_or(now + period).max(last + 1_000_000)
 }
 
 /// The time between the compositor's samples, if there are enough to tell.
@@ -2290,4 +2299,34 @@ pub unsafe extern "system" fn stop_haptic_feedback(
         return R::SESSION_NOT_FOCUSED;
     }
     R::SUCCESS
+}
+
+#[cfg(test)]
+mod display_time_tests {
+    use super::display_time;
+
+    /// Frames of 11 ms from a compositor that stalls and goes on: what a game is told never goes
+    /// back nor stands still, and is the compositor's own time again soon after.
+    #[test]
+    fn the_time_told_a_game_never_goes_back() {
+        const MS: i64 = 1_000_000;
+        let period = 11 * MS;
+        let mut last = 0;
+        let mut told = |compositor: Option<i64>, now: i64| {
+            let time = display_time(compositor.map(|ms| ms * MS), now * MS, period, last);
+            assert!(time > last, "{time} after {last}");
+            last = time;
+            time
+        };
+        assert_eq!(told(Some(115), 100), 115 * MS);
+        assert_eq!(told(Some(126), 111), 126 * MS);
+        // Stalled: its last word is past, so a guess.
+        assert_eq!(told(Some(126), 144), 155 * MS);
+        // It goes on, with a time before the guess: before, 150.
+        assert_eq!(told(Some(150), 146), 156 * MS);
+        // The same sample once more (nothing new within three periods): not the same time.
+        assert_eq!(told(Some(150), 147), 157 * MS);
+        assert_eq!(told(Some(161), 150), 161 * MS, "its own time again");
+        assert_eq!(told(None, 170), 181 * MS);
+    }
 }

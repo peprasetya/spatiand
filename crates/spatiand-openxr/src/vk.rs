@@ -46,6 +46,11 @@ pub fn drm_fourcc(format: vk::Format) -> u32 {
     }
 }
 
+/// Whether the GPU decodes an image's colours as it reads them, and encodes them as it writes.
+fn is_srgb(format: vk::Format) -> bool {
+    matches!(format, vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB)
+}
+
 pub fn is_depth(format: vk::Format) -> bool {
     DEPTH_FORMATS.contains(&format)
 }
@@ -925,7 +930,7 @@ impl Vk {
 
         // The quads' own images are read as textures for a while.
         let drawn = &quads[..quads.len().min(MAX_QUADS as usize)];
-        for quad in drawn {
+        for quad in once_each(drawn) {
             wait(
                 all,
                 vk::PipelineStageFlags::FRAGMENT_SHADER,
@@ -1017,6 +1022,7 @@ impl Vk {
                 constants[16..20].copy_from_slice(&quad.uv_rect);
                 constants[20] = quad.use_alpha as u32 as f32;
                 constants[21] = quad.unpremultiplied as u32 as f32;
+                constants[22] = (is_srgb(quad.format) && !is_srgb(format)) as u32 as f32;
                 let bytes = std::slice::from_raw_parts(constants.as_ptr() as *const u8, 96);
                 d.cmd_push_constants(
                     cb,
@@ -1030,7 +1036,7 @@ impl Vk {
         }
         d.cmd_end_render_pass(cb);
 
-        for quad in drawn {
+        for quad in once_each(drawn) {
             wait(
                 vk::PipelineStageFlags::FRAGMENT_SHADER,
                 all,
@@ -1455,6 +1461,13 @@ impl Vk {
     }
 }
 
+/// The quads whose image is not an earlier one's: each image is turned to be read, and back again,
+/// once, however many quads show it. Turned twice, the second time was from a layout it was no
+/// longer in.
+fn once_each(quads: &[QuadDraw]) -> impl Iterator<Item = &QuadDraw> {
+    quads.iter().enumerate().filter(|(i, q)| !quads[..*i].iter().any(|e| (e.image, e.layer) == (q.image, q.layer))).map(|(_, q)| q)
+}
+
 /// The part of an eye's source image to copy, top to bottom -- or, for an image whose rows run the
 /// other way, bottom to top, which makes the blit turn it over on the way.
 fn src_offsets(copy: &EyeCopy) -> [vk::Offset3D; 2] {
@@ -1509,5 +1522,130 @@ mod tests {
             d.destroy_event(done, None);
             d.destroy_command_pool(pool, None);
         }
+    }
+
+    /// A quad `size` of the eye's width and height, in the middle of both eyes.
+    fn quad_of(image: vk::Image, format: vk::Format, size: f32) -> QuadDraw {
+        let mvp = glam::Mat4::from_scale(glam::Vec3::new(size * 2.0, size * 2.0, 1.0)).to_cols_array();
+        QuadDraw {
+            image,
+            layer: 0,
+            layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            format,
+            uv_rect: [0.0, 0.0, 1.0, 1.0],
+            mvp: [mvp; 2],
+            visible: [true; 2],
+            use_alpha: false,
+            unpremultiplied: false,
+        }
+    }
+
+    #[test]
+    fn an_image_in_two_quads_is_turned_to_be_read_once() {
+        use ash::vk::Handle;
+        let (a, b) = (vk::Image::from_raw(1), vk::Image::from_raw(2));
+        let srgb = vk::Format::R8G8B8A8_SRGB;
+        let mut quads = [quad_of(a, srgb, 1.0), quad_of(b, srgb, 1.0), quad_of(a, srgb, 0.5), quad_of(a, srgb, 0.5), quad_of(b, srgb, 0.2)];
+        // Another layer of an image is a picture of its own.
+        quads[3].layer = 1;
+        let turned: Vec<_> = once_each(&quads).map(|q| (q.image, q.layer)).collect();
+        assert_eq!(turned, [(a, 0), (b, 0), (a, 1)]);
+        assert_eq!(once_each(&[]).count(), 0);
+    }
+
+    /// An sRGB quad's colours are its own in the frame, whichever way the eyes' pictures are stored:
+    /// over pictures in UNORM they were written as they had been decoded, a middle grey (188) as
+    /// 128. And an image in two quads is drawn by both.
+    #[test]
+    fn an_srgb_quad_over_unorm_eyes_is_as_bright_as_it_was_drawn() {
+        unsafe {
+            let vkd = match Vk::standalone(None) {
+                Ok(v) => v,
+                Err(e) => return eprintln!("NOT RUN: no Vulkan here: {e}"),
+            };
+            for eyes in [vk::Format::R8G8B8A8_UNORM, vk::Format::R8G8B8A8_SRGB] {
+                let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST;
+                let make = |format| vkd.create_image(format, 64, 64, 1, 1, vk::SampleCountFlags::TYPE_1, usage).unwrap();
+                let (eye, panel) = (make(eyes), make(vk::Format::R8G8B8A8_SRGB));
+                // Cleared as linear colours: 0.5 is stored as 188 in an sRGB image, 128 in UNORM.
+                fill(&vkd, eye.image, [0.5, 0.0, 0.0, 1.0]);
+                fill(&vkd, panel.image, [0.5, 0.5, 0.5, 0.5]);
+                let copies: Vec<EyeCopy> = (0..2)
+                    .map(|n| EyeCopy { image: eye.image, layer: 0, rect: (0, 0, 64, 64), eye: n, layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, flip_y: false })
+                    .collect();
+                let srgb = vk::Format::R8G8B8A8_SRGB;
+                let mut frame = vkd.create_exportable(eyes, 128, 64).unwrap();
+                let quads = [quad_of(panel.image, srgb, 0.25), quad_of(panel.image, srgb, 0.5)];
+                vkd.compose(&mut frame, &copies, &quads, (64, 64)).unwrap();
+                let shown = pixels(&vkd, &frame);
+                let at = |x: usize, y: usize| [shown[(y * 128 + x) * 4], shown[(y * 128 + x) * 4 + 1]];
+                let near = |got: [u8; 2], want: [u8; 2]| assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2), "{eyes:?}: {got:?}, not {want:?}");
+                near(at(32, 32), [188, 188]);
+                near(at(96, 20), [188, 188]);
+                near(at(2, 2), [if eyes == srgb { 188 } else { 128 }, 0]);
+                // Premultiplied, half see-through: the colour itself is 1, half of it over black.
+                let mut half = quad_of(panel.image, srgb, 0.5);
+                half.use_alpha = true;
+                vkd.compose(&mut frame, &copies, &[half], (64, 64)).unwrap();
+                let shown = pixels(&vkd, &frame);
+                let green = shown[(32 * 128 + 32) * 4 + 1];
+                let want = if eyes == srgb { 188 } else { 128 };
+                assert!(green.abs_diff(want) <= 2, "{eyes:?}: {green}, not {want}");
+                vkd.destroy_image(&frame.image);
+                vkd.destroy_image(&eye);
+                vkd.destroy_image(&panel);
+            }
+        }
+    }
+
+    /// Commands of a test's, run and waited for.
+    unsafe fn run(vkd: &Vk, record: impl FnOnce(vk::CommandBuffer)) {
+        let d = &vkd.device;
+        let cb = d.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(vkd.pool).command_buffer_count(1)).unwrap()[0];
+        d.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default()).unwrap();
+        record(cb);
+        d.end_command_buffer(cb).unwrap();
+        vkd.finished(cb).unwrap();
+    }
+
+    unsafe fn turn(vkd: &Vk, cb: vk::CommandBuffer, image: vk::Image, from: vk::ImageLayout, to: vk::ImageLayout) {
+        let all = vk::PipelineStageFlags::ALL_COMMANDS;
+        let any = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
+        let barrier = vk::ImageMemoryBarrier::default().src_access_mask(any).dst_access_mask(any).old_layout(from).new_layout(to).image(image).subresource_range(WHOLE);
+        vkd.device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier]);
+    }
+
+    const WHOLE: vk::ImageSubresourceRange =
+        vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 };
+
+    /// `image` all in one colour, left as an application leaves it.
+    unsafe fn fill(vkd: &Vk, image: vk::Image, colour: [f32; 4]) {
+        run(vkd, |cb| {
+            turn(vkd, cb, image, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+            vkd.device.cmd_clear_color_image(cb, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &vk::ClearColorValue { float32: colour }, &[WHOLE]);
+            turn(vkd, cb, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+        });
+    }
+
+    /// The bytes of a composed frame, four to a pixel, row after row.
+    unsafe fn pixels(vkd: &Vk, frame: &Exportable) -> Vec<u8> {
+        let d = &vkd.device;
+        let size = (frame.width * frame.height * 4) as u64;
+        let buffer = d.create_buffer(&vk::BufferCreateInfo::default().size(size).usage(vk::BufferUsageFlags::TRANSFER_DST), None).unwrap();
+        let need = d.get_buffer_memory_requirements(buffer);
+        let kind = vkd.memory_type(need.memory_type_bits, vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT).unwrap();
+        let memory = d.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(need.size).memory_type_index(kind), None).unwrap();
+        d.bind_buffer_memory(buffer, memory, 0).unwrap();
+        run(vkd, |cb| {
+            let region = vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 })
+                .image_extent(vk::Extent3D { width: frame.width, height: frame.height, depth: 1 });
+            d.cmd_copy_image_to_buffer(cb, frame.image.image, vk::ImageLayout::GENERAL, buffer, &[region]);
+        });
+        let at = d.map_memory(memory, 0, size, vk::MemoryMapFlags::empty()).unwrap() as *const u8;
+        let bytes = std::slice::from_raw_parts(at, size as usize).to_vec();
+        d.destroy_buffer(buffer, None);
+        d.free_memory(memory, None);
+        bytes
     }
 }

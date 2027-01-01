@@ -190,6 +190,8 @@ pub struct SessionRun {
     pub last_index: u64,
     /// When the last frame was due, for pacing without a compositor to pace us.
     pub next_frame_ns: i64,
+    /// The display time told at the last `xrWaitFrame`: the next one told is after it.
+    pub last_predicted_ns: i64,
     pub frame_period_ns: i64,
     /// The head when the session began: the origin of LOCAL space.
     pub local_origin: Option<Pose>,

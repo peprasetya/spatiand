@@ -501,6 +501,7 @@ pub fn bare_session(instance: xr::Instance) -> xr::Session {
             waits: 0,
             last_index: 0,
             next_frame_ns: 0,
+            last_predicted_ns: 0,
             frame_period_ns: 2_000_000,
             local_origin: None,
             warned_layers: false,
