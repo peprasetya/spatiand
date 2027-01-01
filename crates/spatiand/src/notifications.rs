@@ -225,8 +225,13 @@ pub fn left_to_a_desktop(here: bool) -> bool {
 /// The card's text: who it is from on the first line, what it says on the second; empty when
 /// nothing is on show. One that has had its time is closed here.
 pub fn notice() -> String {
-    expire();
-    STATE.lock().unwrap().card.text(Instant::now())
+    let (over, text) = {
+        let mut state = STATE.lock().unwrap();
+        let now = Instant::now();
+        (state.expire(now), state.card.text(now))
+    };
+    has_expired(over);
+    text
 }
 
 /// Whether a notification is on show now, so that a press on the card is this module's.
@@ -237,16 +242,19 @@ pub fn showing() -> bool {
 /// The card was pressed: the notification's default action, if it has one, and it is closed as
 /// dismissed by the buddy.
 pub fn pressed() {
-    let taken = {
+    let (over, taken) = {
         let mut state = STATE.lock().unwrap();
-        let key = state.card.press(Instant::now());
+        let now = Instant::now();
+        let over = state.expire(now);
+        let key = state.card.press(now);
         // Closed below: the same words sent again are a new notification.
         if let Some(key) = &key {
             state.card.forget(key);
         }
         let id = key.map(|k| id_of(&k));
-        id.map(|id| (id, state.default_action.take() == Some(id)))
+        (over, id.map(|id| (id, state.default_action.take() == Some(id))))
     };
+    has_expired(over);
     if let Some((id, default_action)) = taken {
         log::info!("notification {id} pressed");
         if default_action {
@@ -257,16 +265,30 @@ pub fn pressed() {
 }
 
 fn expire() {
-    let gone = {
-        let mut state = STATE.lock().unwrap();
-        let key = state.card.expire(Instant::now());
-        if let Some(key) = &key {
-            state.card.forget(key);
-        }
-        key.map(|k| id_of(&k))
-    };
-    if let Some(id) = gone {
+    let over = STATE.lock().unwrap().expire(Instant::now());
+    has_expired(over);
+}
+
+/// Its application is told so of a notification whose time is over.
+fn has_expired(over: Option<u32>) {
+    if let Some(id) = over {
         closed(id, 1);
+    }
+}
+
+impl State {
+    /// The notification whose time is over, taken off the card: **whoever looks at the card or puts something on it has this
+    /// first, of the same moment**, and then tells its application ([`has_expired`]). The card itself drops one that is over
+    /// without a word (`Card::post`, `Card::text`), and its application was never told.
+    fn expire(&mut self, now: Instant) -> Option<u32> {
+        let key = self.card.expire(now)?;
+        self.card.forget(&key);
+        Some(id_of(&key))
+    }
+
+    /// The same before number `id` is posted, which is not over if it is that one.
+    fn expire_for(&mut self, id: u32, now: Instant) -> Option<u32> {
+        self.expire(now).filter(|over| *over != id)
     }
 }
 
@@ -550,11 +572,14 @@ fn watched(n: &Notify) {
     let text = card(&n.app, &n.summary, &n.body);
     let key = format!("w{}", WATCHED.fetch_add(1, Ordering::Relaxed));
     let mut state = STATE.lock().unwrap();
-    let posted = state.card.post(&key, text, lasting(n.timeout), Instant::now());
+    let now = Instant::now();
+    let over = state.expire(now);
+    let posted = state.card.post(&key, text, lasting(n.timeout), now);
     if posted.shown {
         state.default_action = None;
     }
     drop(state);
+    has_expired(over);
     log::info!("notification from {:?}, heard on its way to this desktop's own server", n.app);
 }
 
@@ -672,14 +697,17 @@ pub(crate) fn machine_id() -> String {
 
 /// A notice of one of the room's own applications (`crate::notices::post_own`), on the same card.
 pub fn post_own(key: &str, words: String) {
-    let displaced = {
+    let (over, displaced) = {
         let mut state = STATE.lock().unwrap();
-        let posted = state.card.post(key, words, crate::notices::GLANCE, Instant::now());
+        let now = Instant::now();
+        let over = state.expire(now);
+        let posted = state.card.post(key, words, crate::notices::GLANCE, now);
         if let Some(old) = &posted.displaced {
             state.card.forget(old);
         }
-        posted.displaced
+        (over, posted.displaced)
     };
+    has_expired(over);
     // The notification it pushed off the card is over, as `Notify` tells one (its key is not a
     // number of this server's when it was another own notice, and then nothing is said).
     if let Some(old) = displaced {
@@ -696,7 +724,7 @@ fn notify(m: &Msg) -> Result<u32, (&'static str, String)> {
     let n = read_notify(m).map_err(invalid)?;
     let text = card(&n.app, &n.summary, &n.body);
     let default_action = n.actions.chunks(2).any(|pair| pair[0] == "default");
-    let (id, posted) = {
+    let (id, over, posted) = {
         let mut state = STATE.lock().unwrap();
         let id = if n.replaces != 0 {
             state.last_id = state.last_id.max(n.replaces);
@@ -705,16 +733,19 @@ fn notify(m: &Msg) -> Result<u32, (&'static str, String)> {
             state.last_id = state.last_id.checked_add(1).unwrap_or(1);
             state.last_id
         };
-        let posted = state.card.post(&id.to_string(), text, lasting(n.timeout), Instant::now());
+        let now = Instant::now();
+        let over = state.expire_for(id, now);
+        let posted = state.card.post(&id.to_string(), text, lasting(n.timeout), now);
         if let Some(old) = &posted.displaced {
             state.card.forget(old);
         }
         if posted.shown {
             state.default_action = default_action.then_some(id);
         }
-        (id, posted)
+        (id, over, posted)
     };
     log::info!("notification {id} from {:?}", n.app);
+    has_expired(over);
     // The one it pushed off the card is over, as far as its application need know.
     if let Some(old) = posted.displaced {
         closed(id_of(&old), 1);
@@ -1707,6 +1738,68 @@ mod tests {
         is_over();
         WISH.lock().unwrap().wanted = true;
         assert_eq!(serving().asked(1), "RequestName");
+        is_over();
+    }
+
+    /// **One whose time is over is told so to its application, whoever finds it over**: another that is posted, a look at the
+    /// card, or a press that comes too late for it.
+    #[test]
+    fn a_notification_whose_time_is_over_is_told_closed_whoever_finds_it() {
+        let _alone = SERVES.lock().unwrap_or_else(|e| e.into_inner());
+        is_over();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        theirs.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        *OUT.lock().unwrap() = Some(ours);
+        let mut bus = Conn::over(theirs);
+        let mut told = || {
+            let mut told = Vec::new();
+            while let Some(m) = bus.next().unwrap() {
+                let mut body = R::new(&m.body, m.big);
+                told.push((m.member.unwrap(), body.u32().unwrap(), body.u32().unwrap_or(0)));
+            }
+            told
+        };
+        let is_closed = |id, why| ("NotificationClosed".to_string(), id, why);
+        // On the card for no longer than that.
+        let on_for = |id: u32, lasting: Duration| {
+            let mut state = STATE.lock().unwrap();
+            state.card.clear();
+            state.card.post(&id.to_string(), format!("number {id}"), lasting, Instant::now());
+            state.default_action = Some(id);
+        };
+        let notify_of = |body: &[u8]| notify(&Msg { signature: "susssasa{sv}i".into(), ..call(body, false) }).unwrap();
+        STATE.lock().unwrap().last_id = 900;
+        on_for(900, Duration::ZERO);
+        let next = notify_of(&notify_body(&[], 5000));
+        assert_eq!(told(), [is_closed(900, 1)], "by another application's");
+        assert!(notice().contains("Download finished"));
+        on_for(next, Duration::ZERO);
+        post_own("own:a test", "a word".into());
+        assert_eq!(told(), [is_closed(next, 1)], "by the room's own");
+        on_for(903, Duration::ZERO);
+        pressed();
+        assert_eq!(told(), [is_closed(903, 1)], "by a press, which is not its own");
+        // Said again under its number, it is not over.
+        on_for(904, Duration::ZERO);
+        let mut again = W::default();
+        again.s("Firefox");
+        again.u(904);
+        ["", "Half of it", ""].iter().for_each(|word| again.s(word));
+        again.array(4, |_| {});
+        again.array(8, |_| {});
+        again.i(5000);
+        assert_eq!(notify_of(&again.b), 904);
+        assert_eq!(told(), []);
+        // Looked at, the moment it is over whichever that is.
+        let mut times = Vec::new();
+        for id in 1000..6000 {
+            on_for(id, Duration::from_nanos(u64::from(id % 50) * 20));
+            while !notice().is_empty() {}
+            times.push(told());
+        }
+        let wrong = times.iter().zip(1000..).filter(|(told, id)| **told != [is_closed(*id, 1)]).count();
+        assert_eq!(wrong, 0, "by a look, of 5000");
+        STATE.lock().unwrap().card.clear();
         is_over();
     }
 
