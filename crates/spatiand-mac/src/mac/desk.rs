@@ -34,7 +34,7 @@ use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::utils::{Point, SERIAL_COUNTER};
 use smithay::wayland::seat::WaylandFocus;
 
-use super::aside::{Aside, Open};
+use super::aside::{Aside, LinkOpens, Open};
 use super::ffi::{self, Asked};
 use crate::state::AppKey;
 
@@ -295,7 +295,7 @@ fn leave(state: &mut crate::Spatiand, desk: &mut Desk) {
         match input {
             Input::Launch(name) => launch(state, &name),
             Input::Link(url) => {
-                if let Some(window) = link(state, &url) {
+                if let Some(window) = link(state, desk, &url) {
                     state.call_window(&window);
                 }
             }
@@ -340,7 +340,22 @@ fn launch(state: &mut crate::Spatiand, name: &str) {
 /// Brought forward from here, by which was used last, because the Mac's SpatiMesh does not yet read what
 /// it is started with to call the window itself (`Spatiand::launch_token` says why): the link would open
 /// in a window behind the others, or put away. With a SpatiMesh that does, that one is called as well.
-fn link(state: &mut crate::Spatiand, url: &str) -> Option<smithay::desktop::Window> {
+///
+/// **Never a window put aside** as the glasses went, which has every other tab it had in the room (the
+/// owner, 2027-01-01): while any of SpatiMesh's is, the link opens in a new window ([`Aside::link_opens`]),
+/// shown as it comes, and there is none to bring forward. That holds for a SpatiMesh that calls its window
+/// by itself as well: it is which window the link goes to, not which comes forward.
+fn link(state: &mut crate::Spatiand, desk: &mut Desk, url: &str) -> Option<smithay::desktop::Window> {
+    let opens = desk.aside.link_opens(SPATIMESH);
+    ask(desk, SPATIMESH);
+    if opens == LinkOpens::NewWindow {
+        if crate::own::open_link_in_new_window(state, url).contains("\"error\"") {
+            log::warn!("a link macOS handed over was not opened: SpatiMesh is not here any more");
+        } else {
+            log::info!("2D: a link opens in a new window of SpatiMesh's: those put aside go on waiting");
+        }
+        return None;
+    }
     let last = state
         .space
         .elements()
@@ -459,15 +474,9 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
                 launch(state, &name);
             }
             Input::Link(url) => {
-                ask(desk, SPATIMESH);
-                let Some(window) = link(state, &url) else { continue };
+                let Some(window) = link(state, desk, &url) else { continue };
                 let Some(id) = state.layout.id_of(&window).map(|id| id as u32) else { continue };
-                if desk.aside.pull(id) {
-                    log::info!("2D: window {id} of SpatiMesh's, put aside, is brought to the Mac: a link has gone to it");
-                    // Told of on the next pass: now, and listed for the menu without it.
-                    desk.last_listed = None;
-                    desk.due = Some(Instant::now());
-                } else if let Some(told) = desk.told.get(&id) {
+                if let Some(told) = desk.told.get(&id) {
                     // Said again of one that is shown, it is brought to the front (DeskWindows.swift).
                     let app = state.app_id_of(&window).unwrap_or_default();
                     ffi::call_text(Asked::DeskOpen, id, told.size.0 as f64, told.size.1 as f64, 0.0, &format!("{}\n{app}", told.title));

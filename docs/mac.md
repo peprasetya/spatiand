@@ -584,8 +584,10 @@ a Terminal's `open` is the Terminal's), and has one function for where each goes
 * SpatiMesh is given a link by `sp_open_link` (`own::open_link`), with the glasses or in 2D mode, for which
   the session is started. It takes no address longer than 2048 bytes, nor one with a quotation mark, an
   apostrophe or a backslash in it: those open with the Mac's own browser.
-* **SpatiMesh's window last used is brought forward for it** (`desk.rs`, `link`): out from those put aside,
-  in 2D mode, or before the buddy in the room. By which was used last, because the Mac's SpatiMesh does not
+* **SpatiMesh's window last used is brought forward for it** (`desk.rs`, `link`): on the desktop, or before
+  the buddy in the room. **While any window of SpatiMesh's is put aside, the link opens in a new one**
+  (`own::open_link_in_new_window`, Chromium's `--new-window`), and none that waits comes out for it, with all
+  its tabs (the owner, 2027-01-01). Brought forward by which was used last, because the Mac's SpatiMesh does not
   read the token it is started with (`Spatiand::launch_token`); the proper way is that patch in its next build.
 * A link that comes as Spatiand ends, or to a second Spatiand that finds the first still running, opens with
   the Mac's own browser. A locked Mac changes nothing, as on a Linux host.

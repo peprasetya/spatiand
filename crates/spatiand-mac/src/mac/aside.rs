@@ -15,6 +15,10 @@
 //!
 //! An application started after the glasses went is in none of this.
 //!
+//! **A link the Mac hands over opens in a window of its own while any of SpatiMesh's waits**
+//! ([`Aside::link_opens`]): as a tab it would go to the window SpatiMesh used last, which may be one
+//! of those, and bring it out with every tab it has.
+//!
 //! Plain state, with nothing of the session's in it, and nothing but the standard library: the
 //! crate is empty anywhere but on macOS, and its tests are run on any machine by
 //! `rustc --test crates/spatiand-mac/src/mac/aside.rs`.
@@ -47,6 +51,15 @@ struct App {
 struct Held<K> {
     app: Option<K>,
     parent: Option<u32>,
+}
+
+/// Where a link for SpatiMesh opens.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LinkOpens {
+    /// A tab of the window it used last, which comes to the front.
+    LastUsed,
+    /// A new window, with nothing of what waits in it.
+    NewWindow,
 }
 
 pub struct Aside<K> {
@@ -157,6 +170,18 @@ impl<K: Clone + Eq + Hash> Aside<K> {
             app.asked = true;
         }
         true
+    }
+
+    /// Where a link for the browser called `name` opens: in a new window if any of its windows waits,
+    /// also where it has another that is shown -- which of them it takes for the last used is its own
+    /// to say, and it is not asked.
+    pub fn link_opens(&self, name: &str) -> LinkOpens {
+        let waits = self.held.values().filter_map(|held| self.apps.get(held.app.as_ref()?)).any(|app| app.names.iter().any(|id| is_app(id, name)));
+        if waits {
+            LinkOpens::NewWindow
+        } else {
+            LinkOpens::LastUsed
+        }
     }
 
     /// The application called `name` was asked for: what it opens from now on is shown. Whether
@@ -329,6 +354,36 @@ mod tests {
         aside.begin(&open);
         open.push(window(5, "mesh", MESH));
         assert_eq!(aside.look(&open), [5]);
+    }
+
+    #[test]
+    fn a_link_opens_in_a_new_window_while_one_of_spatimeshs_waits_and_brings_none_of_them_out() {
+        let (mut aside, mut open) = room();
+        assert_eq!(aside.link_opens("SpatiMesh"), LinkOpens::NewWindow);
+        aside.ask("SpatiMesh");
+        open.push(window(4, "mesh", MESH));
+        assert!(aside.look(&open).is_empty() && !aside.holds(4), "the link's window is shown");
+        assert!(aside.holds(1) && aside.holds(2), "and those put aside are not");
+        // The next link too, though a window of it is shown now; and with one of the two chosen.
+        assert_eq!(aside.link_opens("SpatiMesh"), LinkOpens::NewWindow);
+        aside.pull(1);
+        assert_eq!(aside.link_opens("SpatiMesh"), LinkOpens::NewWindow);
+        // None waits: as ever.
+        aside.pull(2);
+        assert!(aside.holds(3), "another application's does");
+        assert_eq!(aside.link_opens("SpatiMesh"), LinkOpens::LastUsed);
+    }
+
+    #[test]
+    fn a_link_opens_where_it_did_with_nothing_of_spatimeshs_put_aside() {
+        let mut aside: Aside<&str> = Aside::default();
+        assert_eq!(aside.link_opens("SpatiMesh"), LinkOpens::LastUsed, "2D mode from the start, and the glasses on");
+        aside.begin(&[window(3, "quill", QUILL), Open { inside: true, ..window(2, "mesh", MESH) }]);
+        assert_eq!(aside.link_opens("SpatiMesh"), LinkOpens::LastUsed);
+        // Put aside, and closed since.
+        let (mut aside, open) = room();
+        aside.look(&open[2..]);
+        assert_eq!(aside.link_opens("SpatiMesh"), LinkOpens::LastUsed);
     }
 
     #[test]
