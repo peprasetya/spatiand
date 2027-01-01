@@ -714,14 +714,16 @@ impl Avatar {
         // The box it stands in, as drawn: what a press on it finds.
         live.stand = Some(place::Stand { middle: at + DVec3::Z * feet_up(k), wide: wide_1 * k as f64, tall: tall_1 * k as f64 });
 
-        // What it blinks, talks and floats by; a picture held at one moment is of all of them then.
-        let t = figure.get("time").and_then(|t| t.as_f64()).map_or_else(|| now.duration_since(self.started).as_secs_f32(), |t| t as f32);
+        // What it blinks, talks and floats by, as fine after a week as at the start (in `f32`, a
+        // day's seconds went in steps of 8 ms, and a week's of 60); a picture held at one moment is
+        // of all of them then.
+        let t = figure.get("time").and_then(|t| t.as_f64()).unwrap_or_else(|| now.duration_since(self.started).as_secs_f64());
         let mut chosen = self.chosen.borrow_mut();
         let Chosen::Ready { gpu, .. } = &mut *chosen else { return };
         let lights = if gpu.lights(&figure) { signs_over(at, t, &live, gpu.top * k) } else { Vec::new() };
         let to_eye = (-at).as_vec3();
         let face_yaw = to_eye.y.atan2(to_eye.x) + live.turn;
-        let bob = 0.006 * SIZE * k * (t * 1.6).sin();
+        let bob = 0.006 * SIZE * k * turned(t, 1.6).sin();
         let stood = Mat4::from_translation(at.as_vec3() + Vec3::new(0.0, 0.0, bob)) * Mat4::from_rotation_z(face_yaw) * Mat4::from_scale(Vec3::splat(k)) * gpu.fit;
         gpu.pose(gl, &live, t, &figure);
         live.halo = if gpu.materials.iter().any(|m| m.glow > 0.0) { HALO } else { 0.0 };
@@ -1128,14 +1130,19 @@ impl Avatar {
 
 }
 
+/// The angle, within one round, that what goes at `rate` radians a second is at after `t` seconds.
+fn turned(t: f64, rate: f64) -> f32 {
+    (t * rate % std::f64::consts::TAU) as f32
+}
+
 /// Over a buddy's own figure, what it is doing, as lights: what the figure's face and its
 /// animations cannot say on their own. `top` is how far above where it floats the figure's head
 /// is, metres: the first light a little over it.
-fn signs_over(at: DVec3, t: f32, live: &Live, top: f32) -> Vec<Light> {
+fn signs_over(at: DVec3, t: f64, live: &Live, top: f32) -> Vec<Light> {
     let to_eye = (-at).as_vec3();
     let face_yaw = to_eye.y.atan2(to_eye.x) + live.turn;
     let size = SIZE * live.size;
-    let bob = 0.006 * size * (t * 1.6).sin();
+    let bob = 0.006 * size * turned(t, 1.6).sin();
     // The lights' places are about a head whose first light is 0.094 over its middle.
     let head = (top + 0.012 * live.size) / size - 0.094;
     let place = Mat4::from_translation(at.as_vec3() + Vec3::new(0.0, 0.0, bob)) * Mat4::from_rotation_z(face_yaw) * Mat4::from_scale(Vec3::splat(size)) * Mat4::from_translation(Vec3::new(0.0, 0.0, head));
@@ -1146,7 +1153,7 @@ fn signs_over(at: DVec3, t: f32, live: &Live, top: f32) -> Vec<Light> {
     let amber = Vec3::new(1.0, 0.66, 0.16);
     let green = Vec3::new(0.35, 0.95, 0.45);
     let level = live.level;
-    let on_off = |hz: f32| if (t * hz).fract() < 0.5 { 1.0 } else { 0.3 };
+    let on_off = |hz: f64| if (t * hz).fract() < 0.5 { 1.0 } else { 0.3 };
     let light = |at: Vec3, size: f32, color: Vec3| Light { model: place * Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(size)), color };
 
     // The first says what it is doing; listening, it glows with the room's sound.
@@ -1154,7 +1161,7 @@ fn signs_over(at: DVec3, t: f32, live: &Live, top: f32) -> Vec<Light> {
         Mood::Idle => blue * 0.25,
         Mood::Listening => teal * (0.45 + 0.9 * level),
         Mood::Checking => amber * (0.35 + 0.6 * on_off(3.0)),
-        Mood::Attentive => teal * (1.0 + 0.15 * (t * 2.0).sin()),
+        Mood::Attentive => teal * (1.0 + 0.15 * turned(t, 2.0).sin()),
         Mood::Hearing => teal * (0.9 + 1.2 * level),
         Mood::Transcribing => amber * 1.2,
         Mood::Thinking => blue * (0.7 + 0.7 * on_off(5.0)),
@@ -1168,7 +1175,7 @@ fn signs_over(at: DVec3, t: f32, live: &Live, top: f32) -> Vec<Light> {
     match live.mood {
         // The buddy's voice, drawn in as dots towards its ear.
         Mood::Hearing => lights.extend((0..3).map(|k| {
-            let phase = (t * 1.8 - k as f32 / 3.0).rem_euclid(1.0);
+            let phase = (t * 1.8 - k as f64 / 3.0).rem_euclid(1.0) as f32;
             let brightness = (0.35 + 1.3 * level) * (phase * std::f32::consts::PI).sin();
             light(Vec3::new(0.012, -0.1 - 0.045 * (1.0 - phase), 0.012), 0.0055, teal * brightness)
         })),
@@ -1179,12 +1186,12 @@ fn signs_over(at: DVec3, t: f32, live: &Live, top: f32) -> Vec<Light> {
         }
         // The small model: one quick spark round its head, with a short tail.
         Mood::Thinking => lights.extend((0..3).map(|k| {
-            let a = t * 6.5 - k as f32 * 0.32;
+            let a = turned(t, 6.5) - k as f32 * 0.32;
             light(Vec3::new(0.05 * a.cos(), 0.062 * a.sin(), 0.098 + 0.008 * (a * 2.0).sin()), 0.008 * (1.0 - 0.28 * k as f32), blue * (1.4 - 0.4 * k as f32))
         })),
         // The larger model: three dots in the mark's colours, circling slowly over its head.
         Mood::Pondering => lights.extend([teal, blue, violet].into_iter().enumerate().map(|(k, color)| {
-            let a = t * 2.4 + k as f32 * std::f32::consts::TAU / 3.0;
+            let a = turned(t, 2.4) + k as f32 * std::f32::consts::TAU / 3.0;
             light(Vec3::new(0.045 * a.cos(), 0.055 * a.sin(), 0.115 + 0.008 * (a * 2.0).sin()), 0.008, color * 1.2)
         })),
         _ => {}
@@ -1596,7 +1603,7 @@ struct Motion {
     moves_seen: (u64, u64),
     moving: Option<(usize, Instant)>,
     /// What a change blends from: the pose last drawn, from when, over how long.
-    from: Option<(Vec<crate::figure::Trs>, Instant, f32)>,
+    from: Option<(crate::figure::Fade, Instant, f32)>,
     last: Vec<crate::figure::Trs>,
     /// A pose of its own making, as last asked: its words' hash, and the parts it turns where.
     made: (u64, Vec<(String, spatiand_voice::figure::Aim)>),
@@ -1607,12 +1614,47 @@ struct Motion {
     lap: u64,
 }
 
+impl Motion {
+    /// The moves and the waves asked for so far, and the newest of them begun. A move is played
+    /// once, each time the count of them goes up, and so is a wave -- but not one asked for before
+    /// this figure came (another pal's). One asked for while the motions named are still being
+    /// read (`coming`) begins when they are there: it may be one of them.
+    fn asked(&mut self, skeleton: &crate::figure::Skeleton, said: &serde_json::Value, coming: bool, now: Instant) -> (u64, u64) {
+        let count = |key: &str| said.get(key).and_then(|m| m.as_u64()).unwrap_or(0);
+        let (moves, waves) = (count("moves"), count("waves"));
+        if self.key.is_none() {
+            self.moves_seen = (moves, waves);
+        }
+        if coming {
+            return self.moves_seen;
+        }
+        if moves != self.moves_seen.0 {
+            self.moving = said.get("move").and_then(|m| m.as_str()).and_then(|m| skeleton.clip(m)).map(|c| (c, now));
+        } else if waves != self.moves_seen.1 {
+            self.moving = skeleton.clip("wave").map(|c| (c, now)).or(self.moving);
+        }
+        self.moves_seen = (moves, waves);
+        self.moves_seen
+    }
+}
+
 /// How far a figure's ear is open to a voice as soft as can be heard.
 const HEARS: f32 = 0.35;
 
 /// How long the start of an animation looped again takes over from its end, where the two are
 /// not one pose: a dance cut from a longer recording ends elsewhere than it began, and jumped back.
 const LAP_FADE_S: f32 = 0.5;
+
+/// Where an animation `duration` long is after `elapsed` seconds of it, and how many times it has
+/// started over: looped for a day as fine as at first.
+fn place_in(elapsed: f64, duration: f32, looping: bool) -> (f32, u64) {
+    let long = duration as f64;
+    if looping {
+        (((elapsed % long) as f32).min(duration), (elapsed / long) as u64)
+    } else {
+        (elapsed.min(long) as f32, 0)
+    }
+}
 
 /// An animation's end and start one pose, near enough that it loops of itself: each joint turned
 /// within this of it (radians), and the body moved within `LAP_STEP` (metres).
@@ -1664,12 +1706,12 @@ fn state_clip(skeleton: &crate::figure::Skeleton, mood: Mood, doing: Option<&str
 /// mouth moving while it talks -- and `held`, the one it keeps, in place of the mood's own; and it
 /// blinks, but for a face that shuts its eyes (`shut`). VRM 1.0 names its looks `lookUp`, 0.x `lookup`: both are asked
 /// for, and a figure has one.
-fn face_of<'a>(mood: Mood, since: f32, t: f32, level: f32, held: Option<&'a str>, shut: &[String]) -> Vec<(&'a str, f32)> {
+fn face_of<'a>(mood: Mood, since: f32, t: f64, level: f32, held: Option<&'a str>, shut: &[String]) -> Vec<(&'a str, f32)> {
     let mut want: Vec<(&'a str, f32)> = match mood {
         Mood::Happy if since < 2.0 => vec![("happy", 1.0)],
         Mood::Talking => {
-            let open = 0.35 + 0.55 * ((t * 11.0).sin() * 0.5 + 0.5);
-            vec![("aa", open * ((t * 3.7).sin() * 0.5 + 0.5)), ("oh", open * ((t * 3.7).cos() * 0.5 + 0.5) * 0.7)]
+            let open = 0.35 + 0.55 * (turned(t, 11.0).sin() * 0.5 + 0.5);
+            vec![("aa", open * (turned(t, 3.7).sin() * 0.5 + 0.5)), ("oh", open * (turned(t, 3.7).cos() * 0.5 + 0.5) * 0.7)]
         }
         Mood::Idle => vec![("relaxed", 0.5), ("blink", 0.35)],
         Mood::Attentive => vec![("surprised", 0.12)],
@@ -1877,7 +1919,10 @@ impl ModelGpu {
     fn body(&mut self, mood: Mood, level: f32, said: &serde_json::Value) -> Option<Vec<Mat4>> {
         // The motions the assistant made from words (`motions`), as clips after the figure's own:
         // a move playing among them is let go when they change.
-        if crate::motion::take(&mut self.skeleton, said, &mut self.motions) {
+        // They are read beside the picture, not in it; for a picture held at one moment (`time`, a
+        // test's), at once.
+        let held_at = said.get("time").and_then(|t| t.as_f64());
+        if crate::motion::take(&mut self.skeleton, said, &mut self.motions, held_at.is_some()) {
             self.motion.moving = None;
             self.motion.drawn = false;
         }
@@ -1887,20 +1932,7 @@ impl ModelGpu {
             return None;
         }
         let now = Instant::now();
-        let held_at = said.get("time").and_then(|t| t.as_f64()).map(|t| t as f32);
-        // A move is played once, each time the count of them goes up, and so is a wave -- but not
-        // one asked for before this figure came (another pal's).
-        let count = |key: &str| said.get(key).and_then(|m| m.as_u64()).unwrap_or(0);
-        let (moves, waves) = (count("moves"), count("waves"));
-        if self.motion.key.is_none() {
-            self.motion.moves_seen = (moves, waves);
-        }
-        if moves != self.motion.moves_seen.0 {
-            self.motion.moving = said.get("move").and_then(|m| m.as_str()).and_then(|m| skeleton.clip(m)).map(|c| (c, now));
-        } else if waves != self.motion.moves_seen.1 {
-            self.motion.moving = skeleton.clip("wave").map(|c| (c, now)).or(self.motion.moving);
-        }
-        self.motion.moves_seen = (moves, waves);
+        let (moves, waves) = self.motion.asked(skeleton, said, self.motions.coming(), now);
         if let Some((clip, from)) = self.motion.moving {
             if held_at.is_none() && from.elapsed().as_secs_f32() >= skeleton.clips[clip].duration {
                 self.motion.moving = None;
@@ -1933,7 +1965,7 @@ impl ModelGpu {
         if changed {
             if let Some(was) = self.motion.key.filter(|_| held_at.is_none()) {
                 let fade = if was.3 != made_now { MADE_FADE_S } else { FADE_S };
-                self.motion.from = Some((self.motion.last.clone(), now, fade));
+                self.motion.from = Some((crate::figure::Fade::new(self.motion.last.clone()), now, fade));
             }
             // The animation under a pose goes on as it was when only the pose changes.
             if self.motion.key.is_none_or(|k| (k.0, k.1, k.2) != (key.0, key.1, key.2)) {
@@ -1949,14 +1981,13 @@ impl ModelGpu {
         let mut local = skeleton.rest();
         if let Some(clip) = clip {
             let duration = skeleton.clips[clip].duration.max(1e-3);
-            let elapsed = held_at.unwrap_or_else(|| self.motion.since.elapsed().as_secs_f32());
-            let time = if looping { elapsed % duration } else { elapsed.min(duration) };
+            let elapsed = held_at.unwrap_or_else(|| self.motion.since.elapsed().as_secs_f64());
+            let (time, lap) = place_in(elapsed, duration, looping);
             // Started over: from where it ended, if that is not where it starts -- a move kept
             // up, a dance done again and again (the owner, 2026-12-17: "cannot play looped").
-            let lap = if looping { (elapsed / duration) as u64 } else { 0 };
             if lap != self.motion.lap {
                 if held_at.is_none() && lap > self.motion.lap && self.motion.from.is_none() && jumps_at_lap(skeleton, clip) {
-                    self.motion.from = Some((self.motion.last.clone(), now, LAP_FADE_S));
+                    self.motion.from = Some((crate::figure::Fade::new(self.motion.last.clone()), now, LAP_FADE_S));
                 }
                 self.motion.lap = lap;
             }
@@ -1965,7 +1996,7 @@ impl ModelGpu {
             // it is with none.
             if let Some(quiet) = self.quiet.get(&skeleton.clips[clip].name).and_then(|q| skeleton.clip(q)) {
                 let mut still = skeleton.rest();
-                skeleton.sample(quiet, elapsed % skeleton.clips[quiet].duration.max(1e-3), &mut still);
+                skeleton.sample(quiet, place_in(elapsed, skeleton.clips[quiet].duration.max(1e-3), true).0, &mut still);
                 for (to, from) in local.iter_mut().zip(&still) {
                     *to = from.towards(to, HEARS + (1.0 - HEARS) * level.clamp(0.0, 1.0));
                 }
@@ -1984,15 +2015,13 @@ impl ModelGpu {
         if made_now != 0 || clip.is_none_or(|c| self.motions.is_one(c)) {
             self.clear.apply(skeleton, &mut local);
         }
-        if let Some((from, at, fade)) = &self.motion.from {
-            let k = at.elapsed().as_secs_f32() / fade;
+        if let Some((from, at, fade)) = &mut self.motion.from {
+            let k = at.elapsed().as_secs_f32() / *fade;
             if k >= 1.0 {
                 self.motion.from = None;
             } else {
                 let k = k * k * (3.0 - 2.0 * k);
-                for (to, from) in local.iter_mut().zip(from) {
-                    *to = from.towards(to, k);
-                }
+                from.over(&mut local, k);
             }
         }
         // Its hair after the body: swung from where the body is now. A picture held at one moment
@@ -2013,7 +2042,7 @@ impl ModelGpu {
     /// expression held as asked; the options chosen shown and the rest not; its animation. Its
     /// joints are sent to the graphics card, which moves what hangs from them; of its vertices,
     /// only a face's, when it changes.
-    unsafe fn pose(&mut self, gl: &ffi::Gles2, live: &Live, t: f32, said: &serde_json::Value) {
+    unsafe fn pose(&mut self, gl: &ffi::Gles2, live: &Live, t: f64, said: &serde_json::Value) {
         // What it does now first: its face goes with it.
         let world = self.body(live.mood, live.level, said);
         // A face held as the assistant asked (a pout, a smirk), else the one that the animation
@@ -2172,6 +2201,47 @@ mod model_tests {
         assert_eq!(playing(&spati, "talking", Some("music")), "idle");
         spati.clips.clear();
         assert_eq!(state_clip(&spati, Mood::Working, Some("search")), None);
+    }
+
+    /// After days the room has been open, what it goes by moves as evenly from one picture to the
+    /// next as in its first minute.
+    #[test]
+    fn its_time_is_as_fine_after_a_week_as_at_first() {
+        let week = 7.0 * 86_400.0;
+        let frame = 1.0 / 90.0;
+        for n in 0..90 {
+            let (a, b) = (week + n as f64 * frame, week + (n + 1) as f64 * frame);
+            let went = (turned(b, 6.5) - turned(a, 6.5)).rem_euclid(std::f32::consts::TAU);
+            assert!((went - 6.5 * frame as f32).abs() < 1e-3, "{went}");
+            let (at, lap) = place_in(a, 6.0, true);
+            let (next, lap_next) = place_in(b, 6.0, true);
+            let went = (next + 6.0 * (lap_next - lap) as f32) - at;
+            assert!((went - frame as f32).abs() < 1e-3, "{went}");
+            let talks = |t: f64| face_of(Mood::Talking, 0.0, t, 0.0, None, &[])[0].1;
+            assert!((talks(a) - talks(b)).abs() > 1e-7, "its mouth stands still at {a}");
+        }
+        assert_eq!(place_in(7.0, 2.0, false), (2.0, 0), "a move ends where it ends");
+        assert_eq!(place_in(7.0, 2.0, true), (1.0, 3));
+    }
+
+    /// A move is asked for with the motion it is of, which is still being read: it is not lost.
+    #[test]
+    fn a_move_waits_for_the_motions_still_being_read() {
+        let mut spati = spatiand_figure::spati::figure().skeleton;
+        let now = Instant::now();
+        let mut m = Motion { key: None, since: now, moves_seen: (0, 0), moving: None, from: None, last: Vec::new(), made: (0, Vec::new()), drawn: false, lap: 0 };
+        // Asked for before it came: not its own.
+        assert_eq!(m.asked(&spati, &json!({"moves": 4, "move": "spin"}), false, now), (4, 0));
+        assert!(m.moving.is_none());
+        m.key = Some((Some(0), 0, 0, 0));
+        let said = json!({"moves": 5, "move": "cartwheel"});
+        assert_eq!(m.asked(&spati, &said, true, now), (4, 0));
+        assert!(m.moving.is_none());
+        let mut clip = spati.clips.pop().unwrap();
+        clip.name = "cartwheel".into();
+        spati.clips.push(clip);
+        assert_eq!(m.asked(&spati, &said, false, now), (5, 0));
+        assert_eq!(m.moving, Some((spati.clips.len() - 1, now)));
     }
 
     #[test]

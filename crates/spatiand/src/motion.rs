@@ -13,6 +13,7 @@
 //! the motion: played once as a `move`, held or looped as a `pose`, faded in and out as the
 //! figure's own are, and a pose of the assistant's own making laid over it.
 
+use std::sync::mpsc;
 use std::time::SystemTime;
 
 use serde_json::Value;
@@ -20,7 +21,7 @@ use spatiand_voice::motion::Motion;
 
 pub use spatiand_figure::play::clip;
 
-use crate::figure::Skeleton;
+use crate::figure::{Clip, Skeleton};
 
 /// The motions the assistant named (`motions` in what it says of its figure: a name to a file),
 /// as clips of the figure, after its own.
@@ -29,20 +30,33 @@ pub struct Motions {
     /// The figure's own clips, before any motion's.
     own: Option<usize>,
     /// What was named last, with when each file was written: read again only when that changes.
-    named: Vec<(String, String, Option<SystemTime>)>,
+    named: Vec<Named>,
+    /// Those, being read on a thread of their own.
+    coming: Option<mpsc::Receiver<Vec<Result<Clip, String>>>>,
 }
+
+/// A motion's name, its file, and when that was written.
+type Named = (String, String, Option<SystemTime>);
 
 impl Motions {
     /// Whether the figure's clip `clip` is one of these, not one of its own.
     pub fn is_one(&self, clip: usize) -> bool {
         self.own.is_some_and(|own| clip >= own)
     }
+
+    /// Whether what was named last is still being read.
+    pub fn coming(&self) -> bool {
+        self.coming.is_some()
+    }
 }
 
-/// The figure's clips brought up to what the assistant named: `true` when they changed.
-pub fn take(skeleton: &mut Skeleton, said: &Value, motions: &mut Motions) -> bool {
-    let own = *motions.own.get_or_insert(skeleton.clips.len());
-    let mut named: Vec<(String, String, Option<SystemTime>)> = said
+/// The figure's clips brought up to what the assistant named: `true` when they changed. The files
+/// are read, and laid on the figure, on a thread of their own -- one of 2 MB took two of the
+/// glasses' pictures -- and the clips change in the first picture after that, those named before
+/// staying until then; or in this one, where `at_once` asks.
+pub fn take(skeleton: &mut Skeleton, said: &Value, motions: &mut Motions, at_once: bool) -> bool {
+    motions.own.get_or_insert(skeleton.clips.len());
+    let mut named: Vec<Named> = said
         .get("motions")
         .and_then(Value::as_object)
         .into_iter()
@@ -53,19 +67,62 @@ pub fn take(skeleton: &mut Skeleton, said: &Value, motions: &mut Motions) -> boo
         })
         .collect();
     named.sort();
-    if named == motions.named {
-        return false;
+    if named != motions.named {
+        motions.named = named;
+        let (read_all, coming) = mpsc::channel();
+        // (Nothing named is nothing to wait for.)
+        let started = !at_once
+            && !motions.named.is_empty()
+            && std::thread::Builder::new()
+                .name("motions".into())
+                .spawn({
+                    let (figure, named) = (skeleton.bare(), motions.named.clone());
+                    move || {
+                        let _ = read_all.send(made(&figure, &named));
+                    }
+                })
+                .is_ok();
+        if !started {
+            motions.coming = None;
+            let clips = made(skeleton, &motions.named);
+            put(skeleton, motions, clips);
+            return true;
+        }
+        motions.coming = Some(coming);
     }
+    let clips = match &motions.coming {
+        None => return false,
+        Some(coming) if at_once => coming.recv().ok(),
+        Some(coming) => match coming.try_recv() {
+            Ok(clips) => Some(clips),
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        },
+    };
+    motions.coming = None;
+    // (None: reading them ended in a panic, which the log has.)
+    let clips = clips.unwrap_or_else(|| motions.named.iter().map(|_| Err("it could not be read".into())).collect());
+    put(skeleton, motions, clips);
+    true
+}
+
+/// Each motion named, as a clip of the figure.
+fn made(skeleton: &Skeleton, named: &[Named]) -> Vec<Result<Clip, String>> {
+    let one = |(name, path, _): &Named| clip(skeleton, &read(path)?, name).ok_or_else(|| "the figure has no body to move".to_string());
+    named.iter().map(one).collect()
+}
+
+/// The motions named, as they came, in the place of those before.
+fn put(skeleton: &mut Skeleton, motions: &Motions, clips: Vec<Result<Clip, String>>) {
+    let own = motions.own.unwrap_or(skeleton.clips.len());
     skeleton.clips.truncate(own);
-    for (name, path, _) in &named {
-        match read(path).and_then(|m| clip(skeleton, &m, name).ok_or_else(|| "the figure has no body to move".to_string())) {
+    for ((name, path, _), motion) in motions.named.iter().zip(clips) {
+        match motion {
             Ok(c) => skeleton.clips.push(c),
             Err(why) => log::warn!("avatar: the motion {name} ({path}) is not played: {why}"),
         }
     }
     log::info!("avatar: motions {:?}", skeleton.clips[own..].iter().map(|c| c.name.as_str()).collect::<Vec<_>>());
-    motions.named = named;
-    true
 }
 
 /// A motion from its file: hemera's own, or one kept with what it was made from (`motion` in it),
@@ -78,7 +135,7 @@ fn read(path: &str) -> Result<Motion, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::figure::{Clip, Node, Skin, Track, Trs};
+    use crate::figure::{Node, Skin, Track, Trs};
     use glam::{Mat4, Quat, Vec3};
     use serde_json::json;
 
@@ -247,7 +304,7 @@ mod tests {
         let path = dir.join("Wave.BVH");
         std::fs::write(&path, text).unwrap();
         let mut motions = Motions::default();
-        assert!(take(&mut s, &json!({"motions": {"wave": path.to_str().unwrap()}}), &mut motions));
+        assert!(take(&mut s, &json!({"motions": {"wave": path.to_str().unwrap()}}), &mut motions, true));
         let c = s.clips.iter().find(|c| c.name == "wave").expect("the BVH played as a clip");
         let at = played(&s, c, 0.0, &names);
         // Its left arm up, as the file's; its right out level; standing where it stood.
@@ -271,18 +328,55 @@ mod tests {
         std::fs::write(&path, json!({"prompt": "a person spins around", "seed": 5, "motion": m}).to_string()).unwrap();
         let mut motions = Motions::default();
         let said = json!({"motions": {"twirl": path.to_str().unwrap(), "gone": "/nonexistent.json"}});
-        assert!(take(&mut s, &said, &mut motions));
+        assert!(take(&mut s, &said, &mut motions, true));
         assert_eq!(s.clips.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["twirl"]);
         assert!(s.clip("twirl").is_some());
         // One of the figure's own of that name: the motion is the one played.
         s.clips.insert(0, Clip { name: "twirl".into(), duration: 1.0, tracks: Vec::new() });
         motions.own = Some(1);
         assert_eq!(s.clip("Twirl"), Some(1));
-        assert!(!take(&mut s, &said, &mut motions));
-        assert!(take(&mut s, &json!({}), &mut motions));
+        assert!(!take(&mut s, &said, &mut motions, true));
+        assert!(take(&mut s, &json!({}), &mut motions, true));
         // The figure's own stays.
         assert_eq!(s.clips.len(), 1);
         assert!(s.clips[0].tracks.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The picture a motion is named in does not wait for its file: it is a clip in a later one,
+    /// and what was named before is played until then.
+    #[test]
+    fn a_motion_is_read_beside_the_picture_it_is_named_in() {
+        let (mut s, _) = person(1.0);
+        let dir = std::env::temp_dir().join(format!("spatiand-motion-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("long.json");
+        std::fs::write(&path, json!({"motion": smpl(vec![(Vec3::new(0.0, 0.97, 0.0), vec![]); 1200], 30.0)}).to_string()).unwrap();
+        let mut motions = Motions::default();
+        let named = |names: &[&str]| json!({"motions": names.iter().map(|n| (n.to_string(), json!(path.to_str().unwrap()))).collect::<serde_json::Map<_, _>>()});
+        let clips = |s: &Skeleton| s.clips.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let come = |s: &mut Skeleton, said: &Value, motions: &mut Motions| {
+            let began = std::time::Instant::now();
+            while !take(s, said, motions, false) {
+                assert!(began.elapsed().as_secs() < 60, "never read");
+                std::thread::yield_now();
+            }
+        };
+        assert!(!take(&mut s, &named(&["first"]), &mut motions, false), "read in the picture it was named in");
+        assert!(motions.coming() && clips(&s).is_empty());
+        come(&mut s, &named(&["first"]), &mut motions);
+        assert!(!motions.coming());
+        assert_eq!(clips(&s), ["first"]);
+        assert!(!take(&mut s, &named(&["first"]), &mut motions, false));
+        // Another beside it: the first is there until both are.
+        assert!(!take(&mut s, &named(&["first", "second"]), &mut motions, false));
+        assert_eq!(clips(&s), ["first"]);
+        come(&mut s, &named(&["first", "second"]), &mut motions);
+        assert_eq!(clips(&s), ["first", "second"]);
+        // Let go again while another is read: nothing of it comes after.
+        assert!(!take(&mut s, &named(&["third"]), &mut motions, false));
+        assert!(take(&mut s, &json!({}), &mut motions, false));
+        assert!(!motions.coming() && clips(&s).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

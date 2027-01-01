@@ -172,7 +172,7 @@ const ACTS: &[Act] = &[
     Act { name: "happy", long: 2.4, rate: 30.0, face: Some("happy"), at: happy },
     Act { name: "search", long: 4.0, rate: 15.0, face: None, at: search },
     Act { name: "music", long: 8.0, rate: 24.0, face: Some("happy"), at: music },
-    Act { name: "weather", long: 4.0, rate: 15.0, face: None, at: weather },
+    Act { name: "weather", long: 4.0, rate: WEATHER_RATE, face: None, at: weather },
     Act { name: "wave", long: 2.0, rate: 30.0, face: None, at: wave },
     Act { name: "dance", long: 8.0, rate: 24.0, face: Some("happy"), at: dance },
     Act { name: "jump", long: 1.3, rate: 30.0, face: Some("happy"), at: jump },
@@ -433,6 +433,10 @@ fn music(t: f32) -> (Stance, Around) {
     (s, Around::shape(notes))
 }
 
+/// How much of its fall a raindrop does between one key of the weather and the next.
+const WEATHER_STEP: f32 = 3.0 / (4.0 * WEATHER_RATE);
+const WEATHER_RATE: f32 = 15.0;
+
 /// The weather: under an umbrella, rain falling round it.
 fn weather(t: f32) -> (Stance, Around) {
     let long = 4.0;
@@ -459,7 +463,9 @@ fn weather(t: f32) -> (Stance, Around) {
         let z = dice.between(-0.10, 0.10);
         // Three falls in the animation, each drop from where it is in its own.
         let k = (3.0 * t / long + i as f32 / 12.0 + 0.04 * dice.roll()).fract();
-        let size = 0.027 * there_and_back(k, 0.0, 0.08, 0.90, 1.0).max(HIDDEN);
+        // Gone for a whole step of the animation before it starts over and after: between the two
+        // it goes up as a line goes from the one to the other, and was seen to.
+        let size = 0.027 * there_and_back(k, WEATHER_STEP, WEATHER_STEP + 0.08, 0.90, 1.0 - WEATHER_STEP).max(HIDDEN);
         all.push(floating(Vec3::new(x, 1.300 - 1.000 * k, z), size, Quat::from_rotation_y(0.5) * Quat::from_rotation_x(0.4)));
     }
     (s, Around::shape(all))

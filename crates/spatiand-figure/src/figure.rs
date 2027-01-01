@@ -165,6 +165,36 @@ impl Trs {
     }
 }
 
+/// **One pose going over into another that moves on meanwhile.** How far each joint is turned from
+/// where it goes is taken once, the short way round, as the fade begins, and grows less from
+/// there. Asked anew for each picture ([`Trs::towards`]), the short way became the other one as
+/// the joint it goes to turned on past half a round from where it was: asked to spin in the
+/// middle of a spin, the figure's hips were the other way about from one picture to the next.
+pub struct Fade {
+    from: Vec<Trs>,
+    /// What each joint is turned by still, in its own frame, at the fade's start.
+    off: Vec<Quat>,
+}
+
+impl Fade {
+    pub fn new(from: Vec<Trs>) -> Fade {
+        Fade { from, off: Vec::new() }
+    }
+
+    /// `to`, as it is now, brought `k` of the way from the pose this began at: `0` is that pose,
+    /// `1` is `to`. First asked at the fade's start.
+    pub fn over(&mut self, to: &mut [Trs], k: f32) {
+        if self.off.is_empty() {
+            self.off = to.iter().zip(&self.from).map(|(to, from)| to.r.inverse() * from.r).map(|q| if q.w < 0.0 { -q } else { q }).collect();
+        }
+        for ((to, from), off) in to.iter_mut().zip(&self.from).zip(&self.off) {
+            to.t = from.t.lerp(to.t, k);
+            to.r = (to.r * Quat::IDENTITY.slerp(*off, 1.0 - k)).normalize();
+            to.s = from.s.lerp(to.s, k);
+        }
+    }
+}
+
 pub struct Node {
     pub name: String,
     pub parent: Option<usize>,
@@ -224,6 +254,20 @@ pub struct Skeleton {
 }
 
 impl Skeleton {
+    /// Its own copy of what a motion is laid on (`crate::play::clip`), for another thread: the
+    /// nodes and the bodies, without the skins and the animations.
+    pub fn bare(&self) -> Skeleton {
+        Skeleton {
+            nodes: self.nodes.iter().map(|n| Node { name: n.name.clone(), parent: n.parent, rest: n.rest }).collect(),
+            order: self.order.clone(),
+            skins: Vec::new(),
+            clips: Vec::new(),
+            to_room: self.to_room,
+            bodies: self.bodies.clone(),
+            facing: self.facing,
+        }
+    }
+
     /// Every node at rest.
     pub fn rest(&self) -> Vec<Trs> {
         self.nodes.iter().map(|n| n.rest).collect()
@@ -1412,6 +1456,20 @@ mod tests {
         let b = Trs { r: -Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), ..Trs::default() };
         let mid = a.towards(&b, 0.5);
         assert!((mid.r.angle_between(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4))).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_fade_begins_at_the_one_pose_and_ends_at_the_other() {
+        let from = Trs { t: Vec3::X, r: Quat::from_rotation_z(0.4), s: Vec3::ONE };
+        // Written the other way, as an exporter may.
+        let to = Trs { t: Vec3::Y, r: -Quat::from_rotation_z(1.4), s: Vec3::splat(3.0) };
+        let mut fade = Fade::new(vec![from]);
+        for (k, turned) in [(0.0, 0.4), (0.5, 0.9), (1.0, 1.4)] {
+            let mut now = [to];
+            fade.over(&mut now, k);
+            assert!(now[0].r.angle_between(Quat::from_rotation_z(turned)) < 1e-3, "{k}");
+            assert!(now[0].t.distance(Vec3::X.lerp(Vec3::Y, k)) < 1e-5 && (now[0].s.x - (1.0 + 2.0 * k)).abs() < 1e-5);
+        }
     }
 
     /// A file that says it holds more than it does, or more than there is memory for, is refused

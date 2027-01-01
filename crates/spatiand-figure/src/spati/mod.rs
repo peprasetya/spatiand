@@ -400,4 +400,59 @@ mod tests {
             }
         }
     }
+
+    /// Asked to spin, or to dance, at any moment of the same: no joint is turned from one picture
+    /// to the next by more than it can be seen to go.
+    #[test]
+    fn asked_again_in_the_middle_of_a_spin_it_does_not_snap_round() {
+        let s = figure().skeleton;
+        let (frame, fade_s) = (1.0 / 90.0, 0.3);
+        for name in ["spin", "dance"] {
+            let k = s.clip(name).unwrap();
+            let at = |t: f32| {
+                let mut local = s.rest();
+                s.sample(k, t.min(s.clips[k].duration), &mut local);
+                local
+            };
+            for step in 0..60 {
+                let left = at(s.clips[k].duration * step as f32 / 60.0);
+                let mut fade = crate::figure::Fade::new(left.clone());
+                let mut last = left;
+                for n in 0..=(fade_s / frame) as usize {
+                    let t = n as f32 * frame;
+                    let u = t / fade_s;
+                    let mut now = at(t);
+                    fade.over(&mut now, u * u * (3.0 - 2.0 * u));
+                    for (i, (a, b)) in last.iter().zip(&now).enumerate() {
+                        let turned = a.r.angle_between(b.r).to_degrees();
+                        assert!(turned < 25.0, "{name} asked at {step}/60: {} turns {turned:.0} degrees in the picture at {t:.2} s", s.nodes[i].name);
+                    }
+                    last = now;
+                }
+            }
+        }
+    }
+
+    /// What starts over does it unseen: a raindrop at the floor and one at the top are two keys
+    /// of one cube, which goes up from the one to the other in between.
+    #[test]
+    fn nothing_about_it_streaks_from_where_it_ends_to_where_it_starts_over() {
+        let s = figure().skeleton;
+        let k = s.clip("weather").unwrap();
+        let sampled = |t: f32| {
+            let mut local = s.rest();
+            s.sample(k, t, &mut local);
+            local
+        };
+        let (mut last, frame) = (sampled(0.0), 1.0 / 90.0);
+        for n in 1..=(s.clips[k].duration / frame) as usize {
+            let now = sampled(n as f32 * frame);
+            for (a, b) in last.iter().zip(&now) {
+                // As large as a raindrop a tenth grown, at least, and not the body's.
+                let seen = a.s.x.min(b.s.x);
+                assert!(!(seen > 0.0005 && seen < 0.5 && a.t.distance(b.t) > 0.03), "{:.1} mm of it goes {:.3} at {:.2} s", seen * 1000.0, a.t.distance(b.t), n as f32 * frame);
+            }
+            last = now;
+        }
+    }
 }
