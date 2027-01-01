@@ -3139,6 +3139,11 @@ mod tests {
         assert!(older.hushed_within(Duration::from_secs(2)), "the older device was not hushed");
     }
 
+    /// How long a reminder or a report that is due at once is waited for. Each file it goes by is put
+    /// on the disk before the next step (`store::write`), and the tests' folder is on a share, where one
+    /// such write has taken 6 s while others wrote there (2027-01-01): a bound of 4 s failed by that.
+    const ON_THE_SHARE: Duration = Duration::from_secs(30);
+
     impl Device {
         /// The reminder or report it is told within `long` (`Down::Notice`); what else comes is passed
         /// over (and the room answered).
@@ -3183,7 +3188,7 @@ mod tests {
         let story = phone.voice_until(|d| matches!(d, Down::Told { tag: 2, told: Told::Done(_) }));
         service.heard(phone.link, Up::Here { glasses: true, utc_offset: None });
         store::change_reminders(|all| all.push(store::Reminder { id: 52, text: "drink".into(), due: store::now(), ..Default::default() })).unwrap();
-        assert_eq!(phone.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: drink"));
+        assert_eq!(phone.notice_within(ON_THE_SHARE).as_deref(), Some("Reminder: drink"));
         phone.spoke(&story);
     }
 
@@ -3203,7 +3208,7 @@ mod tests {
             let desk = Device::attach_can(&service, "desk", true, can);
             service.heard(desk.link, Up::Here { glasses: true, utc_offset: None });
             store::change_reminders(|all| all.push(store::Reminder { id: 61, text: "stretch".into(), due: store::now(), ..Default::default() })).unwrap();
-            assert_eq!(desk.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: stretch"));
+            assert_eq!(desk.notice_within(ON_THE_SHARE).as_deref(), Some("Reminder: stretch"));
             service.heard(phone.link, ask(1, &Chat::new(), "what is seven times eight", &server));
             if counts {
                 assert!(!phone.says_within(Duration::from_millis(1500)), "the phone spoke over the desk's reminder");
@@ -3681,7 +3686,7 @@ mod tests {
             let rig = Rig::start("host");
             let service = rig.service.clone();
             let _ = store::change_waiting(|all| all.clear());
-            let server = stand_in(|body| if body.contains("A scheduled task") { vec![(0, "Two new letters.".into())] } else { vec![(0, "Once ".into()), (8000, "upon a time.".into())] });
+            let server = stand_in(|body| if body.contains("A scheduled task") { vec![(0, "Two new letters.".into())] } else { vec![(0, "Once ".into()), (60_000, "upon a time.".into())] });
             let deck = Device::attach(&service, "deck");
             let chat = Chat::new();
             service.heard(deck.link, ask(1, &chat, "tell me a long story please", &server));
@@ -3691,7 +3696,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1000));
             assert!(store::reminders().iter().all(|r| r.claimed_by.is_empty() && !r.done));
             service.heard(deck.link, if deleted { Up::Forget { id: chat.id.clone() } } else { Up::Stop });
-            let line = deck.notice_within(Duration::from_secs(4));
+            // (Long before the story's own end, a minute on.)
+            let line = deck.notice_within(ON_THE_SHARE);
             assert_eq!(line.as_deref(), Some("post: Two new letters."), "deleted {deleted}: {:?}", store::reminders());
         }
     }
@@ -3712,14 +3718,14 @@ mod tests {
         let phone = Device::attach_telling(&service, "phone");
         service.heard(phone.link, Up::Here { glasses: true, utc_offset: None });
         remind(71, "stretch");
-        assert_eq!(phone.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: stretch"));
+        assert_eq!(phone.notice_within(ON_THE_SHARE).as_deref(), Some("Reminder: stretch"));
         service.detach(phone.link);
-        assert_eq!(desk.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: stretch"), "lost with the phone");
+        assert_eq!(desk.notice_within(ON_THE_SHARE).as_deref(), Some("Reminder: stretch"), "lost with the phone");
         // Said there: it is not told again when that device goes.
         service.heard(desk.link, Up::Spoken { says: 1 });
         // With none: it waits for the buddy.
         remind(72, "drink");
-        assert_eq!(desk.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: drink"));
+        assert_eq!(desk.notice_within(ON_THE_SHARE).as_deref(), Some("Reminder: drink"));
         service.detach(desk.link);
         let waits: Vec<_> = store::waiting().into_iter().map(|w| (w.kind, w.text)).collect();
         assert_eq!(waits, [("report".to_string(), "Reminder: drink".to_string())]);
@@ -3727,7 +3733,7 @@ mod tests {
         let _ = store::change_waiting(|all| all.clear());
         let deck = Device::attach_telling(&service, "deck");
         remind(73, "lunch");
-        assert_eq!(deck.notice_within(Duration::from_secs(3)).as_deref(), Some("Reminder: lunch"));
+        assert_eq!(deck.notice_within(ON_THE_SHARE).as_deref(), Some("Reminder: lunch"));
         service.heard(deck.link, Up::Spoken { says: 1 });
         service.detach(deck.link);
         assert!(store::waiting().is_empty(), "{:?}", store::waiting());
