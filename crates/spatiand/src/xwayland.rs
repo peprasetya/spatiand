@@ -885,13 +885,22 @@ mod tests {
             pointers.scroll(&mut room.runtime.state, 0.0, 15.0, 2);
         }
         // (By the length alone, which is all that the room says here, fifteen is a notch and a half to X.)
-        room.until("all three turns as the pointer has come", |_| window.read() == 4.5);
+        // (Where it is waited for in vain, what it was told and made of it is to be read.)
+        let mut said = None;
+        let mut counted = |window: &mut crate::x_server::counts::Counts, all: f64| {
+            let has = (window.read(), window.told);
+            if said.replace(has) != Some(has) {
+                eprintln!("{} notches of {all}, told {} times", has.0, has.1);
+            }
+            has.0 == all
+        };
+        room.until("all three turns as the pointer has come", |_| counted(&mut window, 4.5));
         assert_eq!(window.told, 4, "where to count from once, and not in the midst of a scroll");
         for pressed in [true, false] {
             pointers.button(&mut room.runtime.state, crate::pointer::BTN_LEFT, pressed, 3);
         }
         pointers.scroll(&mut room.runtime.state, 0.0, 15.0, 4);
-        room.until("and one after a press", |_| window.read() == 6.0);
+        room.until("and one after a press", |_| counted(&mut window, 6.0));
     }
 
     /// **A room left without an X server gets one with the next application that is started**: two ends
