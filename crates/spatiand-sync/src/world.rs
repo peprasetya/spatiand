@@ -9,6 +9,7 @@ use std::process::{Command, Output};
 
 use super::tests::{converse, end, open, text_of, tick, write_at, At, Dir};
 use super::*;
+use roster::{Entry, Roster};
 
 /// What happens while the disk fails, and what both ends have after it.
 struct Case {
@@ -19,6 +20,8 @@ struct Case {
     /// What the person does once more, where it was not done.
     again: fn(&mut Two),
     after: &'static [(&'static str, Option<&'static str>)],
+    /// And whatever else has to be so.
+    also: fn(&Two),
 }
 
 struct Two {
@@ -43,9 +46,14 @@ impl Two {
         by_a.bytes + by_b.bytes
     }
 
+    fn roster(&self, end: &str) -> Roster {
+        Roster::open(&self.dir.join(end).join("apps"), &self.dir.join(end).join("local"))
+    }
+
     /// Both have what they are to have, and nothing else is left. (But where the disk may not be written at all from then on: what was written beside a
     /// file stays there, and is written over as that file comes again.)
     fn is(&self, case: &Case, when: &str) {
+        (case.also)(self);
         for end in ["a", "b"] {
             let dir = self.dir.join(end);
             for (path, text) in case.after {
@@ -80,7 +88,7 @@ fn large() -> String {
     "0123456789".repeat(PART as usize / 10 + 77)
 }
 
-const CASES: [Case; 3] = [
+const CASES: [Case; 4] = [
     // `b` is started, finds what went while it was not there, and takes what is new elsewhere.
     Case {
         name: "takes",
@@ -114,6 +122,7 @@ const CASES: [Case; 3] = [
             ("figure.glb", Some(LARGE)),
             ("gone.json", None),
         ],
+        also: |_| (),
     },
     // What was deleted elsewhere is had back at `b`.
     Case {
@@ -135,6 +144,7 @@ const CASES: [Case; 3] = [
         },
         again: |two| drop(two.b.restore(0, "")),
         after: &[("ai.json", Some("first")), ("chats/one.json", Some("first")), ("chats/two.json", Some("first")), ("figure.glb", Some(LARGE))],
+        also: |_| (),
     },
     // Something is deleted at `b`, with no link yet.
     Case {
@@ -152,8 +162,52 @@ const CASES: [Case; 3] = [
         },
         again: |_| (),
         after: &[("ai.json", Some("first")), ("chats/one.json", None), ("chats/two.json", Some("first"))],
+        also: |_| (),
+    },
+    // A device is taken off the owner's list at `b`.
+    Case {
+        name: "forgets",
+        before: |dir| {
+            let roster = Roster::open(&dir.join("a/apps"), &dir.join("a/local"));
+            roster.note(DECK, "deck", "", true);
+            roster.note(LOST, "lost phone", "", true);
+            write_at(&dir.join("a"), "ai.json", "first", now_ms() - 600_000);
+            let mut two = Two::open(dir);
+            two.link();
+            assert_eq!(two.roster("b").all().len(), 2);
+        },
+        act: |two| {
+            if two.roster("b").remove("lost phone").is_ok() {
+                std::fs::write(two.dir.join("said"), "removed").unwrap();
+            }
+            two.link();
+        },
+        again: |two| {
+            // (It is off the list already where only the saying so did not come.)
+            let _ = two.roster("b").remove("lost phone");
+            std::fs::write(two.dir.join("said"), "removed").unwrap();
+            two.link();
+            // Each machine reads its list when it changes.
+            for end in ["a", "b", "a"] {
+                two.roster(end).all();
+                two.tick();
+            }
+        },
+        after: &[("ai.json", Some("first"))],
+        also: |two| {
+            for end in ["a", "b"] {
+                let all = two.roster(end).all();
+                let removed = |fp: &str| all.iter().find(|entry| entry.fp == fp).map(Entry::removed);
+                assert_eq!(removed(DECK), Some(false), "{end}: the other device is a member: {all:?}");
+                assert!(removed(LOST).is_some(), "{end}: {all:?}");
+                assert!(removed(LOST) == Some(true) || !two.dir.join("said").exists(), "{end}: it was said to be removed, and is a member still: {all:?}");
+            }
+        },
     },
 ];
+
+const DECK: &str = "aa00000000000000000000000000000000000000000000000000000000000000";
+const LOST: &str = "bb00000000000000000000000000000000000000000000000000000000000000";
 
 /// Run by the others.
 #[test]
