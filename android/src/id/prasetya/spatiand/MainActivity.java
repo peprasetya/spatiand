@@ -690,6 +690,13 @@ public class MainActivity extends Activity implements SensorEventListener {
             Log.i(TAG, "pad key: first " + KeyEvent.keyCodeToString(code) + " from device "
                     + e.getDeviceId() + ", source 0x" + Integer.toHexString(e.getSource()));
         }
+        // Android lets go of a pad's buttons itself as the pad leaves, and says that no hand did
+        // (FLAG_CANCELED). Its guide button would have opened the settings: the pad has gone.
+        if (code == KeyEvent.KEYCODE_BUTTON_MODE && fromPad(e.getSource())
+                && e.getAction() == KeyEvent.ACTION_UP && e.isCanceled()) {
+            Native.padGone(e.getDeviceId());
+            return true;
+        }
         if (fromPad(e.getSource()) && e.getAction() != KeyEvent.ACTION_MULTIPLE
                 && Native.padButton(e.getDeviceId(), code, e.getAction() == KeyEvent.ACTION_DOWN)) {
             return true;
@@ -795,8 +802,16 @@ public class MainActivity extends Activity implements SensorEventListener {
             boolean touched = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL
                     && e.getPointerCount() > 0;
             boolean clicked = (e.getButtonState() & MotionEvent.BUTTON_PRIMARY) != 0;
-            Native.padTouch(e.getDeviceId(), (e.getX() - x0) / Math.max(1, w),
-                    (e.getY() - y0) / Math.max(1, h), touched, clicked);
+            // A second thumb came or went, and the first of those on may be another from here on:
+            // said as a lift and a touch of its own, or the pointer leaps from one to the other.
+            int at = 0;
+            if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) {
+                if (action == MotionEvent.ACTION_POINTER_UP && e.getActionIndex() == 0) at = 1;
+                Native.padTouch(e.getDeviceId(), (e.getX() - x0) / Math.max(1, w),
+                        (e.getY() - y0) / Math.max(1, h), false, clicked);
+            }
+            Native.padTouch(e.getDeviceId(), (e.getX(at) - x0) / Math.max(1, w),
+                    (e.getY(at) - y0) / Math.max(1, h), touched, clicked);
             return true;
         });
         root.requestPointerCapture();

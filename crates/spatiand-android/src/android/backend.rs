@@ -1699,7 +1699,8 @@ pub fn run(
 
             // A press chooses the row the pointer rested on before pressing moved it, as a press
             // on a window does (`press_hold`), as on the Deck.
-            let menu_pressing = deck_input.is_some_and(|p| p.right_pad.clicked) && !menu_click_was;
+            // (Or another pad's right trigger.)
+            let menu_pressing = delivery.menu_click || (deck_input.is_some_and(|p| p.right_pad.clicked) && !menu_click_was);
             // **The on-screen keyboard is the pointer's too while the launcher is open**, where
             // its letters narrow the bubbles as a real keyboard's do (`Scene::menu_pointed`): a
             // ray on it is on it, but for a bubble drawn over it, as on the Deck.
@@ -1749,7 +1750,7 @@ pub fn run(
             let menu_aim = menu_aim.map(|(aim, _, _)| aim);
             let pad_clicked = deck_input.is_some_and(|p| p.right_pad.clicked);
             // A tap that stopped a gliding list is that, and chooses nothing.
-            let pad_click = pad_clicked && !menu_click_was && !menu_turn.caught(Instant::now());
+            let pad_click = (delivery.menu_click || pad_clicked && !menu_click_was) && !menu_turn.caught(Instant::now());
             menu_click_was = pad_clicked;
             // A menu that has the pointer has the keyboard's look as well: no key is left raised
             // from before it opened, and the pointer is not drawn at a depth it was last at.

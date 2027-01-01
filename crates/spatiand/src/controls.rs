@@ -118,6 +118,9 @@ pub struct Delivery {
     /// Menu controls another pad pressed this frame, as the Deck's controls they stand for.
     /// Only the menus read these; in the world the same presses belong to the layout.
     pub menu_presses: Vec<Control>,
+    /// Another pad's right trigger went down this frame: in a menu, the click on what the pointer
+    /// is on, as the Deck's own R2 is. In the world it clicks by [`Delivery::pointer_clicks`].
+    pub menu_click: bool,
     pub radial: Option<RadialView>,
 }
 
@@ -144,6 +147,12 @@ pub struct Controls {
     touchpad: Option<spatiand_input::gamepad::Touchpad>,
     /// How far other pads' triggers are pulled, `[left, right]`. See [`Controls::pad_triggers`].
     pad_triggers: [Pull; 2],
+    /// Their right trigger as a button, and whether it went down in this frame, for the menus.
+    /// Read in every frame, menu or none: one held as a menu opens presses nothing in it.
+    menu_trigger: spatiand_input::Trigger,
+    menu_click: bool,
+    /// How many other pads there were at the last look.
+    pads_there: usize,
     last_step: Option<Instant>,
     suspended: bool,
     /// What was down as a menu closed, until it is let go. See [`Spent`].
@@ -336,6 +345,9 @@ impl Controls {
             pad_buttons_now: Default::default(),
             touchpad: None,
             pad_triggers: Default::default(),
+            menu_trigger: Default::default(),
+            menu_click: false,
+            pads_there: 0,
             last_step: None,
             suspended: false,
             spent: Spent::default(),
@@ -443,6 +455,15 @@ impl Controls {
                 all.bottomed |= pulled_all_the_way(pull, button && !pad.pulls);
             }
         }
+        let [_, r2] = self.pad_triggers;
+        let was = self.menu_trigger.is_down();
+        self.menu_click = self.menu_trigger.update(r2.pull, r2.bottomed) && !was;
+        // **A guide button that went with its pad was not let go of**: unplugged, out of reach or
+        // flat with it down, the pad opened the settings as it left.
+        if !self.guide_now && pads.len() < self.pads_there {
+            self.guide_down = None;
+        }
+        self.pads_there = pads.len();
     }
 
     /// Run the layout for a frame. `suspended` while a menu covers the world: everything is let
@@ -550,6 +571,7 @@ impl Controls {
             _ => {}
         }
         delivery.menu_presses = menu_presses(self.pad_buttons_was, self.pad_buttons_now);
+        delivery.menu_click = self.menu_click;
         delivery
     }
 
@@ -1126,6 +1148,47 @@ mod tests {
             // And it is nothing of the pad's besides, here or on a host.
             assert_eq!((report.left_trigger, report.right_trigger), (0.0, 0.0), "{pads:?}");
         }
+    }
+
+    /// A row under the pointer was chosen by the Deck's own R2 and by no other pad's.
+    #[test]
+    fn another_pads_trigger_clicks_in_a_menu_once_for_each_pull() {
+        let sony = |r2: f32| vec![GamepadState { right_trigger: r2, r2: r2 > 0.0, pulls: true, ..Default::default() }];
+        let button = |r2: bool| vec![GamepadState { r2, ..Default::default() }];
+        let mut controls = Controls::without_devices();
+        let mut clicks = |pads: Vec<GamepadState>, menu: bool| {
+            let mut snapshot = Snapshot::default();
+            controls.merge_pads(&mut snapshot, &pads);
+            controls.step(&snapshot, menu).menu_click
+        };
+        // Pulled in the world and held as the menu opens, it is no press of the menu's.
+        clicks(sony(1.0), false);
+        assert!(!clicks(sony(1.0), true));
+        // Let go and pulled in it, it is: once, however long it is held, and not by a finger that
+        // only rests on it.
+        let told: Vec<bool> = [0.0, 0.1, 0.5, 0.6, 1.0, 1.0, 0.5, 0.0, 1.0].map(|r2| clicks(sony(r2), true)).into();
+        assert_eq!(told, [false, false, false, true, false, false, false, false, true]);
+        // One whose trigger is no more than a button, and one that leaves with it held.
+        assert_eq!([false, true, true].map(|r2| clicks(button(r2), true)), [false, true, false]);
+        assert!(!clicks(vec![], true));
+    }
+
+    #[test]
+    fn a_pad_that_leaves_with_its_guide_button_down_opens_nothing() {
+        let guide = |guide| GamepadState { guide, ..Default::default() };
+        let mut controls = Controls::without_devices();
+        let mut opens = |pads: &[GamepadState]| {
+            let mut snapshot = Snapshot::default();
+            controls.merge_pads(&mut snapshot, pads);
+            controls.step(&snapshot, false).guide
+        };
+        assert!(!opens(&[guide(true)]));
+        assert!(!opens(&[]), "unplugged with it down");
+        assert!(!opens(&[]));
+        // Plugged in again and pressed, and with another pad leaving meanwhile, it is as ever.
+        assert!(!opens(&[guide(true), guide(false)]));
+        assert!(!opens(&[guide(true)]));
+        assert!(opens(&[guide(false)]));
     }
 
     #[test]

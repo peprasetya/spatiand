@@ -10,7 +10,7 @@
 
 use std::sync::Mutex;
 
-use spatiand_input::gamepad::{GamepadState, Touchpad};
+use spatiand_input::gamepad::GamepadState;
 use spatiand_input::handed::pads;
 
 /// A button, by Android's `KeyEvent` code. Returns whether it is a gamepad's.
@@ -67,14 +67,7 @@ pub fn axes(id: i32, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32, hat_x
 
 /// The pad's touchpad, 0..1 from its top-left, captured from Android's pointer.
 pub fn touch(id: i32, x: f32, y: f32, touched: bool, clicked: bool) {
-    pads().with(id, |p| {
-        p.touchpad = Some(Touchpad {
-            x: x * 2.0 - 1.0,
-            y: 1.0 - y * 2.0,
-            touched,
-            clicked,
-        });
-    });
+    pads().with(id, |p| p.touch(x * 2.0 - 1.0, 1.0 - y * 2.0, touched, clicked));
 }
 
 /// The pad's gyro, from its own sensor, radians a second about its three axes in the order

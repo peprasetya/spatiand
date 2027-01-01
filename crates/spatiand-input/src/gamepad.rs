@@ -72,6 +72,21 @@ pub struct Touchpad {
     pub touched: bool,
     /// The whole pad is a button.
     pub clicked: bool,
+    /// Another number, another touch: the thumb was lifted and put down again, or it is another
+    /// thumb that is followed now. With two on, the kernel and Android follow the one that came
+    /// first, and when that is lifted, in the next report the other -- with the pad touched
+    /// throughout, and as far away as the thumbs are apart.
+    pub contact: u32,
+}
+
+impl GamepadState {
+    /// Where a thumb is on the touchpad, as an app was told it. One that was not on it is a touch
+    /// of its own ([`Touchpad::contact`]), though no frame saw the pad untouched in between.
+    pub fn touch(&mut self, x: f32, y: f32, touched: bool, clicked: bool) {
+        let was = self.touchpad.unwrap_or_default();
+        let contact = was.contact.wrapping_add((touched && !was.touched) as u32);
+        self.touchpad = Some(Touchpad { x, y, touched, clicked, contact });
+    }
 }
 
 /// A joystick in the kernel's device list.
@@ -246,6 +261,8 @@ const ABS_GAS: u16 = 0x09;
 const ABS_BRAKE: u16 = 0x0A;
 const ABS_HAT0X: u16 = 0x10;
 const ABS_HAT0Y: u16 = 0x11;
+/// A finger of several came (its number) or went (−1).
+const ABS_MT_TRACKING_ID: u16 = 0x39;
 
 /// `EVIOCGRAB`.
 const EVIOCGRAB: u64 = 0x4004_4590;
@@ -494,6 +511,8 @@ impl Gamepad {
                         match (kind, code) {
                             (EV_KEY, BTN_TOUCH) => pad.touched = value != 0,
                             (EV_KEY, BTN_LEFT) => pad.clicked = value != 0,
+                            // Whichever it was: X and Y may be another thumb's from here on.
+                            (EV_ABS, ABS_MT_TRACKING_ID) => pad.contact = pad.contact.wrapping_add(1),
                             (EV_ABS, ABS_X) => pad.x = scale(value, touch.x),
                             // Rows run down the pad, and +y is up.
                             (EV_ABS, ABS_Y) => pad.y = -scale(value, touch.y),
@@ -504,6 +523,7 @@ impl Gamepad {
                         let keys = keys_now(&touch.fd);
                         pad.touched = is_down(&keys, BTN_TOUCH);
                         pad.clicked = is_down(&keys, BTN_LEFT);
+                        pad.contact = pad.contact.wrapping_add(1);
                         if let (Some(x), Some(y)) = (abs_now(&touch.fd, ABS_X), abs_now(&touch.fd, ABS_Y)) {
                             pad.x = scale(x, touch.x);
                             pad.y = -scale(y, touch.y);
@@ -932,6 +952,50 @@ H: Handlers=mouse4 event25"#;
         pads.join(vec![node()], refuse);
         pads.join(vec![], refuse);
         assert!(pads.refused.is_empty());
+    }
+
+    /// Two thumbs on a PlayStation pad, as the kernel tells them: X and Y are the first one's until
+    /// it is lifted, and then the other's, the pad touched all the while.
+    #[test]
+    fn the_pointer_does_not_leap_from_one_thumb_to_the_other() {
+        const ABS_MT_SLOT: u16 = 0x2F;
+        let (mut pad, _main) = piped(0x054C);
+        let (fd, mut events) = pipe();
+        pad.touch = Some(TouchpadPart { fd, x: (0, 1919), y: (0, 941) });
+        let mut travel = crate::ThumbTravel::default();
+        let mut look = |said: &[(u16, u16, i32)]| {
+            say(&mut events, said);
+            say(&mut events, &[(EV_SYN, 0, 0)]);
+            assert!(pad.read());
+            travel.frame(pad.state.touchpad.as_ref().filter(|t| t.touched))
+        };
+        let still = Some((0.0, 0.0));
+        assert_eq!(look(&[(EV_ABS, ABS_MT_TRACKING_ID, 7), (EV_KEY, BTN_TOUCH, 1), (EV_ABS, ABS_X, 200), (EV_ABS, ABS_Y, 500)]), still);
+        // The second thumb comes down far off, and the first slides on.
+        assert_eq!(look(&[(EV_ABS, ABS_MT_SLOT, 1), (EV_ABS, ABS_MT_TRACKING_ID, 8)]), still);
+        let slid = look(&[(EV_ABS, ABS_X, 300)]).unwrap();
+        assert!((slid.0 - 200.0 / 1919.0 * crate::touchpad::GAIN).abs() < 1e-4, "{slid:?}");
+        // The first is lifted: the other is followed, from where it is.
+        assert_eq!(look(&[(EV_ABS, ABS_MT_SLOT, 0), (EV_ABS, ABS_MT_TRACKING_ID, -1), (EV_ABS, ABS_X, 1700)]), still);
+        assert!(look(&[(EV_ABS, ABS_X, 1800)]).unwrap().0 > 0.0);
+        // And a thumb lifted and put down elsewhere between two looks moves nothing either.
+        let up = [(EV_ABS, ABS_MT_SLOT, 1), (EV_ABS, ABS_MT_TRACKING_ID, -1), (EV_KEY, BTN_TOUCH, 0), (EV_SYN, 0, 0)];
+        let down = [(EV_ABS, ABS_MT_TRACKING_ID, 9), (EV_KEY, BTN_TOUCH, 1), (EV_ABS, ABS_X, 100)];
+        assert_eq!(look(&[&up[..], &down[..]].concat()), still);
+    }
+
+    #[test]
+    fn a_touch_an_app_was_told_of_is_its_own() {
+        let mut pad = GamepadState::default();
+        let mut travel = crate::ThumbTravel::default();
+        pad.touch(-0.5, 0.0, true, false);
+        assert_eq!(travel.frame(pad.touchpad.as_ref()), Some((0.0, 0.0)));
+        pad.touch(-0.4, 0.0, true, false);
+        assert!(travel.frame(pad.touchpad.as_ref()).unwrap().0 > 0.0);
+        // Up, and down elsewhere, before the next frame.
+        pad.touch(-0.4, 0.0, false, false);
+        pad.touch(0.9, 0.0, true, false);
+        assert_eq!(travel.frame(pad.touchpad.as_ref()), Some((0.0, 0.0)));
     }
 
     #[test]

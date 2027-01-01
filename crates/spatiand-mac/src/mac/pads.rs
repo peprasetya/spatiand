@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use spatiand_input::gamepad::{GamepadState, Touchpad};
+use spatiand_input::gamepad::GamepadState;
 use spatiand_input::handed::pads;
 
 /// A pad's buttons, in the order of the bits the app sends.
@@ -102,7 +102,7 @@ pub fn axes(id: i32, lx: f32, ly: f32, rx: f32, ry: f32, lt: f32, rt: f32) {
 
 /// The pad's touchpad, −1..1 with +y up.
 pub fn touch(id: i32, x: f32, y: f32, touched: bool, clicked: bool) {
-    pads().with(id, |p| p.touchpad = Some(Touchpad { x, y, touched, clicked }));
+    pads().with(id, |p| p.touch(x, y, touched, clicked));
 }
 
 /// The pad's gyro, degrees a second about its X (pitch), Y (yaw) and Z (roll) axes.

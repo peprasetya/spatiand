@@ -29,18 +29,19 @@ pub const HIDE_AFTER: Duration = Duration::from_secs(4);
 /// How far a thumb slid since the last frame.
 #[derive(Debug, Default)]
 pub struct ThumbTravel {
-    /// Where the thumb was last frame, if it was on.
-    last: Option<(f32, f32)>,
+    /// Where the thumb was last frame, if it was on, and which touch it was.
+    last: Option<(f32, f32, u32)>,
 }
 
 impl ThumbTravel {
     /// Once a frame: how far to move the pointer, in its pad units, for the thumb on `touch`.
-    /// Nothing for the frame a thumb comes down in, wherever it does; `None` with no thumb on.
+    /// Nothing for the frame a thumb comes down in, wherever it does, nor for the one another
+    /// thumb is followed from ([`Touchpad::contact`]); `None` with no thumb on.
     pub fn frame(&mut self, touch: Option<&Touchpad>) -> Option<(f32, f32)> {
-        let here = touch.filter(|t| t.touched).map(|t| (t.x, t.y));
+        let here = touch.filter(|t| t.touched).map(|t| (t.x, t.y, t.contact));
         let was = std::mem::replace(&mut self.last, here);
         let here = here?;
-        let was = was.unwrap_or(here);
+        let was = was.filter(|was| was.2 == here.2).unwrap_or(here);
         Some(((here.0 - was.0) * GAIN, (here.1 - was.1) * GAIN))
     }
 }
@@ -155,7 +156,7 @@ mod tests {
     const FRAME: Duration = Duration::from_micros(13_889);
 
     fn thumb(x: f32, y: f32) -> Option<Touchpad> {
-        Some(Touchpad { x, y, touched: true, clicked: false })
+        Some(Touchpad { x, y, touched: true, ..Touchpad::default() })
     }
 
     /// What the Deck's loop did until 2026-12-28: the thumb's place in the right pad's, then both
@@ -250,7 +251,7 @@ mod tests {
         let start = Instant::now();
         drive(&mut pads, start, &slide((0.0, 0.0), (0.4, 0.0), 30));
         // Lifted, put down in a corner and pressed there for five frames, and off with the press.
-        let press = |clicked| Some(Touchpad { x: -0.9, y: -0.9, touched: true, clicked });
+        let press = |clicked| Some(Touchpad { x: -0.9, y: -0.9, touched: true, clicked, contact: 0 });
         let touches = [vec![None; 5], vec![press(false); 5], vec![press(true); 5], vec![None; 5]].concat();
         let mut told = Vec::new();
         for (i, touch) in touches.into_iter().enumerate() {

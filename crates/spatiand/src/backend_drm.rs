@@ -2714,10 +2714,12 @@ pub fn run(
             // whichever the ray is over gets the click (see `right_aim` below).
             // A press chooses the row the pointer rested on before pressing moved it, as a press
             // on a window does (`press_hold`).
-            let menu_pressing = (deck_input.is_some_and(|p| p.right_pad.clicked) && !menu_click_was)
+            // (The right trigger's too: the Deck's own, or another pad's.)
+            let menu_button = delivery.menu_click
                 || controller.as_ref().is_some_and(|c| {
                     c.just_pressed(spatiand_input::Control::RPadClick) || c.just_pressed(spatiand_input::Control::R2)
                 });
+            let menu_pressing = menu_button || (deck_input.is_some_and(|p| p.right_pad.clicked) && !menu_click_was);
             // **The on-screen keyboard is the pointer's too while the launcher is open**, where
             // its letters narrow the bubbles as a real keyboard's do (`Scene::menu_pointed`): a
             // ray on it is on it, but for a bubble drawn over it. It was drawn and could not be
@@ -2791,11 +2793,7 @@ pub fn run(
                 if let Some(spatiand_shell::keyboard::Target::Key(key)) = keyboard.target_at(hit.u, hit.v) {
                     keyboard_hover.push(key);
                 }
-                let pressed_now = pad_click
-                    || controller.as_ref().is_some_and(|c| {
-                        c.just_pressed(spatiand_input::Control::RPadClick) || c.just_pressed(spatiand_input::Control::R2)
-                    });
-                if pressed_now && !menu_turn.caught(std::time::Instant::now()) {
+                if (pad_click || menu_button) && !menu_turn.caught(std::time::Instant::now()) {
                     if let Some(key) =
                         crate::input_map::press_keyboard_in_launcher(&mut shell, &mut keyboard, hit.u, hit.v, &mut pointed_events)
                     {
@@ -2813,13 +2811,7 @@ pub fn run(
             if let Some(target) = menu_pointed {
                 // A tap that stopped a gliding list is that, and chooses nothing.
                 let caught = menu_turn.caught(std::time::Instant::now());
-                if !caught
-                    && (pad_click
-                        || controller.as_ref().is_some_and(|c| {
-                            c.just_pressed(spatiand_input::Control::RPadClick)
-                                || c.just_pressed(spatiand_input::Control::R2)
-                        }))
-                {
+                if !caught && (pad_click || menu_button) {
                     if let Some(c) = controller.as_ref() {
                         c.pulse(spatiand_input::HapticPad::Right, spatiand_input::Feel::Click);
                     }
