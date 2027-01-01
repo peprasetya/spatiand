@@ -606,13 +606,29 @@ impl State {
     /// **A reminder or a report given where the buddy is** -- and with no device there, kept for them
     /// as a report is.
     fn give(&mut self, line: String) {
+        self.give_of(None, line);
+    }
+
+    /// [`Self::give`], of the task `task`: kept for the buddy, it goes when that has a newer report.
+    fn give_of(&mut self, task: Option<u64>, line: String) {
         match self.present() {
             Some(to) => self.tell_voice(to, Down::Notice { line }),
             None => {
-                if let Err(why) = store::wait_for_buddy(store::Waiting { kind: "report".into(), text: line, ..Default::default() }) {
+                if let Err(why) = store::wait_for_buddy(store::Waiting { kind: "report".into(), text: line, task, ..Default::default() }) {
                     log::warn!("pal: a reminder could not be kept for the buddy: {why}");
                 }
             }
+        }
+    }
+
+    /// **A task, `title`, could not be done**: tried again in a while, by any host, its claim standing
+    /// until then; and the buddy is told, once, when it has gone on for an hour (`store::task_failed`).
+    fn task_failed(&mut self, id: u64, title: &str, why: &str) {
+        log::warn!("pal: task {id} could not be done: {why}");
+        match store::task_failed(id, store::now(), why, self.clock.zone()) {
+            Ok(true) => self.give_of(Some(id), format!("{title}: I could not do this yet, and go on trying for a day: {why}")),
+            Ok(false) => {}
+            Err(e) => log::warn!("pal: task {id}: {e}"),
         }
     }
 
@@ -1614,14 +1630,15 @@ impl Service {
                 Told::Doing(_) | Told::Dismissed | Told::Held(_) => {}
                 // What it had done is kept, as a cut answer's is.
                 Told::Trouble(why) => {
-                    // A task that could not be done is tried again in a while, by any host: its
-                    // claim stands until then.
+                    // A task that could not be done is tried again in a while.
                     if let Some(a) = state.answering.take_if(|a| a.task.is_some()) {
-                        log::warn!("pal: task {} could not be done: {why}", a.task.as_ref().map(|(id, _)| *id).unwrap_or(0));
                         // **What it had done by then is in its chat** (2026-12-27): tried again, it did
                         // all of it a second time -- a letter sent twice.
                         if !a.did.is_empty() {
                             State::keep_task(a.chat, Said { role: "assistant".into(), text: a.text, did: a.did, at: store::now(), ..Default::default() });
+                        }
+                        if let Some((id, title)) = &a.task {
+                            state.task_failed(*id, title, why);
                         }
                         drop(state);
                         self.look.ring();
@@ -1704,7 +1721,7 @@ impl Service {
             Ok(Some(kept)) => kept,
             // (Its files half here, by the settings' link: looked at again as below.)
             Err(why) => {
-                log::warn!("pal: task {} is due, and its pal could not be read: put off: {why}", task.id);
+                self.state.lock().unwrap().task_failed(task.id, &task.text, &format!("its pal could not be read: {why}"));
                 return;
             }
             // Its pal is gone: nobody else's to do, and said.
@@ -1728,7 +1745,7 @@ impl Service {
         // With no model to ask it is not done, and not marked done: it stays taken, and is
         // looked at again when that is old.
         if ai.hemera.trim().is_empty() {
-            log::warn!("pal: task {} is due, and hemera's address is not set: put off", task.id);
+            state.task_failed(task.id, &task.text, "hemera's address is not set in the settings");
             return;
         }
         let present = state.present();
@@ -1869,7 +1886,7 @@ impl Service {
             // when its claim is old. (Old already and not taken above, it waits for what is told: somebody
             // in the room, the end of the turn -- its own, if that is what takes so long. Its time to
             // look again was past, and it was looked at without a pause, 2026-12-27.)
-            let later = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && store::due_where(r, zone) <= now && !r.claimed_by.is_empty()).map(|r| r.claimed_at + 901).filter(|at| *at > now).min();
+            let later = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty() && store::due_where(r, zone) <= now && !r.claimed_by.is_empty()).map(store::taken_until).filter(|at| *at > now).min();
             if !present {
                 // With nobody to say a reminder to, only the tasks are waited for by the clock.
                 let coming = store::reminders().iter().filter(|r| !r.done && !r.task.is_empty()).map(|r| store::due_where(r, zone)).filter(|due| *due > now).min();
@@ -3825,6 +3842,61 @@ mod tests {
         let kept = Chat::load(&Chat::of_task(13)).unwrap();
         assert_eq!(kept.said.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Look for new letters.", "Two new letters.", "Look for new letters."]);
         kept.forget();
+    }
+
+    /// **A task that has failed for an hour is told of, once** (2027-01-01): at the device the buddy is
+    /// at, with why; or, with none there, when they come.
+    #[test]
+    fn a_task_that_goes_on_failing_is_told_to_the_buddy_once() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let _ = store::change_waiting(|all| all.clear());
+        // A hemera nobody answers at.
+        let nobody = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
+        let mut ai = AiSettings::default();
+        ai.hemera = nobody;
+        ai.models.everyday = "a-small-model".into();
+        service.state.lock().unwrap().last = Some((Settings::default(), ai, None, String::new()));
+        let fail = |failed: u32, there: &dyn Fn()| {
+            let task = store::Reminder { id: 14, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), claimed_by: "host".into(), claimed_at: store::now(), failed, ..Default::default() };
+            store::change_reminders(|all| *all = vec![task.clone()]).unwrap();
+            service.do_task(task);
+            let began = Instant::now();
+            while service.state.lock().unwrap().answering.is_some() {
+                assert!(began.elapsed() < Duration::from_secs(30), "the task's turn did not end");
+                there();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // (One more, and still taken: tried again later.)
+            let left = store::reminders().remove(0);
+            assert!(left.failed == failed + 1 && !left.done && left.claimed_by == "host", "{left:?}");
+        };
+        // Nobody there: kept for them, once.
+        for failed in 2..5 {
+            fail(failed, &|| ());
+        }
+        let kept: Vec<(Option<u64>, String)> = store::waiting().into_iter().map(|w| (w.task, w.text)).collect();
+        assert!(kept.len() == 1 && kept[0].0 == Some(14) && kept[0].1.starts_with("post: I could not do this yet"), "{kept:?}");
+        let _ = store::change_waiting(|all| all.clear());
+        // At a device: said there.
+        let deck = Device::attach(&service, "deck");
+        let told = std::cell::RefCell::new(Vec::<String>::new());
+        let there = || {
+            while let Ok(d) = deck.got.recv_timeout(Duration::from_millis(100)) {
+                match d {
+                    Down::Room { id, .. } => service.heard(deck.link, Up::Room { id, answer: "{}".into() }),
+                    Down::Notice { line } => told.borrow_mut().push(line),
+                    _ => {}
+                }
+            }
+        };
+        for failed in 2..5 {
+            fail(failed, &there);
+        }
+        there();
+        let told = told.take();
+        assert!(told.len() == 1 && told[0].starts_with("post: I could not do this yet"), "{told:?}");
+        Chat { id: Chat::of_task(14), ..Default::default() }.forget();
     }
 
     /// **A yes is a yes to what that device showed** (2026-12-27): the deck asks to close one window

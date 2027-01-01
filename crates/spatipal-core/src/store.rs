@@ -770,6 +770,9 @@ pub struct Reminder {
     pub claimed_by: String,
     #[serde(skip_serializing_if = "is_zero")]
     pub claimed_at: u64,
+    /// How often a task was tried and could not be done since it last was ([`task_failed`]).
+    #[serde(skip_serializing_if = "is_zero_32")]
+    pub failed: u32,
     /// **Of one that comes again by the day** ([`by_the_day`]): the offset from UTC, in minutes, its
     /// `due` was reckoned by -- the hour it is due at is that hour where the buddy is when it falls
     /// due, as a phone's alarm is ([`due_where`]; the review of round 3B, 2026-12-23). None from a
@@ -785,6 +788,10 @@ pub struct Reminder {
 }
 
 fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_zero_32(n: &u32) -> bool {
     *n == 0
 }
 
@@ -889,7 +896,8 @@ pub fn next_time(due: u64, rule: &str, now: u64, zone: crate::time::Zone) -> Opt
 
 /// **A task that is due, taken by this host** (`me`): marked as its own, so that of several
 /// hosts one does it. One that needs a device in the room is taken only when one is
-/// (`present`); one taken -- by another host, or by this one and not done -- is left for a quarter of an hour.
+/// (`present`); one taken -- by another host, or by this one and not done -- is left for a quarter of
+/// an hour, or for an hour when it has failed for long ([`left_for`]).
 pub fn claim_task(now: u64, me: &str, present: bool, zone: crate::time::Zone) -> Result<Option<Reminder>, String> {
     claim_task_at(&folder().join("reminders.json"), now, me, present, zone)
 }
@@ -905,7 +913,49 @@ fn claim_task_at(path: &Path, now: u64, me: &str, present: bool, zone: crate::ti
 
 /// Whether `r` is a task due now that a host may take ([`claim_task`]).
 fn to_claim(r: &Reminder, now: u64, present: bool, zone: crate::time::Zone) -> bool {
-    !r.done && !r.task.is_empty() && due_where(r, zone) <= now && (r.state != "needs room" || present) && (r.claimed_by.is_empty() || now.saturating_sub(r.claimed_at) > 900)
+    !r.done && !r.task.is_empty() && due_where(r, zone) <= now && (r.state != "needs room" || present) && (r.claimed_by.is_empty() || now.saturating_sub(r.claimed_at) > left_for(r))
+}
+
+/// How often a task that cannot be done is tried a quarter of an hour apart: the buddy is told after
+/// the last of them ([`task_failed`]), an hour of it -- a server started again is none of theirs.
+const TRIED_SOON: u32 = 4;
+/// And how often an hour apart, after that, before this time of it is let go of: for a day.
+const TRIED_LATER: u32 = 24;
+
+/// How long a task that is taken is left to who took it, in seconds.
+fn left_for(r: &Reminder) -> u64 {
+    if r.failed < TRIED_SOON { 900 } else { 3600 }
+}
+
+/// When a task that is taken may be taken again ([`claim_task`]).
+pub fn taken_until(r: &Reminder) -> u64 {
+    r.claimed_at.saturating_add(left_for(r) + 1)
+}
+
+/// **A task could not be done**, and `why` (2027-01-01: it was tried every quarter of an hour for days,
+/// and nobody was told). It stays taken, and is tried again: a quarter of an hour apart for an hour,
+/// an hour apart for a day; then this time of it is over, as not done -- it is due at its next, or done
+/// for good. Whether the buddy is to be told now: once, until it has been done again.
+pub fn task_failed(id: u64, now: u64, why: &str, zone: crate::time::Zone) -> Result<bool, String> {
+    task_failed_at(&folder().join("reminders.json"), id, now, why, zone)
+}
+
+fn task_failed_at(path: &Path, id: u64, now: u64, why: &str, zone: crate::time::Zone) -> Result<bool, String> {
+    change_reminders_at(path, |all| {
+        let Some(task) = all.iter_mut().find(|r| r.id == id) else { return false };
+        task.failed = task.failed.saturating_add(1);
+        if task.failed >= TRIED_SOON + TRIED_LATER {
+            // (Told already; and still taken: one that comes again in a minute is not tried in a minute.)
+            task.failed = TRIED_SOON;
+            task.state.clear();
+            task.last_run = now;
+            task.last_report = format!("not done: {why}").chars().take(600).collect();
+            let at = due_where(task, zone);
+            come_again(task, at, now, zone);
+            return false;
+        }
+        task.failed == TRIED_SOON
+    })
 }
 
 /// Whether a task is due that a host could take now ([`claim_task`]), taking none.
@@ -925,6 +975,7 @@ fn task_ran_at(path: &Path, id: u64, now: u64, report: &str, needs_room: bool, a
         let Some(task) = all.iter_mut().find(|r| r.id == id) else { return };
         task.claimed_by.clear();
         task.claimed_at = 0;
+        task.failed = 0;
         if needs_room {
             task.state = "needs room".into();
             return;
@@ -1361,6 +1412,39 @@ mod tests {
         let task = read_reminders(&path).unwrap().into_iter().find(|r| r.id == 1).unwrap();
         assert_eq!((task.due, task.done, task.last_report.as_str(), task.state.as_str(), task.claimed_by.as_str()), (now - 5 + 86_400, false, "Two letters.", "", ""));
         assert_eq!(claim_task_at(&path, now + 905, "alder", true, Zone::Local).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A task that cannot be done is told of once, and not tried for ever** (2027-01-01).
+    #[test]
+    fn a_task_that_fails_is_told_once_and_tried_ever_less() {
+        let dir = std::env::temp_dir().join(format!("spatipal-failing-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reminders.json");
+        let from = now();
+        let all = |path: &Path| read_reminders(path).unwrap();
+        // Once, and every minute: each tried as soon as it may be, for three days.
+        for (repeat, tries) in [("", 28), ("every 1 minute", 4 + 71)] {
+            change_reminders_at(&path, |all| *all = vec![Reminder { id: 1, text: "post".into(), task: "Look for letters.".into(), due: from, repeat: repeat.into(), ..Default::default() }]).unwrap();
+            let (mut tried, mut told) = (Vec::new(), Vec::new());
+            for now in (from..from + 3 * 86_400).step_by(60) {
+                if claim_task_at(&path, now, "alder", true, Zone::Local).unwrap().is_some() {
+                    tried.push(now - from);
+                    if task_failed_at(&path, 1, now, "no model", Zone::Local).unwrap() {
+                        told.push(now - from);
+                    }
+                }
+            }
+            // A quarter of an hour apart (looked at each minute: 16), then an hour.
+            assert_eq!(tried[..5], [0, 960, 1920, 2880, 2880 + 3660], "{repeat:?}");
+            assert_eq!(told, [2880], "{repeat:?}");
+            assert!(tried.len() == tries || !repeat.is_empty() && tried.len().abs_diff(tries) <= 2, "{repeat:?}: {} times", tried.len());
+            let left = all(&path).remove(0);
+            assert_eq!((left.done, left.last_report.as_str()), (repeat.is_empty(), "not done: no model"), "{repeat:?}");
+        }
+        // Done at last, it is as new: told of again if it fails again.
+        task_ran_at(&path, 1, from + 3 * 86_400, "Two letters.", false, false, Zone::Local).unwrap();
+        assert_eq!((all(&path)[0].failed, all(&path)[0].claimed_by.as_str()), (0, ""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

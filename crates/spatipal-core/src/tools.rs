@@ -901,6 +901,8 @@ fn run_as(call: &ToolCall, room: &Room, agreed: bool, guard: Guard) -> Done {
                             one["waiting"] = json!("for the buddy to be in the room");
                         } else if r.state == "asked" {
                             one["waiting"] = json!("for the buddy's answer to its question");
+                        } else if r.failed > 0 {
+                            one["waiting"] = json!("it could not be done so far, and is tried again");
                         }
                         if r.last_run > 0 {
                             one["last_run"] = json!(crate::time::spoken(r.last_run, zone));

@@ -2504,13 +2504,14 @@ tools, then waits; what it found is reported.
   clock.
 - **The file** is the reminders' own, `assistant/reminders.json` in the shared folder; a task is
   a reminder with `task` (what it is told), and as it goes `state`, `last_run`, `last_report`,
-  `claimed_by` and `claimed_at`. Reminders written before carry over: they have none of these,
+  `claimed_by`, `claimed_at` and `failed`. Reminders written before carry over: they have none of these,
   and read as reminders that are said once.
 - **Who does it**: the host that holds the session (`Service::remind`, `do_task`), with or without
   a device. It takes the task first (`store::claim_task`: its name and the time, in the file), so
   that of several hosts one does it; a task taken and not finished -- the host went, the model
-  could not be asked -- is anybody's again after a quarter of an hour. One task at a time, and
-  not over an answer being given. A reminder still waits for a device, as it is only said.
+  could not be asked -- is anybody's again after a quarter of an hour. One that fails for an hour
+  (`store::task_failed`) is told to the buddy, once, and tried each hour for a day; then this time
+  of it is over, as not done. One task at a time, and not over an answer being given. A reminder still waits for a device, as it is only said.
 - **How it is done**: a turn of the mind's own with the pal's settings as the buddy last asked
   with them (the shared folder's, on a host nobody has asked since it started). The model is told
   it is a scheduled task, whether the buddy is in the room, to do it and say in a sentence or two
