@@ -75,6 +75,9 @@ const OUTPUT: u32 = code(b"outp");
 const MAIN: u32 = 0;
 /// `kAudioHardwarePropertyDefaultOutputDevice`.
 const DEFAULT_OUTPUT: Address = Address { selector: code(b"dOut"), scope: GLOBAL, element: MAIN };
+/// `kAudioHardwarePropertyServiceRestarted`: the Mac's sound service has started again (a sound driver was
+/// put on this Mac or taken off it, or the service died), and who listened to what is forgotten.
+const SERVICE_RESTARTED: Address = Address { selector: code(b"srst"), scope: GLOBAL, element: MAIN };
 /// `kAudioHardwareServiceDeviceProperty_VirtualMainVolume`: the one volume the Mac's keys and
 /// its slider turn, whatever the device has underneath (one control, or one a channel).
 const VIRTUAL_VOLUME: Address = Address { selector: code(b"vmvc"), scope: OUTPUT, element: MAIN };
@@ -199,6 +202,38 @@ unsafe extern "C" fn default_changed(_object: ObjectId, _count: u32, _addresses:
     0
 }
 
+/// The Mac's sound service has started again: CoreAudio's call. Everything is listened to anew, the default
+/// output also where it has the number it had -- by which `follow` would take it for heard already.
+unsafe extern "C" fn service_restarted(_object: ObjectId, _count: u32, _addresses: *const Address, _client: *mut c_void) -> Status {
+    log::info!("volume: the Mac's sound service has started again; listening anew");
+    // (Taken off first, in case it is remembered after all: a change would be told twice.)
+    AudioObjectRemovePropertyListener(SYSTEM, &DEFAULT_OUTPUT, default_changed, std::ptr::null_mut());
+    hear_default();
+    if let Ok(mut listening) = LISTENING.lock() {
+        let_go(&mut listening);
+    }
+    follow();
+    0
+}
+
+/// Hear of the default output being another device.
+unsafe fn hear_default() {
+    let status = AudioObjectAddPropertyListener(SYSTEM, &DEFAULT_OUTPUT, default_changed, std::ptr::null_mut());
+    if status != 0 {
+        log::warn!("volume: a change of the default output will not be heard ({status})");
+    }
+}
+
+/// Listen to the device listened to no more.
+unsafe fn let_go(listening: &mut ObjectId) {
+    if *listening != NO_DEVICE {
+        for address in HEARD {
+            AudioObjectRemovePropertyListener(*listening, &address, device_changed, std::ptr::null_mut());
+        }
+    }
+    *listening = NO_DEVICE;
+}
+
 /// Listen to whichever device is the default output now, in place of the one listened to, and
 /// tell the room its volume: a level that differs from the old device's is a change in what
 /// the buddy will hear, and is shown as one.
@@ -209,11 +244,7 @@ fn follow() {
         let device = read::<ObjectId>(SYSTEM, DEFAULT_OUTPUT).unwrap_or(NO_DEVICE);
         let Ok(mut listening) = LISTENING.lock() else { return };
         if *listening != device {
-            if *listening != NO_DEVICE {
-                for address in HEARD {
-                    AudioObjectRemovePropertyListener(*listening, &address, device_changed, std::ptr::null_mut());
-                }
-            }
+            let_go(&mut listening);
             *listening = device;
             if device != NO_DEVICE {
                 // Each is asked for whether or not the device has it today: one it lacks is
@@ -241,9 +272,12 @@ pub fn start() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         // SAFETY: as in `follow`.
-        let status = unsafe { AudioObjectAddPropertyListener(SYSTEM, &DEFAULT_OUTPUT, default_changed, std::ptr::null_mut()) };
-        if status != 0 {
-            log::warn!("volume: a change of the default output will not be heard ({status})");
+        unsafe {
+            hear_default();
+            let status = AudioObjectAddPropertyListener(SYSTEM, &SERVICE_RESTARTED, service_restarted, std::ptr::null_mut());
+            if status != 0 {
+                log::warn!("volume: the sound service starting again will not be heard ({status})");
+            }
         }
         follow();
     });
