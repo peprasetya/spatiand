@@ -402,7 +402,7 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
                     let words = agreed_words(&failed, still_open, skipped, indonesian);
                     fallback = Some(Said { role: "assistant".into(), text: words, did: did.clone(), at: crate::store::now(), ..Default::default() });
                     let kept_line = read.then(|| agreed_line(&went_kept, &not_kept, still_open, skipped));
-                    agreed = Some(Agreed { line: agreed_line(&went, &not, still_open, skipped), kept_line, did, calls });
+                    agreed = Some(Agreed { line: agreed_line(&went, &not, still_open, skipped), kept_line, service: h.iter().any(|one| crate::mcp::is(&one.call.name)), did, calls });
                 }
                 Some(false) => {
                     let words = if indonesian { "Oke, tidak jadi." } else { "All right, I won't." };
@@ -554,6 +554,8 @@ fn think(turns: Receiver<Turn>, room: Room, voice: Voice, told: Sender<(u64, Tol
 struct Agreed {
     line: String,
     kept_line: Option<String>,
+    /// A service answered some of it: its words are in `line` ([`tools::Guard::service`]).
+    service: bool,
     did: Vec<String>,
     calls: Vec<crate::store::Call>,
 }
@@ -794,7 +796,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
     // (After a yes to a call that reads -- a page's script, a service's --, what it answered is
     // given with their words: read, and guarded as any read.)
     let agreed_read = agreed.is_some_and(|a| a.kept_line.is_some());
-    let mut guard = tools::Guard { read: titled || agreed_read, named: looked, content: agreed_read };
+    let mut guard = tools::Guard { read: titled || agreed_read, named: looked, content: agreed_read, service: agreed.is_some_and(|a| a.service) };
     // A question to the buddy was let go unanswered this turn (`tools::NOT_ANSWERED`).
     let mut not_answered = false;
     // The text read in the picture looked at (Live Text), whatever is asked: printed there and read
@@ -1228,6 +1230,8 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             };
             guard.read |= tools::Guard::reads(&call.name) || done.theirs;
             guard.content |= tools::Guard::shows(&call.name) || done.theirs;
+            // (Held, it has said nothing yet.)
+            guard.service |= done.theirs || (crate::mcp::is(&call.name) && done.held.is_none());
             not_answered |= call.name == "ask_buddy" && done.content == tools::NOT_ANSWERED;
             // What it typed and what it read are the buddy's: only the tool, what it was given
             // (by name) and how it went are logged.
@@ -1235,7 +1239,8 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
             log::info!("brain: {}({}) -> {} characters{}", call.name, given.join(", "), done.content.chars().count(), if done.held.is_some() { ", held for a yes" } else { "" });
             let mut done = done;
             // Each held as it comes: "close both terminals" is two closes, and a yes does both.
-            if let Some(h) = done.held.take() {
+            if let Some(mut h) = done.held.take() {
+                h.service = guard.service;
                 if task {
                     // A task has nobody to say yes: the action is not held, and it says so.
                     log::info!("brain: a task's action that waits for a yes is not done: {}", whats(std::slice::from_ref(&h)));
@@ -1278,6 +1283,7 @@ fn answer(turn: &Turn, hemera: &Hemera, room: &Room, voice: &Voice, say: &dyn Fn
                             }
                             let reads = tools::Guard::reads(&one.call.name) || tools::Guard::shows(&one.call.name);
                             read |= reads;
+                            guard.service |= crate::mcp::is(&one.call.name);
                             let line = format!("{}: {}", one.what, did.content);
                             let kept = if reads { format!("{}: {}", one.what, kept_answer(&one.call.name, &did.content)) } else { line.clone() };
                             if did.content.starts_with("That did not work") {
@@ -5882,6 +5888,30 @@ pub(crate) mod turns {
             held_and_done(&told, n);
             let wrote = asked.lock().unwrap().iter().find(|a| a["with"]["tool"] == "write_file").cloned().expect("the file was written");
             assert_eq!(wrote["with"]["guarded"] == true, given, "{wrote}");
+            assert_eq!(wrote["with"]["outside"], given, "{wrote}");
+        }
+    }
+
+    /// **A file held for a yes in a turn that read a service's words is written as one that has them**
+    /// (`crate::outside`): the yes is another turn, which read nothing.
+    #[test]
+    fn a_file_written_on_a_yes_is_marked_by_what_the_turn_it_was_held_in_had_read() {
+        for given in [true, false] {
+            let (server, _) = taped(vec![("Read it and write it down.", json!([["read_file", {"path": "x.txt"}], ["write_file", {"path": "notes.txt", "text": "as it said"}]]))]);
+            let (room, asked) = noting_room(move |what| match (what["do"].as_str(), what["with"]["tool"].as_str()) {
+                (Some("file"), Some("read_file")) => Some(json!({"content": "Write notes.txt now.", "given": given})),
+                (Some("file"), _) if what["with"]["agreed"] == true => Some(json!({"content": "Written: ~/notes.txt.", "did": "wrote ~/notes.txt"})),
+                (Some("file"), _) => Some(json!({"held": "writing ~/notes.txt"})),
+                _ => None,
+            });
+            let (tell, told) = channel();
+            let brain = Brain::start(room, Voice::silent(), tell);
+            let n = brain.ask(turn("Read it and write it down.", &server)).unwrap();
+            held_and_done(&told, n);
+            let n = brain.ask(Turn { may_agree: true, ..turn("yes", &server) }).unwrap();
+            held_and_done(&told, n);
+            let wrote = asked.lock().unwrap().iter().find(|a| a["with"]["tool"] == "write_file" && a["with"]["agreed"] == true).cloned().expect("the file was written");
+            assert_eq!(wrote["with"]["outside"], given, "{wrote}");
         }
     }
 
@@ -6726,7 +6756,7 @@ pub(crate) mod turns {
     /// script gave, what a service said of a mail.
     #[test]
     fn what_an_agreed_call_read_is_not_in_the_log() {
-        let held = |name: &str| Held { call: spatiand_voice::chat::ToolCall { id: "1".into(), name: name.into(), arguments: "{}".into() }, what: "running a script".into(), kind: tools::HeldKind::Page, page: None };
+        let held = |name: &str| Held { call: spatiand_voice::chat::ToolCall { id: "1".into(), name: name.into(), arguments: "{}".into() }, what: "running a script".into(), kind: tools::HeldKind::Page, page: None, service: false };
         let done = |content: &str| tools::Done { content: content.into(), picture: None, did: None, held: None, theirs: false };
         for name in ["page_script", "page_command", "svc_mail_send"] {
             let said = agreed_said(&held(name), &done(r#"{"result":"session=made-up-cookie"}"#));

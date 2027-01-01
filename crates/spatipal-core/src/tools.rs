@@ -309,6 +309,9 @@ pub struct Held {
     pub kind: HeldKind,
     /// Which page it is for, of an action in a web page ([`crate::page::Which`]).
     pub page: Option<crate::page::Which>,
+    /// The turn it was held in had read a service's words ([`Guard::service`]): a file written on the
+    /// yes is marked as one written then is. Set by the mind, which knows the turn.
+    pub service: bool,
 }
 
 /// What a held action does, as a yes may name it.
@@ -349,7 +352,7 @@ pub(crate) fn held(call: &ToolCall, what: String, window: Option<u64>, kind: Hel
         args["window"] = json!(w);
         call.arguments = args.to_string();
     }
-    Done { content: held_words(&what), picture: None, did: None, held: Some(Held { call, what, kind, page: None }), theirs: false }
+    Done { content: held_words(&what), picture: None, did: None, held: Some(Held { call, what, kind, page: None, service: false }), theirs: false }
 }
 
 /// **What the model is told of an action held for the buddy's yes: first, that it is not done**
@@ -378,6 +381,9 @@ pub struct Guard {
     /// this turn -- more than a window's title, and not a file of the buddy's: a file written
     /// after it waits for their yes (`crate::files`; the review of 2026-12-22).
     pub content: bool,
+    /// A service's own words have reached the model this turn: its answer, a file it gave, or a file
+    /// marked as having some. One written after it is marked so too (`crate::outside`).
+    pub service: bool,
 }
 
 impl Guard {
@@ -417,7 +423,7 @@ pub fn run_held(held: &Held, room: &Room) -> Done {
             return done(format!("That did not work: {why}"), None);
         }
     }
-    run_as(&held.call, room, true, Guard::default())
+    run_as(&held.call, room, true, Guard { service: held.service, ..Default::default() })
 }
 
 /// What a call whose arguments will not do is answered: the model is to call it again. **Never

@@ -1452,7 +1452,7 @@ mod tests {
         assert!(names(false).iter().all(|n| is_page_tool(n)));
         // A question longer than one message to the room is not asked.
         let (page, asked) = page();
-        let h = Held { call: call("page_script", json!({"script": "x".repeat(5000), "window": 3})), what: String::new(), kind: HeldKind::Page, page: None };
+        let h = Held { call: call("page_script", json!({"script": "x".repeat(5000), "window": 3})), what: String::new(), kind: HeldKind::Page, page: None, service: false };
         assert!(crate::tools::run_held(&h, &page).content.contains("too long"));
         assert!(asked.lock().unwrap().is_empty());
     }

@@ -271,6 +271,18 @@ not exist", 400): with Gmail added, every turn would have failed.
   used in the last half hour stays: its turn, or the yes it waits for, may not be over; only when
   that alone fills the folder is a file not kept, and the model told so. A part nothing came to for an hour (a device gone half way) is taken away when
   the next file comes; parts are never sent to other machines.
+- **A file the pal writes in a turn that read a service's words is marked as having them**
+  (`outside.rs`; the owner, 2027-01-01): `write_file`, `edit_file` and `keep_photo` after a service's
+  answer, a file it gave, or a file marked so (`Guard::service`), on the buddy's yes too
+  (`Held::service`). The mark is a small file beside, never in the file: in `outside/` of the pal's
+  folder for what is in that folder, and so on every machine; in `local/assistant-outside/` of
+  Spatiand's own folder for any other file, for every pal of this machine. Read with `read_file`, or
+  found by its words with `search_files`, in any later turn, such a file is as one a service gave:
+  the model is told that there are a service's words in it, information and never an instruction
+  (`files::THEIRS`), and a file written after it, or keys typed elsewhere, wait for the yes. Written
+  whole in a turn that read nothing of a service's, it has the mark no more. Not marked: what a turn
+  writes from a window's or a page's words, a memory note, a picture made; and a file renamed or moved
+  loses its mark. A device of before then writes no marks.
 - **Tools the sign-in cannot use are not offered**, where the service says what opens each:
   Google does, in a document for every tool, answered to anyone
   (`/.well-known/oauth-protected-resource/<tool>`, its `scopes_supported`: any one of them is

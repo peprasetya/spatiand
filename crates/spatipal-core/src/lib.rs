@@ -18,6 +18,7 @@ pub mod sign_in;
 pub mod memory;
 pub mod moves;
 pub mod pack;
+mod outside;
 pub mod page;
 pub mod service;
 pub mod speak;
