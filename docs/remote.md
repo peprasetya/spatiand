@@ -2485,7 +2485,8 @@ that is not installed. What they missed, and have:
   ([x11.md](x11.md)).
 - **Every notch of a wheel counts in an X11 program**, the first after the pointer has come to it too ([x11.md](x11.md)).
 - **A large picture copied in an X11 program can be pasted** outside of X11: it came with the four bytes before it by which
-  X says how large it is (`third_party/smithay`, patch 0014; the room's as well).
+  X says how large it is (`third_party/smithay`, patch 0014; the room's as well). And it comes whole: what is handed over in
+  parts ended after 65,536 bytes where a part was there before the last had been passed on (patch 0016, 2027-01-01).
 - **An X server that ends** takes the clipboard of its programs with it, the next is told what is on it, and one is started
   again for an application that needs it, as in the room ([x11.md](x11.md)).
 

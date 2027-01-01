@@ -1,0 +1,23 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -2178,7 +2178,9 @@ where
+                             )?
+                             .reply_unchecked()?
+                         {
+-                            if prop.value_len == 0 {
++                            if prop.type_ == x11rb::NONE {
++                                // Spatiand: it was read with the one before. Only one that is there, with nothing in it, is the end.
++                            } else if prop.value_len == 0 {
+                                 debug!(?transfer, "Incr Transfer complete!");
+                                 if transfer.source_data.is_empty() {
+                                     if let Some(pos) =
+@@ -2588,7 +2590,8 @@ fn write_selection_callback(
+     match transfer.write_selection(fd) {
+         Ok(true) => {
+             if transfer.incr {
+-                conn.delete_property(transfer.window, atoms._WL_SELECTION)?;
++                // Spatiand: this part was taken away as it was read, which has the next one put in its place. Taken away here
++                // too, that was the next one, where it had come already: nobody had read it, and its place was found empty.
+                 Ok(IncomingAction::WaitForProperty)
+             } else {
+                 debug!(?transfer, "Non-Incr Transfer complete!");

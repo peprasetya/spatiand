@@ -583,8 +583,8 @@ mod tests {
     }
 
     /// An X11 application that has copied these bytes as a PNG and hands them over in parts, as X has it done with what is
-    /// large: it says how much there is, and puts each part where the one before it has been taken.
-    fn a_program_that_copied(number: u32, bytes: Vec<u8>) {
+    /// large: it says how much there is, and puts each part where the one before it has been taken, which takes it a while.
+    fn a_program_that_copied(number: u32, bytes: Vec<u8>, takes: Duration) {
         use smithay::reexports::x11rb::connection::Connection as _;
         use smithay::reexports::x11rb::protocol::xproto::*;
         use smithay::reexports::x11rb::protocol::Event;
@@ -599,7 +599,7 @@ mod tests {
         x.set_selection_owner(window, clipboard, CURRENT_TIME).unwrap();
         x.flush().unwrap();
         std::thread::spawn(move || {
-            let mut parts = bytes.chunks(65536);
+            let mut parts = [].chunks(65536);
             while let Ok(event) = x.wait_for_event() {
                 match event {
                     Event::SelectionRequest(asked) => {
@@ -609,6 +609,7 @@ mod tests {
                             let hears = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
                             x.change_window_attributes(asked.requestor, &hears).unwrap();
                             x.change_property32(PropMode::REPLACE, asked.requestor, asked.property, in_parts, &[bytes.len() as u32]).unwrap();
+                            parts = bytes.chunks(65536);
                         }
                         let (response_type, time) = (SELECTION_NOTIFY_EVENT, asked.time);
                         let SelectionRequestEvent { requestor, selection, target, property, .. } = asked;
@@ -617,6 +618,7 @@ mod tests {
                     }
                     Event::PropertyNotify(taken) if taken.state == Property::DELETE => {
                         // Nothing, at the end, says that it is the end.
+                        std::thread::sleep(takes);
                         x.change_property8(PropMode::REPLACE, taken.window, taken.atom, png, parts.next().unwrap_or_default()).unwrap();
                     }
                     _ => {}
@@ -639,23 +641,27 @@ mod tests {
         let (out, mut said) = tokio::sync::mpsc::unbounded_channel();
         played.host.out = Some(out.clone());
         let picture: Vec<u8> = (0..300_000u32).map(|n| (n / 7) as u8).collect();
-        a_program_that_copied(played.host.x_server.as_ref().expect("a server").number, picture.clone());
+        a_program_that_copied(played.host.x_server.as_ref().expect("a server").number, picture.clone(), Duration::from_millis(5));
         let offered = |host: &Host| smithay::wayland::selection::data_device::current_data_device_selection_userdata(&host.seat).is_some();
         played.until("it is copied", offered);
-        let Host { clipboard, seat, xwm, loop_handle, .. } = &mut played.host;
-        clipboard.session_wants("image/png".into(), None, seat, xwm.as_mut(), loop_handle, &out);
-        let mut pasted = None;
-        played.until("it is pasted", |_| {
-            while let Ok(message) = said.try_recv() {
-                if let crate::net::ToSession::Control(spatiand_stream::HostMessage::Clipboard(spatiand_stream::control::Clipboard::Data { bytes, .. })) = message {
-                    pasted = Some(bytes);
+        // And by a host that has more to do: the next part is there before the last has been passed on, and was thrown away with it.
+        for turn in [0, 20] {
+            let Host { clipboard, seat, xwm, loop_handle, .. } = &mut played.host;
+            clipboard.session_wants("image/png".into(), None, seat, xwm.as_mut(), loop_handle, &out);
+            let mut pasted = None;
+            played.until("it is pasted", |_| {
+                std::thread::sleep(Duration::from_millis(turn));
+                while let Ok(message) = said.try_recv() {
+                    if let crate::net::ToSession::Control(spatiand_stream::HostMessage::Clipboard(spatiand_stream::control::Clipboard::Data { bytes, .. })) = message {
+                        pasted = Some(bytes);
+                    }
                 }
-            }
-            pasted.is_some()
-        });
-        let pasted = pasted.unwrap();
-        assert_eq!((pasted.len(), &pasted[..8]), (picture.len(), &picture[..8]));
-        assert!(pasted == picture);
+                pasted.is_some()
+            });
+            let pasted = pasted.unwrap();
+            assert_eq!((pasted.len(), &pasted[..8]), (picture.len(), &picture[..8]), "with {turn} ms more in each turn");
+            assert!(pasted == picture);
+        }
     }
 
     /// **An X server that ends takes its windows out of the room**, and the next application finds another, which has the
