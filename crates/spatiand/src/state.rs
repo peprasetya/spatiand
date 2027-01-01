@@ -3826,6 +3826,34 @@ pub(crate) mod away_tests {
         assert!(room.state.layout.is_focused(&window1));
     }
 
+    /// What still has hold of a window as it closes -- a pull at its edge, a row of a list, a press
+    /// -- may put it somewhere or give it the keyboard once more. It was given a new number and a
+    /// place by that, which nothing ever took away: a place with no window in it, in use.
+    #[test]
+    fn a_window_that_has_gone_is_given_no_place_and_no_keyboard() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_first, _xdg1, _top1, window1) = shown_window(&mut room, &mut client, 6);
+        let (_second, xdg2, top2, window2) = shown_window(&mut room, &mut client, 6);
+        room.state.focus_window(&window2);
+        let held = room.state.layout.get(&window2).expect("its place");
+        top2.destroy();
+        xdg2.destroy();
+        turn(&mut room, &mut client);
+        assert_eq!(room.state.layout.len(), 1);
+        let put = room.state.layout.times_put();
+        room.state.layout.set(&window2, held);
+        assert_eq!(room.state.layout.len(), 1, "a place for a window that has gone");
+        assert_eq!(room.state.layout.times_put(), put, "and nothing was put anywhere");
+        room.state.layout.focus(&window2);
+        assert_eq!(room.state.layout.id_of(&window2), None, "a number for a window that has gone");
+        assert!(room.state.layout.is_focused(&window1), "the one that is left is still the one in use");
+        // One that is there is put where it is put, as ever.
+        room.state.layout.set(&window1, crate::window::Placement { yaw: 1.0, ..held });
+        assert_eq!(room.state.layout.get(&window1).map(|p| p.yaw), Some(1.0));
+        assert_ne!(room.state.layout.times_put(), put);
+    }
+
     /// SpatiMesh's page in a place whose window closes is asked to close, and may stay: it has
     /// something to ask first. It was listed from then, and called it had the keyboard, unseen.
     #[test]

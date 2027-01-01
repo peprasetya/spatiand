@@ -547,9 +547,12 @@ impl WindowLayout {
     /// Put a window where the buddy moved it, or made it, by hand -- or where the room brought it
     /// at his asking. It is left there: what a window that goes had moved back is not given back
     /// to it.
+    ///
+    /// One that has gone is put nowhere: what still held it as it closed gave it a number anew and
+    /// a place with no window in it, for good. A window gets its number from [`Self::place`] alone.
     pub fn set(&mut self, window: &Window, placement: Placement) {
-        self.put = self.put.wrapping_add(1);
-        if let Some(id) = self.id_for(window) {
+        if let Some(id) = self.id_of(window) {
+            self.put = self.put.wrapping_add(1);
             self.set_as(id, placement);
         }
     }
@@ -771,8 +774,9 @@ impl WindowLayout {
         Self::key(window).and_then(|k| self.ids.get(&k).copied()) == self.focused
     }
 
+    /// The window in use. Not one that has gone, as for [`Self::set`]: nobody had the keyboard then.
     pub fn focus(&mut self, window: &Window) {
-        if let Some(id) = self.id_for(window) {
+        if let Some(id) = self.id_of(window) {
             self.focused = Some(id);
         }
     }
