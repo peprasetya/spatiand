@@ -23,6 +23,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use spatiand_stream::video::{Arrival, Packet, Reassembler};
+use spatiand_stream::clipboard::InPieces;
 use spatiand_stream::{link, ClientMessage, Codec, Fingerprint, HostMessage, Identity, WindowId};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
@@ -178,27 +179,32 @@ async fn run_session(
         .map_err(|_| format!("{address} did not answer"))?
         .map_err(|e| format!("{address} would not connect: {e}"))?;
 
-    link::say(
-        &connection,
-        &ClientMessage::Hello {
-            version: spatiand_stream::VERSION,
-            // Both, best first: the Mac decodes either in hardware.
-            codecs: vec![Codec::H265, Codec::H264],
-            max_size: (3840, 2160),
-            refresh_mhz: 60_000,
-            session: String::new(),
-        },
-    )
-    .await?;
+    // Everything goes out in the order it is said (`link::talk`): a stream for each message, as it was until 2027-01-01, had
+    // a key's release come before its press at times, and no host reads more than 64 KiB of one.
+    let (out, outbox) = unbounded_channel();
+    tokio::spawn(link::talk(connection.clone(), outbox));
+    let _ = out.send(ClientMessage::Hello {
+        version: spatiand_stream::VERSION,
+        // Both, best first: the Mac decodes either in hardware.
+        codecs: vec![Codec::H265, Codec::H264],
+        max_size: (3840, 2160),
+        refresh_mhz: 60_000,
+        session: String::new(),
+    });
     settings::link_is_with(settings::TO_A_HOST, host);
     callbacks.core("connected", json!(address));
 
-    // Whatever the app says goes out in the order it was said.
-    let sender = connection.clone();
+    // What is pasted goes in pieces, either way, to an end that reads them; the app gives and takes it whole.
+    let pastes = Arc::new(Mutex::new(InPieces::default()));
+    let (say, says) = (out.clone(), pastes.clone());
     tokio::spawn(async move {
         while let Some(message) = outgoing.recv().await {
             let detach = matches!(message, ClientMessage::Detach);
-            if link::say(&sender, &message).await.is_err() || detach {
+            let said = match message {
+                ClientMessage::Clipboard(what) => says.lock().unwrap().says(what).into_iter().map(ClientMessage::Clipboard).collect(),
+                message => vec![message],
+            };
+            if said.into_iter().any(|message| say.send(message).is_err()) || detach {
                 break;
             }
         }
@@ -215,7 +221,14 @@ async fn run_session(
     loop {
         tokio::select! {
             heard = &mut control => {
-                let Some((message, rest)) = heard else { return Ok(why(&connection, "the host closed the session")) };
+                let Some((mut message, rest)) = heard else { return Ok(why(&connection, "the host closed the session")) };
+                if let HostMessage::Clipboard(what) = message {
+                    let Some(what) = pastes.lock().unwrap().hears(what) else {
+                        control = Box::pin(link::hear(rest));
+                        continue;
+                    };
+                    message = HostMessage::Clipboard(what);
+                }
                 if let HostMessage::Stream { window, codec, .. } = &message {
                     codecs.insert(window.0 as u16, *codec);
                 }
@@ -247,9 +260,7 @@ async fn run_session(
                         );
                     }
                     Arrival::Lost(_) => {
-                        let _ = link::say(&connection, &ClientMessage::WantKeyframe {
-                            window: WindowId(window as u32),
-                        }).await;
+                        let _ = out.send(ClientMessage::WantKeyframe { window: WindowId(window as u32) });
                     }
                     Arrival::Partial | Arrival::Stale => {}
                 }

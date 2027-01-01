@@ -3,8 +3,9 @@
 //! Framing lives here rather than in either program, because both ends have to agree on it
 //! byte for byte and a second copy is how they stop agreeing.
 //!
-//! * The session says one [`ClientMessage`] per unidirectional stream. A malformed message can
-//!   never desynchronise the next one, and QUIC streams cost nothing to open.
+//! * The session says everything on one unidirectional stream too ([`talk`]), but for what is pasted,
+//!   which has one beside it. (Pairing, and a session from long ago: one [`ClientMessage`] per
+//!   stream, [`say`]. Between streams there is no order: a key's release came before its press.)
 //! * The host says everything on one unidirectional stream it opens first, each message
 //!   prefixed with its length as a little-endian `u32`, because ordering between them matters:
 //!   a window's `Stream` must not overtake its `Opened`.
@@ -12,8 +13,11 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+use crate::control::Clipboard;
 use crate::transport::{client_first_contact, peer_fingerprint, Fingerprint, Identity};
-use crate::{ClientMessage, HostMessage};
+use crate::{ClientMessage, HostMessage, CONTROL_MAGIC};
 
 /// Where a host listens unless told otherwise.
 ///
@@ -100,7 +104,60 @@ impl std::fmt::Debug for Held {
     }
 }
 
-/// Say one thing to the host.
+/// **Everything a device says to its host, in the order it was said**, until `outbox` has ended: the one writer of every device.
+///
+/// On one stream, as QUIC keeps no order between two: a key's press and its release are two messages, and where the release came
+/// first the key stayed down for ever. **But what is pasted goes on a stream beside it** ([`Clipboard::Piece`], which says itself
+/// what it belongs to), and only as what is typed and clicked leaves room. On the one stream a picture of 15 MB went before the
+/// release of the V that had pasted it: the program there repeated the V meanwhile, and asked for the picture again each time
+/// (2027-01-01). A host reads every stream it is sent, those from before this as well. An answer that is whole, to a host that
+/// reads no pieces, keeps its place: nothing else says which question it answers.
+pub async fn talk(connection: quinn::Connection, mut outbox: UnboundedReceiver<ClientMessage>) {
+    let (aside, mut pieces) = unbounded_channel();
+    let pasting = tokio::spawn({
+        let connection = connection.clone();
+        async move {
+            let Some(mut piece) = pieces.recv().await else { return };
+            let Some(mut stream) = opened(&connection, -1).await else { return };
+            while write(&mut stream, &piece).await {
+                let Some(next) = pieces.recv().await else { return };
+                piece = next;
+            }
+        }
+    });
+    let Some(mut stream) = opened(&connection, 0).await else { return };
+    while let Some(message) = outbox.recv().await {
+        if matches!(message, ClientMessage::Clipboard(Clipboard::Piece { .. })) {
+            let _ = aside.send(message);
+        } else if !write(&mut stream, &message).await {
+            break;
+        }
+    }
+    let _ = stream.finish();
+    // A paste that is not through goes with the session: nothing waits for it.
+    pasting.abort();
+}
+
+async fn opened(connection: &quinn::Connection, priority: i32) -> Option<quinn::SendStream> {
+    let mut stream = match connection.open_uni().await {
+        Ok(stream) => stream,
+        Err(e) => {
+            log::warn!("no stream to the host ({e}): nothing can be said on it");
+            return None;
+        }
+    };
+    let _ = stream.set_priority(priority);
+    stream.write_all(&CONTROL_MAGIC).await.ok()?;
+    Some(stream)
+}
+
+/// False once the stream takes no more.
+async fn write(stream: &mut quinn::SendStream, message: &ClientMessage) -> bool {
+    let Ok(bytes) = crate::to_bytes(message) else { return true };
+    stream.write_all(&(bytes.len() as u32).to_le_bytes()).await.is_ok() && stream.write_all(&bytes).await.is_ok()
+}
+
+/// Say one thing to the host, on a stream of its own: what needs no place among others.
 pub async fn say(connection: &quinn::Connection, message: &ClientMessage) -> Result<(), String> {
     let bytes = crate::to_bytes(message).map_err(|e| format!("could not encode: {e}"))?;
     let mut stream = connection
@@ -470,6 +527,68 @@ mod tests {
             let error = pair(&session, &address.to_string(), "482913", |_| {}).await.unwrap_err();
             assert!(error.contains("too many"), "{error}");
         });
+    }
+
+    /// **What is typed does not wait behind what is pasted** ([`talk`]): the release of the key that pasted a picture is heard
+    /// while none of the picture is read yet, and all of it comes, in its order.
+    #[test]
+    fn a_key_is_let_go_of_beside_a_paste_and_not_after_it() {
+        let session = Identity::new().unwrap();
+        let (host, picture) = (Identity::new().unwrap(), (0..3_000_000u32).map(|n| (n % 251) as u8).collect::<Vec<u8>>());
+        runtime().block_on(async {
+            let endpoint = server("127.0.0.1:0".parse().unwrap(), &host, Trust::Anyone).unwrap();
+            let device = crate::transport::client(&session, host.fingerprint()).unwrap();
+            let connecting = device.connect(endpoint.local_addr().unwrap(), "spatiand").unwrap();
+            let (connection, heard) = tokio::join!(connecting, async { endpoint.accept().await.unwrap().await.unwrap() });
+            let (say, said) = unbounded_channel();
+            let talking = tokio::spawn(talk(connection.unwrap(), said));
+            let key = |pressed| ClientMessage::Input { window: crate::WindowId(1), input: crate::Input::Key { code: 47, pressed } };
+            say.send(key(true)).unwrap();
+            for piece in crate::clipboard::answer("image/png".into(), Some(7), picture.clone()) {
+                say.send(ClientMessage::Clipboard(piece)).unwrap();
+            }
+            say.send(key(false)).unwrap();
+
+            let mut keys = said_on(heard.accept_uni().await.unwrap()).await;
+            for pressed in [true, false] {
+                let heard = tokio::time::timeout(Duration::from_secs(10), next(&mut keys)).await;
+                assert_eq!(heard.expect("behind the picture"), Some(key(pressed)));
+            }
+            let mut pasted = said_on(heard.accept_uni().await.unwrap()).await;
+            let mut came = Vec::new();
+            loop {
+                let Some(ClientMessage::Clipboard(Clipboard::Piece { pieces: 7, bytes, more })) = next(&mut pasted).await else { panic!("no piece") };
+                came.extend(bytes);
+                if !more {
+                    break;
+                }
+            }
+            assert!(came == picture);
+            // It ends with what it is told to say, whatever of a paste is left.
+            for piece in crate::clipboard::answer("image/png".into(), Some(8), picture.clone()) {
+                say.send(ClientMessage::Clipboard(piece)).unwrap();
+            }
+            say.send(ClientMessage::Detach).unwrap();
+            drop(say);
+            assert_eq!(next(&mut keys).await, Some(ClientMessage::Detach));
+            assert_eq!(next(&mut keys).await, None);
+            tokio::time::timeout(Duration::from_secs(10), talking).await.expect("waits for the paste").unwrap();
+        });
+    }
+
+    async fn said_on(mut stream: quinn::RecvStream) -> quinn::RecvStream {
+        let mut magic = [0; 4];
+        stream.read_exact(&mut magic).await.unwrap();
+        assert_eq!(magic, CONTROL_MAGIC);
+        stream
+    }
+
+    async fn next(stream: &mut quinn::RecvStream) -> Option<ClientMessage> {
+        let mut length = [0; 4];
+        stream.read_exact(&mut length).await.ok()?;
+        let mut bytes = vec![0; u32::from_le_bytes(length) as usize];
+        stream.read_exact(&mut bytes).await.ok()?;
+        crate::from_bytes(&bytes).ok()
     }
 
     #[test]

@@ -27,7 +27,7 @@ use spatiand_stream::transport::{Arrivals, Trust, CLOSE_TAKEN_OVER};
 use spatiand_stream::unsent::{Bounds, Shown, Unsent, Word};
 use spatiand_stream::video::{split, Packet, FLAG_KEYFRAME, FLAG_LAST};
 use spatiand_stream::pairing::{Verdict, Window};
-use spatiand_stream::control::Clipboard;
+use spatiand_stream::clipboard::InPieces;
 use spatiand_stream::{ClientMessage, Fingerprint, Gate, HostMessage, Identity};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -798,17 +798,17 @@ struct Hears {
     callbacks: Callbacks,
     links: Links,
     serial: u64,
-    /// What it pastes and is to be told in pieces, by its form and its number: none until it asks for something so. The app
-    /// answers whole.
-    pastes: Arc<Mutex<Option<Vec<(String, u32)>>>>,
+    /// What is pasted goes in pieces, either way, to an end that reads them; the app gives and takes it whole.
+    pastes: Arc<Mutex<InPieces>>,
 }
 
 impl Hears {
     /// One message: the app's to read, but for those of links, which are taken in here. Of them the
     /// app is told only of a link that it is to open.
     fn message(&self, message: &ClientMessage) {
-        if let ClientMessage::Clipboard(Clipboard::Want { mime_type, pieces: Some(number) }) = message {
-            self.pastes.lock().unwrap().get_or_insert_default().push((mime_type.clone(), *number));
+        if let ClientMessage::Clipboard(what) = message {
+            let heard = self.pastes.lock().unwrap().hears(what.clone());
+            return heard.into_iter().for_each(|what| self.callbacks.say(&to_app_json(&ClientMessage::Clipboard(what))));
         }
         match self.links.said(self.serial, message) {
             Said::Other => self.callbacks.say(&to_app_json(message)),
@@ -818,16 +818,12 @@ impl Hears {
     }
 
     /// What the app says, as the session is to be told it: what is pasted there in pieces, if it reads them, as from a Linux
-    /// host ([`spatiand_stream::clipboard::answer`]).
+    /// host; and what is pasted here asked for so, or the device's keys wait behind it.
     fn told(&self, message: HostMessage) -> Vec<HostMessage> {
-        let (mime_type, bytes, mut pastes) = match (message, self.pastes.lock().unwrap()) {
-            (HostMessage::Clipboard(Clipboard::Data { mime_type, bytes }), pastes) if pastes.is_some() => (mime_type, bytes, pastes),
-            (message, _) => return vec![message],
-        };
-        // (Each paste is answered by the app; two of one form at once are, by the first of its answers.)
-        let of_it = pastes.iter_mut().flat_map(|pastes| pastes.extract_if(.., |(form, _)| form.eq_ignore_ascii_case(&mime_type)));
-        let answer = |(form, number)| spatiand_stream::clipboard::answer(form, Some(number), bytes.clone());
-        of_it.flat_map(answer).map(HostMessage::Clipboard).collect()
+        match message {
+            HostMessage::Clipboard(what) => self.pastes.lock().unwrap().says(what).into_iter().map(HostMessage::Clipboard).collect(),
+            message => vec![message],
+        }
     }
 }
 
@@ -1208,6 +1204,7 @@ pub extern "C" fn sp_host_trust(core: *mut HostCore, fingerprint: *const c_char)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spatiand_stream::control::Clipboard;
 
     extern "C" fn said_to_nobody(_: *mut c_void, _: *const c_char) {}
 
@@ -1528,6 +1525,27 @@ mod tests {
             assert!(whole == picture);
         }
         assert!(rig.hear(stream).unwrap().0 == welcome());
+    }
+
+    /// **What a Mac pastes of a device's is asked for in pieces, and its app is given it whole**: asked for whole, it went before
+    /// the device's keys, and a key was down here until it had come.
+    #[test]
+    fn what_a_mac_pastes_of_a_devices_comes_in_pieces() {
+        let rig = Rig::start();
+        let (_endpoint, device) = rig.paired_session();
+        let picture: Vec<u8> = (0..150_000u32).map(|n| (n % 251) as u8).collect();
+        let want = HostMessage::Clipboard(Clipboard::Want { mime_type: "image/png".into(), pieces: None });
+        rig.out.send(ToSession::Control(want)).unwrap();
+        let said = rig.hear(rig.control(&device).unwrap()).unwrap().0;
+        let HostMessage::Clipboard(Clipboard::Want { pieces: Some(number), .. }) = said else { panic!("{said:?}") };
+        let (say, said) = unbounded_channel();
+        rig.runtime.spawn(spatiand_stream::link::talk(device.clone(), said));
+        for piece in spatiand_stream::clipboard::answer("image/png".into(), Some(number), picture.clone()) {
+            say.send(ClientMessage::Clipboard(piece)).unwrap();
+        }
+        assert!(rig.told_of("\"Data\"", 1));
+        assert_eq!(rig.count("\"Piece\""), 0);
+        assert_eq!(rig.count(&base64::engine::general_purpose::STANDARD.encode(&picture)), 1);
     }
 
     /// What a Mac that is stopped says last, after what it said before, and what it waits for: as

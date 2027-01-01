@@ -8,8 +8,8 @@
 //! What it reads, a line each:
 //!
 //! ```text
-//! {"Launch":{"app":"editor"}}       any `ClientMessage`, as JSON: said to the host, on the one stream that
-//!                                   a session says everything on, in this order
+//! {"Launch":{"app":"editor"}}       any `ClientMessage`, as JSON: said to the host as every device says
+//!                                   it (`link::talk`), in this order
 //! shot 3 /tmp/three.hevc            window 3's pictures from its newest key frame on, into that file: its
 //!                                   last is the window as this session has it. Answered with `shot 3 <pictures>`
 //! give /tmp/file image/png 7 8000000
@@ -25,7 +25,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use spatiand_stream::link::hear;
+use spatiand_stream::control::Clipboard;
+use spatiand_stream::link::{hear, talk};
 use spatiand_stream::video::{Arrival, Packet, Reassembler};
 use spatiand_stream::{ClientMessage, Codec, Fingerprint, HostMessage, Identity, WindowId};
 
@@ -43,8 +44,8 @@ async fn main() {
     let connection = endpoint.connect(address, "spatiand").expect("an attempt").await.expect("the host to accept this session");
     println!("connected");
 
-    let mut says = connection.open_uni().await.expect("a stream");
-    says.write_all(&spatiand_stream::CONTROL_MAGIC).await.expect("the host listens");
+    let (says, said) = tokio::sync::mpsc::unbounded_channel();
+    let writer = tokio::spawn(talk(connection.clone(), said));
     let hello = ClientMessage::Hello {
         version: spatiand_stream::VERSION,
         codecs: vec![Codec::H265, Codec::Av1, Codec::H264],
@@ -52,7 +53,7 @@ async fn main() {
         refresh_mhz: 72_000,
         session: "driven".into(),
     };
-    say(&mut says, &hello).await;
+    let _ = says.send(hello);
 
     let (read, mut lines) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || std::io::stdin().lines().map_while(Result::ok).all(|line| read.send(line).is_ok()));
@@ -70,20 +71,22 @@ async fn main() {
                     println!("shot {window} {pictures}");
                 } else if let Some([file, mime_type, pieces, rate]) = line.strip_prefix("give ").map(|rest| rest.split(' ').collect::<Vec<_>>()).as_deref() {
                     let (bytes, rate) = (std::fs::read(file).expect("reads"), rate.parse().unwrap_or(0.0));
-                    let began = tokio::time::Instant::now();
-                    let mut said = 0;
-                    for piece in spatiand_stream::clipboard::answer(mime_type.to_string(), pieces.parse().ok(), bytes) {
-                        for some in written(&ClientMessage::Clipboard(piece)).chunks(16 << 10) {
-                            let _ = says.write_all(some).await;
-                            said += some.len();
-                            if rate > 0.0 {
-                                tokio::time::sleep_until(began + Duration::from_secs_f64(said as f64 / rate)).await;
+                    let (says, began, mut due) = (says.clone(), tokio::time::Instant::now(), 0);
+                    let answer = spatiand_stream::clipboard::answer(mime_type.to_string(), pieces.parse().ok(), bytes);
+                    tokio::spawn(async move {
+                        for piece in answer {
+                            if let Clipboard::Piece { bytes, .. } | Clipboard::Data { bytes, .. } = &piece {
+                                due += bytes.len();
                             }
+                            if rate > 0.0 {
+                                tokio::time::sleep_until(began + Duration::from_secs_f64(due as f64 / rate)).await;
+                            }
+                            let _ = says.send(ClientMessage::Clipboard(piece));
                         }
-                    }
+                    });
                 } else {
                     match serde_json::from_str::<ClientMessage>(&line) {
-                        Ok(message) => say(&mut says, &message).await,
+                        Ok(message) => _ = says.send(message),
                         Err(e) => println!("not understood: {e}"),
                     }
                 }
@@ -115,25 +118,17 @@ async fn main() {
                         *pictures += 1;
                         println!("picture {window} {} {}", frame.bytes.len(), if frame.keyframe { "key" } else { "-" });
                     }
-                    Arrival::Lost(_) => say(&mut says, &ClientMessage::WantKeyframe { window: WindowId(window.into()) }).await,
+                    Arrival::Lost(_) => _ = says.send(ClientMessage::WantKeyframe { window: WindowId(window.into()) }),
                     Arrival::Partial | Arrival::Stale => {}
                 }
             }
         }
     }
-    say(&mut says, &ClientMessage::Detach).await;
-    let _ = says.finish();
-    let _ = tokio::time::timeout(Duration::from_millis(500), says.stopped()).await;
+    let _ = says.send(ClientMessage::Detach);
+    drop(says);
+    let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+    // (What was written last is on its way yet.)
+    let _ = tokio::time::timeout(Duration::from_millis(500), connection.closed()).await;
     connection.close(0u32.into(), b"done");
     endpoint.wait_idle().await;
-}
-
-/// A message as it goes on the stream: how long it is, and itself.
-fn written(message: &ClientMessage) -> Vec<u8> {
-    let bytes = spatiand_stream::to_bytes(message).expect("encodes");
-    [&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat()
-}
-
-async fn say(stream: &mut quinn::SendStream, message: &ClientMessage) {
-    let _ = stream.write_all(&written(message)).await;
 }

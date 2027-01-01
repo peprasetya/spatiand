@@ -1232,6 +1232,15 @@ Now there is **one stream, and everything the session says goes down it in order
 control stream the host has always had coming the other way. `say` no longer waits for the
 network, which also takes the write off the frame loop.
 
+Since 2027-01-01 that task is one for every device, `spatiand_stream::link::talk`: a Mac that shows a
+host's windows on its desktop still had a stream for each message, and a paste of more than 64 KiB from
+it was never read. **And what is pasted has a stream beside it**, which goes only as the other leaves room.
+On the one stream a picture went before the release of the V that had pasted it, seconds of it on a slow
+link: an X11 program repeated the V meanwhile and asked for the picture again each time. A piece says which
+question it answers (`Clipboard::Piece`), so it needs no place among the keys; a whole answer
+(`Clipboard::Data`, to a host from before the pieces) does not, and keeps it. Hosts read every stream they
+are sent, so one from before this is helped as well. A Mac asks for what it pastes in pieces now too.
+
 Two belts to go with the braces, because an input path that can leave something held down
 should not depend on a single mechanism:
 

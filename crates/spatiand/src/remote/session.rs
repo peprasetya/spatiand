@@ -441,9 +441,9 @@ async fn serve(
     // for yet, in the order they came.
     let mut ways = super::links::Ways::new(connection.clone());
     let mut asked: std::collections::VecDeque<(super::LinkToOpen, String, Vec<u16>)> = Default::default();
-    // One ordered stream for everything this end says; see `talk`.
+    // Everything this end says, in order; see `talk`.
     let (out, outbox) = tokio::sync::mpsc::unbounded_channel::<ClientMessage>();
-    let writer = tokio::spawn(talk(connection.clone(), outbox));
+    let writer = tokio::spawn(spatiand_stream::link::talk(connection.clone(), outbox));
     let mut said = Instant::now();
     // What the link had carried by the last report, so each one can say what happened since
     // rather than since the session began. See the cadence line below.
@@ -1306,47 +1306,9 @@ async fn connect(
     Ok((endpoint, connection))
 }
 
-/// One message, one stream.
-/// Queue something for the host. Never blocks; order is kept by the writer below.
+/// Queue something for the host. Never blocks; order is kept by its writer (`spatiand_stream::link::talk`).
 fn say(out: &tokio::sync::mpsc::UnboundedSender<ClientMessage>, message: ClientMessage) {
     let _ = out.send(message);
-}
-
-/// Write everything the session says down **one** stream, in the order it was said.
-///
-/// It used to be a stream per message, which QUIC delivers reliably and, between streams, in
-/// whatever order it likes. A key's press and its release are two messages: under load the
-/// release could arrive first, and the key then stayed down for ever — repeating, because
-/// XWayland repeats a key it has not been told about — while a single click became a drag
-/// that never ended. One ordered stream is the whole fix, and it is also fewer streams.
-async fn talk(
-    connection: quinn::Connection,
-    mut outbox: tokio::sync::mpsc::UnboundedReceiver<ClientMessage>,
-) {
-    let mut stream = match connection.open_uni().await {
-        Ok(stream) => stream,
-        Err(e) => {
-            log::warn!("remote: no control stream ({e}); nothing can be said to this host");
-            return;
-        }
-    };
-    if stream
-        .write_all(&spatiand_stream::CONTROL_MAGIC)
-        .await
-        .is_err()
-    {
-        return;
-    }
-    while let Some(message) = outbox.recv().await {
-        let Ok(bytes) = spatiand_stream::to_bytes(&message) else {
-            continue;
-        };
-        let length = (bytes.len() as u32).to_le_bytes();
-        if stream.write_all(&length).await.is_err() || stream.write_all(&bytes).await.is_err() {
-            return;
-        }
-    }
-    let _ = stream.finish();
 }
 
 /// A key as the host's applications expect it.

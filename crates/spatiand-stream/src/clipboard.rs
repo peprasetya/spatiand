@@ -239,6 +239,55 @@ pub fn answer(mime_type: String, pieces: Option<u32>, bytes: Vec<u8>) -> Vec<Cli
     bytes.chunks(PIECE).enumerate().map(|(n, bytes)| Clipboard::Piece { pieces, bytes: bytes.to_vec(), more: n < end }).collect()
 }
 
+/// **The pieces of a paste, for an app that knows of none**, at one end of one link: the Mac's, which asks with a [`Clipboard::Want`]
+/// without a number, and gives and takes an answer whole.
+#[derive(Debug, Default)]
+pub struct InPieces {
+    /// What the other end pastes and reads in pieces, by its form and its number: none until it asks for something so.
+    pastes: Option<Vec<(String, u32)>>,
+    asked: u32,
+    /// What the app has asked for, by its number and its form, and what has come of it.
+    waits: Vec<(u32, String, Vec<u8>)>,
+}
+
+impl InPieces {
+    /// What the app says, as the other end is to be told it.
+    ///
+    /// **Of one form its newest question alone is answered**: an answer that is whole does not say to which it is, and what was
+    /// asked for before is of a copy before this one.
+    pub fn says(&mut self, mut what: Clipboard) -> Vec<Clipboard> {
+        if let Clipboard::Want { mime_type, pieces: pieces @ None } = &mut what {
+            self.asked = self.asked.wrapping_add(1);
+            *pieces = Some(self.asked);
+            self.waits.retain(|(_, form, _)| !form.eq_ignore_ascii_case(mime_type));
+            self.waits.push((self.asked, mime_type.clone(), Vec::new()));
+        }
+        let (Clipboard::Data { mime_type, bytes }, Some(pastes)) = (&what, &mut self.pastes) else { return vec![what] };
+        // (Each paste is answered by the app; two of one form at once are, by the first of its answers.)
+        let of_it = pastes.extract_if(.., |(form, _)| form.eq_ignore_ascii_case(mime_type));
+        of_it.flat_map(|(form, number)| answer(form, Some(number), bytes.clone())).collect()
+    }
+
+    /// What the other end says, as the app is to hear it; nothing of a piece that is not the last.
+    pub fn hears(&mut self, what: Clipboard) -> Option<Clipboard> {
+        match what {
+            Clipboard::Want { ref mime_type, pieces: Some(number) } => self.pastes.get_or_insert_default().push((mime_type.clone(), number)),
+            Clipboard::Piece { pieces, bytes, more } => {
+                let at = self.waits.iter().position(|(number, ..)| *number == pieces)?;
+                let had = &mut self.waits[at].2;
+                had.extend(bytes);
+                if more && had.len() <= LARGEST {
+                    return None;
+                }
+                let (_, mime_type, bytes) = self.waits.remove(at);
+                return (bytes.len() <= LARGEST).then_some(Clipboard::Data { mime_type, bytes });
+            }
+            _ => {}
+        }
+        Some(what)
+    }
+}
+
 /// Everything a source writes into a pipe, up to `cap`.
 ///
 /// Reading is the caller's thread's business and never the compositor's: the far end of this
@@ -326,6 +375,32 @@ mod tests {
 
     fn strings(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// **An app that gives and takes an answer whole gives and takes it in pieces on the way**, from its end to another like it;
+    /// and with an end from before the pieces it is as it was.
+    #[test]
+    fn an_app_that_knows_of_no_pieces_pastes_in_pieces() {
+        let (mut asks, mut gives) = (InPieces::default(), InPieces::default());
+        let want = || Clipboard::Want { mime_type: "image/png".into(), pieces: None };
+        let data = |byte| Clipboard::Data { mime_type: "image/png".into(), bytes: vec![byte; 3 * PIECE / 2] };
+        let on_the_way = |from: &mut InPieces, to: &mut InPieces, what| from.says(what).into_iter().filter_map(|said| to.hears(said)).collect::<Vec<_>>();
+        assert!(matches!(&on_the_way(&mut asks, &mut gives, want())[..], [Clipboard::Want { pieces: Some(1), .. }]));
+        let mut said = gives.says(data(1)).into_iter();
+        assert_eq!(asks.hears(said.next().unwrap()), None);
+        // Something else is copied there and asked for while the first is on its way: what is left of that is no answer to this.
+        assert!(matches!(&on_the_way(&mut asks, &mut gives, want())[..], [Clipboard::Want { pieces: Some(2), .. }]));
+        assert_eq!(asks.hears(said.next().unwrap()), None);
+        assert_eq!(said.next(), None);
+        assert_eq!(on_the_way(&mut gives, &mut asks, data(2)), [data(2)]);
+        // What answers nothing that was asked is said to nobody.
+        assert_eq!(asks.hears(Clipboard::Piece { pieces: 2, bytes: vec![3], more: false }), None);
+        // One from before: it passes the number over, and its own question has none.
+        let mut older = InPieces::default();
+        assert_eq!(older.hears(want()), Some(want()));
+        assert_eq!(older.says(data(4)), [data(4)]);
+        asks.says(want());
+        assert_eq!(asks.hears(data(4)), Some(data(4)));
     }
 
     #[test]
