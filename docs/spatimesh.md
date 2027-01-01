@@ -49,6 +49,19 @@ software everywhere (no platform decoder takes MPEG-2 in Chromium); deepmagpie's
 entry), so there all is FFmpeg in software. On the Deck the new build played the same set headless (scratch home,
 profile and shared folder), where headless runs without the GPU, so its VA-API was not exercised.
 
+**Dolby Atmos, DTS:X and TrueHD on Linux (patch 0086; played for the first time in the Linux build on 2027-01-01).** A track with objects is given to the browser's sound as
+twelve channels (7.1.4): Atmos in Dolby Digital Plus and in TrueHD, and DTS:X; Atmos streamed through MediaSource as well. The same
+formats without objects play in their own 5.1. A page that passes its film through Web Audio gets the twelve channels too, and where it
+mixes them into two, one or six, the centre, which carries the dialogue, is in the mix: Chromium had no such mix and kept the front pair alone.
+
+- *Not shown:* the real output. The rig is silent, so nobody has seen twelve channels reach PipeWire or heard how they sound. Whether
+  sound and picture keep in step (lip sync) was not measured; the TrueHD sample with Atmos logs once that the times of the sound do not match ("Failed to
+  reconcile encoded audio times with decoded output").
+- *`canPlayType` and `MediaSource.isTypeSupported` say no for DTS, DTS:X and TrueHD*, though such files play when a page simply gives them to a
+  video element. A page that asks first is told no, and may offer another track or none. For Dolby Digital and Dolby Digital Plus in MP4 they say yes.
+- *The rig:* `/home/paulus/data/tmp/buddy-review/jobmeshsound/rig.sh <package>` on deepmagpie, about four minutes, muted: each sample in a video element, with a seek,
+  and through Web Audio. Its last line is `RESULT ALL PASS`, or what failed.
+
 **A film's own subtitles (patch 0055).** FFmpegDemuxer keeps each text subtitle stream FFmpeg has a decoder for
 (SubRip, ASS/SSA, WebVTT in Matroska and WebM, mov_text in MP4, and FFmpeg's other text formats), decodes each packet
 as it reads it into an ASS event, read as `crates/spatiand-media`'s `subs::plain` reads it for SpatiReel (`\N` a new
@@ -393,7 +406,7 @@ hooks, reading and writing the shared folder's files, so every machine and spati
 | Bookmarks | `profiles/<id>/bookmarks/<id>.json` | `bookmark_sync`: the bookmark bar is the top level, Other bookmarks the folder `other`; fractional order keys as spatiand-host's side makes them |
 | History | `profiles/<id>/history/<machine>-<YYYY-MM>.json`, `forgotten-<machine>.json` | `history_sync`: this browser's own machine id; last 90 days taken in as real visits |
 | Where a profile is open | `profiles/<id>/hold/<machine>.json`, `profiles/<id>/session.json` | `profile_hold`: one machine at a time; opening it elsewhere moves it there, windows and tabs included (patch 0049, below) |
-| Logins | `profiles/<id>/cookies-sealed/<site>.json` | `cookie_sync`: written by the machine that holds the profile, a site's cookies always as a whole set; taken as they are by the next (until 0049: a three-way merge, cookie by cookie). Each value sealed with SpatiKey's key (0080); nothing that is not sealed is taken, and the plain `cookies/` of before is removed (2026-12-30) |
+| Logins | `profiles/<id>/cookies-sealed/<site>.json` | `cookie_sync`: written by the machine that holds the profile, a site's cookies always as a whole set; taken as they are by the next (until 0049: a three-way merge, cookie by cookie). A site logged out of keeps a file that says so (the fifth batch, below). Each value sealed with SpatiKey's key (0080); nothing that is not sealed is taken, and the plain `cookies/` of before is removed (2026-12-30) |
 | Search, zoom, restore, bookmark bar, developer mode | `settings/<name>.json`, `profiles/<id>/settings/` | `settings_sync`; a zoom at or under zero is not applied, one beyond Chromium's own (25 % to 500 %) is brought to it (0075, 2026-12-30) |
 | Chrome extensions | `profiles/<id>/extensions/<ext>.json`, `extension-files/<ext>/` | `extension_sync`: a store extension is fetched on the next machine; one loaded from a folder comes with its files if its manifest has a `key` (which is what keeps its id the same) |
 
@@ -818,12 +831,56 @@ machine fell back to a sign-in of its own.
   Since 2026-12-30 (patch 0080) a site's file that is gone from the folder, cut off, or with no cookie in it is no
   logout either: only the holder writes them, so the folder was reset, emptied or not brought whole, and what is
   here is written there again. Until then every such site was logged out of on the machine in use.
-  Since the third batch a file that is gone is written again only once it has been gone for 15 s with the profile still
-  held here, or as the profile is given to a machine that asks for it: a machine that slept while another took the
-  profile sees a logout made there (a deletion, which the synchroniser brings at once) before it is told of the take
-  (a file, which it asks for first), and wrote the login back on the machine in use. **A rule by time, a workaround**:
-  nothing in the folder tells a logout from a file that was lost. The proper way is to say a logout there, with the turn
-  of the hold it was made in, in place of a file that is merely gone; it needs every machine on a build that reads it.
+  **A logout is said in the folder (0080 and 0081; the fifth batch, 2026-12-31 and 2027-01-01; the owner: "I prefer a proper one rather
+  work around", "Okay, fix it properly").** A file merely gone does not tell a logout from a loss. The holder writes a note in
+  the file's place: one cookie, `spatimesh-logged-out`, that was over in 1970, its sealed value saying the number of the hold
+  it was made in, the machine and the time. It is sealed and bound to the site as any cookie, so that nobody without the key can
+  log the owner out by one; it tells no more than the file's name did while there were logins in it, and no more than
+  `spatiand-sync`, which remembers what was deleted by its path for good. It takes the file's place because the synchroniser
+  takes a deletion at once and asks for a file first: beside a deletion, a note still on its way would be a loss for that long.
+  And an older build reads it for what it is, a file with no login left in it.
+  - *What is a logout:* the last cookie of a site gone from the holder's store that was there when last agreed on with the
+    folder: taken back by the server (Chromium's change cause `EXPIRED_OVERWRITE`), deleted by a script, by `Clear-Site-Data` or
+    by the wearer (`EXPLICIT`), deleted as the browser closed (seen at the next start), or a login that lasted a session, that
+    being over. Locking a profile deletes nothing. *What is not:* a cookie that ran out by its own date (over in the file as well), one that Chromium threw
+    out for room (`EVICTED`: 180 cookies a domain, 3300 in all), one that it would not take from the file, a store found mostly
+    empty, the files set aside by the first machine ever to hold a profile, and the store emptied as a profile is let go of, which
+    is not merged any more by then. For the first three the file is now left as it is; it was deleted, a logout on every machine (a cookie that
+    ran out: only where the store's own date was some hours before the file's).
+  - *Who obeys it:* by the numbers of the holds, no clock asked. A site's file says the hold its logins were last changed in
+    (`hold`), and this browser keeps that of what it agreed on (`cookies-holds.json`, its own). A login of an earlier hold than the
+    note's, or of the same number, goes, though a page has changed it meanwhile; one of a later hold is written in the note's
+    place, and so is one changed or made here in a hold after the note's. A note is never of an earlier hold than the login it
+    ends, as the record of the hold that login was written in may still be on its way here; a login changed in the folder
+    since, made later on another machine, is not the one it ends. A note that cannot be written (a full disk) deletes the file instead,
+    if that was not changed there.
+  - *A browser killed while it holds the profile:* what was done reaches the folder within two seconds, but Chromium writes its own
+    store up to **half a minute** after a change. Killed in between, the next start found the login it had ended, took it for one made
+    here and wrote it over the note; or it missed the one just made, and said a logout nobody had made. So the store is now written at
+    once at each change that is agreed on with the folder, a changed visitor's cookie too: at most once in two seconds. What that
+    costs on a page that changes its cookies all the time **is not measured**. Left are the two seconds before the folder has it.
+  - *A file gone with no note* is a loss, and is written there again at once -- by a machine that can vouch for what was
+    done to the folder: it holds the profile with the logins it took from there, awake since; or it heard of another machine again half a
+    minute ago or more. Just opened with the logins it had, or just awake, it waits as below: a machine on an older build that it never heard
+    of may have had the profile, and what that one deleted is there before its word. The file is dated two minutes into 1970: the synchroniser
+    makes that a moment after the deletion, so that a note, or a newer login, made elsewhere since stands over it.
+  - *How long:* until the site is logged in to again, else 90 days, as long as history; then the holder deletes it. Only a machine
+    that slept, or was shut, with its logins of the profile for longer than that could still need it, and one that comes back goes by
+    the time rule below.
+  - *Beside a machine on an older build* a logout still deletes the file, and a file that is gone is written again only once it has
+    been gone for 15 s with the profile still held here, or as the profile is given to a machine that asks for it. **That is a
+    rule by time, the fallback it now is**: a machine that slept while another took the profile sees a logout made there (a
+    deletion, which the synchroniser brings at once) before it is told of the take (a file, which it asks for first), and in the
+    first two batches wrote the login back on the machine in use. Every machine says in its own file, `machines/<machine>.json`,
+    that it says its logouts (`says_logouts`). One that was heard from in the last 90 days and does not say so, or one that has a
+    record of the profile and no such file: the old way. All say it: notes, and no wait. (Notes beside older builds were played
+    through in the model as well: a fifth to a half fewer logouts undone there too, but where machines are cut off from each other up to a sixth
+    more logins lost.)
+  - *So update all machines together*, and leave them on and linked for some minutes. While they do not all know of each
+    other's builds, one may still delete a file where another already takes a deletion for a loss and writes the login back:
+    a logout can be undone then. No code cures that yet.
+  - *A machine without the key* writes no note. It sees that a file is one by the cookie's name, which is not sealed, and keeps a
+    login of its own to that site; `SitesWithLogins` leaves such files out where the keyless rules below count the folder's sites.
   And "browsing data cleared", for which an emptied store is believed for ten minutes, is only a clearing of every
   site's cookies (0009, 2026-12-30): any site's own `Clear-Site-Data`, and bounce tracking's clearings, counted too.
 * **Opening a profile another live machine holds** -- from the profile menu, or a link sent to it -- writes a
@@ -863,7 +920,8 @@ machine fell back to a sign-in of its own.
   and tabs, which are not taken, are not waited for (the file of them is this machine's own by then, and the wait ran its
   ten seconds, in which nothing logged in to or out of here was kept). That rests on the synchroniser's order: what was
   logged out of there is gone from this folder before that machine's record is in it (seen with two and three real ends of
-  `spatiand-sync`, whoever speaks first); a deletion that came later would be undone after 15 s. A site logged in to here so lately that it has no
+  `spatiand-sync`, whoever speaks first). A note that comes after the record is obeyed all the same, unless the login was changed here
+  meanwhile (the fifth batch); beside an older build a deletion that came later would be undone after 15 s. A site logged in to here so lately that it has no
   file in the folder yet keeps its login (0080). Each take has a number, known to this browser alone: closed and opened again
   within two seconds, the profile was held by what was left of the first take, and the window of the second never shown. Only a release that does not say which hold it ended
   (an older build's), by a machine this hold was taken over from, is passed over as before. No clock is asked. So
@@ -1203,10 +1261,69 @@ slept with a profile of few logins open while another used and closed it loses t
 again: its own update cures that only when it comes before the machine has woken and been told (hunt 33: one that woke,
 let its logins go and is updated before the profile is opened again claims its empty store, in this build as in its own;
 told from outside by its own record `hold/<machine>.json` -- released, `to` empty, no `saved`, its `turn` the highest --
-and avoided by opening and closing that profile once on another machine first; a cure by code, untried: an own newest
-release without the field `hold` lets the logins be taken from the folder once). A page with some 2000 password fields that writes texts of 1 MB holds the browser up for
+and avoided by opening and closing that profile once on another machine first; cured in the fifth batch). A page with some 2000 password fields that writes texts of 1 MB holds the browser up for
 half a minute and more while a narrow assistant is attached, in every build. A text of one letter
 a megabyte long beside a field with 100,000 of it takes a narrow assistant 0.8 s of the browser's thread. A profile with a guessed record and no place in the list stands first in it. And what the third batch left.
+
+**The fifth batch, 2026-12-31 and 2027-01-01: what was tried, on Linux.** One thing, a logout said in the folder (above), and one line
+beside it. **Built and tried on Linux alone as this is written, and installed nowhere.** Read by a second pair of eyes twice (hunts 34 and
+34b, 2027-01-01), which found what the cures below the tables are for. The rule was
+first played out in a model of its own (one site's login on two and three machines of any mix of builds, second by second: logged in to, out
+of, renewed by a page, its file lost; asleep, cut off, killed, closed), then with SpatiMesh as it was before all batches and with
+the second, third and fourth, and the fourth with its three cures ("today's" below, which every device runs). None of it adds a condition for one system.
+
+| | Today's | With the notes, on both |
+|---|---|---|
+| A holds a profile and sleeps; B takes it and logs out of one site; A wakes and has B's files at once, B's word that it has the profile 30 s later | the login back on B | logged out of on both |
+| One site's file lost from the folder of the machine in use, another machine being on | there again after 18 s | within 3 s; in the first minute or so after the profile was opened, 15 to 20 s |
+| The same, the profile closed 5 s later and opened on B | the login gone | there |
+| Logged out of a site, and in again 12 s later; then opened on B, and on A | the login on both | the same, no note left |
+| Handed over; a machine asleep, taken from, awake and letting go; closed; opened | all logins there | the same, no note ever written |
+| A cookie run out by its own date | its file left | the same, no note |
+| 200 cookies of one host, for which Chromium throws out those of two others | those two logged out of on every machine | their files stay; B has both logins, and A at its next start |
+| A site's login that lasts the session, the profile closed and opened | its file gone | a note |
+| A note of an earlier hold than a login's; of a later one, the login just changed by its page; of the same | - | the login stays; goes; goes |
+| A machine with no key, with a login of its own to a site logged out of elsewhere | keeps it | keeps it, writes nothing; given a key, it writes that login |
+| Beside a machine on an older build | - | a logout deletes the file, a lost one is back after 15 s; the other updated, a note, and at once |
+| The machine that slept with a profile of three logins open on the build before all batches, woke, let them go, and is updated before it opens the profile (0081; "Left as they are" above) | all three gone everywhere | there |
+
+The model, as it was before those cures: 32,000 runs a pair; undone, a login there that was ended; lost, the login made last not there; older, there with an
+older cookie than the site gave last. Two machines:
+
+| | today's, both | the fifth, both |
+|---|---|---|
+| asleep | 124 / 1059 / 117 | 63 / 980 / 115 |
+| the same, clocks 5 min apart | 117 / 1199 / 116 | 56 / 1105 / 118 |
+| the same, records 30 s late | 742 / 1316 / 258 | 117 / 1234 / 228 |
+| cut off from each other too | 692 / 1503 / 230 | 355 / 1459 / 237 |
+| cut off, clocks apart, records late | 1319 / 1687 / 297 | 547 / **1981** / 285 |
+
+With an older build on one of two machines or on any of three, the counts are today's within chance, as the old way is kept there. The one that is
+worse, by a sixth, is a login made on a machine cut off, which another, in a later hold or in one of the same number, logged out
+of: the older of the two by the order of holds, which today's build brings back by the same fault that undoes logouts. What is left of undone and lost with two new ones is mostly the two
+seconds before a change is written: logged in or out and closed in them, another machine opening the profile next. (The model let a
+killed browser keep all it had; a real one lost up to half a minute of it, in every build before the cure below.)
+
+**Cured before it ships (0081; 2027-01-01), each with a case that failed before and passes now:** logins the wearer cleared came back after
+Chromium had thrown some out for room in the same run; a logout on a full disk was undone; a browser killed within half a minute of a
+login or a logout (above), also on a site that keeps another cookie beside its login's; a note numbered lower than the login it ended. The
+first form of that last cure ended a login made later on another machine, and was put right the same day. These cases, and the
+batch's own that decide, passed on the build that had the other patches of that day in it as well.
+
+With real ends of `spatiand-sync` (700 random histories of three, links cut and opened): a note was in a machine's folder before the
+record of the hold it was made in, every time; and a file written again after it was lost gives way to a note made elsewhere
+in between, which one dated as new does not.
+
+**Left as they are, known, after the fifth batch:** a logout undone while the machines do not all know each other's builds (above: update
+them together). One profile used on two machines that cannot reach each other, logged in to a site anew on one and out of the older login
+on the other: the new login may go, and the site asks once more. A note that says which login it ended would mend that; it is not built. The login that a woken machine's page renews, or a guest's cookie it is given, before
+the machine has heard of anything, is still written, and is the newer for the folder: three ways to order logins' files by their holds as notes
+are were tried in the model, and each lost more logins than it saved. Cleared or logged out of, and closed within two seconds, a
+store of 20 cookies or more is still taken for a loss: no note is written of what was not merged. What is said in clear in a site's file, its hold
+among it, can be changed by whoever writes the folder; a note cannot be made without the key, but an older file can be put back, as before. An older build's
+logout, that machine updated since, is a deletion whose maker now says that it writes notes: a machine in use, half a
+minute after that word, writes the login back if the record of that hold is later still; so does one in use that was only cut
+off while a machine on an older build, which it never heard of before, had the profile. A machine put away less than 90 days ago on an older build keeps the others on the old way for that long.
 
 **A page's WebXR session in the room (patch 0084; 2026-12-23).** The owner, 2026-12-22: "enable webxr and test
 with available sites". Chromium has no WebXR device for Linux but OpenXR's (a Vulkan binding run in a sandboxed
@@ -1251,6 +1368,32 @@ pointer, the pointer's select, every way out, a reload, a GPU process crash and 
 samples, three.js, A-Frame and Babylon.js examples; in the Deck's and the Mac's snapshot rooms with each one's own GPU.
 Not yet on glasses or on the Beam Pro. Not offered: the pads' buttons and sticks (an `xr-standard` gamepad), hands,
 layers, immersive-ar, DOM overlay, bounded-floor.
+
+**Secure DNS and private names (patch 0060, as built on 2027-01-01).** Every name is asked of Secure DNS. Where that answers that a name
+does not exist, and the name looks private (a single word such as `nas`, one under a search domain of the system's DNS, or under `.local`, `.lan`,
+`.internal` or `.home.arpa`), the system's own resolver may be asked, which knows a router's, a VPN's and a tailnet's names. At first it was asked for
+any such name, so that a page could have the local network asked, in the clear, for names of the page's choosing. Now it is asked only when
+both are so:
+
+- *The name is the user's own choice:* typed in the address bar (a suggestion picked there too), or opened from a bookmark, the home page or a
+  start page, or handed in from outside the browser, such as a link from one of Spatiand's apps; or a restored tab that was reached in
+  one of these ways (the owner, 2027-01-01). What Chromium opens as a bookmark counts with them: the reading list, the history's
+  groups, the most visited tiles and an installed app's start.
+- *The page at the top is of that name's own site.* So the pictures and links within `http://nas/` work, and another site's page cannot ask for `nas`
+  though it was typed.
+
+Never for a page's picture, link or redirect to a private name, nor for an extension's call. The choices are kept in memory, for each profile,
+until the browser ends; a tab keeps its own with the session. `.local` names go to the system's resolver in any case, by Chromium's own
+rule.
+
+What is noticed of it: a tab reached by a *link* on a typed name is not found after a restart until the name is typed or chosen
+again; tabs that were open at the update need that once more. Left out, so to be typed or chosen as well: tabs that were pinned at the last exit,
+addresses a custom scheme's launch opens, and tab groups that come by sync. A single word typed goes to the search engine, as
+before, with no offer of `http://nas/`.
+
+The rig: `/home/paulus/data/tmp/buddy-review/jobdns2/dns.sh <package>` on deepmagpie, half a minute, a headless browser with a scratch profile
+and made-up names, which reads in Chromium's network log who was asked: 39 checks, none wrong on the Linux build. Not seen: a real
+tailnet's name typed in a window.
 
 ## The monthly update (from 2026-11-14)
 
@@ -1323,7 +1466,7 @@ for 160"; unit tests passed on 159, the patch's header says what was and was not
 domain of the system's DNS config, under .local, .lan, .internal or .home.arpa -- is asked of the system's own resolver
 once DoH answers that it does not exist, so a tailnet's, a VPN's or a router's names are found; a public name or a
 typo of one never leaves DoH; the owner: "I want to keep the secure dns... but it also check if third party local
-dns solve or not too... like tailscale"). The PDF viewer's Text tool is
+dns solve or not too... like tailscale"; narrowed on 2027-01-01 to names of the user's own choice: "Secure DNS and private names", above). The PDF viewer's Text tool is
 Chromium's default in 159, so its switch left the launch lines. Written back by folding every fixup into its
 patch with plumbing alone (`git merge-tree --write-tree`, `git commit-tree`), three mends a carried revert had
 held given to the patches they mend; the files applied to the clean tag (`git apply --cached` on a scratch
