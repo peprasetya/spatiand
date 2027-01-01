@@ -312,7 +312,8 @@ impl Vault {
             _ => (0, 0),
         };
         let now = crate::now_ms();
-        entry.version = on_disk.max(entry.version) + 1;
+        // (At the largest number there is it stays: an entry is told newer by its file's time.)
+        entry.version = on_disk.max(entry.version).saturating_add(1);
         entry.created = [created, entry.created, now].into_iter().find(|&t| t > 0).unwrap_or(now);
         entry.changed = now;
         entry.changed_by = by.to_string();

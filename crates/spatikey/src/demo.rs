@@ -219,7 +219,7 @@ impl Service for Fake {
                 }
                 entry.changed = now;
                 entry.changed_by = self.me.1[..8].into();
-                entry.version += 1;
+                entry.version = entry.version.saturating_add(1);
                 let id = entry.id.clone();
                 match self.entries.iter_mut().find(|e| e.id == id) {
                     Some(kept) => *kept = entry,

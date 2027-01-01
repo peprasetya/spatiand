@@ -219,11 +219,12 @@ impl Guard for AppGuard {
     /// the device's own screen is not seen, and its prompt is on it. Not the app's banner: a notice
     /// asks nothing, and on a Mac's own desktop (2D) the panel already says what is asked -- the
     /// room draws its card only in the glasses. The room is there once the glasses have been on
-    /// in this run of the app.
+    /// in this run of the app. Without one the log has that a card was wanted, never what was on
+    /// it: it names the site, and the log is a file anyone who helps with a fault is sent.
     fn notice(&self, text: &str) {
         match hooks::room() {
             Some(room) => room.notice(text),
-            None if !text.is_empty() => log::info!("spatikey: {text}"),
+            None if !text.is_empty() => log::info!("spatikey: {NO_ROOM}"),
             None => {}
         }
     }
@@ -231,10 +232,13 @@ impl Guard for AppGuard {
     fn notice_briefly(&self, text: &str) {
         match hooks::room() {
             Some(room) => room.notice_briefly(text),
-            None => log::info!("spatikey: {text}"),
+            None => log::info!("spatikey: {NO_ROOM}"),
         }
     }
 }
+
+/// What the log has in place of a card's words.
+const NO_ROOM: &str = "a card for the room was not shown: no room runs";
 
 /// `{"vk": base64}`, written by hand so that its only copies are this one and the caller's, both
 /// overwritten when let go.
@@ -520,6 +524,21 @@ mod tests {
         );
     }
 
+    /// What this program's tests log, kept.
+    struct Logged(Mutex<Vec<String>>);
+
+    static LOGGED: Logged = Logged(Mutex::new(Vec::new()));
+
+    impl log::Log for Logged {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            lock(&self.0).push(record.args().to_string());
+        }
+        fn flush(&self) {}
+    }
+
     #[test]
     fn a_notice_is_a_card_in_the_room_when_there_is_one() {
         struct Room(Mutex<Vec<String>>);
@@ -543,7 +562,14 @@ mod tests {
         AppGuard::mac().notice("Touch ID on your Mac to sign in to github.com");
         AppGuard::mac().notice_briefly("Did not sign in to github.com: Touch ID was cancelled");
         hooks::set_room(None);
-        AppGuard::mac().notice("only logged");
+        // With no room: that there was a card is logged, and not what for.
+        log::set_logger(&LOGGED).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+        AppGuard::mac().notice("Touch ID on your Mac to sign in to a-site-of-a-test.example");
+        AppGuard::mac().notice_briefly("Did not sign in to a-site-of-a-test.example: Touch ID was cancelled");
+        let logged = lock(&LOGGED.0).clone();
+        assert_eq!(logged.iter().filter(|line| line.contains(NO_ROOM)).count(), 2, "{logged:?}");
+        assert!(!logged.iter().any(|line| line.contains("a-site-of-a-test")), "{logged:?}");
         assert_eq!(
             *room.0.lock().unwrap(),
             ["Touch ID on your Mac to sign in to github.com", "briefly: Did not sign in to github.com: Touch ID was cancelled"]

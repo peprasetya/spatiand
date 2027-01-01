@@ -119,3 +119,18 @@ fn a_recovery_record_that_cannot_be_told_is_not_taken_for_this_vaults() {
     assert_eq!(kept(&here).key, made.id);
     assert!(!folder.open("a").removal_makes_new_code(&made.key, &a.fp));
 }
+
+/// An entry that arrived with the largest version there is can still be changed, and deleted.
+#[test]
+fn an_entry_of_the_largest_version_is_still_written() {
+    let folder = Folder::new("largest");
+    let (vault, key) = Vault::create(&folder.0.join("apps"), &folder.0.join("a"), "0a0a0a0a").unwrap();
+    let mut entry = Entry { title: "A bank of a test".into(), version: u64::MAX, ..Entry::default() };
+    vault.write(&key, &mut entry, "0a0a0a0a").unwrap();
+    entry.title = "Another name".into();
+    vault.write(&key, &mut entry, "0a0a0a0a").unwrap();
+    let read = vault.read(&key, &entry.id).unwrap();
+    assert_eq!((read.version, read.title.as_str()), (u64::MAX, "Another name"));
+    vault.delete(&key, &entry.id, "0a0a0a0a").unwrap();
+    assert!(vault.read(&key, &entry.id).unwrap().deleted);
+}
