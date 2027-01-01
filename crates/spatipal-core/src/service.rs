@@ -1300,6 +1300,12 @@ impl Service {
             // request, or the same request asked once -- and stopped the other device's answer.
             // Nor a scheduled task's, which no device is shown.
             Up::Stop => {
+                // **The same words after a Stop are asked anew** (2027-01-01): what was asked here is over,
+                // so that they are not that request heard by both, from another device either
+                // ([`State::lately_asked`]) -- it was shown the stopped answer, and nothing was asked.
+                if state.lately_asked.as_ref().is_some_and(|l| l.link == link) {
+                    state.lately_asked = None;
+                }
                 // What of its answer waited for another's voice is not said now ([`Held`]).
                 if state.held.as_ref().is_some_and(|h| h.link == link) {
                     state.let_held_go(false);
@@ -2914,6 +2920,25 @@ mod tests {
         service.heard(mac.link, ask(5, &Chat::new(), "what is the capital of France", &server));
         let heard = deck.voice_until(|d| matches!(d, Down::Told { tag: 1, told: Told::Done(_) }));
         assert!(!heard.iter().any(|h| h == "hush") && heard.iter().any(|h| h == "say Since long ago."), "{heard:?}");
+    }
+
+    /// **The same words asked elsewhere after a Stop are a request of their own** (2027-01-01): within five
+    /// seconds of the first they were taken for it, heard by both, and nothing was asked.
+    #[test]
+    fn the_same_words_on_another_device_after_a_stop_are_asked_anew() {
+        let rig = Rig::start("host");
+        let service = rig.service.clone();
+        let (server, _) = stand_in_replies(|_| Reply::Events(vec![(0, words("Paris. ")), (600, words("Since long ago."))]));
+        let deck = Device::attach(&service, "deck");
+        let mac = Device::attach(&service, "mac");
+        service.heard(deck.link, ask(1, &Chat::new(), "What is the capital of France?", &server));
+        deck.until(|d| matches!(d, Down::Told { tag: 1, told: Told::Text(_) }).then_some(()));
+        // (A stop from a device whose turn it is not stops nothing, and the words are still heard by both.)
+        service.heard(mac.link, Up::Stop);
+        assert!(service.state.lock().unwrap().lately_asked.is_some());
+        service.heard(deck.link, Up::Stop);
+        service.heard(mac.link, ask(5, &Chat::new(), "what is the capital of France", &server));
+        assert_eq!(mac.done(), "Paris. Since long ago.");
     }
 
     /// **A turn of the window's own hushes only the answer it cuts**: not the buddy's words, it
