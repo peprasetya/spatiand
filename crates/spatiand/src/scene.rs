@@ -5376,10 +5376,11 @@ fn push_popups(
     // Menus, dropdowns and submenus, in the order the client stacked them. Each is its own
     // surface with its own buffer -- importing the toplevel's tree does not reach them,
     // which is why a window whose menu was open still drew as if it were not.
-    // Smithay lists a menu's submenus before the menu itself (front to back); here the later
-    // one is drawn nearer and pressed first, so the list is turned round.
     let listed: Vec<_> = smithay::desktop::PopupManager::popups_for_surface(surface).collect();
-    for (popup, offset) in listed.into_iter().rev() {
+    for (popup, offset) in nearest_last(listed, |(popup, _)| popup.wl_surface().clone(), |(popup, _)| match popup {
+        smithay::desktop::PopupKind::Xdg(menu) => menu.get_parent_surface(),
+        smithay::desktop::PopupKind::InputMethod(menu) => menu.get_parent().map(|parent| parent.surface.clone()),
+    }) {
         let popup_surface = popup.wl_surface().clone();
         // Said out loud, once per menu, for the same reason the window's three failures
         // are: a menu that does not appear is indistinguishable from a menu the
@@ -5440,6 +5441,31 @@ fn push_popups(
         });
         push_subsurfaces(renderer, &popup_surface, offset, popups);
     }
+}
+
+/// Menus as smithay lists them, in the order they are drawn: each over the one it hangs from, and
+/// of two hanging from the same one the one opened later over the one before it -- the last is drawn
+/// nearest and pressed first.
+///
+/// Smithay lists the earlier of two first, and each after all that hangs from it. (The list used to
+/// be turned round, which puts a submenu over its menu and the older of two over the newer: a menu
+/// opened beside one still there was under it, drawn and pressed.)
+fn nearest_last<T, S: PartialEq>(listed: Vec<T>, surface: impl Fn(&T) -> S, parent: impl Fn(&T) -> Option<S>) -> Vec<T> {
+    // Each menu with what hangs from it behind it, and what it hangs from: until that one comes.
+    let mut stacks: Vec<(Option<S>, Vec<T>)> = Vec::new();
+    for menu in listed {
+        let (own, from) = (surface(&menu), parent(&menu));
+        let mut stack = vec![menu];
+        for (of, over) in std::mem::take(&mut stacks) {
+            if of.as_ref() == Some(&own) {
+                stack.extend(over);
+            } else {
+                stacks.push((of, over));
+            }
+        }
+        stacks.push((from, stack));
+    }
+    stacks.into_iter().flat_map(|(_, stack)| stack).collect()
 }
 
 /// The windows inside a window's places (`crate::embed`), each at its place's rectangle -- given

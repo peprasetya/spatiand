@@ -6,11 +6,13 @@
 
 use super::*;
 use crate::pointer::drawn_and_pressed::{popup, windows};
-use crate::state::away_tests::room;
+use crate::state::away_tests::{room, shown_window, turn, Client};
+use crate::state::client_tests::menu;
 use crate::window::Placement;
 use glam::{DQuat, DVec3};
 use smithay::backend::renderer::gles::GlesRenderer;
 use spatiand_render::StereoConfig;
+use wayland_client::protocol::wl_shm;
 
 const EYE: (u32, u32) = (1920, 1080);
 
@@ -157,5 +159,52 @@ fn windows_pinned_to_the_glass_are_each_seen_whole() {
         for quad in &all {
             room.state.layout.set_pinned(&quad.window, false);
         }
+    }
+}
+
+/// A pixel of a window's own picture, where it is in the room.
+fn on_window(window: &WindowQuad, x: f64, y: f64) -> DVec3 {
+    let (w, h) = (window.pixels.0 as f64, window.pixels.1 as f64);
+    let width = window.placement.width;
+    let (at, _) = crate::window::on_cylinder(window.placement.bend_radius().unwrap_or(1e6), (0.5 - x / w) * width, (0.5 - y / h) * width * h / w);
+    window.placement.position() + window.placement.orientation() * at
+}
+
+#[test]
+fn a_menu_opened_beside_another_is_over_it_and_has_the_press_there() {
+    let Some(mut studio) = Studio::new([0, 0, 0]) else { return };
+    let mut room = room();
+    let mut client = Client::new(&mut room);
+    let (surface, xdg, _toplevel, _) = shown_window(&mut room, &mut client, 6);
+    let paint = |client: &Client, surface: &_, size: (i32, i32), [r, g, b]: [u8; 3]| {
+        client.draw_these(surface, size, &[b, g, r, 255].repeat((size.0 * size.1) as usize), wl_shm::Format::Xrgb8888);
+    };
+    paint(&client, &surface, (800, 500), [90, 90, 90]);
+    let (red, green, blue) = ([220, 30, 30], [30, 200, 30], [40, 60, 230]);
+    // A menu, a submenu of it, and another menu of the window opened after both, over a part of
+    // each.
+    let size = (300, 200);
+    let mut menus = Vec::new();
+    for (of, at, colour) in [(None, (100, 100), red), (Some(0), (150, 50), green), (None, (300, 200), blue)] {
+        let menu = menu(&client, of.map_or(&xdg, |n: usize| &menus[n]), at, size);
+        menu.0.commit();
+        turn(&mut room, &mut client);
+        paint(&client, &menu.0, size, colour);
+        turn(&mut room, &mut client);
+        menus.push(menu.1);
+    }
+    let all = collect_windows(&mut studio.renderer, &room.state);
+    assert_eq!((all.len(), all[0].popups.len()), (1, 3));
+    let head = DQuat::from_rotation_z(all[0].placement.yaw);
+    let picture = studio.view("menus", head, &all);
+    let eye = crate::scene::eye_centre(head, &StereoConfig::default());
+    for (what, x, y, colour) in [("the first menu alone", 150.0, 150.0, red), ("its submenu over it", 300.0, 180.0, green), ("the newer menu over the submenu", 480.0, 300.0, blue), ("the newer menu over both", 380.0, 280.0, blue)] {
+        let point = on_window(&all[0], x, y);
+        let at = seen(head, point);
+        assert_eq!(picture.at(at.0 as usize, at.1 as usize), colour.map(i32::from), "{what}, as drawn");
+        let aim = crate::pointer::aim(Ray { origin: eye, direction: (point - eye).normalize() }, &all);
+        let pressed = &all[0].popups[aim.popup.expect("a menu is there").1];
+        let drawn_there = all[0].popups.iter().rfind(|p| (p.offset.0 as f64..(p.offset.0 + 300) as f64).contains(&x) && (p.offset.1 as f64..(p.offset.1 + 200) as f64).contains(&y)).unwrap();
+        assert!(pressed.surface == drawn_there.surface, "{what}, as pressed");
     }
 }

@@ -4245,7 +4245,7 @@ pub(crate) mod away_tests {
 }
 
 #[cfg(test)]
-mod client_tests {
+pub(crate) mod client_tests {
     //! What a client may do to the room, and what the room does for it: a room of this process's
     //! own and clients of it (`away_tests`' room and client).
     use super::away_tests::{room, shown_window, turn, Client, Room, Seen};
@@ -4282,7 +4282,7 @@ mod client_tests {
         positioner
     }
 
-    fn menu(client: &Client, parent: &xdg_surface::XdgSurface, at: (i32, i32), size: (i32, i32)) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_popup::XdgPopup) {
+    pub(crate) fn menu(client: &Client, parent: &xdg_surface::XdgSurface, at: (i32, i32), size: (i32, i32)) -> (wl_surface::WlSurface, xdg_surface::XdgSurface, xdg_popup::XdgPopup) {
         let (surface, xdg) = roleless(client);
         let popup = xdg.get_popup(Some(parent), &below_right(client, at, size), &client.queue.handle(), ());
         (surface, xdg, popup)
