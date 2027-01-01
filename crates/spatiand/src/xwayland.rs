@@ -679,7 +679,7 @@ mod tests {
 
     // --- a room of this process's own, with an X server ---
 
-    use crate::x_server::LASTED;
+    use crate::x_server::{ends, LASTED};
     use smithay::reexports::calloop::EventLoop;
     use smithay::reexports::wayland_server::Display;
     use std::time::{Duration, Instant};
@@ -746,16 +746,6 @@ mod tests {
         x.map_window(window).unwrap();
         x.flush().unwrap();
         x
-    }
-
-    /// The X server on this number, which is this process's, is ended.
-    fn ends(number: u32) {
-        let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).expect("its lock");
-        assert_eq!(lock.trim(), std::process::id().to_string(), "this test's own");
-        let runs = |pid: &i32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.starts_with(format!("Xwayland\0:{number}\0").as_bytes()));
-        let pid = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|at| at.file_name().to_str()?.parse().ok()).find(runs).expect("the server");
-        // SAFETY: the server that this test has started.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     }
 
     /// **An X server that ends takes its windows out of the room**, with all the room had of them, and the
@@ -995,16 +985,18 @@ mod tests {
         game.send_event(false, game.setup().roots[0].root, to, asks).unwrap();
         game.flush().unwrap();
         room.until("it fills the screen", |_| window.is_fullscreen());
-        // (An answer comes after all that was said before it.)
-        game.get_input_focus().unwrap().reply().unwrap();
-        let mut told = Vec::new();
-        while let Some(event) = game.poll_for_event().unwrap() {
-            if let Event::ConfigureNotify(size) = event {
-                told.push((size.width, size.height));
+        // (Waited for: the X server hears the room and the game in whatever order it comes to them, so an
+        // answer to the game says nothing of what the room has said before it.)
+        let told = std::cell::RefCell::new(Vec::new());
+        room.until("it is told another size, and then its own", |_| {
+            let mut told = told.borrow_mut();
+            while let Some(event) = game.poll_for_event().unwrap() {
+                if let Event::ConfigureNotify(size) = event {
+                    told.push((size.width, size.height));
+                }
             }
-        }
-        assert!(told.iter().any(|size| *size != (200, 100)), "it was told {told:?}");
-        assert_eq!(told.last(), Some(&(200, 100)), "it was told {told:?}");
+            told.iter().any(|size| *size != (200, 100)) && told.last() == Some(&(200, 100))
+        });
         assert_eq!(window.geometry().size, (200, 100).into());
     }
 

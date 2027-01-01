@@ -211,6 +211,32 @@ impl Typed {
     }
 }
 
+/// For the tests: the X server on this number, which is this process's, is ended, as by a fault of its own.
+///
+/// **Of several on the number it is the last to have been started.** One that ends by itself lets go of its
+/// display before it is gone, and the next test's server has the number meanwhile: the first one found was
+/// then the one that was ending anyhow, and the room waited in vain for the end of the other. And it is a
+/// child of this process: another's tests have numbers of the same row.
+#[cfg(test)]
+pub fn ends(number: u32) {
+    let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).expect("its lock");
+    assert_eq!(lock.trim(), std::process::id().to_string(), "this process's own");
+    let (line, this) = (format!("Xwayland\0:{number}\0"), std::process::id().to_string());
+    let started = |pid: i32| {
+        if !std::fs::read(format!("/proc/{pid}/cmdline")).ok()?.starts_with(line.as_bytes()) {
+            return None;
+        }
+        // Behind the program's name: its state, its parent, and as the twentieth when it was started.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let said: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+        (said[1] == this).then(|| (said[19].parse::<u64>().unwrap(), pid))
+    };
+    let pids = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|at| at.file_name().to_str()?.parse().ok());
+    let (_, pid) = pids.filter_map(started).max().expect("the server");
+    // SAFETY: a server that this process has started.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+}
+
 /// **A window that fills the screen is told its size anew.** It keeps the size it has, and an SDL 2 game takes a window that
 /// fills the screen to be as large as the screen, whatever it was told: it drew 1280x800 into a window of 640x480, of which a
 /// corner was seen. It believes a size that is another than the last, so it is told of one a pixel taller, and at once of its
