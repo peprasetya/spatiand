@@ -183,6 +183,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { MacScreens.letGoForLock(); MacScreens.yieldToGlasses() }
         }
         chooseWorld()
+        // As Spatiand starts, and only then: after the glasses it is by hand (`chooseWorld`).
+        if !Room.shared.inGlasses, let first = Hosts.all.first { Model.shared.connect(first) }
         // The host and the room are up, if they are to be: the link this was started for, and those since.
         MacLinks.shared.begin()
     }
@@ -204,9 +206,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             // The session goes on without the glasses; see `Room.leaveGlasses`.
             if Room.shared.inGlasses { Room.shared.leaveGlasses() }
-            // Back to the computer this Mac was last using, if there is one: the session has let
-            // go of its hosts.
-            if Model.shared.host == nil, let last = Hosts.all.first { Model.shared.connect(last) }
+            // **And no computer is connected to from here**: its windows were in the room, and one with something
+            // secret in it is not to open on the desktop unasked because the glasses came off (the owner,
+            // 2027-01-01). Connected to again by hand, from the menu (`buildComputers`).
         }
     }
 

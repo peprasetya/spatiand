@@ -496,8 +496,9 @@ pub fn run(
             display.dispatch_clients(&mut runtime.state)?;
             let desk = super::desk_tick(&mut runtime.state);
             if desk {
-                // The glasses gone from a Mac: its own 2D view has the hosts again (see where
-                // `remotes_started` is set), and has them back when the glasses return.
+                // The glasses gone from a Mac: the hosts are its own 2D view's (see where `remotes_started` is
+                // set), which connects to one when the owner asks it to, never by itself: a window with something
+                // secret is not to open on the desktop unasked. The room has them back when the glasses return.
                 if remotes_started {
                     log::info!("2D: the hosts' windows are left to the Mac's own view");
                     remotes.let_go();

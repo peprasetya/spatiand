@@ -281,8 +281,10 @@ Plugged in, the glasses take the same session: `Room.start` from 2D mode turns `
 (the Mac windows go), holds the glasses and gives the session the glasses' screen; the
 applications are not restarted and their windows are in the room. Unplugged, the session goes
 on without them, as the Deck's does (`Room.leaveGlasses`): the Mac has its pointer, keyboard
-and windows back, the hosts go back to the Mac's own 2D view, and the session's windows wait,
-put aside. The menu lists them ("Waiting for the glasses"), the one in use first; one chosen
+and windows back, the room lets go of its hosts, and the session's windows wait,
+put aside. **No host is connected to by itself then**: one of its windows may have something secret in it, which
+is not to open on the desktop because the glasses came off (the owner, 2027-01-01). It is connected to again by
+hand, from the menu's Computers. (As Spatiand starts, the first computer of the list is.) The menu lists them ("Waiting for the glasses"), the one in use first; one chosen
 there is brought to the Mac as in 2D mode. An application opened from the menu meanwhile is the
 Mac's at once. Plugged in again, every one of them is in the room.
 

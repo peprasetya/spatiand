@@ -20,7 +20,8 @@ A hand-off for a fresh session: what was decided, what was learned, and what is 
   which stay exactly where they are. Sound is flat stereo. This makes the remote protocol
   useful with no glasses at all.
 * **With glasses plugged in**, the same windows go into the 3D world, placed and curved like
-  the Deck's, with spatial sound. Unplug them and the windows come back to the Mac.
+  the Deck's, with spatial sound. Unplugged, nothing opens on the Mac by itself: a window is brought to it, and a
+  computer connected to again, from the menu (the owner, 2027-01-01).
 * **VR applications** (a Second Life viewer, SpatiWorld) are told to switch to a non-VR mode
   when there are no glasses, and back to VR mode when there are. That is a message in the
   protocol and a mode in the application, not something the compositor can fake. Without
