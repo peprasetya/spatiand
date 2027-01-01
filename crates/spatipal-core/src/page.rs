@@ -1046,6 +1046,12 @@ fn page_script(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value, 
     }
 }
 
+/// The domains of DevTools that take something over as they are turned on, and give it back as they
+/// are turned off: the page's loading, which waits for each request to be let through (`Fetch`); its
+/// passkeys and sign-ins, and the devices it asks for, answered by the one who turned them on and no
+/// longer by the buddy; a made-up radio or card reader in place of the machine's own.
+const TAKES_OVER: &[&str] = &["Fetch", "WebAuthn", "FedCm", "DeviceAccess", "BluetoothEmulation", "SmartCardEmulation"];
+
 /// Whether a DevTools method only asks: by its name, as the protocol names its questions, or
 /// one that only begins or ends listening. Anything else may change something, and waits.
 pub fn only_asks(method: &str) -> bool {
@@ -1053,7 +1059,11 @@ pub fn only_asks(method: &str) -> bool {
     if matches!(method, "Runtime.evaluate" | "Runtime.callFunctionOn" | "Runtime.runScript" | "Target.attachToTarget" | "Target.attachToBrowserTarget") {
         return false;
     }
-    domain == "Accessibility" || ["get", "query", "describe", "resolve", "request", "perform", "search", "collect", "can", "has"].iter().any(|start| name.starts_with(start)) || matches!(name, "enable" | "disable")
+    // (By whole words: `canEmulate` asks, `cancelDownload` ends the buddy's download.)
+    let asks = |word: &str| name.strip_prefix(word).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase()));
+    domain == "Accessibility"
+        || ["get", "query", "describe", "resolve", "request", "perform", "search", "collect", "can", "has"].into_iter().any(asks)
+        || matches!(name, "enable" | "disable") && !TAKES_OVER.contains(&domain)
 }
 
 fn page_command(call: &ToolCall, room: &Room, window: Option<u64>, args: &Value, agreed: bool) -> Done {
@@ -1341,15 +1351,24 @@ mod tests {
 
     #[test]
     fn a_question_to_the_browser_goes_at_once_and_a_change_waits() {
-        for asks in ["Network.getCookies", "Target.getTargets", "DOM.querySelectorAll", "Accessibility.getFullAXTree", "Storage.getUsageAndQuota", "Log.enable", "DOM.describeNode"] {
+        for asks in ["Network.getCookies", "Target.getTargets", "DOM.querySelectorAll", "Accessibility.getFullAXTree", "Storage.getUsageAndQuota", "Log.enable", "DOM.describeNode", "Network.disable", "Emulation.canEmulate", "DOM.requestChildNodes"] {
             assert!(only_asks(asks), "{asks}");
         }
         for changes in ["Network.setCookie", "Network.clearBrowserCookies", "Target.closeTarget", "Target.createTarget", "Runtime.evaluate", "Runtime.callFunctionOn", "Page.navigate", "Input.insertText", "Storage.clearDataForOrigin", "DOM.removeNode", "Target.attachToTarget", "evaluate", ""] {
             assert!(!only_asks(changes), "{changes}");
         }
+        // Named as questions are, and changes: what takes the page's loading, its passkeys or its
+        // prompts over, and what ends something of the buddy's.
+        for changes in ["Fetch.enable", "Fetch.disable", "WebAuthn.enable", "FedCm.enable", "DeviceAccess.enable", "Browser.cancelDownload", "Input.cancelDragging", "DeviceAccess.cancelPrompt"] {
+            assert!(!only_asks(changes), "{changes}");
+        }
         let (page, asked) = page();
         let h = run_now(&call("page_command", json!({"method": "Network.setCookie", "params": {"name": "a", "value": "b"}})), &page, Guard::default()).held.expect("held");
         assert!(h.what.starts_with("sending Network.setCookie to the browser for spatimesh-chromium (Shop): "), "{}", h.what);
+        assert!(asked.lock().unwrap().is_empty());
+        for method in ["Fetch.enable", "WebAuthn.enable", "Browser.cancelDownload"] {
+            assert!(run_now(&call("page_command", json!({"method": method, "params": {"guid": "1"}})), &page, Guard::default()).held.is_some(), "{method} was sent with no yes");
+        }
         assert!(asked.lock().unwrap().is_empty());
         assert!(crate::tools::run_held(&h, &page).did.is_some());
         // What the room or the page refuses is told as it was said.

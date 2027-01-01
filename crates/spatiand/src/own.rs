@@ -184,8 +184,12 @@ pub(crate) fn chromium_spatimesh() -> Option<String> {
 }
 
 fn program(own: &Own) -> Option<PathBuf> {
-    let name = if cfg!(target_os = "android") { format!("lib{}.so", own.program) } else { own.program.to_string() };
-    directories().into_iter().map(|dir| dir.join(&name)).find(|path| path.is_file())
+    program_in(&directories(), own.program)
+}
+
+fn program_in(directories: &[PathBuf], program: &str) -> Option<PathBuf> {
+    let name = if cfg!(target_os = "android") { format!("lib{program}.so") } else { program.to_string() };
+    directories.iter().map(|dir| dir.join(&name)).find(|path| path.is_file())
 }
 
 /// An icon as a file, which is how the launcher's icons are all loaded. Written where the
@@ -544,16 +548,19 @@ pub fn is_spatimesh(app: &AppEntry) -> bool {
     chromium_spatimesh().is_some_and(|start| app.exec.starts_with(&start))
 }
 
-/// Whether an entry is Spatiand's assistant, by the program it runs.
+/// Whether an entry is Spatiand's assistant: that it starts the room's own SpatiPal, the one
+/// [`program`] finds among the room's own programs. Never by its name alone: an application
+/// installed into Spatiand, or into the system, may call its program `spatipal`, and was given the
+/// key, with which every window is read and worked.
 pub fn is_assistant(app: &AppEntry) -> bool {
-    // The program, quoted or not: an own application's is quoted (see `carried`).
-    let exec = app.exec.trim_start();
-    let program = match exec.strip_prefix('"') {
-        Some(rest) => rest.split('"').next().unwrap_or_default(),
-        None => exec.split_whitespace().next().unwrap_or_default(),
-    };
-    let file = std::path::Path::new(program).file_name().and_then(|f| f.to_str()).unwrap_or_default();
-    file == "spatipal" || file == "libspatipal.so"
+    starts_own(&app.exec, "spatipal", &directories())
+}
+
+/// Whether a command line starts that one of Spatiand's own programs, as it is in `directories`:
+/// the same file, by whatever links it is named.
+fn starts_own(exec: &str, own: &str, directories: &[PathBuf]) -> bool {
+    let Some(started) = spatiand_platform::split_command(exec).into_iter().next().map(PathBuf::from) else { return false };
+    program_in(directories, own).is_some_and(|ours| started == ours || started.is_absolute() && std::fs::canonicalize(&started).is_ok_and(|s| std::fs::canonicalize(&ours).is_ok_and(|o| s == o)))
 }
 
 /// Where Spatiand's OpenXR runtime is, for an application that takes the view, when the session
@@ -1130,10 +1137,32 @@ mod assistant_tests {
     }
 
     #[test]
-    fn the_assistant_is_known_by_its_program() {
-        let entry = |exec: &str| AppEntry { name: "x".into(), exec: exec.into(), icon: None, categories: Vec::new(), working_dir: None };
-        assert!(is_assistant(&entry("\"/Users/a b/Applications/Spatiand.app/Contents/MacOS/spatipal\"")));
-        assert!(is_assistant(&entry("/data/app/lib/arm64/libspatipal.so --background")));
-        assert!(!is_assistant(&entry("\"/Users/x/spatiquill\"")));
+    fn the_assistant_is_the_rooms_own_program_and_no_other_of_its_name() {
+        let base = std::env::temp_dir().join(format!("spatiand-own-assistant-{}", std::process::id()));
+        let (room, elsewhere, links) = (base.join("Spatiand's own"), base.join("installed"), base.join("links"));
+        let name = if cfg!(target_os = "android") { "libspatipal.so" } else { "spatipal" };
+        for dir in [&room, &elsewhere] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::fs::write(elsewhere.join("spatipal"), "").unwrap();
+        std::fs::create_dir_all(&links).unwrap();
+        std::os::unix::fs::symlink(room.join(name), links.join(name)).unwrap();
+        let dirs = [base.join("nothing here"), room.clone()];
+        let ours = |exec: &str| starts_own(exec, "spatipal", &dirs);
+        let (own, other) = (room.join(name), elsewhere.join(name));
+        // As the launcher starts it, and as the room does by itself (`assist::start_if_switched_on`).
+        assert!(ours(&format!("\"{}\"", own.display())));
+        assert!(ours(&format!("\"{}\" --background", own.display())));
+        assert!(ours(&links.join(name).display().to_string()), "the same program, by a link to it");
+        // Another of its name: an installed package's, a system's, or whatever `PATH` finds.
+        assert!(!ours(&format!("\"{}\"", other.display())), "an installed program was taken for the assistant");
+        assert!(!ours(&format!("{} --background", elsewhere.join("spatipal").display())));
+        for not_it in ["spatipal", "libspatipal.so", "env spatipal", "", "\"\""] {
+            assert!(!ours(not_it), "{not_it:?}");
+        }
+        // With no SpatiPal of the room's own, nothing is it.
+        assert!(!starts_own(&format!("\"{}\"", other.display()), "spatipal", &dirs[..1]));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

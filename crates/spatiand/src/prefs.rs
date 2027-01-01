@@ -248,8 +248,14 @@ impl Prefs {
     /// Read the stored preferences, falling back to the defaults for anything missing.
     pub fn load() -> Self {
         let path = path();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => {
+                // Damaged, so that it is not even text: as one that does not parse, below.
+                log::warn!("could not read {} ({e}); using defaults", path.display());
+                return Self::default();
+            }
         };
         match toml::from_str::<Self>(&text) {
             Ok(prefs) => {
@@ -284,8 +290,13 @@ impl Prefs {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         // A file this build cannot read is somebody's settings with a typo in them -- every
         // paired host and its fingerprint among them -- and this session started from the
-        // defaults because of it. It is kept beside the new one, for the typo to be mended.
-        if std::fs::read_to_string(&path).is_ok_and(|old| toml::from_str::<Self>(&old).is_err()) {
+        // defaults because of it. It is kept beside the new one, for the typo to be mended; and so
+        // is one that is not text at all, or that the system would not read.
+        let unreadable = match std::fs::read_to_string(&path) {
+            Ok(old) => toml::from_str::<Self>(&old).is_err(),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        };
+        if unreadable {
             let aside = path.with_extension("toml.broken");
             match std::fs::rename(&path, &aside) {
                 Ok(()) => log::warn!(
@@ -431,6 +442,27 @@ mod tests {
         prefs.save();
         assert_eq!(Prefs::load(), prefs);
         assert!(!path().with_extension("toml.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_is_set_aside_by_the_first_save_too() {
+        let _lock = crate::prefs::tests::LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = scratch("not-text");
+        std::fs::create_dir_all(&dir.join("spatiand")).unwrap();
+        // A settings file with one byte of it damaged: no longer UTF-8.
+        let damaged = b"[[remote]]\nhost = \"worksh\xffp:47600\"\n";
+        std::fs::write(path(), damaged).unwrap();
+        let mut prefs = Prefs::load();
+        assert_eq!(prefs, Prefs::default());
+        assert_eq!(std::fs::read(path()).unwrap(), damaged, "loading destroyed the file it could not read");
+        prefs.keyboard_click = !prefs.keyboard_click;
+        prefs.save();
+        assert_eq!(Prefs::load(), prefs, "the change was not saved");
+        let kept = std::fs::read(path().with_extension("toml.broken"));
+        assert_eq!(kept.expect("no copy was kept of the file that could not be read"), damaged);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

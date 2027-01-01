@@ -301,8 +301,8 @@ pub fn retry_after(value: Option<&str>) -> Duration {
     value
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|s| s.is_finite() && *s >= 0.0)
-        .map_or(Duration::from_secs(2), Duration::from_secs_f64)
-        .min(RETRY_AT_MOST)
+        // (Held to the most before it is a `Duration`: one of more seconds than that holds panics.)
+        .map_or(Duration::from_secs(2), |s| Duration::from_secs_f64(s.min(RETRY_AT_MOST.as_secs_f64())))
 }
 
 /// A reading, or a translation, that may be called off: hemera's own ([`super::Cancel`]), which
@@ -505,6 +505,10 @@ mod tests {
         assert_eq!(retry_after(Some("Wed, 21 Oct 2026 07:28:00 GMT")), Duration::from_secs(2));
         assert_eq!(retry_after(None), Duration::from_secs(2));
         assert_eq!(retry_after(Some("600")), RETRY_AT_MOST);
+        // However long: one no `Duration` holds ended the thread that read it.
+        assert_eq!(retry_after(Some("1e300")), RETRY_AT_MOST);
+        assert_eq!(retry_after(Some("inf")), Duration::from_secs(2));
+        assert_eq!(retry_after(Some("-1")), Duration::from_secs(2));
     }
 
     #[test]

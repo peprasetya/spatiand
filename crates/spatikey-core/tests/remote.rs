@@ -17,6 +17,7 @@ use serde_json::json;
 use spatiand_stream::transport::{self, Fingerprint, Trust};
 use spatiand_stream::Identity;
 use spatikey_core::lan::{self, Beacon, Lan};
+use spatikey_core::clock::Moment;
 use spatikey_core::remote::{self, Answers, Asker, Heard, Network, Ports};
 use spatikey_core::service::ConnId;
 use spatikey_core::wire::{self, Approver, Code, Device, Envelope, PairAnswer, PairNonce, Reply, Request, Who};
@@ -509,11 +510,12 @@ fn a_device_is_near_only_where_and_while_it_was_heard() {
     let device = Identity::new().unwrap().fingerprint();
     let other = Identity::new().unwrap().fingerprint();
     let heard = Heard::new();
-    let now = Instant::now();
+    let then = Moment::now();
+    let now = then + Duration::from_secs(119);
     let peer = ip("192.168.1.50");
     let mac = Some(ip("192.168.1.71"));
     assert!(heard.near(&lans, peer, mac, &device, now).is_err(), "never heard");
-    heard.hear(peer, 11, device, now.checked_sub(Duration::from_secs(119)).expect("up two minutes"));
+    heard.hear(peer, 11, device, then);
     assert!(heard.near(&lans, peer, mac, &device, now).is_ok(), "heard 119 s ago");
     assert!(
         heard.near(&lans, ip("::ffff:192.168.1.50"), Some(ip("::ffff:192.168.1.71")), &device, now).is_ok(),

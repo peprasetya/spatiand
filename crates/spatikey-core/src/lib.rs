@@ -10,6 +10,7 @@
 
 pub mod b64;
 pub mod cbor;
+pub mod clock;
 pub mod entry;
 pub mod hooks;
 pub mod lan;

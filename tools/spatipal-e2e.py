@@ -1653,7 +1653,8 @@ def main():
         os.makedirs(bindir, exist_ok=True)
         launcher = os.path.join(bindir, "spatipal")
         pal_log = os.path.join(out, f"{name}-spatipal.log")
-        lines = ["#!/bin/sh"]
+        # (`SPATIAND_APPS_DIR` below is for the room alone.)
+        lines = ["#!/bin/sh", "unset SPATIAND_APPS_DIR"]
         mesh_environment = {}
         if FFMPEG is None and any(c.startswith(("meshurl|", "mesh:")) or c == "meshready" for c in clients):
             check(f"{name}: SpatiMesh needs Spatiand's FFmpeg (libavcodec.so.63), and none was found: SPP_FFMPEG=<third_party/ffmpeg/out/linux/lib>", False)
@@ -1743,6 +1744,9 @@ def main():
             "SPATIAND_BACKEND": "snapshot",
             "SPATIAND_SNAPSHOT": p(name, "room"),
             "SPATIAND_SNAPSHOT_MODE": "flat",
+            # The assistant's key goes to the room's own SpatiPal alone (`own::is_assistant`), which
+            # this launcher is for the run: the other programs are found beside the room as ever.
+            "SPATIAND_APPS_DIR": bindir,
             "SPATIAND_CLIENT": launcher,
             "SPATIAND_CLIENT_WAIT": "30",
             "SPATIAND_HMD": "null",

@@ -891,6 +891,17 @@ final class RoomWindows {
         }
         queue.async { [self] in
             clearedHere += 1
+            // **A button down in one of them is let go of on the Mac too.** The glasses unplugged in a
+            // three-finger drag, no release comes that the Mac would hear: its button stayed down until the
+            // next click. A drag that carries something is called off, not let go of over whatever is there.
+            if let id = down.first {
+                if NSPasteboard(name: .drag).changeCount != dragBoardAtPress {
+                    print("windows: what is being dragged from \(id) is called off, as the room goes")
+                    MacDragOut.shared.swallow()
+                } else {
+                    letGoOfPress(in: id)
+                }
+            }
             for (id, entry) in entries {
                 entry.capture?.invalidate()
                 sp_window_close(id)
@@ -1122,6 +1133,13 @@ final class RoomWindows {
             return info
         }
     }
+
+    /// What one of these windows is on the Mac (`MacDescribe`). Nil for one that has gone. Waits for
+    /// this queue, so not to be called from it.
+    func info(_ id: UInt32) -> MacWindowInfo? { queue.sync { entries[id]?.info } }
+
+    /// Whether this window of the Mac's is in the room's list, shown or not. The same.
+    func lists(_ window: CGWindowID) -> Bool { queue.sync { entries.values.contains { $0.info.windowID == window } } }
 
     /// The window on top at this point of the Mac's screen, and whose it is.
     /// Among ordinary windows and whatever `pid` has up: the system's own see-through sheets

@@ -110,26 +110,10 @@ final class HostMicrophone {
     /// The device, if coreaudiod has it.
     func device() -> AudioObjectID? { Self.device(withUID: Self.uid) }
 
-    /// The input last set here, and when. **macOS changes it a moment after it was asked to** (AudioHardware.h,
-    /// AudioObjectSetPropertyData: not to be considered changed until the listeners have been called), and
-    /// where a device takes over from another, or from its own link of before, the Mac's own is put back
-    /// and the buddy's made its input again in one go: read back in between it could still be the buddy's,
-    /// nothing was set, and the Mac listened to its own for as long as that device was here.
-    private static var lastSet: (device: AudioObjectID, at: Date)?
-
-    private static func defaultInput() -> AudioObjectID? {
-        if let lastSet, abs(lastSet.at.timeIntervalSinceNow) < 1 { return lastSet.device }
-        return number(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice).flatMap { $0 == kAudioObjectUnknown ? nil : $0 }
-    }
+    private static func defaultInput() -> AudioObjectID? { DefaultDevice.input.now }
 
     @discardableResult
-    private static func setDefaultInput(_ device: AudioObjectID) -> Bool {
-        var a = address(kAudioHardwarePropertyDefaultInputDevice)
-        var id = device
-        guard AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &id) == noErr else { return false }
-        lastSet = (device, Date())
-        return true
-    }
+    private static func setDefaultInput(_ device: AudioObjectID) -> Bool { DefaultDevice.input.set(device) }
 
     // MARK: the Mac's microphone while a device is using it
 
@@ -447,6 +431,8 @@ final class HostMicrophone {
                     // before (the next of the buddy's voice begins it again), as did who listens.
                     self.stopPlaying()
                     AudioEvents.shared.again()
+                    DefaultDevice.input.hearAnew()
+                    DefaultDevice.output.hearAnew()
                 }
                 done(result)
             }
@@ -507,6 +493,86 @@ final class HostMicrophone {
         let listening = mic.listened()
         print("host microphone: with nothing recording, an application is \(listening ? "still said to be listening (wrong)" : "not said to be listening (right)")")
         return peak > 0.1 && !listening
+    }
+}
+
+/// The Mac's default input, or its default output, as Spatiand sets it. On the main thread.
+///
+/// **macOS changes it a moment after it was asked to** (AudioHardware.h, AudioObjectSetPropertyData: not
+/// to be considered changed until the listeners have been called), and where a device takes over from
+/// another, or from its own link of before, the Mac's own is put back and Spatiand's made the default
+/// again in one go: read back in between it could still be Spatiand's, nothing was set, and the Mac
+/// listened to its own for as long as that device was here. So what was asked for is what it is
+/// (`Asked`), until macOS says that it has changed.
+final class DefaultDevice {
+    static let input = DefaultDevice(kAudioHardwarePropertyDefaultInputDevice)
+    static let output = DefaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
+
+    /// What was asked for and macOS has not said done, the oldest first.
+    struct Asked<Device: Equatable> {
+        private var asked: [(device: Device, at: Date)] = []
+        /// Longer than macOS takes, its sound service starting again included: asked for before that and
+        /// never said done, it was not done.
+        static var longest: TimeInterval { 5 }
+
+        /// Another device is asked for; `actual` is the one there was.
+        mutating func ask(_ device: Device, actual: Device?, at: Date = Date()) {
+            asked.removeAll { abs($0.at.timeIntervalSince(at)) >= Self.longest }
+            // (The one there is already: no change comes of it, and no word.)
+            if asked.isEmpty, device == actual { return }
+            asked.append((device, at))
+        }
+
+        /// macOS says that it has changed, and is `actual` now: that one and those asked for before it are
+        /// done. One that was not asked for was chosen by somebody else, after all of these.
+        mutating func heard(_ actual: Device?) {
+            if let done = asked.lastIndex(where: { $0.device == actual }) { asked.removeFirst(done + 1) } else { asked.removeAll() }
+        }
+
+        /// The one it is to be taken for, or nil: the one macOS says.
+        func last(at: Date = Date()) -> Device? {
+            asked.last.flatMap { abs($0.at.timeIntervalSince(at)) < Self.longest ? $0.device : nil }
+        }
+    }
+
+    private let selector: AudioObjectPropertySelector
+    private var asked = Asked<AudioObjectID>()
+    private var hearing = false
+
+    private init(_ selector: AudioObjectPropertySelector) { self.selector = selector }
+
+    private var actual: AudioObjectID? {
+        HostMicrophone.number(AudioObjectID(kAudioObjectSystemObject), selector).flatMap { $0 == kAudioObjectUnknown ? nil : $0 }
+    }
+
+    var now: AudioObjectID? { asked.last() ?? actual }
+
+    /// Whether macOS took it.
+    func set(_ device: AudioObjectID) -> Bool {
+        hear()
+        let before = actual
+        var a = address
+        var id = device
+        guard AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &id) == noErr else { return false }
+        asked.ask(device, actual: before)
+        return true
+    }
+
+    /// The Mac's sound service has been started again, and may have forgotten who listens.
+    func hearAnew() { hearing = false }
+
+    private var address: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    /// From the first time Spatiand sets it: until then there is nothing to be told.
+    private func hear() {
+        guard !hearing else { return }
+        var a = address
+        hearing = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, DispatchQueue.main, { [weak self] _, _ in
+            guard let self else { return }
+            self.asked.heard(self.actual)
+        }) == noErr
     }
 }
 

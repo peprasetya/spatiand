@@ -28,6 +28,8 @@ final class Notices {
     private var looking = false
     private var shown = ""
     private var banner: AXUIElement?
+    /// Banners that came together with the one on show, each to have its glance after it.
+    private var next: [(AXUIElement, [String])] = []
 
     /// Told of each notification as it comes, and of its going (empty): for a session this Mac
     /// is the host of, whose buddy cannot see this screen.
@@ -95,6 +97,7 @@ final class Notices {
             if cardShown { sp_notice("") }
             cardShown = false
             shown = ""
+            next = []
         }
     }
 
@@ -206,7 +209,12 @@ final class Notices {
     /// What is on show has its glance: eight seconds, whether or not anything else changes. On the main thread.
     private func glance() {
         glanceDue?.cancel()
-        let due = DispatchWorkItem { [weak self] in self?.lookNow() }
+        let due = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard heard == nil else { lookNow(); return }
+            // Nobody reads the banners (Accessibility is not allowed): a word of Spatiand's own goes all the same.
+            queue.async { if Date().timeIntervalSince(self.since) > 8 { self.glanceOver() } }
+        }
         glanceDue = due
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.2, execute: due)
     }
@@ -217,6 +225,33 @@ final class Notices {
         cardShown = false
     }
 
+    /// What is on show has had its glance: gone from the card.
+    private func glanceOver() {
+        shown = ""
+        banner = nil
+        cardCleared()
+    }
+
+    /// Of the banners new in one look, those shown, one after the other: two or three that came together.
+    /// More at once are not coming but being looked at (Notification Center opened, with all it keeps),
+    /// and one of them is enough.
+    static func inTurn<Banner>(_ fresh: [Banner]) -> [Banner] { fresh.count > 3 ? Array(fresh.prefix(1)) : fresh }
+
+    /// A banner on show, on the room's card and for a session.
+    private func show(_ one: (AXUIElement, [String]), room: Bool) {
+        banner = one.0
+        // Who it is from, then what it says, on two lines.
+        let head = one.1.first ?? ""
+        let rest = one.1.dropFirst().joined(separator: " \u{2014} ")
+        shown = rest.isEmpty ? head : head + "\n" + rest
+        since = Date()
+        print("notices: a notification is on show\(room ? ", under the clock" : "")")
+        if room { sp_notice(shown); cardShown = true }
+        DispatchQueue.main.async { [self] in glance() }
+        let words = shown
+        DispatchQueue.main.async { [self] in onShown?(words) }
+    }
+
     private func look(on: Bool, room: Bool) {
         guard on else {
             // Turned off while one was on show: it goes, from the card and from the session.
@@ -224,29 +259,21 @@ final class Notices {
             if !shown.isEmpty { DispatchQueue.main.async { [self] in onShown?("") } }
             shown = ""
             banner = nil
+            next = []
             return
         }
         if !room, cardShown { sp_notice(""); cardShown = false }
         let all = Self.banners().map { ($0.0, $0.1, $0.1.joined(separator: "\u{1}")) }
-        let fresh = all.first { !seen.contains($0.2) }
+        let fresh = Self.inTurn(all.filter { !seen.contains($0.2) })
         seen = Set(all.map { $0.2 })
-        if let fresh {
-            banner = fresh.0
-            // Who it is from, then what it says, on two lines.
-            let head = fresh.1.first ?? ""
-            let rest = fresh.1.dropFirst().joined(separator: " \u{2014} ")
-            shown = rest.isEmpty ? head : head + "\n" + rest
-            since = Date()
-            print("notices: a notification is on show\(room ? ", under the clock" : "")")
-            if room { sp_notice(shown); cardShown = true }
-            DispatchQueue.main.async { [self] in glance() }
-            let words = shown
-            DispatchQueue.main.async { [self] in onShown?(words) }
+        if let first = fresh.first {
+            let others = fresh.dropFirst().map { ($0.0, $0.1) }
+            next = Array((others + next).prefix(4))
+            show((first.0, first.1), room: room)
         } else if !shown.isEmpty, Date().timeIntervalSince(since) > 8 {
             // A glance's worth: the banner itself may stay on the Mac's screen much longer.
-            shown = ""
-            banner = nil
-            cardCleared()
+            if !next.isEmpty { show(next.removeFirst(), room: room); return }
+            glanceOver()
             DispatchQueue.main.async { [self] in onShown?("") }
         }
     }

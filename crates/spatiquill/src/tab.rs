@@ -17,7 +17,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell as TermCell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
@@ -337,6 +337,13 @@ fn snapshot(term: &Term<Listener>) -> Screen {
             out |= flags::SELECTED;
         }
         let index = row as usize * cols + point.column.0;
+        // What a program hides (SGR 8, the way some ask for a password) stays in this process: the
+        // window draws nothing there, and what it is asked for by the assistant or dictation is
+        // read off the screen it was sent.
+        if f.contains(Flags::HIDDEN) {
+            cells[index] = Cell { c: ' ', fg, bg, flags: out };
+            continue;
+        }
         cells[index] = Cell { c: cell.c, fg, bg, flags: out };
         // Combining accents, a variation selector, a joiner: drawn with the cell's character.
         // At most sixteen, which is more than any writing needs (a program piling on more
@@ -444,13 +451,32 @@ fn select_to<T>(term: &mut Term<T>, col: u16, row: u16, right: bool) {
 /// alacritty_terminal 0.26) is wrong where the selection ends at the end of a row that a wide
 /// character did not fit in and went on to the next: it adds the first character of the row
 /// **above**. So the cell left empty there is left out of what it is asked for.
-fn selected<T: EventListener>(term: &Term<T>) -> Option<String> {
+///
+/// What a program hides (SGR 8) is not in it: blank, as it is on the screen, and nothing at the end
+/// of a line. The emulator does not leave it out, so those cells are emptied while it is asked.
+fn selected<T: EventListener>(term: &mut Term<T>) -> Option<String> {
     let range = term.selection.as_ref()?.to_range(term)?;
     let mut end = range.end;
     if end.column.0 > 0 && term.grid()[end].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
         end.column -= 1;
     }
-    Some(term.bounds_to_string(range.start, end))
+    let last = term.columns();
+    let mut hidden: Vec<(Point, TermCell)> = Vec::new();
+    for line in range.start.line.0..=end.line.0 {
+        for column in 0..last {
+            let point = Point::new(Line(line), Column(column));
+            if term.grid()[point].flags.contains(Flags::HIDDEN) {
+                // (That the line goes on in the next is the row's, kept by its last cell.)
+                let blank = TermCell { flags: term.grid()[point].flags & Flags::WRAPLINE, ..TermCell::default() };
+                hidden.push((point, std::mem::replace(&mut term.grid_mut()[point], blank)));
+            }
+        }
+    }
+    let text = term.bounds_to_string(range.start, end);
+    for (point, cell) in hidden {
+        term.grid_mut()[point] = cell;
+    }
+    Some(text)
 }
 
 /// The most marks of no width (accents, joiners, selectors) a letter keeps, and is copied with:
@@ -622,7 +648,7 @@ pub fn run() -> io::Result<()> {
                             if copied_by_held {
                                 continue;
                             }
-                            if let Some(selected) = selected(&term).filter(|s| !s.is_empty()) {
+                            if let Some(selected) = selected(&mut term).filter(|s| !s.is_empty()) {
                                 term.selection = None;
                                 copied_by_held = true;
                                 drop(term);
@@ -730,7 +756,7 @@ pub fn run() -> io::Result<()> {
                         select_to(&mut term, col, row, right);
                     }
                     ToTab::Copy => {
-                        let text = selected(&reading_term.lock()).unwrap_or_default();
+                        let text = selected(&mut reading_term.lock()).unwrap_or_default();
                         if !send(FromTab::Copied(text)) {
                             return Ok(());
                         }
@@ -1044,7 +1070,7 @@ mod tests {
         assert_eq!(term.grid()[Line(0)][Column(0)].zerowidth(), Some(&['\u{301}'][..]));
         select_from(&mut term, 0, 0, false);
         select_to(&mut term, 3, 0, true);
-        assert_eq!(selected(&term).unwrap(), format!("e\u{301}\u{65e5}{}x", "\u{302}".repeat(MARKS_MOST)));
+        assert_eq!(selected(&mut term).unwrap(), format!("e\u{301}\u{65e5}{}x", "\u{302}".repeat(MARKS_MOST)));
     }
 
     #[test]
@@ -1141,12 +1167,45 @@ mod tests {
         select_from(&mut term, 0, 1, false);
         select_to(&mut term, 4, 1, true);
         // (It was those two and the "$" of the row above.)
-        assert_eq!(selected(&term).as_deref(), Some("\u{65e5}\u{672c}"));
+        assert_eq!(selected(&mut term).as_deref(), Some("\u{65e5}\u{672c}"));
         // On over the next row it is one line, whole.
         select_to(&mut term, 2, 2, true);
-        assert_eq!(selected(&term).as_deref(), Some("\u{65e5}\u{672c}\u{8a9e}."));
+        assert_eq!(selected(&mut term).as_deref(), Some("\u{65e5}\u{672c}\u{8a9e}."));
         select_to(&mut term, 0, 1, false);
-        assert_eq!(selected(&term), None);
+        assert_eq!(selected(&mut term), None);
+    }
+
+    #[test]
+    fn what_a_program_hides_is_neither_copied_nor_told_of() {
+        let (events, _heard) = channel();
+        let mut term = Term::new(Config::default(), &Size { cols: 20, rows: 5 }, Listener::new(events));
+        let mut parser = alacritty_terminal::vte::ansi::Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        // A password at the end of its line, one with more after it, and one of wide letters with a
+        // mark on one, that goes on over the end of the row.
+        let hidden = "\u{65e5}e\u{301}\u{672c}";
+        parser.advance(&mut term, format!("Password: \x1b[8mhunter2\x1b[m\r\nkey=\x1b[8mabc\x1b[28m; ok\r\nlonger than a row: \x1b[8m{hidden}\x1b[m\r\nend").as_bytes());
+        let before = snapshot(&term);
+        let told = crate::screen_lines(&before);
+        assert_eq!(told, ["Password:", "key=   ; ok", "longer than a row:", "", "end"]);
+        // Nor is it in what the window is sent at all.
+        let sent: String = before.cells.iter().map(|c| c.c).chain(before.marks.iter().flat_map(|(_, m)| m.chars())).collect();
+        assert!(!sent.contains("hunter2") && !sent.contains("abc") && !hidden.chars().any(|c| sent.contains(c) && c != 'e'), "{sent:?}");
+
+        select_from(&mut term, 0, 0, false);
+        select_to(&mut term, 19, 4, true);
+        let copied = selected(&mut term).unwrap();
+        assert!(!["hunter2", "abc", "\u{65e5}", "\u{301}", "\u{672c}"].iter().any(|secret| copied.contains(secret)), "{copied:?}");
+        assert!(copied.starts_with("Password:\nkey=   ; ok\nlonger than a row:"), "{copied:?}");
+        assert!(copied.ends_with("\nend"), "{copied:?}");
+        // It is still there for the program, which may show it again; and a selection of it alone
+        // is nothing.
+        assert_eq!(term.grid()[Line(0)][Column(10)].c, 'h');
+        select_from(&mut term, 10, 0, false);
+        select_to(&mut term, 16, 0, true);
+        assert_eq!(selected(&mut term).as_deref(), Some(""));
+        term.selection = None;
+        let screen = snapshot(&term);
+        assert_eq!(screen, before);
     }
 
     #[test]
@@ -1233,7 +1292,7 @@ mod tests {
                         2 => select_from(&mut term, dice.below(400) as u16, row, dice.below(2) == 0),
                         3 | 4 => select_to(&mut term, dice.below(400) as u16, row, dice.below(2) == 0),
                         5 => parser.stop_sync(&mut term),
-                        6 => drop(selected(&term)),
+                        6 => drop(selected(&mut term)),
                         _ => {}
                     }
                     view.seen(&term);

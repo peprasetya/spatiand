@@ -16,9 +16,8 @@
 import AppKit
 
 final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
-    /// The Mac's clipboard; a pasteboard of its own when `SPATIAND_PASTEBOARD` names one, so a
-    /// test leaves the owner's clipboard alone.
-    let board = ProcessInfo.processInfo.environment["SPATIAND_PASTEBOARD"].map { NSPasteboard(name: .init($0)) } ?? NSPasteboard.general
+    /// The Mac's clipboard (`usual`), or the one a test hands it.
+    let board: NSPasteboard
     private var lastChange = 0
     private var heard: [NSObjectProtocol] = []
     private var offeredText: String?
@@ -46,9 +45,22 @@ final class ClipboardSync: NSObject, NSPasteboardItemDataProvider {
         didSet { if connected { lastChange = board.changeCount; offer() } }
     }
 
-    override init() {
+    init(board: NSPasteboard) {
+        self.board = board
         super.init()
         lastChange = board.changeCount
+    }
+
+    override convenience init() { self.init(board: ClipboardSync.usual) }
+
+    /// The Mac's clipboard, for the Spatiand the owner runs, which is started with no option. **One
+    /// started with an option is a test's (`--selftest-...`, `--preview`, `--serve-host`) and never
+    /// has the owner's clipboard**: what he has copied is neither sent to what it tests nor taken
+    /// from him. `SPATIAND_PASTEBOARD` names another for either.
+    private static var usual: NSPasteboard {
+        if let named = ProcessInfo.processInfo.environment["SPATIAND_PASTEBOARD"] { return NSPasteboard(name: .init(named)) }
+        if CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) { return NSPasteboard(name: .init("id.prasetya.spatiand.test")) }
+        return NSPasteboard.general
     }
 
     /// **Looked at when a copy could matter, not every 0.4 seconds.** macOS says nothing when

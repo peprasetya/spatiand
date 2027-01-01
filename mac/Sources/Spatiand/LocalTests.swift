@@ -1,7 +1,8 @@
 //  LocalTests.swift — `Spatiand --selftest-local`: the parts that need no host.
 //
-//  Folding surround to stereo, and the clipboard's two directions. The clipboard test borrows the
-//  real pasteboard for a moment and puts back what was on it.
+//  Folding surround to stereo, and the clipboard's two directions. The clipboard test has a
+//  pasteboard of its own: the install script runs this at every install, and what the owner has
+//  copied -- text, a picture, files -- is neither read nor written.
 
 import AppKit
 
@@ -156,6 +157,28 @@ enum LocalTests {
         check("not chosen, nothing is done", output(false, now: "speakers") == .nothing)
         check("nor while there is no output to be read", output(true, now: nil) == .nothing && output(false, taken: true, now: nil, kept: "speakers") == .nothing)
 
+        // --- a default device just set (`DefaultDevice.Asked`): macOS changes it a moment after
+        var asked = DefaultDevice.Asked<String>()
+        check("nothing asked for: what macOS says", asked.last() == nil)
+        asked.ask("own", actual: "buddy")
+        asked.ask("buddy", actual: "buddy")
+        check("put back and set again in one go: the last one asked for", asked.last() == "buddy")
+        asked.heard("own")
+        check("the first of the two done, the last is still to come", asked.last() == "buddy")
+        asked.heard("buddy")
+        check("that one done too: what macOS says", asked.last() == nil)
+        asked.ask("own", actual: "buddy")
+        asked.ask("buddy", actual: "buddy")
+        asked.heard("buddy")
+        check("both told at once", asked.last() == nil)
+        asked.ask("buddy", actual: "own")
+        asked.heard("headphones")
+        check("another chosen by hand at that moment is not overlooked", asked.last() == nil)
+        asked.ask("own", actual: "own")
+        check("one that is there already is not waited for", asked.last() == nil)
+        asked.ask("buddy", actual: "own", at: Date(timeIntervalSinceNow: -6))
+        check("nor one that macOS never made the default", asked.last() == nil)
+
         // --- the curtain over this Mac's screens while a device uses it (`CurtainRule`): nothing is covered,
         // woken or put to sleep here
         func curtain(up: Bool, attached: Bool = true, asleep: Bool = false, locked: Bool = false, hand: Bool = false, wanted: Bool = true) -> CurtainRule.Step {
@@ -250,10 +273,15 @@ enum LocalTests {
         }
         check("nothing cures it: two eyes, the virtual screen gone, once more, there again, said, and no more", did == [.twoEyes, .letGo, .again, .bringBack, .say(.keptBack)])
 
+        // --- banners that come together (`Notices.inTurn`)
+        func turns(_ fresh: [String]) -> [String] { Notices.inTurn(fresh) }
+        check("two or three notifications at once are shown one after the other", turns(["a", "b"]) == ["a", "b"] && turns(["a", "b", "c"]) == ["a", "b", "c"])
+        check("Notification Center opened is not read out", turns(["a", "b", "c", "d"]) == ["a"])
+
         // --- clipboard
-        let board = NSPasteboard.general
-        let before = board.string(forType: .string)
-        let sync = ClipboardSync()
+        let board = NSPasteboard(name: .init("id.prasetya.spatiand.selftest.\(getpid())"))
+        check("the test's clipboard is not the Mac's", board.name != .general)
+        let sync = ClipboardSync(board: board)
         var said: [[String: Any]] = []
         sync.send = { said.append($0) }
         sync.connected = true
@@ -289,7 +317,7 @@ enum LocalTests {
         check("and given to a paste",
               (given?["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { String(data: $0, encoding: .utf8) } == "made up")
         // One copied on the other end: promised, and asked for when something pastes it -- another program, as every
-        // paste of it is. The answer comes through the main queue, as the room's and a host's do.
+        // paste of it is (this one started once more, as `pbpaste` reads none but the Mac's own). The answer comes through the main queue, as the room's and a host's do.
         let password: [String: Any] = ["Offer": ["mime_types": ["text/plain;charset=utf-8", "x-kde-passwordManagerHint"], "text": NSNull(), "bytes": 0]]
         said.removeAll()
         sync.send = { message in
@@ -301,9 +329,10 @@ enum LocalTests {
         sync.fromHost(password)
         check("a host's password is promised, and not asked for", said.isEmpty && board.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
         let paste = Process(), pasted = Pipe()
-        paste.executableURL = URL(fileURLWithPath: "/usr/bin/pbpaste")
+        paste.executableURL = Bundle.main.executableURL
+        paste.arguments = ["--pasteboard-text", board.name.rawValue]
         paste.standardOutput = pasted
-        var text = "(pbpaste did not start)"
+        var text = "(the paste did not start)"
         if (try? paste.run()) != nil {
             while paste.isRunning { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
             text = String(decoding: pasted.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
@@ -312,7 +341,7 @@ enum LocalTests {
         // A newer copy takes its place, and the promise is not fetched for that, whichever of this app's ends puts it there.
         sync.fromHost(password)
         said.removeAll()
-        ClipboardSync().fromHost(["Offer": ["mime_types": ["text/plain;charset=utf-8"], "text": "newer", "bytes": 5]])
+        ClipboardSync(board: board).fromHost(["Offer": ["mime_types": ["text/plain;charset=utf-8"], "text": "newer", "bytes": 5]])
         check("a newer copy takes its place", said.isEmpty && board.string(forType: .string) == "newer")
 
         // --- hot keys: whether the chords can be had here is a fact about this Mac, not a pass/fail
@@ -321,8 +350,7 @@ enum LocalTests {
         print("note  Ctrl-Space registered: \(keys.status[.menu] == true), Ctrl-Tab registered: \(keys.status[.settings] == true)")
         keys.disable()
 
-        board.clearContents()
-        if let before { board.setString(before, forType: .string) }
+        board.releaseGlobally()
         print(failures == 0 ? "all passed" : "\(failures) failed")
         return failures == 0 ? 0 : 1
     }

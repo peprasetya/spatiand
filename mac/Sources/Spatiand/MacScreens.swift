@@ -325,9 +325,11 @@ enum MacScreens {
     /// The glasses the main screen again, the virtual one to their right, once they have gone back
     /// to one eye -- for macOS's lock screen, which is drawn on the main screen. Only where the
     /// virtual screen had taken it; tried for a few seconds, as the glasses' display comes back
-    /// from the change of mode (arranged while changing, it did not come back: see `leadIfAlone`).
+    /// from the change of mode (arranged while changing, it did not come back: see `leadIfAlone`),
+    /// and only while the Mac is locked: unlocked meanwhile, the room has made the virtual one the
+    /// main screen again, and this took it back.
     static func yieldToGlasses(tries: Int = 0) {
-        guard let made = virtualDisplay, CGMainDisplayID() == made else { return }
+        guard MacHost.shared.macLocked, let made = virtualDisplay, CGMainDisplayID() == made else { return }
         func isGlasses(_ id: CGDirectDisplayID) -> Bool { GlassesScreen.isGlasses(id) }
         var count: UInt32 = 0
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
@@ -350,17 +352,23 @@ enum MacScreens {
     /// settles on a small one: asked for the size chosen until it is that. On a Mac with no
     /// other screen it had no mode at all for three seconds and then came up at 896 by 504:
     /// waited for longer, and asked again once it is the main screen.
+    ///
+    /// **Two may be at it at once** (another size chosen while the first is being asked for, the displays
+    /// changing meanwhile): each asks for the size that is chosen now, not for the one chosen as it began,
+    /// or they undid each other's; and not for a screen that has been let go of.
     private static func settle(_ made: SPVirtualDisplay) {
-        let wanted = virtualSize
         lock.lock(); settlingUntil = Date().addingTimeInterval(12); lock.unlock()
         defer { lock.lock(); settlingUntil = Date().addingTimeInterval(3); lock.unlock() }
         for _ in 0..<50 {
-            let now = made.currentPointSize
+            lock.lock(); let there = virtual === made; lock.unlock()
+            guard there else { return }
+            let now = made.currentPointSize, wanted = virtualSize
             // (At one pixel a point, or two if that is how macOS has it: the size is what was chosen.)
             if Int(now.width) == wanted.width, Int(now.height) == wanted.height { return }
             made.selectWidth(UInt32(wanted.width), height: UInt32(wanted.height), hiDPI: false)
             usleep(150_000)
         }
+        let wanted = virtualSize
         print("screens: the virtual screen is \(Int(made.currentPointSize.width))x\(Int(made.currentPointSize.height)), not the \(wanted.width)x\(wanted.height) asked for")
     }
 

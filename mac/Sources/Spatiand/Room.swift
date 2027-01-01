@@ -338,7 +338,7 @@ final class Room {
                 DispatchQueue.main.async { Notices.shared.pressed() }
             }
         case SP_DESCRIBE:
-            MacDescribe.describe(bundle: text, request: id)
+            MacDescribe.describe(bundle: text, window: UInt32(a), request: id)
         case SP_FORCE_QUIT:
             // Every window of it goes, unsaved work with them: Y was held for five seconds.
             for app in NSRunningApplication.runningApplications(withBundleIdentifier: text) where app != .current {
@@ -387,7 +387,11 @@ final class Room {
             if let error { print("launch: \(url.lastPathComponent): \(error.localizedDescription)"); return }
             let id = app?.bundleIdentifier ?? bundle
             guard !id.isEmpty else { return }
-            RoomWindows.shared.follow(bundle: id)
+            DispatchQueue.main.async {
+                // (The glasses may have gone while it started: there is no room to bring it into.)
+                guard Room.shared.inGlasses else { print("launch: \(id) has started, and the room has gone meanwhile; it is left on this Mac"); return }
+                RoomWindows.shared.follow(bundle: id)
+            }
         }
     }
 

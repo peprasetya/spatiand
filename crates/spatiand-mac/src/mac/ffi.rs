@@ -83,7 +83,7 @@ pub enum Asked {
     /// The session's clipboard to the Mac's pasteboard (`pasteboard`): `text` is the 2D link's
     /// JSON for a host's clipboard message, `{"host": {"Clipboard": {...}}}`.
     Clipboard = 35,
-    /// Say what the application with bundle id `text` shows in its focused window, through
+    /// Say what window `a`, of the application with bundle id `text`, shows, through
     /// Accessibility, answering with `sp_described(id, json)`.
     Describe = 36,
     /// SpatiKey: type into a window of this Mac, as the characters themselves. `text` is

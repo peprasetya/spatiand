@@ -72,8 +72,6 @@ final class HostSpeakers {
     private var attached = false
     private var locked = false
     private var taken = false
-    /// The output last set here, and when: Core Audio may say the one before it for a moment longer.
-    private var lastSet: (uid: String, at: Date)?
 
     /// Spatiand has started, whether or not this Mac is a host: one that ended badly may have left
     /// the Mac playing into a device nobody hears.
@@ -110,7 +108,7 @@ final class HostSpeakers {
         case .take(let before):
             // (Kept first: from the moment it is set, there is something to put back.)
             Settings.outputBefore = before
-            if makeOutput(mine, Self.uid) {
+            if DefaultDevice.output.set(mine) {
                 taken = true
                 print("host: sound: this Mac is silent while the device is here; the device hears it")
             } else {
@@ -120,7 +118,7 @@ final class HostSpeakers {
         case .giveBack(let before):
             // The one it had, or, that one gone, the Mac's own speakers, or any that can be its output.
             let there = HostMicrophone.device(withUID: before)
-            guard let back = there ?? other(than: mine), makeOutput(back, HostMicrophone.uid(of: back) ?? before) else {
+            guard let back = there ?? other(than: mine), DefaultDevice.output.set(back) else {
                 print("host: sound: this Mac's own output could not be put back; choose one in macOS's Sound settings")
                 return
             }
@@ -138,20 +136,7 @@ final class HostSpeakers {
     private func device() -> AudioObjectID? { HostMicrophone.device(withUID: Self.uid) }
 
     /// The Mac's default output, by its UID.
-    private func output() -> String? {
-        if let lastSet, abs(lastSet.at.timeIntervalSinceNow) < 1 { return lastSet.uid }
-        guard let now = HostMicrophone.number(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice),
-              now != kAudioObjectUnknown else { return nil }
-        return HostMicrophone.uid(of: now)
-    }
-
-    private func makeOutput(_ device: AudioObjectID, _ uid: String) -> Bool {
-        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var id = device
-        guard AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &id) == noErr else { return false }
-        lastSet = (uid, Date())
-        return true
-    }
+    private func output() -> String? { DefaultDevice.output.now.flatMap { HostMicrophone.uid(of: $0) } }
 
     private func other(than mine: AudioObjectID) -> AudioObjectID? {
         let others = HostMicrophone.objects(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices).filter {

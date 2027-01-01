@@ -206,7 +206,8 @@ From another device, `recovery_new`, `forget_device`, `holder_approve`, `holder_
 **A touch, and how long it lasts.** By default every use asks. The setting lets one touch cover
 what follows within 60 or 300 seconds, by keeping the evaluated `LAContext` alive that long. An
 open SpatiKey window is a *session*: one touch, and the vault stays open for that window only
-until it closes or has sat unused for the idle time; the Mac keeps the entry key in memory for
+until it closes or has sat unused for the idle time, which the computer's sleep counts toward
+(`spatikey_core::clock`); the Mac keeps the entry key in memory for
 it, and nothing else. A fill, a passkey, a save, a type from outside a session asks each time.
 
 **What the prompt says.** macOS writes "Spatiand is trying to ..." and SpatiKey finishes the

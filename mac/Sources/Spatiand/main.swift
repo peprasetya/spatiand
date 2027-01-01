@@ -13,6 +13,14 @@ import CSpatiand
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+// --pasteboard-text <name>: the text on the pasteboard of that name, as a program that pastes is given
+// it: `--selftest-local`'s, which has one of its own. (Before the log is opened: it is read from here.)
+if let at = CommandLine.arguments.firstIndex(of: "--pasteboard-text"), CommandLine.arguments.count > at + 1 {
+    let text = NSPasteboard(name: .init(CommandLine.arguments[at + 1])).string(forType: .string) ?? ""
+    FileHandle.standardOutput.write(Data(text.utf8))
+    exit(0)
+}
+
 // The measured head the app carries, if it does: told to the audio code by the environment, which is
 // all it reads. A copy run from the build folder has none and uses the parametric head.
 if let frameworks = Bundle.main.privateFrameworksPath, let resources = Bundle.main.resourcePath,
@@ -88,7 +96,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Swift one with the Rust inside it.
         signal(SIGPIPE, SIG_IGN)
         for number in [SIGTERM, SIGINT, SIGHUP] {
-            signal(number, SIG_IGN)
+            // Caught by something that does nothing, for the source below to answer, and **not ignored**: what
+            // is ignored here is ignored by every program started from here, and `kill` did nothing to them.
+            signal(number) { _ in }
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler { [weak self] in
                 self?.giveEverythingBack()
@@ -183,8 +193,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { MacScreens.letGoForLock(); MacScreens.yieldToGlasses() }
         }
         chooseWorld()
-        // As Spatiand starts, and only then: after the glasses it is by hand (`chooseWorld`).
-        if !Room.shared.inGlasses, let first = Hosts.all.first { Model.shared.connect(first) }
+        // No computer is connected to as Spatiand starts, nor after the glasses (`chooseWorld`): by hand, from the
+        // menu's Computers. The owner, 2027-01-01: a window with something secret in it must not open on the
+        // desktop unasked.
         // The host and the room are up, if they are to be: the link this was started for, and those since.
         MacLinks.shared.begin()
     }
@@ -1532,7 +1543,8 @@ if let at = CommandLine.arguments.firstIndex(of: "--selftest-desk") {
     // a window on this Mac; an address typed (Command-L), the window resized, scrolled, then
     // closed by its close button, each step through the calls the window's own events make.
     // The window as the window server shows it is saved after each step (folder, else
-    // ~/screenshots). Does not touch the running Spatiand.
+    // ~/screenshots). Does not touch the running Spatiand, nor its settings.
+    setenv("XDG_CONFIG_HOME", NSTemporaryDirectory() + "spatiand-preview", 0)
     let args = Array(CommandLine.arguments[(at + 1)...])
     // SpatiQuill unless named: SpatiMesh's steps below are for its window, which the Mac has none of
     // until its Chromium port (the Rust window program was removed on 2026-11-10).

@@ -113,14 +113,21 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let scratch = path.with_extension("new");
-    std::fs::write(&scratch, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o600))?;
+    crate::write_whole(path, bytes, None)
+}
+
+/// What this file of the list's says, or `None` where there is none, or it is no such thing. An error is a disk that fails in this moment, and
+/// nothing is to be made of it: a key made anew then was one that nothing had been signed with, and who had just been removed was a member again.
+fn read<T>(path: &Path, said: impl Fn(&[u8]) -> Option<T>) -> std::io::Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(said(&bytes)),
+        Err(e) if crate::is_none(&e) => Ok(None),
+        Err(e) => Err(e),
     }
-    std::fs::rename(&scratch, path)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<Option<T>> {
+    read(path, |bytes| serde_json::from_slice(bytes).ok())
 }
 
 /// The list as this machine has it.
@@ -143,18 +150,12 @@ impl Roster {
         self.dir.join(format!("{fp}.json"))
     }
 
-    fn read_seed(path: &Path) -> Option<Vec<u8>> {
-        unhex(&std::fs::read_to_string(path).ok()?).filter(|s| s.len() == 32)
+    fn read_seed(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        read(path, |bytes| unhex(std::str::from_utf8(bytes).ok()?).filter(|s| s.len() == 32))
     }
 
-    fn new_key(&self) -> Option<Vec<u8>> {
-        let seed = Self::new_seed()?;
-        self.keep_key(&seed).ok()?;
-        Some(seed)
-    }
-
-    fn new_seed() -> Option<Vec<u8>> {
-        Some(bssl_crypto::rand_array::<32>().to_vec())
+    fn new_seed() -> Vec<u8> {
+        bssl_crypto::rand_array::<32>().to_vec()
     }
 
     fn keep_key(&self, seed: &[u8]) -> std::io::Result<()> {
@@ -169,42 +170,39 @@ impl Roster {
         if !roster.dir.join(format!("{fp}.removed")).is_file() {
             return false;
         }
-        let Some(seed) = Self::read_seed(&roster.dir.join(KEY_FILE)) else { return false };
-        let entry = std::fs::read(roster.entry_path(&fp)).ok().and_then(|b| serde_json::from_slice::<Entry>(&b).ok()).filter(|e| verifies(&seed, e));
-        roster.removed_at(&seed, &fp, entry.map_or(0, |e| e.added_ms)).is_some()
+        let Ok(Some(seed)) = Self::read_seed(&roster.dir.join(KEY_FILE)) else { return false };
+        let entry = read_json::<Entry>(&roster.entry_path(&fp)).ok().flatten().filter(|e| verifies(&seed, e));
+        roster.removed_at(&seed, &fp, entry.map_or(0, |e| e.added_ms)).is_ok_and(|at| at.is_some())
     }
 
-    fn entries_on_disk(&self) -> Vec<Entry> {
-        std::fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
-            .filter_map(|f| serde_json::from_slice::<Entry>(&std::fs::read(f.path()).ok()?).ok())
-            .filter(|e| !e.fp.is_empty() && e.fp.bytes().all(|b| b.is_ascii_hexdigit()))
-            .collect()
-    }
-
-    fn removals_on_disk(&self) -> Vec<Removal> {
-        std::fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|f| f.path().extension().is_some_and(|e| e == "removed"))
-            .filter_map(|f| serde_json::from_slice::<Removal>(&std::fs::read(f.path()).ok()?).ok())
-            .filter(|r| !r.fp.is_empty() && r.fp.bytes().all(|b| b.is_ascii_hexdigit()))
-            .collect()
-    }
-
-    fn write_removal(&self, seed: &[u8], mut removal: Removal) {
-        let Some(pair) = pair_of(seed) else { return };
-        removal.sig = hex(pair.sign(removal.signed_text().as_bytes()).as_ref());
-        let path = self.dir.join(format!("{}.removed", removal.fp));
-        match serde_json::to_vec_pretty(&removal).map(|b| write_private(&path, &b)) {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => log::warn!("roster: could not write {}: {e}", path.display()),
-            Err(e) => log::warn!("roster: {e}"),
+    /// All the files of this kind.
+    fn on_disk<T: serde::de::DeserializeOwned>(&self, kind: &str, fp: impl Fn(&T) -> &str) -> std::io::Result<Vec<T>> {
+        let files = match std::fs::read_dir(&self.dir) {
+            Err(e) if crate::is_none(&e) => return Ok(Vec::new()),
+            files => files?,
+        };
+        let mut all = Vec::new();
+        for file in files {
+            let path = file?.path();
+            if path.extension().is_some_and(|e| e == kind) {
+                all.extend(read_json::<T>(&path)?.filter(|its| !fp(its).is_empty() && fp(its).bytes().all(|b| b.is_ascii_hexdigit())));
+            }
         }
+        Ok(all)
+    }
+
+    fn entries_on_disk(&self) -> std::io::Result<Vec<Entry>> {
+        self.on_disk("json", |e: &Entry| &e.fp)
+    }
+
+    fn removals_on_disk(&self) -> std::io::Result<Vec<Removal>> {
+        self.on_disk("removed", |r: &Removal| &r.fp)
+    }
+
+    fn write_removal(&self, seed: &[u8], mut removal: Removal) -> std::io::Result<()> {
+        let pair = pair_of(seed).ok_or(std::io::ErrorKind::InvalidInput)?;
+        removal.sig = hex(pair.sign(removal.signed_text().as_bytes()).as_ref());
+        write_private(&self.dir.join(format!("{}.removed", removal.fp)), &serde_json::to_vec_pretty(&removal)?)
     }
 
     /// Whether this removal was signed with this key.
@@ -214,51 +212,63 @@ impl Roster {
     }
 
     /// When this device was removed, if it was and has not been paired since.
-    fn removed_at(&self, seed: &[u8], fp: &str, added_ms: u64) -> Option<u64> {
-        let removal = std::fs::read(self.dir.join(format!("{fp}.removed"))).ok().and_then(|b| serde_json::from_slice::<Removal>(&b).ok())?;
-        (Self::removal_verifies(seed, &removal) && removal.removed_ms >= added_ms).then_some(removal.removed_ms)
+    fn removed_at(&self, seed: &[u8], fp: &str, added_ms: u64) -> std::io::Result<Option<u64>> {
+        let removal = read_json::<Removal>(&self.dir.join(format!("{fp}.removed")))?;
+        Ok(removal.filter(|removal| Self::removal_verifies(seed, removal) && removal.removed_ms >= added_ms).map(|removal| removal.removed_ms))
     }
 
-    fn write(&self, seed: &[u8], mut entry: Entry) {
+    fn write(&self, seed: &[u8], mut entry: Entry) -> std::io::Result<()> {
         sign(seed, &mut entry);
         let path = self.entry_path(&entry.fp);
-        let same = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Entry>(&b).ok()).is_some_and(|old| old == entry);
-        if same {
-            return;
+        if read_json::<Entry>(&path)?.is_some_and(|old| old == entry) {
+            return Ok(());
         }
-        match serde_json::to_vec_pretty(&entry).map(|b| write_private(&path, &b)) {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => log::warn!("roster: could not write {}: {e}", path.display()),
-            Err(e) => log::warn!("roster: {e}"),
-        }
+        write_private(&path, &serde_json::to_vec_pretty(&entry)?).inspect_err(|e| log::warn!("roster: could not write {}: {e}", path.display()))
     }
 
     /// The key, made if there is none; and what was signed with the key before, signed again.
-    fn settle(&self) -> Option<Vec<u8>> {
-        let seed = Self::read_seed(&self.dir.join(KEY_FILE)).or_else(|| self.new_key())?;
-        if let Some(old) = Self::read_seed(&self.seen).filter(|old| *old != seed) {
-            for entry in self.entries_on_disk() {
-                if !verifies(&seed, &entry) && verifies(&old, &entry) {
-                    self.write(&seed, entry);
+    fn settle(&self) -> std::io::Result<Vec<u8>> {
+        let seed = match Self::read_seed(&self.dir.join(KEY_FILE))? {
+            Some(seed) => seed,
+            None => {
+                let seed = Self::new_seed();
+                self.keep_key(&seed)?;
+                seed
+            }
+        };
+        let seen = Self::read_seed(&self.seen)?;
+        if let Some(old) = seen.as_ref().filter(|old| **old != seed) {
+            // (The key before is forgotten only once nothing is signed with it alone: that would be on no list any more.)
+            for entry in self.entries_on_disk()? {
+                if !verifies(&seed, &entry) && verifies(old, &entry) {
+                    self.write(&seed, entry)?;
                 }
             }
-            for removal in self.removals_on_disk() {
-                if !Self::removal_verifies(&seed, &removal) && Self::removal_verifies(&old, &removal) {
-                    self.write_removal(&seed, removal);
+            for removal in self.removals_on_disk()? {
+                if !Self::removal_verifies(&seed, &removal) && Self::removal_verifies(old, &removal) {
+                    self.write_removal(&seed, removal)?;
                 }
             }
         }
-        if Self::read_seed(&self.seen).as_deref() != Some(&seed) {
+        if seen.as_ref() != Some(&seed) {
             let _ = write_private(&self.seen, hex(&seed).as_bytes());
         }
-        Some(seed)
+        Ok(seed)
     }
 
     /// Everyone, the removed too; only what is signed with the key this machine holds. Sorted by name.
     pub fn all(&self) -> Vec<Entry> {
-        let Some(seed) = self.settle() else { return Vec::new() };
+        self.list().unwrap_or_else(|e| {
+            log::warn!("roster: {}: {e}", self.dir.display());
+            Vec::new()
+        })
+    }
+
+    /// The same, or why it cannot be said now.
+    fn list(&self) -> std::io::Result<Vec<Entry>> {
+        let seed = self.settle()?;
         let mut entries: Vec<Entry> = self
-            .entries_on_disk()
+            .entries_on_disk()?
             .into_iter()
             .filter(|e| {
                 let good = verifies(&seed, e);
@@ -269,41 +279,47 @@ impl Roster {
             })
             .collect();
         for e in &mut entries {
-            if let Some(at) = self.removed_at(&seed, &e.fp, e.added_ms) {
+            if let Some(at) = self.removed_at(&seed, &e.fp, e.added_ms)? {
                 e.removed_ms = at;
             }
         }
         // Removed, with its entry out of date or never seen here: still removed.
-        for r in self.removals_on_disk() {
+        for r in self.removals_on_disk()? {
             if Self::removal_verifies(&seed, &r) && !entries.iter().any(|e| e.fp == r.fp) {
                 entries.push(Entry { fp: r.fp, removed_ms: r.removed_ms, ..Entry::default() });
             }
         }
         entries.sort_by_key(|e| (e.removed(), e.label().to_lowercase()));
-        entries
+        Ok(entries)
     }
 
     /// A member this machine knows of. A removed one stays removed; what is already known of one
     /// stays as it is, except what it says of itself (`own`).
     pub fn note(&self, fp: &str, name: &str, address: &str, own: bool) {
         let fp = fp.trim().to_lowercase();
-        let Some(seed) = self.settle() else { return };
         if fp.is_empty() || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
             return;
         }
-        let on_disk = std::fs::read(self.entry_path(&fp)).ok().and_then(|b| serde_json::from_slice::<Entry>(&b).ok());
+        if let Err(e) = self.noted(&fp, name, address, own) {
+            log::warn!("roster: {} could not be noted: {e}", &fp[..fp.len().min(8)]);
+        }
+    }
+
+    fn noted(&self, fp: &str, name: &str, address: &str, own: bool) -> std::io::Result<()> {
+        let seed = self.settle()?;
+        let on_disk = read_json::<Entry>(&self.entry_path(fp))?;
         // Signed with a key not here yet: not this machine's to write over.
         if on_disk.as_ref().is_some_and(|e| !verifies(&seed, e)) {
-            return;
+            return Ok(());
         }
         let old_added = on_disk.as_ref().map_or(0, |e| e.added_ms);
-        if self.removed_at(&seed, &fp, old_added).is_some() {
-            return;
+        if self.removed_at(&seed, fp, old_added)?.is_some() {
+            return Ok(());
         }
         let mut entry = match on_disk {
-            Some(old) if old.removed() => return,
+            Some(old) if old.removed() => return Ok(()),
             Some(old) => old,
-            None => Entry { fp: fp.clone(), added_ms: now_ms(), ..Entry::default() },
+            None => Entry { fp: fp.to_string(), added_ms: now_ms(), ..Entry::default() },
         };
         if !name.is_empty() && (own || entry.name.is_empty()) {
             entry.name = name.to_string();
@@ -311,23 +327,22 @@ impl Roster {
         if !address.is_empty() && entry.address.is_empty() {
             entry.address = address.to_string();
         }
-        self.write(&seed, entry);
+        self.write(&seed, entry)
     }
 
     /// Paired, by the owner, now: a member again even if it was removed. When that was, as the list has it (`added_ms`),
     /// or `None` where it could not be put there.
     pub fn pair(&self, fp: &str, name: &str, address: &str) -> Option<u64> {
-        let fp = fp.trim().to_lowercase();
+        self.paired(&fp.trim().to_lowercase(), name, address).inspect_err(|e| log::warn!("roster: a pairing could not be noted: {e}")).ok()
+    }
+
+    fn paired(&self, fp: &str, name: &str, address: &str) -> std::io::Result<u64> {
         let seed = self.settle()?;
-        let mut entry = std::fs::read(self.entry_path(&fp))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Entry>(&b).ok())
-            .filter(|e| verifies(&seed, e))
-            .unwrap_or_else(|| Entry { fp: fp.clone(), ..Entry::default() });
+        let mut entry = read_json::<Entry>(&self.entry_path(fp))?.filter(|e| verifies(&seed, e)).unwrap_or_else(|| Entry { fp: fp.to_string(), ..Entry::default() });
         entry.removed_ms = 0;
         // After its removal, even one of this same millisecond: a removal counts against a pairing
         // that is not later than it.
-        entry.added_ms = now_ms().max(self.removed_at(&seed, &fp, 0).map_or(0, |at| at + 1));
+        entry.added_ms = now_ms().max(self.removed_at(&seed, fp, 0)?.map_or(0, |at| at + 1));
         if !name.is_empty() {
             entry.name = name.to_string();
         }
@@ -335,9 +350,8 @@ impl Roster {
             entry.address = address.to_string();
         }
         let added_ms = entry.added_ms;
-        self.write(&seed, entry);
-        let kept = std::fs::read(self.entry_path(&fp)).ok().and_then(|b| serde_json::from_slice::<Entry>(&b).ok());
-        kept.filter(|e| e.added_ms == added_ms).map(|e| e.added_ms)
+        self.write(&seed, entry)?;
+        Ok(added_ms)
     }
 
     /// The one member that `which` means. People know their devices by name: its whole name, then
@@ -373,15 +387,18 @@ impl Roster {
         let mut entry = self.find(which)?;
         // A new key, and everything signed with it, so what the removed one signs is not. The removal is there before the
         // key is: whoever says the key to other machines finds then who is not to be told it ([`Roster::is_removed`]).
-        let seed = Self::new_seed().ok_or("could not make a new key")?;
+        let seed = Self::new_seed();
         // (After it was paired, whose time may be from a clock ahead of this one: an older removal does not count.)
         entry.removed_ms = now_ms().max(entry.added_ms);
-        self.write_removal(&seed, Removal { fp: entry.fp.clone(), removed_ms: entry.removed_ms, sig: String::new() });
+        let removal = Removal { fp: entry.fp.clone(), removed_ms: entry.removed_ms, sig: String::new() };
+        self.write_removal(&seed, removal).map_err(|e| format!("could not write that {} is removed: {e}", entry.label()))?;
         if let Err(e) = self.keep_key(&seed) {
             let _ = std::fs::remove_file(self.dir.join(format!("{}.removed", entry.fp)));
             return Err(format!("could not make a new key: {e}"));
         }
-        self.settle();
+        // (What is not signed again now is at the next look.)
+        let _ = self.settle().inspect_err(|e| log::warn!("roster: {}: {e}", self.dir.display()));
+        crate::names_are_kept(&self.dir);
         Ok(entry)
     }
 
@@ -433,15 +450,20 @@ impl Roster {
                 for (fp, address) in known() {
                     roster.note(&fp, "", &address, false);
                 }
-                let entries = roster.all();
-                if said.as_ref() != Some(&entries) {
-                    if !say(entries.clone()) {
-                        return;
+                let entries = roster.list();
+                let read = entries.is_ok();
+                match entries {
+                    Ok(entries) if said.as_ref() != Some(&entries) => {
+                        if !say(entries.clone()) {
+                            return;
+                        }
+                        said = Some(entries);
                     }
-                    said = Some(entries);
+                    Ok(_) => {}
+                    Err(e) => log::warn!("roster: {}: {e}", shared.display()),
                 }
                 match &watched {
-                    Some(w) => {
+                    Some(w) if read => {
                         w.wait_for_roster(at);
                         if w.lost() {
                             watched = crate::watched::shared(&shared);
@@ -449,8 +471,9 @@ impl Roster {
                     }
                     // The workaround where the folder cannot be watched (not there yet, or the
                     // system's watches all taken): read every two seconds, as before, and watched
-                    // as soon as it can be. Said in the log, by `shared`.
-                    None => {
+                    // as soon as it can be. Said in the log, by `shared`. And so for as long as it
+                    // cannot be read: an empty list told then had everybody hung up on.
+                    _ => {
                         std::thread::sleep(Duration::from_secs(2));
                         watched = crate::watched::shared(&shared);
                     }
@@ -692,6 +715,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir_there);
     }
 
+    /// **A list that cannot be read now is not told as one with nobody on it**, but once it can be: a host hangs up on who is not on it any more.
+    #[test]
+    fn a_list_that_cannot_be_read_now_is_not_told_as_an_empty_one() {
+        use std::time::Duration;
+        let (r, dir) = roster("not-now");
+        r.note(A, "deck", "", true);
+        let (at, away, other) = (dir.join("apps/roster"), dir.join("away"), dir.join("other"));
+        std::fs::rename(&at, &away).unwrap();
+        // (A link that leads to itself: like a disk that fails, it does not say that there is nothing.)
+        std::os::unix::fs::symlink("roster", &at).unwrap();
+        let lists = Roster::watch_in(dir.join("apps"), dir.join("local"), Vec::new);
+        assert_eq!(lists.recv_timeout(Duration::from_millis(500)).ok(), None, "told while it could not be read");
+        std::os::unix::fs::symlink(&away, &other).unwrap();
+        std::fs::rename(&other, &at).unwrap();
+        let first = lists.recv_timeout(Duration::from_secs(20)).expect("the list, once it can be read");
+        assert_eq!(first.iter().map(|e| (e.fp.as_str(), e.removed())).collect::<Vec<_>>(), [(A, false)]);
+    }
+
     /// One that only this machine has ever trusted, in its own list of paired devices, is on the owner's list, and so
     /// can be removed there -- the Mac has no other way to forget one -- and stays removed though that list still has it.
     #[test]
@@ -712,8 +753,8 @@ mod tests {
     fn a_device_paired_by_a_clock_ahead_is_removed() {
         let (r, dir) = roster("ahead");
         r.note(A, "deck", "", true);
-        let seed = Roster::read_seed(&dir.join("apps/roster/user.key")).unwrap();
-        r.write(&seed, Entry { fp: B.into(), name: "lost phone".into(), added_ms: now_ms() + 3_600_000, ..Entry::default() });
+        let seed = Roster::read_seed(&dir.join("apps/roster/user.key")).unwrap().unwrap();
+        r.write(&seed, Entry { fp: B.into(), name: "lost phone".into(), added_ms: now_ms() + 3_600_000, ..Entry::default() }).unwrap();
         r.remove("lost phone").unwrap();
         assert!(r.all().iter().any(|e| e.fp == B && e.removed()), "still a member: {:?}", r.all());
         assert!(Roster::is_removed(&dir.join("apps"), B));
@@ -756,7 +797,7 @@ mod tests {
         // It still has the old key, and tries: undoing its removal, adding a friend.
         let mut undo = stolen.all().into_iter().find(|e| e.fp == B).unwrap();
         undo.added_ms = u64::MAX / 2;
-        sign(&Roster::read_seed(&dir_stolen.join("apps/roster/user.key")).unwrap(), &mut undo);
+        sign(&Roster::read_seed(&dir_stolen.join("apps/roster/user.key")).unwrap().unwrap(), &mut undo);
         std::fs::write(dir_home.join(format!("apps/roster/{B}.json")), serde_json::to_vec(&undo).unwrap()).unwrap();
         let seen = home.all();
         assert!(!seen.iter().any(|e| e.fp == B && !e.removed()), "got {seen:?}");
