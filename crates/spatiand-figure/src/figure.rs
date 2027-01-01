@@ -448,9 +448,9 @@ pub(crate) fn turn_of(m: &Mat4) -> Quat {
     if r.is_finite() { r } else { Quat::IDENTITY }
 }
 
-/// Read a figure.
+/// Read a figure: a file, of [`crate::motions::MOST_GLTF_BYTES`] at most.
 pub fn read(path: &Path) -> Result<Figure, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = spatiand_voice::figure::whole(path, crate::motions::MOST_GLTF_BYTES).map_err(|e| format!("{}: {e}", path.display()))?;
     parse(&bytes)
 }
 

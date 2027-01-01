@@ -752,9 +752,33 @@ pub fn description(bytes: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(json).map_err(|e| format!("the figure's description is not JSON: {e}"))
 }
 
+/// **A file of a pal's, opened only if it is one** (2027-01-01): a pipe by its name was waited for
+/// without end, as a device would be.
+fn opened(path: &Path) -> std::io::Result<std::fs::File> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
+    std::fs::File::open(path)
+}
+
+/// **A file of a pal's, whole, if it is a file and has `most` bytes at most** ([`opened`]): a pal's
+/// folder comes from other machines and other people, and is read by the room too.
+pub fn whole(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    // (One more than that: what is longer is told by it, however much of it there is by now.)
+    opened(path)?.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(std::io::Error::other(format!("it is larger than the {} MB it is read to", most >> 20)));
+    }
+    Ok(bytes)
+}
+
+/// The largest `pal.json`, personality or other writing of a pal's that is read.
+pub const MOST_WRITTEN: u64 = 1 << 20;
+
 /// What the figure in a file offers, reading only as much of it as its description takes.
 pub fn read(path: &Path) -> Result<Offers, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = opened(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut head = [0u8; 20];
     file.read_exact(&mut head).map_err(|e| format!("{}: {e}", path.display()))?;
     let length = u32::from_le_bytes([head[12], head[13], head[14], head[15]]) as usize;
@@ -772,6 +796,23 @@ pub fn read(path: &Path) -> Result<Offers, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// **Only a file is read, and only up to its bound** (2027-01-01).
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_not_waited_for_nor_a_file_past_its_bound_read() {
+        let dir = std::env::temp_dir().join(format!("spatiand-voice-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pipe, file) = (dir.join("pal.json"), dir.join("figure.glb"));
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        assert!(whole(&pipe, MOST_WRITTEN).unwrap_err().to_string().contains("not a file"));
+        assert!(read(&pipe).unwrap_err().contains("not a file"));
+        std::fs::write(&file, [7u8; 10]).unwrap();
+        assert_eq!(whole(&file, 10).unwrap().len(), 10);
+        assert!(whole(&file, 9).unwrap_err().to_string().contains("larger"));
+        assert_eq!(whole(&dir.join("none"), 9).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_node_named_group_equals_option_is_one() {

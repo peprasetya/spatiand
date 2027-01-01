@@ -17,9 +17,6 @@ pub struct Choice {
     pub path: PathBuf,
 }
 
-/// The largest `pal.json` read for a name.
-const MOST_ABOUT: u64 = 1 << 20;
-
 /// The figures installed under SpatiPal's shared folder (`spatiand_app::config::shared()`): each
 /// pal's, by its name; then those for the built-in one (`assistant/characters`), by their files'
 /// names.
@@ -35,10 +32,7 @@ pub fn installed(shared: &Path) -> Vec<Choice> {
             continue;
         }
         let about = dir.join("pal.json");
-        if std::fs::metadata(&about).map_or(true, |m| m.len() > MOST_ABOUT) {
-            continue;
-        }
-        let Ok(text) = std::fs::read(&about) else { continue };
+        let Ok(text) = spatiand_voice::figure::whole(&about, spatiand_voice::figure::MOST_WRITTEN) else { continue };
         let Ok(v) = serde_json::from_slice::<Value>(&text) else { continue };
         let Some(file) = v.get("figure").and_then(Value::as_str).map(str::trim).filter(|f| !f.is_empty()) else { continue };
         let relative = Path::new(file);

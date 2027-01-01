@@ -32,7 +32,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use spatiand_ai::AiSettings;
-use spatiand_voice::figure::Offers;
+use spatiand_voice::figure::{whole, Offers, MOST_WRITTEN};
 
 use crate::store::Settings;
 
@@ -298,14 +298,14 @@ pub fn name_of(pal: &str) -> String {
     if pal.is_empty() {
         return Settings::read().0.name;
     }
-    std::fs::read(dir_of(pal).join("pal.json")).ok().and_then(|b| serde_json::from_slice::<About>(&b).ok()).map(|about| about.name.trim().to_string()).filter(|name| !name.is_empty()).unwrap_or_else(|| pal.to_string())
+    About::in_folder(&dir_of(pal)).ok().map(|about| about.name.trim().to_string()).filter(|name| !name.is_empty()).unwrap_or_else(|| pal.to_string())
 }
 
 /// Whether what is said to the pal chosen as `pal` is kept out of the log ([`About::private`]): the
 /// built-in one's is not; one whose `pal.json` cannot be read is taken to be private.
 pub fn is_private(pal: &str) -> bool {
     let pal = counted(pal);
-    !pal.is_empty() && std::fs::read(dir_of(pal).join("pal.json")).ok().and_then(|b| serde_json::from_slice::<About>(&b).ok()).is_none_or(|about| about.private)
+    !pal.is_empty() && About::in_folder(&dir_of(pal)).ok().is_none_or(|about| about.private)
 }
 
 /// What `pal.json` says. Every field may be left out.
@@ -345,6 +345,28 @@ pub struct About {
     pub faces: BTreeMap<String, String>,
     /// Its materials that may be given another colour, in words: `{"hair": "your hair"}`.
     pub colours: BTreeMap<String, String>,
+}
+
+/// The longest name of a pal's that is taken, in letters: it is said, and shown on one line.
+const LONGEST_NAME: usize = 60;
+
+/// A pal's own writing, as text ([`whole`]: a file, of [`MOST_WRITTEN`] at most).
+fn written(path: &Path) -> std::io::Result<String> {
+    String::from_utf8(whole(path, MOST_WRITTEN)?).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+impl About {
+    /// What the `pal.json` in the folder `dir` says, or why it cannot be read. Its name is one line of
+    /// [`LONGEST_NAME`] letters at most (2027-01-01: one of 800 KB was in every request).
+    fn in_folder(dir: &Path) -> Result<About, String> {
+        let path = dir.join("pal.json");
+        let text = written(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut about: About = serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {e}", path.display()))?;
+        if about.name.chars().count() > LONGEST_NAME {
+            about.name = about.name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LONGEST_NAME).collect();
+        }
+        Ok(about)
+    }
 }
 
 /// How long a pose or a face is held with nothing asked of its pal and nothing said by it: then
@@ -470,17 +492,21 @@ impl Pack {
         }
         let dir = root.join(folder);
         let about_path = dir.join("pal.json");
-        let text = std::fs::read_to_string(&about_path).map_err(|e| format!("{}: {e}", about_path.display()))?;
-        let mut about: About = serde_json::from_str(&text).map_err(|e| format!("{} is not readable: {e}", about_path.display()))?;
+        let mut about = About::in_folder(&dir)?;
         // (Its figure and its persona's file are files in its folder, which `pal.json` names, and
         // that comes from every machine: never read, watched or written outside it,
         // `store::is_inside`.)
         let persona = match about.persona.trim() {
             "" => String::new(),
-            p => match crate::store::is_inside(p).then(|| std::fs::read_to_string(dir.join(p))).unwrap_or_else(|| Err(std::io::ErrorKind::NotFound.into())) {
+            p => match crate::store::is_inside(p).then(|| written(&dir.join(p))).unwrap_or_else(|| Err(std::io::ErrorKind::NotFound.into())) {
                 Ok(words) => words,
                 // No such file: the words are the persona -- unless they look like a file's name.
-                Err(_) if p.ends_with(".md") || p.ends_with(".txt") => return Err(format!("{}: its persona {p} is not there", dir.display())),
+                Err(e) if p.ends_with(".md") || p.ends_with(".txt") => {
+                    return Err(match e.kind() {
+                        std::io::ErrorKind::NotFound => format!("{}: its persona {p} is not there", dir.display()),
+                        _ => format!("{}: its persona {p} cannot be read: {e}", dir.display()),
+                    })
+                }
                 Err(_) => p.to_string(),
             },
         };
@@ -636,7 +662,7 @@ impl Pack {
             match file {
                 Some(file) => {
                     let path = self.dir.join(&file);
-                    let was = std::fs::read_to_string(&path).unwrap_or_default();
+                    let was = written(&path).unwrap_or_default();
                     crate::store::write(&path, &with_notes_of(&was, &words))?;
                     if self.about.persona.trim().is_empty() {
                         fields.push(("persona", file));
@@ -647,7 +673,7 @@ impl Pack {
         }
         if !fields.is_empty() {
             let path = self.dir.join("pal.json");
-            let was = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let was = written(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             crate::store::write(&path, &with_fields(&was, &fields).map_err(|e| format!("{} is not readable: {e}", path.display()))?)?;
         }
         Ok(true)
@@ -1253,7 +1279,7 @@ fn offers_of(figure: Option<&Path>, about: &mut About, who: &str) -> Offers {
 
 /// How a pal looked when it was last kept, in its own folder.
 fn look_in(dir: &Path) -> Look {
-    std::fs::read(dir.join("look.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    whole(&dir.join("look.json"), MOST_WRITTEN).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 /// Whether this process may write `path` (a folder: make and replace files in it).
@@ -2022,6 +2048,32 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(dir.join("pal.json"), std::fs::Permissions::from_mode(0o400)).unwrap();
         assert!(!Pack::load_at(&root, "mira").unwrap().writable);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **What a pal's folder holds is read within bounds** (2027-01-01): a pipe there is not waited for,
+    /// and a name without end is cut.
+    #[cfg(unix)]
+    #[test]
+    fn a_pals_files_are_read_within_bounds_and_only_files_are() {
+        let root = pals_root("bounds");
+        let dir = installed(&root, "mira", &[("pal.json", &format!(r#"{{"name": "{}", "persona": "persona.md"}}"#, "Mira ".repeat(160_000)))]);
+        let pipe = |name: &str| assert!(std::process::Command::new("mkfifo").arg(dir.join(name)).status().unwrap().success());
+        pipe("persona.md");
+        pipe("look.json");
+        let why = Pack::load_at(&root, "mira").err().unwrap();
+        assert!(why.contains("persona.md cannot be read: it is not a file"), "{why}");
+        std::fs::remove_file(dir.join("persona.md")).unwrap();
+        std::fs::write(dir.join("persona.md"), "You are Mira.").unwrap();
+        let mira = Pack::load_at(&root, "mira").unwrap();
+        assert_eq!((mira.about.name.chars().count(), mira.persona.as_str(), &mira.look), (LONGEST_NAME, "You are Mira.", &Look::default()));
+        // A pal.json larger than any is; and a pipe by that name, which is no pal's.
+        std::fs::write(dir.join("pal.json"), format!(r#"{{"name": "{}"}}"#, "x".repeat(MOST_WRITTEN as usize))).unwrap();
+        assert!(Pack::load_at(&root, "mira").err().unwrap().contains("larger than"));
+        std::fs::remove_file(dir.join("pal.json")).unwrap();
+        pipe("pal.json");
+        assert!(Pack::load_at(&root, "mira").err().unwrap().contains("not a file"));
+        assert!(folders_in(&root).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
