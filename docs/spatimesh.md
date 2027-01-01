@@ -1010,6 +1010,10 @@ shared `profile.json` so every machine agrees. "Lock profiles now", there once a
 locked profile's windows out of sight and hushes their tabs until it is given; "Close its windows" is the way out, so
 no profile is left hidden with nothing asking for it. The lock window also offers "Open with a fingerprint" where
 SpatiKey is usable: `profile_unlock`, always a new touch, even with a touch set to last.
+While a profile's PIN is asked its tabs are kept muted (2027-01-02): also in a window first opened while it is locked,
+and a page that goes elsewhere behind the lock. Given the PIN, each is heard again as its site's setting says. *Not
+covered:* an extension in the locked profile can unmute a tab (`chrome.tabs.update`), and sound that is not a tab's own
+is not muted. Built and tried on Linux alone so far.
 
 **A lock outlives its record, and hidden windows stay hidden (2026-12-30).** A profile whose `profile.json` could not
 be read, or was missing as SpatiMesh started, opened with no PIN. Its `lock.json` is read all the same now, each
