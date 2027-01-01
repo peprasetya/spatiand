@@ -253,7 +253,7 @@ pub struct Spatiand {
     /// See [`Spatiand::settle_keyboard_focus`].
     pub focus_settled: Option<KeyboardFocus>,
     /// The X server as it was last typed into, and the keys that are down in it.
-    pub x11_typed: Option<X11Typed>,
+    pub x11_typed: Option<crate::x_server::Typed>,
     /// When the buddy last typed a key that went to a window: a window the assistant opens by
     /// itself just then does not take the keyboard ([`Self::new_toplevel`]).
     pub typed_at: Option<std::time::Instant>,
@@ -2555,30 +2555,6 @@ pub enum KeyboardFocus {
     X11(smithay::xwayland::X11Surface),
 }
 
-/// **What is down in the X server.** It has one keyboard for all its windows, and has a key down until
-/// it is told that it came up. A window that closes takes its surface with it, and with that the way
-/// smithay has of telling: a dialog answered with Enter was gone at the press, the keyboard went on to
-/// a Wayland window, and the X server had Enter down until an X11 window next had the keyboard.
-#[derive(Debug, Clone)]
-pub struct X11Typed {
-    server: smithay::reexports::wayland_server::Client,
-    /// As evdev counts them.
-    down: Vec<u32>,
-    /// When the last of them was pressed or let go.
-    time: u32,
-}
-
-impl X11Typed {
-    /// Tell the X server that a key came up, whichever of its windows is there.
-    fn lets_go(&self, seat: &Seat<Spatiand>, key: u32, serial: Serial, time: u32) {
-        use smithay::reexports::wayland_server::protocol::wl_keyboard::KeyState;
-        let Some(keyboard) = seat.get_keyboard() else { return };
-        for its in keyboard.client_keyboards(&self.server) {
-            its.key(serial.into(), time, key, KeyState::Released);
-        }
-    }
-}
-
 impl smithay::utils::IsAlive for KeyboardFocus {
     fn alive(&self) -> bool {
         match self {
@@ -2613,12 +2589,7 @@ impl smithay::input::keyboard::KeyboardTarget<Spatiand> for KeyboardFocus {
                 KeyboardTarget::enter(surface, seat, data, keys, serial)
             }
             KeyboardFocus::X11(x11) => {
-                use smithay::reexports::wayland_server::Resource;
-                data.x11_typed = x11.wl_surface().and_then(|surface| surface.client()).map(|server| X11Typed {
-                    server,
-                    down: keys.iter().map(|key| key.raw_code().raw() - 8).collect(),
-                    time: 0,
-                });
+                data.x11_typed = crate::x_server::Typed::entered(x11, &keys);
                 KeyboardTarget::enter(x11, seat, data, keys, serial)
             }
         }
@@ -2629,16 +2600,8 @@ impl smithay::input::keyboard::KeyboardTarget<Spatiand> for KeyboardFocus {
             KeyboardFocus::Wayland(surface) => KeyboardTarget::leave(surface, seat, data, serial),
             KeyboardFocus::X11(x11) => {
                 KeyboardTarget::leave(x11, seat, data, serial);
-                // Told by its surface, the X server lets every key go itself. A window that has
-                // closed has none, so nothing was told.
-                let typed = data.x11_typed.take();
-                if x11.wl_surface().is_some_and(|surface| smithay::utils::IsAlive::alive(&surface)) {
-                    return;
-                }
-                if let Some(typed) = typed {
-                    for key in &typed.down {
-                        typed.lets_go(seat, *key, serial, typed.time);
-                    }
+                if let Some(typed) = data.x11_typed.take() {
+                    typed.left(x11, seat, serial);
                 }
             }
         }
@@ -2658,25 +2621,7 @@ impl smithay::input::keyboard::KeyboardTarget<Spatiand> for KeyboardFocus {
                 KeyboardTarget::key(surface, seat, data, key, state, serial, time)
             }
             KeyboardFocus::X11(x11) => {
-                let code = key.raw_code().raw() - 8;
-                let released = state == smithay::backend::input::KeyState::Released;
-                let there = x11.wl_surface().is_some_and(|surface| smithay::utils::IsAlive::alive(&surface));
-                if let Some(typed) = data.x11_typed.as_mut() {
-                    typed.time = time;
-                    let was_down = typed.down.iter().position(|down| *down == code);
-                    match was_down {
-                        Some(at) if released => {
-                            typed.down.swap_remove(at);
-                            // Its window has closed and the keyboard has not yet gone on.
-                            if !there {
-                                typed.lets_go(seat, code, serial, time);
-                            }
-                        }
-                        None if !released && there => typed.down.push(code),
-                        _ => {}
-                    }
-                }
-                if there {
+                if crate::x_server::Typed::key(&mut data.x11_typed, x11, seat, &key, state, serial, time) {
                     KeyboardTarget::key(x11, seat, data, key, state, serial, time)
                 }
             }

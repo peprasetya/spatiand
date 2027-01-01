@@ -207,8 +207,8 @@ pub struct Host {
     /// Pointer buttons a session has pressed and not released, so they can be let go of if
     /// it leaves while one is down. See `input::release_everything`.
     pub held_buttons: Vec<u32>,
-    /// The surface of the X11 window that was last typed into, which may have gone since: whose client is the X server.
-    pub x11_typed: Option<WlSurface>,
+    /// The X server as it was last typed into, and the keys that are down in it.
+    pub x11_typed: Option<crate::x_server::Typed>,
     /// Where the session last put the pointer, and what it was over there, so a movement can
     /// also be told as a relative one -- which is all a locked pointer is told. See
     /// `PointerConstraintsHandler` below. No place of a session's that has gone: where the next one's
@@ -1209,7 +1209,10 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
             KeyboardFocus::Wayland(surface) => {
                 KeyboardTarget::enter(surface, seat, data, keys, serial)
             }
-            KeyboardFocus::X11(x11) => KeyboardTarget::enter(x11, seat, data, keys, serial),
+            KeyboardFocus::X11(x11) => {
+                data.x11_typed = crate::x_server::Typed::entered(x11, &keys);
+                KeyboardTarget::enter(x11, seat, data, keys, serial)
+            }
         }
     }
 
@@ -1217,7 +1220,12 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
         use smithay::input::keyboard::KeyboardTarget;
         match self {
             KeyboardFocus::Wayland(surface) => KeyboardTarget::leave(surface, seat, data, serial),
-            KeyboardFocus::X11(x11) => KeyboardTarget::leave(x11, seat, data, serial),
+            KeyboardFocus::X11(x11) => {
+                KeyboardTarget::leave(x11, seat, data, serial);
+                if let Some(typed) = data.x11_typed.take() {
+                    typed.left(x11, seat, serial);
+                }
+            }
         }
     }
 
@@ -1235,21 +1243,11 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
             KeyboardFocus::Wayland(surface) => {
                 KeyboardTarget::key(surface, seat, data, key, state, serial, time)
             }
-            // **A key let go of when its window has closed is let go of in the X server too**: that has one keyboard for all
-            // its windows, and has the key down until it is told. A question answered with Enter was gone at the press, and
-            // the Enter that came up after it went nowhere: the window behind was typed Enter for as long as it was open.
-            KeyboardFocus::X11(x11) => match (x11.wl_surface(), state) {
-                (Some(surface), _) => {
-                    data.x11_typed = Some(surface);
+            KeyboardFocus::X11(x11) => {
+                if crate::x_server::Typed::key(&mut data.x11_typed, x11, seat, &key, state, serial, time) {
                     KeyboardTarget::key(x11, seat, data, key, state, serial, time)
                 }
-                (None, smithay::backend::input::KeyState::Released) => {
-                    if let Some(gone) = data.x11_typed.clone() {
-                        KeyboardTarget::key(&gone, seat, data, key, state, serial, time)
-                    }
-                }
-                (None, _) => {}
-            },
+            }
         }
     }
 

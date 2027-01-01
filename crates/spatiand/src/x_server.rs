@@ -6,10 +6,14 @@
 
 use std::time::{Duration, Instant};
 
-use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
+use smithay::backend::input::KeyState;
+use smithay::input::keyboard::KeysymHandle;
+use smithay::input::{Seat, SeatHandler};
 use smithay::output::Output;
-use smithay::reexports::wayland_server::DisplayHandle;
-use smithay::utils::Rectangle;
+use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
+use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
+use smithay::utils::{IsAlive, Rectangle, Serial};
+use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::xwayland_shell::XWaylandShellHandler;
 use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
 
@@ -110,6 +114,81 @@ pub fn after<D>(ended: Option<Running<D>>, start: impl FnOnce() -> Option<Runnin
     }
     log::error!("it did not last {} s: no other is started, and applications that only speak X11 will not start", LASTED.as_secs());
     None
+}
+
+/// **What is down in the X server.** It has one keyboard for all its windows, and has a key down until
+/// it is told that it came up. A window that closes takes its surface with it, and with that the way
+/// smithay has of telling: a dialog answered with Enter was gone at the press, the keyboard went on to
+/// a Wayland window, and the X server had Enter down until an X11 window next had the keyboard.
+#[derive(Debug, Clone)]
+pub struct Typed {
+    server: Client,
+    /// As evdev counts them.
+    down: Vec<u32>,
+    /// When the last of them was pressed or let go.
+    time: u32,
+}
+
+fn is_there(window: &X11Surface) -> bool {
+    window.wl_surface().is_some_and(|surface| surface.alive())
+}
+
+impl Typed {
+    /// The keyboard has come to this window, with these keys down.
+    pub fn entered(window: &X11Surface, keys: &[KeysymHandle<'_>]) -> Option<Typed> {
+        let server = window.wl_surface()?.client()?;
+        Some(Typed { server, down: keys.iter().map(|key| key.raw_code().raw() - 8).collect(), time: 0 })
+    }
+
+    /// The keyboard has left this window. Told by its surface, the X server lets every key go itself; a window that has closed
+    /// has none, so nothing was told.
+    pub fn left<D>(self, window: &X11Surface, seat: &Seat<D>, serial: Serial)
+    where
+        D: SeatHandler + 'static,
+        D::KeyboardFocus: WaylandFocus,
+    {
+        if !is_there(window) {
+            self.down.iter().for_each(|key| self.lets_go(seat, *key, serial, self.time));
+        }
+    }
+
+    /// A key is pressed or let go of in this window, which has the keyboard: whether its surface is there to be told. Where it
+    /// is not, the window has closed and the keyboard has not yet gone on.
+    pub fn key<D>(typed: &mut Option<Typed>, window: &X11Surface, seat: &Seat<D>, key: &KeysymHandle<'_>, to: KeyState, serial: Serial, time: u32) -> bool
+    where
+        D: SeatHandler + 'static,
+        D::KeyboardFocus: WaylandFocus,
+    {
+        let code = key.raw_code().raw() - 8;
+        let there = is_there(window);
+        let Some(typed) = typed else { return there };
+        typed.time = time;
+        let was_down = typed.down.iter().position(|down| *down == code);
+        match (was_down, to) {
+            (Some(at), KeyState::Released) => {
+                typed.down.swap_remove(at);
+                if !there {
+                    typed.lets_go(seat, code, serial, time);
+                }
+            }
+            (None, KeyState::Pressed) if there => typed.down.push(code),
+            _ => {}
+        }
+        there
+    }
+
+    /// Tell the X server that a key came up, whichever of its windows is there.
+    fn lets_go<D>(&self, seat: &Seat<D>, key: u32, serial: Serial, time: u32)
+    where
+        D: SeatHandler + 'static,
+        D::KeyboardFocus: WaylandFocus,
+    {
+        use smithay::reexports::wayland_server::protocol::wl_keyboard::KeyState::Released;
+        let Some(keyboard) = seat.get_keyboard() else { return };
+        for its in keyboard.client_keyboards(&self.server) {
+            its.key(serial.into(), time, key, Released);
+        }
+    }
 }
 
 /// **A window that fills the screen is told its size anew.** It keeps the size it has, and an SDL 2 game takes a window that

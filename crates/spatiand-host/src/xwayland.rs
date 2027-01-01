@@ -301,26 +301,19 @@ mod tests {
         }
     }
 
-    /// **A question answered with Enter does not leave Enter down**: its window is gone at the press, and the session lets
-    /// go of the key as it hears of that.
-    #[test]
-    fn a_key_whose_window_has_closed_comes_up_in_the_x_server() {
-        if !std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file())) {
-            eprintln!("no Xwayland here: not tried");
-            return;
-        }
-        const ENTER: u32 = 28;
-        let mut played = played::a_host();
+    /// An X server with a window in it that lies behind a question, which Enter has been pressed in and which has gone at
+    /// that; then `so`, of the question's number, after which Enter is up in the X server too.
+    fn answered_with_enter(played: &mut played::Played, so: impl FnOnce(&mut played::Played, spatiand_stream::WindowId)) {
         played.host.x_server = start(&played.host.display_handle.clone(), &played.host.loop_handle.clone());
         played.until("the X server is ready", |host| host.xwm.is_some());
         let number = played.host.x_server.as_ref().expect("a server").number;
-        let mut behind = a_program(number);
-        played.until("the window behind is here", |host| host.windows.len() == 1);
-        let question = a_program(number);
         let shown = |host: &Host| host.windows.iter().filter(|window| crate::state::surface_of(&window.window).is_some()).count();
-        played.until("both are", |host| shown(host) == 2);
-        let id = played.host.windows[1].id;
-        let enter = |played: &mut played::Played, pressed| crate::input::apply(&mut played.host, id, spatiand_stream::Input::Key { code: ENTER, pressed }, 0);
+        let others = shown(&played.host);
+        let mut behind = a_program(number);
+        played.until("the window behind is here", |host| host.windows.len() == others + 1);
+        let question = a_program(number);
+        played.until("both are", |host| shown(host) == others + 2);
+        let id = played.host.windows.last().unwrap().id;
         // The X server reads in its own time what this host has said.
         let mut comes = |played: &mut played::Played, down: bool| {
             let end = Instant::now() + Duration::from_secs(5);
@@ -330,20 +323,56 @@ mod tests {
                 played.until("a moment", |_| turn.elapsed() > Duration::from_millis(10));
             }
         };
-        enter(&mut played, true);
-        comes(&mut played, true);
+        enter(played, id, true);
+        comes(played, true);
         drop(question);
-        played.until("the question has gone", |host| host.windows.len() == 1);
-        enter(&mut played, false);
-        comes(&mut played, false);
+        played.until("the question has gone", |host| host.windows.len() == others + 1);
+        so(played, id);
+        comes(played, false);
+    }
+
+    const ENTER: u32 = 28;
+
+    fn enter(played: &mut played::Played, window: spatiand_stream::WindowId, pressed: bool) {
+        crate::input::apply(&mut played.host, window, spatiand_stream::Input::Key { code: ENTER, pressed }, 0);
+    }
+
+    fn there_is_an_xwayland() -> bool {
+        let there = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file()));
+        if !there {
+            eprintln!("no Xwayland here: not tried");
+        }
+        there
+    }
+
+    /// **A question answered with Enter does not leave Enter down**: its window is gone at the press, and the session lets
+    /// go of the key as it hears of that.
+    #[test]
+    fn a_key_whose_window_has_closed_comes_up_in_the_x_server() {
+        if there_is_an_xwayland() {
+            answered_with_enter(&mut played::a_host(), |played, question| enter(played, question, false));
+        }
+    }
+
+    /// **Nor where the keyboard goes to a Wayland window meanwhile, or to none here**: the Enter that comes up then is that
+    /// window's to hear of, or nobody's, and the X server would have it down until an X11 window is typed into again.
+    #[test]
+    fn a_key_whose_window_has_closed_comes_up_as_the_keyboard_goes_elsewhere() {
+        for to_a_window in [true, false] {
+            if there_is_an_xwayland() {
+                let mut played = played::a_host();
+                let mut client = played.client();
+                let (window, _shown) = played.window(&mut client);
+                answered_with_enter(&mut played, |played, _| crate::input::focus(&mut played.host, to_a_window.then_some(window)));
+            }
+        }
     }
 
     /// **A game that fills the screen is told what size that is**: an SDL 2 one believes a size that is not the one it was
     /// told last, and no other.
     #[test]
     fn a_window_that_fills_the_screen_hears_its_size_anew() {
-        if !std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file())) {
-            eprintln!("no Xwayland here: not tried");
+        if !there_is_an_xwayland() {
             return;
         }
         let mut played = played::a_host();
@@ -423,8 +452,7 @@ mod tests {
     /// clipboard too. What was copied in the one that has gone is on offer to nobody.
     #[test]
     fn an_x_server_that_has_ended_is_followed_by_another() {
-        if !std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file())) {
-            eprintln!("no Xwayland here: not tried");
+        if !there_is_an_xwayland() {
             return;
         }
         let mut played = played::a_host();
