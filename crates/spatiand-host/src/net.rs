@@ -1122,10 +1122,11 @@ async fn listen(mut stream: quinn::RecvStream, first: &[u8]) {
             }
         },
     };
+    let mut samples = spatiand_stream::audio::Samples::default();
     let mut put = |bytes: &[u8]| -> bool {
         let Some((decoder, packets)) = voice.as_mut() else {
             if let Ok(mut microphone) = microphone.lock() {
-                microphone.feed(bytes, header.rate, header.channels);
+                microphone.feed(&samples.feed(bytes, header.channels), header.rate, header.channels);
             }
             return true;
         };

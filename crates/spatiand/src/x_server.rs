@@ -4,14 +4,20 @@
 //! The room and the host each have one, and this is the one file of both (`spatiand-host` compiles it by
 //! its path). What each does with the windows is its own: the `xwayland.rs` of either.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
+use smithay::backend::input::{Axis, KeyState};
+use smithay::input::keyboard::KeysymHandle;
+use smithay::input::pointer::AxisFrame;
+use smithay::input::{Seat, SeatHandler};
 use smithay::output::Output;
-use smithay::reexports::wayland_server::DisplayHandle;
-use smithay::utils::Rectangle;
+use smithay::reexports::calloop::{LoopHandle, RegistrationToken};
+use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
+use smithay::utils::{IsAlive, Rectangle, Serial};
+use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::xwayland_shell::XWaylandShellHandler;
-use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
+use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandClientData, XWaylandEvent, XwmHandler};
 
 /// How long an X server has to have been there for another to be started when it ends: one that cannot
 /// live here is not started over and over.
@@ -37,6 +43,11 @@ impl<D: 'static> Drop for Running<D> {
     fn drop(&mut self) {
         self.of.remove(self.source);
     }
+}
+
+/// Whether this is an X server of this program's, which is the one client that all its X11 applications are.
+pub fn is_one(client: &Client) -> bool {
+    client.get_data::<XWaylandClientData>().is_some()
 }
 
 /// Start an X server: it is there until what is returned is dropped. Once it is ready `came` is given its
@@ -112,20 +123,213 @@ pub fn after<D>(ended: Option<Running<D>>, start: impl FnOnce() -> Option<Runnin
     None
 }
 
+/// **Whether one is tried again where there is none any more**, for an application that is being started: it ended twice within
+/// [`LASTED`], or could not start, which was the end of X11 until the program was restarted. Tried by an application's start and
+/// nothing else, and as long after the last try as one has to last, so one that cannot live here is not started over and over.
+/// `tried` is when one was last tried, or last ended: none, in a program that starts none.
+pub fn again<D>(there_is: &Option<Running<D>>, tried: &mut Option<Instant>) -> bool {
+    let again = there_is.is_none() && tried.is_some_and(|at| at.elapsed() >= LASTED);
+    if again {
+        log::info!("no X server is left: one is tried again, for the application being started");
+        *tried = Some(Instant::now());
+    }
+    again
+}
+
+/// **What is down in the X server.** It has one keyboard for all its windows, and has a key down until
+/// it is told that it came up. A window that closes takes its surface with it, and with that the way
+/// smithay has of telling: a dialog answered with Enter was gone at the press, the keyboard went on to
+/// a Wayland window, and the X server had Enter down until an X11 window next had the keyboard.
+#[derive(Debug, Clone)]
+pub struct Typed {
+    server: Client,
+    /// As evdev counts them.
+    down: Vec<u32>,
+    /// When the last of them was pressed or let go.
+    time: u32,
+}
+
+fn is_there(window: &X11Surface) -> bool {
+    window.wl_surface().is_some_and(|surface| surface.alive())
+}
+
+impl Typed {
+    /// The keyboard has come to this window, with these keys down.
+    pub fn entered(window: &X11Surface, keys: &[KeysymHandle<'_>]) -> Option<Typed> {
+        let server = window.wl_surface()?.client()?;
+        Some(Typed { server, down: keys.iter().map(|key| key.raw_code().raw() - 8).collect(), time: 0 })
+    }
+
+    /// The keyboard has left this window. Told by its surface, the X server lets every key go itself; a window that has closed
+    /// has none, so nothing was told.
+    pub fn left<D>(self, window: &X11Surface, seat: &Seat<D>, serial: Serial)
+    where
+        D: SeatHandler + 'static,
+        D::KeyboardFocus: WaylandFocus,
+    {
+        if !is_there(window) {
+            self.down.iter().for_each(|key| self.lets_go(seat, *key, serial, self.time));
+        }
+    }
+
+    /// A key is pressed or let go of in this window, which has the keyboard: whether its surface is there to be told. Where it
+    /// is not, the window has closed and the keyboard has not yet gone on.
+    pub fn key<D>(typed: &mut Option<Typed>, window: &X11Surface, seat: &Seat<D>, key: &KeysymHandle<'_>, to: KeyState, serial: Serial, time: u32) -> bool
+    where
+        D: SeatHandler + 'static,
+        D::KeyboardFocus: WaylandFocus,
+    {
+        let code = key.raw_code().raw() - 8;
+        let there = is_there(window);
+        let Some(typed) = typed else { return there };
+        typed.time = time;
+        let was_down = typed.down.iter().position(|down| *down == code);
+        match (was_down, to) {
+            (Some(at), KeyState::Released) => {
+                typed.down.swap_remove(at);
+                if !there {
+                    typed.lets_go(seat, code, serial, time);
+                }
+            }
+            (None, KeyState::Pressed) if there => typed.down.push(code),
+            _ => {}
+        }
+        there
+    }
+
+    /// Tell the X server that a key came up, whichever of its windows is there.
+    fn lets_go<D>(&self, seat: &Seat<D>, key: u32, serial: Serial, time: u32)
+    where
+        D: SeatHandler + 'static,
+        D::KeyboardFocus: WaylandFocus,
+    {
+        use smithay::reexports::wayland_server::protocol::wl_keyboard::KeyState::Released;
+        let Some(keyboard) = seat.get_keyboard() else { return };
+        for its in keyboard.client_keyboards(&self.server) {
+            its.key(serial.into(), time, key, Released);
+        }
+    }
+}
+
 /// **A window that fills the screen is told its size anew.** It keeps the size it has, and an SDL 2 game takes a window that
 /// fills the screen to be as large as the screen, whatever it was told: it drew 1280x800 into a window of 640x480, of which a
 /// corner was seen. It believes a size that is another than the last, so it is told of one a pixel taller, and at once of its
 /// own. A window as large as the screen is told nothing.
 ///
-/// A WORKAROUND: the proper way is an output of its own for each X11 window, of that window's size.
+/// A WORKAROUND, for SDL 2, which is the place to cure it. A screen of its own for the window, of the window's size, is not enough:
+/// the host gives it one (`crates/spatiand-host/src/places.rs`), and SDL goes by the size that the screen had before.
 pub fn tell_size_anew(window: &X11Surface, screen: &Output) {
-    let size = window.geometry().size;
+    let Rectangle { loc, size } = window.geometry();
     if screen.current_mode().is_none_or(|screen| (screen.size.w, screen.size.h) == (size.w, size.h)) {
         return;
     }
     for size in [(size.w, size.h + 1).into(), size] {
-        if let Err(e) = window.configure(Rectangle::new((0, 0).into(), size)) {
+        if let Err(e) = window.configure(Rectangle::new(loc, size)) {
             log::warn!("could not say an X11 window's size anew: {e}");
+        }
+    }
+}
+
+/// The coming of the pointer that an X11 application has last been told for where the wheel is, kept with the seat.
+#[derive(Default)]
+struct Wheel(Mutex<Option<Serial>>);
+
+/// **The first notch of a wheel counts in an X11 application too**: to be called before each scroll. X says how far a wheel has
+/// turned in all. GTK 3 and Chromium forget what it said last as the pointer comes to their window, and GTK 3 as a button goes down
+/// or up there; the next turn told them only where to count from, and nothing scrolled. So they are told that first, by the end
+/// of a scroll that never began: once for each coming, since in the midst of a scroll it would be its end.
+///
+/// A WORKAROUND, for those two, which are the place to cure it: they can ask the X server where the wheel is, as Qt does.
+pub fn before_a_scroll<D>(seat: &Seat<D>, state: &mut D, time: u32)
+where
+    D: SeatHandler + 'static,
+    D::PointerFocus: WaylandFocus,
+{
+    let Some(pointer) = seat.get_pointer() else { return };
+    let its = pointer.current_focus().and_then(|focus| focus.wl_surface()?.client());
+    if !its.is_some_and(|client| is_one(&client)) {
+        return;
+    }
+    let came = pointer.last_enter();
+    let Wheel(told) = seat.user_data().get_or_insert_threadsafe(Wheel::default);
+    if std::mem::replace(&mut *told.lock().unwrap(), came) != came {
+        pointer.axis(state, AxisFrame::new(time).stop(Axis::Horizontal).stop(Axis::Vertical));
+        pointer.frame(state);
+    }
+}
+
+/// And at each button that goes down or up.
+pub fn at_a_button<D: SeatHandler + 'static>(seat: &Seat<D>) {
+    if let Some(Wheel(told)) = seat.user_data().get() {
+        *told.lock().unwrap() = None;
+    }
+}
+
+/// A window of an X11 application that counts the wheel's notches as GTK 3 and Chromium do: for the tests of the room and of the
+/// host.
+#[cfg(all(test, target_os = "linux"))]
+pub mod counts {
+    use std::io::IoSlice;
+
+    use smithay::reexports::x11rb::connection::{Connection as _, RequestConnection as _};
+    use smithay::reexports::x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, GetSelectionOwnerReply, WindowClass};
+    use smithay::reexports::x11rb::protocol::Event;
+    use smithay::reexports::x11rb::rust_connection::RustConnection;
+
+    pub struct Counts {
+        x: RustConnection,
+        /// How far the wheel had turned in all when X last said so: not known where the pointer has come since, or a button has
+        /// gone down or up.
+        last: Option<f64>,
+        /// The notches down that it has made of that.
+        pub notches: f64,
+        /// How often it was told of the wheel.
+        pub told: u32,
+    }
+
+    impl Counts {
+        pub fn new(number: u32) -> Counts {
+            let (x, _) = RustConnection::connect(Some(&format!(":{number}"))).expect("the X server");
+            let (window, root) = (x.generate_id().unwrap(), x.setup().roots[0].root);
+            x.create_window(0, window, root, 0, 0, 200, 100, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+            let input = x.extension_information("XInputExtension").unwrap().expect("the extension").major_opcode;
+            // XIQueryVersion: it knows 2.2. (Its answer is as long as any other, and is not looked at.)
+            let knows = [input, 47, 2, 0, 2, 0, 2, 0];
+            x.send_request_with_reply::<GetSelectionOwnerReply>(&[IoSlice::new(&knows)], Vec::new()).unwrap().reply().unwrap();
+            // XISelectEvents, of every pointer: buttons, movement, and the pointer's coming.
+            let hears = [&[input, 46, 5, 0][..], &window.to_le_bytes(), &[1, 0, 0, 0, 1, 0, 1, 0], &(0b1111_0000u32).to_le_bytes()].concat();
+            x.send_request_without_reply(&[IoSlice::new(&hears)], Vec::new()).unwrap().check().unwrap();
+            x.map_window(window).unwrap();
+            x.flush().unwrap();
+            Counts { x, last: None, notches: 0.0, told: 0 }
+        }
+
+        /// What has come is counted.
+        pub fn read(&mut self) -> f64 {
+            while let Some(event) = self.x.poll_for_event().unwrap() {
+                // (XInput's own are not taken apart by this library as it is built here.)
+                let Event::Unknown(said) = event else { continue };
+                let short = |at: usize| u16::from_le_bytes([said[at], said[at + 1]]) as usize;
+                let long = |at: usize| u32::from_le_bytes(said[at..at + 4].try_into().unwrap());
+                match (short(8), long(56)) {
+                    // Movement: behind the buttons that are held is which of the pointer's four measures it gives, and then these.
+                    // The last of them is the wheel, up and down.
+                    (6, _) => {
+                        let which = 80 + 4 * short(48);
+                        if long(which) & 1 << 3 == 0 {
+                            continue;
+                        }
+                        let at = which + 4 * short(50) + 8 * (long(which) & 0b111).count_ones() as usize;
+                        let turned = long(at) as i32 as f64 + long(at + 4) as f64 / 2f64.powi(32);
+                        self.notches += self.last.replace(turned).map_or(0.0, |last| turned - last);
+                        self.told += 1;
+                    }
+                    // (A turn of the wheel is said as a press of a button as well, and marked as no real one: passed over.)
+                    (4 | 5, how) if how & 1 << 16 != 0 => {}
+                    _ => self.last = None,
+                }
+            }
+            self.notches
         }
     }
 }

@@ -54,10 +54,12 @@ enum Mine {
     X11(Vec<String>),
 }
 
-/// A paste here that is waiting for the other end to send the bytes.
+/// A paste here that is waiting for the other end to send the bytes, or what comes next of them.
 struct Waiting {
     mime_type: String,
-    fd: OwnedFd,
+    /// What it was asked for by: what comes in pieces says it.
+    number: u32,
+    to: Paste,
     since: Instant,
 }
 
@@ -71,8 +73,9 @@ pub struct Clipboard {
     /// The last thing announced to the session, so that hearing it back is recognised as an
     /// echo rather than treated as a new copy. See [`Held::same_as`].
     announced: Option<Held>,
-    /// Pastes here that have asked the session for bytes.
+    /// Pastes here that have asked the session for bytes, and the number of the last.
     waiting: Vec<Waiting>,
+    asked: u32,
     /// A copy made here that has not been announced yet.
     ///
     /// Not announced on the spot, because the compositor tells this handler about a new
@@ -307,17 +310,30 @@ impl Clipboard {
             return;
         };
         log_sparingly!(info, "clipboard: asking the session for {asked}");
+        self.asked = self.asked.wrapping_add(1);
         self.waiting.push(Waiting {
             mime_type: asked.clone(),
-            fd,
+            number: self.asked,
+            to: Paste::into(fd),
             since: Instant::now(),
         });
         let _ = out.send(ToSession::Control(HostMessage::Clipboard(Wire::Want {
             mime_type: asked,
+            pieces: Some(self.asked),
         })));
     }
 
-    /// The bytes a paste here was waiting for.
+    /// Some of the bytes that the paste of this number was waiting for, handed on as they come: an application may give one
+    /// up that says nothing for a second.
+    pub fn piece_arrived(&mut self, number: u32, bytes: Vec<u8>, more: bool) {
+        let Some(at) = self.waiting.iter().position(|w| w.number == number) else { return };
+        self.waiting[at].since = Instant::now();
+        if !(self.waiting[at].to.more(bytes) && more) {
+            self.waiting.remove(at);
+        }
+    }
+
+    /// The bytes a paste here was waiting for, from a session that sends them whole.
     pub fn arrived(&mut self, mime_type: &str, bytes: Vec<u8>) {
         // Everything waiting on this form, not merely the first: two applications can paste
         // the same thing at once, and the second would otherwise wait out the deadline.
@@ -325,8 +341,8 @@ impl Clipboard {
             .into_iter()
             .partition(|w| w.mime_type.eq_ignore_ascii_case(mime_type));
         self.waiting = rest;
-        for waiting in ready {
-            write_away(waiting.fd, bytes.clone());
+        for mut waiting in ready {
+            waiting.to.more(bytes.clone());
         }
     }
 
@@ -339,6 +355,7 @@ impl Clipboard {
     pub fn session_wants(
         &mut self,
         mime_type: String,
+        pieces: Option<u32>,
         seat: &smithay::input::Seat<Host>,
         xwm: Option<&mut X11Wm>,
         loop_handle: &LoopHandle<'static, Host>,
@@ -364,10 +381,9 @@ impl Clipboard {
                 // An empty answer, always, rather than none: the far end has an application
                 // waiting on a pipe, and it would rather paste nothing than hang.
                 let bytes = fetch.and_then(|rx| rx.recv().ok()).unwrap_or_default();
-                let _ = out.send(ToSession::Control(HostMessage::Clipboard(Wire::Data {
-                    mime_type,
-                    bytes,
-                })));
+                for said in clipboard::answer(mime_type, pieces, bytes) {
+                    let _ = out.send(ToSession::Control(HostMessage::Clipboard(said)));
+                }
             })
             .ok();
     }
@@ -408,10 +424,28 @@ impl Clipboard {
         });
     }
 
-    /// An X11 application let go of the selection without another taking it.
-    pub fn cleared_here(&mut self) {
+    /// The application here that had copied let go of it: an X11 one that has ended (`x11`), or a Wayland one that set its
+    /// selection to nothing. True when the clipboard was that kind's, and so is nobody's now: what the other protocol's
+    /// applications were offered on its behalf is withdrawn, by the caller where they are Wayland's. (As the room's.)
+    pub fn let_go_here(&mut self, x11: bool, xwm: Option<&mut X11Wm>) -> bool {
+        match (&self.mine, x11) {
+            (Some(Mine::Wayland(_)), false) => untell_x11(xwm),
+            (Some(Mine::X11(_)), true) => {}
+            _ => return false,
+        }
         self.mine = None;
         self.pending = None;
+        true
+    }
+
+    /// **An X server has come**, the first or one after another that ended: it is told what is on the clipboard already, as it
+    /// is told of every copy from then on.
+    pub fn tell_new_x11(&self, xwm: Option<&mut X11Wm>) {
+        match (&self.mine, &self.theirs) {
+            (Some(Mine::Wayland(forms)), _) => tell_x11(xwm, forms),
+            (None, Some(held)) => tell_x11(xwm, &held.mime_types),
+            (Some(Mine::X11(_)), _) | (None, None) => {}
+        }
     }
 
     /// The session left. What it was holding goes with it; what was copied here stays.
@@ -439,7 +473,15 @@ fn tell_x11(xwm: Option<&mut X11Wm>, mime_types: &[String]) {
     }
 }
 
-use spatiand_stream::clipboard::write_away;
+/// Give up the X11 clipboard claimed by [`tell_x11`], when what it stood for is gone.
+fn untell_x11(xwm: Option<&mut X11Wm>) {
+    let Some(xwm) = xwm else { return };
+    if let Err(e) = xwm.new_selection(SelectionTarget::Clipboard, None) {
+        log::warn!("X11 was not told that the clipboard is empty: {e}");
+    }
+}
+
+use spatiand_stream::clipboard::{write_away, Paste};
 
 /// Ask the application that owns the selection for one form, and read it on a thread.
 fn read_from_wayland(
@@ -553,13 +595,51 @@ mod tests {
         let mut board = text_on_the_session("hello");
         board.paste_from_the_session("image/png".into(), OwnedFd::from(write), &out);
         match outbox.try_recv() {
-            Ok(ToSession::Control(HostMessage::Clipboard(Wire::Want { mime_type }))) => {
+            Ok(ToSession::Control(HostMessage::Clipboard(Wire::Want { mime_type, .. }))) => {
                 assert_eq!(mime_type, "image/png")
             }
             _ => panic!("the picture should have been asked for"),
         }
         board.arrived("image/png", b"\x89PNG\r\n\x1a\n".to_vec());
         assert_eq!(pasted(read), b"\x89PNG\r\n\x1a\n");
+    }
+
+    /// **What is pasted is handed on as it comes**, each paste what was sent for it: Qt's, by Wayland, gives one up that says
+    /// nothing for a second, and a picture of 15 MB is longer under way than that.
+    #[test]
+    fn a_picture_is_handed_on_as_it_comes() {
+        let (out, mut outbox) = tokio::sync::mpsc::unbounded_channel();
+        let mut board = text_on_the_session("hello");
+        let mut paste = |board: &mut Clipboard| {
+            let (read, write) = std::io::pipe().expect("a pipe");
+            board.paste_from_the_session("image/png".into(), OwnedFd::from(write), &out);
+            let Ok(ToSession::Control(HostMessage::Clipboard(Wire::Want { pieces: Some(number), .. }))) = outbox.try_recv() else {
+                panic!("the picture should have been asked for, in pieces");
+            };
+            (read, number)
+        };
+        let had = |mut read: &std::io::PipeReader, bytes: usize| {
+            let mut had = vec![0; bytes];
+            read.read_exact(&mut had).expect("it is there");
+            had
+        };
+        let (first, one) = paste(&mut board);
+        board.piece_arrived(one, b"\x89PNG".to_vec(), true);
+        assert_eq!(had(&first, 4), b"\x89PNG");
+        // Another begins in the middle of it: it has its own, from the beginning.
+        let (second, two) = paste(&mut board);
+        board.piece_arrived(one, b" and the rest".to_vec(), false);
+        board.piece_arrived(two, b"\x89PNG again".to_vec(), true);
+        assert_eq!((pasted(first).as_slice(), had(&second, 10).as_slice()), (&b" and the rest"[..], &b"\x89PNG again"[..]));
+        // As long as something comes, it is waited for.
+        board.waiting[0].since = Instant::now() - PATIENCE * 2;
+        board.piece_arrived(two, b"!".to_vec(), true);
+        board.expire();
+        assert_eq!((board.waiting.len(), had(&second, 1)), (1, b"!".to_vec()));
+        board.piece_arrived(two, Vec::new(), false);
+        assert!(board.waiting.is_empty() && pasted(second).is_empty());
+        // (One that nobody waits for any more.)
+        board.piece_arrived(two, b"late".to_vec(), false);
     }
 
     #[test]

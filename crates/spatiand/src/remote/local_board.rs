@@ -106,7 +106,7 @@ impl Board {
     /// then to read it and say it to [`Board::secret_read`]. Anything else is for [`Board::said`].
     pub fn asks_secret(&mut self, what: &Clipboard) -> bool {
         match what {
-            Clipboard::Want { mime_type } if self.offered_secret && is_text(mime_type) => {
+            Clipboard::Want { mime_type, .. } if self.offered_secret && is_text(mime_type) => {
                 self.asked.push(mime_type.clone());
                 true
             }
@@ -146,15 +146,15 @@ impl Board {
                 }
                 let has = |m: &str| mime_types.iter().any(|t| t.eq_ignore_ascii_case(m));
                 if has(PNG) && bytes as usize <= EAGER_IMAGE {
-                    return (None, Some(Clipboard::Want { mime_type: PNG.into() }));
+                    return (None, Some(Clipboard::Want { mime_type: PNG.into(), pieces: None }));
                 }
                 // Text too long to come with its offer: fetched now, as the picture is.
                 if mime_types.iter().any(|t| is_text(t)) && bytes as usize <= EAGER_IMAGE {
-                    return (None, Some(Clipboard::Want { mime_type: TEXT.into() }));
+                    return (None, Some(Clipboard::Want { mime_type: TEXT.into(), pieces: None }));
                 }
                 (None, None)
             }
-            Clipboard::Want { mime_type } => (None, self.answer(&mime_type)),
+            Clipboard::Want { mime_type, .. } => (None, self.answer(&mime_type)),
             Clipboard::Data { mime_type, bytes } => {
                 if mime_type.eq_ignore_ascii_case(PNG) {
                     if self.offered_png.as_deref() == Some(bytes.as_slice()) {
@@ -172,6 +172,8 @@ impl Board {
                 }
                 (None, None)
             }
+            // (Never asked for: what goes on this clipboard is put there whole.)
+            Clipboard::Piece { .. } => (None, None),
         }
     }
 
@@ -236,7 +238,7 @@ mod tests {
         let Some(Clipboard::Offer { text, bytes, .. }) = board.copied_text(long.clone()) else { panic!() };
         assert_eq!(text, None);
         assert_eq!(bytes as usize, long.len());
-        let (put, answer) = board.said(Clipboard::Want { mime_type: TEXT.into() });
+        let (put, answer) = board.said(Clipboard::Want { mime_type: TEXT.into(), pieces: None });
         assert_eq!(put, None);
         assert_eq!(answer, Some(Clipboard::Data { mime_type: TEXT.into(), bytes: long.into_bytes() }));
     }
@@ -264,7 +266,7 @@ mod tests {
         let mut board = Board::default();
         let (put, answer) = board.said(Clipboard::Offer { mime_types: vec!["image/png".into()], text: None, bytes: 1000 });
         assert_eq!(put, None);
-        assert_eq!(answer, Some(Clipboard::Want { mime_type: PNG.into() }));
+        assert_eq!(answer, Some(Clipboard::Want { mime_type: PNG.into(), pieces: None }));
         let (put, answer) = board.said(Clipboard::Data { mime_type: PNG.into(), bytes: vec![1, 2, 3] });
         assert_eq!(put, Some(Put::Png(vec![1, 2, 3])));
         assert_eq!(answer, None);
@@ -283,9 +285,9 @@ mod tests {
         let mut board = Board::default();
         let Some(Clipboard::Offer { mime_types, text, bytes }) = board.copied_png(vec![9; 10]) else { panic!() };
         assert_eq!((mime_types, text, bytes), (vec![PNG.to_string()], None, 10));
-        assert_eq!(board.said(Clipboard::Want { mime_type: PNG.into() }).1, Some(Clipboard::Data { mime_type: PNG.into(), bytes: vec![9; 10] }));
+        assert_eq!(board.said(Clipboard::Want { mime_type: PNG.into(), pieces: None }).1, Some(Clipboard::Data { mime_type: PNG.into(), bytes: vec![9; 10] }));
         // Text is not what it holds.
-        assert_eq!(board.said(Clipboard::Want { mime_type: TEXT.into() }).1, None);
+        assert_eq!(board.said(Clipboard::Want { mime_type: TEXT.into(), pieces: None }).1, None);
     }
 
     #[test]
@@ -297,7 +299,7 @@ mod tests {
         assert_eq!(board.copied_text("hunter2".into()), None, "not offered back");
         // Too long to come with its offer: secret when it comes.
         let (_, want) = board.said(Clipboard::Offer { mime_types: secret, text: None, bytes: (EAGER_TEXT + 1) as u32 });
-        assert_eq!(want, Some(Clipboard::Want { mime_type: TEXT.into() }));
+        assert_eq!(want, Some(Clipboard::Want { mime_type: TEXT.into(), pieces: None }));
         let (put, _) = board.said(Clipboard::Data { mime_type: TEXT.into(), bytes: b"long".to_vec() });
         assert_eq!(put, Some(Put::Secret("long".into())));
         // The next plain copy is plain.
@@ -312,11 +314,11 @@ mod tests {
         let offer = board.copied_secret();
         assert_eq!(offer, Clipboard::Offer { mime_types: vec![TEXT.into(), SECRET_HINT.into()], text: None, bytes: 0 });
         // A clipboard's history on a host asks for the hint: answered here, nothing read.
-        let hint = Clipboard::Want { mime_type: SECRET_HINT.into() };
+        let hint = Clipboard::Want { mime_type: SECRET_HINT.into(), pieces: None };
         assert!(!board.asks_secret(&hint));
         assert_eq!(board.said(hint).1, Some(Clipboard::Data { mime_type: SECRET_HINT.into(), bytes: b"secret".to_vec() }));
         // A paste: the machine is asked, and what it reads is the answer.
-        let want = Clipboard::Want { mime_type: TEXT.into() };
+        let want = Clipboard::Want { mime_type: TEXT.into(), pieces: None };
         assert!(board.asks_secret(&want));
         assert_eq!(board.said(want.clone()), (None, None), "nothing is kept to answer with");
         let data = |bytes: &[u8]| vec![Clipboard::Data { mime_type: TEXT.into(), bytes: bytes.to_vec() }];
@@ -336,7 +338,7 @@ mod tests {
         let mut board = Board::default();
         let offer = Clipboard::Offer { mime_types: vec![TEXT.into(), SECRET_HINT.into()], text: None, bytes: 0 };
         for password in ["the first", "the second"] {
-            assert_eq!(board.said(offer.clone()), (None, Some(Clipboard::Want { mime_type: TEXT.into() })));
+            assert_eq!(board.said(offer.clone()), (None, Some(Clipboard::Want { mime_type: TEXT.into(), pieces: None })));
             let (put, _) = board.said(Clipboard::Data { mime_type: TEXT.into(), bytes: password.into() });
             assert_eq!(put, Some(Put::Secret(password.into())));
         }

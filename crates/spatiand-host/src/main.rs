@@ -28,6 +28,7 @@ mod appcontrol;
 mod audio;
 mod awake;
 mod away;
+mod beside;
 mod clipboard;
 mod closing;
 mod xwayland;
@@ -52,8 +53,16 @@ mod kept;
 mod net;
 mod nodes;
 mod pace;
+mod places;
 mod pad;
 mod pair;
+mod pointer;
+// What an application has the pointer look like is read here as the room reads its own applications'.
+#[path = "../../spatiand/src/pointer_picture.rs"]
+mod pointer_picture;
+/// Where a menu goes: the room's file.
+#[path = "../../spatiand/src/popup_place.rs"]
+mod popup_place;
 mod portal;
 mod pose;
 mod proof;
@@ -507,8 +516,7 @@ fn run_host(
     }
     // An X server for applications that only speak X11 — Firestorm, and most games.
     if renderer.is_some() {
-        host.x_server = xwayland::start(&display.handle(), &event_loop.handle());
-        host.x11_display = host.x_server.as_ref().map(|x| x.number);
+        xwayland::begin(&mut host);
     }
     let mut composer = Composer::new();
 
@@ -784,6 +792,7 @@ fn run_host(
                         disk.left();
                         links_left(&mut host);
                         away::set(&mut host, &[]);
+                        host.nothing_is_told();
                         if paired.contains(&who) {
                             log::info!("{} is a session this host knows", who.short());
                             admitted = true;
@@ -857,6 +866,7 @@ fn run_host(
                         links_left(&mut host);
                         // What it had put away goes with it.
                         away::set(&mut host, &[]);
+                        host.nothing_is_told();
                         attached = false;
                         // What the session was holding goes with it. What was copied here
                         // stays, so a paste between two applications on this machine still
@@ -1466,22 +1476,25 @@ fn run_host(
             }
         }
 
+        // --- and what it looks like, where the session does ---
+        if let (Some(net), true) = (&net, attached) {
+            if let Some(look) = host.pointer_looks(now, &mut due) {
+                net.send(ToSession::Control(look));
+            }
+        }
+
         // --- encode whatever is new, for whoever is listening ---
         if let (Some(renderer), true) = (renderer.as_mut(), net.is_some() && attached || encoded_file.is_some()) {
-            let work: Vec<(u32, smithay::desktop::Window, (u32, u32), u64)> = host
+            let work: Vec<(u32, smithay::desktop::Window, beside::Picture, u64)> = host
                 .windows
                 .iter()
                 // Nothing of a window the room has put away (`away`).
                 .filter(|tracked| !host.away.contains(&tracked.id))
                 .filter_map(|tracked| {
                     state::surface_of(&tracked.window)?;
-                    let size = tracked.window.geometry().size;
-                    Some((
-                        tracked.id.0,
-                        tracked.window.clone(),
-                        (size.w.max(0) as u32, size.h.max(0) as u32),
-                        tracked.commits,
-                    ))
+                    // As large as the window, and as what hangs past its edge.
+                    let was = streams.get(&tracked.id.0).map(|s| (s.encoder.width, s.encoder.height));
+                    Some((tracked.id.0, tracked.window.clone(), host.picture_of(tracked, was), tracked.commits))
                 })
                 .collect();
             // The host's own ceiling, lowered to what the session says its link can take.
@@ -1491,12 +1504,13 @@ fn run_host(
             // Each window's share of the ceiling, for the windows there are now.
             let budget: HashMap<u32, u32> = {
                 let sized: Vec<(WindowId, (u32, u32))> =
-                    work.iter().map(|(id, _, size, _)| (WindowId(*id), *size)).collect();
+                    work.iter().map(|(id, _, picture, _)| (WindowId(*id), picture.size)).collect();
                 let shares = budget::shares(ceiling, &sized, host.session_focus);
                 sized.iter().map(|(id, _)| id.0).zip(shares).collect()
             };
             let mut reset = false;
-            for (id, window, size, commits) in work {
+            for (id, window, picture, commits) in work {
+                let size = picture.size;
                 if size.0 == 0 || size.1 == 0 {
                     continue;
                 }
@@ -1584,8 +1598,12 @@ fn run_host(
                             }
                             stream.not_before = Some(pacer.end_of_slot(WindowId(id), now, interval));
                         }
-                        if is_new {
-                            if let (Some(net), true) = (&net, attached) {
+                        if let (Some(net), true) = (&net, attached) {
+                            // Which part of it is the window, before the stream that this is the first picture of.
+                            if let Some(part) = host.to_say_of(WindowId(id), &picture, now.as_micros() as u64) {
+                                net.send(ToSession::Control(part));
+                            }
+                            if is_new {
                                 net.send(ToSession::Control(HostMessage::Stream {
                                     window: WindowId(id),
                                     codec,
@@ -2049,9 +2067,10 @@ fn launch_app(host: &mut state::Host, entry: &spatiand_stream::App) -> Result<()
     if started_without_glasses {
         sound.push(("SPATIAND_GLASSES".into(), "0".into()));
     }
+    let x11 = xwayland::for_an_application(host);
     let pose = host.pose_fd.as_ref().map(std::os::fd::AsFd::as_fd);
     let key = host.keys.cut(&entry.id);
-    let launched = apps::launch(entry, &host.socket_name, host.x11_display, &sound, pose, host.links.as_mut(), key.as_deref())
+    let launched = apps::launch(entry, &host.socket_name, x11, &sound, pose, host.links.as_mut(), key.as_deref())
         .map_err(|e| format!("could not start {}: {e}", entry.id))?;
     host.started.insert(launched.pid as i32, entry.id.clone());
     host.starting.insert(entry.id.clone(), (launched.pid as i32, Instant::now()));
@@ -2265,12 +2284,13 @@ fn clipboard_said(host: &mut state::Host, what: spatiand_stream::control::Clipbo
                 host.xwm.as_mut(),
             );
         }
-        Says::Want { mime_type } => {
+        Says::Want { mime_type, pieces } => {
             crate::clipboard::Clipboard::note_session_paste(&mime_type);
             host.clipboard
-                .session_wants(mime_type, &host.seat, host.xwm.as_mut(), &host.loop_handle, &out)
+                .session_wants(mime_type, pieces, &host.seat, host.xwm.as_mut(), &host.loop_handle, &out)
         }
         Says::Data { mime_type, bytes } => host.clipboard.arrived(&mime_type, bytes),
+        Says::Piece { pieces, bytes, more } => host.clipboard.piece_arrived(pieces, bytes, more),
     }
 }
 
@@ -2328,6 +2348,11 @@ fn said(
             if let Some(links) = host.links.as_mut() {
                 links.sent.says_had = says_had;
             }
+        }
+        // From now on a menu that its window is too small for hangs past the edge (`beside`).
+        Says::Reads { beside, shapes } => {
+            (host.session_shows_beside, host.session_has_a_pointer) = (beside, shapes);
+            host.pointer.is_untold();
         }
         // It has that link: not one to be opened here when it goes.
         Says::LinkHad { id } => {
@@ -2627,7 +2652,7 @@ fn encode_window(
     window: &smithay::desktop::Window,
     menus: &[(
         smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-        smithay::utils::Point<i32, smithay::utils::Logical>,
+        smithay::utils::Rectangle<i32, smithay::utils::Logical>,
     )],
     size: (u32, u32),
     pts_ms: i64,

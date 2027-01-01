@@ -47,6 +47,14 @@ use smithay::wayland::relative_pointer::RelativePointerManagerState;
 
 use crate::window::WindowLayout;
 
+// Declared here rather than in each program's list of modules, as `pointer`'s is: it goes wherever this file does.
+#[path = "popup_place.rs"]
+mod popup_place;
+use popup_place::place_popup;
+// And how an application has the pointer look over it (`Spatiand::pointer_shape`).
+#[path = "pointer_picture.rs"]
+mod pointer_picture;
+
 /// Pixel size proposed to a new toplevel.
 ///
 /// 1280x800 across a window that fills a third of a 40 degree field works out at roughly one
@@ -210,6 +218,10 @@ pub struct Spatiand {
     /// the room -- and the picture it gave to go with it, drawn at the pointer.
     pub dragging: bool,
     pub drag_icon: Option<WlSurface>,
+    /// What the application under the pointer has set for it to look like, and that again where it is more than a plain
+    /// arrow (`pointer_picture`), with the point of it that points: drawn in the place of the room's own (`scene::Shape`).
+    pointer_set: Option<WlSurface>,
+    pub pointer_shape: Option<(WlSurface, (i32, i32))>,
     pub seat: Seat<Self>,
 
     /// Smithay's 2D window bookkeeping. We do not use its 2D *rendering*, but its mapping,
@@ -248,7 +260,7 @@ pub struct Spatiand {
     /// See [`Spatiand::settle_keyboard_focus`].
     pub focus_settled: Option<KeyboardFocus>,
     /// The X server as it was last typed into, and the keys that are down in it.
-    pub x11_typed: Option<X11Typed>,
+    pub x11_typed: Option<crate::x_server::Typed>,
     /// When the buddy last typed a key that went to a window: a window the assistant opens by
     /// itself just then does not take the keyboard ([`Self::new_toplevel`]).
     pub typed_at: Option<std::time::Instant>,
@@ -504,6 +516,8 @@ impl Spatiand {
             data_device_state,
             dragging: false,
             drag_icon: None,
+            pointer_set: None,
+            pointer_shape: None,
             seat,
             space: {
                 let mut space = Space::default();
@@ -1203,6 +1217,10 @@ impl Spatiand {
         self.tell_hands();
         use smithay::desktop::utils::send_frames_surface_tree;
         use smithay::wayland::seat::WaylandFocus;
+        // The pointer's own picture too: the X server puts no second one there before it is told.
+        if let Some(pointer) = &self.pointer_set {
+            send_frames_surface_tree(pointer, output, time, Some(std::time::Duration::ZERO), |_, _| Some(output.clone()));
+        }
         for window in self.space.elements() {
             window.send_frame(output, time, Some(std::time::Duration::ZERO), |_, _| {
                 Some(output.clone())
@@ -1231,6 +1249,15 @@ impl Spatiand {
                 });
             }
         }
+    }
+
+    /// The picture that is set for the pointer is another one, or has just been drawn.
+    fn look_at_pointer(&mut self) {
+        let shape = |surface: &WlSurface| {
+            let picture = pointer_picture::of(surface).filter(|picture| !picture.plain)?;
+            Some((surface.clone(), picture.hotspot))
+        };
+        self.pointer_shape = self.pointer_set.as_ref().and_then(shape);
     }
 
     /// Collect every `wp_presentation` feedback a client has committed and is waiting on.
@@ -1829,6 +1856,9 @@ impl CompositorHandler for Spatiand {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        if self.pointer_set.as_ref() == Some(surface) {
+            self.look_at_pointer();
+        }
 
         // A sync subsurface's commit is not applied until its parent commits, so there is
         // nothing to do for it yet.
@@ -1968,53 +1998,6 @@ impl Spatiand {
             toplevel.send_pending_configure();
         }
     }
-}
-
-/// Where a menu goes: where its positioner says, kept within its window where it fits there.
-///
-/// A window in the room is its own plane with no screen round it, and for a long time the room
-/// took that to mean there was no edge to mind: every menu went exactly where the client first
-/// asked (`PositionerState::get_geometry`), and what the client said to do when that is past an
-/// edge -- flip to the other side of the anchor, slide along it -- was never done. A client that
-/// leaves the edges to the compositor, as Chromium does on Wayland, then opens every submenu of
-/// a menu at the window's right edge to the right, wholly outside the window: over whatever
-/// window is beside it, or over nothing. "The spatimesh Chromium menu is going to right outside
-/// the window" (the owner, 2026-12-11).
-///
-/// The edge is the window: `window` is its size, and `parent_at` where the menu's parent starts
-/// in it (nothing for the window's own menu, the menu's place for a submenu's), both as the
-/// positioner counts, from the window's geometry. The answer is counted from the parent, as
-/// `xdg_popup.configure` gives it.
-///
-/// * Across and down are settled apart. Where the menu is no larger than the window it is kept
-///   inside it by the positioner's own flip and slide.
-/// * Where it is larger than the window -- Chromium's own menu is taller than a small window --
-///   it goes where it was asked on that axis and hangs past the edge: it is drawn and pressed
-///   there as anywhere (`pointer::aim`).
-/// * Never resized. A screen's edge cuts a menu off, so a desktop may shrink one to fit and
-///   have it scroll; nothing is cut off here, and a whole menu past the edge is better than a
-///   scrolling one inside it.
-pub fn place_popup(
-    positioner: &PositionerState,
-    window: smithay::utils::Size<i32, Logical>,
-    parent_at: smithay::utils::Point<i32, Logical>,
-) -> smithay::utils::Rectangle<i32, Logical> {
-    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_positioner::ConstraintAdjustment;
-    let asked = positioner.get_geometry();
-    // The window, counted from the menu's parent; on an axis the menu cannot fit in, exactly
-    // what was asked, which leaves that axis as it is.
-    let mut within = smithay::utils::Rectangle::new((-parent_at.x, -parent_at.y).into(), window);
-    if asked.size.w > window.w {
-        within.loc.x = asked.loc.x;
-        within.size.w = asked.size.w;
-    }
-    if asked.size.h > window.h {
-        within.loc.y = asked.loc.y;
-        within.size.h = asked.size.h;
-    }
-    let mut positioner = *positioner;
-    positioner.constraint_adjustment.remove(ConstraintAdjustment::ResizeX | ConstraintAdjustment::ResizeY);
-    positioner.get_unconstrained_geometry(within)
 }
 
 impl Spatiand {
@@ -2601,30 +2584,6 @@ pub enum KeyboardFocus {
     X11(smithay::xwayland::X11Surface),
 }
 
-/// **What is down in the X server.** It has one keyboard for all its windows, and has a key down until
-/// it is told that it came up. A window that closes takes its surface with it, and with that the way
-/// smithay has of telling: a dialog answered with Enter was gone at the press, the keyboard went on to
-/// a Wayland window, and the X server had Enter down until an X11 window next had the keyboard.
-#[derive(Debug, Clone)]
-pub struct X11Typed {
-    server: smithay::reexports::wayland_server::Client,
-    /// As evdev counts them.
-    down: Vec<u32>,
-    /// When the last of them was pressed or let go.
-    time: u32,
-}
-
-impl X11Typed {
-    /// Tell the X server that a key came up, whichever of its windows is there.
-    fn lets_go(&self, seat: &Seat<Spatiand>, key: u32, serial: Serial, time: u32) {
-        use smithay::reexports::wayland_server::protocol::wl_keyboard::KeyState;
-        let Some(keyboard) = seat.get_keyboard() else { return };
-        for its in keyboard.client_keyboards(&self.server) {
-            its.key(serial.into(), time, key, KeyState::Released);
-        }
-    }
-}
-
 impl smithay::utils::IsAlive for KeyboardFocus {
     fn alive(&self) -> bool {
         match self {
@@ -2659,12 +2618,7 @@ impl smithay::input::keyboard::KeyboardTarget<Spatiand> for KeyboardFocus {
                 KeyboardTarget::enter(surface, seat, data, keys, serial)
             }
             KeyboardFocus::X11(x11) => {
-                use smithay::reexports::wayland_server::Resource;
-                data.x11_typed = x11.wl_surface().and_then(|surface| surface.client()).map(|server| X11Typed {
-                    server,
-                    down: keys.iter().map(|key| key.raw_code().raw() - 8).collect(),
-                    time: 0,
-                });
+                data.x11_typed = crate::x_server::Typed::entered(x11, &keys);
                 KeyboardTarget::enter(x11, seat, data, keys, serial)
             }
         }
@@ -2675,16 +2629,8 @@ impl smithay::input::keyboard::KeyboardTarget<Spatiand> for KeyboardFocus {
             KeyboardFocus::Wayland(surface) => KeyboardTarget::leave(surface, seat, data, serial),
             KeyboardFocus::X11(x11) => {
                 KeyboardTarget::leave(x11, seat, data, serial);
-                // Told by its surface, the X server lets every key go itself. A window that has
-                // closed has none, so nothing was told.
-                let typed = data.x11_typed.take();
-                if x11.wl_surface().is_some_and(|surface| smithay::utils::IsAlive::alive(&surface)) {
-                    return;
-                }
-                if let Some(typed) = typed {
-                    for key in &typed.down {
-                        typed.lets_go(seat, *key, serial, typed.time);
-                    }
+                if let Some(typed) = data.x11_typed.take() {
+                    typed.left(x11, seat, serial);
                 }
             }
         }
@@ -2704,25 +2650,7 @@ impl smithay::input::keyboard::KeyboardTarget<Spatiand> for KeyboardFocus {
                 KeyboardTarget::key(surface, seat, data, key, state, serial, time)
             }
             KeyboardFocus::X11(x11) => {
-                let code = key.raw_code().raw() - 8;
-                let released = state == smithay::backend::input::KeyState::Released;
-                let there = x11.wl_surface().is_some_and(|surface| smithay::utils::IsAlive::alive(&surface));
-                if let Some(typed) = data.x11_typed.as_mut() {
-                    typed.time = time;
-                    let was_down = typed.down.iter().position(|down| *down == code);
-                    match was_down {
-                        Some(at) if released => {
-                            typed.down.swap_remove(at);
-                            // Its window has closed and the keyboard has not yet gone on.
-                            if !there {
-                                typed.lets_go(seat, code, serial, time);
-                            }
-                        }
-                        None if !released && there => typed.down.push(code),
-                        _ => {}
-                    }
-                }
-                if there {
+                if crate::x_server::Typed::key(&mut data.x11_typed, x11, seat, &key, state, serial, time) {
                     KeyboardTarget::key(x11, seat, data, key, state, serial, time)
                 }
             }
@@ -2784,10 +2712,16 @@ impl SeatHandler for Spatiand {
         _seat: &Seat<Self>,
         image: smithay::input::pointer::CursorImageStatus,
     ) {
-        // Not drawn -- the room has its own reticle -- but counted: a game that shows its
-        // cursor when the mouse moves has switched into a mode of its own. See `crate::cadence`.
+        // Counted: a game that shows its cursor when the mouse moves has switched into a mode of
+        // its own. See `crate::cadence`.
         self.cadence
             .cursor(!matches!(image, smithay::input::pointer::CursorImageStatus::Hidden));
+        // Hidden, the room's own reticle stays: what aims is the head or a hand, and is to be seen.
+        self.pointer_set = match image {
+            smithay::input::pointer::CursorImageStatus::Surface(surface) => Some(surface),
+            _ => None,
+        };
+        self.look_at_pointer();
     }
 }
 
@@ -3155,100 +3089,6 @@ mod instance_tests {
 }
 
 #[cfg(test)]
-mod popup_place_tests {
-    use super::place_popup;
-    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_positioner::{
-        Anchor, ConstraintAdjustment, Gravity,
-    };
-    use smithay::utils::{Rectangle, Size};
-    use smithay::wayland::shell::xdg::PositionerState;
-
-    const WINDOW: (i32, i32) = (1280, 800);
-
-    fn positioner(
-        size: (i32, i32),
-        anchor_rect: (i32, i32, i32, i32),
-        anchor: Anchor,
-        gravity: Gravity,
-        adjustment: u32,
-    ) -> PositionerState {
-        PositionerState {
-            rect_size: size.into(),
-            anchor_rect: Rectangle::new((anchor_rect.0, anchor_rect.1).into(), (anchor_rect.2, anchor_rect.3).into()),
-            anchor_edges: anchor,
-            gravity,
-            constraint_adjustment: ConstraintAdjustment::from_bits_truncate(adjustment),
-            ..PositionerState::default()
-        }
-    }
-
-    fn placed(p: &PositionerState, parent_at: (i32, i32)) -> (i32, i32, i32, i32) {
-        let r = place_popup(p, Size::from(WINDOW), parent_at.into());
-        (r.loc.x, r.loc.y, r.size.w, r.size.h)
-    }
-
-    // What Chromium 159 asks for, read off its own side of the wire (`WAYLAND_DEBUG=client`) in
-    // a 1280x800 window: its menu under the three dots, then "History" inside that.
-
-    #[test]
-    fn a_menu_taller_than_its_window_goes_where_it_was_asked_and_is_not_shrunk() {
-        // slide_x | flip_y | resize_y. Flipped it would not fit either; resized it would
-        // scroll. It hangs below the window, whole.
-        let menu = positioner((375, 801), (1240, 47, 34, 35), Anchor::BottomRight, Gravity::BottomLeft, 41);
-        assert_eq!(placed(&menu, (0, 0)), (899, 82, 375, 801));
-    }
-
-    #[test]
-    fn a_submenu_at_the_windows_right_edge_opens_to_the_left_of_its_menu() {
-        // slide_y | flip_x | resize_x | resize_y, from the right edge of a menu at 899, 82:
-        // asked for at 375 across the menu, which is 1274 across the window, all of it outside.
-        let submenu = positioner((362, 146), (0, 213, 375, 1), Anchor::TopRight, Gravity::BottomRight, 54);
-        assert_eq!(submenu.get_geometry().loc.x, 375);
-        let (x, y, w, h) = placed(&submenu, (899, 82));
-        assert_eq!((x, y, w, h), (-362, 213, 362, 146));
-        // In the window: wholly inside it.
-        assert!(899 + x >= 0 && 899 + x + w <= WINDOW.0);
-    }
-
-    #[test]
-    fn a_submenu_low_in_a_menu_is_slid_up_into_the_window_not_shrunk() {
-        let submenu = positioner((330, 355), (0, 632, 375, 1), Anchor::TopRight, Gravity::BottomRight, 54);
-        let (x, y, w, h) = placed(&submenu, (899, 82));
-        assert_eq!((x, w, h), (-330, 330, 355));
-        // Its bottom on the window's: 82 + y + 355 = 800.
-        assert_eq!(82 + y + h, WINDOW.1);
-    }
-
-    #[test]
-    fn a_menu_with_room_stays_where_it_was_asked() {
-        let menu = positioner((200, 300), (400, 200, 1, 1), Anchor::BottomRight, Gravity::BottomRight, 0x3f);
-        assert_eq!(placed(&menu, (0, 0)), (401, 201, 200, 300));
-    }
-
-    #[test]
-    fn a_context_menu_near_the_bottom_right_corner_flips_both_ways() {
-        // flip_x | flip_y | slide_x | slide_y.
-        let menu = positioner((300, 400), (1200, 700, 1, 1), Anchor::BottomRight, Gravity::BottomRight, 15);
-        let (x, y, w, h) = placed(&menu, (0, 0));
-        assert_eq!((x + w, y + h), (1200, 700));
-    }
-
-    #[test]
-    fn a_menu_that_says_nothing_of_edges_is_left_past_them() {
-        let menu = positioner((300, 400), (1200, 700, 1, 1), Anchor::BottomRight, Gravity::BottomRight, 0);
-        assert_eq!(placed(&menu, (0, 0)), (1201, 701, 300, 400));
-    }
-
-    #[test]
-    fn a_menu_wider_than_its_window_is_left_across_but_still_kept_in_down() {
-        let menu = positioner((1400, 300), (10, 700, 1, 1), Anchor::BottomRight, Gravity::BottomRight, 15);
-        let (x, y, w, h) = placed(&menu, (0, 0));
-        assert_eq!((x, w), (11, 1400));
-        assert!(y >= 0 && y + h <= WINDOW.1);
-    }
-}
-
-#[cfg(test)]
 pub(crate) mod away_tests {
     //! What a window is told of being put away (`Spatiand::tell_away`): the rule for every kind
     //! of window, then a room of this process's own with a client of it, to see what is sent.
@@ -3351,6 +3191,8 @@ pub(crate) mod away_tests {
         /// window with (`xdg_activation_v1`).
         pub(crate) entered: Option<u32>,
         pub(crate) token_to_call: Option<String>,
+        /// The serial its pointer came to its window with.
+        pub(crate) pointed: Option<u32>,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
@@ -3428,12 +3270,16 @@ pub(crate) mod away_tests {
 
         /// A picture of `w` by `h` pixels.
         pub(crate) fn draw_sized(&self, surface: &wl_surface::WlSurface, w: i32, h: i32) {
+            self.draw_these(surface, (w, h), &vec![0; (w * h * 4) as usize], wl_shm::Format::Xrgb8888);
+        }
+
+        /// A picture of these.
+        pub(crate) fn draw_these(&self, surface: &wl_surface::WlSurface, (w, h): (i32, i32), pixels: &[u8], format: wl_shm::Format) {
             let shm: wl_shm::WlShm = self.bind("wl_shm", 1);
             let file = Self::memory();
-            let bytes = w * h * 4;
-            file.set_len(bytes as u64).expect("the picture's memory");
-            let pool = shm.create_pool(file.as_fd(), bytes, &self.queue.handle(), ());
-            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xrgb8888, &self.queue.handle(), ());
+            std::os::unix::fs::FileExt::write_all_at(&file, pixels, 0).expect("the picture's memory");
+            let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, &self.queue.handle(), ());
+            let buffer = pool.create_buffer(0, w, h, w * 4, format, &self.queue.handle(), ());
             surface.attach(Some(&buffer), 0, 0);
             surface.damage_buffer(0, 0, w, h);
             surface.commit();
@@ -4245,7 +4091,7 @@ mod client_tests {
     //! What a client may do to the room, and what the room does for it: a room of this process's
     //! own and clients of it (`away_tests`' room and client).
     use super::away_tests::{room, shown_window, turn, Client, Room, Seen};
-    use wayland_client::protocol::{wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_seat, wl_surface};
+    use wayland_client::protocol::{wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer, wl_seat, wl_shm, wl_surface};
     use spatiand_voice::Field;
     use wayland_protocols::wp::text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3};
     use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base};
@@ -4362,6 +4208,55 @@ mod client_tests {
         room.state.focus_window(&front);
         turn(&mut room, &mut other);
         assert_eq!(crate::dictate::field_of(&room.state, false), Field::Text);
+    }
+
+    impl wayland_client::Dispatch<wl_pointer::WlPointer, ()> for Seen {
+        fn event(seen: &mut Seen, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Seen>) {
+            if let wl_pointer::Event::Enter { serial, .. } = event {
+                seen.pointed = Some(serial);
+            }
+        }
+    }
+
+    /// **The pointer looks as the application under it has it**: an I-beam over its text. Where it shows an arrow or none, and
+    /// once the pointer has gone from it, the room's own is there.
+    #[test]
+    fn an_applications_own_pointer_stands_for_the_rooms() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (_surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let qh = client.queue.handle();
+        let pointer = client.bind::<wl_seat::WlSeat>("wl_seat", 5).get_pointer(&qh, ());
+        turn(&mut room, &mut client);
+        let points_at = |room: &mut Room, window: Option<&smithay::desktop::Window>| {
+            let on = window.and_then(smithay::wayland::seat::WaylandFocus::wl_surface).map(|surface| (surface.into_owned(), (0.0, 0.0).into()));
+            let event = smithay::input::pointer::MotionEvent { location: (1.0, 1.0).into(), serial: smithay::utils::SERIAL_COUNTER.next_serial(), time: 1 };
+            room.state.seat.get_pointer().expect("a pointer").motion(&mut room.state, on, &event);
+        };
+        points_at(&mut room, Some(&window));
+        turn(&mut room, &mut client);
+        let entered = client.seen.pointed.expect("the pointer is on its window");
+        let picture = client.bind::<wl_compositor::WlCompositor>("wl_compositor", 4).create_surface(&qh, ());
+        let looks = |room: &mut Room, client: &mut Client| {
+            turn(room, client);
+            room.state.pointer_shape.as_ref().map(|(_, hotspot)| *hotspot)
+        };
+        pointer.set_cursor(entered, Some(&picture), 3, 4);
+        assert_eq!(looks(&mut room, &mut client), None, "there is nothing on it yet");
+        client.draw_sized(&picture, 9, 20);
+        assert_eq!(looks(&mut room, &mut client), Some((3, 4)));
+        // The arrow: of all there is to say of a place, that there is nothing to say of it.
+        let super::pointer_picture::Picture { size: (w, h), pixels: arrow, .. } = super::pointer_picture::of_the_x_server();
+        client.draw_these(&picture, (w as i32, h as i32), &arrow, wl_shm::Format::Argb8888);
+        assert_eq!(looks(&mut room, &mut client), None, "an arrow");
+        client.draw_sized(&picture, 9, 20);
+        assert!(looks(&mut room, &mut client).is_some());
+        pointer.set_cursor(entered, None, 0, 0);
+        assert_eq!(looks(&mut room, &mut client), None, "hidden, as by a film");
+        pointer.set_cursor(entered, Some(&picture), 3, 4);
+        assert!(looks(&mut room, &mut client).is_some());
+        points_at(&mut room, None);
+        assert_eq!(looks(&mut room, &mut client), None, "the pointer is on no window");
     }
 
     #[test]
@@ -4798,7 +4693,7 @@ mod client_tests {
         assert_eq!(client.seen.given, Vec::<String>::new(), "the room read it for the announcement");
         // Something pastes there; and its clipboard's history looks at the hint, to leave it out.
         for (form, bytes) in [(PASSWORD_HINT, "secret"), (TEXT, COPIED)] {
-            TO_SAY.set(vec![Wire::Want { mime_type: form.into() }]);
+            TO_SAY.set(vec![Wire::Want { mime_type: form.into(), pieces: None }]);
             for _ in 0..20 {
                 frame(&mut room);
                 turn(&mut room, &mut client);

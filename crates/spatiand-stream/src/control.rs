@@ -199,8 +199,21 @@ pub enum ClientMessage {
     /// taken back and a key frame of it is sent at once. Only said to a host that says it reads it
     /// ([`HostMessage::Welcome`]'s `reads_away`); one that never hears it is as it was before.
     ///
-    /// Last, and must stay so: a host built before it passes it over.
+    /// After `LinkHad`: a host built before it passes it over.
     Away { #[serde(deserialize_with = "crate::listed")] windows: Vec<WindowId> },
+    /// **What this session does with what a host says, that one built before this did not**: said once, after `Hello`, to
+    /// every host.
+    ///
+    /// `beside`: it shows what hangs past a window's edge ([`HostMessage::Part`]). A host that draws an application's menus
+    /// into its window's own picture then lets one that the window is too small for hang past the edge, and makes the
+    /// picture as much larger. For any other session the menu is kept inside the window, and cut off there.
+    ///
+    /// `shapes`: it has a pointer of its own for where an application shows no more than an arrow, or none, and is told that
+    /// with a picture of no width and no height ([`HostMessage::Cursor`]). Any other session is sent the arrow as the picture
+    /// that it is, and a clear one for none.
+    ///
+    /// Last, and must stay so: a host built before it passes it over.
+    Reads { beside: bool, shapes: bool },
 }
 
 /// What the host sends.
@@ -233,7 +246,11 @@ pub enum HostMessage {
         height: u32,
         eyes: Eyes,
     },
-    /// What the pointer should look like over this window, as premultiplied BGRA.
+    /// What the pointer should look like over this host's windows, as premultiplied BGRA: as the application it is over has
+    /// it, with what is being dragged. Said whenever it is another. Of no width and no height it is the session's own, which
+    /// only a session is told that says it reads that ([`ClientMessage::Reads`]'s `shapes`).
+    ///
+    /// (No host said this before 2027, and a room from before passes it over.)
     Cursor {
         width: u32,
         height: u32,
@@ -339,7 +356,9 @@ pub enum HostMessage {
     /// Said before the `Stream` it goes with when the picture's size changes too, so that
     /// the first picture of the new size is already known for what it is.
     ///
-    /// Last, and must stay so: a session built before it reports it as unknown, and shows
+    /// A Linux host says it only to a session that says it shows what hangs there ([`ClientMessage::Reads`]'s `beside`).
+    ///
+    /// After `Held`: a session built before it reports it as unknown, and shows
     /// the whole picture as the window, as before.
     Part {
         window: WindowId,
@@ -756,9 +775,21 @@ pub enum Clipboard {
         bytes: u32,
     },
     /// Somebody pasted and the data was not sent with the offer.
-    Want { mime_type: String },
-    /// The answer to `Want`.
+    ///
+    /// `pieces`: it may be answered in [`Clipboard::Piece`]s, which say this number, the asker's own for this
+    /// question. At the end, and absent from an older end's, which is answered with `Data`. An older end passes it
+    /// over, and answers with `Data` too.
+    Want {
+        mime_type: String,
+        #[serde(default, deserialize_with = "absent_at_end")]
+        pieces: Option<u32>,
+    },
+    /// The answer to `Want`, whole.
     Data { mime_type: String, bytes: Vec<u8> },
+    /// The answer to the `Want` that said `pieces`, or what comes next of it; and whether there is `more`. **What is
+    /// pasted is handed on as it comes**: a picture of 15 MB takes a link a second or more, and there are applications
+    /// that give a paste up that says nothing for a second (Qt's, by Wayland). After `Data`, for the ends before it.
+    Piece { pieces: u32, bytes: Vec<u8>, more: bool },
 }
 
 /// Spatiand's applications' settings (`~/.config/spatiand/apps`), kept the same on every
@@ -895,7 +926,10 @@ mod tests {
             },
             ClientMessage::Clipboard(Clipboard::Want {
                 mime_type: "image/png".into(),
+                pieces: None,
             }),
+            ClientMessage::Clipboard(Clipboard::Want { mime_type: "image/png".into(), pieces: Some(70_000) }),
+            ClientMessage::Clipboard(Clipboard::Piece { pieces: 70_000, bytes: vec![0x89; 3], more: true }),
             ClientMessage::Detach,
             ClientMessage::PairStart { spake: vec![0x41; 33] },
             ClientMessage::PairConfirm { confirm: vec![7; 32] },
@@ -909,6 +943,7 @@ mod tests {
             ClientMessage::LinkHad { id: 8 },
             ClientMessage::Away { windows: vec![] },
             ClientMessage::Away { windows: vec![WindowId(3), WindowId(9)] },
+            ClientMessage::Reads { beside: true, shapes: false },
         ];
         for message in client {
             let bytes = crate::to_bytes(&message).expect("encodes");
@@ -1145,6 +1180,14 @@ mod tests {
             Welcome { version: u32, host: String, reattached: bool },
         }
 
+        /// The clipboard before `Piece`.
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        pub enum Clipboard {
+            Offer { mime_types: Vec<String>, text: Option<String>, bytes: u32 },
+            Want { mime_type: String },
+            Data { mime_type: String, bytes: Vec<u8> },
+        }
+
         #[derive(Serialize, Deserialize, Debug, PartialEq)]
         pub enum Side {
             Hello { name: String, host: bool },
@@ -1248,6 +1291,38 @@ mod tests {
             serde_json::from_str::<HostMessage>(r#"{"Welcome":{"version":3,"host":"m","reattached":false,"reads_away":true}}"#).unwrap(),
             HostMessage::Welcome { version: 3, host: "m".into(), reattached: false, reads_away: true }
         );
+    }
+
+    /// **Who asks for what is on the clipboard says whether it reads pieces**, at the end of the question: an end that
+    /// predates them passes that over and answers whole, and its own question is answered so.
+    #[test]
+    fn a_paste_comes_in_pieces_to_an_end_that_asks_for_them_whichever_end_is_older() {
+        let mime_type = || "image/png".to_string();
+        let asks = Clipboard::Want { mime_type: mime_type(), pieces: Some(70_000) };
+        // On both control streams, the host's and the session's.
+        for bytes in [crate::to_bytes(&ClientMessage::Clipboard(asks.clone())).unwrap(), crate::to_bytes(&HostMessage::Clipboard(asks.clone())).unwrap()] {
+            assert_eq!(crate::from_bytes::<older::Clipboard>(&bytes[1..]).unwrap(), older::Clipboard::Want { mime_type: mime_type() });
+        }
+        let old = crate::to_bytes(&older::Clipboard::Want { mime_type: mime_type() }).unwrap();
+        assert_eq!(crate::from_bytes::<Clipboard>(&old).unwrap(), Clipboard::Want { mime_type: mime_type(), pieces: None });
+        // As the Mac's host hands it to its app, and as its app asks.
+        assert_eq!(serde_json::to_string(&asks).unwrap(), r#"{"Want":{"mime_type":"image/png","pieces":70000}}"#);
+        assert_eq!(serde_json::from_str::<Clipboard>(r#"{"Want":{"mime_type":"image/png"}}"#).unwrap(), Clipboard::Want { mime_type: mime_type(), pieces: None });
+        // `Piece`: the tag after `Data`, which an older end cannot read.
+        let data = crate::to_bytes(&Clipboard::Data { mime_type: mime_type(), bytes: vec![1] }).unwrap();
+        let piece = crate::to_bytes(&Clipboard::Piece { pieces: 1, bytes: vec![1], more: false }).unwrap();
+        assert_eq!(piece[0], data[0] + 1);
+        assert!(crate::from_bytes::<older::Clipboard>(&piece).is_err());
+    }
+
+    /// `Reads` comes after `Away`: a host built before it reports it as unknown, and sends what it did.
+    #[test]
+    fn what_a_session_reads_is_a_message_an_older_host_passes_over() {
+        let away = crate::to_bytes(&ClientMessage::Away { windows: vec![] }).unwrap();
+        let reads = crate::to_bytes(&ClientMessage::Reads { beside: true, shapes: true }).unwrap();
+        assert_eq!(reads[0], away[0] + 1);
+        // And as the Mac's host hands it to its app.
+        assert_eq!(serde_json::to_string(&ClientMessage::Reads { beside: true, shapes: false }).unwrap(), r#"{"Reads":{"beside":true,"shapes":false}}"#);
     }
 
     /// `says_had` came after `opens`: either end may have been built before it.

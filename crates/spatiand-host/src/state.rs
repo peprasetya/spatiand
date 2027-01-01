@@ -24,14 +24,14 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::ImportDma;
 use smithay::desktop::{PopupManager, Space, Window};
 use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel};
+use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
-use smithay::utils::{Point, Serial, Transform};
+use smithay::utils::{Point, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     get_parent, is_sync_subsurface, CompositorClientState, CompositorHandler, CompositorState,
@@ -90,6 +90,8 @@ pub struct Tracked {
     /// It may have asked to be told when to draw again, and has not been: what the loop wakes for when that is due
     /// (`pace`). An application asks with a commit, so each commit is taken for that.
     pub asks: bool,
+    /// What the session was last told of what hangs beside it (`beside`).
+    pub told: Option<crate::beside::Picture>,
 }
 
 /// An application that was asked for, and is started when its sink has had the time to be there and its default browser
@@ -136,6 +138,8 @@ pub struct Host {
 
     pub space: Space<Window>,
     pub popups: PopupManager,
+    /// Where the X11 windows are on X's screen, and the outputs that the X server is told of there. See `crate::places`.
+    pub x11_places: crate::places::Places,
     /// X11's menus, dropdowns and tooltips, oldest first. See `crate::menus`.
     pub x11_menus: Vec<crate::menus::Menu>,
     /// The window the session's pointer was last in, which is whose a new menu most likely is.
@@ -202,11 +206,13 @@ pub struct Host {
     pub x11_display: Option<u32>,
     /// And itself, for as long as it is wanted.
     pub x_server: Option<crate::xwayland::Running>,
+    /// When one was last tried, or last ended ([`crate::xwayland::for_an_application`]). None in a host that starts none.
+    pub x_server_tried: Option<std::time::Instant>,
     /// Pointer buttons a session has pressed and not released, so they can be let go of if
     /// it leaves while one is down. See `input::release_everything`.
     pub held_buttons: Vec<u32>,
-    /// The surface of the X11 window that was last typed into, which may have gone since: whose client is the X server.
-    pub x11_typed: Option<WlSurface>,
+    /// The X server as it was last typed into, and the keys that are down in it.
+    pub x11_typed: Option<crate::x_server::Typed>,
     /// Where the session last put the pointer, and what it was over there, so a movement can
     /// also be told as a relative one -- which is all a locked pointer is told. See
     /// `PointerConstraintsHandler` below. No place of a session's that has gone: where the next one's
@@ -228,6 +234,11 @@ pub struct Host {
     /// Whether the session attached now said it opens links (`ClientMessage::Links`). False until
     /// it says so, and again when it goes or another comes.
     pub session_opens_links: bool,
+    /// Whether it said it shows what hangs past a window's edge (`ClientMessage::Reads`): `beside`.
+    pub session_shows_beside: bool,
+    /// And that it has a pointer of its own, where an application shows none but the arrow: `pointer`.
+    pub session_has_a_pointer: bool,
+    pub pointer: crate::pointer::Pointer,
     /// The event loop, which serving an X11 selection needs in order to wait on a pipe.
     pub loop_handle: smithay::reexports::calloop::LoopHandle<'static, Host>,
     /// Windows that have appeared or gone since the last time anyone looked.
@@ -308,22 +319,10 @@ impl Host {
         // Clients need an output to be told about; frame callbacks reference one. Its refresh
         // is a placeholder until a session says what its display does, because pacing
         // applications to the buddy's own vblank is the point of having it at all.
-        let output = Output::new(
-            "spatiand-host".into(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Spatiand".into(),
-                model: "Remote".into(),
-            },
-        );
-        let mode = OutputMode {
-            size: DEFAULT_WINDOW_SIZE.into(),
-            refresh: 60_000,
-        };
-        output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
-        output.set_preferred(mode);
-        output.create_global::<Self>(&dh);
+        let output = crate::places::a_screen("spatiand-host".into(), (0, 0).into());
+        // (The X server has outputs of its own, and no other client is told of those: `places`.)
+        output.create_global_with_filter::<Self, _>(&dh, |client| !crate::x_server::is_one(client));
+        let x11_places = crate::places::Places::new(&dh);
         crate::xr::create_global(&dh);
 
         let socket_name = Self::init_socket(loop_handle);
@@ -347,6 +346,7 @@ impl Host {
             output,
             space,
             popups: PopupManager::default(),
+            x11_places,
             x11_menus: Vec::new(),
             pointer_window: None,
             _decorations: xdg_decoration_state,
@@ -374,6 +374,7 @@ impl Host {
             xwayland_shell_state,
             x11_display: None,
             x_server: None,
+            x_server_tried: None,
             held_buttons: Vec::new(),
             x11_typed: None,
             pointer_last: None,
@@ -384,6 +385,9 @@ impl Host {
             out: None,
             links: None,
             session_opens_links: false,
+            session_shows_beside: false,
+            session_has_a_pointer: false,
+            pointer: Default::default(),
             loop_handle: loop_handle.clone(),
             arrived: Vec::new(),
             departed: Vec::new(),
@@ -441,27 +445,15 @@ impl Host {
     ///
     /// **A Wayland window's size counts as an X11 window's does**: Qt keeps its menus on the screen it was told of, and in
     /// a window made larger than that a menu asked for near the corner opened 340 across and 290 up from the pointer.
+    ///
+    /// The Wayland windows share one screen. Each X11 window has one for itself: `crate::places`.
     pub fn fit_screen_to_windows(&mut self) {
-        const STEP: i32 = 256;
-        let up = |n: i32| (n + STEP - 1) / STEP * STEP;
-        let mut size = DEFAULT_WINDOW_SIZE;
-        for window in self.space.elements() {
-            let geometry = window.x11_surface().map_or_else(|| window.geometry(), |x11| x11.geometry()).size;
-            size.0 = size.0.max(up(geometry.w));
-            size.1 = size.1.max(up(geometry.h));
+        let wayland = self.space.elements().filter(|window| !window.is_x11());
+        let size = crate::places::screen_for(wayland.map(|window| window.geometry().size));
+        if crate::places::sized(&self.output, size) {
+            log::info!("the screen applications see is now {}x{}", size.w, size.h);
         }
-        let size: smithay::utils::Size<i32, smithay::utils::Physical> = size.into();
-        let current = self.output.current_mode();
-        if current.map(|m| m.size) == Some(size) {
-            return;
-        }
-        let mode = OutputMode {
-            size,
-            refresh: current.map(|m| m.refresh).unwrap_or(60_000),
-        };
-        log::info!("the screen applications see is now {}x{}", size.w, size.h);
-        self.output.change_current_state(Some(mode), None, None, None);
-        self.output.set_preferred(mode);
+        self.x11_places.fit();
     }
 
     /// The id a window opening now is known by.
@@ -500,11 +492,13 @@ impl Host {
             last_commit: None,
             // (What it has committed before it was known whose it is.)
             asks: true,
+            told: None,
         });
         self.arrived.push(id);
     }
 
     pub fn forget_x11(&mut self, surface: &smithay::xwayland::X11Surface) {
+        self.x11_places.take_back(surface);
         self.forget_x11_menu(surface);
         let gone = self.untrack(|window| window.x11_surface() == Some(surface));
         self.x11_menus.retain(|m| !m.owner.is_some_and(|owner| gone.contains(&owner)));
@@ -792,6 +786,7 @@ impl CompositorHandler for Host {
             crate::sizing::keep_in_step(&window);
         }
         self.popups.commit(surface);
+        self.pointer.drawn(surface);
         if let Some(tracked) = self.tracked_mut(&root) {
             tracked.commits += 1;
             tracked.last_commit = Some(std::time::Instant::now());
@@ -801,7 +796,7 @@ impl CompositorHandler for Host {
 }
 
 impl Host {
-    /// Where a popup goes, kept within its window's rectangle.
+    /// Where a popup goes: within its window's rectangle, where it fits there.
     fn unconstrained(
         &self,
         popup: &PopupSurface,
@@ -818,9 +813,13 @@ impl Host {
         else {
             return positioner.get_geometry();
         };
+        let (size, parent_at) = (window.window.geometry().size, smithay::desktop::get_popup_toplevel_coords(&kind));
+        if self.hangs_past(window) {
+            return crate::beside::place(positioner, size, parent_at);
+        }
         // The window's rectangle, in the coordinates of this popup's parent.
-        let mut target = smithay::utils::Rectangle::from_size(window.window.geometry().size);
-        target.loc -= smithay::desktop::get_popup_toplevel_coords(&kind);
+        let mut target = smithay::utils::Rectangle::from_size(size);
+        target.loc -= parent_at;
         positioner.get_unconstrained_geometry(target)
     }
 }
@@ -873,10 +872,10 @@ impl XdgShellHandler for Host {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
-        // **Kept inside its window.** A context menu is drawn into the window's own picture —
-        // there is nowhere else for it to go — so one that hangs past the edge would be cut
-        // off. The positioner's own rules (flip, slide, resize) move it back inside, which is
-        // what a desktop does at the edge of the screen.
+        // **Kept inside its window, where it fits there.** A context menu is drawn into the window's
+        // own picture, and the positioner's own rules (flip, slide) move one that would hang past the
+        // edge back inside, which is what a desktop does at the edge of the screen. One that is larger
+        // than the window hangs past it (`beside`), or is made smaller for a session that cannot show that.
         let geometry = self.unconstrained(&surface, &positioner);
         log::debug!("a menu opened at {:?}", geometry);
         surface.with_pending_state(|state| {
@@ -942,8 +941,8 @@ impl SeatHandler for Host {
         &mut self.seat_state
     }
 
-    /// The session draws its own pointer, so what a client sets is not shown -- but whether it
-    /// hid it is worth knowing: XWayland locks the pointer for a warp only while it is hidden.
+    /// The session is told what it looks like (`pointer`). Whether an application hid it is worth
+    /// knowing here too: XWayland locks the pointer for a warp only while it is hidden.
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: smithay::input::pointer::CursorImageStatus) {
         use std::sync::atomic::{AtomicBool, Ordering};
         static HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -951,6 +950,7 @@ impl SeatHandler for Host {
         if HIDDEN.swap(hidden, Ordering::Relaxed) != hidden {
             log::info!("pointer: the application {} its cursor", if hidden { "hid" } else { "showed" });
         }
+        self.pointer.is(image);
     }
 
     /// **Give the clipboard to whoever has the keyboard.**
@@ -1014,8 +1014,10 @@ impl SelectionHandler for Host {
         }
         let Some(out) = self.out.as_ref() else { return };
         let _ = out;
-        if let Some(source) = source {
-            self.clipboard.copied_here(source, self.xwm.as_mut());
+        match source {
+            Some(source) => self.clipboard.copied_here(source, self.xwm.as_mut()),
+            // It set its selection to nothing: the X11 applications were offered it on its behalf, and are no longer.
+            None => _ = self.clipboard.let_go_here(false, self.xwm.as_mut()),
         }
     }
 
@@ -1048,7 +1050,20 @@ impl DataDeviceHandler for Host {
         &self.data_device_state
     }
 }
-impl ClientDndGrabHandler for Host {}
+impl ClientDndGrabHandler for Host {
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        self.pointer.drags(icon);
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.pointer.drags(None);
+    }
+}
 impl ServerDndGrabHandler for Host {}
 
 impl smithay::wayland::output::OutputHandler for Host {}
@@ -1197,7 +1212,10 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
             KeyboardFocus::Wayland(surface) => {
                 KeyboardTarget::enter(surface, seat, data, keys, serial)
             }
-            KeyboardFocus::X11(x11) => KeyboardTarget::enter(x11, seat, data, keys, serial),
+            KeyboardFocus::X11(x11) => {
+                data.x11_typed = crate::x_server::Typed::entered(x11, &keys);
+                KeyboardTarget::enter(x11, seat, data, keys, serial)
+            }
         }
     }
 
@@ -1205,7 +1223,12 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
         use smithay::input::keyboard::KeyboardTarget;
         match self {
             KeyboardFocus::Wayland(surface) => KeyboardTarget::leave(surface, seat, data, serial),
-            KeyboardFocus::X11(x11) => KeyboardTarget::leave(x11, seat, data, serial),
+            KeyboardFocus::X11(x11) => {
+                KeyboardTarget::leave(x11, seat, data, serial);
+                if let Some(typed) = data.x11_typed.take() {
+                    typed.left(x11, seat, serial);
+                }
+            }
         }
     }
 
@@ -1223,21 +1246,11 @@ impl smithay::input::keyboard::KeyboardTarget<Host> for KeyboardFocus {
             KeyboardFocus::Wayland(surface) => {
                 KeyboardTarget::key(surface, seat, data, key, state, serial, time)
             }
-            // **A key let go of when its window has closed is let go of in the X server too**: that has one keyboard for all
-            // its windows, and has the key down until it is told. A question answered with Enter was gone at the press, and
-            // the Enter that came up after it went nowhere: the window behind was typed Enter for as long as it was open.
-            KeyboardFocus::X11(x11) => match (x11.wl_surface(), state) {
-                (Some(surface), _) => {
-                    data.x11_typed = Some(surface);
+            KeyboardFocus::X11(x11) => {
+                if crate::x_server::Typed::key(&mut data.x11_typed, x11, seat, &key, state, serial, time) {
                     KeyboardTarget::key(x11, seat, data, key, state, serial, time)
                 }
-                (None, smithay::backend::input::KeyState::Released) => {
-                    if let Some(gone) = data.x11_typed.clone() {
-                        KeyboardTarget::key(&gone, seat, data, key, state, serial, time)
-                    }
-                }
-                (None, _) => {}
-            },
+            }
         }
     }
 

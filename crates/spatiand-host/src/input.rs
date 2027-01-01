@@ -37,6 +37,7 @@ pub fn release_everything(host: &mut Host, time_ms: u32) {
             );
         }
         pointer.frame(host);
+        crate::x_server::at_a_button(&host.seat);
     }
     // The next session's pointer comes in somewhere else, and that is no movement: a locked one, which is told of movement
     // alone, was told of one across the window, and a game's view was thrown round by it.
@@ -116,7 +117,7 @@ fn under(
             smithay::desktop::utils::under_from_surface_tree(
                 menu,
                 location,
-                *at,
+                at.loc,
                 smithay::desktop::WindowSurfaceType::ALL,
             )
         })
@@ -390,6 +391,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                 },
             );
             pointer.frame(host);
+            crate::x_server::at_a_button(&host.seat);
         }
         Input::Scroll {
             horizontal,
@@ -399,6 +401,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                 return;
             };
             under_the_pointer_again(host, window, &target, &surface, time_ms);
+            crate::x_server::before_a_scroll(&host.seat.clone(), host, time_ms);
             // And in notches, 15 each, as the room says a wheel's to its own applications: X11 counts one from the
             // length alone at 10, and a wheel turned by three notches was five.
             let mut frame = AxisFrame::new(time_ms).source(AxisSource::Wheel);
@@ -421,6 +424,7 @@ pub fn apply(host: &mut Host, window: WindowId, input: Input, time_ms: u32) {
                 return;
             };
             under_the_pointer_again(host, window, &target, &surface, time_ms);
+            crate::x_server::before_a_scroll(&host.seat.clone(), host, time_ms);
             let mut frame = AxisFrame::new(time_ms).source(AxisSource::Finger);
             if horizontal != 0.0 {
                 frame = frame.value(Axis::Horizontal, horizontal);
@@ -519,11 +523,11 @@ pub(crate) mod played {
     use smithay::reexports::wayland_server::Display;
     use spatiand_proto::client::{spatiand_xr_surface_v1, spatiand_xr_v1};
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
-    use wayland_client::protocol::{wl_buffer, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface};
+    use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface};
     use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
     use wayland_protocols::wp::pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1};
     use wayland_protocols::wp::relative_pointer::zv1::client::{zwp_relative_pointer_manager_v1, zwp_relative_pointer_v1};
-    use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+    use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base};
 
     /// A host with nothing to draw with and nobody attached, and nothing run but what a test asks of it.
     pub struct Played {
@@ -549,6 +553,11 @@ pub(crate) mod played {
         notches: Vec<i32>,
         /// What its windows were told to be: across, down, and in which states.
         told: Vec<(i32, i32, Vec<xdg_toplevel::State>)>,
+        /// Where its menus were told to be: from their window's corner, and how large.
+        placed: Vec<(i32, i32, i32, i32)>,
+        /// The latest entering of the pointer, which a picture for it is set by; and how often it was told to draw it again.
+        entered: u32,
+        drawn_again: u32,
     }
 
     pub struct Client {
@@ -558,6 +567,8 @@ pub(crate) mod played {
         queue: EventQueue<Seen>,
         registry: wl_registry::WlRegistry,
         seen: Seen,
+        /// What it has the pointer's picture on.
+        pointer: Option<wl_surface::WlSurface>,
     }
 
     impl Played {
@@ -567,7 +578,7 @@ pub(crate) mod played {
             let connection = Connection::from_socket(client).expect("a connection");
             let queue = connection.new_event_queue();
             let registry = connection.display().get_registry(&queue.handle(), ());
-            let mut client = Client { id, connection, queue, registry, seen: Seen::default() };
+            let mut client = Client { id, connection, queue, registry, seen: Seen::default(), pointer: None };
             self.turn(&mut client);
             client
         }
@@ -586,7 +597,7 @@ pub(crate) mod played {
         }
 
         /// Everything that comes, by the event loop, until this is so.
-        pub fn until(&mut self, what: &str, is: impl Fn(&Host) -> bool) {
+        pub fn until(&mut self, what: &str, mut is: impl FnMut(&Host) -> bool) {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while !is(&self.host) {
                 assert!(std::time::Instant::now() < end, "waited for in vain: {what}");
@@ -628,12 +639,55 @@ pub(crate) mod played {
             says(&toplevel);
             surface.commit();
             self.turn(client);
-            Shown { surface, _xdg: xdg, toplevel }
+            Shown { surface, xdg, toplevel }
+        }
+
+        /// A menu of the window's, asked for to the right of and below this place, which may be moved and made smaller as is
+        /// needed: where it was told to be, with a picture in it that is so large. It is there for as long as it is kept.
+        pub fn menu(&mut self, client: &mut Client, shown: &Shown, at: (i32, i32), size: (i32, i32)) -> ((i32, i32, i32, i32), Menu) {
+            let qh = client.queue.handle();
+            let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor", 4);
+            let wm: xdg_wm_base::XdgWmBase = client.bind("xdg_wm_base", 3);
+            let positioner = wm.create_positioner(&qh, ());
+            positioner.set_size(size.0, size.1);
+            positioner.set_anchor_rect(at.0, at.1, 1, 1);
+            positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+            positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+            positioner.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::all());
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, ());
+            let menu = Menu { popup: xdg.get_popup(Some(&shown.xdg), &positioner, &qh, ()), xdg, surface };
+            menu.surface.commit();
+            self.turn(client);
+            let told = client.seen.placed.pop().expect("told where to be");
+            self.drawn_in(client, &menu.surface, told.2, told.3);
+            (told, menu)
+        }
+
+        /// The pointer over its windows is a picture of this size, all of it black, and points with the fourth of its fifth
+        /// row; or there is none.
+        pub fn points_with(&mut self, client: &mut Client, pointer: &wl_pointer::WlPointer, size: Option<(i32, i32)>) {
+            let qh = client.queue.handle();
+            let surface = match client.pointer.take() {
+                Some(surface) => surface,
+                None => client.bind::<wl_compositor::WlCompositor>("wl_compositor", 4).create_surface(&qh, ()),
+            };
+            client.pointer = Some(surface.clone());
+            pointer.set_cursor(client.seen.entered, size.map(|_| &surface), 3, 4);
+            if let Some((width, height)) = size {
+                surface.frame(&qh, ());
+                self.drawn_in(client, &surface, width, height);
+            }
+            self.turn(client);
         }
 
         /// A picture of this size in it.
         pub fn drawn(&mut self, client: &mut Client, shown: &Shown, width: i32, height: i32) {
-            let (qh, surface) = (client.queue.handle(), &shown.surface);
+            self.drawn_in(client, &shown.surface, width, height);
+        }
+
+        fn drawn_in(&mut self, client: &mut Client, surface: &wl_surface::WlSurface, width: i32, height: i32) {
+            let qh = client.queue.handle();
             let shm: wl_shm::WlShm = client.bind("wl_shm", 1);
             // SAFETY: a new descriptor, owned from here.
             let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"played".as_ptr(), libc::MFD_CLOEXEC)) });
@@ -648,8 +702,22 @@ pub(crate) mod played {
 
     pub struct Shown {
         pub surface: wl_surface::WlSurface,
-        _xdg: xdg_surface::XdgSurface,
+        xdg: xdg_surface::XdgSurface,
         pub toplevel: xdg_toplevel::XdgToplevel,
+    }
+
+    pub struct Menu {
+        popup: xdg_popup::XdgPopup,
+        xdg: xdg_surface::XdgSurface,
+        surface: wl_surface::WlSurface,
+    }
+
+    impl Drop for Menu {
+        fn drop(&mut self) {
+            self.popup.destroy();
+            self.xdg.destroy();
+            self.surface.destroy();
+        }
     }
 
     impl Client {
@@ -685,6 +753,11 @@ pub(crate) mod played {
         /// The places and the movements told since this was last asked.
         pub fn pointed(&mut self) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
             (std::mem::take(&mut self.seen.places), std::mem::take(&mut self.seen.moved))
+        }
+
+        /// How often it was told to draw the pointer again since this was last asked.
+        pub fn drawn_again(&mut self) -> u32 {
+            std::mem::take(&mut self.seen.drawn_again)
         }
 
         /// What its windows were told to be since this was last asked.
@@ -723,14 +796,31 @@ pub(crate) mod played {
         }
     }
 
+    impl Dispatch<xdg_popup::XdgPopup, ()> for Seen {
+        fn event(seen: &mut Self, _: &xdg_popup::XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            if let xdg_popup::Event::Configure { x, y, width, height } = event {
+                seen.placed.push((x, y, width, height));
+            }
+        }
+    }
+
     impl Dispatch<wl_pointer::WlPointer, ()> for Seen {
         fn event(seen: &mut Self, _: &wl_pointer::WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
             if let wl_pointer::Event::Enter { surface_x, surface_y, .. } | wl_pointer::Event::Motion { surface_x, surface_y, .. } = event {
                 seen.places.push((surface_x, surface_y));
             }
+            if let wl_pointer::Event::Enter { serial, .. } = event {
+                seen.entered = serial;
+            }
             if let wl_pointer::Event::AxisDiscrete { discrete, .. } = event {
                 seen.notches.push(discrete);
             }
+        }
+    }
+
+    impl Dispatch<wl_callback::WlCallback, ()> for Seen {
+        fn event(seen: &mut Self, _: &wl_callback::WlCallback, _: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+            seen.drawn_again += 1;
         }
     }
 
@@ -752,6 +842,7 @@ pub(crate) mod played {
     delegate_noop!(Seen: ignore wl_shm_pool::WlShmPool);
     delegate_noop!(Seen: ignore wl_buffer::WlBuffer);
     delegate_noop!(Seen: ignore xdg_wm_base::XdgWmBase);
+    delegate_noop!(Seen: ignore xdg_positioner::XdgPositioner);
     delegate_noop!(Seen: ignore spatiand_xr_v1::SpatiandXrV1);
     delegate_noop!(Seen: ignore spatiand_xr_surface_v1::SpatiandXrSurfaceV1);
 }

@@ -1506,6 +1506,7 @@ pub fn run(
             let mut windows = crate::scene::collect_windows(&mut renderer, &runtime.state);
             // What is being dragged between windows, and the picture it came with.
             let dragged = runtime.state.dragging.then(|| crate::scene::dragged_picture(&mut renderer, &runtime.state));
+            scene.set_pointer_shape(crate::scene::pointer_shape(&mut renderer, &runtime.state, &pointers));
             let dragged_at = pointers.last_aim;
             // A window that has just shown its first picture is given its size in the room,
             // where the platform has a view on that: a Mac's own windows.

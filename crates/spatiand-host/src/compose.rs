@@ -23,7 +23,7 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::import_surface_tree;
 use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
+use smithay::utils::{Logical, Physical, Rectangle, Size, Transform};
 
 /// Draws a window's surface tree into a buffer somebody else owns.
 ///
@@ -41,7 +41,8 @@ impl Composer {
         Composer::default()
     }
 
-    /// Draw a window — its surface tree and any menus open on it — into `target`, at `size`.
+    /// Draw a window — its surface tree and any menus open on it — into `target`, at `size`: the window's,
+    /// or as much more as the menus hang past its edge (`beside`).
     /// `x11_menus` are X11's menus on it, oldest first, each at its place in the picture.
     ///
     /// **Drawn from the window's geometry, not its surface.** A client that draws its own
@@ -52,7 +53,7 @@ impl Composer {
         &mut self,
         renderer: &mut GlesRenderer,
         window: &smithay::desktop::Window,
-        x11_menus: &[(WlSurface, Point<i32, Logical>)],
+        x11_menus: &[(WlSurface, Rectangle<i32, Logical>)],
         target: &mut Dmabuf,
         size: (u32, u32),
     ) -> Result<(), String> {
@@ -90,7 +91,7 @@ impl Composer {
             elements.extend(render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
                 menu,
-                (at.x, at.y),
+                (at.loc.x, at.loc.y),
                 1.0,
                 1.0,
                 Kind::Unspecified,

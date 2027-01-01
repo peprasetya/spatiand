@@ -41,6 +41,46 @@ pub struct Part {
     pub beside: Vec<(i32, i32, i32, i32)>,
 }
 
+/// What a host has said of one window's pictures, each [`Part`] with the time of the picture that it begins with. What is said and
+/// what is shown come by ways of their own, and either may be here first.
+#[derive(Default)]
+pub struct Parts {
+    /// Said of pictures that are not here yet, in their order.
+    waiting: std::collections::VecDeque<(i64, Part)>,
+    /// The picture that is shown.
+    shown: Option<i64>,
+}
+
+impl Parts {
+    /// How many wait at most.
+    const MOST: usize = 32;
+
+    /// It is said, of the picture captured at `from` and those after it. Given back where that one is shown already: **the surface is
+    /// to be told at once**, as no other picture comes of a window that stands still, and a menu that came into it was not seen.
+    pub fn said(&mut self, from: u64, part: Part) -> Option<Part> {
+        let from = from.min(i64::MAX as u64) as i64;
+        if self.shown.is_some_and(|shown| from <= shown) {
+            return Some(part);
+        }
+        // (A host that said more of these than pictures: the oldest are overtaken anyway.)
+        if self.waiting.len() >= Self::MOST {
+            self.waiting.pop_front();
+        }
+        self.waiting.push_back((from, part));
+        None
+    }
+
+    /// The picture captured at `at` is about to be shown: what was said of it, or last before it, if that has not been told yet.
+    pub fn with(&mut self, at: i64) -> Option<Part> {
+        self.shown = Some(at);
+        let mut due = None;
+        while self.waiting.front().is_some_and(|(from, _)| *from <= at) {
+            due = self.waiting.pop_front();
+        }
+        due.map(|(_, part)| part)
+    }
+}
+
 /// A [`Part`] as a surface is told it, for a picture of one size: checked against that picture,
 /// with nothing left to go wrong in the saying.
 #[derive(Debug, Clone, PartialEq)]
@@ -190,6 +230,8 @@ pub struct Window {
     /// which is every window whose pictures are of its own size and of whose parts its host says
     /// nothing -- its surface is told nothing at all, as before there were any.
     told_part: Option<Fitted>,
+    /// The size of the picture that is shown.
+    shown: Option<(u32, u32)>,
     /// Its `wp_viewport`, once a picture was shown at another size than its own.
     viewport: Option<wp_viewport::WpViewport>,
     /// On Android, what stands in for the picture: see [`Placeholder`].
@@ -301,6 +343,11 @@ pub struct Client {
     last_time: u32,
     /// Which window the pointer is over, so a button knows where it landed.
     pointer_on: Option<u32>,
+    /// What it is heard by, and the latest entering of a window, which its picture is set by; and the picture the host has
+    /// for it ([`Client::set_cursor`]), with the point of that that points.
+    pointer: Option<wl_pointer::WlPointer>,
+    entered: u32,
+    cursor: Option<(wl_surface::WlSurface, wl_buffer::WlBuffer, (i32, i32))>,
     /// This frame's scroll is a finger's (`axis_source`), not a wheel's.
     scroll_by_finger: bool,
     /// Which window has the keys.
@@ -391,6 +438,9 @@ impl Client {
             input: Vec::new(),
             last_time: 0,
             pointer_on: None,
+            pointer: None,
+            entered: 0,
+            cursor: None,
             scroll_by_finger: false,
             keyboard_on: None,
             held_keys: Vec::new(),
@@ -443,6 +493,7 @@ impl Client {
                 part: None,
                 said_size: None,
                 told_part: None,
+                shown: None,
                 viewport: None,
                 #[cfg(any(target_os = "android", target_os = "macos"))]
                 placeholder: None,
@@ -495,6 +546,37 @@ impl Client {
         surface.set_frame_pose(token, x, y, z, w);
     }
 
+    /// **The pointer over this host's windows looks like this**: premultiplied BGRA, and the point of it that points. Set as
+    /// every application sets it, and so drawn as theirs is. Of no size, it is the room's own.
+    pub fn set_cursor(&mut self, (width, height): (u32, u32), hotspot: (u32, u32), pixels: &[u8]) {
+        let was = self.cursor.take();
+        let is_one = (1..=1024).contains(&width) && (1..=1024).contains(&height) && pixels.len() == (width * height * 4) as usize;
+        if let Some(file) = is_one.then(|| shared_memory(pixels).map_err(|e| log::warn!("remote: no picture for the pointer: {e}")).ok()).flatten() {
+            let pool = self.shm.create_pool(file.as_fd(), pixels.len() as i32, &self.handle, ());
+            let (w, h) = (width as i32, height as i32);
+            let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &self.handle, (u32::MAX, u32::MAX));
+            pool.destroy();
+            let surface = self.compositor.create_surface(&self.handle, ());
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, w, h);
+            surface.commit();
+            self.cursor = Some((surface, buffer, (hotspot.0.min(width) as i32, hotspot.1.min(height) as i32)));
+        }
+        self.point();
+        if let Some((surface, buffer, _)) = was {
+            surface.destroy();
+            buffer.destroy();
+        }
+    }
+
+    /// Have the room show that picture, for as long as the pointer is on a window here.
+    fn point(&self) {
+        if let Some(pointer) = self.pointer.as_ref().filter(|_| self.pointer_on.is_some()) {
+            let (surface, at) = self.cursor.as_ref().map_or((None, (0, 0)), |(surface, _, at)| (Some(surface), *at));
+            pointer.set_cursor(self.entered, surface, at.0, at.1);
+        }
+    }
+
     /// Say whether a remote window's application draws the pointer over it itself.
     ///
     /// Only a compositor at version 4 understands it; an older one keeps drawing its own
@@ -522,6 +604,16 @@ impl Client {
         }
     }
 
+    /// The same of the picture that is shown already.
+    pub fn set_part_now(&mut self, id: u32, part: Part) {
+        self.set_part(id, Some(part));
+        let Some(picture) = self.windows.get(&id).and_then(|window| window.shown) else { return };
+        self.tell_part(id, picture);
+        if let Some(window) = self.windows.get(&id) {
+            window.surface.commit();
+        }
+    }
+
     /// The size a window's stream is of, as its host says it (`HostMessage::Stream`): what is
     /// larger in a picture of it is the codec's padding, and is not shown ([`unpadded`]).
     pub fn set_size(&mut self, id: u32, size: (u32, u32)) {
@@ -535,6 +627,7 @@ impl Client {
     fn tell_part(&mut self, id: u32, picture: (u32, u32)) {
         let handle = self.handle.clone();
         let Some(window) = self.windows.get_mut(&id) else { return };
+        window.shown = Some(picture);
         let size = unpadded(window.said_size, picture);
         let mut want = match window.part.as_ref().map(|part| part.fitted(picture)) {
             Some(fitted) if fitted != Fitted::whole(picture) => fitted,
@@ -1241,13 +1334,11 @@ impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for Client {
 }
 
 /// Memory to share with the compositor, holding `pixels`.
-#[cfg(any(target_os = "android", target_os = "macos"))]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn shared_memory(pixels: &[u8]) -> Result<std::fs::File, String> {
     use std::io::{Seek, Write};
-    use std::os::fd::FromRawFd;
     #[cfg(target_os = "android")]
     let mut file = {
+        use std::os::fd::FromRawFd;
         let fd = unsafe { libc::memfd_create(c"spatiand-still".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             return Err(format!("could not make shared memory: {}", std::io::Error::last_os_error()));
@@ -1324,7 +1415,7 @@ impl Dispatch<zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, ()> for Cl
 
 impl Dispatch<wl_seat::WlSeat, ()> for Client {
     fn event(
-        _state: &mut Self,
+        state: &mut Self,
         seat: &wl_seat::WlSeat,
         event: wl_seat::Event,
         _data: &(),
@@ -1336,7 +1427,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for Client {
         } = event
         {
             if capabilities.contains(wl_seat::Capability::Pointer) {
-                seat.get_pointer(handle, ());
+                state.pointer = Some(seat.get_pointer(handle, ()));
             }
             if capabilities.contains(wl_seat::Capability::Keyboard) {
                 seat.get_keyboard(handle, ());
@@ -1356,12 +1447,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
     ) {
         match event {
             wl_pointer::Event::Enter {
+                serial,
                 surface,
                 surface_x,
                 surface_y,
-                ..
             } => {
                 state.pointer_on = state.ids.get(&surface).copied();
+                state.entered = serial;
+                state.point();
                 if let Some(id) = state.pointer_on {
                     state.told(
                         id,
@@ -1545,7 +1638,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
 
 #[cfg(test)]
 mod tests {
-    use super::{cut, held_modifiers, unpadded, Fitted, Part};
+    use super::{cut, held_modifiers, unpadded, Fitted, Part, Parts};
 
     /// What is cut fits, is cut between two characters as they are seen, and says that it was.
     #[test]
@@ -1586,6 +1679,22 @@ mod tests {
         // Nothing to show is nothing said.
         assert_eq!(Part::default().fitted((800, 600)), Fitted::whole((800, 600)));
         assert_eq!(Part { across: (40000, 600), ..part.clone() }.fitted((1472, 1318)), Fitted::whole((1472, 1318)));
+    }
+
+    /// What is said of a picture is told with it, and at once where the picture was here first.
+    #[test]
+    fn a_part_is_told_with_its_picture_whichever_comes_first() {
+        let part = |n: u32| Part { across: (n, n), ..Part::default() };
+        let mut parts = Parts::default();
+        assert_eq!(parts.said(20, part(1)), None, "its picture is to come");
+        assert_eq!(parts.with(10), None, "one from before it");
+        assert_eq!(parts.with(20), Some(part(1)));
+        assert_eq!(parts.with(30), None, "told already");
+        assert_eq!(parts.said(30, part(2)), Some(part(2)), "its picture is shown");
+        // Of two said since, the newest that is not of a later picture.
+        assert_eq!([parts.said(40, part(3)), parts.said(50, part(4)), parts.said(60, part(5))], [None, None, None]);
+        assert_eq!(parts.with(55), Some(part(4)));
+        assert_eq!(parts.with(60), Some(part(5)));
     }
 
     /// While the capture is being made to fit: the window and the card squeezed into a picture

@@ -63,10 +63,12 @@ enum Owner {
     Kept,
 }
 
-/// A paste in this session waiting for a host to send the bytes.
+/// A paste in this session waiting for a host to send the bytes, or what comes next of them.
 struct Waiting {
     mime_type: String,
-    fd: OwnedFd,
+    /// What the host was asked for it by: what comes in pieces says it.
+    number: u32,
+    to: Paste,
     since: Instant,
 }
 
@@ -77,6 +79,11 @@ struct Asked {
     host: String,
     /// What it asked for, in its own words: the answer goes back under the same name.
     wanted: String,
+    /// And its number, if it reads pieces. What comes in pieces for one that reads none is gathered here.
+    pieces: Option<u32>,
+    gathered: Vec<u8>,
+    /// What the other host was asked for it by.
+    number: u32,
     /// The same in the words of the host that holds it, which is how the bytes arrive.
     mime_type: String,
     since: Instant,
@@ -108,6 +115,8 @@ pub struct Board {
     waiting: Vec<Waiting>,
     /// Pastes on other hosts waiting for the same thing.
     asked: Vec<Asked>,
+    /// The number of the last question to a host.
+    questions: u32,
     /// What the reader threads have finished, for [`Board::pump`] to collect.
     ///
     /// Everything that reads an application's selection does it on a thread, so nothing it
@@ -402,14 +411,16 @@ impl Board {
             return None;
         };
         log::info!("clipboard: asking {host} for {asked}");
+        self.questions = self.questions.wrapping_add(1);
         self.waiting.push(Waiting {
             mime_type: asked.clone(),
-            fd,
+            number: self.questions,
+            to: Paste::into(fd),
             since: Instant::now(),
         });
         Some(Say::Just {
             host,
-            what: Wire::Want { mime_type: asked },
+            what: Wire::Want { mime_type: asked, pieces: Some(self.questions) },
         })
     }
 
@@ -422,7 +433,7 @@ impl Board {
     /// of the host that has it, and the asker remembered until the bytes come through
     /// [`Board::arrived`]. Without this the offer reached the second host, its paste asked
     /// for the picture, and was answered with nothing.
-    fn host_wants_from_a_host(&mut self, host: &str, mime_type: &str) -> Option<Vec<Say>> {
+    fn host_wants_from_a_host(&mut self, host: &str, mime_type: &str, pieces: Option<u32>) -> Option<Vec<Say>> {
         let Some(Owner::Host(owner)) = self.owner.clone() else {
             return None;
         };
@@ -430,30 +441,27 @@ impl Board {
             return None;
         }
         let held = self.held.as_ref()?;
-        let answer = |bytes| Say::Just {
-            host: host.to_string(),
-            what: Wire::Data {
-                mime_type: mime_type.to_string(),
-                bytes,
-            },
-        };
         if let Some(bytes) = held.answers(mime_type) {
-            return Some(vec![answer(bytes)]);
+            return Some(answer(host, mime_type, pieces, bytes));
         }
         let Some(asked) = clipboard::resolve(mime_type, &held.mime_types) else {
             // Empty rather than nothing, for the same reason as in `host_wants`.
-            return Some(vec![answer(Vec::new())]);
+            return Some(answer(host, mime_type, pieces, Vec::new()));
         };
         log::info!("clipboard: asking {owner} for {asked}, for {host}");
+        self.questions = self.questions.wrapping_add(1);
         self.asked.push(Asked {
             host: host.to_string(),
             wanted: mime_type.to_string(),
+            pieces,
+            gathered: Vec::new(),
+            number: self.questions,
             mime_type: asked.clone(),
             since: Instant::now(),
         });
         Some(vec![Say::Just {
             host: owner,
-            what: Wire::Want { mime_type: asked },
+            what: Wire::Want { mime_type: asked, pieces: Some(self.questions) },
         }])
     }
 
@@ -462,12 +470,13 @@ impl Board {
         &mut self,
         host: &str,
         mime_type: String,
+        pieces: Option<u32>,
         seat: &Seat<Spatiand>,
         xwm: Option<&mut smithay::xwayland::X11Wm>,
         loop_handle: &smithay::reexports::calloop::LoopHandle<'static, crate::Runtime>,
     ) {
         log::info!("clipboard: {host} is pasting {mime_type} from here");
-        if let Some(says) = self.host_wants_from_a_host(host, &mime_type) {
+        if let Some(says) = self.host_wants_from_a_host(host, &mime_type, pieces) {
             if let Some((told, _)) = &self.notes {
                 for say in says {
                     let _ = told.send(Note::Answer(say));
@@ -497,38 +506,59 @@ impl Board {
                 // An empty answer rather than none: there is an application on that machine
                 // waiting on a pipe, and it would rather paste nothing than hang.
                 let bytes = fetch.and_then(|rx| rx.recv().ok()).unwrap_or_default();
-                let _ = told.send(Note::Answer(Say::Just {
-                    host,
-                    what: Wire::Data { mime_type, bytes },
-                }));
+                for say in answer(&host, &mime_type, pieces, bytes) {
+                    let _ = told.send(Note::Answer(say));
+                }
             })
             .ok();
     }
 
-    /// The bytes a paste was waiting for: written to the windows here that asked, and
+    /// Some of the bytes that the question of this number was for, handed on as they come: to the window here that asked --
+    /// an application may give a paste up that says nothing for a second -- or as returned, to the host that did.
+    pub fn piece_arrived(&mut self, number: u32, bytes: Vec<u8>, more: bool) -> Option<Say> {
+        if let Some(at) = self.waiting.iter().position(|w| w.number == number) {
+            self.waiting[at].since = Instant::now();
+            if !(self.waiting[at].to.more(bytes) && more) {
+                self.waiting.remove(at);
+            }
+            return None;
+        }
+        let at = self.asked.iter().position(|a| a.number == number)?;
+        let asked = &mut self.asked[at];
+        asked.since = Instant::now();
+        if let Some(pieces) = asked.pieces {
+            let say = Say::Just { host: asked.host.clone(), what: Wire::Piece { pieces, bytes, more } };
+            if !more {
+                self.asked.remove(at);
+            }
+            return Some(say);
+        }
+        // (More than a clipboard may hold is nothing, and said so at once.)
+        let too_much = asked.gathered.len() + bytes.len() > clipboard::LARGEST;
+        if more && !too_much {
+            asked.gathered.extend(bytes);
+            return None;
+        }
+        let Asked { host, wanted, mut gathered, .. } = self.asked.remove(at);
+        if too_much { gathered.clear() } else { gathered.extend(bytes) }
+        Some(Say::Just { host, what: Wire::Data { mime_type: wanted, bytes: gathered } })
+    }
+
+    /// The bytes a paste was waiting for, from a host that sends them whole: written to the windows here that asked, and
     /// returned addressed to the hosts that did.
     pub fn arrived(&mut self, mime_type: &str, bytes: Vec<u8>) -> Vec<Say> {
         let (ready, rest): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(&mut self.waiting)
             .into_iter()
             .partition(|w| w.mime_type.eq_ignore_ascii_case(mime_type));
         self.waiting = rest;
-        for waiting in ready {
-            write_away(waiting.fd, bytes.clone());
+        for mut waiting in ready {
+            waiting.to.more(bytes.clone());
         }
         let (ready, rest): (Vec<Asked>, Vec<Asked>) = std::mem::take(&mut self.asked)
             .into_iter()
             .partition(|a| a.mime_type.eq_ignore_ascii_case(mime_type));
         self.asked = rest;
-        ready
-            .into_iter()
-            .map(|asked| Say::Just {
-                host: asked.host,
-                what: Wire::Data {
-                    mime_type: asked.wanted,
-                    bytes: bytes.clone(),
-                },
-            })
-            .collect()
+        ready.into_iter().flat_map(|asked| answer(&asked.host, &asked.wanted, asked.pieces, bytes.clone())).collect()
     }
 
     /// A host went away. What it was holding goes with it.
@@ -644,20 +674,14 @@ impl Board {
         self.asked = rest;
         let gone = late
             .into_iter()
-            .map(|asked| {
+            .flat_map(|asked| {
                 log::warn!(
                     "no host answered {}'s paste of {} in {} s; ending it empty",
                     asked.host,
                     asked.mime_type,
                     PATIENCE.as_secs()
                 );
-                Say::Just {
-                    host: asked.host,
-                    what: Wire::Data {
-                        mime_type: asked.wanted,
-                        bytes: Vec::new(),
-                    },
-                }
+                answer(&asked.host, &asked.wanted, asked.pieces, Vec::new())
             })
             .collect();
         self.waiting.retain(|w| {
@@ -706,15 +730,20 @@ pub fn exchange(remotes: &mut crate::remote::Remotes, state: &mut Spatiand) {
                     state.clipboard_out.push(say);
                 }
             }
-            Said::Want { mime_type } => state.clipboard.host_wants(
+            Said::Want { mime_type, pieces } => state.clipboard.host_wants(
                 &host,
                 mime_type,
+                pieces,
                 &state.seat,
                 state.xwm.as_mut(),
                 &state.loop_handle,
             ),
             Said::Data { mime_type, bytes } => {
                 let on = state.clipboard.arrived(&mime_type, bytes);
+                state.clipboard_out.extend(on);
+            }
+            Said::Piece { pieces, bytes, more } => {
+                let on = state.clipboard.piece_arrived(pieces, bytes, more);
                 state.clipboard_out.extend(on);
             }
         }
@@ -772,7 +801,13 @@ fn untell_x11(xwm: Option<&mut smithay::xwayland::X11Wm>) {
     }
 }
 
-use spatiand_stream::clipboard::write_away;
+use spatiand_stream::clipboard::{write_away, Paste};
+
+/// What a host asked for, as it is to be told it.
+fn answer(host: &str, mime_type: &str, pieces: Option<u32>, bytes: Vec<u8>) -> Vec<Say> {
+    let said = clipboard::answer(mime_type.to_string(), pieces, bytes);
+    said.into_iter().map(|what| Say::Just { host: host.to_string(), what }).collect()
+}
 
 fn read_from_wayland(
     seat: &Seat<Spatiand>,
@@ -880,7 +915,8 @@ mod tests {
             Some(Say::Just {
                 host: "workshop".into(),
                 what: Wire::Want {
-                    mime_type: "image/png".into()
+                    mime_type: "image/png".into(),
+                    pieces: Some(1),
                 }
             })
         );
@@ -987,15 +1023,15 @@ mod tests {
         let held = Held { mime_types: vec![TEXT.into(), clipboard::PASSWORD_HINT.into()], text: None, bytes: 0 };
         board.held = Some(held.clone());
         let to = |host: &str, what: Wire| Some(vec![Say::Just { host: host.into(), what }]);
-        for word in ["made up", "another"] {
-            assert_eq!(board.host_wants_from_a_host("mac", TEXT), to("workshop", Wire::Want { mime_type: TEXT.into() }));
+        for (question, word) in [(1, "made up"), (2, "another")] {
+            assert_eq!(board.host_wants_from_a_host("mac", TEXT, None), to("workshop", Wire::Want { mime_type: TEXT.into(), pieces: Some(question) }));
             let answer = to("mac", Wire::Data { mime_type: TEXT.into(), bytes: word.into() });
             assert_eq!(Some(board.arrived(TEXT, word.into())), answer);
             assert_eq!((board.held.as_ref(), board.asked.len()), (Some(&held), 0));
         }
         // The host gone, there is nobody to ask: `host_wants` ends the paste empty at once.
         board.host_left("workshop");
-        assert_eq!(board.host_wants_from_a_host("mac", TEXT), None);
+        assert_eq!(board.host_wants_from_a_host("mac", TEXT, None), None);
     }
 
     #[test]
@@ -1010,16 +1046,17 @@ mod tests {
         let mut board = from_a_host("hello");
         // The text travelled with the offer and is answered from here.
         assert_eq!(
-            board.host_wants_from_a_host("study", "text/plain;charset=utf-8"),
+            board.host_wants_from_a_host("study", "text/plain;charset=utf-8", None),
             Some(vec![data("study", "text/plain;charset=utf-8", b"hello")])
         );
         // A picture is asked of the host that has it, and passed on when it comes.
         assert_eq!(
-            board.host_wants_from_a_host("study", "image/png"),
+            board.host_wants_from_a_host("study", "image/png", None),
             Some(vec![Say::Just {
                 host: "workshop".into(),
                 what: Wire::Want {
-                    mime_type: "image/png".into()
+                    mime_type: "image/png".into(),
+                    pieces: Some(1),
                 }
             }])
         );
@@ -1030,18 +1067,62 @@ mod tests {
         assert!(board.asked.is_empty());
         // Something the clipboard cannot be is answered empty rather than not at all.
         assert_eq!(
-            board.host_wants_from_a_host("study", "image/jpeg"),
+            board.host_wants_from_a_host("study", "image/jpeg", None),
             Some(vec![data("study", "image/jpeg", b"")])
         );
         // One the owner never answers is ended empty, not left with the application waiting.
-        board.host_wants_from_a_host("study", "image/png");
+        board.host_wants_from_a_host("study", "image/png", None);
         assert!(board.expire().is_empty(), "a slow host is not hurried along");
         board.asked[0].since = Instant::now() - PATIENCE * 2;
         assert_eq!(board.expire(), vec![data("study", "image/png", b"")]);
         // The owner's own paste, and a paste of what was copied here, are not this path's.
-        assert_eq!(board.host_wants_from_a_host("workshop", "image/png"), None);
+        assert_eq!(board.host_wants_from_a_host("workshop", "image/png", None), None);
         board.owner = Some(Owner::Here(vec!["image/png".into()]));
-        assert_eq!(board.host_wants_from_a_host("study", "image/png"), None);
+        assert_eq!(board.host_wants_from_a_host("study", "image/png", None), None);
+    }
+
+    /// **What is pasted is handed on as it comes**, here and on a host that reads pieces; one that reads none is given it
+    /// whole, as is a host that reads them by one that sends it whole.
+    #[test]
+    fn a_picture_is_handed_on_as_it_comes() {
+        let mut board = from_a_host("hello");
+        let (mut read, write) = std::io::pipe().expect("a pipe");
+        board.paste_from_a_host("image/png".into(), OwnedFd::from(write));
+        // While two hosts paste it too, the older one without a number: each question has its own.
+        board.host_wants_from_a_host("study", "image/png", Some(70));
+        board.host_wants_from_a_host("attic", "image/png", None);
+        let say = |host: &str, what: Wire| Some(Say::Just { host: host.into(), what });
+        assert_eq!(board.piece_arrived(1, b"\x89PNG".to_vec(), true), None);
+        let mut had = [0; 4];
+        read.read_exact(&mut had).expect("it is there");
+        assert_eq!(&had, b"\x89PNG");
+        let piece = |bytes: &[u8], more| Wire::Piece { pieces: 70, bytes: bytes.to_vec(), more };
+        assert_eq!(board.piece_arrived(2, b"\x89PNG".to_vec(), true), say("study", piece(b"\x89PNG", true)));
+        assert_eq!(board.piece_arrived(3, b"\x89PNG".to_vec(), true), None);
+        // As long as something comes, it is waited for.
+        board.waiting[0].since = Instant::now() - PATIENCE * 2;
+        board.piece_arrived(1, b"!".to_vec(), true);
+        assert!(board.expire().is_empty());
+        assert_eq!(board.piece_arrived(1, Vec::new(), false), None);
+        assert_eq!(pasted(read), b"!");
+        assert_eq!(board.piece_arrived(2, b"!".to_vec(), false), say("study", piece(b"!", false)));
+        let whole = |bytes: &[u8]| Wire::Data { mime_type: "image/png".into(), bytes: bytes.to_vec() };
+        assert_eq!(board.piece_arrived(3, b"!".to_vec(), false), say("attic", whole(b"\x89PNG!")));
+        assert_eq!((board.waiting.len(), board.asked.len()), (0, 0));
+        assert_eq!(board.piece_arrived(2, b"late".to_vec(), false), None);
+        // More than a clipboard may hold is nothing: not the end of it either.
+        board.host_wants_from_a_host("attic", "image/png", None);
+        assert_eq!(board.piece_arrived(4, vec![0; clipboard::LARGEST], true), None);
+        assert_eq!(board.piece_arrived(4, b"one".to_vec(), true), say("attic", whole(b"")));
+        assert_eq!(board.piece_arrived(4, b"the end of it".to_vec(), false), None);
+        // From one that sends it whole; and from one that never does.
+        board.host_wants_from_a_host("study", "image/png", Some(71));
+        board.host_wants_from_a_host("attic", "image/png", None);
+        let last = |bytes: &[u8]| Wire::Piece { pieces: 71, bytes: bytes.to_vec(), more: false };
+        assert_eq!(board.arrived("image/png", b"\x89PNG".to_vec()), [say("study", last(b"\x89PNG")), say("attic", whole(b"\x89PNG"))].map(Option::unwrap));
+        board.host_wants_from_a_host("study", "image/png", Some(71));
+        board.asked[0].since = Instant::now() - PATIENCE * 2;
+        assert_eq!(board.expire(), [say("study", last(b"")).unwrap()]);
     }
 
     #[test]
@@ -1058,7 +1139,7 @@ mod tests {
             host: "study".into(),
             what: Wire::Data { mime_type: "text/plain".into(), bytes: b"not a real one".to_vec() },
         };
-        assert_eq!(board.host_wants_from_a_host("study", "text/plain"), Some(vec![given]));
+        assert_eq!(board.host_wants_from_a_host("study", "text/plain", None), Some(vec![given]));
     }
 
     #[test]

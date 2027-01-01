@@ -30,7 +30,8 @@ pub fn at_most(most: (u32, u32)) {
     let _ = MOST.set(most);
 }
 
-fn most() -> (u32, u32) {
+/// The most that the encoder takes, as far as it is known.
+pub fn most() -> (u32, u32) {
     MOST.get().copied().unwrap_or(LARGEST)
 }
 
@@ -120,7 +121,7 @@ pub fn ask(id: u32, window: &Window, width: u32, height: u32) {
         let size: Size<i32, Logical> = wanted(width, height, wh(is), most()).into();
         if is != size {
             log::info!("window {id} resized: {}x{} -> {}x{}", is.w, is.h, size.w, size.h);
-            if let Err(e) = x11.configure(smithay::utils::Rectangle::new((0, 0).into(), size)) {
+            if let Err(e) = x11.configure(smithay::utils::Rectangle::new(crate::places::of(x11), size)) {
                 log::warn!("could not resize an X11 window: {e}");
             }
         }

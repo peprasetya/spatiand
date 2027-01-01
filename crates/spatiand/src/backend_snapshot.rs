@@ -1660,6 +1660,8 @@ pub fn run(
     // A drag still held when the picture is taken: what is dragged, straight ahead, as it
     // would hang from the pointer there.
     let dragged = runtime.state.dragging.then(|| crate::scene::dragged_picture(&mut renderer, &runtime.state));
+    let shape = SESSION_POINTER.with(|p| crate::scene::pointer_shape(&mut renderer, &runtime.state, &p.borrow()));
+    scene.set_pointer_shape(shape);
     // The room's pointer, where a step aimed it.
     let pointer = session.ray().map(|ray| {
         let hit = if shell.menu_is_open() && !shell.wants_text() {
@@ -3462,6 +3464,8 @@ impl Session {
         room.scene.set_sky_override(sky);
         let projection = crate::scene::projection_surface(room.renderer, room.state, crate::pose::eye_fovs(&self.stereo));
         room.scene.set_projection(projection);
+        let shape = SESSION_POINTER.with(|p| crate::scene::pointer_shape(room.renderer, room.state, &p.borrow()));
+        room.scene.set_pointer_shape(shape);
         let ppd = TextRenderer::px_per_degree(self.stereo.per_eye.0, self.stereo.h_fov_deg);
         name_windows(room.renderer, room.text, room.scene, room.state, room.windows, ppd);
         let pressed: Vec<&'static spatiand_shell::keyboard::Key> = self.struck.iter().map(|(k, _)| *k).collect();

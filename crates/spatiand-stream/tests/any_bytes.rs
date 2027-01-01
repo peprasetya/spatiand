@@ -169,8 +169,10 @@ fn syncs() -> Vec<ConfigSync> {
 fn boards() -> Vec<Clipboard> {
     vec![
         Clipboard::Offer { mime_types: vec!["text/plain;charset=utf-8".into(), "image/png".into()], text: Some("h\u{e9}llo".into()), bytes: 6 },
-        Clipboard::Want { mime_type: "image/png".into() },
+        Clipboard::Want { mime_type: "image/png".into(), pieces: None },
+        Clipboard::Want { mime_type: "image/png".into(), pieces: Some(70_000) },
         Clipboard::Data { mime_type: "image/png".into(), bytes: vec![0x89; 80] },
+        Clipboard::Piece { pieces: 70_000, bytes: vec![0x89; 80], more: true },
     ]
 }
 
