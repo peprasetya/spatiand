@@ -3042,6 +3042,34 @@ pub(crate) mod drawn_and_pressed {
     }
 
     #[test]
+    fn a_window_that_goes_more_than_a_quarter_turn_round_takes_a_press_all_over() {
+        // 3840 pixels across, brought near: a hundred degrees and more either side of its middle.
+        let pixels = (3840, 1080);
+        let placement = Placement { yaw: 0.4, radius: 0.8, width: 2.9, ..Placement::default() };
+        let mut room = room();
+        let mut all = windows(&mut room, &mut Vec::new(), &[(placement, pixels)]);
+        all[0].popups = vec![popup(&all[0], (20, 300), (200, 400))];
+        for x in (8..3840).step_by(16) {
+            let quad = popup_quad(pixels, &placement, (x - 1, 499), (2, 2));
+            let local = quad.orientation.inverse() * (quad.centre - placement.position());
+            let (at, _) = crate::window::on_cylinder(placement.radius, local.y, local.z);
+            let point = placement.position() + placement.orientation() * at;
+            let ray = Ray { origin: eye(), direction: (point - eye()).normalize() };
+            let aim = aim(ray, &all);
+            assert_eq!(aim.window(), Some(0), "{x} of 3840 across, no press");
+            assert_eq!(aim.popup.is_some(), (20..220).contains(&x), "{x} across, on the menu there");
+            if aim.popup.is_none() {
+                let place = surface_position(&aim.hit.unwrap().1, pixels, &placement).expect("on its picture");
+                assert!((place.x - x as f64).abs() < 0.01 && (place.y - 500.0).abs() < 0.01, "{x} across is told as {place:?}");
+            }
+        }
+        // And past its edge there is nothing, all the way round behind.
+        for degrees in [125.0, 150.0, 180.0, 210.0, 235.0] {
+            assert_eq!(aim(at(0.4f64.to_degrees() + degrees, 0.0), &all).window(), None, "{degrees} degrees round");
+        }
+    }
+
+    #[test]
     fn a_menu_drawn_over_a_page_inside_the_window_has_the_press() {
         // The page fills the window (`crate::embed`), a menu hangs over it, and its submenu over
         // that: all in the window's own plane, each drawn over the one before.

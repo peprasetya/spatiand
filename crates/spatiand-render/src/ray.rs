@@ -197,8 +197,10 @@ pub fn intersect_plane(ray: &Ray, quad: &Quad) -> Option<Hit> {
 /// is aimed at, and by more the nearer the window is to the edge.
 ///
 /// Like the flat version this runs past 0..1 for a hit beyond the edge, because a resize drag
-/// depends on it. It stops at a quarter turn either side of the middle: past that the ray is
-/// on the far wall of a cylinder the buddy is inside, which is not the window.
+/// depends on it. Beyond the edge it stops at a quarter turn either side of the window's middle:
+/// past that the ray is on the far wall of a cylinder the buddy is inside, which is not the window
+/// -- unless the window itself goes round so far, as a very wide one brought near does. (It stopped
+/// there for those too, and the parts of them beyond were drawn and took no press.)
 fn intersect_cylinder(ray: &Ray, quad: &Quad, bend: Bend) -> Option<Hit> {
     let inverse = quad.orientation.inverse();
     let origin = inverse * (ray.origin - quad.centre);
@@ -226,14 +228,15 @@ fn intersect_cylinder(ray: &Ray, quad: &Quad, bend: Bend) -> Option<Hit> {
             let local = origin + direction * t;
             let (x, y) = (local.x + bend.radius, local.y + bend.offset);
             let angle = y.atan2(x);
-            if x <= 0.0 {
+            // Arc length across the window, less where this quad's own middle is. +Y is left, so u
+            // runs against it, as for a flat quad.
+            let u = 0.5 - (angle * bend.radius - bend.offset) / quad.width;
+            if x <= 0.0 && !(0.0..=1.0).contains(&u) {
                 return None;
             }
             Some(Hit {
                 distance: t,
-                // Arc length across the window, less where this quad's own middle is. +Y is
-                // left, so u runs against it, as for a flat quad.
-                u: 0.5 - (angle * bend.radius - bend.offset) / quad.width,
+                u,
                 v: 0.5 - local.z / quad.height,
                 point: quad.centre + quad.orientation * local,
             })
