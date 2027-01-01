@@ -4689,7 +4689,7 @@ mod client_tests {
         assert_eq!(client.seen.given, Vec::<String>::new(), "the room read it for the announcement");
         // Something pastes there; and its clipboard's history looks at the hint, to leave it out.
         for (form, bytes) in [(PASSWORD_HINT, "secret"), (TEXT, COPIED)] {
-            TO_SAY.set(vec![Wire::Want { mime_type: form.into() }]);
+            TO_SAY.set(vec![Wire::Want { mime_type: form.into(), pieces: None }]);
             for _ in 0..20 {
                 frame(&mut room);
                 turn(&mut room, &mut client);

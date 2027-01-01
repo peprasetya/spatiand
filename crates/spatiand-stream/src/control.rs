@@ -775,9 +775,21 @@ pub enum Clipboard {
         bytes: u32,
     },
     /// Somebody pasted and the data was not sent with the offer.
-    Want { mime_type: String },
-    /// The answer to `Want`.
+    ///
+    /// `pieces`: it may be answered in [`Clipboard::Piece`]s, which say this number, the asker's own for this
+    /// question. At the end, and absent from an older end's, which is answered with `Data`. An older end passes it
+    /// over, and answers with `Data` too.
+    Want {
+        mime_type: String,
+        #[serde(default, deserialize_with = "absent_at_end")]
+        pieces: Option<u32>,
+    },
+    /// The answer to `Want`, whole.
     Data { mime_type: String, bytes: Vec<u8> },
+    /// The answer to the `Want` that said `pieces`, or what comes next of it; and whether there is `more`. **What is
+    /// pasted is handed on as it comes**: a picture of 15 MB takes a link a second or more, and there are applications
+    /// that give a paste up that says nothing for a second (Qt's, by Wayland). After `Data`, for the ends before it.
+    Piece { pieces: u32, bytes: Vec<u8>, more: bool },
 }
 
 /// Spatiand's applications' settings (`~/.config/spatiand/apps`), kept the same on every
@@ -914,7 +926,10 @@ mod tests {
             },
             ClientMessage::Clipboard(Clipboard::Want {
                 mime_type: "image/png".into(),
+                pieces: None,
             }),
+            ClientMessage::Clipboard(Clipboard::Want { mime_type: "image/png".into(), pieces: Some(70_000) }),
+            ClientMessage::Clipboard(Clipboard::Piece { pieces: 70_000, bytes: vec![0x89; 3], more: true }),
             ClientMessage::Detach,
             ClientMessage::PairStart { spake: vec![0x41; 33] },
             ClientMessage::PairConfirm { confirm: vec![7; 32] },
@@ -1165,6 +1180,14 @@ mod tests {
             Welcome { version: u32, host: String, reattached: bool },
         }
 
+        /// The clipboard before `Piece`.
+        #[derive(Serialize, Deserialize, Debug, PartialEq)]
+        pub enum Clipboard {
+            Offer { mime_types: Vec<String>, text: Option<String>, bytes: u32 },
+            Want { mime_type: String },
+            Data { mime_type: String, bytes: Vec<u8> },
+        }
+
         #[derive(Serialize, Deserialize, Debug, PartialEq)]
         pub enum Side {
             Hello { name: String, host: bool },
@@ -1268,6 +1291,28 @@ mod tests {
             serde_json::from_str::<HostMessage>(r#"{"Welcome":{"version":3,"host":"m","reattached":false,"reads_away":true}}"#).unwrap(),
             HostMessage::Welcome { version: 3, host: "m".into(), reattached: false, reads_away: true }
         );
+    }
+
+    /// **Who asks for what is on the clipboard says whether it reads pieces**, at the end of the question: an end that
+    /// predates them passes that over and answers whole, and its own question is answered so.
+    #[test]
+    fn a_paste_comes_in_pieces_to_an_end_that_asks_for_them_whichever_end_is_older() {
+        let mime_type = || "image/png".to_string();
+        let asks = Clipboard::Want { mime_type: mime_type(), pieces: Some(70_000) };
+        // On both control streams, the host's and the session's.
+        for bytes in [crate::to_bytes(&ClientMessage::Clipboard(asks.clone())).unwrap(), crate::to_bytes(&HostMessage::Clipboard(asks.clone())).unwrap()] {
+            assert_eq!(crate::from_bytes::<older::Clipboard>(&bytes[1..]).unwrap(), older::Clipboard::Want { mime_type: mime_type() });
+        }
+        let old = crate::to_bytes(&older::Clipboard::Want { mime_type: mime_type() }).unwrap();
+        assert_eq!(crate::from_bytes::<Clipboard>(&old).unwrap(), Clipboard::Want { mime_type: mime_type(), pieces: None });
+        // As the Mac's host hands it to its app, and as its app asks.
+        assert_eq!(serde_json::to_string(&asks).unwrap(), r#"{"Want":{"mime_type":"image/png","pieces":70000}}"#);
+        assert_eq!(serde_json::from_str::<Clipboard>(r#"{"Want":{"mime_type":"image/png"}}"#).unwrap(), Clipboard::Want { mime_type: mime_type(), pieces: None });
+        // `Piece`: the tag after `Data`, which an older end cannot read.
+        let data = crate::to_bytes(&Clipboard::Data { mime_type: mime_type(), bytes: vec![1] }).unwrap();
+        let piece = crate::to_bytes(&Clipboard::Piece { pieces: 1, bytes: vec![1], more: false }).unwrap();
+        assert_eq!(piece[0], data[0] + 1);
+        assert!(crate::from_bytes::<older::Clipboard>(&piece).is_err());
     }
 
     /// `Reads` comes after `Away`: a host built before it reports it as unknown, and sends what it did.

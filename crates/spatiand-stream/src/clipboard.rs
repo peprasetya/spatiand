@@ -162,7 +162,13 @@ pub fn offered(mime_types: impl IntoIterator<Item = String>) -> Vec<String> {
     seen
 }
 
-/// Hand `bytes` to whoever is reading the other end of `fd`, on a thread of its own.
+/// Hand `bytes` to whoever is reading the other end of `fd`, on a thread of its own: a [`Paste`] that is whole.
+pub fn write_away(fd: OwnedFd, bytes: Vec<u8>) {
+    Paste::into(fd).more(bytes);
+}
+
+/// **A paste that is written as it comes**, to whoever is reading the other end of its pipe, on a thread of its own. It
+/// ends when this is let go of, once all it was given is written.
 ///
 /// A pipe holds 64 KB. Writing more blocks until the application has read what is there, and
 /// doing that on a compositor's thread stops the world until an application that may not be
@@ -174,24 +180,63 @@ pub fn offered(mime_types: impl IntoIterator<Item = String>) -> Vec<String> {
 /// in, the next write is refused, `write_all` gives up, and the X11 application is handed
 /// text or a picture cut off at the size of a pipe. The flag belongs to the writing end alone;
 /// the window manager's reading end stays as it made it.
-pub fn write_away(fd: OwnedFd, bytes: Vec<u8>) {
+pub struct Paste {
+    /// Not given to a thread yet: nothing has come.
+    fd: Option<OwnedFd>,
+    writes: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    had: usize,
+}
+
+impl Paste {
+    pub fn into(fd: OwnedFd) -> Paste {
+        Paste { fd: Some(fd), writes: None, had: 0 }
+    }
+
+    /// What comes next of it. False once it is more than a clipboard may hold ([`LARGEST`]), which is not written.
+    pub fn more(&mut self, bytes: Vec<u8>) -> bool {
+        self.had += bytes.len();
+        if self.had > LARGEST {
+            return false;
+        }
+        if let Some(fd) = self.fd.take() {
+            let (writes, written) = std::sync::mpsc::channel();
+            self.writes = Some(writes);
+            std::thread::Builder::new().name("clipboard-write".into()).spawn(move || write_all(fd, written)).ok();
+        }
+        if let Some(writes) = &self.writes {
+            let _ = writes.send(bytes);
+        }
+        true
+    }
+}
+
+fn write_all(fd: OwnedFd, pieces: std::sync::mpsc::Receiver<Vec<u8>>) {
     use std::io::Write;
     use std::os::fd::AsRawFd;
-    std::thread::Builder::new()
-        .name("clipboard-write".into())
-        .spawn(move || {
-            // SAFETY: `fd` is open and ours; these two calls only read and set its status flags.
-            unsafe {
-                let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-                if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
-                    libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
-                }
-            }
-            let mut file = std::fs::File::from(fd);
-            // EPIPE here means the application abandoned the paste. Not worth a word.
-            let _ = file.write_all(&bytes);
-        })
-        .ok();
+    // SAFETY: `fd` is open and ours; these two calls only read and set its status flags.
+    unsafe {
+        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+        if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
+            libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
+    }
+    let mut file = std::fs::File::from(fd);
+    // EPIPE here means the application abandoned the paste. Not worth a word.
+    let _ = pieces.into_iter().try_for_each(|bytes| file.write_all(&bytes));
+}
+
+/// How much of a paste is said at a time: on a link of 2 Mbit/s a piece is a quarter of a second.
+const PIECE: usize = 64 << 10;
+
+/// **The answer to a [`Clipboard::Want`]**, as it is to be said, one after another: in pieces where `pieces` says so, and
+/// whole otherwise. With nothing in it where there is nothing to give, as the application there waits.
+pub fn answer(mime_type: String, pieces: Option<u32>, bytes: Vec<u8>) -> Vec<Clipboard> {
+    let Some(pieces) = pieces else { return vec![Clipboard::Data { mime_type, bytes }] };
+    if bytes.is_empty() {
+        return vec![Clipboard::Piece { pieces, bytes, more: false }];
+    }
+    let end = bytes.len().div_ceil(PIECE) - 1;
+    bytes.chunks(PIECE).enumerate().map(|(n, bytes)| Clipboard::Piece { pieces, bytes: bytes.to_vec(), more: n < end }).collect()
 }
 
 /// Everything a source writes into a pipe, up to `cap`.
@@ -471,6 +516,46 @@ mod tests {
             let _ = write.write_all(&sent);
         });
         assert_eq!(drain(OwnedFd::from(read), LARGEST), Ok(long));
+    }
+
+    #[test]
+    fn a_paste_is_answered_as_it_was_asked_for() {
+        let mime_type = || "image/png".to_string();
+        let picture: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        assert_eq!(answer(mime_type(), None, picture.clone()), [Clipboard::Data { mime_type: mime_type(), bytes: picture.clone() }]);
+        assert_eq!(answer(mime_type(), Some(7), Vec::new()), [Clipboard::Piece { pieces: 7, bytes: Vec::new(), more: false }]);
+        for size in [1, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE, picture.len()] {
+            let said = answer(mime_type(), Some(7), picture[..size].to_vec());
+            let mut whole: Vec<u8> = Vec::new();
+            for (n, piece) in said.iter().enumerate() {
+                let Clipboard::Piece { pieces: 7, bytes, more } = piece else { panic!("{piece:?}") };
+                assert!(!bytes.is_empty() && bytes.len() <= PIECE);
+                assert_eq!(*more, n + 1 < said.len(), "of {size} bytes");
+                whole.extend(bytes);
+            }
+            assert!(whole == picture[..size], "of {size} bytes");
+        }
+    }
+
+    /// **It is there to be read as it comes**, and ends when there is no more: what is more than a clipboard may hold is
+    /// not written.
+    #[test]
+    fn a_paste_is_written_as_it_comes() {
+        let (mut read, write) = std::io::pipe().expect("a pipe");
+        let mut paste = Paste::into(OwnedFd::from(write));
+        for word in [&b"first"[..], b"next"] {
+            assert!(paste.more(word.to_vec()));
+            let mut had = vec![0; word.len()];
+            read.read_exact(&mut had).unwrap();
+            assert_eq!(had, word);
+        }
+        assert!(!paste.more(vec![0; LARGEST]));
+        drop(paste);
+        assert_eq!(read.read(&mut [0; 8]).unwrap(), 0, "it has ended");
+        // And one that nothing ever came for.
+        let (mut read, write) = std::io::pipe().expect("a pipe");
+        drop(Paste::into(OwnedFd::from(write)));
+        assert_eq!(read.read(&mut [0; 8]).unwrap(), 0);
     }
 
     #[test]

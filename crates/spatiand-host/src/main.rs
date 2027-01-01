@@ -2284,12 +2284,13 @@ fn clipboard_said(host: &mut state::Host, what: spatiand_stream::control::Clipbo
                 host.xwm.as_mut(),
             );
         }
-        Says::Want { mime_type } => {
+        Says::Want { mime_type, pieces } => {
             crate::clipboard::Clipboard::note_session_paste(&mime_type);
             host.clipboard
-                .session_wants(mime_type, &host.seat, host.xwm.as_mut(), &host.loop_handle, &out)
+                .session_wants(mime_type, pieces, &host.seat, host.xwm.as_mut(), &host.loop_handle, &out)
         }
         Says::Data { mime_type, bytes } => host.clipboard.arrived(&mime_type, bytes),
+        Says::Piece { pieces, bytes, more } => host.clipboard.piece_arrived(pieces, bytes, more),
     }
 }
 

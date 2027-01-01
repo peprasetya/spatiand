@@ -12,10 +12,10 @@
 //!                                   a session says everything on, in this order
 //! shot 3 /tmp/three.hevc            window 3's pictures from its newest key frame on, into that file: its
 //!                                   last is the window as this session has it. Answered with `shot 3 <pictures>`
-//! give /tmp/file image/png - 8000000
-//!                                   what is in the file, whole, to whom asked for the clipboard as an `image/png`,
-//!                                   and no faster than so many bytes a second, as a link would: 0 is as fast as it
-//!                                   goes
+//! give /tmp/file image/png 7 8000000
+//!                                   what is in the file, to whom asked for the clipboard as an `image/png`, in
+//!                                   pieces under the number 7 -- or `-`: whole -- and no faster than so many bytes
+//!                                   a second, as a link would: 0 is as fast as it goes
 //! ```
 //!
 //! What it writes: `this probe is <fingerprint>`, `connected`, every `HostMessage` as a line of JSON (but for the
@@ -68,11 +68,11 @@ async fn main() {
                     let (bytes, pictures) = windows.get(&window).map_or((&[][..], 0), |(_, bytes, pictures)| (&bytes[..], *pictures));
                     std::fs::write(to, bytes).expect("writes");
                     println!("shot {window} {pictures}");
-                } else if let Some([file, mime_type, _, rate]) = line.strip_prefix("give ").map(|rest| rest.split(' ').collect::<Vec<_>>()).as_deref() {
+                } else if let Some([file, mime_type, pieces, rate]) = line.strip_prefix("give ").map(|rest| rest.split(' ').collect::<Vec<_>>()).as_deref() {
                     let (bytes, rate) = (std::fs::read(file).expect("reads"), rate.parse().unwrap_or(0.0));
                     let began = tokio::time::Instant::now();
                     let mut said = 0;
-                    for piece in [spatiand_stream::control::Clipboard::Data { mime_type: mime_type.to_string(), bytes }] {
+                    for piece in spatiand_stream::clipboard::answer(mime_type.to_string(), pieces.parse().ok(), bytes) {
                         for some in written(&ClientMessage::Clipboard(piece)).chunks(16 << 10) {
                             let _ = says.write_all(some).await;
                             said += some.len();
