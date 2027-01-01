@@ -1064,12 +1064,11 @@ mod assistant_tests {
 
     #[test]
     fn the_icons_folder_in_a_shared_one_is_this_user_s_alone() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let base = std::env::temp_dir().join(format!("spatiand-own-private-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        // (Taken away when the test ends, passed or failed: failed -- as it does on a shared file
-        // system, which makes every file its own way -- it was left behind.)
+        // (Taken away when the test ends, passed or failed: failed, it was left behind.)
         struct Gone(std::path::PathBuf);
         impl Drop for Gone {
             fn drop(&mut self) {
@@ -1077,6 +1076,22 @@ mod assistant_tests {
             }
         }
         let _gone = Gone(base.clone());
+        // Some file systems make every file another user's (the NFS share the suites have their
+        // temporary folder on does) or keep no rights. Nothing there is this user's alone, so
+        // `private_dir` takes no folder there, which is right, and is all that can be tested.
+        let probe = base.join("probe");
+        std::fs::create_dir(&probe).unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let meta = std::fs::metadata(&probe).unwrap();
+        let uid = unsafe { libc::getuid() };
+        if meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
+            assert_eq!(private_dir(&base), None, "a folder that is not this user's alone");
+            eprintln!(
+                "NOT TESTED but for the refusal: {} makes a folder user {}'s with rights {:o}, not user {uid}'s with 700; TMPDIR on a disk of this machine tests the rest",
+                base.display(), meta.uid(), meta.mode() & 0o777
+            );
+            return;
+        }
         let dir = private_dir(&base).expect("made");
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
