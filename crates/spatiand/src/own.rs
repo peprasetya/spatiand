@@ -470,6 +470,17 @@ pub fn open_embedded(state: &mut crate::state::Spatiand, asker: &smithay::reexpo
     }
 }
 
+/// **One of Spatiand's own applications is asked for**, by its name: by a client (`by`), or by the
+/// buddy through the assistant (None). Told to the Mac's desktop alone, where an application that
+/// was put aside as the glasses went shows nothing it opens until it is asked for
+/// (`crate::mac::desk::asked_for`); nothing anywhere else.
+pub fn asked_for(state: &crate::state::Spatiand, name: &str, by: Option<&smithay::reexports::wayland_server::Client>) {
+    #[cfg(target_os = "macos")]
+    crate::mac::desk::asked_for(state, name, by);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (state, name, by);
+}
+
 /// Open a link in SpatiMesh for a client that asked. What to answer it.
 pub fn open_link(state: &mut crate::state::Spatiand, url: &str, profile: Option<&str>) -> String {
     match link_entry(url, profile) {
@@ -485,6 +496,32 @@ pub fn open_link(state: &mut crate::state::Spatiand, url: &str, profile: Option<
     }
 }
 
+/// A link of the web opened in SpatiMesh in a window of its own, as the Mac's desktop has one opened
+/// while windows of SpatiMesh's are put aside (`crate::mac::desk`). What came of it, as
+/// [`open_link`] says it.
+#[cfg(target_os = "macos")]
+pub fn open_link_in_new_window(state: &mut crate::state::Spatiand, url: &str) -> String {
+    match new_window_entry(url) {
+        Ok(app) => {
+            match &mut state.own_launches {
+                Some(waiting) => waiting.push(app),
+                None => launch(&app, &state.socket_name.clone(), &state.launch_token(&app)),
+            }
+            r#"{"ok":true}"#.to_string()
+        }
+        Err(why) => serde_json::json!({ "error": why }).to_string(),
+    }
+}
+
+/// [`link_entry`], in a new window: Chromium's own `--new-window`, before the address.
+fn new_window_entry(url: &str) -> Result<AppEntry, String> {
+    let mut app = link_entry(url, None)?;
+    let address = format!(" \"{url}\"");
+    let start = app.exec.strip_suffix(&address).ok_or("That is not an address SpatiMesh can be given.")?;
+    app.exec = format!("{start} --new-window{address}");
+    Ok(app)
+}
+
 /// A link for SpatiMesh as the room's assistant asks for one (`spatiand_assist_v1`, `open_link`):
 /// an address of the web only -- a file of the buddy's is theirs to open, never a page's words'
 /// through the assistant -- in a new tab of the window SpatiMesh used last, or, `new_window`, in
@@ -493,6 +530,7 @@ pub fn open_link_for_assistant(state: &mut crate::state::Spatiand, url: &str, ne
     match assistant_link_entry(url, new_window) {
         Ok(app) => {
             log::info!("the assistant asked for a link to be opened in SpatiMesh{}", if new_window { ", in a new window" } else { "" });
+            asked_for(state, &app.name, None);
             match &mut state.own_launches {
                 Some(waiting) => waiting.push(app),
                 None => launch(&app, &state.socket_name.clone(), &state.launch_token(&app)),
@@ -508,13 +546,11 @@ fn assistant_link_entry(url: &str, new_window: bool) -> Result<AppEntry, String>
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only an address of the web (http or https) is opened for the assistant.".into());
     }
-    let mut app = link_entry(url, None)?;
     if new_window {
-        let address = format!(" \"{url}\"");
-        let start = app.exec.strip_suffix(&address).ok_or("That is not an address SpatiMesh can be given.")?;
-        app.exec = format!("{start} --new-window{address}");
+        new_window_entry(url)
+    } else {
+        link_entry(url, None)
     }
-    Ok(app)
 }
 
 /// Start one, as a client of this compositor.
@@ -1080,6 +1116,13 @@ mod assistant_tests {
             assert!(assistant_link_entry(url, false).is_err(), "{url:?} is not opened for the assistant");
         }
         if let Ok(app) = assistant_link_entry("https://a.example/x", true) {
+            assert!(app.exec.ends_with(" --new-window \"https://a.example/x\""), "{}", app.exec);
+        }
+        // And for a link the Mac's desktop hands over, held to the same addresses.
+        for url in ["chrome://settings", "https://a.example/ --no-sandbox", "https://a.example/\"x"] {
+            assert!(new_window_entry(url).is_err(), "{url:?} is not opened");
+        }
+        if let Ok(app) = new_window_entry("https://a.example/x") {
             assert!(app.exec.ends_with(" --new-window \"https://a.example/x\""), "{}", app.exec);
         }
         // A page kept as a file is an address too, written as one (a name's spaces as %20).

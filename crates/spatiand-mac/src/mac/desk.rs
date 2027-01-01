@@ -16,10 +16,12 @@
 //! and its windows wait in it -- put aside ([`sp_desk_park`]), not shown on the Mac, as a room
 //! full of windows arriving on the desktop at once is not what taking the glasses off means.
 //! The app lists them ([`sp_desk_parked`]) and one is brought to the Mac when asked for
-//! ([`sp_desk_pull`]). One opened afterwards is the Mac's at once, as in 2D mode from the start.
+//! ([`sp_desk_pull`]). One that an application put aside opens afterwards by itself waits with them,
+//! until the buddy asks for that application here ([`super::aside`] is the rule, [`asked_for`] who
+//! asks); one of an application started afterwards is the Mac's at once, as in 2D mode from the start.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -32,7 +34,9 @@ use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::utils::{Point, SERIAL_COUNTER};
 use smithay::wayland::seat::WaylandFocus;
 
+use super::aside::{Aside, LinkOpens, Open};
 use super::ffi::{self, Asked};
+use crate::state::AppKey;
 
 static ON: AtomicBool = AtomicBool::new(false);
 /// The windows there are as 2D mode next comes on are put aside, not shown.
@@ -110,8 +114,9 @@ struct Desk {
     keyboard: Option<u32>,
     /// The window the Mac's pointer was last in, and where in it.
     pointer_at: Option<(u32, f64, f64)>,
-    /// Put aside as the glasses went: not the Mac's until pulled.
-    parked: HashSet<u32>,
+    /// Put aside as the glasses went, and what those applications open by themselves since: not
+    /// the Mac's until asked for.
+    aside: Aside<AppKey>,
     /// The one of them the buddy was using.
     active: Option<u32>,
     last_listed: Option<Instant>,
@@ -139,6 +144,30 @@ fn windows(state: &crate::Spatiand) -> Vec<(u32, smithay::desktop::Window)> {
         // The inside of another window's place is shown in that window's Mac window.
         .filter(|w| !crate::embed::is_guest_window(state, w))
         .filter_map(|w| Some((state.layout.id_of(w)? as u32, w.clone())))
+        .collect()
+}
+
+/// Every window of the session's as [`Aside`] decides on it, the insides of places among them.
+fn open_now(state: &crate::Spatiand) -> Vec<Open<AppKey>> {
+    let all: Vec<(u32, smithay::desktop::Window)> = state
+        .space
+        .elements()
+        .filter(|w| w.toplevel().is_some())
+        .filter(|w| !state.app_id_of(w).is_some_and(|app| super::is_mac_window(&app)))
+        .filter_map(|w| Some((state.layout.id_of(w)? as u32, w.clone())))
+        .collect();
+    let id_of = |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
+        all.iter().find(|(_, w)| w.wl_surface().is_some_and(|s| *s == *surface)).map(|(id, _)| *id)
+    };
+    all.iter()
+        .map(|(id, w)| Open {
+            id: *id,
+            app: state.app_of(w),
+            app_id: state.app_id_of(w).unwrap_or_default(),
+            parent: w.toplevel().and_then(|t| t.parent()).and_then(|parent| id_of(&parent)),
+            inside: crate::embed::is_guest_window(state, w),
+            drawn: picture_of(w).is_some(),
+        })
         .collect()
 }
 
@@ -193,12 +222,18 @@ pub fn tick(state: &mut crate::Spatiand) -> bool {
             // One picture: the applications draw for a flat screen.
             state.set_display_stereo(false);
             if PARK.swap(false, Ordering::SeqCst) {
-                desk.parked = windows(state).into_iter().map(|(id, _)| id).collect();
-                desk.active = state.layout.focused_id().map(|id| id as u32).filter(|id| desk.parked.contains(id));
-                log::info!("the glasses have gone: {} windows put aside", desk.parked.len());
+                desk.aside.begin(&open_now(state));
+                desk.active = state.layout.focused_id().map(|id| id as u32).filter(|id| desk.aside.holds(*id));
+                log::info!("the glasses have gone: {} windows put aside", desk.aside.count());
             }
         }
         desk.due = None;
+        if desk.aside.watches() {
+            for id in desk.aside.look(&open_now(state)) {
+                log::info!("2D: window {id}, which an application put aside has opened by itself, waits with the others");
+                desk.last_listed = None;
+            }
+        }
         list_parked(state, &mut desk);
         tell(state, &mut desk);
         apply(state, &mut desk);
@@ -248,7 +283,7 @@ fn leave(state: &mut crate::Spatiand, desk: &mut Desk) {
         SHOWING.store(false, Ordering::SeqCst);
         state.tell_all_away();
     }
-    desk.parked.clear();
+    desk.aside.end();
     desk.active = None;
     // The room gives the keys to whom it likes meanwhile: remembered, a click on the
     // window that had them here was taken as nothing to do, and its keys went elsewhere.
@@ -260,7 +295,7 @@ fn leave(state: &mut crate::Spatiand, desk: &mut Desk) {
         match input {
             Input::Launch(name) => launch(state, &name),
             Input::Link(url) => {
-                if let Some(window) = link(state, &url) {
+                if let Some(window) = link(state, desk, &url) {
                     state.call_window(&window);
                 }
             }
@@ -305,7 +340,22 @@ fn launch(state: &mut crate::Spatiand, name: &str) {
 /// Brought forward from here, by which was used last, because the Mac's SpatiMesh does not yet read what
 /// it is started with to call the window itself (`Spatiand::launch_token` says why): the link would open
 /// in a window behind the others, or put away. With a SpatiMesh that does, that one is called as well.
-fn link(state: &mut crate::Spatiand, url: &str) -> Option<smithay::desktop::Window> {
+///
+/// **Never a window put aside** as the glasses went, which has every other tab it had in the room (the
+/// owner, 2027-01-01): while any of SpatiMesh's is, the link opens in a new window ([`Aside::link_opens`]),
+/// shown as it comes, and there is none to bring forward. That holds for a SpatiMesh that calls its window
+/// by itself as well: it is which window the link goes to, not which comes forward.
+fn link(state: &mut crate::Spatiand, desk: &mut Desk, url: &str) -> Option<smithay::desktop::Window> {
+    let opens = desk.aside.link_opens(SPATIMESH);
+    ask(desk, SPATIMESH);
+    if opens == LinkOpens::NewWindow {
+        if crate::own::open_link_in_new_window(state, url).contains("\"error\"") {
+            log::warn!("a link macOS handed over was not opened: SpatiMesh is not here any more");
+        } else {
+            log::info!("2D: a link opens in a new window of SpatiMesh's: those put aside go on waiting");
+        }
+        return None;
+    }
     let last = state
         .space
         .elements()
@@ -330,10 +380,9 @@ fn list_parked(state: &crate::Spatiand, desk: &mut Desk) {
     }
     desk.last_listed = Some(now);
     let open = windows(state);
-    desk.parked.retain(|id| open.iter().any(|(n, _)| n == id));
     let mut list: Vec<(u32, String, bool)> = open
         .iter()
-        .filter(|(id, _)| desk.parked.contains(id))
+        .filter(|(id, _)| desk.aside.holds(*id))
         .map(|(id, w)| (*id, state.title_of(w).unwrap_or_default(), desk.active == Some(*id)))
         .collect();
     // The one in use first.
@@ -342,8 +391,7 @@ fn list_parked(state: &crate::Spatiand, desk: &mut Desk) {
 }
 
 fn tell(state: &mut crate::Spatiand, desk: &mut Desk) {
-    let parked = desk.parked.clone();
-    let now: Vec<_> = windows(state).into_iter().filter(|(id, _)| !parked.contains(id)).collect();
+    let now: Vec<_> = windows(state).into_iter().filter(|(id, _)| !desk.aside.holds(*id)).collect();
     let inside = insides(state, &now);
     let gone: Vec<u32> = desk
         .told
@@ -421,16 +469,14 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
     let time = || desk_time(started);
     for input in inputs {
         match input {
-            Input::Launch(name) => launch(state, &name),
+            Input::Launch(name) => {
+                ask(desk, &name);
+                launch(state, &name);
+            }
             Input::Link(url) => {
-                let Some(window) = link(state, &url) else { continue };
+                let Some(window) = link(state, desk, &url) else { continue };
                 let Some(id) = state.layout.id_of(&window).map(|id| id as u32) else { continue };
-                if desk.parked.remove(&id) {
-                    log::info!("2D: window {id} of SpatiMesh's, put aside, is brought to the Mac: a link has gone to it");
-                    // Told of on the next pass: now, and listed for the menu without it.
-                    desk.last_listed = None;
-                    desk.due = Some(Instant::now());
-                } else if let Some(told) = desk.told.get(&id) {
+                if let Some(told) = desk.told.get(&id) {
                     // Said again of one that is shown, it is brought to the front (DeskWindows.swift).
                     let app = state.app_id_of(&window).unwrap_or_default();
                     ffi::call_text(Asked::DeskOpen, id, told.size.0 as f64, told.size.1 as f64, 0.0, &format!("{}\n{app}", told.title));
@@ -538,13 +584,41 @@ fn apply(state: &mut crate::Spatiand, desk: &mut Desk) {
                 }
             }
             Input::Pull(id) => {
-                if desk.parked.remove(&id) {
+                if desk.aside.pull(id) {
                     log::info!("2D: bringing window {id} to the Mac");
                     desk.last_listed = None;
                 }
             }
         }
     }
+}
+
+/// SpatiMesh, as the menu calls it.
+const SPATIMESH: &str = "SpatiMesh";
+
+/// The buddy asked for the application called `name`: if it was put aside, what it opens from now
+/// on is shown ([`Aside::ask`]).
+fn ask(desk: &mut Desk, name: &str) {
+    if desk.aside.ask(name) {
+        log::info!("2D: {name} is asked for here: what it opens from now on is shown, what waits of it goes on waiting");
+    }
+}
+
+/// One of Spatiand's own applications is asked for from inside the session (`crate::own::asked_for`):
+/// by the client `by`, or by the buddy's word to the assistant. An application that is itself put
+/// aside asks for nothing: nobody is using it. By the name the menu has, whose program is the same
+/// in small letters.
+pub fn asked_for(state: &crate::Spatiand, name: &str, by: Option<&smithay::reexports::wayland_server::Client>) {
+    if !on() {
+        return;
+    }
+    let by = by.and_then(|client| state.app_of_client(client));
+    DESK.with(|desk| {
+        let mut desk = desk.borrow_mut();
+        if !by.is_some_and(|by| desk.aside.app_waits(&by)) {
+            ask(&mut desk, name);
+        }
+    });
 }
 
 fn surface(desk: &Desk, id: u32) -> Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {

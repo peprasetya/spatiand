@@ -288,6 +288,17 @@ hand, from the menu's Computers. (Nor is one connected to as Spatiand starts: by
 there is brought to the Mac as in 2D mode. An application opened from the menu meanwhile is the
 Mac's at once. Plugged in again, every one of them is in the room.
 
+**Nor does a window that one of those applications opens by itself afterwards** -- a sign-in, a pop-up, a
+dialog -- come to the desktop (the owner, 2027-01-01: "Do all these three"; `mac/aside.rs` is the rule, and its
+tests run on any machine): it waits with the others, in the same list, until the buddy asks for that application
+here. Asked for is: one of its windows chosen in the list; the application opened from the menu, by word to the
+assistant, or by an application in use on the desktop (SpatiShelf's file for SpatiQuill); a link for it. From then
+on what it opens is shown, as a browser in use here has to be able to open its windows. What of it waited already
+goes on waiting, each window until it is chosen; a dialog waits with its window and comes with it. What an
+application put aside asks the room to start is asked for by nobody. An application started after the glasses
+went is the Mac's as it opens, as ever. Known by its connection to the room, so a program of its own that one put
+aside starts by itself (the file chooser) is another application, and shows.
+
 ## The Mac as a host
 
 Switched on in Spatiand's settings (Computers), and paired from its menu: **Let a new device
@@ -573,8 +584,10 @@ a Terminal's `open` is the Terminal's), and has one function for where each goes
 * SpatiMesh is given a link by `sp_open_link` (`own::open_link`), with the glasses or in 2D mode, for which
   the session is started. It takes no address longer than 2048 bytes, nor one with a quotation mark, an
   apostrophe or a backslash in it: those open with the Mac's own browser.
-* **SpatiMesh's window last used is brought forward for it** (`desk.rs`, `link`): out from those put aside,
-  in 2D mode, or before the buddy in the room. By which was used last, because the Mac's SpatiMesh does not
+* **SpatiMesh's window last used is brought forward for it** (`desk.rs`, `link`): on the desktop, or before
+  the buddy in the room. **While any window of SpatiMesh's is put aside, the link opens in a new one**
+  (`own::open_link_in_new_window`, Chromium's `--new-window`), and none that waits comes out for it, with all
+  its tabs (the owner, 2027-01-01). Brought forward by which was used last, because the Mac's SpatiMesh does not
   read the token it is started with (`Spatiand::launch_token`); the proper way is that patch in its next build.
 * A link that comes as Spatiand ends, or to a second Spatiand that finds the first still running, opens with
   the Mac's own browser. A locked Mac changes nothing, as on a Linux host.

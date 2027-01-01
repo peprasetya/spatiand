@@ -1041,11 +1041,15 @@ impl Spatiand {
     /// Android they had this process's credentials, and were left out for that.
     fn app_of_surface(&self, surface: &WlSurface) -> Option<AppKey> {
         use smithay::reexports::wayland_server::Resource;
-        let client = surface.client()?;
+        self.app_of_client(&surface.client()?)
+    }
+
+    /// The application at the other end of a connection: see [`Self::app_of_surface`].
+    pub fn app_of_client(&self, client: &smithay::reexports::wayland_server::Client) -> Option<AppKey> {
         if client.get_data::<ClientState>().is_some_and(|c| c.own) {
             return None;
         }
-        match self.client_pid(&client) {
+        match self.client_pid(client) {
             // Never this process: a remote host's picture arrives over a socket pair.
             Some(pid) if pid == std::process::id() => None,
             Some(pid) => Some(AppKey::Process(pid)),
