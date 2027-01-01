@@ -153,10 +153,17 @@ pub fn screen_after(on_screen: Option<Window>, asked: Window) -> Option<Window> 
 }
 
 /// The size a recording of a window is made at: the window's own, made even, which every
-/// H.264 encoder here wants, and not smaller than the smallest they take.
+/// H.264 encoder here wants, and not smaller than the smallest they take ([`SMALLEST_FILM`]): the
+/// window is drawn whole in the middle of it, as large as fits.
 pub fn recording_size(window: &WindowQuad) -> (u32, u32) {
-    let (w, h) = crate::scene::window_picture_size(window);
-    ((w & !1).max(64), (h & !1).max(64))
+    film_size(crate::scene::window_picture_size(window))
+}
+
+/// The least an encoder here takes, each way: AMD's, which makes no H.264 film under 128 pixels.
+const SMALLEST_FILM: u32 = 128;
+
+fn film_size((w, h): (u32, u32)) -> (u32, u32) {
+    ((w & !1).max(SMALLEST_FILM), (h & !1).max(SMALLEST_FILM))
 }
 
 /// **Take the picture of one window**: drawn alone into a buffer of its own size, read back and
@@ -273,6 +280,14 @@ mod tests {
         let mut tools = Tools::default();
         let shell = Shell::new(Vec::new(), spatiand_shell::DesktopPanels::default(), true);
         assert!(tools.shot_due(&shell, false).is_none());
+    }
+
+    /// AMD's encoder refuses a film of less than 128 either way, and the recording with it.
+    #[test]
+    fn a_narrow_window_is_recorded_at_a_size_every_encoder_takes() {
+        assert_eq!(film_size((90, 640)), (128, 640));
+        assert_eq!(film_size((1281, 31)), (1280, 128));
+        assert_eq!(film_size((129, 801)), (128, 800));
     }
 
     #[test]
