@@ -127,6 +127,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         // What was said of a room that stopped is over with the next one.
         getSystemService(android.app.NotificationManager.class).cancel(AdbStarter.ROOM_NOTIFICATION);
         Native.begin();
+        keepWifiAwake();
         Battery.watch(this);
         Volume.watch(this);
         MicUse.watch(this);
@@ -610,22 +611,30 @@ public class MainActivity extends Activity implements SensorEventListener {
     }
 
     /**
-     * WiFi without its power saving, while the session is in front. Saving power, the phone's
-     * WiFi sleeps between beacons and takes packets in bursts: the picture and the sound from a
-     * host arrived late and all at once -- the sound ran dry three times in ten seconds with the
-     * output itself never late -- and the latency was felt more here than on the Deck.
+     * WiFi without its power saving, from the session's start to its end, as the Deck's room has
+     * it (crates/spatiand/src/wifi_awake.rs). Saving power, the phone's WiFi sleeps between
+     * beacons and takes packets in bursts: the picture and the sound from a host arrived late and
+     * all at once -- the sound ran dry three times in ten seconds with the output itself never
+     * late -- and the latency was felt more here than on the Deck.
+     *
+     * Android has it in force only while WiFi is connected, the phone's screen is on and
+     * Spatiand is the app in front, and looks to that itself: the screen stays on while this
+     * activity is in front (FLAG_KEEP_SCREEN_ON), and with the phone locked, or another app in
+     * front on it, WiFi saves power again until Spatiand is back. WIFI_MODE_FULL_HIGH_PERF, which
+     * held with the screen dark, is no way round that: from Android 14 on it is this same lock.
      */
     android.net.wifi.WifiManager.WifiLock wifiLock;
+
+    void keepWifiAwake() {
+        wifiLock = getSystemService(android.net.wifi.WifiManager.class).createWifiLock(
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "spatiand");
+        wifiLock.setReferenceCounted(false);
+        wifiLock.acquire();
+    }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (wifiLock == null) {
-            wifiLock = getSystemService(android.net.wifi.WifiManager.class).createWifiLock(
-                    android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "spatiand");
-            wifiLock.setReferenceCounted(false);
-        }
-        wifiLock.acquire();
         askForAccess();
         // Reading notifications allowed just now, on its page: listening from now on.
         Notices.rebind(this);
@@ -643,7 +652,6 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     @Override
     protected void onPause() {
-        if (wifiLock != null) wifiLock.release();
         sensors.unregisterListener(this);
         super.onPause();
     }
@@ -1193,6 +1201,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         closeGlassesWindow();
         Native.stop();
         if (connection != null) connection.close();
+        if (wifiLock != null) wifiLock.release();
         super.onDestroy();
     }
 
