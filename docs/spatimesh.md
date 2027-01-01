@@ -438,11 +438,11 @@ tile's buffer does not keep its content on this path (ANGLE on Adreno's Vulkan, 
 Android's libc).
 
 Still open there: a page believes it sits at the screen's corner (`event.screenX - clientX` is 0, its screen
-1291x685, its window barely taller than its viewport), so a `<select>`'s list opens at the window's top left rather
-than under the element; and YouTube opens, besides its video's routed stream, a short mono one under SpatiMesh's
-default name that the router does not reach -- the room now hears it as the newest window's (`own.rs`
-`sound::route`), which is right when YouTube is in the newest window. The fix for that one is to route a stream when it
-is made, for every frame of the tab, rather than the main frame's every half second.
+1291x685, its window barely taller than its viewport; a `<select>`'s list, which opened at the window's top left
+rather than under the element, has its right place since patch 0024); and YouTube opens, besides its video's
+routed stream, a short mono one under SpatiMesh's default name that the router does not reach -- the room now hears
+it as the newest window's (`own.rs` `sound::route`), which is right when YouTube is in the newest window. The fix for
+that one is to route a stream when it is made, for every frame of the tab, rather than the main frame's every half second.
 
 **Bounce tracking no longer deletes all history (patch 0016).** Cromite's `DATA_TYPE_SKIP_SSL_HOST_STATE` was `1 << 28`, the
 same bit as Chrome's `DATA_TYPE_HISTORY`, and bounce tracking adds it to every clearing of a tracker's state: at most
@@ -1401,7 +1401,7 @@ tailnet's name typed in a window.
 
 ## The monthly update (from 2026-11-14)
 
-**SpatiMesh's patches are for Chromium 160.0.8195.60 (`CHROMIUM_VERSION`, written back 2026-12-18; before that 159.0.8154.58, written back 2026-12-09; built that day on all three; installed that night on the Mac and the Beam Pro, and in the public release of 2026-12-09 for the Mac and the Beam Pro; the Deck still runs 157.0.8103.78 until its owner is back), and they are Spatiand's own**
+**SpatiMesh's patches are for Chromium 160.0.8195.60 (`CHROMIUM_VERSION`, written back 2026-12-18; before that 159.0.8154.58, written back 2026-12-09; built that day on all three; installed that night on the Mac and the Beam Pro, and in the public release of 2026-12-09 for the Mac and the Beam Pro; the Deck still ran 157.0.8103.78 then; all three run 160 now), and they are Spatiand's own**
 (the owner, 2026-11-13: Cromite had stopped at 153 on 2026-09-15, and he would not wait for it;
 meanwhile 157 mended a hole in use against people, CVE-2026-125350). What was taken over from
 Cromite, what was left, and how the patches are kept: `third_party/chromium/patches/README.md`.

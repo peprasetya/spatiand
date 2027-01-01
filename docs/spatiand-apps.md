@@ -195,13 +195,15 @@ snapshot backend, pictures going over as dmabufs.
 * ~~The Mac without glasses~~: done 2026-10-17. In 2D mode the app starts the compositor for
   them and shows each window as a Mac window (docs/mac.md, "2D mode"); the mode is flat there.
   Unplugging the glasses still restarts the app, which ends the applications.
-* The Beam Pro: the programs in the APK (`android/build.sh`), FFmpeg built for Android,
-  MediaCodec, an `AHardwareBuffer` handed over the socket, `SPATIAND_APPS_DIR` set from the
-  native library directory, and the phantom-process monitor switched off.
+* ~~The Beam Pro~~: done. The programs and FFmpeg are in the APK (`android/build.sh`), MediaCodec
+  decodes, windows go to the room as `AHardwareBuffer`s over a socket, the programs are found in the
+  native library directory (`own.rs`, `native_library_dir`), and `android/setup.sh` switches the
+  phantom-process monitor off.
 * (Lifted 2026-11-18: subtitles are drawn into a film in the sky's own surface, see below.)
 * Dolby Vision that has no HDR10-compatible layer (profile 5) is shown with the wrong colours.
-* Signing in to Vibrefy by any way but a code.
-* On a Mac the room does not yet place an application's sound at its window.
+* ~~Signing in to Vibrefy by any way but a code~~: done 2026-11-23, through SpatiMesh (above).
+* ~~On a Mac the room does not yet place an application's sound at its window~~: it does (docs/mac.md,
+  "Sound").
 * The pose channel is in the SDK since 2026-11-17 ("the head, for an application that draws its own
   eyes" below); SpatiLoupe does not use it yet: its objects are drawn in stereo for an assumed window (1.3 m wide, 1.6 m away), not from the head's real place.
 
@@ -247,8 +249,8 @@ SpatiLoupe with a GLB in both eyes, HEIC and a PDF, SpatiShelf with pictures.
 
 **Not done yet**
 * SpatiShelf: opening in Android's own applications.
-* SpatiLoupe: Apple's spatial HEIC (two images in one file) shows its first eye only; glTF
-  animation and skinning are not played.
+* SpatiLoupe: Apple's spatial HEIC (two images in one file) shows its first eye only. (A
+  glTF's own animation, its skinning with it, is played since 2026-12-17: see that day's section below.)
 * SpatiLoupe opens **STL, 3MF and OBJ** (2026-12-08, `crates/spatiloupe/src/model/mesh.rs`), in the
   renderer its glTF is drawn by, both eyes in the room. STL binary or written; 3MF's objects,
   components and build with their placings, base materials and colour groups by triangle and corner,

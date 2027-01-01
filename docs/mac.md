@@ -563,7 +563,8 @@ seen on one**, but for the click's count and the shape of the messages, which ar
 
 ### Spatiand as the Mac's browser, and a link an application here asks for -- 2026-12-30
 
-**Compiled nowhere yet, and never run on a Mac** (the Swift; the Rust's units and type-checks were run).
+Compiled on the Mac and installed there on 2026-12-30; its cases in `--selftest-local` pass there. **A link
+pressed on a Mac has not been watched going through it.**
 The owner, 2026-12-30: "This can be rather tricky, but I like the idea. ... If it can work seamlessly in
 desktop mode too. Then do the default browser."
 
@@ -622,7 +623,8 @@ The host's half, by the code every host shares: what a Linux host does with a li
 
 ### A Mac that is silent while a device hears it -- 2026-12-30
 
-**Compiled nowhere yet, and never run on a Mac** (the driver's C was compiled by gcc against stand-in
+Compiled on the Mac and installed there, in the app, since 2026-12-31; its cases in `--selftest-local` pass
+there. **The output itself has not been tried on a Mac** (the driver's C was compiled by gcc against stand-in
 headers, and its properties asked for one by one). The owner, 2026-12-30: "let's just play on the mac, but
 have virtual device for sound, like the mic, so user still can change manually".
 
@@ -655,7 +657,8 @@ plays nowhere, for one that is not to:
 
 ### The Mac's own screens, dark while a device uses it -- 2026-12-31
 
-**Compiled nowhere yet, and never run on a Mac.** The owner: "If the Mac only as a host, if a device connect
+Compiled, installed and run on the owner's Mac (2026-12-31 and 2027-01-01: what was run is at this section's
+end). The owner: "If the Mac only as a host, if a device connect
 to the Mac and wake it up, the display should not be wake up. Set the display in sleep."
 
 **A display that sleeps and a device that sees the Mac's windows exclude each other.** Measured that morning
@@ -964,9 +967,8 @@ mode at 72.
 * Game controllers in windows on this Mac without glasses (they went through the removed
   `pads.rs`); in the room they work through the Deck's mapper.
 * Five-finger gestures; four-finger sideways.
-* The microphone to a host (`spatiand-video`'s `voice` is a stub on the Mac, as on Android).
-* Notifications on the Beam Pro: `android::notice()` returns nothing; the card and its press
-  are in the shared scene and loop.
+* The microphone to a host goes uncompressed from the Mac and the Beam Pro (`spatiand-video`'s `voice`, its
+  Opus encoder, is a stub on both, and `remote/microphone.rs` then sends the samples as they are).
 * The settings' *Sound devices* page is the Mac's only.
 
 ## 2026-12-11: the window menu and the room's picture, built and installed on littleotter
@@ -1154,7 +1156,7 @@ shows any new window: both were so before, and both happened here.
 
 ## 2027-01-01: Glasses plugged in while Spatiand runs
 
-**NOT TRIED ON GLASSES.** Built without the Mac: the Rust type-checked, the Swift read, not compiled. It is
+**NOT TRIED ON GLASSES.** Written without the Mac; compiled there and installed since 2027-01-01. It is
 tried by the owner plugging the glasses in with Spatiand running.
 
 ### What was found (littleotter, macOS 27.2.1)

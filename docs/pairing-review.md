@@ -15,7 +15,7 @@ SpatiKey's per-request same-network proof with tunnels refused; `safe()` keeps s
 | 3 | High | A failed read or a file over 4 MiB becomes a tombstone dated now, which spreads and beats every peer, vault files included | `spatiand-sync/src/lib.rs:116-143` |
 | 4 | High | No working revocation: forget does not close the live link, is local to one host, a Mac can only forget all, a device cannot drop an approver | `main.rs:569`, `host.rs:556`, `mod.rs:500` |
 | 5 | High, bug | A Mac host silently drops files from a session: `bytes` arrive as base64 and `sp_settings_said` parses them strictly. Deletes pass, content does not | `host.rs:104`, `settings.rs:28` |
-| 6 | Medium | The six-digit code can be ground by someone in the path: no commitment before it is shown (inferred, not performed) | `transport.rs:427` |
+| 6 | Medium; **fixed 2026-12-04**, below | The six-digit code can be ground by someone in the path: no commitment before it is shown (inferred, not performed) | `transport.rs:427` |
 | 7 | Medium | A second OS user's host dies on the fixed port 47600; nothing allocates or advertises another | `spatiand-host/src/main.rs:388` |
 | 8 | Medium | A Linux machine's host and session are two identities, so "pair the user" cannot hold there | `main.rs:74`, `mod.rs:375` |
 | 9 | Medium | Any LAN device can raise an owner prompt with a name it chooses (SpatiKey's `PAIR`) | `remote.rs:452,621` |
@@ -34,7 +34,7 @@ certainly gone is a deletion, and a mass disappearance is not; a private bin of 
 signed list of the owner's devices, `spatiand-sync/src/roster.rs`: paired with one machine is paired with all, removed
 on one is removed on all, a removal changes the key and hangs up), 5. The owner chose **one kind of pairing, no guests**,
 with the warning in `docs/privacy.md`; so 2's "friend's machine" stands as a thing the docs warn of, not something
-prevented. Checked across the real Mac, deepmagpie and Deck: a device paired on one reached the other in seconds, and one removed on the Mac left deepmagpie as fast. Still open: 6, 7, 8 (a Linux machine's host and session stay two entries), 9 to 14.
+prevented. Checked across the real Mac, deepmagpie and Deck: a device paired on one reached the other in seconds, and one removed on the Mac left deepmagpie as fast. Still open: 7, 8 (a Linux machine's host and session stay two entries), 9 and 11 to 14 (6 and 10 were fixed in December, below).
 
 **Since this review:** a device paired with a Mac as a host may ask its SpatiKey with no second pairing (one pairing now
 guards more, which makes 1, 4 and 6 weigh more). Forgetting such a device is removing it

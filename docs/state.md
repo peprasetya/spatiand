@@ -248,8 +248,8 @@ the doc of its area says so, and that holds here.
 * Deinterlacing of MediaCodec and VideoToolbox frames is a shader blend, a workaround; the proper
   one is FFmpeg with Metal on the Mac. VA-API and software use FFmpeg's own filters.
 * A protocol flag marking a window secret is wanted: today the assistant is kept from SpatiKey's
-  and the profile locks' windows by their application ids and titles, and **can still click and
-  type into a secret window**.
+  and the profile locks' windows by their application ids and titles. It neither sees them nor
+  clicks, types or presses keys in them.
 * **A locked Mac still receives clipboard sync**, though it takes nothing else from a session.
 * SpatiKey's holders are not signed: a removed device that is still linked for sync can bury
   entries (docs/spatikey.md).
