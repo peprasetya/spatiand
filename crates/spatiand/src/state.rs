@@ -1221,6 +1221,11 @@ impl Spatiand {
         if let Some(pointer) = &self.pointer_set {
             send_frames_surface_tree(pointer, output, time, Some(std::time::Duration::ZERO), |_, _| Some(output.clone()));
         }
+        // And the picture of what is being dragged, which is no window's either: one that moves
+        // stood at its first frame for as long as the drag went on.
+        if let Some(picture) = self.drag_icon.as_ref().filter(|s| smithay::reexports::wayland_server::Resource::is_alive(*s)) {
+            send_frames_surface_tree(picture, output, time, Some(std::time::Duration::ZERO), |_, _| Some(output.clone()));
+        }
         for window in self.space.elements() {
             window.send_frame(output, time, Some(std::time::Duration::ZERO), |_, _| {
                 Some(output.clone())
@@ -3231,6 +3236,8 @@ pub(crate) mod away_tests {
         pub(crate) token_to_call: Option<String>,
         /// The serial its pointer came to its window with.
         pub(crate) pointed: Option<u32>,
+        /// How many of its frame callbacks have been answered.
+        pub(crate) frames: u32,
     }
 
     /// A client of the room in this thread, turned by hand ([`turn`]).
@@ -4201,7 +4208,7 @@ mod client_tests {
     //! What a client may do to the room, and what the room does for it: a room of this process's
     //! own and clients of it (`away_tests`' room and client).
     use super::away_tests::{room, shown_window, turn, Client, Room, Seen};
-    use wayland_client::protocol::{wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer, wl_seat, wl_shm, wl_surface};
+    use wayland_client::protocol::{wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer, wl_seat, wl_shm, wl_surface};
     use spatiand_voice::Field;
     use wayland_protocols::wp::text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3};
     use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_wm_base};
@@ -4760,6 +4767,59 @@ mod client_tests {
     fn data_device(client: &Client) -> wl_data_device::WlDataDevice {
         let manager: wl_data_device_manager::WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
         manager.get_data_device(&client.bind("wl_seat", 5), &client.queue.handle(), ())
+    }
+
+    impl wayland_client::Dispatch<wl_callback::WlCallback, ()> for Seen {
+        fn event(seen: &mut Self, _: &wl_callback::WlCallback, event: wl_callback::Event, _: &(), _: &wayland_client::Connection, _: &wayland_client::QueueHandle<Self>) {
+            if let wl_callback::Event::Done { .. } = event {
+                seen.frames += 1;
+            }
+        }
+    }
+
+    /// The picture an application gives with what it drags is drawn by the room and no window's:
+    /// it was never told that it was shown, and one that moves stood at its first frame.
+    #[test]
+    fn the_picture_of_a_drag_is_told_that_it_was_shown() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let (surface, _xdg, _toplevel, window) = shown_window(&mut room, &mut client, 6);
+        let qh = client.queue.handle();
+        let _pointer = client.bind::<wl_seat::WlSeat>("wl_seat", 5).get_pointer(&qh, ());
+        let device = data_device(&client);
+        turn(&mut room, &mut client);
+        // Pressed on its window, which takes it for the beginning of a drag.
+        let on = smithay::wayland::seat::WaylandFocus::wl_surface(&window).map(|s| (s.into_owned(), (0.0, 0.0).into()));
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        let pointer = room.state.seat.get_pointer().expect("a pointer");
+        let to = smithay::input::pointer::MotionEvent { location: (1.0, 1.0).into(), serial, time: 1 };
+        pointer.motion(&mut room.state, on, &to);
+        let press = |serial, state| smithay::input::pointer::ButtonEvent { serial, time: 2, button: 0x110, state };
+        pointer.button(&mut room.state, &press(serial, smithay::backend::input::ButtonState::Pressed));
+        turn(&mut room, &mut client);
+        let picture = client.bind::<wl_compositor::WlCompositor>("wl_compositor", 4).create_surface(&qh, ());
+        device.start_drag(None, &surface, Some(&picture), serial.into());
+        turn(&mut room, &mut client);
+        assert!(room.state.drag_icon.is_some(), "the drag and its picture");
+
+        let output = room.state.space.outputs().next().cloned().expect("the room's screen");
+        for shown in 1..=3 {
+            picture.frame(&qh, ());
+            client.draw(&picture);
+            turn(&mut room, &mut client);
+            assert_eq!(client.seen.frames, shown - 1, "not before it was shown");
+            room.state.send_frames(&output, std::time::Duration::from_millis(shown as u64 * 16));
+            turn(&mut room, &mut client);
+            assert_eq!(client.seen.frames, shown, "shown: the next may be drawn");
+        }
+        // Its surface gone before the drag is: nothing to tell, and the room goes on.
+        picture.destroy();
+        turn(&mut room, &mut client);
+        room.state.send_frames(&output, std::time::Duration::from_secs(1));
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        pointer.button(&mut room.state, &press(serial, smithay::backend::input::ButtonState::Released));
+        turn(&mut room, &mut client);
+        assert!(room.state.drag_icon.is_none());
     }
 
     /// The window in use copies text, and the room's loop has its turns.
