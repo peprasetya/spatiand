@@ -96,7 +96,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Swift one with the Rust inside it.
         signal(SIGPIPE, SIG_IGN)
         for number in [SIGTERM, SIGINT, SIGHUP] {
-            signal(number, SIG_IGN)
+            // Caught by something that does nothing, for the source below to answer, and **not ignored**: what
+            // is ignored here is ignored by every program started from here, and `kill` did nothing to them.
+            signal(number) { _ in }
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
             source.setEventHandler { [weak self] in
                 self?.giveEverythingBack()
