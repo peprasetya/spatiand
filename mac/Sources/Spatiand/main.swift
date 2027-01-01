@@ -13,6 +13,14 @@ import CSpatiand
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+// --pasteboard-text <name>: the text on the pasteboard of that name, as a program that pastes is given
+// it: `--selftest-local`'s, which has one of its own. (Before the log is opened: it is read from here.)
+if let at = CommandLine.arguments.firstIndex(of: "--pasteboard-text"), CommandLine.arguments.count > at + 1 {
+    let text = NSPasteboard(name: .init(CommandLine.arguments[at + 1])).string(forType: .string) ?? ""
+    FileHandle.standardOutput.write(Data(text.utf8))
+    exit(0)
+}
+
 // The measured head the app carries, if it does: told to the audio code by the environment, which is
 // all it reads. A copy run from the build folder has none and uses the parametric head.
 if let frameworks = Bundle.main.privateFrameworksPath, let resources = Bundle.main.resourcePath,
@@ -1532,7 +1540,8 @@ if let at = CommandLine.arguments.firstIndex(of: "--selftest-desk") {
     // a window on this Mac; an address typed (Command-L), the window resized, scrolled, then
     // closed by its close button, each step through the calls the window's own events make.
     // The window as the window server shows it is saved after each step (folder, else
-    // ~/screenshots). Does not touch the running Spatiand.
+    // ~/screenshots). Does not touch the running Spatiand, nor its settings.
+    setenv("XDG_CONFIG_HOME", NSTemporaryDirectory() + "spatiand-preview", 0)
     let args = Array(CommandLine.arguments[(at + 1)...])
     // SpatiQuill unless named: SpatiMesh's steps below are for its window, which the Mac has none of
     // until its Chromium port (the Rust window program was removed on 2026-11-10).

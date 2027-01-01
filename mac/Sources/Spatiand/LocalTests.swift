@@ -1,7 +1,8 @@
 //  LocalTests.swift — `Spatiand --selftest-local`: the parts that need no host.
 //
-//  Folding surround to stereo, and the clipboard's two directions. The clipboard test borrows the
-//  real pasteboard for a moment and puts back what was on it.
+//  Folding surround to stereo, and the clipboard's two directions. The clipboard test has a
+//  pasteboard of its own: the install script runs this at every install, and what the owner has
+//  copied -- text, a picture, files -- is neither read nor written.
 
 import AppKit
 
@@ -251,9 +252,9 @@ enum LocalTests {
         check("nothing cures it: two eyes, the virtual screen gone, once more, there again, said, and no more", did == [.twoEyes, .letGo, .again, .bringBack, .say(.keptBack)])
 
         // --- clipboard
-        let board = NSPasteboard.general
-        let before = board.string(forType: .string)
-        let sync = ClipboardSync()
+        let board = NSPasteboard(name: .init("id.prasetya.spatiand.selftest.\(getpid())"))
+        check("the test's clipboard is not the Mac's", board.name != .general)
+        let sync = ClipboardSync(board: board)
         var said: [[String: Any]] = []
         sync.send = { said.append($0) }
         sync.connected = true
@@ -289,7 +290,7 @@ enum LocalTests {
         check("and given to a paste",
               (given?["bytes"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { String(data: $0, encoding: .utf8) } == "made up")
         // One copied on the other end: promised, and asked for when something pastes it -- another program, as every
-        // paste of it is. The answer comes through the main queue, as the room's and a host's do.
+        // paste of it is (this one started once more, as `pbpaste` reads none but the Mac's own). The answer comes through the main queue, as the room's and a host's do.
         let password: [String: Any] = ["Offer": ["mime_types": ["text/plain;charset=utf-8", "x-kde-passwordManagerHint"], "text": NSNull(), "bytes": 0]]
         said.removeAll()
         sync.send = { message in
@@ -301,9 +302,10 @@ enum LocalTests {
         sync.fromHost(password)
         check("a host's password is promised, and not asked for", said.isEmpty && board.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
         let paste = Process(), pasted = Pipe()
-        paste.executableURL = URL(fileURLWithPath: "/usr/bin/pbpaste")
+        paste.executableURL = Bundle.main.executableURL
+        paste.arguments = ["--pasteboard-text", board.name.rawValue]
         paste.standardOutput = pasted
-        var text = "(pbpaste did not start)"
+        var text = "(the paste did not start)"
         if (try? paste.run()) != nil {
             while paste.isRunning { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
             text = String(decoding: pasted.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
@@ -312,7 +314,7 @@ enum LocalTests {
         // A newer copy takes its place, and the promise is not fetched for that, whichever of this app's ends puts it there.
         sync.fromHost(password)
         said.removeAll()
-        ClipboardSync().fromHost(["Offer": ["mime_types": ["text/plain;charset=utf-8"], "text": "newer", "bytes": 5]])
+        ClipboardSync(board: board).fromHost(["Offer": ["mime_types": ["text/plain;charset=utf-8"], "text": "newer", "bytes": 5]])
         check("a newer copy takes its place", said.isEmpty && board.string(forType: .string) == "newer")
 
         // --- hot keys: whether the chords can be had here is a fact about this Mac, not a pass/fail
@@ -321,8 +323,7 @@ enum LocalTests {
         print("note  Ctrl-Space registered: \(keys.status[.menu] == true), Ctrl-Tab registered: \(keys.status[.settings] == true)")
         keys.disable()
 
-        board.clearContents()
-        if let before { board.setString(before, forType: .string) }
+        board.releaseGlobally()
         print(failures == 0 ? "all passed" : "\(failures) failed")
         return failures == 0 ? 0 : 1
     }
