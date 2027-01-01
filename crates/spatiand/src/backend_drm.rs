@@ -3693,7 +3693,8 @@ pub fn run(
                         // with no thumb on either pad has no target but the stale one the
                         // cursor was left on, which is the same reason the face buttons below
                         // wait for an aim.
-                        if let Some(a) = right_aim.as_ref().or(left_aim.as_ref()) {
+                        // Nor while it is on the keyboard (`pointer::second_press`).
+                        if let Some(a) = crate::pointer::second_press(right_aim.as_ref(), left_aim.as_ref(), &keyboard_reach) {
                             if !a.on_popup() {
                                 pointers.dismiss_popups(&mut runtime.state);
                             }

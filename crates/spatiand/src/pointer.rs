@@ -963,6 +963,19 @@ pub fn focus_pressed(state: &mut Spatiand, aim: &Aim, windows: &[WindowQuad], on
     }
 }
 
+/// Where the second button's press goes -- the left pad's, a phone's long press --, `right` and
+/// `left` being where each thumb aims and `on_keys` where each is on the room's own keyboard: to
+/// what the right one is on, or the left one where that is the only one. **Nowhere when that is on
+/// the keyboard**, which is drawn over every window: between its keys and on its border this press
+/// means nothing, and it used to open the menu of the window behind.
+pub fn second_press<'a>(right: Option<&'a Aim>, left: Option<&'a Aim>, on_keys: &[Option<Hit>; 2]) -> Option<&'a Aim> {
+    let (aim, on_keys) = match (right, left) {
+        (Some(right), _) => (right, on_keys[0]),
+        (None, left) => (left?, on_keys[1]),
+    };
+    on_keys.is_none().then_some(aim)
+}
+
 /// **The order windows are drawn in**, by their places in the list: the furthest first, so that the
 /// nearest is on top, and of two at one distance the one later in the list, which is the one raised
 /// last. Those pinned to the glass go last, whatever their distance: they are the buddy's view, not
@@ -3067,6 +3080,34 @@ pub(crate) mod drawn_and_pressed {
         for degrees in [125.0, 150.0, 180.0, 210.0, 235.0] {
             assert_eq!(aim(at(0.4f64.to_degrees() + degrees, 0.0), &all).window(), None, "{degrees} degrees round");
         }
+    }
+
+    #[test]
+    fn the_second_button_on_the_keyboard_is_not_the_window_s_behind_it() {
+        let window = Placement { pitch: -0.1, ..Placement::default() };
+        let mut room = room();
+        let all = windows(&mut room, &mut Vec::new(), &[(window, (1280, 800))]);
+        // The keyboard before the window's lower half, nearer.
+        let keys = Quad { centre: glam::DVec3::new(1.2, 0.0, -0.25), orientation: glam::DQuat::IDENTITY, width: 0.6, height: 0.2, bend: None };
+        let aimed = |pitch: f64| {
+            let aim = aim(at(0.0, pitch), &all);
+            assert_eq!(aim.window(), Some(0), "the window is there, before the eye or behind the keys");
+            (spatiand_render::intersect_quad(&aim.ray, &keys), aim)
+        };
+        let ((on, over_keys), (off, beside)) = (aimed(-15.0), aimed(-4.0));
+        assert!(on.is_some() && off.is_none());
+        let goes = |right: Option<(Option<Hit>, &Aim)>, left: Option<(Option<Hit>, &Aim)>| {
+            second_press(right.map(|r| r.1), left.map(|l| l.1), &[right.and_then(|r| r.0), left.and_then(|l| l.0)]).map(|a| a.ray)
+        };
+        // Either thumb alone, on the keyboard and off it.
+        assert_eq!(goes(Some((on, &over_keys)), None), None);
+        assert_eq!(goes(None, Some((on, &over_keys))), None);
+        assert_eq!(goes(Some((off, &beside)), None), Some(beside.ray));
+        assert_eq!(goes(None, Some((off, &beside))), Some(beside.ray));
+        // Both: it is the right one's, wherever the left one rests.
+        assert_eq!(goes(Some((off, &beside)), Some((on, &over_keys))), Some(beside.ray));
+        assert_eq!(goes(Some((on, &over_keys)), Some((off, &beside))), None);
+        assert_eq!(goes(None, None), None);
     }
 
     #[test]

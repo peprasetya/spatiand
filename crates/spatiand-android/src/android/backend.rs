@@ -2378,9 +2378,10 @@ pub fn run(
                         }
                     }
 
-                    // A long press is the right button, where the phone points.
+                    // A long press is the right button, where the phone points -- and nothing on the
+                    // keyboard, as on the Deck.
                     if left_click && !left_was_down {
-                        if let Some(a) = right_aim.as_ref() {
+                        if let Some(a) = crate::pointer::second_press(right_aim.as_ref(), None, &keyboard_reach) {
                             if !a.on_popup() {
                                 pointers.dismiss_popups(&mut runtime.state);
                             }
