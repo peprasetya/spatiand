@@ -156,6 +156,20 @@ impl Packets {
     }
 }
 
+/// **Whole frames, pulled out of a stream of samples** that arrives in whatever pieces it likes: one of an odd length put
+/// every sample after it a byte out of step, and a voice was noise from there on.
+#[derive(Default)]
+pub struct Samples(Vec<u8>);
+
+impl Samples {
+    /// What just arrived, behind what was kept before it, as far as it is whole frames of so many channels.
+    pub fn feed(&mut self, bytes: &[u8], channels: u16) -> Vec<u8> {
+        self.0.extend_from_slice(bytes);
+        let whole = self.0.len() - self.0.len() % frame_bytes(channels.max(1));
+        self.0.drain(..whole).collect()
+    }
+}
+
 impl AudioHeader {
     /// Magic, then the header's length as a little-endian u32, then the header.
     pub fn encode(&self) -> Vec<u8> {
@@ -267,6 +281,24 @@ mod tests {
             }
         }
         assert_eq!(out, vec![b"one".to_vec(), Vec::new(), b"a longer one".to_vec()]);
+    }
+
+    #[test]
+    fn samples_stay_in_step_however_they_arrive() {
+        let sent: Vec<u8> = (0..120).collect();
+        for channels in [1, 2, 6] {
+            let (mut samples, mut left, mut out) = (Samples::default(), &sent[..], Vec::new());
+            for length in [1, 2, 3, 0, 7, 24, 5, 78] {
+                let (piece, rest) = left.split_at(length);
+                left = rest;
+                let whole = samples.feed(piece, channels);
+                assert_eq!(whole.len() % frame_bytes(channels), 0);
+                out.extend(whole);
+            }
+            assert!(left.is_empty() && out == sent, "x {channels}");
+        }
+        // (A header may say anything.)
+        assert_eq!(Samples::default().feed(&[1, 2, 3], 0), [1, 2]);
     }
 
     #[test]

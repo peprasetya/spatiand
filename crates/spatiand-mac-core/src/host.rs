@@ -886,7 +886,7 @@ fn voice_heard(coding: i32, rate: u32, channels: u16, bytes: Option<&[u8]>) {
 /// Only ever reached for a session that has been let in: a device still proving the code is
 /// read by `prove`, which takes nothing but its pairing messages.
 async fn voice(mut stream: quinn::RecvStream, first: &[u8]) {
-    use spatiand_stream::audio::{AudioHeader, Coding, Packets};
+    use spatiand_stream::audio::{AudioHeader, Coding, Packets, Samples};
     let Some(length) = AudioHeader::length(&first[..8].try_into().unwrap()) else { return };
     let mut body = first[8..].to_vec();
     while body.len() < length {
@@ -906,11 +906,11 @@ async fn voice(mut stream: quinn::RecvStream, first: &[u8]) {
         Coding::Pcm => 0,
         Coding::Opus => 1,
     };
-    let mut packets = Packets::default();
+    let (mut packets, mut samples) = (Packets::default(), Samples::default());
     // False once the stream is not what it says it is: there is nothing to find one's place by.
     let mut put = |bytes: &[u8]| -> bool {
         if coding == 0 {
-            voice_heard(0, header.rate, header.channels, Some(bytes));
+            voice_heard(0, header.rate, header.channels, Some(&samples.feed(bytes, header.channels)));
             return true;
         }
         packets.feed(bytes);
@@ -1446,6 +1446,47 @@ mod tests {
         assert_eq!(rig.hear(stream).unwrap().0, pasted(2, 1));
         assert!(rig.told_of("WantKeyframe", 1), "a window that stands still since would stay as it was");
         assert!(device.close_reason().is_none());
+    }
+
+    /// What the app hears of the buddy's voice: a list of pieces, kept in the list `user` is.
+    extern "C" fn voice_kept(user: *mut c_void, coding: i32, rate: u32, channels: u16, data: *const u8, length: usize) {
+        assert_eq!((coding, rate, channels), (0, 48_000, 2));
+        // SAFETY: a list that lives as long as the test process, and the bytes of this call.
+        let heard = unsafe { &*(user as *const Mutex<Vec<Option<Vec<u8>>>>) };
+        let piece = (!data.is_null()).then(|| unsafe { std::slice::from_raw_parts(data, length) }.to_vec());
+        heard.lock().unwrap().push(piece);
+    }
+
+    /// **The voice of a device that cannot encode it stays a voice**: its samples come in pieces of any length, and the app is
+    /// given whole ones.
+    #[test]
+    fn samples_of_the_buddys_voice_stay_in_step() {
+        use spatiand_stream::audio::{AudioHeader, Coding};
+        let heard: &'static Mutex<Vec<Option<Vec<u8>>>> = Box::leak(Box::default());
+        sp_host_on_voice(heard as *const _ as *mut c_void, Some(voice_kept));
+        let rig = Rig::start();
+        let (_endpoint, device) = rig.paired_session();
+        let header = AudioHeader { app: "microphone".into(), rate: 48_000, channels: 2, coding: Coding::Pcm };
+        let voice: Vec<u8> = (0..200).collect();
+        rig.runtime.block_on(async {
+            let mut stream = device.open_uni().await.unwrap();
+            stream.write_all(&header.encode()).await.unwrap();
+            // (Each arrives by itself.)
+            for piece in [&voice[..7], &voice[7..9], &voice[9..100], &voice[100..]] {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                stream.write_all(piece).await.unwrap();
+            }
+            stream.finish().unwrap();
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while heard.lock().unwrap().last().is_none_or(|last| last.is_some()) {
+            assert!(std::time::Instant::now() < until, "its end was not heard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sp_host_on_voice(std::ptr::null_mut(), None);
+        let heard: Vec<Vec<u8>> = heard.lock().unwrap().iter().flatten().cloned().collect();
+        assert!(heard.len() > 1 && heard.iter().all(|piece| piece.len() % 4 == 0), "{heard:?}");
+        assert_eq!(heard.concat(), voice);
     }
 
     /// **What is pasted of this Mac's goes in pieces to a device that asks for it so**, as from a Linux host: an application
