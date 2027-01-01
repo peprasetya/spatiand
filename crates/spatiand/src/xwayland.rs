@@ -960,16 +960,18 @@ mod tests {
         game.send_event(false, game.setup().roots[0].root, to, asks).unwrap();
         game.flush().unwrap();
         room.until("it fills the screen", |_| window.is_fullscreen());
-        // (An answer comes after all that was said before it.)
-        game.get_input_focus().unwrap().reply().unwrap();
-        let mut told = Vec::new();
-        while let Some(event) = game.poll_for_event().unwrap() {
-            if let Event::ConfigureNotify(size) = event {
-                told.push((size.width, size.height));
+        // (Waited for: the X server hears the room and the game in whatever order it comes to them, so an
+        // answer to the game says nothing of what the room has said before it.)
+        let told = std::cell::RefCell::new(Vec::new());
+        room.until("it is told another size, and then its own", |_| {
+            let mut told = told.borrow_mut();
+            while let Some(event) = game.poll_for_event().unwrap() {
+                if let Event::ConfigureNotify(size) = event {
+                    told.push((size.width, size.height));
+                }
             }
-        }
-        assert!(told.iter().any(|size| *size != (200, 100)), "it was told {told:?}");
-        assert_eq!(told.last(), Some(&(200, 100)), "it was told {told:?}");
+            told.iter().any(|size| *size != (200, 100)) && told.last() == Some(&(200, 100))
+        });
         assert_eq!(window.geometry().size, (200, 100).into());
     }
 
