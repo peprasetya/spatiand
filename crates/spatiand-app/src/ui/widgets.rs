@@ -1576,6 +1576,29 @@ pub fn word_at(text: &str, at: usize) -> (usize, usize) {
     (from, to)
 }
 
+/// Whether Left and Right go by words with these held: Control or Alt, and not a Mac's Command (the
+/// right Control), which goes to the line's ends -- as SpatiQuill's prompt has them.
+pub(crate) fn by_words(modifiers: &crate::Modifiers) -> bool {
+    (modifiers.control || modifiers.alt) && !modifiers.command
+}
+
+/// Where the caret goes from `at` to be a word back, in characters: to the start of the word it is
+/// in or after, over whatever is between words; the text's start with none before.
+pub fn word_before(text: &str, at: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    let byte = byte_of(text, at);
+    let to = text.unicode_word_indices().map(|(start, _)| start).take_while(|&start| start < byte).last().unwrap_or(0);
+    text[..to].chars().count()
+}
+
+/// A word on from `at`: to the end of the word it is in or before; the text's end with none after.
+pub fn word_after(text: &str, at: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
+    let byte = byte_of(text, at);
+    let to = text.unicode_word_indices().map(|(start, word)| start + word.len()).find(|&end| end > byte).unwrap_or(text.len());
+    text[..to].chars().count()
+}
+
 /// The byte the character boundary `at` of `text` is at.
 fn byte_of(text: &str, at: usize) -> usize {
     text.char_indices().nth(at).map_or(text.len(), |(byte, _)| byte)
@@ -2028,6 +2051,10 @@ impl Field {
         }
         // Moving the caret with Shift held chooses; without, lets go of what was chosen (to
         // its near end, for Left and Right).
+        // By words with Control or Alt held -- in a password to its ends, as its dots say nothing
+        // of where its words are -- and to the ends with a Mac's Command.
+        let by_word = by_words(modifiers);
+        let to_ends = modifiers.command || (by_word && self.secret);
         let moving = matches!(key, Key::Left | Key::Right | Key::Home | Key::End);
         if moving {
             if modifiers.shift {
@@ -2037,11 +2064,15 @@ impl Field {
                 match key {
                     Key::Left => {
                         self.caret = from;
-                        return None;
+                        if !(by_word || modifiers.command) {
+                            return None;
+                        }
                     }
                     Key::Right => {
                         self.caret = to;
-                        return None;
+                        if !(by_word || modifiers.command) {
+                            return None;
+                        }
                     }
                     _ => {}
                 }
@@ -2053,6 +2084,10 @@ impl Field {
         }
         match key {
             Key::Enter => return Some(Typed::Entered),
+            Key::Left if to_ends => self.caret = 0,
+            Key::Right if to_ends => self.caret = length,
+            Key::Left if by_word => self.caret = word_before(&self.text, self.caret),
+            Key::Right if by_word => self.caret = word_after(&self.text, self.caret),
             Key::Left => self.caret = step_before(&self.text, self.caret),
             Key::Right => self.caret = step_after(&self.text, self.caret),
             Key::Home => self.caret = 0,
@@ -2452,6 +2487,39 @@ mod confirm_tests {
 
     fn key(key: Key) -> Input {
         Input::Key { key, text: None, modifiers: Modifiers::default(), letter: None }
+    }
+
+    #[test]
+    fn control_left_and_right_move_by_words() {
+        let text = "one, two_b caf\u{e9} -- can't ";
+        let stops = |step: fn(&str, usize) -> usize, mut at: usize| {
+            let mut all = Vec::new();
+            while all.last() != Some(&at) {
+                all.push(at);
+                at = step(text, at);
+            }
+            all
+        };
+        assert_eq!(stops(word_after, 0), [0, 3, 10, 15, 24, 25]);
+        assert_eq!(stops(word_before, 25), [25, 19, 11, 5, 0]);
+        assert_eq!((word_before("", 0), word_after("", 0)), (0, 0));
+
+        let held = |key: Key, modifiers: Modifiers| Input::Key { key, text: None, modifiers, letter: None };
+        let control = Modifiers { control: true, ..Default::default() };
+        let mut f = Field { focused: true, ..Field::default() };
+        f.insert("one two three");
+        f.input(&held(Key::Left, control));
+        assert_eq!(f.caret, 8);
+        f.input(&held(Key::Left, Modifiers { shift: true, ..control }));
+        assert_eq!(f.selected_text().as_deref(), Some("two "));
+        f.input(&held(Key::Right, Modifiers { alt: true, ..Default::default() }));
+        assert_eq!((f.caret, f.selected_text()), (13, None), "on from the near end of what was chosen");
+        // A Mac's Command: the line's ends. And a password shows nothing of its words.
+        f.input(&held(Key::Left, Modifiers { command: true, ..control }));
+        assert_eq!(f.caret, 0);
+        f.secret = true;
+        f.input(&held(Key::Right, control));
+        assert_eq!(f.caret, 13);
     }
 
     #[test]

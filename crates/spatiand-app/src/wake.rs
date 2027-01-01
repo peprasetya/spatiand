@@ -10,7 +10,7 @@
 //! events (the `notify` crate: inotify on Linux and Android, FSEvents on the Mac), which wake the
 //! loop the same way.
 
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -53,20 +53,11 @@ impl Woken {
 
 /// A waker and the end it wakes: a pipe, both ends closed on exec and neither ever blocking.
 pub(crate) fn pair() -> Result<(Waker, Woken), String> {
-    let mut ends = [0i32; 2];
-    // SAFETY: two descriptors written into the array given.
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-        return Err(format!("no pipe to wake the application with: {}", std::io::Error::last_os_error()));
-    }
-    for fd in ends {
+    let (read, write) = crate::wire::pipe().ok_or_else(|| format!("no pipe to wake the application with: {}", std::io::Error::last_os_error()))?;
+    for fd in [read.as_raw_fd(), write.as_raw_fd()] {
         // SAFETY: the pipe's ends just made, only their flags changed.
-        unsafe {
-            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-            libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
-        }
+        unsafe { libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK) };
     }
-    // SAFETY: the descriptors are this process's and owned by nothing else.
-    let (read, write) = unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
     Ok((Waker(Arc::new(write)), Woken(read)))
 }
 
@@ -187,6 +178,27 @@ mod tests {
         // Two wakes, one round of the loop; then nothing waits.
         assert!(woken.drain());
         assert!(!woken.drain());
+    }
+
+    /// None of the SDK's pipes is a started program's too: the waker's, and the one that a
+    /// clipboard, a drop and the assistant's answer are read from.
+    #[test]
+    fn a_program_started_inherits_no_pipe() {
+        let (waker, woken) = pair().unwrap();
+        let (read, write) = crate::wire::pipe().unwrap();
+        for fd in [waker.0.as_raw_fd(), woken.fd(), read.as_raw_fd(), write.as_raw_fd()] {
+            // SAFETY: a descriptor of this test's, only asked about.
+            assert_ne!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        }
+        // A program running on does not hold the pipe open: its reader sees the end at once.
+        let mut child = std::process::Command::new("sleep").arg("20").spawn().unwrap();
+        drop(write);
+        let mut end = libc::pollfd { fd: read.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one pollfd, this test's.
+        let ready = unsafe { libc::poll(&mut end, 1, 5000) };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(ready, 1, "a program that was started holds the pipe");
     }
 
     #[test]

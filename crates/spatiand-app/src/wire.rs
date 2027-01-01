@@ -262,6 +262,21 @@ pub(crate) fn fits(what: &str, text: &str) -> bool {
 mod string_tests {
     use super::*;
 
+    /// A text longer than is read was no text at all where the cut fell inside a character.
+    #[test]
+    fn a_clipboard_too_long_gives_its_beginning_in_whole_characters() {
+        let long = "\u{65e5}".repeat(100);
+        assert_eq!(clipboard_text(long.as_bytes(), 300).as_deref(), Some(long.as_str()), "just as long as is read");
+        assert_eq!(clipboard_text(long.as_bytes(), 299), Some("\u{65e5}".repeat(99)));
+        assert_eq!(clipboard_text(long.as_bytes(), 297), Some("\u{65e5}".repeat(99)));
+        // Past the 16 MB that were read before.
+        let large = "\u{e9}".repeat(10 << 20);
+        assert!(clipboard_text(large.as_bytes(), CLIPBOARD_MOST).is_some_and(|text| text == large));
+        // What is no text is none still, short or long.
+        assert_eq!(clipboard_text(&b"\xff\xd8\xff\xe0"[..], 300), None);
+        assert_eq!(clipboard_text(&[&b"\xff"[..], long.as_bytes()].concat()[..], 100), None);
+    }
+
     #[test]
     fn a_title_is_cut_between_characters() {
         assert_eq!(cut("vim", 1024), "vim");
@@ -1104,15 +1119,10 @@ impl Wire {
         if !fits("a dragged form's name", form) {
             return DropRead::Nothing;
         }
-        let mut fds = [0i32; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return DropRead::Nothing;
-        }
-        // SAFETY: both ends are new and ours alone.
-        let (read, write) = unsafe { (std::fs::File::from_raw_fd(fds[0]), std::os::fd::OwnedFd::from_raw_fd(fds[1])) };
+        let Some((read, write)) = pipe() else { return DropRead::Nothing };
         offer.receive(form.to_string(), write.as_fd());
         drop(write);
-        DropRead::Pipe(read)
+        DropRead::Pipe(read.into())
     }
 
     /// The window has had what it wanted of what was let go of over it.
@@ -1347,17 +1357,35 @@ impl Wire {
     }
 }
 
-/// A pipe's two ends, closed on exec.
+/// A pipe's two ends, closed on exec: as they are made, where the system can (Linux, Android), so
+/// that a program another thread starts at that moment has neither. An end a program did hold is
+/// an answer, or a clipboard's text, that never ends for as long as that program runs.
 pub(crate) fn pipe() -> Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
-    use std::os::fd::FromRawFd;
-    let mut ends = [0i32; 2];
-    if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
-        return None;
+    let (read, write) = std::io::pipe().ok()?;
+    Some((read.into(), write.into()))
+}
+
+/// The most of a clipboard's text that is read: what goes between two machines at the most
+/// (`spatiand-stream`'s `clipboard::LARGEST`).
+const CLIPBOARD_MOST: usize = 32 << 20;
+
+/// A clipboard's text as `from` gives it. Of one longer than `most` bytes, its beginning, to its
+/// last whole character (half of one at the cut made the whole of it no text, and nothing was
+/// pasted). `None` for what is no text.
+fn clipboard_text(from: impl std::io::Read, most: usize) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let _ = from.take(most as u64 + 1).read_to_end(&mut bytes);
+    if bytes.len() > most {
+        log::warn!("the clipboard's text is longer than {most} bytes: only its beginning can be pasted");
+        bytes.truncate(most);
+        if let Err(e) = std::str::from_utf8(&bytes) {
+            if e.error_len().is_none() {
+                bytes.truncate(e.valid_up_to());
+            }
+        }
     }
-    for fd in ends {
-        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-    }
-    Some(unsafe { (std::os::fd::OwnedFd::from_raw_fd(ends[0]), std::os::fd::OwnedFd::from_raw_fd(ends[1])) })
+    String::from_utf8(bytes).ok()
 }
 
 impl Dispatch<spatiand_xr_v1::SpatiandXrV1, ()> for Wire {
@@ -1872,24 +1900,14 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Wire {
                 let forms = state.offers.get(&offer).cloned().unwrap_or_default();
                 state.selection = Some(offer.clone());
                 let Some(form) = TEXT_FORMS.iter().find(|f| forms.iter().any(|o| o.eq_ignore_ascii_case(f))) else { return };
-                let mut fds = [0i32; 2];
-                if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-                    return;
-                }
-                // SAFETY: both ends are new and ours alone.
-                let (read, write) = unsafe { (std::fs::File::from_raw_fd(fds[0]), std::os::fd::OwnedFd::from_raw_fd(fds[1])) };
+                let Some((read, write)) = pipe() else { return };
                 offer.receive(form.to_string(), write.as_fd());
                 drop(write);
                 // Read on a thread: whoever holds the clipboard may be slow, and may even be this
                 // application, which serves it from this very loop.
                 std::thread::Builder::new()
                     .name("clipboard-read".into())
-                    .spawn(move || {
-                        use std::io::Read;
-                        let mut bytes = Vec::new();
-                        let _ = read.take(16 << 20).read_to_end(&mut bytes);
-                        crate::clipboard::read(generation, String::from_utf8(bytes).ok());
-                    })
+                    .spawn(move || crate::clipboard::read(generation, clipboard_text(std::fs::File::from(read), CLIPBOARD_MOST)))
                     .ok();
             }
             _ => {}

@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use super::widgets::{backspaced, boundary_at, caret_bar, settled, step_after, step_before, word_at, Typed, DOUBLE_CLICK, DOUBLE_CLICK_SLOP};
+use super::widgets::{backspaced, boundary_at, by_words, caret_bar, settled, step_after, step_before, word_after, word_at, word_before, Typed, DOUBLE_CLICK, DOUBLE_CLICK_SLOP};
 use super::{theme, Input, Painter, Rect};
 use crate::{Gl, Key};
 
@@ -641,6 +641,8 @@ impl Area {
             self.aims.push(Aim::Lines { by, page, extend: modifiers.shift });
             return None;
         }
+        // By words with Control or Alt held; to the line's ends with a Mac's Command.
+        let by_word = by_words(modifiers);
         let moving = matches!(key, Key::Left | Key::Right | Key::Home | Key::End);
         if moving {
             self.goal = None;
@@ -651,11 +653,15 @@ impl Area {
                 match key {
                     Key::Left => {
                         self.caret = from;
-                        return None;
+                        if !(by_word || modifiers.command) {
+                            return None;
+                        }
                     }
                     Key::Right => {
                         self.caret = to;
-                        return None;
+                        if !(by_word || modifiers.command) {
+                            return None;
+                        }
                     }
                     _ => {}
                 }
@@ -671,6 +677,10 @@ impl Area {
                 return Some(Typed::Changed);
             }
             Key::Enter => return Some(Typed::Entered),
+            Key::Left if modifiers.command => self.caret = self.line_ends().0,
+            Key::Right if modifiers.command => self.caret = self.line_ends().1,
+            Key::Left if by_word => self.caret = word_before(&self.text, self.caret),
+            Key::Right if by_word => self.caret = word_after(&self.text, self.caret),
             Key::Left => self.caret = step_before(&self.text, self.caret),
             Key::Right => self.caret = step_after(&self.text, self.caret),
             // The line's ends; with Control (Command), the text's.
@@ -935,6 +945,28 @@ mod tests {
         assert_eq!(area.input(&key(Key::Backspace, None, false)), Some(Typed::Changed));
         assert_eq!(area.input(&key(Key::Delete, None, false)), Some(Typed::Changed));
         assert_eq!(area.text, "a");
+    }
+
+    #[test]
+    fn control_moves_by_words_across_lines_and_command_to_the_line_s_ends() {
+        let mut area = Area { focused: true, ..Area::default() };
+        area.set("one two\nthree");
+        let held = |key: Key, modifiers: Modifiers| Input::Key { key, text: None, modifiers, letter: None };
+        let control = Modifiers { control: true, ..Default::default() };
+        let mut at = |key: Key, modifiers: Modifiers| {
+            area.input(&held(key, modifiers));
+            (area.caret, area.selected_text())
+        };
+        assert_eq!(at(Key::Left, control), (8, None));
+        assert_eq!(at(Key::Left, control), (4, None), "over the line break");
+        assert_eq!(at(Key::Right, Modifiers { shift: true, ..control }), (7, Some("two".into())));
+        // From what is chosen, on from its near end, and nothing chosen any more.
+        assert_eq!(at(Key::Left, control), (0, None));
+        let command = Modifiers { command: true, ..control };
+        assert_eq!(at(Key::Right, command), (7, None));
+        assert_eq!(at(Key::Left, command), (0, None));
+        assert_eq!(at(Key::Right, Modifiers { shift: true, ..control }), (3, Some("one".into())));
+        assert_eq!(at(Key::Right, command), (7, None), "the line's end, not that of what was chosen");
     }
 
     #[test]
