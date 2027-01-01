@@ -16,3 +16,5 @@ toml.workspace = true
 log.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "bmp"] }
 resvg = "0.51"
+# (Of `drawing.rs`, which is spatiand-render's.)
+flate2 = "1"

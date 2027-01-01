@@ -9,6 +9,9 @@
 //! change. Nothing here needs a GPU or a network, which is why the settings app can use it
 //! without bringing the host along, and why it is tested on a laptop.
 
+/// The room's own file: how a drawing that somebody else made is read, within bounds.
+#[path = "../../spatiand-render/src/drawing.rs"]
+mod drawing;
 pub mod icons;
 pub mod import;
 

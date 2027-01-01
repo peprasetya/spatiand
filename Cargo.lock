@@ -4966,6 +4966,7 @@ dependencies = [
 name = "spatiand-host-catalog"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "image",
  "log",
  "resvg",

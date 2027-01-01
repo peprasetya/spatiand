@@ -237,14 +237,19 @@ pub fn settings_png() -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// The longest text of a drawing that one is unpacked to: as the room's (`icon.rs` there).
+const LONGEST_DRAWING: u64 = 16 << 20;
+
 fn render_svg(path: &Path) -> Result<image::RgbaImage, String> {
     let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     render_svg_data(&data, &path.display().to_string())
 }
 
 fn render_svg_data(data: &[u8], what: &str) -> Result<image::RgbaImage, String> {
-    let tree = resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default(), &resvg::usvg::Resolvers::default())
-        .map_err(|e| format!("{what}: {e}"))?;
+    // (Packed, it may be a gigabyte of it: read as far as the room reads one.)
+    let resolvers = resvg::usvg::Resolvers { image_href: crate::drawing::pictures(LONGEST_DRAWING), ..Default::default() };
+    let data = crate::drawing::unpacked(data, LONGEST_DRAWING).map_err(|e| format!("{what}: {e}"))?;
+    let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default(), &resolvers).map_err(|e| format!("{what}: {e}"))?;
     let size = tree.size();
     let scale = SIZE as f32 / size.width().max(size.height());
     let mut pixmap = resvg::tiny_skia::Pixmap::new(SIZE, SIZE)
@@ -315,6 +320,19 @@ mod tests {
         let found = find(&app, &[]).expect("finds one");
         assert_eq!(found.source, Source::BesideProgram);
         assert_eq!(found.path, dir.join("res-sdl/firestorm_icon128.png"));
+    }
+
+    /// A packed drawing (SVGZ) is an icon like another, and one that unpacks to more than the room reads is none.
+    #[test]
+    fn a_packed_drawing_is_unpacked_as_far_as_the_room_does() {
+        let packed = |more: usize| {
+            let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            std::io::Write::write_all(&mut out, br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#ff0000"/></svg>"##).unwrap();
+            std::io::Write::write_all(&mut out, &vec![b' '; more]).unwrap();
+            out.finish().unwrap()
+        };
+        assert_eq!(render_svg_data(&packed(0), "small").unwrap().get_pixel(5, 5).0, [255, 0, 0, 255]);
+        assert!(render_svg_data(&packed(LONGEST_DRAWING as usize), "large").is_err_and(|e| e.contains("more than")));
     }
 
     #[test]
