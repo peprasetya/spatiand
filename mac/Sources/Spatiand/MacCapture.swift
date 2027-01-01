@@ -955,6 +955,9 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         return gathering || gathered != nil
     }
 
+    /// (**A change is given to the capture here and now**, on `samples`, and never from a task of its own, as
+    /// in `followResize`: of two close together the older could be given last, and the window was kept in a
+    /// picture of a size it no longer had.)
     private func gather(_ wanted: Gathered?) {
         life.lock()
         let old = stream
@@ -967,7 +970,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         if let wanted, let gathered, wanted.ids.isEmpty, gathered.ids.isEmpty {
             let sized = wanted.all.size != gathered.all.size
             took(wanted, config)
-            if sized { Task { try? await old.updateConfiguration(config) } }
+            if sized { old.updateConfiguration(config) { _ in } }
             return
         }
         // Of the same windows, moved: the same capture, of another part of the display.
@@ -976,7 +979,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             config.sourceRect = wanted.all.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
             config.ignoreShadowsDisplay = true
             took(wanted, config)
-            Task { try? await old.updateConfiguration(config) }
+            old.updateConfiguration(config) { _ in }
             return
         }
         gathering = true
@@ -1025,7 +1028,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         took(wanted, config)
         if config.minimumFrameInterval != CMTime(value: 1, timescale: CMTimeScale(rate)) {
             config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(rate))
-            Task { try? await made.updateConfiguration(config) }
+            made.updateConfiguration(config) { _ in }
         }
         if let last, last.of === made { stream(made, didOutputSampleBuffer: last.sample, of: .screen) }
         besideLook()
@@ -1384,7 +1387,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             scale = pixels.width / points.width
             config.width = Int(pixels.width)
             config.height = Int(pixels.height)
-            Task { try? await stream.updateConfiguration(config) }
+            stream.updateConfiguration(config) { _ in }
             return
         }
         // (Gathered, it is made to fit by `gather`.)
@@ -1395,7 +1398,7 @@ final class MacCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         configuredSize = now
         config.width = Int(now.width * scale)
         config.height = Int(now.height * scale)
-        Task { try? await stream.updateConfiguration(config) }
+        stream.updateConfiguration(config) { _ in }
     }
 
     // MARK: SCStreamDelegate
