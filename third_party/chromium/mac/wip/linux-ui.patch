@@ -4418,7 +4418,7 @@ index a736b22dff..207581a25b 100644
      sources += [ "pin_infobar_mac_util.mm" ]
      deps += [ "//chrome/browser/mac" ]
 diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-index 2c147a94ce..8c4960f9ac 100644
+index 678def6e45..13dda9bfdf 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 @@ -73,7 +73,7 @@
@@ -4467,7 +4467,7 @@ index 2c147a94ce..8c4960f9ac 100644
                  // On Macs Chrome keeps running after the last browser
                  // window is closed which is not expected for headless
                  // command execution, so explicitly allow application
-@@ -480,7 +481,7 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+@@ -482,7 +483,7 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
      }
    }
  
