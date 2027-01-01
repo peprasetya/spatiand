@@ -6,12 +6,14 @@
  * A_DISK_KINDS: of these kinds alone: o a file made or opened to be written, w written, r renamed, u removed, d a folder made, s synced,
  * t given a time or a mode, l looked at.
  * A_DISK_HALF: what is to be written at that step is, by half.
- * A_DISK_POWER: the power goes, and with it what was written and not synced: such a file has its name and its time and nothing in it. */
+ * A_DISK_POWER: the power goes, and with it what was written and not synced: such a file has its name and its time and nothing in it.
+ * A_DISK_NAMES: and in this folder of it, and in those in there, the names that came or went since the folder that they are in was synced are as they were. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +28,9 @@ enum { FILES = 4096, KEPT = 256 };
 
 static char ours[FILES];
 static int unsynced[KEPT], kept, count;
+/* A name that was given (r), taken away (u) or made a folder's (d): and what had it before, if anything did, under another. */
+static struct { char kind, from[PATH_MAX], to[PATH_MAX], was[PATH_MAX]; } names[KEPT];
+static int named;
 
 /* What it starts is spared. */
 __attribute__((constructor)) static void alone(void) { unsetenv("LD_PRELOAD"); }
@@ -52,7 +57,54 @@ static int which(int fd) {
     return -1;
 }
 
+/* Whether its name is one of those that go with the power. */
+static int goes(const char *path) {
+    char folder[PATH_MAX];
+    if (!getenv("A_DISK_ON") || !getenv("A_DISK_NAMES")) return 0;
+    snprintf(folder, sizeof folder, "%s/%s", getenv("A_DISK"), getenv("A_DISK_NAMES"));
+    return !strncmp(path, folder, strlen(folder));
+}
+
+static void name(char kind, const char *from, const char *to) {
+    if ((!goes(from) && !goes(to)) || named == KEPT) return;
+    names[named].kind = kind;
+    strcpy(names[named].from, from);
+    strcpy(names[named].to, to);
+    snprintf(names[named].was, PATH_MAX, "%s-was-%d", getenv("A_DISK"), named);
+    if (kind != 'd' && REAL(link)(to, names[named].was)) names[named].was[0] = 0;
+    named++;
+}
+
+/* As it was not done after all. */
+static int undone(int done, int before) {
+    if (done) named = before;
+    return done;
+}
+
+static int is_in(const char *path, const char *folder) {
+    size_t length = strlen(folder);
+    return goes(path) && !strncmp(path, folder, length) && path[length] == '/' && !strchr(path + length + 1, '/');
+}
+
+/* The names in this folder are on the disk. */
+static void synced(int fd) {
+    char link[64], folder[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t length = readlink(link, folder, sizeof folder - 1);
+    if (length < 0) return;
+    folder[length] = 0;
+    int left = 0;
+    for (int i = 0; i < named; i++)
+        if (!is_in(names[i].from, folder) && !is_in(names[i].to, folder)) names[left++] = names[i];
+    named = left;
+}
+
 static void ends(void) {
+    while (named-- > 0) {
+        if (names[named].kind == 'd') REAL(rename)(names[named].to, names[named].was);
+        if (names[named].kind == 'r') REAL(rename)(names[named].to, names[named].from);
+        if (names[named].kind != 'd' && names[named].was[0]) REAL(rename)(names[named].was, names[named].to);
+    }
     for (int i = 0; i < kept && getenv("A_DISK_POWER"); i++) {
         struct stat was;
         fstat(unsynced[i], &was);
@@ -133,6 +185,7 @@ int fsync(int fd) {
     if (!is_ours(fd)) return REAL(fsync)(fd);
     if (fails('s', "", NULL)) return -1;
     int done = REAL(fsync)(fd), i = which(fd);
+    if (!done) synced(fd);
     if (!done && i >= 0) {
         REAL(close)(unsynced[i]);
         unsynced[i] = unsynced[--kept];
@@ -146,13 +199,28 @@ int fchmod(int fd, mode_t mode) { return is_ours(fd) && fails('t', "", NULL) ? -
 
 int chmod(const char *path, mode_t mode) { return under(path) && fails('t', path, NULL) ? -1 : REAL(chmod)(path, mode); }
 
-int rename(const char *from, const char *to) { return (under(from) || under(to)) && fails('r', to, NULL) ? -1 : REAL(rename)(from, to); }
+int rename(const char *from, const char *to) {
+    int before = named;
+    if ((under(from) || under(to)) && fails('r', to, NULL)) return -1;
+    name('r', from, to);
+    return undone(REAL(rename)(from, to), before);
+}
 
-int unlink(const char *path) { return under(path) && fails('u', path, NULL) ? -1 : REAL(unlink)(path); }
+int unlink(const char *path) {
+    int before = named;
+    if (under(path) && fails('u', path, NULL)) return -1;
+    name('u', path, path);
+    return undone(REAL(unlink)(path), before);
+}
 
 int rmdir(const char *path) { return under(path) && fails('u', path, NULL) ? -1 : REAL(rmdir)(path); }
 
-int mkdir(const char *path, mode_t mode) { return under(path) && fails('d', path, NULL) ? -1 : REAL(mkdir)(path, mode); }
+int mkdir(const char *path, mode_t mode) {
+    int before = named;
+    if (under(path) && fails('d', path, NULL)) return -1;
+    name('d', path, path);
+    return undone(REAL(mkdir)(path, mode), before);
+}
 
 DIR *opendir(const char *path) { return under(path) && fails('l', path, NULL) ? NULL : REAL(opendir)(path); }
 

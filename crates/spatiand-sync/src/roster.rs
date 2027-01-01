@@ -398,6 +398,7 @@ impl Roster {
         }
         // (What is not signed again now is at the next look.)
         let _ = self.settle().inspect_err(|e| log::warn!("roster: {}: {e}", self.dir.display()));
+        crate::names_are_kept(&self.dir);
         Ok(entry)
     }
 

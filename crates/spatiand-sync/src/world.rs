@@ -269,7 +269,9 @@ fn with_such_disks(name: &str, disks: &[&[(&str, &str)]], test: impl Fn(&Case, &
 #[test]
 fn killed_at_any_step_nothing_is_lost() {
     let all = ("A_DISK_KINDS", "owrudst");
-    with_such_disks("killed", &[&[all], &[all, ("A_DISK_HALF", "1")], &[all, ("A_DISK_POWER", "1")]], |case, disk, run| {
+    let power = ("A_DISK_POWER", "1");
+    let ends: [&[(&str, &str)]; 5] = [&[all], &[all, ("A_DISK_HALF", "1")], &[all, power], &[all, power, ("A_DISK_NAMES", "apps")], &[all, power, ("A_DISK_NAMES", "local")]];
+    with_such_disks("killed", &ends, |case, disk, run| {
         let mut step = 1;
         loop {
             let (dir, ran) = run(step);
@@ -279,6 +281,8 @@ fn killed_at_any_step_nothing_is_lost() {
             }
             let mut two = Two::open(&dir);
             converse(&mut two.a, &mut two.b);
+            eprintln!("{}, killed at step {step} ({disk:?})", case.name);
+            (case.also)(&two);
             (case.again)(&mut two);
             converse(&mut two.a, &mut two.b);
             two.is(case, &format!("killed at step {step} ({disk:?})"));
@@ -393,4 +397,42 @@ fn what_is_deleted_on_another_disk_is_kept_too() {
     assert_eq!((text_of(&dir, "chats/one.json"), sync.in_bin().len()), (None, 1));
     assert_eq!(sync.restore(0, ""), 1);
     assert_eq!(text_of(&dir, "chats/one.json").as_deref(), Some("first"));
+}
+
+/// **A file that comes is no more work where there are many than where there are few**: a new machine, and one that was away for a year, takes what there is
+/// without a look at all of it for each, or all that is remembered written; and so is a deletion.
+#[test]
+fn what_comes_to_many_files_costs_no_look_at_all_of_them() {
+    let many: usize = std::env::var("MANY").map_or(400, |many| many.parse().unwrap());
+    let dir = Dir::fresh("spatiand-sync", "many");
+    for n in 0..many {
+        write_at(&dir.join("a"), &format!("chats/{n}.json"), &n.to_string(), now_ms() - 600_000);
+    }
+    let mut two = Two::open(&dir);
+    let started = Instant::now();
+    two.link();
+    eprintln!("{many} files: {:?} to take, {} looks, {} saves", started.elapsed(), two.b.looks, two.b.saves);
+    for n in 0..many {
+        assert_eq!(text_of(&dir.join("b"), &format!("chats/{n}.json")), Some(n.to_string()));
+    }
+    assert!(two.b.looks < 10 && two.b.saves < 10, "{many} files that came: {} looks at all there is, and {} times all of it was noted", two.b.looks, two.b.saves);
+}
+
+/// **What is written twice in one moment is the second**, though the disk gives both one time -- it keeps whole seconds, or the ticks of its machine's clock --
+/// and they are as long as each other: an entry of the vault is padded.
+#[test]
+fn what_is_written_twice_in_one_moment_is_the_second() {
+    let dir = Dir::fresh("spatiand-sync", "one-moment");
+    let mut two = Two::open(&dir);
+    two.link();
+    for (first, second) in [("one 1", "one 2"), ("two 2", "two 1")] {
+        let at = now_ms();
+        for text in [first, second] {
+            write_at(&dir.join("b"), "vault/entry.json", text, at);
+            two.tick();
+            assert_eq!(text_of(&dir.join("a"), "vault/entry.json").as_deref(), Some(text));
+        }
+        assert_eq!(text_of(&dir.join("b"), "vault/entry.json").as_deref(), Some(second));
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
