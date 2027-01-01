@@ -355,6 +355,30 @@ fn a_film_or_an_application_all_around_that_only_the_gpu_may_read_is_shown_as_it
 }
 
 #[test]
+fn a_film_all_around_is_the_part_of_its_picture_the_application_says() {
+    let Some(mut studio) = Studio::new([0, 0, 0]) else { return };
+    let (size, filled) = ((2048, 1024), (2048, 1152));
+    // As a decoder hands over a film whose height is none of its own: rows after the last that are
+    // not the film's, which the application leaves out by a viewport.
+    let with_rows = |x: u32, y: u32| if y < size.1 { patches(x, y) } else { [255, 0, 255] };
+    for (name, layer, eyes) in [("part-360", Layer::Equirect360, EyeLayout::Mono), ("part-180-over-under", Layer::Equirect180, EyeLayout::TopBottom)] {
+        let mut around = Surroundings::new(&studio, layer, eyes);
+        around.in_memory(size, patches);
+        let film = around.view(&mut studio, &format!("{name}-alone"), false);
+        let viewporter: wp_viewporter::WpViewporter = around.client.bind("wp_viewporter", 1);
+        let viewport = viewporter.get_viewport(&around.surface, &around.client.queue.handle(), ());
+        viewport.set_source(0.0, 0.0, size.0 as f64, size.1 as f64);
+        around.in_memory(filled, with_rows);
+        let in_memory = unlike(&film, &around.view(&mut studio, &format!("{name}-in-memory"), false));
+        around.decoded(&mut studio, filled, with_rows);
+        let decoded = unlike(&film, &around.view(&mut studio, &format!("{name}-decoded"), false));
+        // (Some are, at the edges between two colours: a part is sampled from the middle of its
+        // outermost pixels, so a place in it is up to half a pixel of the film's off.)
+        assert!(in_memory < 2_000_000 / 20 && decoded < 2_000_000 / 20, "{name}: {in_memory} pixels from memory and {decoded} decoded are not the film's");
+    }
+}
+
+#[test]
 fn what_is_told_once_of_a_window_is_kept_with_it_alone() {
     let mut room = room();
     let mut client = Client::new(&mut room);

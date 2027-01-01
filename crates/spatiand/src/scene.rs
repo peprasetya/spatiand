@@ -1151,7 +1151,14 @@ impl Scene {
             (EyeSide::Left, false) | (EyeSide::Right, true) => SkyEye::Left,
             _ => SkyEye::Right,
         };
-        self.sky_now().2.eye_rect(asked)
+        let (u0, v0, u1, v1) = self.sky_now().2.eye_rect(asked);
+        match self.sky_override {
+            Some(SkyOverride { crop: [left, right, top, bottom], .. }) => {
+                let (w, h) = (right - left, bottom - top);
+                (left + w * u0, top + h * v0, left + w * u1, top + h * v1)
+            }
+            None => (u0, v0, u1, v1),
+        }
     }
 
     /// The texture and description to wrap around the buddy this frame.
@@ -5933,6 +5940,8 @@ pub struct SkyOverride {
     pub texture: u32,
     /// As a window's ([`WindowQuad::external`]).
     pub external: bool,
+    /// Which part of the texture the panorama is, as a window's ([`WindowQuad::crop`]).
+    pub crop: [f32; 4],
     pub source: SkySource,
     /// The client's halves are the other way round.
     pub swapped: bool,
@@ -5949,7 +5958,7 @@ pub fn sky_surface(
     state: &crate::state::Spatiand,
 ) -> Option<SkyOverride> {
     use smithay::backend::renderer::utils::{import_surface_tree, with_renderer_surface_state};
-    use smithay::backend::renderer::Renderer;
+    use smithay::backend::renderer::{Renderer, Texture};
     use smithay::wayland::seat::WaylandFocus;
     for window in state.space.elements() {
         let Some(surface) = window.wl_surface().map(|s| s.into_owned()) else {
@@ -5971,9 +5980,13 @@ pub fn sky_surface(
         let context = renderer.context_id();
         // Nothing committed yet is not a reason to abandon the environment: the buddy's own
         // one stays until the client actually draws.
-        let Some(texture) = with_renderer_surface_state(&surface, |st| {
-            st.texture::<smithay::backend::renderer::gles::GlesTexture>(context)
-                .map(|t| t.tex_id())
+        let Some((texture, crop)) = with_renderer_surface_state(&surface, |st| {
+            let texture = st.texture::<smithay::backend::renderer::gles::GlesTexture>(context)?;
+            let (_, crop) = shape_of(st)?;
+            // A part of its picture: a film's without the rows a decoder fills it up with. From
+            // the middle of its outermost pixels, so that nothing beyond shows at its edge.
+            let part = crop != [0.0, 1.0, 0.0, 1.0];
+            Some((texture.tex_id(), if part { inset(crop, (texture.width(), texture.height())) } else { crop }))
         })
         .flatten() else {
             continue;
@@ -6016,6 +6029,7 @@ pub fn sky_surface(
         return Some(SkyOverride {
             texture,
             external,
+            crop,
             source: SkySource {
                 projection,
                 stereo: match xr.layout {
