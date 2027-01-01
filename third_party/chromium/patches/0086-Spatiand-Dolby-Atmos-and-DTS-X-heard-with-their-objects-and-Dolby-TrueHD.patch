@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Spatiand build <spatiand@localhost>
 Date: Thu, 31 Dec 2026 15:30:00 +0700
-Subject: [PATCH] Spatiand: Dolby Atmos and DTS:X heard with their objects, and Dolby TrueHD
+Subject: [PATCH] Spatiand: Dolby Atmos and DTS:X heard with their objects, and
+ Dolby TrueHD
 
 The owner, 2026-12-31: "make sure the ffmpeg in spatiand use your library to decode the audio", so that
 SpatiReel and SpatiMesh alike play a film's Dolby Atmos (in Dolby Digital Plus and in TrueHD) and DTS:X.
@@ -13,11 +14,29 @@ a streamed one by its dec3 box, eac3.cc), and FFmpegAudioDecoder opens the decod
 such a track. From there it is Chromium's own way for 7.1.4: PipeWire on Linux is given twelve
 channels, and so is the room on the phone and the Mac (android-libc/0012, mac/wip). Encrypted tracks
 are as before. Dolby TrueHD, which Chromium does not know, is a codec now, with objects or without.
+
+A page that passes its film through Web Audio kept the front pair alone of such a track, without the
+dialogue: blink had no mix of twelve channels (nor of eight) into two, one or six. They are mixed as 5.1
+is, the pairs behind and overhead with the sides (2027-01-01).
 ---
+ media/base/audio_codecs.cc                    |  2 +
+ media/base/audio_codecs.h                     |  3 +-
+ media/base/demuxer_memory_limit_cast.cc       |  1 +
+ media/base/supported_types.cc                 |  7 ++-
+ media/ffmpeg/ffmpeg_common.cc                 | 55 ++++++++++++++++++-
+ media/ffmpeg/ffmpeg_common.h                  |  8 +++
+ media/filters/ffmpeg_audio_decoder.cc         | 10 ++++
+ media/formats/mp4/eac3.cc                     |  8 +++
+ media/formats/mp4/eac3.h                      |  4 ++
+ media/formats/mp4/mp4_stream_parser.cc        |  9 +++
+ .../renderer/platform/audio/audio_bus.cc      | 37 +++++++++++++
+ 11 files changed, 140 insertions(+), 4 deletions(-)
+
 diff --git a/media/base/audio_codecs.cc b/media/base/audio_codecs.cc
+index 167ce302c9..cb56d3a6f8 100644
 --- a/media/base/audio_codecs.cc
 +++ b/media/base/audio_codecs.cc
-@@ -61,6 +61,8 @@
+@@ -61,6 +61,8 @@ std::string GetCodecName(AudioCodec codec) {
        return "dtse";
      case AudioCodec::kAC4:
        return "ac4";
@@ -27,9 +46,10 @@ diff --git a/media/base/audio_codecs.cc b/media/base/audio_codecs.cc
  }
  
 diff --git a/media/base/audio_codecs.h b/media/base/audio_codecs.h
+index 51c619eafc..9f53dedabf 100644
 --- a/media/base/audio_codecs.h
 +++ b/media/base/audio_codecs.h
-@@ -44,13 +44,14 @@
+@@ -44,13 +44,14 @@ enum class AudioCodec {
    kDTSE = 20,
    kAC4 = 21,
    kIAMF = 22,
@@ -46,9 +66,10 @@ diff --git a/media/base/audio_codecs.h b/media/base/audio_codecs.h
  // LINT.ThenChange(//tools/metrics/histograms/enums.xml:AudioCodec)
  
 diff --git a/media/base/demuxer_memory_limit_cast.cc b/media/base/demuxer_memory_limit_cast.cc
+index 831b7affd9..2c82787a83 100644
 --- a/media/base/demuxer_memory_limit_cast.cc
 +++ b/media/base/demuxer_memory_limit_cast.cc
-@@ -22,6 +22,7 @@
+@@ -22,6 +22,7 @@ base::ByteSize GetDemuxerStreamAudioMemoryLimit(
      case AudioCodec::kDTS:
      case AudioCodec::kDTSXP2:
      case AudioCodec::kDTSE:
@@ -57,9 +78,10 @@ diff --git a/media/base/demuxer_memory_limit_cast.cc b/media/base/demuxer_memory
        return internal::kDemuxerStreamAudioMemoryLimitMedium;
      case AudioCodec::kAAC:
 diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
+index 0c6201955e..64defa78c6 100644
 --- a/media/base/supported_types.cc
 +++ b/media/base/supported_types.cc
-@@ -211,6 +211,7 @@
+@@ -211,6 +211,7 @@ bool IsAudioCodecProprietary(AudioCodec codec) {
      case AudioCodec::kDTSXP2:
      case AudioCodec::kDTSE:
      case AudioCodec::kAC4:
@@ -67,7 +89,7 @@ diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
        return true;
  
      case AudioCodec::kFLAC:
-@@ -504,7 +505,8 @@
+@@ -504,7 +505,8 @@ bool IsDefaultDecoderSupportedVideoType(const VideoType& type) {
  }
  
  bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
@@ -77,7 +99,7 @@ diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
      return false;
  
  #if !BUILDFLAG(USE_PROPRIETARY_CODECS)
-@@ -535,7 +537,8 @@
+@@ -535,7 +537,8 @@ bool IsDefaultDecoderSupportedAudioType(const AudioType& type) {
        return true;
      case AudioCodec::kIAMF:
        return IsIamfAudioDecodingSupported();
@@ -88,9 +110,10 @@ diff --git a/media/base/supported_types.cc b/media/base/supported_types.cc
      case AudioCodec::kDTSXP2:
      case AudioCodec::kDTSE:
 diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
+index b6a33fd61c..3b184b9dae 100644
 --- a/media/ffmpeg/ffmpeg_common.cc
 +++ b/media/ffmpeg/ffmpeg_common.cc
-@@ -146,6 +146,8 @@
+@@ -146,6 +146,8 @@ AudioCodec CodecIDToAudioCodec(AVCodecID codec_id) {
  #endif
      case AV_CODEC_ID_DTS:  // Spatiand: DTS, decoded by Spatiand's FFmpeg.
        return AudioCodec::kDTS;
@@ -99,7 +122,7 @@ diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
      case AV_CODEC_ID_MP3:
        return AudioCodec::kMP3;
      // Spatiand: MPEG-1/2 audio Layers I and II, which Chromium has no codec of their own for: the
-@@ -195,6 +197,8 @@
+@@ -195,6 +197,8 @@ AVCodecID AudioCodecToCodecID(AudioCodec audio_codec,
        return AV_CODEC_ID_ALAC;
      case AudioCodec::kDTS:  // Spatiand
        return AV_CODEC_ID_DTS;
@@ -108,7 +131,7 @@ diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
      case AudioCodec::kMP3:
        return AV_CODEC_ID_MP3;
      case AudioCodec::kPCM:
-@@ -426,6 +430,44 @@
+@@ -426,6 +430,44 @@ static AVSampleFormat SampleFormatToAVSampleFormat(SampleFormat sample_format) {
    return AV_SAMPLE_FMT_NONE;
  }
  
@@ -153,7 +176,7 @@ diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
  bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
                                          EncryptionScheme encryption_scheme,
                                          AudioDecoderConfig* config) {
-@@ -448,6 +490,15 @@
+@@ -448,6 +490,15 @@ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
      channel_layout = GuessChannelLayout(codec_context->ch_layout.nb_channels);
    }
  
@@ -169,7 +192,7 @@ diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
    switch (codec) {
      // For AC3/EAC3 we enable only demuxing, but not decoding, so FFmpeg does
      // not fill |sample_fmt|.
-@@ -507,7 +558,7 @@
+@@ -507,7 +558,7 @@ bool AVCodecContextToAudioDecoderConfig(const AVCodecContext* codec_context,
    }
  
    config->Initialize(codec, sample_format,
@@ -178,7 +201,7 @@ diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
                       codec_context->sample_rate, extra_data, encryption_scheme,
                       seek_preroll, codec_delay);
  
-@@ -1222,6 +1273,8 @@
+@@ -1222,6 +1273,8 @@ const char* GetAllowedAudioDecoders() {
        // sound, by the names FFmpeg gives their decoders: "mp2" and "mp1" are the fixed-point
        // ones, which FFmpeg opens to learn a track's sample format; without them a Layer II
        // track in a program stream (a VOB) or in Matroska was dropped.
@@ -188,25 +211,29 @@ diff --git a/media/ffmpeg/ffmpeg_common.cc b/media/ffmpeg/ffmpeg_common.cc
  #undef EXTRA_CODECS
  
 diff --git a/media/ffmpeg/ffmpeg_common.h b/media/ffmpeg/ffmpeg_common.h
+index d51d12574a..a0725e1486 100644
 --- a/media/ffmpeg/ffmpeg_common.h
 +++ b/media/ffmpeg/ffmpeg_common.h
-@@ -192,6 +192,12 @@
+@@ -192,6 +192,14 @@ AVStreamToAVCodecContext(const AVStream* stream);
  // Returns false if conversion fails, in which case |config| is not modified.
  MEDIA_EXPORT bool AVStreamToAudioDecoderConfig(const AVStream* stream,
                                                 AudioDecoderConfig* config);
 +// Spatiand: the decoder of its FFmpeg that hears the objects of Dolby Atmos (in E-AC-3 or TrueHD) or
-+// DTS:X, mixed to 7.1.4; null for any other codec, and with an FFmpeg that has none. FFmpeg's own
-+// decoders, which avcodec_find_decoder() gives, decode only the channels under the objects. A config
-+// of such a codec whose layout is 7.1.4 is a track with objects: none of them has 7.1.4 channels.
++// DTS:X, mixed to 7.1.4; null for any other codec, and with an FFmpeg that has none. It is asked for
++// by its name, though in Spatiand's FFmpeg avcodec_find_decoder() gives the same one: an FFmpeg
++// without it gives its own there, which decodes only the channels under the objects. Opened for a
++// track without objects it is FFmpeg's own, sample for sample. A config of such a codec whose layout
++// is 7.1.4 is a track with objects: none of them has 7.1.4 channels.
 +const AVCodec* FindObjectsDecoder(AVCodecID codec_id);
 +
  void AudioDecoderConfigToAVCodecContext(const AudioDecoderConfig& config,
                                          AVCodecContext* codec_context);
  
 diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_decoder.cc
+index a0cf45abb2..d26d216b07 100644
 --- a/media/filters/ffmpeg_audio_decoder.cc
 +++ b/media/filters/ffmpeg_audio_decoder.cc
-@@ -454,6 +454,16 @@
+@@ -454,6 +454,16 @@ bool FFmpegAudioDecoder::ConfigureDecoder(const AudioDecoderConfig& config) {
    }
  
    const AVCodec* codec = avcodec_find_decoder(codec_context_->codec_id);
@@ -224,9 +251,10 @@ diff --git a/media/filters/ffmpeg_audio_decoder.cc b/media/filters/ffmpeg_audio_
        avcodec_open2(codec_context_.get(), codec, &codec_options) < 0) {
  #if DCHECK_ALWAYS_ON
 diff --git a/media/formats/mp4/eac3.cc b/media/formats/mp4/eac3.cc
+index bff3f8a93e..758fbbc291 100644
 --- a/media/formats/mp4/eac3.cc
 +++ b/media/formats/mp4/eac3.cc
-@@ -132,6 +132,14 @@
+@@ -132,6 +132,14 @@ bool EAC3::Parse(const std::vector<uint8_t>& data, MediaLog* media_log) {
      }
    }
  
@@ -242,9 +270,10 @@ diff --git a/media/formats/mp4/eac3.cc b/media/formats/mp4/eac3.cc
    RCHECK(channel_layout_ > CHANNEL_LAYOUT_UNSUPPORTED);
    channel_count_ = max_channel_count;
 diff --git a/media/formats/mp4/eac3.h b/media/formats/mp4/eac3.h
+index e62afdc16e..2a58538348 100644
 --- a/media/formats/mp4/eac3.h
 +++ b/media/formats/mp4/eac3.h
-@@ -38,10 +38,14 @@
+@@ -38,10 +38,14 @@ class MEDIA_EXPORT EAC3 {
    uint32_t GetChannelCount() const;
    ChannelLayoutConfig GetChannelLayout() const;
  
@@ -260,9 +289,10 @@ diff --git a/media/formats/mp4/eac3.h b/media/formats/mp4/eac3.h
  
  }  // namespace mp4
 diff --git a/media/formats/mp4/mp4_stream_parser.cc b/media/formats/mp4/mp4_stream_parser.cc
+index 7904055a87..fe3e317b16 100644
 --- a/media/formats/mp4/mp4_stream_parser.cc
 +++ b/media/formats/mp4/mp4_stream_parser.cc
-@@ -737,6 +737,15 @@
+@@ -737,6 +737,15 @@ bool MP4StreamParser::ParseMoov(BoxReader* reader) {
            return false;
        }
  
@@ -278,3 +308,51 @@ diff --git a/media/formats/mp4/mp4_stream_parser.cc b/media/formats/mp4/mp4_stre
        audio_config.Initialize(codec, sample_format, channel_layout_config,
                                sample_per_second, extra_data, scheme,
                                seek_preroll, codec_delay_in_frames);
+diff --git a/third_party/blink/renderer/platform/audio/audio_bus.cc b/third_party/blink/renderer/platform/audio/audio_bus.cc
+index 8480e47780..bffb9050c6 100644
+--- a/third_party/blink/renderer/platform/audio/audio_bus.cc
++++ b/third_party/blink/renderer/platform/audio/audio_bus.cc
+@@ -518,6 +518,43 @@ void AudioBus::SumFromByDownMixing(const AudioBus& source_bus) {
+     Vsma(source_c, scale_sqrt_half, destination_r);
+     Channel(2)->SumFrom(source_bus.Channel(4));
+     Channel(3)->SumFrom(source_bus.Channel(5));
++  } else if ((number_of_source_channels == 8 ||
++              number_of_source_channels == 12) &&
++             (number_of_destination_channels == 1 ||
++              number_of_destination_channels == 2 ||
++              number_of_destination_channels == 6)) {
++    // Spatiand: 7.1, and the 7.1.4 a film's Dolby Atmos or DTS:X is heard in (media's
++    // FindObjectsDecoder), which the specification names no mix of: as its 5.1 is mixed, the pairs
++    // behind and overhead with the sides. Discretely only the front pair was left, without a word
++    // of the dialogue, on any page that passes its film through Web Audio.
++    // L, R, C, LFE, back pair, side pair, front pair overhead, back pair overhead.
++    const float half = sqrtf(0.5);
++    for (unsigned i = 0; i < number_of_source_channels; ++i) {
++      base::span<const float> source =
++          source_bus.Channel(i)->Span().first(length());
++      const bool surround = i >= 4;
++      if (number_of_destination_channels == 6) {
++        // Into 5.1, whose surround pair is the fifth and sixth.
++        const unsigned to = surround ? 4 + i % 2 : i;
++        Vsma(source, surround ? half : 1.0f, Channel(to)->MutableSpan());
++        continue;
++      }
++      if (i == 3) {
++        continue;  // The low frequencies are left out of these, as 5.1's are.
++      }
++      if (number_of_destination_channels == 1) {
++        Vsma(source, i == 2 ? 1.0f : surround ? 0.5f : half,
++             Channel(0)->MutableSpan());
++        continue;
++      }
++      const float gain = i < 2 ? 1.0f : half;
++      if (i == 2 || i % 2 == 0) {
++        Vsma(source, gain, Channel(0)->MutableSpan());
++      }
++      if (i == 2 || i % 2 == 1) {
++        Vsma(source, gain, Channel(1)->MutableSpan());
++      }
++    }
+   } else {
+     // All other cases, fall back to the discrete sum. This will perform
+     // channel-wise sum until the destination channels run out.

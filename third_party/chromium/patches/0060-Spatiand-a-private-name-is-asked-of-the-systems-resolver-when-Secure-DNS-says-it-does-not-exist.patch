@@ -34,19 +34,455 @@ Tried in a browser on Chromium 160 (2026-12-18, deepmagpie, a scratch profile wi
 then of the system's resolver, and found; zzqx-nothere-single the same, and not found
 (ERR_NAME_NOT_RESOLVED); example.com and a typo of a public name were asked of DoH alone (the typo
 not found, no system task); deepmagpie.local went to the system's resolver as upstream sends .local.
----
- net/dns/dns_client.cc                     |  4 +
- net/dns/dns_client.h                      |  5 ++
- net/dns/dns_test_util.cc                  |  4 +
- net/dns/dns_test_util.h                   |  1 +
- net/dns/dns_util.cc                       | 47 ++++++++++++
- net/dns/dns_util.h                        | 13 ++++
- net/dns/dns_util_unittest.cc              | 39 ++++++++++
- net/dns/host_resolver_manager.cc          | 23 ++++++
- net/dns/host_resolver_manager_job.cc      | 25 ++++++-
- net/dns/host_resolver_manager_unittest.cc | 91 ++++++++++++++++++++++-
- 10 files changed, 244 insertions(+), 8 deletions(-)
 
+Only for a name that is the user's own choice, and only for its own site's pages (the owner,
+2027-01-01): a page could have the local network's resolver asked, in the clear, for any
+private-looking name of its choosing. A navigation the browser began from the address bar
+(PAGE_TRANSITION_FROM_ADDRESS_BAR, the outermost main frame), or from a stored choice of the user's --
+a bookmark, the home page, a start page, an address given from outside the browser (the command line, a
+second start, --app=), a restored tab whose own entry was reached by one of these or by typing -- tells
+the profile's network context the name it starts with; what a redirect leads to is a page's name. The
+names are kept in memory with the resolver's context, and the system's resolver is asked only for one of
+them, and only for the pages of its own site. It is judged as DoH's answer comes, so that a lookup begun
+while the name was being typed counts, and a typed name's earlier "does not exist" is dropped from the
+cache. NavigateParams and LoadURLParams say a stored choice (is_users_own_url), unless the navigation has
+an initiator, comes from the renderer or from sync; the entry keeps the name
+(NavigationEntry::GetChosenHostname()), written with the session, and it counts only while it is the host
+of the entry's own URL. A tab pinned at the last exit and an address of a custom scheme's launch are left
+out. Test: HostResolverManagerDnsTest.SecureDnsMode_Secure_PrivateNameOfAPageNotToSystem.
+---
+ .../bookmark_manager_private_api.cc           |   2 +
+ chrome/browser/extensions/open_tab_helper.cc  |   2 +
+ chrome/browser/sessions/session_restore.cc    |   1 +
+ .../ui/extensions/application_launch.cc       |   4 +
+ .../ui/navigator/browser_navigator_params.h   |   5 +
+ .../browser_navigator_params_utils.cc         |  11 ++
+ .../startup/startup_browser_creator_impl.cc   |   2 +
+ chrome/browser/ui/startup/startup_tab.h       |   7 +
+ .../content_serialized_navigation_builder.cc  |  20 +++
+ .../navigation_controller_impl.cc             |   8 +
+ .../renderer_host/navigation_entry_impl.cc    |   9 ++
+ .../renderer_host/navigation_entry_impl.h     |   5 +
+ .../renderer_host/navigation_request.cc       |  18 +++
+ .../renderer_host/navigation_request.h        |   6 +
+ .../public/browser/navigation_controller.h    |   7 +
+ content/public/browser/navigation_entry.h     |   9 ++
+ net/dns/context_host_resolver.cc              |   5 +
+ net/dns/context_host_resolver.h               |   2 +
+ net/dns/dns_client.cc                         |   4 +
+ net/dns/dns_client.h                          |   5 +
+ net/dns/dns_test_util.cc                      |   4 +
+ net/dns/dns_test_util.h                       |   1 +
+ net/dns/dns_util.cc                           |  47 ++++++
+ net/dns/dns_util.h                            |  13 ++
+ net/dns/dns_util_unittest.cc                  |  39 +++++
+ net/dns/host_resolver.cc                      |   2 +
+ net/dns/host_resolver.h                       |   6 +
+ net/dns/host_resolver_manager.cc              |  41 +++++
+ net/dns/host_resolver_manager.h               |   8 +
+ net/dns/host_resolver_manager_job.cc          |  47 +++++-
+ net/dns/host_resolver_manager_job.h           |   4 +
+ net/dns/host_resolver_manager_unittest.cc     | 140 +++++++++++++++++-
+ net/dns/mapped_host_resolver.cc               |   4 +
+ net/dns/mapped_host_resolver.h                |   1 +
+ net/dns/resolve_context.h                     |  14 ++
+ services/network/network_context.cc           |   4 +
+ services/network/network_context.h            |   1 +
+ .../public/mojom/network_context.mojom        |   4 +
+ services/network/test/test_network_context.h  |   1 +
+ 39 files changed, 505 insertions(+), 8 deletions(-)
+
+diff --git a/chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc b/chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc
+index 257dff6ac2..bb3c3e5ac5 100644
+--- a/chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc
++++ b/chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc
+@@ -944,6 +944,8 @@ BookmarkManagerPrivateOpenInNewWindowFunction::RunOnReady() {
+   for (auto& url_and_id : url_and_ids) {
+     NavigateParams navigate_params(window_profile, url_and_id.url,
+                                    ui::PAGE_TRANSITION_LINK);
++    // Spatiand: a bookmark, opened from the browser's own bookmarks page.
++    navigate_params.is_users_own_url = true;
+     navigate_params.window_action = NavigateParams::WindowAction::kShowWindow;
+     navigate_params.disposition =
+         first_tab ? ui::mojom::WindowOpenDisposition::kNewWindow
+diff --git a/chrome/browser/extensions/open_tab_helper.cc b/chrome/browser/extensions/open_tab_helper.cc
+index 2a234bfa1c..251ca5393a 100644
+--- a/chrome/browser/extensions/open_tab_helper.cc
++++ b/chrome/browser/extensions/open_tab_helper.cc
+@@ -254,6 +254,8 @@ base::expected<content::WebContents*, std::string> OpenTabHelper::OpenTab(
+ 
+   MaybeSetPdfNavigateParams(function, navigate_params);
+   MaybeSetInitiatorOrigin(function, navigate_params);
++  // Spatiand: only the browser's own bookmarks pages give a bookmark's id.
++  navigate_params.is_users_own_url = params.bookmark_id.has_value();
+ 
+   base::WeakPtr<content::NavigationHandle> handle = Navigate(&navigate_params);
+   if (handle && params.bookmark_id) {
+diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
+index 4ff2735401..eb3d0c58ec 100644
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -1472,6 +1472,7 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+         add_types |= AddTabTypes::ADD_ACTIVE;
+       }
+       NavigateParams params(browser, url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
++      params.is_users_own_url = startup_tab.IsUsersOwnUrl();
+       params.disposition =
+           is_first_tab ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+                        : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+diff --git a/chrome/browser/ui/extensions/application_launch.cc b/chrome/browser/ui/extensions/application_launch.cc
+index 091b6cbd66..5925a812e3 100644
+--- a/chrome/browser/ui/extensions/application_launch.cc
++++ b/chrome/browser/ui/extensions/application_launch.cc
+@@ -548,6 +548,10 @@ WebContents* NavigateApplicationWindow(
+                  : ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+ 
+   NavigateParams nav_params(browser, url, transition);
++  // Spatiand: without an extension the address is the command line's (--app=).
++  nav_params.is_users_own_url =
++      !extension &&
++      params.launch_source == apps::LaunchSource::kFromCommandLine;
+   nav_params.disposition = disposition;
+   webapps::NavigationData web_app_navigation_data;
+   nav_params.web_app_navigation_data.emplace();
+diff --git a/chrome/browser/ui/navigator/browser_navigator_params.h b/chrome/browser/ui/navigator/browser_navigator_params.h
+index 20b5ccf67c..c96ebc9cfc 100644
+--- a/chrome/browser/ui/navigator/browser_navigator_params.h
++++ b/chrome/browser/ui/navigator/browser_navigator_params.h
+@@ -344,6 +344,11 @@ struct NavigateParams {
+   // Whether or not the related navigation was started in the context menu.
+   bool started_from_context_menu = false;
+ 
++  // Spatiand: `url` is a start page, or was given from outside the browser (see
++  // LoadURLParams::is_users_own_url). A bookmark and the home page are known by
++  // `transition`.
++  bool is_users_own_url = false;
++
+   // SiteInstance of the frame that initiated the navigation or null if we
+   // don't know it. This should be assigned from the OpenURLParams of the
+   // WebContentsDelegate::OpenURLFromTab implementation and is used to determine
+diff --git a/chrome/browser/ui/navigator/browser_navigator_params_utils.cc b/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
+index 32528693df..a736f743d6 100644
+--- a/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
++++ b/chrome/browser/ui/navigator/browser_navigator_params_utils.cc
+@@ -25,6 +25,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
++#include "ui/base/page_transition_types.h"
+ 
+ #if BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)
+ #include "components/captive_portal/content/captive_portal_tab_helper.h"
+@@ -57,6 +58,16 @@ content::NavigationController::LoadURLParams LoadURLParamsFromNavigateParams(
+   load_url_params.is_renderer_initiated = params->is_renderer_initiated;
+   load_url_params.started_from_context_menu = params->started_from_context_menu;
+   load_url_params.has_user_gesture = params->user_gesture;
++  // Spatiand: a bookmark, or the home page. A page's link can carry the same
++  // transition (on the new tab page, or as a link an installed app captures)
++  // and so can another machine's tab group: not the user's choice.
++  load_url_params.is_users_own_url =
++      params->is_users_own_url ||
++      (!params->is_renderer_initiated && !params->initiator_origin &&
++       !params->navigation_initiated_from_sync &&
++       (ui::PageTransitionCoreTypeIs(params->transition,
++                                     ui::PAGE_TRANSITION_AUTO_BOOKMARK) ||
++        (params->transition & ui::PAGE_TRANSITION_HOME_PAGE)));
+   load_url_params.blob_url_loader_factory = params->blob_url_loader_factory;
+   load_url_params.input_start = params->input_start;
+   load_url_params.was_activated = params->was_activated;
+diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+index 2c147a94ce..678def6e45 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -429,6 +429,7 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+         (is_active_tab_overwrite == TabOverWrite::kYes)) {
+       NavigateParams params(browser, tab.url,
+                             ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
++      params.is_users_own_url = tab.IsUsersOwnUrl();
+       params.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
+       params.tabstrip_add_types = ADD_NONE;
+       first_tab = false;
+@@ -443,6 +444,7 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+     }
+ 
+     NavigateParams params(browser, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
++    params.is_users_own_url = tab.IsUsersOwnUrl();
+     if (tab.is_untrusted_launch) {
+       // Force an opaque initiator origin for custom scheme launches triggered
+       // externally (e.g., from another browser). This prevents downstream
+diff --git a/chrome/browser/ui/startup/startup_tab.h b/chrome/browser/ui/startup/startup_tab.h
+index 78978614b1..aa306be7d4 100644
+--- a/chrome/browser/ui/startup/startup_tab.h
++++ b/chrome/browser/ui/startup/startup_tab.h
+@@ -23,6 +23,13 @@ struct StartupTab {
+   StartupTab(GURL url, bool is_untrusted_launch);
+   ~StartupTab();
+ 
++  // Spatiand: whether `url` is a start page or was given from outside the
++  // browser (see NavigateParams::is_users_own_url). Not a pinned tab's: nothing
++  // is known of how it was reached.
++  bool IsUsersOwnUrl() const {
++    return type != Type::kPinned && !is_untrusted_launch;
++  }
++
+   // The url to load.
+   GURL url;
+ 
+diff --git a/components/sessions/content/content_serialized_navigation_builder.cc b/components/sessions/content/content_serialized_navigation_builder.cc
+index be94ba6c70..d8728b36a5 100644
+--- a/components/sessions/content/content_serialized_navigation_builder.cc
++++ b/components/sessions/content/content_serialized_navigation_builder.cc
+@@ -24,6 +24,15 @@
+ 
+ namespace sessions {
+ 
++namespace {
++
++// Spatiand: where content::NavigationEntry::GetChosenHostname() is kept in
++// SerializedNavigationEntry::extended_info_map(). A file with it is read by a
++// version that does not know it, and one without it by this.
++constexpr char kChosenHostnameKey[] = "spatiand_chosen_hostname";
++
++}  // namespace
++
+ // static
+ SerializedNavigationEntry
+ ContentSerializedNavigationBuilder::FromNavigationEntry(
+@@ -55,6 +64,13 @@ ContentSerializedNavigationBuilder::FromNavigationEntry(
+   navigation.parent_task_id_ = NavigationTaskId::Get(entry)->parent_id();
+   navigation.root_task_id_ = NavigationTaskId::Get(entry)->root_id();
+ 
++  // Spatiand: only for the entry's own name, not for one it was led away from.
++  if (!entry->GetChosenHostname().empty() &&
++      entry->GetChosenHostname() == entry->GetURL().host()) {
++    navigation.extended_info_map_[kChosenHostnameKey] =
++        entry->GetChosenHostname();
++  }
++
+   for (const auto& handler_entry :
+        ContentSerializedNavigationDriver::GetInstance()
+            ->GetAllExtendedInfoHandlers()) {
+@@ -218,6 +234,10 @@ ContentSerializedNavigationBuilder::ToNavigationEntry(
+       extended_info_handlers = ContentSerializedNavigationDriver::GetInstance()
+                                    ->GetAllExtendedInfoHandlers();
+   for (const auto& [key, extended_info] : navigation->extended_info_map_) {
++    if (key == kChosenHostnameKey) {
++      entry->SetChosenHostname(extended_info);
++      continue;
++    }
+     auto it = extended_info_handlers.find(key);
+     if (it == extended_info_handlers.end()) {
+       continue;
+diff --git a/content/browser/renderer_host/navigation_controller_impl.cc b/content/browser/renderer_host/navigation_controller_impl.cc
+index 9691b8f23f..1f3ff5def0 100644
+--- a/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -2571,6 +2571,10 @@ FrameNavigationEntry* NavigationControllerImpl::UpdateNavigationEntryDetails(
+         NavigationEntryImpl::InitialNavigationEntryState::kNonInitial);
+   }
+ 
++  if (request && !request->chosen_hostname().empty()) {
++    entry->SetChosenHostname(request->chosen_hostname());
++  }
++
+   if (is_new_entry) {
+     // Some properties of the NavigationEntry are only set when the entry is
+     // new (we aren't reusing it).
+@@ -4825,6 +4829,10 @@ NavigationControllerImpl::CreateNavigationEntryFromLoadParams(
+   // started_from_context_menu. Move started_from_context_menu to
+   // NavigationUIData.
+   entry->set_started_from_context_menu(params.started_from_context_menu);
++  if (params.is_users_own_url && !params.is_renderer_initiated &&
++      node->IsOutermostMainFrame()) {
++    entry->SetChosenHostname(std::string(params.url.host()));
++  }
+   entry->SetRemoveExtraHeadersOnCrossOriginRedirect(
+       params.remove_extra_headers_on_cross_origin_redirect);
+ 
+diff --git a/content/browser/renderer_host/navigation_entry_impl.cc b/content/browser/renderer_host/navigation_entry_impl.cc
+index 0c663fc9b3..c4f10bb0a3 100644
+--- a/content/browser/renderer_host/navigation_entry_impl.cc
++++ b/content/browser/renderer_host/navigation_entry_impl.cc
+@@ -856,6 +856,14 @@ void NavigationEntryImpl::SetRemoveExtraHeadersOnCrossOriginRedirect(
+   remove_extra_headers_on_cross_origin_redirect_ = value;
+ }
+ 
++const std::string& NavigationEntryImpl::GetChosenHostname() const {
++  return chosen_hostname_;
++}
++
++void NavigationEntryImpl::SetChosenHostname(const std::string& hostname) {
++  chosen_hostname_ = hostname;
++}
++
+ int64_t NavigationEntryImpl::GetMainFrameDocumentSequenceNumber() const {
+   return frame_tree_->frame_entry->document_sequence_number();
+ }
+@@ -954,6 +962,7 @@ NavigationEntryImpl::CloneAndReplaceInternal(
+   copy->initial_navigation_entry_state_ = initial_navigation_entry_state_;
+   copy->remove_extra_headers_on_cross_origin_redirect_ =
+       remove_extra_headers_on_cross_origin_redirect_;
++  copy->chosen_hostname_ = chosen_hostname_;
+ 
+   if (navigation_transition_data().cache_hit_or_miss_reason() ==
+       NavigationTransitionData::CacheHitOrMissReason::kCacheHit) {
+diff --git a/content/browser/renderer_host/navigation_entry_impl.h b/content/browser/renderer_host/navigation_entry_impl.h
+index c17765a486..c79fe662b4 100644
+--- a/content/browser/renderer_host/navigation_entry_impl.h
++++ b/content/browser/renderer_host/navigation_entry_impl.h
+@@ -184,6 +184,8 @@ class CONTENT_EXPORT NavigationEntryImpl : public NavigationEntry {
+   void AddExtraHeaders(const std::string& extra_headers) override;
+   bool GetRemoveExtraHeadersOnCrossOriginRedirect() const override;
+   void SetRemoveExtraHeadersOnCrossOriginRedirect(bool value) override;
++  const std::string& GetChosenHostname() const override;
++  void SetChosenHostname(const std::string& hostname) override;
+   int64_t GetMainFrameDocumentSequenceNumber() const override;
+ 
+   // Creates a copy of this NavigationEntryImpl that can be modified
+@@ -617,6 +619,9 @@ class CONTENT_EXPORT NavigationEntryImpl : public NavigationEntry {
+   // redirect.
+   bool remove_extra_headers_on_cross_origin_redirect_ = false;
+ 
++  // Spatiand: see GetChosenHostname().
++  std::string chosen_hostname_;
++
+   // Used for specifying base URL for pages loaded via data URLs. Only used and
+   // persisted by Android WebView.
+   GURL base_url_for_data_url_;
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+index 81024b72d1..ff8c37ddaa 100644
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -1754,6 +1754,7 @@ NavigationRequest::NavigationRequest(
+       navigation_ui_data_(std::move(navigation_ui_data)),
+       blob_url_loader_factory_(std::move(blob_url_loader_factory)),
+       restore_type_(entry ? entry->restore_type() : RestoreType::kNotRestored),
++      chosen_hostname_(entry ? entry->GetChosenHostname() : std::string()),
+       // Some navigations, such as renderer-initiated subframe navigations,
+       // won't have a NavigationEntryImpl. Set |reload_type_| if applicable
+       // for them.
+@@ -6657,6 +6658,23 @@ void NavigationRequest::OnStartChecksComplete(
+   bool is_visible = GetWebContents() &&
+                     GetWebContents()->GetVisibility() == Visibility::VISIBLE;
+ 
++  // Spatiand: with Secure DNS the system's resolver is asked only for a name
++  // the user typed (or chose) in the address bar, or that the navigation's
++  // entry says is the user's own choice: a bookmark, the home page, a start
++  // page, an address from outside, or a restored entry that was one of these or
++  // typed. This is run once for a navigation, with the address it began with: a
++  // name a redirect leads to is not typed.
++  const std::string hostname(common_params_->url.host());
++  if (browser_initiated() && IsInOutermostMainFrame() &&
++      common_params_->url.SchemeIsHTTPOrHTTPS() &&
++      ((common_params_->transition & ui::PAGE_TRANSITION_FROM_ADDRESS_BAR) ||
++       chosen_hostname_ == hostname)) {
++    chosen_hostname_ = hostname;
++    partition->GetNetworkContext()->NoteTypedHostname(hostname);
++  } else {
++    chosen_hostname_.clear();
++  }
++
+   loader_ = NavigationURLLoader::Create(
+       browser_context, partition,
+       std::make_unique<NavigationRequestInfo>(
+diff --git a/content/browser/renderer_host/navigation_request.h b/content/browser/renderer_host/navigation_request.h
+index 9136fe116a..2c33c0f858 100644
+--- a/content/browser/renderer_host/navigation_request.h
++++ b/content/browser/renderer_host/navigation_request.h
+@@ -505,6 +505,7 @@ class CONTENT_EXPORT NavigationRequest
+   const std::string& GetSearchableFormEncoding() override;
+   ReloadType GetReloadType() const override;
+   RestoreType GetRestoreType() const override;
++  const std::string& chosen_hostname() const { return chosen_hostname_; }
+   const GURL& GetBaseURLForDataURL() override;
+   const GlobalRequestID& GetGlobalRequestID() override;
+   bool IsDownload() override;
+@@ -3018,6 +3019,11 @@ class CONTENT_EXPORT NavigationRequest
+   scoped_refptr<SiteInstanceImpl> source_site_instance_;
+   scoped_refptr<SiteInstanceImpl> dest_site_instance_;
+   const RestoreType restore_type_;
++  // Spatiand: the name the user chose, see
++  // NavigationEntry::GetChosenHostname(). The entry's at first; once the
++  // navigation has started, empty unless it is the name the navigation started
++  // with.
++  std::string chosen_hostname_;
+   const ReloadType reload_type_;
+   const int nav_entry_id_;
+   std::optional<BindingsPolicySet> bindings_;
+diff --git a/content/public/browser/navigation_controller.h b/content/public/browser/navigation_controller.h
+index bc43b53084..24b5d92d70 100644
+--- a/content/public/browser/navigation_controller.h
++++ b/content/public/browser/navigation_controller.h
+@@ -349,6 +349,13 @@ class NavigationController {
+     // Indicates whether or not this navigation was initiated via context menu.
+     bool started_from_context_menu = false;
+ 
++    // Spatiand: `url` is a stored choice of the user's own (a bookmark, the
++    // home page, a start page) or was given from outside the browser: with
++    // Secure DNS its name counts as typed (see
++    // NavigationEntry::GetChosenHostname()). Never set for what a page, its
++    // links or an extension asks for.
++    bool is_users_own_url = false;
++
+     // Optional URLLoaderFactory to facilitate navigation to a blob URL.
+     scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory;
+ 
+diff --git a/content/public/browser/navigation_entry.h b/content/public/browser/navigation_entry.h
+index 2b1ea038d9..d89c734914 100644
+--- a/content/public/browser/navigation_entry.h
++++ b/content/public/browser/navigation_entry.h
+@@ -262,6 +262,15 @@ class NavigationEntry : public base::SupportsUserData {
+   // cross-origin redirect is followed.
+   virtual void SetRemoveExtraHeadersOnCrossOriginRedirect(bool value) = 0;
+ 
++  // Spatiand: the name the user chose to go to with this entry: typed in the
++  // address bar, or a stored choice of the user's own (see
++  // LoadURLParams::is_users_own_url). Empty if a page led here. Kept with the
++  // session, so that a restored tab is the user's choice if it was before. It
++  // says something of this entry only while it is the host of the entry's URL:
++  // a redirect, or a page that replaces the entry, may have led elsewhere.
++  virtual const std::string& GetChosenHostname() const = 0;
++  virtual void SetChosenHostname(const std::string& hostname) = 0;
++
+   // Returns a unique value identifying the main document for this navigation.
+   // This persists across same-document navigations and stays the same after
+   // a history navigation to an already visited document.
+diff --git a/net/dns/context_host_resolver.cc b/net/dns/context_host_resolver.cc
+index ad6357bfc6..bc6bee9f0a 100644
+--- a/net/dns/context_host_resolver.cc
++++ b/net/dns/context_host_resolver.cc
+@@ -161,6 +161,11 @@ HostCache* ContextHostResolver::GetHostCache() {
+   return resolve_context_->host_cache();
+ }
+ 
++void ContextHostResolver::NoteTypedHostname(std::string_view hostname) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  manager_->NoteTypedHostname(hostname, resolve_context_.get());
++}
++
+ base::DictValue ContextHostResolver::GetDnsConfigAsValue() const {
+   return manager_->GetDnsConfigAsValue();
+ }
+diff --git a/net/dns/context_host_resolver.h b/net/dns/context_host_resolver.h
+index 7cf8e7907b..844d5ea113 100644
+--- a/net/dns/context_host_resolver.h
++++ b/net/dns/context_host_resolver.h
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -76,6 +77,7 @@ class NET_EXPORT ContextHostResolver : public HostResolver {
+       const HostPortPair& host,
+       DnsQueryType query_type) override;
+   HostCache* GetHostCache() override;
++  void NoteTypedHostname(std::string_view hostname) override;
+   base::DictValue GetDnsConfigAsValue() const override;
+   void SetRequestContext(URLRequestContext* request_context) override;
+   bool IsHappyEyeballsV3Enabled() const override;
 diff --git a/net/dns/dns_client.cc b/net/dns/dns_client.cc
 index fe9caacb80..83332c5cb9 100644
 --- a/net/dns/dns_client.cc
@@ -263,11 +699,73 @@ index b1e5a73c15..e7d6699b71 100644
 +}
 +
  }  // namespace net
+diff --git a/net/dns/host_resolver.cc b/net/dns/host_resolver.cc
+index 36258a5a58..346b5daadc 100644
+--- a/net/dns/host_resolver.cc
++++ b/net/dns/host_resolver.cc
+@@ -389,6 +389,8 @@ HostCache* HostResolver::GetHostCache() {
+   return nullptr;
+ }
+ 
++void HostResolver::NoteTypedHostname(std::string_view hostname) {}
++
+ base::DictValue HostResolver::GetDnsConfigAsValue() const {
+   return base::DictValue();
+ }
+diff --git a/net/dns/host_resolver.h b/net/dns/host_resolver.h
+index a8fe9051e2..e59df0f1ef 100644
+--- a/net/dns/host_resolver.h
++++ b/net/dns/host_resolver.h
+@@ -570,6 +570,12 @@ class NET_EXPORT HostResolver {
+   // Used primarily to clear the cache and for getting debug information.
+   virtual HostCache* GetHostCache();
+ 
++  // Spatiand: `hostname` was typed in the address bar. In secure DNS mode only
++  // such a name, when it looks private and DoH says it does not exist, is asked
++  // of the system resolver, and only for the pages of its own site. Kept in
++  // memory as long as the resolver's context. By default does nothing.
++  virtual void NoteTypedHostname(std::string_view hostname);
++
+   // Returns the current DNS configuration |this| is using, as a Value.
+   virtual base::DictValue GetDnsConfigAsValue() const;
+ 
 diff --git a/net/dns/host_resolver_manager.cc b/net/dns/host_resolver_manager.cc
-index 18090349f2..f221b3d881 100644
+index 18090349f2..79ce3852d3 100644
 --- a/net/dns/host_resolver_manager.cc
 +++ b/net/dns/host_resolver_manager.cc
-@@ -1543,6 +1543,29 @@ void HostResolverManager::CreateTaskSequence(
+@@ -1473,6 +1473,31 @@ void HostResolverManager::PushDnsTasks(const DnsClient& dns_client,
+   }
+ }
+ 
++void HostResolverManager::NoteTypedHostname(std::string_view hostname,
++                                            ResolveContext* resolve_context) {
++  // What is in the cache of a name typed for the first time may be DoH's word,
++  // got for a page or as the name was being typed, that it does not exist. (A
++  // lookup still running asks Job::OnDnsTaskFailure() as it ends.)
++  if (resolve_context->AddTypedHostname(hostname) && dns_client_ &&
++      resolve_context->host_cache() && LooksPrivate(hostname)) {
++    resolve_context->host_cache()->ClearForHosts(base::BindRepeating(
++        [](const std::string& typed, const std::string& cached) {
++          return typed == cached;
++        },
++        std::string(hostname)));
++  }
++}
++
++bool HostResolverManager::LooksPrivate(std::string_view hostname) const {
++  std::vector<std::string> search_domains =
++      dns_client_->GetSystemSearchDomains();
++  const std::vector<std::string>& effective_search =
++      dns_client_->GetEffectiveConfig().search;
++  search_domains.insert(search_domains.end(), effective_search.begin(),
++                        effective_search.end());
++  return IsLikelyPrivateHostname(hostname, search_domains);
++}
++
+ void HostResolverManager::CreateTaskSequence(
+     const JobKey& job_key,
+     ResolveHostParameters::CacheUsage cache_usage,
+@@ -1543,6 +1568,22 @@ void HostResolverManager::CreateTaskSequence(
                allow_fallback_to_systemtask_, system_task_allowed,
                job_key.secure_dns_mode, insecure_dns_mode, allow_cache,
                prioritize_local_lookups, &*job_key.resolve_context, out_tasks);
@@ -275,33 +773,69 @@ index 18090349f2..f221b3d881 100644
 +          // under a search domain of the system's DNS config, or under a
 +          // reserved private ending) goes on to the system resolver -- a
 +          // tailnet's, a VPN's, a router's -- when DoH answers that it does
-+          // not exist (Job::OnDnsTaskFailure() drops this task on any other
-+          // failure). A public name, or a typo of one, never does.
++          // not exist, if the name was typed in the address bar
++          // (Job::OnDnsTaskFailure() drops this task for a name a page alone
++          // asks for, and on any other failure). A public name, or a typo of
++          // one, never does.
 +          if (job_key.secure_dns_mode == SecureDnsMode::kSecure &&
 +              allow_fallback_to_systemtask_ && has_address_type &&
 +              ech_mode != EchMode::kStrict &&
 +              std::ranges::contains(*out_tasks, TaskType::SECURE_DNS) &&
-+              !std::ranges::contains(*out_tasks, TaskType::SYSTEM)) {
-+            std::vector<std::string> search_domains =
-+                dns_client_->GetSystemSearchDomains();
-+            const std::vector<std::string>& effective_search =
-+                dns_client_->GetEffectiveConfig().search;
-+            search_domains.insert(search_domains.end(),
-+                                  effective_search.begin(),
-+                                  effective_search.end());
-+            if (IsLikelyPrivateHostname(job_key.host.GetHostname(),
-+                                        search_domains)) {
-+              out_tasks->push_back(TaskType::SYSTEM);
-+            }
++              !std::ranges::contains(*out_tasks, TaskType::SYSTEM) &&
++              LooksPrivate(job_key.host.GetHostname())) {
++            out_tasks->push_back(TaskType::SYSTEM);
 +          }
          } else if (system_task_allowed) {
            out_tasks->push_back(TaskType::SYSTEM);
          }
+diff --git a/net/dns/host_resolver_manager.h b/net/dns/host_resolver_manager.h
+index e50d39f23f..a02cb6032e 100644
+--- a/net/dns/host_resolver_manager.h
++++ b/net/dns/host_resolver_manager.h
+@@ -219,6 +219,10 @@ class NET_EXPORT HostResolverManager
+   void RegisterResolveContext(ResolveContext* context);
+   void DeregisterResolveContext(const ResolveContext* context);
+ 
++  // Spatiand: see HostResolver::NoteTypedHostname().
++  void NoteTypedHostname(std::string_view hostname,
++                         ResolveContext* resolve_context);
++
+   void set_host_resolver_system_params_for_test(
+       const HostResolverSystemTask::Params& host_resolver_system_params) {
+     host_resolver_system_params_ = host_resolver_system_params;
+@@ -472,6 +476,10 @@ class NET_EXPORT HostResolverManager
+                            ResolveContext* resolve_context,
+                            std::deque<TaskType>* out_tasks);
+ 
++  // Spatiand: IsLikelyPrivateHostname() with the search domains of the system's
++  // DNS config and of the effective one. Needs `dns_client_`.
++  bool LooksPrivate(std::string_view hostname) const;
++
+   // Initialized the sequence of tasks to run to resolve a request. The sequence
+   // may be adjusted later and not all tasks need to be run.
+   //
 diff --git a/net/dns/host_resolver_manager_job.cc b/net/dns/host_resolver_manager_job.cc
-index 0ca0098681..c04816d74d 100644
+index 0ca0098681..886c66e72d 100644
 --- a/net/dns/host_resolver_manager_job.cc
 +++ b/net/dns/host_resolver_manager_job.cc
-@@ -944,8 +944,11 @@ void HostResolverManager::Job::OnSystemTaskComplete(
+@@ -30,6 +30,8 @@
+ #include "net/base/network_anonymization_key.h"
+ #include "net/base/network_handle.h"
+ #include "net/base/prioritized_dispatcher.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "net/base/schemeful_site.h"
+ #include "net/base/url_util.h"
+ #include "net/dns/dns_client.h"
+ #include "net/dns/dns_task_results_manager.h"
+@@ -47,6 +49,7 @@
+ #include "net/dns/public/dns_query_type.h"
+ #include "net/dns/public/secure_dns_mode.h"
+ #include "net/log/net_log_with_source.h"
++#include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
+ namespace net {
+@@ -944,8 +947,11 @@ void HostResolverManager::Job::OnSystemTaskComplete(
  
    if (dns_task_error_ != OK && net_error == OK) {
      // This HostResolverSystemTask was a fallback resolution after a failed
@@ -315,7 +849,7 @@ index 0ca0098681..c04816d74d 100644
      fallback_to_system_task_after_dns_task_ = true;
    }
  
-@@ -997,14 +1000,19 @@ void HostResolverManager::Job::StartDnsTask(
+@@ -997,14 +1003,19 @@ void HostResolverManager::Job::StartDnsTask(
    DCHECK_EQ(dispatched_ ? 1 : 0, num_occupied_job_slots_);
    DCHECK(!resolver_->ShouldForceSystemResolverDueToTestOverride());
  
@@ -337,24 +871,65 @@ index 0ca0098681..c04816d74d 100644
    dns_task_executed_ = true;
    dns_task_received_results_ = false;
    if (secure) {
-@@ -1090,6 +1098,15 @@ void HostResolverManager::Job::OnDnsTaskFailure(
+@@ -1038,6 +1049,21 @@ void HostResolverManager::Job::StartNextDnsTransaction() {
+   dns_task_->StartNextTransaction();
+ }
+ 
++bool HostResolverManager::Job::IsForTypedHostname() const {
++  const std::string hostname = key_.host.GetHostname();
++  if (!key_.resolve_context ||
++      !key_.resolve_context->IsTypedHostname(hostname)) {
++    return false;
++  }
++  // The name's own pages may ask for it again. Another site's may not, though
++  // it was typed. (No site: partitioning is off, or it is not for a page.)
++  const std::optional<SchemefulSite>& site =
++      key_.network_anonymization_key.GetTopFrameSite();
++  return !site || registry_controlled_domains::SameDomainOrHost(
++                      site->GetURL(), GURL(base::StrCat({"http://", hostname})),
++                      registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
++}
++
+ void HostResolverManager::Job::OnDnsTaskFailure(
+     const base::WeakPtr<HostResolverDnsTask>& dns_task,
+     base::TimeDelta duration,
+@@ -1090,6 +1116,19 @@ void HostResolverManager::Job::OnDnsTaskFailure(
      tasks_.clear();
    }
  
 +  // Spatiand: in secure mode, the system resolver follows DoH for a
 +  // private-looking name only when DoH answered that the name does not exist,
-+  // or had no name to ask (a single-label name with no search domains).
++  // or had no name to ask (a single-label name with no search domains), and
++  // only for a name typed in the address bar: no page can have the local
++  // network's resolver asked for a name of its choosing. Judged here and not as
++  // the tasks were laid out, as the name may have been typed since.
 +  if (key_.secure_dns_mode == SecureDnsMode::kSecure &&
-+      failure_results.error() != ERR_NAME_NOT_RESOLVED &&
-+      failure_results.error() != ERR_DNS_SEARCH_EMPTY) {
++      ((failure_results.error() != ERR_NAME_NOT_RESOLVED &&
++        failure_results.error() != ERR_DNS_SEARCH_EMPTY) ||
++       !IsForTypedHostname())) {
 +    std::erase(tasks_, TaskType::SYSTEM);
 +  }
 +
    RunNextTask();
  }
  
+diff --git a/net/dns/host_resolver_manager_job.h b/net/dns/host_resolver_manager_job.h
+index 8b5f539c90..287b4e4c73 100644
+--- a/net/dns/host_resolver_manager_job.h
++++ b/net/dns/host_resolver_manager_job.h
+@@ -366,6 +366,10 @@ class HostResolverManager::Job : public PrioritizedDispatcher::Job,
+ 
+   void StartDnsTask(DnsTransactionFactory::AttemptMode attempt_mode);
+   void StartNextDnsTransaction();
++  // Spatiand: whether the name was typed in the address bar, and is asked for by
++  // its own site (see HostResolver::NoteTypedHostname()).
++  bool IsForTypedHostname() const;
++
+   // Called if DnsTask fails. It is posted from StartDnsTask, so Job may be
+   // deleted before this callback. In this case dns_task is deleted as well,
+   // so we use it as indicator whether Job is still valid.
 diff --git a/net/dns/host_resolver_manager_unittest.cc b/net/dns/host_resolver_manager_unittest.cc
-index 692738a6a4..71bac18d3b 100644
+index 692738a6a4..7abe081638 100644
 --- a/net/dns/host_resolver_manager_unittest.cc
 +++ b/net/dns/host_resolver_manager_unittest.cc
 @@ -7884,7 +7884,7 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Automatic_DotActive) {
@@ -393,14 +968,14 @@ index 692738a6a4..71bac18d3b 100644
        handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
        resolve_context_.get()));
    proc_->SignalMultiple(1u);
-@@ -8008,6 +8008,89 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_InsecureAsyncDisabled) {
+@@ -8008,6 +8008,138 @@ TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_InsecureAsyncDisabled) {
    EXPECT_TRUE(!!cache_result);
  }
  
 +// Spatiand: in secure mode, a name that looks private -- single-label, under
 +// a search domain of the system's config, under a reserved private ending --
-+// is asked of the system resolver once DoH has answered that it does not
-+// exist.
++// and was typed in the address bar is asked of the system resolver once DoH has
++// answered that it does not exist.
 +TEST_F(HostResolverManagerDnsTest,
 +       SecureDnsMode_Secure_PrivateNameFallsBackToSystem) {
 +  proc_->AddRuleForAllFamilies("littleotter", "192.168.1.100");
@@ -423,6 +998,7 @@ index 692738a6a4..71bac18d3b 100644
 +                {"router.lan", "192.168.1.102"}};
 +  for (const auto& test_case : kCases) {
 +    SCOPED_TRACE(test_case.name);
++    resolver_->NoteTypedHostname(test_case.name, resolve_context_.get());
 +    ResolveHostResponseHelper response(resolver_->CreateRequest(
 +        HostPortPair(test_case.name, 80), NetworkAnonymizationKey(),
 +        handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
@@ -434,8 +1010,54 @@ index 692738a6a4..71bac18d3b 100644
 +  EXPECT_EQ(3u, proc_->GetCaptureList().size());
 +}
 +
++// Spatiand: a private-looking name only a page asks for is not asked of the
++// system resolver. Once typed it is, for its own site's pages, whatever DoH had
++// said of it before; for another site's page it still is not.
++TEST_F(HostResolverManagerDnsTest,
++       SecureDnsMode_Secure_PrivateNameOfAPageNotToSystem) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitWithFeatures(
++      {features::kPartitionConnectionsByNetworkIsolationKey,
++       features::kSplitHostCacheByNetworkAnonymizationKey},
++      {});
++  proc_->AddRuleForAllFamilies("nas", "192.168.1.100");
++  proc_->SignalMultiple(2u);
++
++  ChangeDnsConfig(CreateValidDnsConfig());
++  DnsConfigOverrides overrides;
++  overrides.secure_dns_mode = SecureDnsMode::kSecure;
++  resolver_->SetDnsConfigOverrides(overrides);
++
++  const auto kOwn = NetworkAnonymizationKey::CreateSameSite(
++      SchemefulSite(GURL("http://nas/")));
++  const auto kOther = NetworkAnonymizationKey::CreateSameSite(
++      SchemefulSite(GURL("https://page.test/")));
++  auto resolve = [&](const NetworkAnonymizationKey& key) {
++    ResolveHostResponseHelper response(resolver_->CreateRequest(
++        HostPortPair("nas", 80), key, handles::kInvalidNetworkHandle,
++        NetLogWithSource(), std::nullopt, resolve_context_.get()));
++    return response.result_error();
++  };
++
++  // A page's link, and a page's picture.
++  EXPECT_THAT(resolve(kOwn), IsError(ERR_NAME_NOT_RESOLVED));
++  EXPECT_THAT(resolve(kOther), IsError(ERR_NAME_NOT_RESOLVED));
++  EXPECT_TRUE(proc_->GetCaptureList().empty());
++
++  // Another name typed changes nothing for this one.
++  resolver_->NoteTypedHostname("router", resolve_context_.get());
++  EXPECT_THAT(resolve(kOwn), IsError(ERR_NAME_NOT_RESOLVED));
++  EXPECT_TRUE(proc_->GetCaptureList().empty());
++
++  resolver_->NoteTypedHostname("nas", resolve_context_.get());
++  EXPECT_THAT(resolve(kOther), IsError(ERR_NAME_NOT_RESOLVED));
++  EXPECT_TRUE(proc_->GetCaptureList().empty());
++  EXPECT_THAT(resolve(kOwn), IsOk());
++  EXPECT_FALSE(proc_->GetCaptureList().empty());
++}
++
 +// Spatiand: a public name, or a typo of one, is never asked of the system
-+// resolver in secure mode.
++// resolver in secure mode, though it was typed.
 +TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_PublicNameNotToSystem) {
 +  proc_->AddRuleForAllFamilies("typo-of-a-site.test", "192.168.1.100");
 +  proc_->SignalMultiple(1u);
@@ -447,6 +1069,7 @@ index 692738a6a4..71bac18d3b 100644
 +  overrides.secure_dns_mode = SecureDnsMode::kSecure;
 +  resolver_->SetDnsConfigOverrides(overrides);
 +
++  resolver_->NoteTypedHostname("typo-of-a-site.test", resolve_context_.get());
 +  ResolveHostResponseHelper response(resolver_->CreateRequest(
 +      HostPortPair("typo-of-a-site.test", 80), NetworkAnonymizationKey(),
 +      handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
@@ -472,6 +1095,7 @@ index 692738a6a4..71bac18d3b 100644
 +  proc_->AddRuleForAllFamilies("doh_timeout", "192.168.1.100");
 +  proc_->SignalMultiple(1u);
 +
++  resolver_->NoteTypedHostname("doh_timeout", resolve_context_.get());
 +  ResolveHostResponseHelper response(resolver_->CreateRequest(
 +      HostPortPair("doh_timeout", 80), NetworkAnonymizationKey(),
 +      handles::kInvalidNetworkHandle, NetLogWithSource(), std::nullopt,
@@ -483,3 +1107,124 @@ index 692738a6a4..71bac18d3b 100644
  TEST_F(HostResolverManagerDnsTest, SecureDnsMode_Secure_Local_CacheMiss) {
    ChangeDnsConfig(CreateValidDnsConfig());
    DnsConfigOverrides overrides;
+diff --git a/net/dns/mapped_host_resolver.cc b/net/dns/mapped_host_resolver.cc
+index 7a58ba5bc4..d40553aff1 100644
+--- a/net/dns/mapped_host_resolver.cc
++++ b/net/dns/mapped_host_resolver.cc
+@@ -134,6 +134,10 @@ HostCache* MappedHostResolver::GetHostCache() {
+   return impl_->GetHostCache();
+ }
+ 
++void MappedHostResolver::NoteTypedHostname(std::string_view hostname) {
++  impl_->NoteTypedHostname(hostname);
++}
++
+ base::DictValue MappedHostResolver::GetDnsConfigAsValue() const {
+   return impl_->GetDnsConfigAsValue();
+ }
+diff --git a/net/dns/mapped_host_resolver.h b/net/dns/mapped_host_resolver.h
+index 69cbc35bc5..ee451ed290 100644
+--- a/net/dns/mapped_host_resolver.h
++++ b/net/dns/mapped_host_resolver.h
+@@ -79,6 +79,7 @@ class NET_EXPORT MappedHostResolver : public HostResolver {
+       const HostPortPair& host,
+       DnsQueryType query_type) override;
+   HostCache* GetHostCache() override;
++  void NoteTypedHostname(std::string_view hostname) override;
+   base::DictValue GetDnsConfigAsValue() const override;
+   void SetRequestContext(URLRequestContext* request_context) override;
+   bool IsHappyEyeballsV3Enabled() const override;
+diff --git a/net/dns/resolve_context.h b/net/dns/resolve_context.h
+index 270b7b2093..a6c1d1534a 100644
+--- a/net/dns/resolve_context.h
++++ b/net/dns/resolve_context.h
+@@ -5,7 +5,9 @@
+ #ifndef NET_DNS_RESOLVE_CONTEXT_H_
+ #define NET_DNS_RESOLVE_CONTEXT_H_
+ 
++#include <functional>
+ #include <memory>
++#include <set>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -224,6 +226,15 @@ class NET_EXPORT_PRIVATE ResolveContext : public base::CheckedObserver {
+     return host_resolver_cache_.get();
+   }
+ 
++  // Spatiand: the names typed in the address bar (see
++  // HostResolver::NoteTypedHostname()). Returns whether `hostname` is a new one.
++  bool AddTypedHostname(std::string_view hostname) {
++    return typed_hostnames_.emplace(hostname).second;
++  }
++  bool IsTypedHostname(std::string_view hostname) const {
++    return typed_hostnames_.contains(hostname);
++  }
++
+   // Invalidate or clear saved per-context cached data that is not expected to
+   // stay valid between connections or sessions (eg the HostCache and DNS server
+   // stats). |new_session|, if non-null, will be the new "current" session for
+@@ -352,6 +363,9 @@ class NET_EXPORT_PRIVATE ResolveContext : public base::CheckedObserver {
+   std::unique_ptr<HostCache> host_cache_;
+   std::unique_ptr<HostResolverCache> host_resolver_cache_;
+ 
++  // Spatiand: see AddTypedHostname().
++  std::set<std::string, std::less<>> typed_hostnames_;
++
+   // Current maximum server fallback period. Updated on connection change.
+   base::TimeDelta max_fallback_period_;
+ 
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index e46732e5f0..e3261a82b6 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -1798,6 +1798,10 @@ void NetworkContext::ClearHostCache(mojom::ClearDataFilterPtr filter,
+   std::move(callback).Run();
+ }
+ 
++void NetworkContext::NoteTypedHostname(const std::string& hostname) {
++  url_request_context_->host_resolver()->NoteTypedHostname(hostname);
++}
++
+ void NetworkContext::ClearHttpAuthCache(base::Time start_time,
+                                         base::Time end_time,
+                                         mojom::ClearDataFilterPtr filter,
+diff --git a/services/network/network_context.h b/services/network/network_context.h
+index cf8a7d190e..260c43dea8 100644
+--- a/services/network/network_context.h
++++ b/services/network/network_context.h
+@@ -354,6 +354,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
+       ClearCorsPreflightCacheCallback callback) override;
+   void ClearHostCache(mojom::ClearDataFilterPtr filter,
+                       ClearHostCacheCallback callback) override;
++  void NoteTypedHostname(const std::string& hostname) override;
+   void ClearHttpAuthCache(base::Time start_time,
+                           base::Time end_time,
+                           mojom::ClearDataFilterPtr filter,
+diff --git a/services/network/public/mojom/network_context.mojom b/services/network/public/mojom/network_context.mojom
+index 95c6f4b230..e881f7f188 100644
+--- a/services/network/public/mojom/network_context.mojom
++++ b/services/network/public/mojom/network_context.mojom
+@@ -1310,6 +1310,10 @@ interface NetworkContext {
+   // non-null, |filter.origins| must be empty.
+   ClearHostCache(ClearDataFilter? filter) => ();
+ 
++  // Spatiand: `hostname` was typed in the address bar: see
++  // net::HostResolver::NoteTypedHostname().
++  NoteTypedHostname(string hostname);
++
+   // Clears all entries from the HTTP Auth cache that were between |start_time|
+   // and |end_time|, with |start_time| being inclusive and |end_time| exclusive.
+   //
+diff --git a/services/network/test/test_network_context.h b/services/network/test/test_network_context.h
+index 881b35936d..d800d24913 100644
+--- a/services/network/test/test_network_context.h
++++ b/services/network/test/test_network_context.h
+@@ -124,6 +124,7 @@ class TestNetworkContext : public mojom::NetworkContext {
+       ClearCorsPreflightCacheCallback callback) override {}
+   void ClearHostCache(mojom::ClearDataFilterPtr filter,
+                       ClearHostCacheCallback callback) override {}
++  void NoteTypedHostname(const std::string& hostname) override {}
+   void ClearHttpAuthCache(base::Time start_time,
+                           base::Time end_time,
+                           mojom::ClearDataFilterPtr filter,
