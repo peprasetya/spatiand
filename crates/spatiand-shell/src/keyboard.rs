@@ -283,7 +283,7 @@ pub const ROWS: &[&[Key]] = &[
         key("p", "P", 25),
         key("[", "{", 26),
         key("]", "}", 27),
-        wide("\\", 43, 6),
+        Key { label: "\\", shifted: "|", code: 43, width: 6, role: Role::Normal },
     ],
     &[
         wide("esc", KEY_ESC, 7),
@@ -653,6 +653,9 @@ impl Keyboard {
             .filter(|(_, count)| count.is_finite() && *count > 0.0)
             .collect();
         self.frequent_counts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // One kept twice over is that emoji once, as often as it was used most.
+        let mut seen = std::collections::HashSet::new();
+        self.frequent_counts.retain(|(emoji, _)| seen.insert(*emoji));
         self.show_frequent();
         self.emoji_stamp = self.emoji_stamp.wrapping_add(1);
     }
@@ -1194,6 +1197,28 @@ mod tests {
         assert_eq!(find("→"), Some(106));
         assert_eq!(find("↑"), Some(103));
         assert_eq!(find("↓"), Some(108));
+    }
+
+    /// **Every key that types another character with shift shows it then**: the backslash's went on
+    /// saying `\` where it types `|`.
+    #[test]
+    fn a_key_shows_what_it_types_with_shift() {
+        for k in ROWS.iter().flat_map(|r| r.iter()).filter(|k| k.role == Role::Normal && k.label.chars().count() == 1 && k.label.is_ascii()) {
+            assert_ne!(k.face(true), k.face(false), "{}", k.label);
+        }
+        let bar = stroke_for('|');
+        assert!(bar.is_some_and(|s| s.code == 43 && s.shift), "{bar:?}");
+    }
+
+    /// **An emoji kept twice is offered once**: both stood among the ones used most, and only the first
+    /// was counted on.
+    #[test]
+    fn an_emoji_kept_twice_is_one() {
+        let mut kb = Keyboard::default();
+        let kept = [("\u{1F600}", 1.0), ("\u{1F44B}", 2.0), ("\u{1F600}", 3.0)].map(|(e, c)| (e.to_string(), c));
+        kb.set_frequent(&kept);
+        assert_eq!(kb.frequent(), [("\u{1F600}".to_string(), 3.0), ("\u{1F44B}".to_string(), 2.0)]);
+        assert_eq!(kb.emoji_in(0).len(), 2);
     }
 
     #[test]

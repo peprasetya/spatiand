@@ -19,7 +19,8 @@
 //! pairing page: the desktop's wizard here, System Settings' Bluetooth pane on the Mac,
 //! Android's Bluetooth page on the Beam Pro, each a window in the room.
 
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,10 @@ const REFRESH: Duration = Duration::from_secs(2);
 /// How long a connect may try. A sleeping device is found within a few seconds of waking;
 /// longer than this and the buddy is better told to wake it.
 pub const CONNECT_TIMEOUT_S: u32 = 15;
+
+/// How long BlueZ is waited for with a question, on top of the time a connect may try: it answers one
+/// in milliseconds, and where its service does not run `bluetoothctl` waits for that for ever.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 
 /// Is there anything here to ask?
 pub fn available() -> bool {
@@ -331,8 +336,11 @@ fn perform(action: &BluetoothAction, label: &str) -> String {
         BluetoothAction::Add | BluetoothAction::None => return String::new(),
     };
     let (did, failed) = words(action, label);
-    if let Err(e) = Command::new(TOOL).args(&args).output() {
-        return format!("Could not run {TOOL}: {e}");
+    let tries = if matches!(action, BluetoothAction::Connect(_)) { Duration::from_secs(CONNECT_TIMEOUT_S.into()) } else { Duration::ZERO };
+    match ask(TOOL, &args, tries + ANSWERS_WITHIN) {
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return "This computer's Bluetooth service does not answer.".into(),
+        Err(e) => return format!("Could not run {TOOL}: {e}"),
+        Ok(_) => {}
     }
     // Judged by what BlueZ says afterwards, not by the command: a connect that runs out of
     // time exits 0 and prints nothing about failing.
@@ -357,12 +365,36 @@ fn connected(address: &str) -> Option<bool> {
 }
 
 fn run(args: &[&str]) -> Option<String> {
-    let out = Command::new(TOOL).args(args).output().ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    ask(TOOL, args, ANSWERS_WITHIN).ok()
+}
+
+/// What a program says, or an error of the kind `TimedOut` where it has not ended within this time: it is
+/// ended then. (Not `bluetoothctl`'s own `--timeout`: with that it stays for the whole of the time, answered
+/// or not.)
+fn ask(program: &str, args: &[&str], within: Duration) -> std::io::Result<String> {
+    let mut asked = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut out = asked.stdout.take().expect("asked for above");
+    let (tell, heard) = channel();
+    let reads = std::thread::Builder::new().name("bluetooth-says".into()).spawn(move || {
+        let mut said = Vec::new();
+        let _ = out.read_to_end(&mut said);
+        let _ = tell.send(said);
+    });
+    // (With no thread to read it there is nobody to tell, and that is heard at once.)
+    let said = reads.and_then(|_| heard.recv_timeout(within).map_err(|_| std::io::ErrorKind::TimedOut.into()));
+    if said.is_err() {
+        let _ = asked.kill();
+    }
+    asked.wait()?;
+    said.map(|said| String::from_utf8_lossy(&said).into_owned())
 }
 
 fn read_state() -> (Option<bool>, Vec<DeviceRow>) {
-    let powered = run(&["show"]).and_then(|s| field(&s, "Powered").map(|v| v == "yes"));
+    let Some(shown) = run(&["show"]) else {
+        // Nobody answers: not asked three times over, each waited for.
+        return (None, Vec::new());
+    };
+    let powered = field(&shown, "Powered").map(|v| v == "yes");
     // `devices Paired` is BlueZ 5.65 and later; `paired-devices` is what came before it.
     let listing = run(&["devices", "Paired"])
         .filter(|s| s.lines().any(|l| l.starts_with("Device ")))
@@ -524,6 +556,19 @@ mod tests {
         assert!(worked(&BluetoothAction::Power(false), Some(false), &devices));
         assert!(!worked(&BluetoothAction::Power(true), None, &devices));
         assert_eq!(words(&BluetoothAction::Connect(a("x")), "Keys").0, "Connected Keys.");
+    }
+
+    /// **A program that never answers is not waited for**: with no `bluetoothd`, `bluetoothctl` waits for
+    /// one for ever, and the page's thread with it, so that nothing pressed there did anything until
+    /// the room was started again.
+    #[test]
+    fn a_program_that_never_answers_is_ended() {
+        let since = Instant::now();
+        let said = ask("sleep", &["60"], Duration::from_millis(200));
+        assert_eq!(said.map_err(|e| e.kind()), Err(std::io::ErrorKind::TimedOut));
+        assert!(since.elapsed() < Duration::from_secs(30), "it was waited for");
+        assert_eq!(ask("echo", &["Powered: yes"], Duration::from_secs(20)).unwrap(), "Powered: yes\n");
+        assert_eq!(ask("no such program", &[], Duration::from_secs(20)).map_err(|e| e.kind()), Err(std::io::ErrorKind::NotFound));
     }
 
     #[test]
