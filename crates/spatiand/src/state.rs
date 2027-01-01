@@ -1854,6 +1854,19 @@ impl CompositorHandler for Spatiand {
         UNACCOUNTED.get_or_init(CompositorClientState::default)
     }
 
+    /// A surface has gone. **One that was a window's takes the window with it**, whatever became
+    /// of its toplevel: the protocol has the toplevel destroyed first, and a program that does it
+    /// the other way round -- or never destroys the toplevel -- left a place in the room with no
+    /// window in it. The `Space` lets a window without a surface go by itself (`refresh`), so the
+    /// toplevel's own end found no window to take out of the layout, and that place had the
+    /// keyboard: what was typed went nowhere until another window was pressed.
+    fn destroyed(&mut self, surface: &WlSurface) {
+        let toplevel = self.space.elements().filter_map(|w| w.toplevel()).find(|t| t.wl_surface() == surface).cloned();
+        if let Some(toplevel) = toplevel {
+            self.toplevel_destroyed(toplevel);
+        }
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         if self.pointer_set.as_ref() == Some(surface) {
@@ -3745,6 +3758,40 @@ pub(crate) mod away_tests {
         client.away_changed = false;
         client.close(7);
         assert!(client.away_changed && client.away().is_empty());
+    }
+
+    /// A program may destroy a window's surface and keep its toplevel: the window is out of the
+    /// room's `Space` from then, and its place in the layout stayed, with the keyboard.
+    #[test]
+    fn a_window_whose_surface_has_gone_leaves_the_room_and_the_keyboard_goes_to_another() {
+        let mut room = room();
+        let mut client = Client::new(&mut room);
+        let seat: wl_seat::WlSeat = client.bind("wl_seat", 5);
+        let _keys = seat.get_keyboard(&client.queue.handle(), ());
+        let (_first, _xdg1, _top1, window1) = shown_window(&mut room, &mut client, 6);
+        let (second, _xdg2, top2, window2) = shown_window(&mut room, &mut client, 6);
+        for window in [&window1, &window2] {
+            room.state.focus_window(window);
+            room.state.settle_keyboard_focus();
+            turn(&mut room, &mut client);
+        }
+        let id = room.state.layout.id_of(&window2).expect("its number");
+        client.seen.keys.clear();
+        second.destroy();
+        turn(&mut room, &mut client);
+        // A frame of any loop.
+        room.state.space.refresh();
+        room.state.settle_keyboard_focus();
+        turn(&mut room, &mut client);
+        assert_eq!(room.state.layout.len(), 1, "its place has gone with it");
+        assert!(room.state.departed_windows.contains(&id), "and is said to have, as any window that closes");
+        assert!(room.state.layout.is_focused(&window1), "the one used before it is the one in use");
+        assert_eq!(client.seen.keys.last().map(|(what, _)| *what), Some("enter"), "and the keyboard is on it: {:?}", client.seen.keys);
+        // The toplevel going after it changes nothing more, and the room goes on.
+        top2.destroy();
+        turn(&mut room, &mut client);
+        assert_eq!(room.state.departed_windows.iter().filter(|gone| **gone == id).count(), 1);
+        assert!(room.state.layout.is_focused(&window1));
     }
 
     #[test]
