@@ -40,7 +40,8 @@ pub enum Routed {
 /// How many topics the model is told of: the latest.
 const LISTED: usize = 24;
 
-/// The id of the pal `pal`'s everyday chat: one, the same on every machine.
+/// The id of the pal `pal`'s everyday chat: one, the same on every machine. (`crate::pack::counted` asks
+/// this whether a name can be a pal's, so it is not asked here whose it is.)
 pub fn main_id(pal: &str) -> String {
     let pal = pal.trim();
     format!("main-{}", if pal.is_empty() { crate::pack::BUILT_IN_FOLDER } else { pal })

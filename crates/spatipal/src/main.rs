@@ -270,6 +270,7 @@ macro_rules! view {
             answering: $pal.answering.as_ref(),
             speaking: $pal.voice.busy(),
             settings: &$pal.settings,
+            chosen: &$pal.saved.pal,
             listening: $pal.settings.hear_all && $pal.ears.is_some(),
             look: $pal.look,
             status: match $pal.crafting.as_ref().filter(|_| matches!($pal.state, "idle" | "listening" | "checking" | "attentive")).or($pal.mic_in_use.as_ref()) {
@@ -2238,11 +2239,12 @@ impl Pal {
             self.dirty = true;
             return;
         }
-        let pal_changed = saved.pal != self.saved.pal;
         self.saved = saved;
         let before = self.settings.clone();
         // Read again as it is now: another pal, its files just written, or Spati's settings.
         self.load_pack();
+        // (The pal it is, not the one chosen: one that cannot be read is Spati, as none is.)
+        let pal_changed = self.settings.pal != before.pal;
         if pal_changed {
             self.held_since_kept();
         }
@@ -2335,26 +2337,22 @@ impl Pal {
     /// The pal chosen in the settings, read -- Spati, or an installed one; Spati too while the
     /// one chosen cannot be read -- and with it what is said kept out of the log or not.
     fn load_pack(&mut self) {
-        self.pack = match self.saved.pal.trim() {
-            "" => pack::Pack::built_in(&self.saved),
-            folder => match pack::Pack::load(folder) {
-                Ok(p) => {
-                    log::info!(
-                        "pal {folder}: {} groups of options, {} animations, {} expressions{}{}",
-                        p.offers.groups.len(),
-                        p.offers.animations.len(),
-                        p.offers.expressions.len(),
-                        if p.about.private { ", private" } else { "" },
-                        if p.writable { "" } else { ", its files read-only here" }
-                    );
-                    p
-                }
-                Err(why) => {
-                    self.say_trouble(&format!("The pal {folder} could not be read: {why}"));
-                    pack::Pack::built_in(&self.saved)
-                }
-            },
-        };
+        let (p, unread) = pack::chosen(&self.saved);
+        if !p.is_built_in() {
+            log::info!(
+                "pal {}: {} groups of options, {} animations, {} expressions{}{}",
+                p.folder,
+                p.offers.groups.len(),
+                p.offers.animations.len(),
+                p.offers.expressions.len(),
+                if p.about.private { ", private" } else { "" },
+                if p.writable { "" } else { ", its files read-only here" }
+            );
+        }
+        if let Some(why) = unread {
+            self.say_trouble(&format!("The pal {} could not be read: {why}", self.saved.pal.trim()));
+        }
+        self.pack = p;
         store::set_private(self.pack.about.private);
         self.settings = self.pack.over(&self.saved);
         self.watch_folders();
@@ -2405,6 +2403,10 @@ impl Pal {
     /// A pal that cannot be read now (a file half synchronised) stays as it was. Looked at when a
     /// folder of theirs changes, and when the window or its settings open -- not on a timer.
     fn look_at_pack(&mut self) {
+        if self.pack.is_awaiting() {
+            // (Its folder may have come since, and is watched from now: then looked at.)
+            self.watch_folders();
+        }
         if !self.pack.changed() {
             return;
         }
@@ -2417,7 +2419,12 @@ impl Pal {
                 self.load_pack();
                 let after = self.settings.clone();
                 self.settings = before;
-                self.use_settings(after, false);
+                // (Another pal, when it is the one chosen that has come, and Spati was in its place.)
+                let pal_changed = after.pal != self.settings.pal;
+                if pal_changed {
+                    self.held_since_kept();
+                }
+                self.use_settings(after, pal_changed);
                 // Its persona may be new: the model reads it before it is needed.
                 self.warm_soon();
             }

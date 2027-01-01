@@ -401,7 +401,7 @@ impl Chat {
     /// which did a task as the pal last talked with: what was said there is not this one's (2026-12-27).
     pub fn to_do_task(task: u64, pal: &str, title: String) -> Chat {
         let own = Chat::of_task(task);
-        let beside = format!("{own}-{}", if pal.trim().is_empty() { crate::pack::BUILT_IN_FOLDER } else { pal.trim() });
+        let beside = format!("{own}-{}", crate::pack::folder_of(pal));
         let kept = Chat::load(&own);
         let id = if kept.as_ref().is_some_and(|c| c.pal.trim() != pal.trim()) && is_name(&beside) { beside } else { own };
         kept.filter(|c| c.id == id).or_else(|| Chat::load(&id)).filter(|c| c.pal.trim() == pal.trim()).unwrap_or(Chat { id, title, pal: pal.trim().to_string(), ..Default::default() })
@@ -499,9 +499,10 @@ impl Chat {
     }
 }
 
-/// The chats had with the pal `pal` (empty: with none), the most recent first.
+/// The chats had with the pal `pal` (none is Spati: `crate::pack::counted`), the most recent first.
 pub fn chats_with(pal: &str) -> Vec<Chat> {
-    chats().into_iter().filter(|c| c.pal == pal).collect()
+    let pal = crate::pack::counted(pal);
+    chats().into_iter().filter(|c| crate::pack::counted(&c.pal) == pal).collect()
 }
 
 /// Whether what is said is kept out of the log: a private pal's (`crate::pack`).

@@ -1687,7 +1687,7 @@ impl Service {
     fn do_task(&self, task: store::Reminder) {
         let last = self.state.lock().unwrap().last.clone();
         let whose = task.pal.clone().or_else(|| Chat::load(&Chat::of_task(task.id)).map(|c| c.pal));
-        let whose = whose.or_else(|| last.is_none().then(|| store::Settings::read().0.pal));
+        let whose = whose.or_else(|| last.is_none().then(crate::pack::chosen_here));
         let kept = match (whose, last) {
             (None, Some(last)) => Ok(Some(last)),
             (Some(pal), Some(last)) if last.0.pal.trim() == pal.trim() => Ok(Some(last)),

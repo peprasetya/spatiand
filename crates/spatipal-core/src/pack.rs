@@ -194,11 +194,63 @@ pub fn is_folder(pal: &str) -> bool {
 /// built-in one for a name that can be no pal's folder ([`is_folder`]): never outside [`root`].
 /// (What comes from a device is refused before this: `crate::service`.)
 pub fn dir_of(pal: &str) -> PathBuf {
-    let pal = pal.trim();
-    if !pal.is_empty() && !is_folder(pal) {
-        log::warn!("pal: {} can be no pal's folder: the built-in pal's in its place", crate::store::named(pal));
+    if !is_folder(pal) {
+        log::warn!("pal: {} can be no pal's folder: the built-in pal's in its place", crate::store::named(pal.trim()));
     }
-    root().join(if pal.is_empty() || !is_folder(pal) { BUILT_IN_FOLDER } else { pal })
+    root().join(folder_of(pal))
+}
+
+/// **Whose the assistant is, of the pal named `pal`** -- by the settings, a turn, a task, a chat: that
+/// pal's, or Spati's, the default one's, which is the empty name. An assistant with no pal is Spati
+/// (the owner, 2027-01-01: "count it as spati default pal"): with none named, with a name that can be no
+/// pal's ([`is_folder`]), and by the name of Spati's own folder. Everything that is kept or looked up for
+/// a pal asks this, or [`folder_of`]. Whether the pal the settings name is there at all is [`chosen`]'s
+/// to say.
+pub fn counted(pal: &str) -> &str {
+    let pal = pal.trim();
+    if pal == BUILT_IN_FOLDER || !is_folder(pal) { "" } else { pal }
+}
+
+/// The folder in [`root`] of the pal named `pal`, as [`counted`]: Spati's is [`BUILT_IN_FOLDER`].
+pub fn folder_of(pal: &str) -> &str {
+    match counted(pal) {
+        "" => BUILT_IN_FOLDER,
+        pal => pal,
+    }
+}
+
+/// **The pal the assistant is, by the settings `saved`**: the one chosen in them; or Spati, where none
+/// is or the one chosen cannot be read -- not on this machine yet, taken away, a file of its half
+/// written --, and then why, if one was chosen. Spati wholly: with Spati's name, figure and personality
+/// it had that other pal's chats and memory folder, until 2027-01-01 ([`Pack::over`] gives the settings
+/// with the pal it is). It is looked for again when its `pal.json` comes ([`Pack::is_awaiting`]).
+pub fn chosen(saved: &Settings) -> (Pack, Option<String>) {
+    chosen_at(&root(), saved)
+}
+
+/// [`chosen`], with `root` for where pals are kept.
+pub fn chosen_at(root: &Path, saved: &Settings) -> (Pack, Option<String>) {
+    // (Of a name that can be no pal's, said as of one that cannot be read.)
+    let pal = saved.pal.trim();
+    if counted(pal).is_empty() && is_folder(pal) {
+        return (Pack::built_in_at(root, saved), None);
+    }
+    match Pack::load_at(root, pal) {
+        Ok(pack) => (pack, None),
+        Err(why) => {
+            let mut spati = Pack::built_in_at(root, saved);
+            spati.awaited = is_folder(pal).then(|| root.join(pal).join("pal.json"));
+            spati.mark_read();
+            (spati, Some(why))
+        }
+    }
+}
+
+/// The pal the assistant is on this machine, by the settings kept here ([`chosen`]): for one who was not
+/// told whose it is.
+pub fn chosen_here() -> String {
+    let saved = Settings::read().0;
+    chosen(&saved).0.over(&saved).pal
 }
 
 /// The built-in pal's own folder in [`root`]: its look, its memory and its moves, never a pal of
@@ -226,7 +278,8 @@ fn folders_in(root: &Path) -> Vec<String> {
 /// own that no window asks (a scheduled task). `None` where there is no such pal; an error where its
 /// files do not read.
 pub fn as_kept(pal: &str) -> Result<Option<(Settings, AiSettings)>, String> {
-    let saved = Settings { pal: pal.trim().to_string(), ..Settings::read().0 };
+    let pal = if is_folder(pal) { counted(pal) } else { pal.trim() };
+    let saved = Settings { pal: pal.to_string(), ..Settings::read().0 };
     let ai = AiSettings::load(&crate::store::shared());
     if saved.pal.is_empty() {
         return Ok(Some((saved, ai)));
@@ -241,7 +294,7 @@ pub fn as_kept(pal: &str) -> Result<Option<(Settings, AiSettings)>, String> {
 /// What the pal chosen as `pal` is called, for the buddy to be told of it: its folder's name where
 /// its files do not say.
 pub fn name_of(pal: &str) -> String {
-    let pal = pal.trim();
+    let pal = counted(pal);
     if pal.is_empty() {
         return Settings::read().0.name;
     }
@@ -251,7 +304,7 @@ pub fn name_of(pal: &str) -> String {
 /// Whether what is said to the pal chosen as `pal` is kept out of the log ([`About::private`]): the
 /// built-in one's is not; one whose `pal.json` cannot be read is taken to be private.
 pub fn is_private(pal: &str) -> bool {
-    let pal = pal.trim();
+    let pal = counted(pal);
     !pal.is_empty() && std::fs::read(dir_of(pal).join("pal.json")).ok().and_then(|b| serde_json::from_slice::<About>(&b).ok()).is_none_or(|about| about.private)
 }
 
@@ -343,6 +396,8 @@ pub struct Pack {
     moves: u64,
     /// When its files last changed, as last read: read again when they change.
     stamps: Vec<Option<SystemTime>>,
+    /// The `pal.json` of the pal chosen, which could not be read: Spati is in its place ([`chosen`]).
+    awaited: Option<PathBuf>,
 }
 
 impl Pack {
@@ -357,7 +412,7 @@ impl Pack {
         let mut about = About { name: s.name.clone(), figure: s.character.clone(), voice: s.voice.clone(), described: s.described.clone(), ..Default::default() };
         let dir = root.join(BUILT_IN_FOLDER);
         let offers = offers_of(figure.as_deref(), &mut about, BUILT_IN_FOLDER);
-        let mut pack = Pack { folder: String::new(), offers, look: look_in(&dir), dir, about, persona: s.persona.clone(), figure, writable: true, moves: 0, stamps: Vec::new() };
+        let mut pack = Pack { folder: String::new(), offers, look: look_in(&dir), dir, about, persona: s.persona.clone(), figure, writable: true, moves: 0, stamps: Vec::new(), awaited: None };
         pack.stamps = pack.stamps_now();
         pack
     }
@@ -438,7 +493,7 @@ impl Pack {
         // and its persona's file if it has one.
         let persona_file = crate::store::is_inside(about.persona.trim()).then(|| dir.join(about.persona.trim())).filter(|p| p.is_file());
         let writable = may_write(&dir) && may_write(&about_path) && persona_file.as_deref().is_none_or(may_write);
-        let mut pack = Pack { folder: folder.to_string(), dir, about, persona, figure, offers, look, writable, moves: 0, stamps: Vec::new() };
+        let mut pack = Pack { folder: folder.to_string(), dir, about, persona, figure, offers, look, writable, moves: 0, stamps: Vec::new(), awaited: None };
         pack.stamps = pack.stamps_now();
         Ok(pack)
     }
@@ -451,7 +506,7 @@ impl Pack {
         let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("spatipal-made-up-{}-{n}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        Pack { folder: "made-up".into(), dir, about, persona: persona.to_string(), figure: None, offers, look: Look::default(), writable: true, moves: 0, stamps: Vec::new() }
+        Pack { folder: "made-up".into(), dir, about, persona: persona.to_string(), figure: None, offers, look: Look::default(), writable: true, moves: 0, stamps: Vec::new(), awaited: None }
     }
 
     /// The files it is made of, watched for changes: an installed pal's `pal.json`, its persona's
@@ -459,7 +514,7 @@ impl Pack {
     /// settings being SpatiPal's own.
     fn files(&self) -> Vec<PathBuf> {
         if self.is_built_in() {
-            return self.figure.iter().cloned().collect();
+            return self.figure.iter().chain(&self.awaited).cloned().collect();
         }
         let mut files = vec![self.dir.join("pal.json")];
         if crate::store::is_inside(self.about.persona.trim()) {
@@ -474,9 +529,16 @@ impl Pack {
     /// The folders its files are in: watched for a change (`crate::watch`).
     pub fn watched_folders(&self) -> Vec<PathBuf> {
         let mut folders: Vec<PathBuf> = self.files().iter().filter_map(|f| f.parent().map(PathBuf::from)).collect();
+        // (Its folder may not be there yet: then the pals' folder says that it came.)
+        folders.extend(self.awaited.iter().filter_map(|f| f.ancestors().nth(2).map(PathBuf::from)));
         folders.sort();
         folders.dedup();
         folders
+    }
+
+    /// Whether it is Spati in the place of the pal chosen, which could not be read ([`chosen`]).
+    pub fn is_awaiting(&self) -> bool {
+        self.awaited.is_some()
     }
 
     fn stamps_now(&self) -> Vec<Option<SystemTime>> {
@@ -501,6 +563,8 @@ impl Pack {
     /// pal.
     pub fn over(&self, s: &Settings) -> Settings {
         let mut s = s.clone();
+        // (Spati in the place of a pal that could not be read: Spati's chats and memory too.)
+        s.pal = self.folder.clone();
         if self.is_built_in() {
             return s;
         }
@@ -1376,6 +1440,7 @@ mod tests {
             writable: true,
             moves: 0,
             stamps: Vec::new(),
+            awaited: None,
         })
     }
 
@@ -1709,6 +1774,45 @@ mod tests {
         assert_eq!(kept.name, saved.name);
         assert_eq!(kept.persona, saved.persona);
         assert_eq!(kept.spoken, !saved.spoken);
+    }
+
+    /// **An assistant with no pal is Spati** (the owner, 2027-01-01), wholly: by no name, by a name that
+    /// can be no pal's, by Spati's own folder's, and where the pal chosen is not there or cannot be read
+    /// -- name, figure, chats and memory folder. The pal chosen stays chosen, and is it when it comes.
+    #[test]
+    fn with_no_pal_it_is_spati_by_name_figure_chats_and_memory() {
+        for none in ["", "  ", "pixel", "../../elsewhere", ".."] {
+            assert_eq!((counted(none), folder_of(none)), ("", "pixel"), "{none:?}");
+            assert!(dir_of(none).ends_with("assistant/pals/pixel") && crate::memory::Memory::of(none).folder().to_string_lossy().contains("pixel"), "{none:?}");
+        }
+        assert_eq!((counted(" mira "), folder_of("mira")), ("mira", "mira"));
+        assert!(!is_private("") && !is_private("pixel"));
+
+        let root = pals_root("no-pal");
+        let chosen_as = |pal: &str| {
+            let saved = Settings { pal: pal.into(), character: crate::store::BUILT_IN.into(), ..Settings::default() };
+            let (pack, unread) = chosen_at(&root, &saved);
+            (pack.over(&saved), pack, unread.is_some())
+        };
+        installed(&root, "broken", &[("pal.json", "{\"name\": ")]);
+        for (pal, said) in [("", false), ("pixel", false), ("mira", true), ("broken", true), ("../mira", true)] {
+            let (as_used, pack, unread) = chosen_as(pal);
+            assert_eq!((as_used.pal.as_str(), as_used.name.as_str(), pack.key().as_str(), unread), ("", "Spati", "pixel", said), "{pal}");
+            assert!(pack.figure.is_none() && pack.dir == root.join("pixel"), "{pal}");
+            assert_eq!(pack.figure_request(true)["character"], "pixel", "{pal}");
+        }
+        // What is kept goes on naming the one chosen.
+        let saved = Settings { pal: "mira".into(), ..Settings::default() };
+        let (_, spati, _) = chosen_as("mira");
+        assert_eq!(spati.under(&saved, &saved).pal, "mira");
+        // It comes: its folder and the pals' are watched, and it is seen and is the pal from then.
+        assert!(spati.is_awaiting() && !spati.changed());
+        assert_eq!(spati.watched_folders(), [root.clone(), root.join("mira")]);
+        installed(&root, "mira", &[("pal.json", r#"{"name": "Mira"}"#)]);
+        assert!(spati.changed());
+        let (as_used, pack, unread) = chosen_as("mira");
+        assert_eq!((as_used.pal.as_str(), as_used.name.as_str(), pack.is_awaiting(), unread), ("mira", "Mira", false, false));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

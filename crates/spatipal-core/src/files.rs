@@ -362,7 +362,7 @@ pub fn here(with: &Value) -> Value {
     // The pal whose turn it is, as the mind says (never the model: `args` are its) -- a task's may not be
     // the one open here, whose photos it read and kept its own among (2026-12-27). An older host says
     // none: the pal chosen here.
-    let pal = with.get("pal").and_then(Value::as_str).filter(|pal| crate::pack::is_folder(pal)).map(str::to_string).unwrap_or_else(|| store::Settings::read().0.pal);
+    let pal = with.get("pal").and_then(Value::as_str).filter(|pal| crate::pack::is_folder(pal)).map(str::to_string).unwrap_or_else(crate::pack::chosen_here);
     here_in(with, &home(), own.parent().unwrap_or(&own), &crate::pack::dir_of(&pal))
 }
 

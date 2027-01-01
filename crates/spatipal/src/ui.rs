@@ -35,6 +35,9 @@ pub struct View<'a> {
     /// Its voice is speaking, or has something still to say: Stop stops it.
     pub speaking: bool,
     pub settings: &'a Settings,
+    /// The pal chosen, as the settings are kept: `settings.pal` is the one it is, Spati where the one
+    /// chosen cannot be read (`spatipal_core::pack::chosen`).
+    pub chosen: &'a str,
     pub listening: bool,
     pub look: bool,
     pub status: &'a str,
@@ -1030,7 +1033,7 @@ impl Window {
         if let (Some(line), true) = (self.editing, leaving) {
             let text = self.edit.text.trim().to_string();
             self.editing = None;
-            let mut s = view.settings.clone();
+            let mut s = view.to_keep();
             set_text(line, &text, &mut s);
             // The press is also the start of what it was aimed at (Back, another line): the
             // field gives it up now and the release does the rest, as before.
@@ -1059,7 +1062,7 @@ impl Window {
                 Some(Typed::Entered) => {
                     let text = self.edit.text.trim().to_string();
                     self.editing = None;
-                    let mut s = view.settings.clone();
+                    let mut s = view.to_keep();
                     set_text(line, &text, &mut s);
                     return Some(Want::Keep(s));
                 }
@@ -1088,7 +1091,7 @@ impl Window {
 
     /// A line of the settings chosen: changed, opened to type in, or said why it cannot be.
     fn choose_line(&mut self, line: Line, view: &View) -> Option<Want> {
-        let mut s = view.settings.clone();
+        let mut s = view.to_keep();
         let p = view.pack;
         // An installed pal's own lines are its folder's: changed here and written there, unless
         // its files cannot be written; its figure is the file its folder has.
@@ -1215,6 +1218,14 @@ fn held_lines(held: &[String]) -> Vec<String> {
     lines
 }
 
+impl View<'_> {
+    /// The settings to change and keep: as shown, with the pal chosen still chosen though another is in
+    /// its place.
+    fn to_keep(&self) -> Settings {
+        Settings { pal: self.chosen.to_string(), ..self.settings.clone() }
+    }
+}
+
 fn next<S: AsRef<str>>(choices: &[S], now: &str) -> String {
     if choices.is_empty() {
         return now.to_string();
@@ -1261,11 +1272,11 @@ fn value(line: Line, view: &View) -> String {
     let s = view.settings;
     let p = view.pack;
     match line {
-        Line::Pal => match (p.is_built_in(), s.pal.is_empty()) {
+        Line::Pal => match (p.is_built_in(), !p.is_awaiting()) {
             (true, true) if view.pals.is_empty() => format!("{} (built in; others: docs/spatipal-pals.md)", s.name),
             (true, true) => format!("{} (built in)", s.name),
             // Chosen, but its folder could not be read: the built-in one, until it can.
-            (true, false) => format!("{} cannot be read", s.pal),
+            (true, false) => format!("{}, as {} cannot be read", s.name, view.chosen),
             (false, _) if !p.writable => format!("{} (pals/{}, read-only)", s.name, p.folder),
             (false, _) => format!("{} (pals/{})", s.name, p.folder),
         },
@@ -1504,7 +1515,7 @@ mod tests {
     }
 
     fn view<'a>(settings: &'a Settings, pack: &'a crate::pack::Pack, pals: &'a [String], voices: &'a [String]) -> View<'a> {
-        View { chats: &[], current: None, answering: None, speaking: false, settings, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, makers: &[], characters: &[], pack, pals, remembers: "", memory: &[], services: &[], profiles: &[] }
+        View { chats: &[], current: None, answering: None, speaking: false, settings, chosen: &settings.pal, listening: false, look: false, status: "", trouble: None, held: None, question: None, voices, makers: &[], characters: &[], pack, pals, remembers: "", memory: &[], services: &[], profiles: &[] }
     }
 
     #[test]
@@ -1528,6 +1539,7 @@ mod tests {
             answering: None,
             speaking: false,
             settings: &settings,
+            chosen: &settings.pal,
             listening: false,
             look: false,
             status: "",
@@ -1666,9 +1678,14 @@ mod tests {
         assert!(value(Line::Pal, &v).starts_with("Spati (built in"));
         assert!(matches!(w.choose_line(Line::Pal, &v), Some(Want::Note(n)) if n.contains("assistant/pals/")));
         // A pal chosen whose folder cannot be read: said so; the built-in one is used meanwhile.
-        let gone = Settings { pal: "gone".into(), ..Settings::default() };
-        let v = view(&gone, &spati, &pals, &[]);
-        assert_eq!(value(Line::Pal, &v), "gone cannot be read");
+        // Another line changed leaves it chosen; the pal line pressed goes on from it.
+        std::fs::create_dir_all(root.join("gone")).unwrap();
+        let (spati, unread) = crate::pack::chosen_at(&root, &Settings { pal: "gone".into(), ..Settings::default() });
+        assert!(unread.is_some() && spati.is_awaiting());
+        let v = View { chosen: "gone", ..view(&settings, &spati, &pals, &[]) };
+        assert_eq!(value(Line::Pal, &v), "Spati, as gone cannot be read");
+        assert!(matches!(w.choose_line(Line::Spoken, &v), Some(Want::Keep(s)) if s.pal == "gone" && s.spoken != settings.spoken));
+        assert!(matches!(w.choose_line(Line::Pal, &v), Some(Want::Keep(s)) if s.pal.is_empty()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
