@@ -152,9 +152,9 @@ impl PhoneTouch {
             }
             Phase::Up | Phase::Cancel => {
                 let ended = self.contacts.iter().position(|c| c.id == id).map(|i| self.contacts.remove(i));
-                if self.contacts.len() < 2 {
-                    self.spread = None;
-                }
+                // Of three fingers the two left may be another pair: measured anew, or the next step of
+                // either was the ratio of one pair's spread to the other's, and the zoom jumped.
+                self.spread = self.spread_now();
                 let Some(c) = ended else { return };
                 if self.contacts.is_empty() {
                     // Two fingers down and up together, without travelling: the right button.
@@ -353,5 +353,26 @@ mod tests {
         t.touch(Phase::Up, 1, 0.8, 0.5, 90);
         t.touch(Phase::Up, 0, 0.4, 0.5, 100);
         assert!(!t.frame(110).right_click, "a pinch is not a tap");
+    }
+
+    #[test]
+    fn three_fingers_becoming_two_zoom_from_the_pair_that_is_left() {
+        // Whichever goes, and the two left no further apart than they were.
+        for gone in 0..3 {
+            let mut t = PhoneTouch::new();
+            let at = [(0.2, 0.5), (0.3, 0.5), (0.8, 0.5)];
+            for (id, (x, y)) in at.into_iter().enumerate() {
+                t.touch(Phase::Down, id as i32, x, y, id as u64);
+            }
+            t.frame(10);
+            t.touch(Phase::Up, gone, at[gone as usize].0, 0.5, 20);
+            let (a, b) = ((gone + 1) % 3, (gone + 2) % 3);
+            t.touch(Phase::Move, a, at[a as usize].0, 0.5, 30);
+            assert!((t.frame(40).pinch - 1.0).abs() < 1e-5, "finger {gone} went");
+            // And from there as two fingers do.
+            let (xa, xb) = (at[a as usize].0, at[b as usize].0);
+            t.touch(Phase::Move, b, xa + (xb - xa) * 0.5, 0.5, 50);
+            assert!((t.frame(60).pinch - 0.5).abs() < 1e-5, "finger {gone} went");
+        }
     }
 }
