@@ -380,6 +380,31 @@ fn two_programs_on_one_folder_do_not_write_into_each_others_files() {
     }
 }
 
+/// **What one program noted to be deleted the other does not forget**: they keep one record, and each has what it saw itself. One was told of a file that never
+/// was here, and saw one that came and went while the other did not look; and that one wrote last.
+#[test]
+fn what_one_program_noted_is_not_forgotten_by_the_other() {
+    let (mut host, dir) = end("one-record");
+    let mut room = Sync::open_with(dir.join("apps"), dir.join("local"), false);
+    write_at(&dir, "ai.json", "{}", now_ms() - 600_000);
+    (host.manifest(), room.manifest());
+    host.handle(ConfigSync::File { path: "chats/elsewhere.json".into(), modified_ms: now_ms() - 60_000, bytes: None });
+    write_at(&dir, "chats/short.json", "short", now_ms());
+    host.manifest();
+    std::fs::remove_file(dir.join("apps/chats/short.json")).unwrap();
+    host.manifest();
+    for (by_room, name) in [(true, "by-room.json"), (false, "by-host.json"), (true, "by-room-again.json")] {
+        let sync = if by_room { &mut room } else { &mut host };
+        sync.handle(ConfigSync::File { path: name.into(), modified_ms: now_ms() - 60_000, bytes: Some(b"{}".to_vec()) });
+        sync.manifest();
+    }
+    drop((host, room));
+    let now = Sync::open_with(dir.join("apps"), dir.join("local"), false).manifest();
+    let deleted: Vec<&str> = now.iter().filter(|f| f.deleted).map(|f| f.path.as_str()).collect();
+    assert_eq!(deleted, ["chats/elsewhere.json", "chats/short.json"]);
+    assert_eq!(now.len(), 6, "{now:?}");
+}
+
 /// **A copy of what is deleted elsewhere is kept though the settings are on another disk than it is**: a link to a card, or a share.
 #[test]
 fn what_is_deleted_on_another_disk_is_kept_too() {

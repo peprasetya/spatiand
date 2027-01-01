@@ -168,6 +168,8 @@ pub struct Sync {
     state: State,
     /// That could not be read yet ([`Sync::remembers`]).
     unread: bool,
+    /// Which file it was read from, or written to, last: another is another program's ([`Sync::save_state`]).
+    record: Option<(SystemTime, u64)>,
     /// **What each link has been told**, kept apart: one `Sync` serves a host's session and every
     /// side link it has (`spatipal_host`), and a room's side links. The session's link and the
     /// side links' were said one account between them, and a side link opening took a change
@@ -381,6 +383,15 @@ fn copy_whole(file: &Path, full: &Path) -> std::io::Result<()> {
     beside.put(full, None)
 }
 
+/// Which file this is, of those that have been here by this name.
+fn which(full: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(full).ok()?;
+    #[cfg(unix)]
+    return Some((meta.modified().ok()?, std::os::unix::fs::MetadataExt::ino(&meta)));
+    #[cfg(not(unix))]
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 /// Whether the two are of one file.
 #[cfg(unix)]
 fn is_same(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
@@ -543,7 +554,7 @@ impl Sync {
         let bin = local.join("sync-bin");
         let watched = if watch { watched::shared(&shared) } else { None };
         let hold = std::env::var_os("SPATIAND_SYNC_HOLD").filter(|h| !h.is_empty()).map(PathBuf::from);
-        let mut sync = Sync { shared, bin, state_path, state: State::default(), unread: true, peers: BTreeMap::new(), crossings: Crossings::default(), hashes: BTreeMap::new(), young: BTreeSet::new(), dated: BTreeMap::new(), before: BTreeMap::new(), remembered: Instant::now(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, saves: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), unsaved: false, saved: None, refused: false, names: BTreeSet::new(), #[cfg(test)] ignores_case: false };
+        let mut sync = Sync { shared, bin, state_path, state: State::default(), unread: true, record: None, peers: BTreeMap::new(), crossings: Crossings::default(), hashes: BTreeMap::new(), young: BTreeSet::new(), dated: BTreeMap::new(), before: BTreeMap::new(), remembered: Instant::now(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, saves: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), unsaved: false, saved: None, refused: false, names: BTreeSet::new(), #[cfg(test)] ignores_case: false };
         sync.remembers();
         sync
     }
@@ -553,6 +564,7 @@ impl Sync {
     /// gave it back. (Where there is no record, or there is one that is not for this program to read, or a damaged one, it is as new.)
     fn remembers(&mut self) -> bool {
         if self.unread {
+            self.record = which(&self.state_path);
             match std::fs::read(&self.state_path) {
                 Err(e) if !is_none(&e) => {
                     if !self.was_held {
@@ -718,7 +730,17 @@ impl Sync {
             names_are_kept(&self.place(&folder));
         }
         self.state.seen = self.seen();
+        // **What another program noted here is not forgotten**: a host and a room of one machine keep one record, and each has in it what it saw itself. A file
+        // that came and went while the one did not look, or a deletion that the other alone was told of, was not in it any more once the one wrote it.
+        if which(&self.state_path) != self.record {
+            let theirs: State = std::fs::read(&self.state_path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+            for (path, at) in theirs.deleted.into_iter().filter(|(path, _)| !self.state.known.contains(path)) {
+                let mine = self.state.deleted.entry(path).or_insert(at);
+                *mine = at.max(*mine);
+            }
+        }
         let saved = serde_json::to_string(&self.state).map_err(std::io::Error::from).and_then(|text| write_whole(&self.state_path, text.as_bytes(), None));
+        self.record = which(&self.state_path);
         if let Some(e) = saved.as_ref().err().filter(|_| !self.refused) {
             log::warn!("settings: what was deleted could not be noted in {}, which is tried again: {e}", self.state_path.display());
         }
