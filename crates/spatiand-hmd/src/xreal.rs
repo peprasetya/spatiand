@@ -130,17 +130,10 @@ impl XrealGlasses {
                 spec.name
             );
         }
-        let pick = |iface: u8| -> Result<&HidNode> {
-            nodes
-                .iter()
-                .find(|n| n.vid == spec.vid && n.pid == spec.pid && n.interface == iface)
-                .ok_or_else(|| HmdError::InterfaceMissing {
-                    device: spec.name.clone(),
-                    interface: iface,
-                })
-        };
-        let imu = HidDevice::open(pick(spec.imu_interface)?)?;
-        let mcu = HidDevice::open(pick(spec.mcu_interface)?)?;
+        let [imu, mcu] = hid::find_both(nodes, spec.vid, spec.pid, [spec.imu_interface, spec.mcu_interface])
+            .map_err(|interface| HmdError::InterfaceMissing { device: spec.name.clone(), interface })?;
+        let imu = HidDevice::open(imu)?;
+        let mcu = HidDevice::open(mcu)?;
         Self::with_ports(spec, Box::new(imu), Box::new(mcu))
     }
 

@@ -313,35 +313,32 @@ pub fn open_glasses(driver: &str) -> Result<(&'static DeviceSpec, IoHidPort, IoH
     unsafe {
         let found = interfaces();
         let spec = found.iter().map(|(_, spec, _)| *spec).find(|s| s.driver == driver);
-        let pick = |interface: u8| {
-            let spec = spec?;
-            found
-                .iter()
-                .find(|(_, s, i)| s.vid == spec.vid && s.pid == spec.pid && *i == interface)
-                .map(|(d, _, _)| *d)
-        };
-        let chosen = spec.map(|s| (s, pick(s.imu_interface), pick(s.mcu_interface)));
+        // Both of one pair, should two identical ones be plugged in: the set they came in has no
+        // order, and each looked for by itself was found on either. `LocationID` is where on the
+        // bus a device is, the same for all its interfaces.
+        let chosen = spec.map(|spec| {
+            let ours = |interface: u8| {
+                found
+                    .iter()
+                    .filter(move |(_, s, i)| s.vid == spec.vid && s.pid == spec.pid && *i == interface)
+                    .map(|(d, _, _)| *d)
+            };
+            let place = |device: Device| property(device.0, "LocationID");
+            (spec, crate::both(ours, place, [spec.imu_interface, spec.mcu_interface]))
+        });
         // Everything not chosen is let go of; what is chosen keeps the reference it was found with.
         let keep: Vec<Ref> = match &chosen {
-            Some((_, imu, mcu)) => imu.iter().chain(mcu.iter()).map(|d| d.0).collect(),
-            None => Vec::new(),
+            Some((_, Ok(both))) => both.iter().map(|d| d.0).collect(),
+            _ => Vec::new(),
         };
         for (device, _, _) in &found {
             if !keep.contains(&device.0) {
                 CFRelease(device.0);
             }
         }
-        let Some((spec, imu, mcu)) = chosen else { return Err(HmdError::NotFound) };
-        let missing = |interface: u8| HmdError::InterfaceMissing { device: spec.name.clone(), interface };
-        let (imu, mcu) = match (imu, mcu) {
-            (Some(imu), Some(mcu)) => (imu, mcu),
-            (imu, mcu) => {
-                for d in imu.iter().chain(mcu.iter()) {
-                    CFRelease(d.0);
-                }
-                return Err(missing(if imu.is_none() { spec.imu_interface } else { spec.mcu_interface }));
-            }
-        };
+        let Some((spec, both)) = chosen else { return Err(HmdError::NotFound) };
+        let [imu, mcu] =
+            both.map_err(|interface| HmdError::InterfaceMissing { device: spec.name.clone(), interface })?;
 
         let mut picked = Picked(vec![(imu, false), (mcu, false)]);
         let mut opened: Vec<(Device, UnixDatagram, UnixDatagram, String)> = Vec::new();

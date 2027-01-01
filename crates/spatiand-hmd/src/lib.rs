@@ -250,6 +250,20 @@ pub fn is_present() -> bool {
         .any(|n| device::lookup(n.vid, n.pid).is_some())
 }
 
+/// The first two things found, one for each of `interfaces`, that are of the same device by `device`:
+/// how every platform that lists interfaces by themselves takes a pair of glasses. The interface
+/// that is missing, with no device that has both.
+pub(crate) fn both<T: Copy, D: PartialEq, I: Iterator<Item = T>>(
+    of: impl Fn(u8) -> I,
+    device: impl Fn(T) -> D,
+    interfaces: [u8; 2],
+) -> std::result::Result<[T; 2], u8> {
+    let [first, second] = interfaces;
+    of(first)
+        .find_map(|a| of(second).find(|b| device(*b) == device(a)).map(|b| [a, b]))
+        .ok_or_else(|| if of(first).next().is_none() { first } else { second })
+}
+
 /// Probe for any supported headset.
 ///
 /// Ordered deliberately: real hardware first, then the null device only if explicitly asked

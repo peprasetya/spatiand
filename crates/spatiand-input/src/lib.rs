@@ -308,7 +308,7 @@ mod tests {
             libc::cfmakeraw(&mut raw);
             assert_eq!(libc::openpty(&mut there, &mut here, name.as_mut_ptr(), &raw, std::ptr::null()), 0);
             let path = std::ffi::CStr::from_ptr(name.as_ptr()).to_str().unwrap().into();
-            let node = hid::HidNode { path, vid: 0, pid: 0, interface: 0 };
+            let node = hid::HidNode { path, vid: 0, pid: 0, interface: 0, device: String::new() };
             let device = HidDevice::open(&node).unwrap();
             libc::close(here);
             (std::fs::File::from_raw_fd(there), device)

@@ -30,6 +30,9 @@ pub struct HidNode {
     /// unidentified third interface all report the same HID usage page (`0x0041`), so usage
     /// cannot be used to tell them apart.
     pub interface: u8,
+    /// Which device it is an interface of: where that one is plugged in, `HID_PHYS` without its
+    /// suffix. The same for every interface of one device, and another for another of its kind.
+    pub device: String,
 }
 
 /// Enumerate every hidraw node on the system.
@@ -47,14 +50,28 @@ pub fn enumerate() -> Vec<HidNode> {
             out.push(node);
         }
     }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out.sort_by_key(|node| number(&node.path));
     out
+}
+
+/// A node's number: `hidraw9` comes before `hidraw10`, which by their letters it does not.
+fn number(path: &Path) -> (usize, PathBuf) {
+    let digits = path.to_string_lossy().chars().rev().take_while(char::is_ascii_digit).count();
+    (digits, path.into())
+}
+
+/// Two interfaces **of one and the same device** of a kind, the first of it that has both. With two
+/// identical ones plugged in, each interface looked for by itself was found on either of them.
+pub fn find_both(nodes: &[HidNode], vid: u16, pid: u16, interfaces: [u8; 2]) -> std::result::Result<[&HidNode; 2], u8> {
+    let ours = || nodes.iter().filter(move |n| n.vid == vid && n.pid == pid);
+    crate::both(|interface| ours().filter(move |n| n.interface == interface), |n| &n.device, interfaces)
 }
 
 /// Split out from [`enumerate`] so the parsing can be tested without sysfs.
 fn parse_uevent(text: &str, node_name: &str) -> Option<HidNode> {
     let mut vid_pid = None;
     let mut interface = None;
+    let mut device = "";
     for line in text.lines() {
         if let Some(v) = line.strip_prefix("HID_ID=") {
             // "bus:VVVVVVVV:PPPPPPPP", all hex, vendor and product zero-padded to 8.
@@ -65,7 +82,8 @@ fn parse_uevent(text: &str, node_name: &str) -> Option<HidNode> {
             vid_pid = Some((vid, pid));
         } else if let Some(v) = line.strip_prefix("HID_PHYS=") {
             // e.g. "usb-0000:04:00.3-1/input3"
-            if let Some((_, n)) = v.rsplit_once("/input") {
+            if let Some((of, n)) = v.rsplit_once("/input") {
+                device = of;
                 interface = n.trim().parse::<u8>().ok();
             }
         }
@@ -77,6 +95,7 @@ fn parse_uevent(text: &str, node_name: &str) -> Option<HidNode> {
         pid,
         // A device with a single interface may omit the suffix; treat that as interface 0.
         interface: interface.unwrap_or(0),
+        device: device.into(),
     })
 }
 
@@ -248,6 +267,39 @@ mod tests {
         assert_eq!(node.pid, 0x0424);
         assert_eq!(node.interface, 3);
         assert_eq!(node.path, Path::new("/dev/hidraw4"));
+        assert_eq!(node.device, "usb-0000:04:00.3-1");
+    }
+
+    /// Two identical pairs, one on hidraw7 to 10 and one on 11 to 14, or with the numbers a replug
+    /// leaves: what reads the head and what drives the screen are always of one pair.
+    #[test]
+    fn of_two_identical_pairs_both_interfaces_are_of_one() {
+        let node = |number: u32, port: u32, interface: u8| {
+            let text = format!("HID_ID=0003:00003318:00000424\nHID_PHYS=usb-0000:04:00.3-{port}/input{interface}\n");
+            parse_uevent(&text, &format!("hidraw{number}")).unwrap()
+        };
+        let found = |mut nodes: Vec<HidNode>| {
+            nodes.sort_by_key(|n| self::number(&n.path));
+            find_both(&nodes, 0x3318, 0x0424, [3, 4])
+                .map(|[imu, mcu]| (imu.path.to_str().unwrap().to_owned(), mcu.path.to_str().unwrap().to_owned()))
+        };
+        let pair = |a: &str, b: &str| Ok((format!("/dev/hidraw{a}"), format!("/dev/hidraw{b}")));
+        let other = || [node(11, 2, 3), node(12, 2, 4)];
+        assert_eq!(found([vec![node(9, 1, 3), node(10, 1, 4)], other().into()].concat()), pair("9", "10"));
+        // The first one's other interface came back to a lower number, or later than all.
+        assert_eq!(found([vec![node(13, 1, 3), node(2, 1, 4)], other().into()].concat()), pair("11", "12"));
+        // One of which only half is there yet is passed over for one that is whole.
+        assert_eq!(found([vec![node(9, 1, 3)], other().into()].concat()), pair("11", "12"));
+        // And with no whole one, it is said which is missing.
+        assert_eq!(found(vec![node(9, 1, 3), node(12, 2, 4)]), Err(4));
+        assert_eq!(found(vec![node(12, 2, 4)]), Err(3));
+    }
+
+    #[test]
+    fn nodes_are_taken_in_the_order_of_their_numbers() {
+        let mut paths = ["hidraw10", "hidraw9", "hidraw11", "hidraw2"].map(|n| Path::new("/dev").join(n));
+        paths.sort_by_key(|p| number(p));
+        assert_eq!(paths, ["hidraw2", "hidraw9", "hidraw10", "hidraw11"].map(|n| Path::new("/dev").join(n)));
     }
 
     #[test]
