@@ -251,6 +251,11 @@ enum LocalTests {
         }
         check("nothing cures it: two eyes, the virtual screen gone, once more, there again, said, and no more", did == [.twoEyes, .letGo, .again, .bringBack, .say(.keptBack)])
 
+        // --- banners that come together (`Notices.inTurn`)
+        func turns(_ fresh: [String]) -> [String] { Notices.inTurn(fresh) }
+        check("two or three notifications at once are shown one after the other", turns(["a", "b"]) == ["a", "b"] && turns(["a", "b", "c"]) == ["a", "b", "c"])
+        check("Notification Center opened is not read out", turns(["a", "b", "c", "d"]) == ["a"])
+
         // --- clipboard
         let board = NSPasteboard(name: .init("id.prasetya.spatiand.selftest.\(getpid())"))
         check("the test's clipboard is not the Mac's", board.name != .general)
