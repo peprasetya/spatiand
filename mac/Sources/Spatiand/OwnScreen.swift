@@ -19,6 +19,8 @@ import CSpatiand
 final class OwnScreen {
     static let shared = OwnScreen()
     private var window: NSWindow?
+    /// The monitor it is on.
+    private var shownOn: CGDirectDisplayID = 0
     private var watching = false
     private var said: Bool?
 
@@ -44,8 +46,9 @@ final class OwnScreen {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.tell()
-            // The monitor it was on has gone: so has the window, and the room is told.
-            if self.window != nil, Self.monitor() == nil { self.hide() }
+            // The monitor it was on has gone: so has the window, and the room is told -- also where there is
+            // another: what was chosen to be seen on the one is not put on the other unasked.
+            if self.window != nil, !NSScreen.screens.contains(where: { Self.id(of: $0) == self.shownOn }) { self.hide() }
         }
     }
 
@@ -86,6 +89,7 @@ final class OwnScreen {
         w.orderFrontRegardless()
         w.setFrame(frame, display: true)
         window = w
+        shownOn = Self.id(of: screen)
         let pixels = (Int32(frame.width * scale), Int32(frame.height * scale))
         sp_screen(Unmanaged.passUnretained(layer).toOpaque(), pixels.0, pixels.1)
         print("own screen: a window of \(pixels.0)x\(pixels.1) on display \(Self.id(of: screen)) for the room to show a window in")
