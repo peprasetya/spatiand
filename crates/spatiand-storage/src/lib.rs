@@ -7,6 +7,7 @@
 //! nothing of them is kept on disk.
 
 pub mod address;
+mod handed;
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -466,8 +467,9 @@ impl Storage {
         serde_json::from_value(list).map_err(|e| e.to_string())
     }
 
-    /// The address a remote file is streamed from -- by FFmpeg, by a native application --
-    /// with what lets it in written into it.
+    /// The address a remote file is streamed from -- by this program's own FFmpeg -- with what lets
+    /// it in written into it: never on a command line, which any user of the machine can read. For
+    /// another program there are `page_to` and `playlist_in` (`handed.rs`).
     pub fn url(&self, remote: &str, path: &str) -> String {
         format!("http://spatiand:{}@127.0.0.1:{}/dav/{}/{}", self.token, self.port, percent(remote), percent(path.trim_start_matches('/')))
     }

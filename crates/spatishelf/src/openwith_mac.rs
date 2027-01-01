@@ -28,7 +28,7 @@ fn url_of(path: &Path) -> objc2::rc::Retained<NSURL> {
 
 fn app_of(bundle: &Path, default: bool) -> App {
     let name = bundle.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    App { id: bundle.to_string_lossy().into_owned(), name, system_default: default, takes_urls: false }
+    App { id: bundle.to_string_lossy().into_owned(), name, system_default: default, takes_playlists: false }
 }
 
 fn path_of(url: &NSURL) -> Option<PathBuf> {
@@ -62,10 +62,10 @@ pub fn all_apps(_room: &mut spatiand_app::App) -> Vec<App> {
         .collect()
 }
 
-pub fn launch(app: &App, files: &[String], _room: &mut spatiand_app::App) -> Result<(), String> {
+pub fn launch(app: &App, files: &[String], logged: bool, _room: &mut spatiand_app::App) -> Result<(), String> {
     let mut command = std::process::Command::new("open");
     command.arg("-a").arg(&app.id).args(files);
-    crate::detached(command)
+    if logged { crate::detached(command) } else { crate::detached_unlogged(command) }
 }
 
 type Pixels = (u32, u32, Vec<u8>);

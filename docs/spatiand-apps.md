@@ -527,8 +527,16 @@ when one is remembered, "Forget X for .jpg files". Several chosen are all opened
   the room then opens the app **in the room as from the launcher**, its display started with
   `ACTION_VIEW` of that address (`ShellHelper.launch`, helper version 2), or, already open, hands it
   the file where it is. Added to Chromium's copy of the protocol too (patch 0020).
-- **A remote's file**: to an application that takes addresses (Linux's `%u`/`%U`) its WebDAV
-  address; to any other, and always on the Mac and Android, it is fetched first into
+- **A remote's film or music**: to a player (Linux: an application whose entry lists a playlist's
+  MIME type) in a playlist with its WebDAV address, written for it alone in
+  `~/.cache/spatishelf/playlists` (0600), and so played as it is read. **The address itself is never
+  given to a program** (the owner, 2027-01-01): it has the storage service's token in it, and a
+  command line is for any user of the machine to read (`ps`); until then an application with `%u`/`%U`
+  was started with it. SpatiMesh is given a page that leads there, the same way, from the runtime
+  folder (`crates/spatiand-storage/src/handed.rs`); Finder is told the network folder's password on
+  `osascript`'s standard input; a Linux file manager is given that folder's address without it, and
+  asks for it -- it is on show in the window then.
+- **Any other file of a remote's**, and always on the Mac and Android, is fetched first into
   `~/.cache/spatishelf/opened/<remote>/...` (a job of the tab's, with its progress) and that file is
   opened. For reading only (0400, since 2026-12-28): changed there it went nowhere, and was fetched
   over at the next opening.
@@ -557,7 +565,7 @@ with on Linux with made-up desktop entries (`%F`, `%u`, and a Flatpak-shaped `@@
 scratch `flatpak/exports`) and a scratch `mimeapps.list`: the menu with the default marked and an
 entry's PNG icon, each started with the right arguments (`file://` addresses for `%U`, inside
 `@@u ... @@`), "always" remembered and then used by Enter, "Other..." listing the machine's applications
-with their theme icons; a remote's file given to a `%u` application as its WebDAV address and to a
+with their theme icons; a remote's file given to a `%u` application as its WebDAV address (until 2027-01-01) and to a
 `%F` one fetched first. Unit tests: the trash (escaping, info files, local times, clashes, restore to
 a folder gone, purge, empty, sizes with links, a disk's trash and its copy, the shared `.Trash`'s
 sticky rule, mounts, Android volumes), watching (bursts, which folder a change is news for, a real

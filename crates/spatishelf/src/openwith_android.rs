@@ -84,7 +84,7 @@ fn apps_of(answer: &serde_json::Value) -> Vec<App> {
             if let Some(icon) = a.get("icon").and_then(|i| i.as_str()) {
                 known.insert(id.clone(), icon.to_string());
             }
-            Some(App { name: a.get("name").and_then(|n| n.as_str()).unwrap_or(&id).to_string(), system_default: a.get("default").and_then(|d| d.as_bool()).unwrap_or(false), takes_urls: false, id })
+            Some(App { name: a.get("name").and_then(|n| n.as_str()).unwrap_or(&id).to_string(), system_default: a.get("default").and_then(|d| d.as_bool()).unwrap_or(false), takes_playlists: false, id })
         })
         .collect()
 }
@@ -103,7 +103,7 @@ pub fn all_apps(room: &mut spatiand_app::App) -> Vec<App> {
     ask(room, json!({"do": "all_openers", "type": "*/*"})).map(|a| apps_of(&a)).unwrap_or_default()
 }
 
-pub fn launch(app: &App, files: &[String], room: &mut spatiand_app::App) -> Result<(), String> {
+pub fn launch(app: &App, files: &[String], _logged: bool, room: &mut spatiand_app::App) -> Result<(), String> {
     for file in files {
         let kind = type_of(Path::new(file), Path::new(file).is_dir());
         ask(room, json!({"do": "open_with", "id": app.id, "path": file, "type": kind}))?;

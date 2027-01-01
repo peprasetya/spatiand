@@ -408,8 +408,11 @@ impl Known {
     }
 }
 
+/// The kinds a playlist of addresses (`.m3u8`) goes by, among which a player lists one or more.
+const PLAYLISTS: [&str; 5] = ["audio/x-mpegurl", "audio/mpegurl", "application/x-mpegurl", "application/vnd.apple.mpegurl", "audio/m3u"];
+
 fn app_of(entry: &Entry, default: bool) -> App {
-    App { id: entry.id.clone(), name: entry.name.clone(), system_default: default, takes_urls: entry.exec.contains("%u") || entry.exec.contains("%U") }
+    App { id: entry.id.clone(), name: entry.name.clone(), system_default: default, takes_playlists: entry.types.iter().any(|t| PLAYLISTS.contains(&t.as_str())) }
 }
 
 pub fn type_of(path: &Path, folder: bool) -> String {
@@ -501,7 +504,7 @@ pub fn commands(entry: &Entry, files: &[String]) -> Vec<Vec<String>> {
     }
 }
 
-pub fn launch(app: &App, files: &[String], _room: &mut spatiand_app::App) -> Result<(), String> {
+pub fn launch(app: &App, files: &[String], logged: bool, _room: &mut spatiand_app::App) -> Result<(), String> {
     let known = entries(&data_dirs());
     let entry = known.iter().find(|e| e.id == app.id).ok_or_else(|| format!("{} is not installed any more.", app.name))?;
     for mut words in commands(entry, files) {
@@ -515,7 +518,8 @@ pub fn launch(app: &App, files: &[String], _room: &mut spatiand_app::App) -> Res
         // Each word as its own bytes: a file named in bytes that are not UTF-8 is held as text
         // (`proto::text_of`), and the program is given the name itself.
         command.args(words.iter().map(|w| crate::proto::os_of(w))).args(extra);
-        crate::detached(command).map_err(|e| format!("{program}: {e}"))?;
+        let started = if logged { crate::detached(command) } else { crate::detached_unlogged(command) };
+        started.map_err(|e| format!("{program}: {e}"))?;
     }
     Ok(())
 }

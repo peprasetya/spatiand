@@ -34,9 +34,10 @@ pub struct App {
     pub name: String,
     /// The system's own choice for this kind of file.
     pub system_default: bool,
-    /// Whether it takes addresses (`http:`) as well as files: a remote's file can be handed to
-    /// it by its WebDAV address instead of being fetched first.
-    pub takes_urls: bool,
+    /// Whether it says it opens playlists: a remote's film or music can be handed to it in one, by
+    /// its WebDAV address, instead of being fetched first. (Never by the address itself, on its
+    /// command line: `spatiand_storage`'s `handed.rs`.)
+    pub takes_playlists: bool,
 }
 
 /// What a file is opened with.
@@ -67,9 +68,16 @@ pub fn all_apps(room: &mut spatiand_app::App) -> Vec<App> {
     apps
 }
 
-/// Start `app` with these files (paths, or addresses where it takes them).
-pub fn launch(app: &App, files: &[String], room: &mut spatiand_app::App) -> Result<(), String> {
-    platform::launch(app, files, room)
+/// Start `app` with these files. `logged` is whether what it writes goes into the apps' log: not for
+/// a playlist, whose addresses a player may write there.
+pub fn launch(app: &App, files: &[String], logged: bool, room: &mut spatiand_app::App) -> Result<(), String> {
+    platform::launch(app, files, logged, room)
+}
+
+/// Where playlists of remotes' films are written for a player. In the cache, not the runtime folder:
+/// a Flatpak's player has the home folder, and not always that one.
+pub fn playlists_dir() -> PathBuf {
+    cache_dir().join("playlists")
 }
 
 /// An application's picture, about `size` pixels a side, as RGBA (alpha not multiplied in).
@@ -216,7 +224,7 @@ mod tests {
     use super::*;
 
     fn app(id: &str, default: bool) -> App {
-        App { id: id.into(), name: id.into(), system_default: default, takes_urls: false }
+        App { id: id.into(), name: id.into(), system_default: default, takes_playlists: false }
     }
 
     #[test]

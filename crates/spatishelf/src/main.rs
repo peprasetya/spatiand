@@ -903,13 +903,26 @@ fn detached_unlogged(mut command: Command) -> Result<(), String> {
     spawn_detached(command)
 }
 
-fn spawn_detached(mut command: Command) -> Result<(), String> {
-    command.stdin(Stdio::null());
+/// [`detached_unlogged`], with `words` said on its standard input.
+fn told_unlogged(mut command: Command, words: String) -> Result<(), String> {
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    spawn_told(command, Some(words))
+}
+
+fn spawn_detached(command: Command) -> Result<(), String> {
+    spawn_told(command, None)
+}
+
+fn spawn_told(mut command: Command, words: Option<String>) -> Result<(), String> {
+    command.stdin(if words.is_some() { Stdio::piped() } else { Stdio::null() });
     use std::os::unix::process::CommandExt;
     command.process_group(0);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     // Waited for when it ends, so that it is not left a zombie for as long as SpatiShelf runs.
     std::thread::spawn(move || {
+        if let (Some(words), Some(mut to)) = (words, child.stdin.take()) {
+            let _ = std::io::Write::write_all(&mut to, words.as_bytes());
+        }
         let _ = child.wait();
     });
     Ok(())
@@ -2181,7 +2194,7 @@ impl Shelf {
                     if let Some(storage) = &self.storage {
                         let (url, user, token) = storage.dav_root();
                         match connect_network_folder(&url, &user, &token) {
-                            Ok(()) => self.say("Connecting the network folder\u{2026}"),
+                            Ok(said) => self.say(said),
                             Err(e) => self.fail(e),
                         }
                     }
@@ -3349,16 +3362,33 @@ fn native_open(what: &str, logged: bool) -> Result<(), String> {
     }
 }
 
-/// Put the remotes' network folder in the native file manager.
-fn connect_network_folder(url: &str, user: &str, token: &str) -> Result<(), String> {
-    if cfg!(target_os = "macos") {
-        let script = format!("tell application \"Finder\" to mount volume \"{url}\" as user name \"{user}\" with password \"{token}\"");
-        let mut command = Command::new("osascript");
-        command.args(["-e", &script]);
-        return detached_unlogged(command);
+/// Put the remotes' network folder in the native file manager. What is then said to the buddy.
+fn connect_network_folder(url: &str, user: &str, token: &str) -> Result<&'static str, String> {
+    let (words, script) = network_folder(cfg!(target_os = "macos"), url, user, token);
+    match script {
+        Some(script) => {
+            let mut command = Command::new(&words[0]);
+            command.args(&words[1..]);
+            told_unlogged(command, script)?;
+            Ok("Connecting the network folder\u{2026}")
+        }
+        None => {
+            native_open(&words[0], false)?;
+            Ok("When the file manager asks for the password, it is the one shown here.")
+        }
     }
-    let address = url.replacen("http://", &format!("webdav://{user}:{token}@"), 1);
-    native_open(&address, false)
+}
+
+/// How the native file manager is given the network folder: a command line, which never has the
+/// password in it (any user of the machine can read one), and what is said to it on its standard
+/// input. Finder is told by a script, read from there. A Linux file manager takes an address and
+/// nothing beside it, so it is given the address without the password, and asks for it.
+fn network_folder(mac: bool, url: &str, user: &str, token: &str) -> (Vec<String>, Option<String>) {
+    if mac {
+        let script = format!("tell application \"Finder\" to mount volume \"{url}\" as user name \"{user}\" with password \"{token}\"\n");
+        return (vec!["osascript".into(), "-".into()], Some(script));
+    }
+    (vec![url.replacen("http://", &format!("webdav://{user}@"), 1)], None)
 }
 
 thread_local! {
@@ -3447,6 +3477,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The service's password is on no command line: Finder's script is read from standard input,
+    /// and a Linux file manager is given the address without it. What is said on it arrives.
+    #[test]
+    fn the_network_folders_password_is_on_no_command_line() {
+        let (url, token) = ("http://127.0.0.1:47731/dav/", "made-up-t0k");
+        let (words, script) = network_folder(true, url, "spatiand", token);
+        assert_eq!(words, ["osascript", "-"]);
+        assert!(script.unwrap().contains("with password \"made-up-t0k\""));
+        let (words, script) = network_folder(false, url, "spatiand", token);
+        assert_eq!((words, script), (vec!["webdav://spatiand@127.0.0.1:47731/dav/".to_string()], None));
+
+        let told = std::env::temp_dir().join(format!("spatishelf-told-{}", std::process::id()));
+        let mut command = Command::new("sh");
+        command.args(["-c", "cat > \"$1.part\" && mv \"$1.part\" \"$1\"", "sh"]).arg(&told);
+        told_unlogged(command, "said on its input".into()).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while !told.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(std::fs::read_to_string(&told).unwrap(), "said on its input");
+        let _ = std::fs::remove_file(&told);
+    }
 
     fn item(name: &str, kind: Kind, size: u64, modified: i64) -> Item {
         Item { name: name.into(), kind, size, modified: Some(modified), hidden: false, trashed: None }

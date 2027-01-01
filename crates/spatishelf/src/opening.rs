@@ -133,6 +133,12 @@ fn own_argument(place: &Place) -> Option<std::ffi::OsString> {
     }
 }
 
+/// Whether `app` is given a remote's file in a playlist, to be played as it is read: a player, and a
+/// film or music.
+fn streams(app: &openwith::App, place: &Place) -> bool {
+    app.takes_playlists && matches!(Kind::of(&place.name(), false), Kind::Film | Kind::Music)
+}
+
 /// How many things are opened at once without asking first.
 const OPEN_WITHOUT_ASKING: usize = 10;
 
@@ -230,16 +236,14 @@ impl Shelf {
                     self.fail(format!("{name} is not known here any more."));
                     return;
                 };
-                // Remotes' files: by their WebDAV address where the application takes one,
-                // else fetched first.
+                // Remotes' films and music: by their WebDAV addresses in a playlist, where the
+                // application takes one. Anything else of a remote's is fetched first.
                 let mut files = Vec::new();
+                let mut streamed = Vec::new();
                 for p in &places {
                     match p {
                         Place::Local(path) => files.push(path.clone()),
-                        Place::Remote(r, path) if app.takes_urls => match &self.storage {
-                            Some(storage) => files.push(storage.url(r, path)),
-                            None => return self.fail("The storage service is not running."),
-                        },
+                        Place::Remote(r, path) if streams(&app, p) => streamed.push((r.clone(), path.clone())),
                         Place::Remote(..) => {
                             let into = fetched_into(p);
                             let id = self.next_op;
@@ -250,12 +254,19 @@ impl Shelf {
                         Place::Trash => {}
                     }
                 }
+                if !streamed.is_empty() {
+                    let Some(storage) = &self.storage else { return self.fail("The storage service is not running.") };
+                    match storage.playlist_in(&openwith::playlists_dir(), &streamed) {
+                        Ok(list) => files.push(list.to_string_lossy().into_owned()),
+                        Err(e) => return self.fail(format!("{what} would not open with {name}: {e}")),
+                    }
+                }
                 if files.is_empty() {
                     self.say(format!("Fetching {what} for {name}\u{2026}"));
                     return;
                 }
                 let mut app_handle = self.app.take().expect("the app");
-                let result = openwith::launch(&app, &files, &mut app_handle);
+                let result = openwith::launch(&app, &files, streamed.is_empty(), &mut app_handle);
                 self.app = Some(app_handle);
                 result
             }
@@ -275,7 +286,7 @@ impl Shelf {
         let Choice::System(app) = &choice else { return true };
         let Some(app) = self.opening.known.get(app).cloned() else { return true };
         let mut handle = self.app.take().expect("the app");
-        let result = openwith::launch(&app, &files, &mut handle);
+        let result = openwith::launch(&app, &files, true, &mut handle);
         self.app = Some(handle);
         if let Err(e) = result {
             self.fail(format!("{} would not open: {e}", app.name));
@@ -285,12 +296,14 @@ impl Shelf {
 
     fn open_own(&mut self, program: &str, place: &Place) -> Result<(), String> {
         if program == "spatimesh" {
-            // A file of this machine's by its `file:` address; a remote's by the storage
-            // service's, which serves the page's own pictures and styles from beside it.
+            // A file of this machine's by its `file:` address; a remote's by that of a page that
+            // leads to the storage service's, which serves the page's own pictures and styles from
+            // beside it: the service's address, with its token, would stand on SpatiMesh's command
+            // line.
             let address = match place {
                 Place::Local(p) => crate::hand::file_uri(p),
                 Place::Remote(r, p) => match &self.storage {
-                    Some(storage) => storage.url(r, p),
+                    Some(storage) => crate::hand::file_uri(&storage.page_to(r, p)?.to_string_lossy()),
                     None => return Err("The storage service is not running.".into()),
                 },
                 Place::Trash => return Ok(()),
@@ -412,6 +425,16 @@ mod page_tests {
         assert_eq!(own_argument(&film), Some("My Drive:Films/a b.mkv".into()));
         assert_eq!(own_argument(&Place::Local("/home/me/a.mkv".into())), Some("/home/me/a.mkv".into()));
         assert_eq!(own_argument(&Place::Trash), None);
+    }
+
+    /// Only a player is given a remote's file by an address, in a playlist, and only what it plays:
+    /// a browser or an editor, which takes addresses too, is given a fetched copy.
+    #[test]
+    fn a_remotes_film_goes_to_a_player_in_a_playlist_and_the_rest_is_fetched() {
+        let app = |takes_playlists| openwith::App { id: "a".into(), name: "a".into(), system_default: false, takes_playlists };
+        let of = |name: &str| Place::Remote("NAS".into(), format!("Things/{name}"));
+        assert!(streams(&app(true), &of("a.mkv")) && streams(&app(true), &of("a.mp3")));
+        assert!(!streams(&app(true), &of("a.pdf")) && !streams(&app(false), &of("a.mkv")));
     }
 
     #[test]
