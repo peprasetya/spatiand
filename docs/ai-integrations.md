@@ -265,9 +265,11 @@ not exist", 400): with Gmail added, every turn would have failed.
   known by the host from where it is, as well as by the window that reads it: an older window says
   nothing of it, and has it, the folder being on every machine. An older device takes none: it
   stays on the host, and the model is told to read it with `"on": "host"`. The folder is in the
-  shared one, and so synchronised as the pal is, and nothing empties it but the buddy: it holds
-  256 MB at the most on a machine (`files::GIVEN_IN_ALL`), past which a file is not kept and the
-  model is told so. A part nothing came to for an hour (a device gone half way) is taken away when
+  shared one, and so synchronised as the pal is, and it is bounded (the owner, 2027-01-01: 90 days,
+  256 MB): as a file comes, and once as the service starts -- never on a timer --, those older than
+  90 days go, and then the oldest until the new one fits (`files::kept_in_bounds`). What a tool
+  used in the last half hour stays: its turn, or the yes it waits for, may not be over; only when
+  that alone fills the folder is a file not kept, and the model told so. A part nothing came to for an hour (a device gone half way) is taken away when
   the next file comes; parts are never sent to other machines.
 - **Tools the sign-in cannot use are not offered**, where the service says what opens each:
   Google does, in a document for every tool, answered to anyone

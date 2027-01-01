@@ -895,6 +895,10 @@ impl Service {
         let s = service.clone();
         std::thread::Builder::new().name("pal-reminders".into()).spawn(move || s.remind(looks)).expect("a thread");
         service.open_services();
+        // (Not in the tests: the pals' folder is the process's.)
+        if !cfg!(test) {
+            let _ = std::thread::Builder::new().name("pal-downloads".into()).spawn(|| crate::files::downloads_kept_in_bounds(&crate::pack::root()));
+        }
         service
     }
 

@@ -493,8 +493,13 @@ fn here_in(with: &Value, home: &Path, own: &Path, pal: &Path) -> Value {
     let mut answer = here_as_asked(with, name, args.clone(), home, own, pal);
     // What a service gave stays a service's words ([`keep_given`]).
     let path = place(args.get("path").and_then(Value::as_str).unwrap_or("~"), home);
-    if reads(name) && answer.get("content").is_some() && within(&real(&path), &real(&pal.join(GIVEN))) {
-        answer["given"] = json!(true);
+    if answer.get("error").is_none() && within(&real(&path), &real(&pal.join(GIVEN))) {
+        if reads(name) && answer.get("content").is_some() {
+            answer["given"] = json!(true);
+        }
+        if path.is_file() {
+            used(&path);
+        }
     }
     answer
 }
@@ -999,9 +1004,9 @@ fn take_given(args: &Value, home: &Path, pal: &Path) -> Value {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let goes_by = if at == 0 {
             parts_left_taken_away(&folder);
-            let held = held_in(&folder);
+            let held = kept_in_bounds(&folder, total);
             if held + total > GIVEN_IN_ALL {
-                return Err(std::io::Error::other(format!("the pal's downloads hold {} MB, and keep {} MB at the most: the buddy may empty {}", held >> 20, GIVEN_IN_ALL >> 20, said(&folder, home))));
+                return Err(std::io::Error::other(format!("the pal's downloads hold {} MB that came or were used in the last half hour, and keep {} MB at the most: the buddy may empty {}", held >> 20, GIVEN_IN_ALL >> 20, said(&folder, home))));
             }
             let mut made = None;
             for n in 1..1000 {
@@ -1045,12 +1050,14 @@ fn take_given(args: &Value, home: &Path, pal: &Path) -> Value {
             match std::fs::hard_link(&partial, &to) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&partial);
+                    used(&to);
                     return Ok(named);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 // A file system without links: renamed, where there is nothing.
                 Err(_) if std::fs::symlink_metadata(&to).is_err() => {
                     std::fs::rename(&partial, &to)?;
+                    used(&to);
                     return Ok(named);
                 }
                 Err(_) => continue,
@@ -1082,10 +1089,76 @@ fn beside(name: &str, n: usize) -> String {
 /// How long a part of a file a service gave may wait for its next piece ([`take_given`]).
 const PART_LEFT: Duration = Duration::from_secs(3600);
 
-/// **The most a pal's downloads hold**, in bytes, on each machine -- the folder is on every one
-/// (`spatiand-sync` carries the pal's folder), and nothing empties it. Past it, a file is not
-/// kept, and the model is told so. (The review of 444043b9: how they are emptied is the owner's.)
+/// **The most a pal's downloads hold**, in bytes, and how old a file there grows. The folder is on
+/// every machine (`spatiand-sync` carries the pal's folder, and what goes from it), and nobody empties
+/// it: when a file comes, those older than that go, and then the oldest until the new one fits
+/// (the owner, 2027-01-01: "make 90 and or the 256 megabyte is reached"). Never on a timer: as a file
+/// comes ([`take_given`]), and as the service starts ([`downloads_kept_in_bounds`]).
 pub(crate) const GIVEN_IN_ALL: u64 = 256 << 20;
+const GIVEN_FOR: Duration = Duration::from_secs(90 * 24 * 3600);
+
+/// How long a file of the downloads is left alone after a tool used it -- kept it, read it, showed it,
+/// sent it with a service's tool: the turn it was used in, and the yes it waits for, may not be over.
+const IN_USE: Duration = Duration::from_secs(1800);
+
+/// The files of a pal's downloads this process's tools used, and when ([`IN_USE`]).
+static USED: std::sync::Mutex<Vec<(PathBuf, Instant)>> = std::sync::Mutex::new(Vec::new());
+
+fn used(path: &Path) {
+    let path = real(path);
+    let mut all = USED.lock().unwrap();
+    all.retain(|(p, at)| *p != path && at.elapsed() < IN_USE);
+    all.push((path, Instant::now()));
+}
+
+/// The downloads in `folder` brought within their bounds, with room for `coming` bytes more: what they
+/// hold then. What is in use stays, and if there is no room even without all the rest, nothing goes but
+/// what is too old: the new file is refused then. (Of what the buddy or another program put there, files
+/// only: no folder, no link, no part of one still coming.)
+fn kept_in_bounds(folder: &Path, coming: u64) -> u64 {
+    let in_use: Vec<PathBuf> = USED.lock().unwrap().iter().filter(|(_, at)| at.elapsed() < IN_USE).map(|(p, _)| p.clone()).collect();
+    let mut held = held_in(folder);
+    let mut may_go: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.path(), e.metadata().ok().filter(|m| m.is_file())?)))
+        .filter(|(path, _)| !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) && !in_use.contains(&real(path)))
+        .filter_map(|(path, meta)| Some((meta.modified().ok()?, meta.len(), path)))
+        .collect();
+    may_go.sort();
+    let too_old = |at: &std::time::SystemTime| at.elapsed().is_ok_and(|age| age > GIVEN_FOR);
+    let fits = held.saturating_sub(may_go.iter().map(|(_, size, _)| size).sum()).saturating_add(coming) <= GIVEN_IN_ALL;
+    let (mut old, mut for_room, mut freed) = (0, 0, 0);
+    for (at, size, path) in &may_go {
+        let aged = too_old(at);
+        if !aged && (!fits || held + coming <= GIVEN_IN_ALL) {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            held = held.saturating_sub(*size);
+            freed += size;
+            *if aged { &mut old } else { &mut for_room } += 1;
+        }
+    }
+    if old + for_room > 0 {
+        log::info!("files: {} of a pal's downloads taken away: {old} older than {} days, {for_room} to hold no more than {} MB; {} KB freed", old + for_room, GIVEN_FOR.as_secs() / 86400, GIVEN_IN_ALL >> 20, freed.div_ceil(1024));
+    }
+    held
+}
+
+/// Every pal's downloads brought within their bounds, once, as the service starts
+/// (`crate::service::Service::start`): `root` is the pals' folder (`crate::pack::root`).
+pub(crate) fn downloads_kept_in_bounds(root: &Path) {
+    for pal in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let folder = pal.path().join(GIVEN);
+        // (A link that leads elsewhere is not the pal's: as a file is not kept through one.)
+        if folder.is_dir() && really_in(&folder, &pal.path()) && really_in(&folder, root) {
+            parts_left_taken_away(&folder);
+            kept_in_bounds(&folder, 0);
+        }
+    }
+}
 
 /// The parts in `folder` nothing came to for [`PART_LEFT`], taken away.
 fn parts_left_taken_away(folder: &Path) {
@@ -1556,8 +1629,56 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
     }
 
 
+    /// **Files older than 90 days go when one comes, and then the oldest until it fits** (the owner,
+    /// 2027-01-01) -- never one a tool used in the last half hour, a folder, or what is still coming. As
+    /// the service starts, every pal's are looked at, though nothing comes.
+    #[test]
+    fn a_pals_downloads_lose_what_is_old_and_the_oldest_when_full() {
+        let home = home_of("given-bounds");
+        let root = home.join(".config/spatiand/apps/assistant/pals");
+        let pal = root.join("mira");
+        let downloads = pal.join("downloads");
+        std::fs::create_dir_all(downloads.join("put-there")).unwrap();
+        let day = Duration::from_secs(86400);
+        let file = |folder: &Path, name: &str, megabytes: u64, days: u32| {
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            file.set_len(megabytes << 20).unwrap();
+            file.set_modified(std::time::SystemTime::now() - day * days).unwrap();
+        };
+        let there = |folder: &Path| {
+            let mut all: Vec<String> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+            all.sort();
+            all
+        };
+        file(&downloads, "old.pdf", 1, 91);
+        file(&downloads, "old-but-read.txt", 0, 200);
+        file(&downloads, "89-days.pdf", 100, 89);
+        file(&downloads, "50-days.pdf", 100, 50);
+        file(&downloads, "new.pdf", 50, 1);
+        std::fs::write(downloads.join(".coming.pdf.part"), b"x").unwrap();
+        // Read a moment ago: a turn has it.
+        assert_eq!(ask(&home, "read_file", json!({"path": "~/.config/spatiand/apps/assistant/pals/mira/downloads/old-but-read.txt"}), false)["given"], true);
+        // Within the 256 MB, only what is too old goes.
+        let come = |name: &str, total: u64| take_given(&json!({"name": name, "at": 0, "total": total, "data": "eA=="}), &home, &pal);
+        assert!(come("a.txt", 1).get("content").is_some());
+        assert_eq!(there(&downloads), [".coming.pdf.part", "50-days.pdf", "89-days.pdf", "a.txt", "new.pdf", "old-but-read.txt", "put-there"]);
+        // Past it, the oldest, and no more than it takes.
+        assert!(come("b.bin", 20 << 20).get("name").is_some());
+        assert_eq!(there(&downloads), [".b.bin.part", ".coming.pdf.part", "50-days.pdf", "a.txt", "new.pdf", "old-but-read.txt", "put-there"]);
+        // At the start: every pal's, the built-in one's too.
+        let spatis = root.join("pixel/downloads");
+        std::fs::create_dir_all(&spatis).unwrap();
+        file(&spatis, "old.zip", 1, 91);
+        file(&spatis, "60-days.zip", 200, 60);
+        file(&spatis, "59-days.zip", 200, 59);
+        downloads_kept_in_bounds(&root);
+        assert_eq!(there(&spatis), ["59-days.zip"]);
+        assert!(downloads.join("old-but-read.txt").exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// **The pal's downloads hold so much and no more, and a part left is taken away** (the review
-    /// of 444043b9): the folder is on every machine and nothing empties it. A name of long letters
+    /// of 444043b9): the folder is on every machine. A name of long letters
     /// is a name a file can have, beside others of it too.
     #[test]
     fn the_downloads_hold_so_much_and_a_part_left_is_taken_away() {
@@ -1573,11 +1694,14 @@ assert!(ask(&home, "read_file", json!({"path": "~/notes/none.png"}), false)["err
         std::fs::write(downloads.join(".going.pdf.part"), b"x").unwrap();
         assert!(piece("a.txt", 0, 1, b"a").get("content").is_some());
         assert!(!downloads.join(".left.pdf.part").exists() && downloads.join(".going.pdf.part").exists());
-        // Full (a file as large as all it holds, made without writing it): the next is not kept, and said so.
+        // Full of what came or was used just now (a file as large as all it holds, made without writing
+        // it): the next is not kept, said so, and nothing goes for it.
         std::fs::File::create(downloads.join("big.bin")).unwrap().set_len(GIVEN_IN_ALL).unwrap();
+        used(&downloads.join("big.bin"));
         let refused = piece("b.txt", 0, 1, b"b");
         assert!(refused["error"].as_str().unwrap().contains("keep 256 MB at the most"), "{refused}");
         assert!(!downloads.join("b.txt").exists() && !downloads.join(".b.txt.part").exists());
+        assert!(downloads.join("big.bin").exists() && downloads.join("a.txt").exists());
         std::fs::remove_file(downloads.join("big.bin")).unwrap();
         // A script or a page a service gave is kept, never run or opened: no one's to run, and
         // no app of the room's shows a page.
