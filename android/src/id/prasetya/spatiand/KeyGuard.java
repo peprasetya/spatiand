@@ -23,6 +23,7 @@ import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
+import java.security.UnrecoverableKeyException;
 import java.security.cert.Certificate;
 import java.security.interfaces.ECPublicKey;
 import java.security.spec.ECGenParameterSpec;
@@ -202,6 +203,9 @@ final class KeyGuard {
             }
             mine = (ECPublicKey) certificate.getPublicKey();
             ephemeral = KeyWrap.ephemeral(wrapped, mine.getParams());
+        } catch (UnrecoverableKeyException e) {
+            answer(id, unrecoverable(e));
+            return;
         } catch (Exception e) {
             answer(id, refused("failed", "the Keystore could not be read (" + e.getClass().getSimpleName() + ")"));
             return;
@@ -339,6 +343,21 @@ final class KeyGuard {
         }
         Log.w(TAG, "the vault key was not opened", e);
         return refused("failed", "the Keystore could not open the vault key (" + e.getClass().getSimpleName() + ")");
+    }
+
+    /**
+     * A key the Keystore will not give out. One retired by a change of fingers is said so here, by
+     * getKey, in this exception's words, before anything is begun with it. Only where the Keystore
+     * itself was busy or not there, by its own word, is it worth another try.
+     */
+    private static String unrecoverable(UnrecoverableKeyException e) {
+        Log.w(TAG, "the Keystore does not give out SpatiKey's key", e);
+        if (e.getCause() instanceof android.security.KeyStoreException
+                && ((android.security.KeyStoreException) e.getCause()).isTransientFailure()) {
+            return refused("failed", "the Keystore could not be read just now: try again");
+        }
+        return refused("fingerprints_changed",
+                "Android no longer gives out this device's key for SpatiKey, as when its enrolled fingerprints have changed: the recovery code sets it up again");
     }
 
     // --- letting a device ask this one ---
