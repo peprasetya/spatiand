@@ -1016,6 +1016,24 @@ fn a_file_left_empty_as_the_power_went_with_the_clock_behind_empties_no_other() 
     replay(&[(0, 1, false)], true, &[Write { at: 1, file: 2, what: New, beside: false }, Clock { at: 0, off: -3600000 }, Write { at: 0, file: 2, what: Same, beside: true }, Kill { at: 0, emptied: Some(2) }]);
 }
 
+/// **A clock that is a year ahead, or behind, or begins at 1970, and is put right again, makes nothing older**: what was done last is what all have,
+/// at whichever end and by whichever clock, while it is wrong and after.
+#[test]
+fn a_clock_a_year_off_and_put_right_makes_nothing_older() {
+    const YEAR: i64 = 365 * 86_400_000;
+    for off in [YEAR, -YEAR, 3_600_000 - BEGINS as i64] {
+        for (wrong, other) in [(0, 2), (1, 0), (2, 1)] {
+            let (right, file) = (Clock { at: wrong, off: 0 }, 1);
+            let (wrong_now, new) = (Clock { at: wrong, off }, |at| Write { at, file, what: New, beside: at == 1 });
+            replay(&STAR, true, &[wrong_now, new(wrong), new(other), new(wrong), right, new(wrong), new(other)]);
+            replay(&STAR, true, &[new(other), wrong_now, Delete { at: wrong, file }, new(other), right, Delete { at: wrong, file }, new(other)]);
+            replay(&STAR, true, &[wrong_now, new(wrong), right, Delete { at: other, file }, PutBack { at: other, file, copy: false }, Delete { at: wrong, file }]);
+            replay(&STAR, true, &[wrong_now, new(wrong), Stop { at: wrong }, right, new(wrong), Start { at: wrong }, new(other), Write { at: wrong, file, what: Empty, beside: false }]);
+            replay(&STAR, true, &[wrong_now, new(wrong), Kill { at: wrong, emptied: Some(file) }, right, new(other), Restore { at: other }]);
+        }
+    }
+}
+
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {

@@ -481,7 +481,7 @@ pub(crate) fn all_in(folder: &Path) -> BTreeMap<String, String> {
 /// **Nothing is written, deleted or read outside the settings' folder**, whatever path the other end names, and whatever links are in the folder: a file
 /// that is asked for, that comes whole or in pieces, that is deleted, and that is had back.
 #[test]
-fn nothing_outside_the_folder_is_touched() {
+fn no_link_and_no_path_leads_out_of_the_folder() {
     let (mut sync, dir) = end("outside");
     let outside = dir.join("outside");
     std::fs::create_dir_all(outside.join("within")).unwrap();
@@ -674,4 +674,215 @@ fn two_files_that_a_disk_takes_for_one_stay_two_elsewhere() {
             assert_eq!(all_in(&dir_mac.join("apps")).get(still.0).map(String::as_str), Some(still.1), "{one}, {first}: {:?}", all_in(&dir_mac.join("apps")));
         }
     }
+}
+
+/// **Of two changes in one millisecond one is what all have, and a file of 1970 yields to any other**: whichever end hears of the other first, and by
+/// whichever way round. What was written at 1970, or before it, is changed and deleted as any other.
+#[test]
+fn of_two_changes_in_one_moment_all_have_the_same_and_a_time_of_1970_is_one() {
+    let now = now_ms() - 60_000;
+    let cases: [(&str, [(&str, u64); 2], Option<&str>); 6] = [
+        ("one moment", [("of a", now), ("of c", now)], None),
+        ("one moment, one empty", [("", now), ("of c", now)], Some("of c")),
+        ("both of 1970", [("of a", 0), ("of c", 0)], None),
+        ("one of 1970", [("of a", 0), ("of c", now)], Some("of c")),
+        ("one empty of 1970", [("of a", 0), ("", 0)], Some("of a")),
+        ("a year ahead", [("of a", now), ("of c", now + 365 * 86_400_000)], Some("of c")),
+    ];
+    for (n, (name, written, last)) in cases.into_iter().enumerate() {
+        for first in [0, 1] {
+            let mut ends = ["a", "b", "c"].map(|at| end(&format!("moment-{n}-{first}-{at}")));
+            for (_, dir) in &ends {
+                write_at(dir, "ai.json", "{}", now - 1_000);
+            }
+            for (at, (text, ms)) in [0, 2].into_iter().zip(written) {
+                write_at(&ends[at].1, "vault/entry.json", text, ms);
+            }
+            let round = |ends: &mut [(Sync, Dir); 3]| {
+                let [(a, _), (b, _), (c, _)] = ends;
+                if first == 0 { meet(a, b) + meet(c, b) + meet(a, c) } else { meet(c, b) + meet(a, c) + meet(a, b) }
+            };
+            round(&mut ends);
+            assert_eq!(round(&mut ends), 0, "{name}, {first}: it is not quiet");
+            let have = |ends: &[(Sync, Dir); 3]| ends.each_ref().map(|(_, dir)| text_of(dir, "vault/entry.json"));
+            let has = have(&ends);
+            assert!(has[0] == has[1] && has[1] == has[2], "{name}, {first}: {has:?}");
+            assert!(last.map_or(has[0].as_deref().is_some_and(|text| text.starts_with("of")), |last| has[0].as_deref() == Some(last)), "{name}, {first}: {has:?}");
+            // And then it is changed, and deleted.
+            write_at(&ends[1].1, "vault/entry.json", "changed", now_ms());
+            round(&mut ends);
+            assert_eq!(have(&ends), [(); 3].map(|_| Some("changed".to_string())), "{name}, {first}");
+            std::fs::remove_file(ends[first].1.join("apps/vault/entry.json")).unwrap();
+            round(&mut ends);
+            assert_eq!(have(&ends), [None, None, None], "{name}, {first}");
+        }
+    }
+}
+
+/// These two are linked for a while: in step, and then the link ends.
+fn meet_once(ends: &mut [(Sync, Dir)], one: usize, other: usize) -> usize {
+    let [(a, _), (b, _)] = ends.get_disjoint_mut([one, other]).unwrap();
+    let last = meet(a, b);
+    a.unlinked(1);
+    b.unlinked(1);
+    last
+}
+
+/// **A vault that was changed on three machines, none of which saw another, is one once they have met, with what was last done to each of its entries**: in
+/// whichever order they meet, two at a time or all at once; and with the programs started in between.
+#[test]
+fn a_vault_changed_on_three_machines_is_one_in_whichever_order_they_meet() {
+    let pairs = [(0, 1), (1, 2), (0, 2)];
+    let orders: Vec<[(usize, usize); 3]> = (0..3).flat_map(|first| [1, 2].map(|step| [pairs[first], pairs[(first + step) % 3], pairs[(first + 2 * step) % 3]])).collect();
+    for (n, order) in orders.iter().enumerate() {
+        for (looked, started) in [(true, false), (false, true)] {
+            let mut ends: Vec<(Sync, Dir)> = (0..3).map(|at| end(&format!("vault-{n}-{looked}-{at}"))).collect();
+            let entry = |id: &str| format!("vault/{id}.json");
+            let ago = now_ms() - 86_400_000;
+            let mut all = BTreeMap::new();
+            for id in 0..40 {
+                all.insert(entry(&id.to_string()), format!("first {id}"));
+                write_at(&ends[0].1, &entry(&id.to_string()), &format!("first {id}"), ago);
+            }
+            (meet_once(&mut ends, 0, 1), meet_once(&mut ends, 1, 2), meet_once(&mut ends, 0, 2));
+            // Each has its own, and some that others changed as well: who did last is another each time.
+            for (at, (_, dir)) in ends.iter().enumerate() {
+                let mut write = |id: String, later: u64, last: bool| {
+                    let text = format!("of {at}: {id}");
+                    write_at(dir, &entry(&id), &text, ago + 1_000 * later);
+                    if last {
+                        all.insert(entry(&id), text);
+                    }
+                };
+                (0..4).for_each(|own| write((at * 4 + own).to_string(), 1, true));
+                write(format!("new-{at}"), 1, true);
+                (30..33).for_each(|id| write(id.to_string(), 2 + ((at + id) % 3) as u64, (at + id) % 3 == 2));
+                (0..2).for_each(|own| {
+                    std::fs::remove_file(dir.join("apps").join(entry(&(20 + at * 2 + own).to_string()))).unwrap();
+                });
+            }
+            (20..26).for_each(|id| drop(all.remove(&entry(&id.to_string()))));
+            // One that is deleted at the one and then changed at another, and the other way round.
+            std::fs::remove_file(ends[n % 3].1.join("apps/vault/35.json")).unwrap();
+            if looked {
+                ends.iter_mut().for_each(|(sync, _)| drop(sync.manifest()));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+            write_at(&ends[(n + 1) % 3].1, "vault/35.json", "changed after", now_ms());
+            write_at(&ends[(n + 1) % 3].1, "vault/36.json", "changed before", now_ms());
+            all.insert(entry("35"), "changed after".into());
+            std::thread::sleep(Duration::from_millis(15));
+            std::fs::remove_file(ends[(n + 2) % 3].1.join("apps/vault/36.json")).unwrap();
+            all.remove(&entry("36"));
+            if started {
+                for (sync, dir) in &mut ends {
+                    *sync = Sync::open_with(dir.join("apps"), dir.join("local"), false);
+                }
+            }
+            for round in 0..3 {
+                let said: usize = order.iter().map(|(one, other)| meet_once(&mut ends, *one, *other)).sum();
+                assert!(round < 2 || said == 0, "{order:?}, {looked}: {said} bytes are said still");
+            }
+            for (at, (_, dir)) in ends.iter().enumerate() {
+                assert_eq!(all_in(&dir.join("apps")), all, "{order:?}, {looked}: at {at}");
+            }
+        }
+    }
+}
+
+/// **A machine that comes back after a year takes what was done meanwhile, and brings what it did itself**: nothing that was deleted comes back with it, and
+/// nothing of the others' goes, though most of what it has is gone there.
+#[test]
+fn a_machine_that_comes_back_after_a_year_takes_and_brings_what_is_newer() {
+    const DAY: u64 = 86_400_000;
+    let ago = |days: u64| now_ms() - days * DAY;
+    let (mut host, dir) = end("year-host");
+    let (mut away, dir_away) = end("year-away");
+    (0..300).for_each(|n| write_at(&dir, &format!("chats/{n}.json"), "first", ago(400)));
+    meet(&mut host, &mut away);
+    away.unlinked(1);
+    drop(away);
+    // There: two hundred are deleted, the first one a year ago; fifty are changed, and a hundred are new.
+    (0..200).for_each(|n| std::fs::remove_file(dir.join(format!("apps/chats/{n}.json"))).unwrap());
+    host.manifest();
+    (0..200).for_each(|n| drop(host.state.deleted.insert(format!("chats/{n}.json"), ago(365 - n))));
+    (200..250).for_each(|n| write_at(&dir, &format!("chats/{n}.json"), "later", ago(100)));
+    (300..400).for_each(|n| write_at(&dir, &format!("chats/{n}.json"), "new", ago(50)));
+    // Here, with no program: one that is deleted there since, one that is changed there since, one that nobody else changed, one that was deleted there before, and a new one.
+    for (n, days) in [(150, 300), (201, 300), (290, 300), (10, 20), (500, 300)] {
+        write_at(&dir_away, &format!("chats/{n}.json"), "its own", ago(days));
+    }
+    let mut away = Sync::open_with(dir_away.join("apps"), dir_away.join("local"), false);
+    assert_eq!(meet(&mut host, &mut away), 0);
+    let mut all: BTreeMap<String, String> = (200..400).map(|n| (format!("chats/{n}.json"), if n < 250 { "later" } else if n < 300 { "first" } else { "new" }.to_string())).collect();
+    [290, 10, 500].into_iter().for_each(|n| drop(all.insert(format!("chats/{n}.json"), "its own".into())));
+    assert_eq!(all_in(&dir.join("apps")), all);
+    assert_eq!(all_in(&dir_away.join("apps")), all);
+    assert_eq!(away.in_bin().len(), 199, "and what was deleted there has a copy here");
+}
+
+/// **A new machine, and one that has lost its settings, takes what the others have, and empties nobody**: with nothing at all, with the record of what it
+/// had and none of it, with the folder gone, with a few of its files or none back; and nothing is taken for deleted by it at the next start either.
+#[test]
+fn a_new_or_emptied_machine_empties_no_other() {
+    for (n, lost) in ["new", "the files", "the folder", "all but the record", "most of it", "the files, and its programs made a few anew"].into_iter().enumerate() {
+        let (mut host, dir) = end(&format!("emptied-host-{n}"));
+        let (mut one, dir_one) = end(&format!("emptied-{n}"));
+        for path in ["ai.json", "spatireel.json", "assistant/pals/her/pal.json", "assistant/pals/her/memory.md", "vault/a.json", "vault/b.json", "vault/c.json", "chats/one.json", "chats/two.json", "storage/remotes.conf"] {
+            write_at(&dir, path, path, now_ms() - 600_000);
+        }
+        let all = all_in(&dir.join("apps"));
+        if lost != "new" {
+            meet(&mut host, &mut one);
+        }
+        drop(one);
+        let apps = dir_one.join("apps");
+        match lost {
+            "the folder" => std::fs::remove_dir_all(&apps).unwrap(),
+            "all but the record" => (std::fs::remove_dir_all(&apps).unwrap(), std::fs::remove_dir_all(dir_one.join("local/sync-bin")).unwrap_or_default()).0,
+            "most of it" => all.keys().skip(1).for_each(|path| std::fs::remove_file(apps.join(path)).unwrap()),
+            _ => all.keys().filter(|path| apps.join(path).exists()).for_each(|path| std::fs::remove_file(apps.join(path)).unwrap()),
+        }
+        if lost.ends_with("anew") {
+            // (The list of devices is made anew by every program that starts.)
+            Roster::open(&apps, &dir_one.join("local")).note(DECK, "deck", "", true);
+        }
+        for _ in 0..3 {
+            let mut one = Sync::open_with(apps.clone(), dir_one.join("local"), false);
+            one.manifest();
+            assert_eq!(meet(&mut host, &mut one), 0, "{lost}");
+            for dir in [&dir, &dir_one] {
+                let mut there = all_in(&dir.join("apps"));
+                there.retain(|path, _| !path.starts_with("roster/"));
+                assert_eq!(there, all, "{lost}");
+            }
+            one.unlinked(1);
+        }
+    }
+}
+
+/// **A file of two gigabytes is neither read nor sent nor taken for deleted**, and another end's copy of before it grew does not take its place.
+#[test]
+fn a_file_of_two_gigabytes_stays_where_it_is() {
+    let (mut a, dir_a) = end("huge-a");
+    let (mut b, dir_b) = end("huge-b");
+    for path in ["figure.glb", "ai.json"] {
+        write_at(&dir_a, path, "small", now_ms() - 600_000);
+    }
+    meet(&mut a, &mut b);
+    let huge = || std::fs::File::options().write(true).open(dir_a.join("apps/figure.glb")).unwrap().set_len(2 << 30).unwrap();
+    huge();
+    let started = Instant::now();
+    for _ in 0..3 {
+        assert_eq!(meet(&mut a, &mut b), 0);
+    }
+    assert!(started.elapsed() < Duration::from_secs(2), "it was read: {:?}", started.elapsed());
+    assert_eq!(std::fs::metadata(dir_a.join("apps/figure.glb")).unwrap().len(), 2 << 30);
+    assert_eq!(text_of(&dir_b, "figure.glb").as_deref(), Some("small"));
+    assert!(b.manifest().iter().all(|f| !f.deleted));
+    // Changed elsewhere since, by somebody who has the small one.
+    write_at(&dir_b, "figure.glb", "changed", now_ms() - 1_000);
+    huge();
+    meet(&mut a, &mut b);
+    assert_eq!(std::fs::metadata(dir_a.join("apps/figure.glb")).unwrap().len(), 2 << 30);
 }
