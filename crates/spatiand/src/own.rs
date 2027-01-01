@@ -470,6 +470,17 @@ pub fn open_embedded(state: &mut crate::state::Spatiand, asker: &smithay::reexpo
     }
 }
 
+/// **One of Spatiand's own applications is asked for**, by its name: by a client (`by`), or by the
+/// buddy through the assistant (None). Told to the Mac's desktop alone, where an application that
+/// was put aside as the glasses went shows nothing it opens until it is asked for
+/// (`crate::mac::desk::asked_for`); nothing anywhere else.
+pub fn asked_for(state: &crate::state::Spatiand, name: &str, by: Option<&smithay::reexports::wayland_server::Client>) {
+    #[cfg(target_os = "macos")]
+    crate::mac::desk::asked_for(state, name, by);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (state, name, by);
+}
+
 /// Open a link in SpatiMesh for a client that asked. What to answer it.
 pub fn open_link(state: &mut crate::state::Spatiand, url: &str, profile: Option<&str>) -> String {
     match link_entry(url, profile) {
@@ -493,6 +504,7 @@ pub fn open_link_for_assistant(state: &mut crate::state::Spatiand, url: &str, ne
     match assistant_link_entry(url, new_window) {
         Ok(app) => {
             log::info!("the assistant asked for a link to be opened in SpatiMesh{}", if new_window { ", in a new window" } else { "" });
+            asked_for(state, &app.name, None);
             match &mut state.own_launches {
                 Some(waiting) => waiting.push(app),
                 None => launch(&app, &state.socket_name.clone(), &state.launch_token(&app)),

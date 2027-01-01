@@ -20,6 +20,7 @@
 
 #[path = "../../../spatiand-android/src/android/backend.rs"]
 pub mod backend;
+mod aside;
 pub mod bluetooth;
 pub mod controller;
 pub mod desk;

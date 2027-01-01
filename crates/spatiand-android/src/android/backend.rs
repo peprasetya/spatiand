@@ -2843,6 +2843,7 @@ fn serve_with_no_room(runtime: &mut Runtime, renderer: &mut GlesRenderer, room: 
     for event in events {
         match event {
             ShellEvent::LaunchOwn(app) => {
+                crate::own::asked_for(&runtime.state, &app.name, None);
                 let token = runtime.state.launch_token(&app);
                 crate::own::launch(&app, &runtime.state.socket_name, &token)
             }

@@ -605,6 +605,7 @@ impl Dispatch<SpatiandXrV1, ()> for Spatiand {
                 let text = |key: &str| asked.as_ref().and_then(|v| v.get(key)).and_then(|t| t.as_str()).map(str::to_string);
                 match what.as_str() {
                     "open_link" => {
+                        crate::own::asked_for(state, "SpatiMesh", Some(client));
                         let reply = crate::own::open_link(state, &text("url").unwrap_or_default(), text("profile").as_deref());
                         answer_at_once(answer, reply.as_bytes());
                     }
@@ -613,8 +614,13 @@ impl Dispatch<SpatiandXrV1, ()> for Spatiand {
                             .as_ref()
                             .and_then(|v| v.get("args"))
                             .map_or(Some(Vec::new()), |a| a.as_array().and_then(|a| a.iter().map(|a| a.as_str().map(str::to_string)).collect()));
+                        let by_assistant = crate::assist::is_the_assistant(client);
+                        // (What the assistant shows by itself, nobody asked for: `open_own`.)
+                        if !by_assistant {
+                            crate::own::asked_for(state, &text("app").unwrap_or_default(), Some(client));
+                        }
                         let reply = match args {
-                            Some(args) => crate::own::open_own(state, &text("app").unwrap_or_default(), &args, crate::assist::is_the_assistant(client)),
+                            Some(args) => crate::own::open_own(state, &text("app").unwrap_or_default(), &args, by_assistant),
                             None => serde_json::json!({ "error": "That is not something Spatiand's applications open." }).to_string(),
                         };
                         answer_at_once(answer, reply.as_bytes());

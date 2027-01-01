@@ -288,6 +288,17 @@ hand, from the menu's Computers. (Nor is one connected to as Spatiand starts: by
 there is brought to the Mac as in 2D mode. An application opened from the menu meanwhile is the
 Mac's at once. Plugged in again, every one of them is in the room.
 
+**Nor does a window that one of those applications opens by itself afterwards** -- a sign-in, a pop-up, a
+dialog -- come to the desktop (the owner, 2027-01-01: "Do all these three"; `mac/aside.rs` is the rule, and its
+tests run on any machine): it waits with the others, in the same list, until the buddy asks for that application
+here. Asked for is: one of its windows chosen in the list; the application opened from the menu, by word to the
+assistant, or by an application in use on the desktop (SpatiShelf's file for SpatiQuill); a link for it. From then
+on what it opens is shown, as a browser in use here has to be able to open its windows. What of it waited already
+goes on waiting, each window until it is chosen; a dialog waits with its window and comes with it. What an
+application put aside asks the room to start is asked for by nobody. An application started after the glasses
+went is the Mac's as it opens, as ever. Known by its connection to the room, so a program of its own that one put
+aside starts by itself (the file chooser) is another application, and shows.
+
 ## The Mac as a host
 
 Switched on in Spatiand's settings (Computers), and paired from its menu: **Let a new device
