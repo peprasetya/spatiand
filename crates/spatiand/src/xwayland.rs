@@ -896,6 +896,50 @@ mod tests {
         room.until("the application's window", |state| state.space.elements().next().is_some());
     }
 
+    /// **The session's services are told another server's number**, and that there is none any more, where
+    /// they were told the first.
+    #[test]
+    fn the_sessions_services_are_told_another_number() {
+        use std::os::unix::fs::PermissionsExt;
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let place = std::env::temp_dir().join(format!("room-told-x-{}", std::process::id()));
+        std::fs::create_dir_all(&place).unwrap();
+        for name in ["dbus-update-activation-environment", "systemctl"] {
+            let program = place.join(name);
+            std::fs::write(&program, format!("#!/bin/sh\necho \"$@\" >> {}/told\n", place.display())).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths([place.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "xwayland::tests::with_services_that_write_down_what_they_are_told"])
+            .env("PATH", path)
+            .env("ROOM_TOLD", place.join("told"))
+            .output();
+        let _ = std::fs::remove_dir_all(&place);
+        let ran = ran.unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    #[ignore = "run by the one before it, with services of its own"]
+    fn with_services_that_write_down_what_they_are_told() {
+        // Without it these would be the session's own services.
+        let Some(told) = std::env::var_os("ROOM_TOLD") else { return };
+        let told = || std::fs::read_to_string(&told).unwrap_or_default();
+        let mut room = Turned::new();
+        room.runtime.state.x11_display = Some(3);
+        room.runtime.state.x11_display_is(Some(4));
+        room.runtime.state.x11_display_told = true;
+        room.runtime.state.x11_display_is(Some(4));
+        room.runtime.state.x11_display_is(Some(5));
+        room.until("the new number is told", |_| told() == "--systemd DISPLAY=:5\n");
+        room.runtime.state.x11_display_is(None);
+        room.until("that there is none is told", |_| told() == "--systemd DISPLAY=:5\n--user unset-environment DISPLAY\n");
+    }
+
     /// **One that ends before it is ready** is not named to anybody: nothing is behind that number.
     #[test]
     fn an_x_server_that_never_comes_is_not_named() {
