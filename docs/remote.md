@@ -613,9 +613,10 @@ host now runs its own XWayland and window manager (`crates/spatiand-host/src/xwa
 down from Spatiand's), gives launched applications `DISPLAY` with Wayland still preferred by Qt
 and GTK, and leaves SDL to choose. An X11 window is tracked, encoded, titled, closed and focused
 like any other — focus as the X11 window itself, per `docs/x11.md`. Override-redirect windows
-(X11 menus, dropdowns, tooltips) are drawn into the window they belong to, kept inside its
-picture, and pressed there (`menus.rs`, since 2026-11-30; before that they were not drawn, so a
-JavaFX dropdown opened and nothing was seen). X11 often does not say whose a menu is: it goes
+(X11 menus, dropdowns, tooltips) are drawn into the picture of the window they belong to, and
+pressed there (`menus.rs`, since 2026-11-30; before that they were not drawn, so a
+JavaFX dropdown opened and nothing was seen; one larger than its window goes past its edge
+since 2027-01-01, below). X11 often does not say whose a menu is: it goes
 to the window of the same application under the pointer, else the one with the keyboard. Checked: Firestorm reaches its login screen and streams
 at ~50 fps.
 
@@ -1311,6 +1312,11 @@ Text at or under `CLIPBOARD_EAGER_BYTES` (256 KB) is carried with the announceme
 common paste is instant. Everything else waits to be asked for, because a copied screenshot
 would otherwise cost as much as a second of video on every copy, for a paste that usually never
 comes. Nothing over `clipboard::LARGEST` (32 MB) is transferred at all.
+
+What was asked for comes **in pieces of 64 KiB** since 2027-01-01, and is handed on as it comes, to whoever
+says in the `Want` that it reads them (`pieces`; then `Piece` is the answer). A picture of 15 MB takes a good
+link a second or two, and Qt gives a paste up by Wayland that says nothing for one second: nothing was pasted.
+An end from before asks, and is answered, with one `Data`.
 
 **A password is announced without its text** -- 2026-12-28. A password manager marks what it copies
 (`x-kde-passwordManagerHint` here, `org.nspasteboard.ConcealedType` on the Mac, `EXTRA_IS_SENSITIVE`
@@ -2447,3 +2453,41 @@ them. From the moment a session is let in until it has gone, whoever looks after
 Never a lock for "sleep": that is somebody's own Suspend refused. Each forgets what was asked as the connection ends that
 asked it, so nothing is left behind by a host that ends in any way. What GNOME's login screen does by itself no program of
 yours is asked about: [install-host.md](install-host.md), "Sleep".
+
+## What real programs missed on a host -- 2027-01-01
+
+Programs of GTK 3, Qt 6, Tk and SDL 2, by Wayland and by X11, and a page in Chrome, were used on a host as from the room,
+each telling what it was told: `tools/host-programs-e2e.py`, which keeps a picture of every step and passes over a toolkit
+that is not installed. What they missed, and have:
+
+- **A menu that is larger than its window goes past its edge** (`beside.rs`), as the room's own applications' do and a Mac
+  host's: it is placed by the room's rule (`crates/spatiand/src/popup_place.rs`, the file of both), the window's picture is
+  as large as the two together, and `HostMessage::Part` says which part of it is the window. It was kept inside the window
+  and cut off there. The picture still begins at the window's corner, so a place in it means the same with a menu and
+  without, and it grows by 256 pixels at a time, for each size is an encoder of its own: the menu is at the session after
+  20 to 45 ms, where one that fits is after 10.
+- **The pointer looks as the application under it has it**: an I-beam over text, a hand over a link, the arrows of an edge
+  that can be pulled (`pointer.rs`, `HostMessage::Cursor`), whether it is set by Wayland or by X11. What is dragged hangs
+  from it, in the same picture. Where an application shows a plain arrow, or hides it, the room's own mark stays. None says
+  that it does, so an arrow is known by being the arrow of a cursor theme that is installed
+  (`crates/spatiand/src/pointer_picture.rs`, the room's file too: its own applications' pointers are drawn since then as
+  well). `wp_cursor_shape` is not offered: it would name the shape, and the room would need pictures of its own for thirty
+  of them.
+- **A press in one X11 window is no longer one in the menu of another**: each has a place and a screen of its own on X's
+  ([x11.md](x11.md)).
+- **Every notch of a wheel counts in an X11 program**, the first after the pointer has come to it too ([x11.md](x11.md)).
+- **A large picture copied in an X11 program can be pasted** outside of X11: it came with the four bytes before it by which
+  X says how large it is (`third_party/smithay`, patch 0014; the room's as well).
+- **An X server that ends** takes the clipboard of its programs with it, the next is told what is on it, and one is started
+  again for an application that needs it, as in the room ([x11.md](x11.md)).
+
+An old room is sent none of this but the pointer, which it passes over: what else it does not know it has not said that it
+reads (`ClientMessage::Reads`, and `Want`'s `pieces`). An old host passes both over. The Mac's flat windows of a computer
+could show a host's pointer since 2026-10-04, and no host had ever said one: they are sent the arrow as a picture too
+(not tried on a Mac).
+
+**Not built**: something dragged from a Wayland program into an X11 one or the other way round (the X server is told of no
+drag but its own), or from one of a host's windows to another (the room keeps a held button in the window it went down in);
+the title bar that GTK 3 draws by Wayland in a window that has one from the room (`org_kde_kwin_server_decoration` would
+have it leave that out); an activation token for a window that another program opens; fractional scale; a program's wish
+that the screen stays lit; pen and touchpad gestures. Middle-click paste was decided against on 2026-12-12.
