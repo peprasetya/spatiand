@@ -968,14 +968,28 @@ public class MainActivity extends Activity implements SensorEventListener {
         }
     }
 
-    /** One file out of the APK, once. */
+    /**
+     * One file out of the APK, once for each APK: it carries the time the app was installed or last
+     * updated, so an update's own takes its place, and so does one an earlier Spatiand left half
+     * written. Unpacked beside it and named when it is whole: the app may be ended at any moment.
+     */
     void unpackAsset(String name, File to) {
-        if (to.exists()) return;
-        try (InputStream in = getAssets().open(name); OutputStream out = new FileOutputStream(to)) {
-            byte[] buffer = new byte[65536];
-            for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+        File part = new File(to.getPath() + ".part");
+        try {
+            // In whole seconds, as a file system may keep no more.
+            long updated = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime / 1000 * 1000;
+            if (to.exists() && to.lastModified() / 1000 * 1000 == updated) return;
+            try (InputStream in = getAssets().open(name); FileOutputStream out = new FileOutputStream(part)) {
+                byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+                // On the disk before it has the name: power lost in between leaves the old file, or none.
+                out.getFD().sync();
+            }
+            if (!part.setLastModified(updated)) Log.w(TAG, name + " could not be dated; it is unpacked again next time");
+            if (!part.renameTo(to)) throw new java.io.IOException("could not save " + to);
         } catch (Exception e) {
             Log.e(TAG, "could not unpack " + name, e);
+            part.delete();
         }
     }
 
