@@ -13,10 +13,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 
+use crate::bell::{Bell, Ring};
 use crate::brain::{Brain, Routing, Told, Turn};
 use crate::link::{Ask, Down, Up};
 use crate::speak::{Speaks, Voice};
@@ -223,7 +224,7 @@ struct State {
     notices: Vec<(u64, String)>,
     /// What wakes the session's thread that waits for the reminders ([`Service::remind`]): it sleeps
     /// until the bound of a voice waited for, too ([`State::voice_due`]).
-    look: Option<Sender<()>>,
+    look: Option<Ring>,
 }
 
 /// The chat `id` as its file has it, if that is not a conversation forgotten (`Up::Forget`) -- here
@@ -516,7 +517,7 @@ impl State {
     /// [`Service::remind`] looks at what is due again.
     fn look_again(&self) {
         if let Some(look) = &self.look {
-            let _ = look.send(());
+            look.ring();
         }
     }
 
@@ -819,7 +820,7 @@ pub struct Service {
     state: Arc<Mutex<State>>,
     brain: Arc<Brain>,
     /// Look at the reminders again.
-    look: Sender<()>,
+    look: Ring,
 }
 
 fn made_piece(name: &str, offset: u64, total: u64, bytes: &[u8]) -> Down {
@@ -880,7 +881,7 @@ impl Service {
     /// The session, begun: `name` is this host's, as devices are told it. It holds the session
     /// until told otherwise.
     pub fn start(name: &str) -> Service {
-        let (look, looks) = channel();
+        let (look, looks) = crate::bell::bell().expect("a pipe and a clock");
         let state = Arc::new(Mutex::new(State { name: name.to_string(), holder: true, look: Some(look.clone()), ..Default::default() }));
         let (ask, asks) = channel::<(String, Sender<String>)>();
         let clock = state.lock().unwrap().clock.clone();
@@ -1014,7 +1015,7 @@ impl Service {
             state.tell_all(&Down::Holder { holder }, None);
         }
         drop(state);
-        let _ = self.look.send(());
+        self.look.ring();
     }
 
     pub fn holder(&self) -> bool {
@@ -1058,7 +1059,7 @@ impl Service {
                 // And what was made for them meanwhile, by this machine.
                 state.offer_made(link);
                 drop(state);
-                let _ = self.look.send(());
+                self.look.ring();
             }
             Up::Here { glasses, utc_offset } => {
                 if let Some(l) = state.links.get_mut(&link).filter(|_| utc_offset.is_some()) {
@@ -1067,7 +1068,7 @@ impl Service {
                 state.here(link, glasses);
                 // (Moved on, a reminder by the day may be due now where they are.)
                 if state.follow_the_buddy() {
-                    let _ = self.look.send(());
+                    self.look.ring();
                 }
                 if state.answer_is_nobodys() {
                     state.hand_answer_to(link);
@@ -1156,7 +1157,7 @@ impl Service {
                     l.utc_offset = utc_offset;
                 }
                 if state.follow_the_buddy() {
-                    let _ = self.look.send(());
+                    self.look.ring();
                 }
                 // **The device asking takes the control** (the owner, 2026-12-24): an answer that waited
                 // for another's voice ([`Held`]) is not said now; its end is told.
@@ -1623,7 +1624,7 @@ impl Service {
                             State::keep_task(a.chat, Said { role: "assistant".into(), text: a.text, did: a.did, at: store::now(), ..Default::default() });
                         }
                         drop(state);
-                        let _ = self.look.send(());
+                        self.look.ring();
                         continue;
                     }
                     let link = state.turn_link();
@@ -1667,7 +1668,7 @@ impl Service {
                     }
                     drop(state);
                     // A turn may have set or cancelled a reminder.
-                    let _ = self.look.send(());
+                    self.look.ring();
                     continue;
                 }
             }
@@ -1794,11 +1795,12 @@ impl Service {
     /// Say the reminders that are due, to the device the buddy is at: while this host holds the
     /// session and a device is attached -- with none, they wait for one, as they wait on a
     /// device for the room. Woken when something may have changed (a device came, a turn ended,
-    /// the folder changed) and when the next is due; nothing is looked at in between.
+    /// the folder changed) and when the next is due, by the wall clock (`crate::bell`: a host that
+    /// slept says a reminder as it wakes); nothing is looked at in between.
     ///
     /// **And what waits for a device's voice is looked at again when that voice is waited for no
     /// longer** ([`State::voice_due`]): woken as something begins to wait, it sleeps until then, once.
-    fn remind(&self, looks: Receiver<()>) {
+    fn remind(&self, looks: Bell) {
         let look = self.look.clone();
         // The folder is there to be watched: on a host that has kept nothing yet it was not,
         // and what another machine then put in it went unseen.
@@ -1808,29 +1810,24 @@ impl Service {
         let _heard = spatiand_sync::on_change(&store::shared(), move |what| {
             // (Anything but one file: it may have been of these.)
             if !matches!(what, spatiand_sync::Change::Of(path) if path.parent() != Some(std::path::Path::new("assistant"))) {
-                let _ = look.send(());
+                look.ring();
             }
         });
         let mut next: Option<u64> = None;
         loop {
-            let due_at = next.map(|due| Instant::now() + Duration::from_secs(due.saturating_sub(store::now())));
-            let voice_due = self.state.lock().unwrap().voice_due();
-            let looked = match [due_at, voice_due].into_iter().flatten().min() {
-                Some(at) => match looks.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                    Ok(()) => true,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                },
-                None => match looks.recv() {
-                    Ok(()) => true,
-                    Err(_) => return,
-                },
+            let due_at = next.and_then(|due| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(due)));
+            let voice_due = self.state.lock().unwrap().voice_due().map(|at| SystemTime::now() + at.saturating_duration_since(Instant::now()));
+            let looked = match looks.wait([due_at, voice_due].into_iter().flatten().min()) {
+                Ok(looked) => looked,
+                Err(why) => {
+                    log::error!("reminders: they can no longer be waited for, and none is said until this is started again: {why}");
+                    return;
+                }
             };
-            while looks.try_recv().is_ok() {}
             // A voice waited for longer than its saying could last is waited for no more.
             self.state.lock().unwrap().look_at_held();
             // (Woken by that bound alone: nothing of the reminders is due.)
-            if !looked && due_at.is_none_or(|at| Instant::now() < at) {
+            if !looked && next.is_none_or(|due| store::now() < due) {
                 continue;
             }
             let now = store::now();
@@ -2318,14 +2315,14 @@ mod tests {
         let task = store::Reminder { id: 5, text: "post".into(), task: "Look for new letters.".into(), due: store::now(), ..Default::default() };
         service.state.lock().unwrap().asked.get_mut(&id).unwrap().at = Instant::now() - Duration::from_secs(30);
         store::change_reminders(|all| all.push(task.clone())).unwrap();
-        let _ = service.look.send(());
+        service.look.ring();
         std::thread::sleep(Duration::from_millis(600));
         assert!(service.state.lock().unwrap().asked.contains_key(&id), "a question of half a minute let go");
         assert!(store::reminders().iter().all(|r| r.claimed_by.is_empty()), "the task was begun over the turn");
         // ...and once it has waited two minutes, the question is let go as not answered: the
         // turn ends by itself, and the task is done.
         service.state.lock().unwrap().asked.get_mut(&id).unwrap().at = Instant::now() - QUESTION_KEEPS - Duration::from_secs(1);
-        let _ = service.look.send(());
+        service.look.ring();
         assert_eq!(deck.done(), "I will go on when you answer.");
         assert!(!service.state.lock().unwrap().asked.contains_key(&id));
         assert!(bodies.lock().unwrap().iter().any(|b| b.contains(crate::tools::NOT_ANSWERED)));
@@ -3553,7 +3550,7 @@ mod tests {
         // A daily one due in two hours where the phone was: the buddy moves two hours further east,
         // where it is its hour now, and it is said there and then.
         store::change_reminders(|all| all.push(store::Reminder { id: 7, text: "water the plants".into(), due: store::now() + 7200, repeat: "daily".into(), offset: Some(east), ..Default::default() })).unwrap();
-        let _ = service.look.send(());
+        service.look.ring();
         std::thread::sleep(Duration::from_millis(400));
         assert!(!phone.got.try_iter().any(|d| matches!(&d, Down::Notice { line } if line.contains("water"))), "said before its hour");
         // (Its clock changed, what is due by it is looked at again: no look is sent from here.)

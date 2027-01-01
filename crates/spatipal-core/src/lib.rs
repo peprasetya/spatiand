@@ -7,6 +7,7 @@
 //! directly ([`files`]). It asks the room through [`tools::Room`] and speaks through
 //! [`speak::Voice`], so that a host can run it for a device that is somewhere else.
 
+mod bell;
 pub mod brain;
 pub mod files;
 pub mod link;
