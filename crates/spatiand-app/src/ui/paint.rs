@@ -124,6 +124,10 @@ struct SetText {
     strips: std::rc::Rc<[Texture]>,
     /// Its size, in device pixels.
     size: (f32, f32),
+    /// How far after the line's start its left edge is, in device pixels: see [`Painter::ink`].
+    ink: f32,
+    /// Which of its columns have ink: see [`Painter::gap`].
+    columns: std::rc::Rc<[bool]>,
 }
 
 /// The tallest one texture of a text is, in pixels. A GPU has a most (16384 on the Deck and the
@@ -141,6 +145,8 @@ pub struct Painter {
     /// How far runs of text go ([`Painter::run`]), in device pixels, and the frame each was last
     /// asked for in.
     runs: HashMap<TextKey, (f32, u64)>,
+    /// Where the characters of lines begin ([`Painter::edges`]), kept as `runs` are.
+    edges: HashMap<TextKey, (Option<std::rc::Rc<[f32]>>, u64)>,
     frame: u64,
     view: (f32, f32),
     /// The picture's pixels to a logical one, across and down. The same, except where what
@@ -199,6 +205,7 @@ impl Painter {
                 text: TextRenderer::new(),
                 set: HashMap::new(),
                 runs: HashMap::new(),
+                edges: HashMap::new(),
                 frame: 0,
                 view: (1.0, 1.0),
                 scale: (1.0, 1.0),
@@ -276,6 +283,7 @@ impl Painter {
             }
         }
         self.runs.retain(|_, (_, used)| *used + 600 >= frame);
+        self.edges.retain(|_, (_, used)| *used + 600 >= frame);
     }
 
     /// Take GL back after something else drew with it mid-frame (a film, with a program of its
@@ -451,16 +459,23 @@ impl Painter {
             return Some(set.text.clone());
         }
         // White, and tinted when drawn: one texture serves a label in every state it has.
-        let image: TextImage = if left {
-            self.text.render_aligned(text, em * self.scale.1, key.width, [255, 255, 255, 255], spatiand_render::TextAlign::Left)
+        let (image, ink): (TextImage, f32) = if left {
+            (self.text.render_aligned(text, em * self.scale.1, key.width, [255, 255, 255, 255], spatiand_render::TextAlign::Left), 0.0)
         } else {
-            self.text.render(text, em * self.scale.1, key.width, [255, 255, 255, 255])
+            self.text.render_and_ink(text, em * self.scale.1, key.width, [255, 255, 255, 255])
         };
         let mut strips = Vec::new();
         for rows in image.rgba.chunks((image.width * STRIP * 4).max(4) as usize) {
             strips.push(self.texture(gl, rows, image.width, rows.len() as u32 / (image.width * 4).max(1)).ok()?);
         }
-        let text = SetText { strips: strips.into(), size: (image.width as f32, image.height as f32) };
+        // (Not the faintest edge of a letter, which is not seen as one.)
+        let mut columns = vec![false; image.width as usize];
+        for row in image.rgba.chunks_exact((image.width as usize * 4).max(4)) {
+            for (column, pixel) in columns.iter_mut().zip(row.chunks_exact(4)) {
+                *column |= pixel[3] > 40;
+            }
+        }
+        let text = SetText { strips: strips.into(), size: (image.width as f32, image.height as f32), ink, columns: columns.into() };
         self.set.insert(key, Set { text: text.clone(), used: self.frame });
         Some(text)
     }
@@ -501,6 +516,39 @@ impl Painter {
         let wide = self.text.advance(text, em * self.scale.1);
         self.runs.insert(key, (wide, frame));
         wide / self.scale.1
+    }
+
+    /// Where each character of `text`, one line, begins as it is drawn at `em`, and last where the
+    /// line ends: in logical pixels from its start, each letter as near the next as the font sets
+    /// the two. None for what does not simply go from left to right a letter at a time (Arabic, the
+    /// room's own symbols): [`Painter::run`] of what is before a character is the next best.
+    pub fn edges(&mut self, text: &str, em: f32) -> Option<std::rc::Rc<[f32]>> {
+        let key = TextKey { text: text.to_string(), size: (em * self.scale.1 * 16.0).round() as u32, width: 0, left: false, face: self.face };
+        let frame = self.frame;
+        if let Some((edges, used)) = self.edges.get_mut(&key) {
+            *used = frame;
+            return edges.clone();
+        }
+        let plain = spatiand_render::symbols::stand_ins(text).is_none();
+        let edges = plain.then(|| self.places(text, em)).and_then(|placed| edges_of(text, &placed)).map(Into::into);
+        self.edges.insert(key, (edges.clone(), frame));
+        edges
+    }
+
+    /// How far after the start of `text` its picture's left edge is, in logical pixels: a picture
+    /// of text begins at its ink, and most letters have a little room before theirs. What
+    /// [`Painter::text`] is to draw at a line's start goes this much after it.
+    pub fn ink(&mut self, gl: &Gl, text: &str, em: f32, width: f32) -> f32 {
+        self.set(gl, text, em, width).map_or(0.0, |set| set.ink / self.scale.1)
+    }
+
+    /// The room between the letters of `text`, one line, about `at`: how far from its picture's left
+    /// edge the ink before it ends and the ink after it starts, in logical pixels, either endless
+    /// where there is none. None where the letters leave no room there.
+    pub fn gap(&mut self, gl: &Gl, text: &str, em: f32, width: f32, at: f32) -> Option<(f32, f32)> {
+        let scale = self.scale.1;
+        let set = self.set(gl, text, em, width)?;
+        gap_in(&set.columns, at * scale, 2.0 * scale).map(|(a, b)| (a / scale, b / scale))
     }
 
     /// How much room `text` takes at `em`, wrapped to `width`: (width, height) in logical pixels.
@@ -637,9 +685,85 @@ impl Painter {
     }
 }
 
+/// The columns without ink about `at`, from and to, looked for no further than `near` away.
+fn gap_in(columns: &[bool], at: f32, near: f32) -> Option<(f32, f32)> {
+    let inked = |x: i32| x >= 0 && columns.get(x as usize).is_some_and(|&c| c);
+    let clear = (0..=near.ceil() as i32)
+        .flat_map(|by| [by, -by])
+        .map(|by| (at + by as f32).floor() as i32)
+        .find(|&x| !inked(x))?;
+    // (Past either end of the picture there is nothing to look at.)
+    let wide = columns.len() as i32;
+    let from = (0..clear.min(wide)).rev().find(|&x| inked(x)).map_or(f32::NEG_INFINITY, |x| (x + 1) as f32);
+    let to = (clear.max(0)..wide).find(|&x| inked(x)).map_or(f32::INFINITY, |x| x as f32);
+    Some((from, to))
+}
+
+/// Where each character of `text` begins, and last where it ends, from where its glyphs are
+/// (`placed`: each one's bytes, left and right, as [`Painter::places`] says). A glyph of several
+/// letters (an fi) is shared out evenly among them, and what is one to a reader of several
+/// characters (a letter and its accent) has its end for all but the first. None where the glyphs
+/// are not in the text's own order, or some of the text has none.
+fn edges_of(text: &str, placed: &[(std::ops::Range<usize>, f32, f32)]) -> Option<Vec<f32>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    // The glyphs of the same characters are one.
+    let mut groups: Vec<(std::ops::Range<usize>, f32, f32)> = Vec::new();
+    for (bytes, left, right) in placed {
+        match groups.last_mut() {
+            Some(last) if last.0 == *bytes => last.2 = last.2.max(*right),
+            last if last.as_ref().map_or(0, |l| l.0.end) == bytes.start => groups.push((bytes.clone(), *left, *right)),
+            _ => return None,
+        }
+    }
+    if groups.last().map_or(0, |g| g.0.end) != text.len() {
+        return None;
+    }
+    let letters: Vec<usize> = text.grapheme_indices(true).map(|(at, _)| at).chain([text.len()]).collect();
+    let mut edges = Vec::with_capacity(text.len() + 1);
+    let mut group = groups.iter().peekable();
+    for (at, _) in text.char_indices() {
+        while group.next_if(|g| g.0.end <= at).is_some() {}
+        let (bytes, left, right) = group.peek()?;
+        // The letters that end in this glyph, and how many of them are before `at`.
+        let ends = letters.iter().filter(|&&l| l > bytes.start && l <= bytes.end).count().max(1);
+        let before = letters.iter().filter(|&&l| l > bytes.start && l <= at).count();
+        let before = before + usize::from(letters.binary_search(&at).is_err());
+        edges.push(left + (right - left) * before.min(ends) as f32 / ends as f32);
+    }
+    edges.push(groups.last().map_or(0.0, |g| g.2));
+    Some(edges)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_s_edges_are_where_its_letters_begin() {
+        // T and o set nearer than each is wide alone; then a space.
+        let to = [(0..1, 0.0, 18.0), (1..2, 18.0, 38.0), (2..3, 38.0, 48.0)];
+        assert_eq!(edges_of("To ", &to), Some(vec![0.0, 18.0, 38.0, 48.0]));
+        assert_eq!(edges_of("", &[]), Some(vec![0.0]));
+        // One glyph of two letters is shared between them.
+        assert_eq!(edges_of("fix", &[(0..2, 0.0, 20.0), (2..3, 20.0, 36.0)]), Some(vec![0.0, 10.0, 20.0, 36.0]));
+        // A letter and its accent end together, set as one glyph or as two.
+        assert_eq!(edges_of("e\u{301}x", &[(0..3, 0.0, 20.0), (3..4, 20.0, 36.0)]), Some(vec![0.0, 20.0, 20.0, 36.0]));
+        assert_eq!(edges_of("e\u{301}", &[(0..1, 0.0, 20.0), (1..3, 20.0, 20.0)]), Some(vec![0.0, 20.0, 20.0]));
+        // Right to left, or a character with no glyph: not said.
+        assert_eq!(edges_of("ab", &[(1..2, 0.0, 9.0), (0..1, 9.0, 18.0)]), None);
+        assert_eq!(edges_of("ab", &[(0..1, 0.0, 9.0)]), None);
+    }
+
+    #[test]
+    fn the_room_between_two_letters_is_found_from_near_it() {
+        let ink: Vec<bool> = "##...##.####".chars().map(|c| c == '#').collect();
+        assert_eq!(gap_in(&ink, 3.0, 2.0), Some((2.0, 5.0)));
+        assert_eq!(gap_in(&ink, 5.4, 2.0), Some((2.0, 5.0)), "on the next letter's edge: the room beside it");
+        assert_eq!(gap_in(&ink, 7.9, 2.0), Some((7.0, 8.0)));
+        assert_eq!(gap_in(&ink, -3.0, 2.0), Some((f32::NEG_INFINITY, 0.0)), "before the first");
+        assert_eq!(gap_in(&ink, 14.0, 2.0), Some((12.0, f32::INFINITY)), "after the last");
+        assert_eq!(gap_in(&[true; 20], 10.0, 2.0), None, "letters joined");
+    }
 
     /// Names cut to fit: the pictures kept are of what is drawn, not of each length tried.
     #[test]

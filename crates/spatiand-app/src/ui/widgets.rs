@@ -1500,6 +1500,22 @@ pub fn slid(slide: f32, caret: f32, full: f32, room: f32, around: f32) -> f32 {
     slide.clamp(0.0, most)
 }
 
+/// Where a caret's bar `wide` across starts, for a caret `at` between two characters whose ink
+/// leaves `gap` free (from and to, either endless): its middle at `at`, moved as little as keeps it
+/// off both letters, a pixel from each where there is that much, and in the middle of less. On whole
+/// device pixels (`scale` to a logical one), or it goes soft and reaches into both.
+pub fn caret_bar(at: f32, gap: Option<(f32, f32)>, wide: f32, scale: f32) -> f32 {
+    let (from, to) = gap.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
+    let spare = to - from - wide;
+    let start = if spare <= 0.0 {
+        from + spare * 0.5
+    } else {
+        let off = (spare * 0.5).min(1.0);
+        (at - wide * 0.5).max(from + off).min(to - wide - off)
+    };
+    (start * scale).round() / scale
+}
+
 /// What a press or a drag in a field was, to be put at a character when the field is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Aim {
@@ -1751,10 +1767,17 @@ impl Field {
         // Where each piece starts, in characters and along the line; the last entry is the end.
         let starts = pieces(&shown);
         let mut at = Vec::with_capacity(starts.len());
+        let mut edges = Vec::with_capacity(starts.len());
         let mut along = 0.0;
         for pair in starts.windows(2) {
             at.push(along);
-            along += run(p, &shown[pair[0]..pair[1]]);
+            let piece = &shown[pair[0]..pair[1]];
+            let set = p.edges(&piece.iter().collect::<String>(), em);
+            along += match &set {
+                Some(set) => set[piece.len()],
+                None => run(p, piece),
+            };
+            edges.push(set);
         }
         at.push(along);
         let full = along;
@@ -1762,19 +1785,39 @@ impl Field {
         let width = |p: &mut Painter, chars: usize| -> f32 {
             let chars = chars.min(count);
             let piece = starts.partition_point(|&s| s <= chars).saturating_sub(1);
-            at[piece] + run(p, &shown[starts[piece]..chars])
+            at[piece] + match edges.get(piece) {
+                Some(Some(set)) => set[chars - starts[piece]],
+                _ => run(p, &shown[starts[piece]..chars]),
+            }
+        };
+        // A picture of text starts at its ink, a little after the first letter's own start: what is
+        // drawn of a piece, the spaces it begins with stepped over, and how far in its ink is.
+        let inked = |p: &mut Painter, i: usize| -> Option<(String, usize, f32)> {
+            let piece = &shown[starts[i]..starts[i + 1]];
+            let blank = piece.iter().take_while(|c| c.is_whitespace()).count();
+            let inked: String = piece[blank..].iter().collect();
+            (!inked.is_empty()).then(|| {
+                let ink = p.ink(gl, &inked, em, wide);
+                (inked, blank, ink)
+            })
         };
         // Text shorter than the field, set in it as `align` says: how far in it starts. (A field
         // too full slides instead, and starts at its left.) The caret after the last letter is
         // in the field's margin.
         let lead = if align > 0.0 && count > 0 && full + 6.0 < text.w { (text.w - full) * align } else { 0.0 };
         let text = Rect { x: text.x + lead, w: text.w - lead, ..text };
+        // The text's ink begins at the field's margin, as the hint's and a label's do, so the line
+        // itself starts that much before it: everything along the line is counted from there, on
+        // whole device pixels as the pictures are.
+        let ink = inked(p, 0).map_or(0.0, |(_, _, ink)| ink);
+        let scale = p.scale();
+        let line = |slide: f32| ((text.x - slide) * scale).round() / scale - ink;
         // The pointer's doing, put at the character it was at, as the text lay when it was
         // pressed: the field stays slid as it was until the caret would leave it.
         let pointed = self.aim.is_some();
         if let Some(aim) = self.aim.take() {
             let mut measured = |chars: usize| width(p, chars);
-            self.put(aim, text.x - self.slide, count, &mut measured);
+            self.put(aim, line(self.slide), count, &mut measured);
         }
         let caret = width(p, self.caret);
         // A field too full to show it all slides, and only as far as keeps the caret in sight:
@@ -1786,10 +1829,11 @@ impl Field {
         let around = if moved && !pointed { (text.w * 0.3).min(em * 6.0) } else { 0.0 };
         self.slide = slid(self.slide, caret, full, text.w, around);
         let slide = self.slide;
+        let left = line(slide);
         p.clip(gl, text);
         if let Some((from, to)) = self.selection() {
             let (a, b) = (width(p, from), width(p, to));
-            let wash = Rect::new(text.x + a - slide, rect.y + rect.h * 0.18, (b - a).max(2.0), rect.h * 0.64);
+            let wash = Rect::new(left + a, rect.y + rect.h * 0.18, (b - a).max(2.0), rect.h * 0.64);
             p.fill(gl, wash, 2.0, if self.focused { let mut c = theme::selected(); c[3] = 0.42; c } else { theme::selected_away() });
         }
         // Only the pieces in sight are set at all.
@@ -1797,20 +1841,20 @@ impl Field {
             if at[i + 1] < slide || at[i] > slide + text.w {
                 continue;
             }
-            // A picture of text starts at its ink: spaces a piece begins with are stepped over.
-            let piece = &shown[pair[0]..pair[1]];
-            let blank = piece.iter().take_while(|c| c.is_whitespace()).count();
-            if blank == piece.len() {
-                continue;
-            }
-            let inked: String = piece[blank..].iter().collect();
+            let Some((inked, blank, ink)) = inked(p, i) else { continue };
             let (_, h) = p.measure(gl, &inked, em, wide);
-            let x = text.x - slide + at[i] + run(p, &piece[..blank]);
+            let x = left + width(p, pair[0] + blank) + ink;
             p.text(gl, &inked, x, text.y + (text.h - h) * 0.5, em, wide, theme::ink());
         }
         p.unclip(gl);
         if self.focused {
-            let bar = Rect::new(text.x + caret - slide + 1.0, rect.y + rect.h * 0.22, 2.0, rect.h * 0.56);
+            // The ink about the caret, where the picture of its piece was drawn.
+            let i = starts.partition_point(|&s| s <= self.caret).saturating_sub(1).min(edges.len().saturating_sub(1));
+            let gap = inked(p, i).and_then(|(inked, blank, ink)| {
+                let x = ((left + width(p, starts[i] + blank) + ink) * scale).round() / scale;
+                p.gap(gl, &inked, em, wide, left + caret - x).map(|(a, b)| (x + a, x + b))
+            });
+            let bar = Rect::new(caret_bar(left + caret, gap, 2.0, scale), rect.y + rect.h * 0.22, 2.0, rect.h * 0.56);
             p.fill(gl, bar, 1.0, theme::mark());
         }
     }
@@ -2757,5 +2801,78 @@ mod field_tests {
         f.input(&Input::Press { pressed: true, modifiers: Modifiers::default() });
         drawn(&mut f);
         assert_eq!(f.selected_text().as_deref(), Some("holiday"), "outside it: the application's to say");
+    }
+
+    #[test]
+    fn a_caret_s_bar_is_on_the_edge_between_two_letters_and_off_both() {
+        assert_eq!(caret_bar(100.0, None, 2.0, 1.0), 99.0);
+        // Room on both sides: on the edge. Near one letter: a pixel from it.
+        assert_eq!(caret_bar(100.0, Some((95.0, 105.0)), 2.0, 1.0), 99.0);
+        assert_eq!(caret_bar(100.0, Some((99.0, 103.0)), 2.0, 1.0), 100.0);
+        assert_eq!(caret_bar(100.0, Some((97.0, 101.0)), 2.0, 1.0), 98.0);
+        // After a letter and before a space; before the first letter.
+        assert_eq!(caret_bar(100.0, Some((99.0, 120.0)), 2.0, 1.0), 100.0);
+        assert_eq!(caret_bar(100.0, Some((f32::NEG_INFINITY, 100.0)), 2.0, 1.0), 97.0);
+        // No more room than the bar takes: in the middle of it.
+        assert_eq!(caret_bar(100.0, Some((99.0, 101.0)), 2.0, 1.0), 99.0);
+        // At two and a half device pixels to one, still on a whole one.
+        let bar = caret_bar(100.3, None, 2.0, 2.5);
+        assert!(((bar * 2.5).round() - bar * 2.5).abs() < 1e-3 && (bar + 1.0 - 100.3).abs() <= 0.2 + 1e-3, "{bar}");
+    }
+
+    /// The caret as it is drawn: on neither of the letters it stands between, wherever in the text,
+    /// in every sort of field.
+    #[test]
+    fn a_field_s_caret_is_drawn_between_two_letters_and_on_neither() {
+        let Some((gl, mut p)) = Gl::new().ok().and_then(|gl| Painter::new(&gl).ok().map(|p| (gl, p))) else {
+            eprintln!("no GL on this machine: not tried");
+            return;
+        };
+        use glow::HasContext;
+        let g = gl.api();
+        let (w, h) = (700usize, 60usize);
+        unsafe {
+            let picture = g.create_texture().unwrap();
+            g.bind_texture(glow::TEXTURE_2D, Some(picture));
+            g.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+            let framebuffer = g.create_framebuffer().unwrap();
+            g.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            g.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(picture), 0);
+            g.viewport(0, 0, w as i32, h as i32);
+        }
+        let mut drawn = |f: &mut Field| {
+            p.begin(&gl, (w as u32, h as u32), 1.0, [0.0, 0.0, 0.0, 1.0]);
+            f.draw(&mut p, &gl, Rect::new(0.0, 0.0, w as f32, h as f32));
+            let mut pixels = vec![0u8; w * h * 4];
+            unsafe { g.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels))) };
+            pixels
+        };
+        // The columns in which two pictures differ, over the caret's middle rows.
+        let columns = |a: &[u8], b: &[u8]| -> Vec<usize> {
+            (0..w).filter(|x| (h * 3 / 10..h * 7 / 10).any(|y| (0..3).any(|c| a[(y * w + x) * 4 + c].abs_diff(b[(y * w + x) * 4 + c]) > 40))).collect()
+        };
+        // Letters with straight sides, which a font gives room on both; long enough in one case to
+        // be set in pieces and to slide.
+        for (text, align, secret) in [("HIN IH  NIH", 0.0, false), ("HIN IH  NIH", 0.5, false), ("HIN IH  NIH", 1.0, false), ("HIHIH", 0.0, true), (&*"HIN IHI ".repeat(14), 0.0, false)] {
+            let mut f = Field { text: text.into(), align, secret, ..Field::default() };
+            for caret in 0..=text.chars().count() {
+                f.caret = caret;
+                f.focused = false;
+                drawn(&mut f);
+                let plain = drawn(&mut f);
+                let blank = drawn(&mut Field::default());
+                f.focused = true;
+                let with = drawn(&mut f);
+                let (ink, bar) = (columns(&plain, &blank), columns(&plain, &with));
+                assert!(bar.len() == 2 && bar[1] == bar[0] + 1, "{text:?} at {caret}: {bar:?}");
+                assert!(!ink.iter().any(|x| (bar[0] - 1..=bar[1] + 1).contains(x)), "{text:?} at {caret}, {align}: the bar at {bar:?} is on a letter: {:?}", ink.iter().filter(|x| x.abs_diff(bar[0]) < 14).collect::<Vec<_>>());
+                // Right after a letter, before a space or at the end: tight to the letter.
+                let letter = caret > 0 && !text[..caret].ends_with(' ');
+                if letter && !secret {
+                    let end = ink.iter().rev().find(|&&x| x < bar[0]).unwrap();
+                    assert!(bar[0] - end <= 5, "{text:?} at {caret}, {align}: the bar at {bar:?}, the letter's end at {end}");
+                }
+            }
+        }
     }
 }

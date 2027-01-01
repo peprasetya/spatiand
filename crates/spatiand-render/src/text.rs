@@ -299,6 +299,13 @@ impl TextRenderer {
         max_width: u32,
         color: [u8; 4],
     ) -> TextImage {
+        self.render_inner(text, size_px, max_width, color, false, TextAlign::Center).0
+    }
+
+    /// As [`Self::render`], and how far to the right of the line's start the picture's left edge is,
+    /// in pixels. The picture is cropped to the ink, which a letter has a little after its start (an
+    /// I) or before it (a j): for a caret, which stands where letters start and end.
+    pub fn render_and_ink(&mut self, text: &str, size_px: f32, max_width: u32, color: [u8; 4]) -> (TextImage, f32) {
         self.render_inner(text, size_px, max_width, color, false, TextAlign::Center)
     }
 
@@ -309,7 +316,7 @@ impl TextRenderer {
     pub fn render_line(&mut self, text: &str, size_px: f32, max_width: u32, color: [u8; 4]) -> TextImage {
         let line: String = text.chars().take(LINE_MOST).map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).collect();
         self.one_line = true;
-        let image = self.render_inner(&line, size_px, max_width, color, false, TextAlign::Center);
+        let image = self.render_inner(&line, size_px, max_width, color, false, TextAlign::Center).0;
         self.one_line = false;
         image
     }
@@ -325,7 +332,7 @@ impl TextRenderer {
         max_width: u32,
         color: [u8; 4],
     ) -> TextImage {
-        self.render_inner(text, size_px, max_width, color, false, TextAlign::Right)
+        self.render_inner(text, size_px, max_width, color, false, TextAlign::Right).0
     }
 
     /// As [`Self::render`], but the image keeps the full `max_width` instead of being cropped
@@ -344,7 +351,7 @@ impl TextRenderer {
         max_width: u32,
         color: [u8; 4],
     ) -> TextImage {
-        self.render_inner(text, size_px, max_width, color, true, TextAlign::Center)
+        self.render_inner(text, size_px, max_width, color, true, TextAlign::Center).0
     }
 
     /// A block of text that keeps its full width and is aligned as asked.
@@ -360,7 +367,7 @@ impl TextRenderer {
         color: [u8; 4],
         align: TextAlign,
     ) -> TextImage {
-        self.render_inner(text, size_px, max_width, color, true, align)
+        self.render_inner(text, size_px, max_width, color, true, align).0
     }
 
     /// Where each glyph of one line of `text` is set at `size_px`, as it is drawn: its bytes in
@@ -445,7 +452,7 @@ impl TextRenderer {
     /// pictures and part line drawings, with a flag as its two letters (deepmagpie, 2026-12-08).
     pub fn render_emoji(&mut self, text: &str, size_px: f32, max_width: u32) -> TextImage {
         self.in_emoji = self.emoji_family();
-        let image = self.render_inner(text, size_px, max_width, [255; 4], false, TextAlign::Center);
+        let image = self.render_inner(text, size_px, max_width, [255; 4], false, TextAlign::Center).0;
         self.in_emoji = None;
         image
     }
@@ -480,7 +487,7 @@ impl TextRenderer {
         color: [u8; 4],
         keep_full_width: bool,
         align: TextAlign,
-    ) -> TextImage {
+    ) -> (TextImage, f32) {
         // Generous line spacing: at a 40 degree field the eye travels a long way between
         // lines, and tight leading reads as cramped in a way it does not on a monitor.
         let metrics = Metrics::new(size_px, size_px * 1.4);
@@ -603,11 +610,7 @@ impl TextRenderer {
         // Keeping the full width is the whole point for a padded render: the text is already
         // centred within it, so there is nothing further to do.
         if keep_full_width {
-            return TextImage {
-                width,
-                height,
-                rgba,
-            };
+            return (TextImage { width, height, rgba }, 0.0);
         }
 
         // Crop to the painted area.
@@ -624,11 +627,7 @@ impl TextRenderer {
         if min_x > max_x {
             // Nothing was drawn - an empty string, or glyphs the font could not supply.
             // Return a valid 1x1 rather than a zero-sized texture, which GL rejects.
-            return TextImage {
-                width: 1,
-                height: 1,
-                rgba: vec![0; 4],
-            };
+            return (TextImage { width: 1, height: 1, rgba: vec![0; 4] }, 0.0);
         }
         let cropped_w = max_x - min_x + 1;
         let (row, cropped) = (width as usize * 4, cropped_w as usize * 4);
@@ -637,11 +636,9 @@ impl TextRenderer {
             to.copy_from_slice(&from[min_x as usize * 4..][..cropped]);
         }
 
-        TextImage {
-            width: cropped_w,
-            height,
-            rgba: out,
-        }
+        let start = buffer.layout_runs().next().and_then(|run| run.glyphs.iter().map(|g| g.x).reduce(f32::min));
+        let ink = min_x as f32 - start.unwrap_or(min_x as f32);
+        (TextImage { width: cropped_w, height, rgba: out }, ink)
     }
 }
 
