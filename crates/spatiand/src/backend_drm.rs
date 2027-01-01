@@ -435,6 +435,8 @@ pub fn run(
     // Beam Pro's are. The room is a session of its own, with no Plasma shell to answer them; one
     // that does hold the name keeps it (`crate::notifications`).
     crate::notifications::start();
+    // The Wi-Fi out of its power saving until the room ends (`crate::wifi_awake`).
+    let mut wifi_awake = crate::wifi_awake::start(crate::wifi_awake::note());
 
     // The shell — what is on screen and what a button means. Deliberately built once, outside
     // the output loop: unplugging the glasses must not close your launcher.
@@ -1879,6 +1881,10 @@ pub fn run(
                 // starts before the retraction lands inherits the stale value anyway. This is
                 // what game mode was tripping over -- see `withdraw_session_environment`.
                 spatiand_platform::withdraw_session_environment(&published_names);
+                // While there still is a session whose bus can be asked.
+                if let Some(wifi) = wifi_awake.as_mut() {
+                    wifi.give_back();
+                }
                 // A layout being edited is saved rather than lost with the session.
                 controls.close_editor();
                 // Exiting is not enough. SDDM restarts whatever the default session is, and

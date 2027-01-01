@@ -9,6 +9,18 @@ Last updated 2026-12-11 (the dated sections below; the rest is as of the sidecar
 
 ---
 
+## 2027-01-01: the Wi-Fi does not save power while the room runs
+
+Saving power, a Wi-Fi card sleeps between the access point's beacons, and what was sent to it waits: round trips go up, and
+pictures, sound and a game's packets come late and all at once.
+
+| where | what the room does | what stays |
+|---|---|---|
+| the Steam Deck, anything else with SteamOS | turns SteamOS's own switch off (Settings, Developer, "Wi-Fi power management") at its start, and again where a network joined anew finds it saving; turns it on at its end if it had been on (`crates/spatiand/src/wifi_awake.rs`) | switched on by yourself while the room runs, it stays on. A room that was killed leaves it off, which costs some battery; the next one gives back what was found |
+| another Linux | nothing: NetworkManager reads the setting only as a network is joined and refuses it for a connection that is up, and the kernel takes it from root alone | set it once yourself, for a network of yours: `nmcli connection modify "<its name>" 802-11-wireless.powersave 2`, then `nmcli connection up "<its name>"` |
+| the phone | holds Android's low-latency Wi-Fi lock from its start to its end (`MainActivity.keepWifiAwake`) | Android has it in force only while the phone's screen is on and Spatiand is in front on it. Spatiand keeps the screen on; with the phone locked, or another app in front there, the Wi-Fi saves power |
+| the Mac | nothing: macOS has no public call with which a program could keep the Wi-Fi out of its power saving | |
+
 ## 2026-12-11: a window's bar has its sound, one menu button and close
 
 The owner, 2026-12-11: the bar keeps the sound control and close and gets one `⋯`; pin and hide

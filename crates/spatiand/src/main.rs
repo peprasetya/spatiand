@@ -88,6 +88,7 @@ mod volume_keys;
 mod volume_shown;
 mod waiting;
 mod wake;
+mod wifi_awake;
 mod window;
 mod x_server;
 mod xr;

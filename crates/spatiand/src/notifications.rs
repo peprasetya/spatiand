@@ -955,8 +955,7 @@ pub(crate) fn session_bus() -> Vec<Target> {
     targets(address.as_deref(), runtime.as_deref())
 }
 
-/// And the system bus. The host's alone: the room asks nothing of it here.
-#[allow(dead_code)]
+/// And the system bus (`wifi_awake`, and the host's).
 pub(crate) fn system_bus() -> Vec<Target> {
     let address = std::env::var("DBUS_SYSTEM_BUS_ADDRESS").unwrap_or_else(|_| "unix:path=/run/dbus/system_bus_socket".into());
     targets(Some(&address), None)
