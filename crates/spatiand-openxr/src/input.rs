@@ -896,7 +896,16 @@ mod tests {
         assert!(input.state.sticks[0] > 0.99, "quiet is not gone");
         input.state.mouse = [true, false];
         drop(writes);
-        input.poll();
+        // The pipe's end is read once nobody holds its other end, and a test beside this one that forks
+        // holds a copy of it until its child has gone: GitHub's runner met that (2027-01-01).
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            input.poll();
+            if input.pad.is_none() || std::time::Instant::now() > until {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         assert_eq!(input.state.sticks, [0.0; 4], "still walking");
         assert!(!input.state.button(BTN_SOUTH) && input.pad.is_none());
         assert_eq!(input.state.mouse, [true, false], "the pointer's buttons are not the pad's");
