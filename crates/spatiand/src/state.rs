@@ -1388,10 +1388,25 @@ impl Spatiand {
 
     /// Bring a hidden window back where it was, in front of whatever is there now: a window
     /// called is one the buddy wants to see.
+    ///
+    /// One with no place in the room is given one where he looks, as a new window is: what was
+    /// inside another window's place and did not close with it ([`Self::place_left_over`]).
     pub fn show_window(&mut self, window: &smithay::desktop::Window) {
+        self.place_left_over(window);
         self.layout.set_hidden(window, false);
         self.layout.bring_to_front(window);
         self.tell_away(window);
+    }
+
+    /// **A window left over from a place that has gone** (`crate::embed`) is a window of the
+    /// room's from when he calls it. It was asked to close as the place went, and had none of its
+    /// own; one that stays -- a page that asks first, a program that does not answer -- ran on
+    /// unseen, and chosen from the list it had the keyboard, unseen still. Not placed as the
+    /// other window closes: nearly every one closes a moment after, and would show for that moment.
+    fn place_left_over(&mut self, window: &smithay::desktop::Window) {
+        if self.layout.get(window).is_none() && !crate::embed::is_guest_window(self, window) {
+            self.layout.place(window, self.spawn_yaw);
+        }
     }
 
     /// Whether a window is in the buddy's view now, by the room's one rule for that
@@ -1482,6 +1497,9 @@ impl Spatiand {
     pub fn pin_window(&mut self, window: &smithay::desktop::Window, pinned: bool) {
         if pinned && Self::is_environment(window) {
             return;
+        }
+        if pinned {
+            self.place_left_over(window);
         }
         self.layout.set_pinned(window, pinned);
         // Pinned, it is out of hiding.
@@ -3792,6 +3810,44 @@ pub(crate) mod away_tests {
         turn(&mut room, &mut client);
         assert_eq!(room.state.departed_windows.iter().filter(|gone| **gone == id).count(), 1);
         assert!(room.state.layout.is_focused(&window1));
+    }
+
+    /// SpatiMesh's page in a place whose window closes is asked to close, and may stay: it has
+    /// something to ask first. It was listed from then, and called it had the keyboard, unseen.
+    #[test]
+    fn a_window_left_by_the_place_it_was_inside_is_in_the_room_when_he_calls_it() {
+        for pinned in [false, true] {
+            let mut room = room();
+            let mut holder = Client::new(&mut room);
+            let (surface, xdg, toplevel, window) = shown_window(&mut room, &mut holder, 6);
+            let (_embed, token) = place(&mut room, &mut holder, &surface);
+            let mut guest = Client::new(&mut room);
+            let _inside = guest_in(&mut room, &mut guest, &token);
+            let inside = room.state.space.elements().find(|w| **w != window).cloned().expect("the window inside");
+            assert!(crate::embed::is_guest_window(&room.state, &inside));
+            // While it is inside, nothing gives it a place of its own.
+            room.state.show_window(&inside);
+            assert!(room.state.layout.get(&inside).is_none(), "the inside of a place has none");
+            toplevel.destroy();
+            xdg.destroy();
+            surface.destroy();
+            turn(&mut room, &mut holder);
+            turn(&mut room, &mut guest);
+            assert!(room.state.layout.is_empty(), "asked to close: not put before him for the moment that takes");
+            let listed = room.state.open_windows();
+            assert_eq!(listed.iter().map(|w| Some(w.id)).collect::<Vec<_>>(), [room.state.layout.id_of(&inside)], "it did not: it is in the list");
+            if pinned {
+                room.state.pin_window(&inside, true);
+            } else {
+                // As a loop does with a window chosen from the list.
+                room.state.show_window(&inside);
+                room.state.focus_window(&inside);
+                assert!(room.state.layout.is_focused(&inside));
+            }
+            let there = room.state.layout.get(&inside).expect("a place in the room, to be drawn and pointed at");
+            assert_eq!(there.yaw, room.state.spawn_yaw, "where he looks");
+            assert_eq!(room.state.layout.is_pinned(&inside), pinned);
+        }
     }
 
     #[test]
