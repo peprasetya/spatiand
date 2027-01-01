@@ -156,11 +156,45 @@ fn pen_path(points: &[Point]) -> Option<Path> {
     path.finish()
 }
 
+/// How far, in pixels, a highlighter's line may be from the one it was drawn along: a quarter of
+/// the finest step an edge is drawn with.
+const LINE_OFF: f32 = 1.0 / 16.0;
+
+/// `line` with no more points than it takes to be where it was, [`LINE_OFF`] of a pixel near. Each
+/// piece of it is a shape to be filled, and a hand's line, smoothed, has hundreds of them, most of
+/// a pixel or two and straight on from the last: three quarters of the time a page of highlighter
+/// took to paint was theirs.
+fn thinned(line: &[Point]) -> Vec<Point> {
+    /// As many as one piece may stand for: each is looked at again for every one more.
+    const MOST: usize = 32;
+    let mut out: Vec<Point> = line.first().copied().into_iter().collect();
+    let mut from = 0;
+    while from + 1 < line.len() {
+        let straight = |to: usize| line[from + 1..to].iter().all(|p| off(*p, line[from], line[to]) <= LINE_OFF);
+        let mut to = from + 1;
+        while to + 1 < line.len() && to - from < MOST && straight(to + 1) {
+            to += 1;
+        }
+        out.push(line[to]);
+        from = to;
+    }
+    out
+}
+
+/// How far `p` is from the piece of line from `a` to `b`: from its nearer end where it is past it,
+/// so that a line that turns back is not cut short.
+fn off(p: Point, a: Point, b: Point) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let long = dx * dx + dy * dy;
+    let t = if long > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / long).clamp(0.0, 1.0) } else { 0.0 };
+    (p.0 - a.0 - dx * t).hypot(p.1 - a.1 - dy * t)
+}
+
 /// What a highlighter's square tip, `half` either way, covers along `points`: one path of the
 /// shapes it sweeps, each wound alike, to be filled.
 fn highlighter_path(points: &[Point], half: f32) -> Option<Path> {
     let mut path = PathBuilder::new();
-    for shape in highlighter_shapes(&stroke_line(points), half) {
+    for shape in highlighter_shapes(&thinned(&stroke_line(points)), half) {
         path.move_to(shape[0].0, shape[0].1);
         for p in &shape[1..] {
             path.line_to(p.0, p.1);
@@ -672,5 +706,38 @@ mod tests {
             assert!((*a as i32 - *b as i32).abs() <= 2, "{px:?} {before:?}");
         }
         assert_eq!(px[11], 0);
+    }
+
+    #[test]
+    fn a_highlighter_s_line_keeps_only_the_points_it_needs_and_covers_what_it_did() {
+        // A hand's line: curves, a straight run, a turn straight back, a stop.
+        let mut points: Vec<Point> = (0..120).map(|k| (20.0 + k as f32 * 2.5, 60.0 + (k as f32 * 0.12).sin() * 35.0)).collect();
+        points.extend((0..40).map(|k| (317.5 - k as f32 * 4.0, 60.0)));
+        points.extend([(160.0, 60.0), (160.0, 60.0), (162.0, 61.0)]);
+        let whole = stroke_line(&points);
+        let line = thinned(&whole);
+        assert!(line.len() * 4 < whole.len(), "{} of {}", line.len(), whole.len());
+        assert_eq!((line.first(), line.last()), (whole.first(), whole.last()));
+        for p in &whole {
+            let least = line.windows(2).map(|pair| off(*p, pair[0], pair[1])).fold(f32::MAX, f32::min);
+            assert!(least <= LINE_OFF, "{p:?} is {least} off");
+        }
+        // There and back again along one line goes all the way there.
+        assert_eq!(thinned(&[(0.0, 0.0), (5.0, 0.0), (9.0, 0.0), (4.0, 0.0), (1.0, 0.0)]), [(0.0, 0.0), (9.0, 0.0), (1.0, 0.0)]);
+        assert_eq!((thinned(&[]), thinned(&[(3.0, 4.0)])), (vec![], vec![(3.0, 4.0)]));
+        // And what is covered is what was, but for a shade at its edges.
+        let cover = |line: &[Point]| {
+            let mut path = PathBuilder::new();
+            for shape in highlighter_shapes(line, 9.0) {
+                path.move_to(shape[0].0, shape[0].1);
+                shape[1..].iter().for_each(|p| path.line_to(p.0, p.1));
+                path.close();
+            }
+            let mut mask = Mask::new(340, 130).unwrap();
+            mask.fill_path(&path.finish().unwrap(), FillRule::Winding, true, Transform::identity());
+            mask.data().to_vec()
+        };
+        let most = cover(&line).iter().zip(cover(&whole)).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+        assert!(most <= 64, "{most}");
     }
 }

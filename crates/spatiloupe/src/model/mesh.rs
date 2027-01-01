@@ -2,8 +2,8 @@
 //! writes them. Read into the same [`Scene`] a glTF is, and drawn by the same renderer.
 //!
 //! None of them says how its surface is lit (an STL not even which corners are shared), so each is
-//! drawn in a plain, slightly rough grey -- or in the colours it does name: a 3MF's base materials
-//! and colour groups, an OBJ's `.mtl` (colour, see-through, a picture) and corner colours. A
+//! drawn in a plain, slightly rough grey -- or in the colours it does name: a 3MF's base materials,
+//! colour groups and pictures, an OBJ's `.mtl` (colour, see-through, a picture) and corner colours. A
 //! corner's normal is the file's where it gives one, and otherwise made here: smooth over faces
 //! that meet at less than [`CREASE`], sharp where they meet at more, so a cylinder is round and
 //! its ends are flat.
@@ -662,12 +662,16 @@ struct Object {
 struct Parts {
     objects: HashMap<(String, u32), Object>,
     colours: HashMap<(String, u32), Vec<[f32; 4]>>,
+    /// Pictures by their number: the file, and how each goes on past its sides.
+    textures: HashMap<(String, u32), (String, (u32, u32))>,
+    /// Places in a picture by their group's number: which picture, and where in it.
+    coordinates: HashMap<(String, u32), (u32, Vec<[f32; 2]>)>,
     items: Vec<(String, u32, Mat4)>,
     /// Parts named and not yet read, and every part named so far: each is wanted once.
     wanted: Vec<String>,
     named: std::collections::HashSet<String>,
     triangles: usize,
-    /// How many corners, colours and components have been read, in all the parts.
+    /// How many corners, colours (places in pictures too) and components have been read, in all the parts.
     corners: usize,
     colours_read: usize,
     components: usize,
@@ -688,6 +692,7 @@ impl Parts {
         let mut buffer = Vec::new();
         let mut object: Option<(u32, Object)> = None;
         let mut group: Option<(u32, Vec<[f32; 4]>)> = None;
+        let mut places: Option<(u32, (u32, Vec<[f32; 2]>))> = None;
         loop {
             // As much again for each: one that runs out is one that ends in the middle.
             reader.get_mut().set_limit(BETWEEN_TAGS);
@@ -705,6 +710,11 @@ impl Parts {
                         b"basematerials" | b"colorgroup" => {
                             if let Some((id, g)) = group.take() {
                                 self.colours.insert((part.to_string(), id), g);
+                            }
+                        }
+                        b"texture2dgroup" => {
+                            if let Some((id, g)) = places.take() {
+                                self.coordinates.insert((part.to_string(), id), g);
                             }
                         }
                         _ => {}
@@ -856,11 +866,91 @@ impl Parts {
                         g.push(colour);
                     }
                 }
+                b"texture2d" => {
+                    let mut id = NONE;
+                    let mut file = String::new();
+                    let mut past = (glow::REPEAT, glow::REPEAT);
+                    // (What is past a picture that does not go on is not said how to be drawn by
+                    // a renderer with one material a corner: as its side is.)
+                    let style = |value: &str| match value.trim() {
+                        "mirror" => glow::MIRRORED_REPEAT,
+                        "clamp" | "none" => glow::CLAMP_TO_EDGE,
+                        _ => glow::REPEAT,
+                    };
+                    said(&mut |key, value| match key {
+                        b"id" => id = value.trim().parse().unwrap_or(NONE),
+                        b"path" => file = part_name(value),
+                        b"tilestyleu" => past.0 = style(value),
+                        b"tilestylev" => past.1 = style(value),
+                        _ => {}
+                    });
+                    if self.textures.len() < MATERIALS {
+                        self.textures.insert((part.to_string(), id), (file, past));
+                    }
+                }
+                b"texture2dgroup" => {
+                    let (mut id, mut texture) = (NONE, NONE);
+                    said(&mut |key, value| match key {
+                        b"id" => id = value.trim().parse().unwrap_or(NONE),
+                        b"texid" => texture = value.trim().parse().unwrap_or(NONE),
+                        _ => {}
+                    });
+                    if !empty {
+                        places = Some((id, (texture, Vec::new())));
+                    }
+                }
+                b"tex2coord" => {
+                    let mut at = [0.0; 2];
+                    said(&mut |key, value| match key {
+                        b"u" => at[0] = number(Some(value)).unwrap_or(0.0),
+                        // (Counted from the picture's foot, and drawn from its head.)
+                        b"v" => at[1] = 1.0 - number(Some(value)).unwrap_or(0.0),
+                        _ => {}
+                    });
+                    if let Some((_, (_, g))) = &mut places {
+                        self.colours_read += 1;
+                        if self.colours_read > CORNERS {
+                            return Err(format!("it has more than {} million colours", CORNERS / 1_000_000));
+                        }
+                        g.push(at);
+                    }
+                }
                 _ => {}
             }
             buffer.clear();
         }
         Ok(())
+    }
+}
+
+/// A 3MF's pictures as its triangles ask for them, each read once, and a material for each.
+struct Pictures {
+    materials: Vec<Material>,
+    images: Vec<Image>,
+    /// The material of each picture, by its file and how it goes on past its sides; none for one
+    /// that is not there, is no picture, or is past what is kept of them.
+    read: HashMap<(String, (u32, u32)), Option<usize>>,
+    bytes: u64,
+}
+
+impl Pictures {
+    fn material(&mut self, zip: &Zip, texture: &(String, (u32, u32))) -> Option<usize> {
+        if let Some(read) = self.read.get(texture) {
+            return *read;
+        }
+        let read = || {
+            let mut packed = Vec::new();
+            zip.read(&texture.0, BESIDE_BYTES)?.read_to_end(&mut packed).ok()?;
+            picture(&packed, PICTURE_BYTES.saturating_sub(self.bytes))
+        };
+        let material = read().map(|image| {
+            self.bytes += image.rgba.len() as u64;
+            self.images.push(Image { repeat: texture.1, ..image });
+            self.materials.push(Material { base_texture: Some(self.images.len() - 1), ..plain(Vec4::ONE) });
+            self.materials.len() - 1
+        });
+        self.read.insert(texture.clone(), material);
+        material
     }
 }
 
@@ -911,6 +1001,7 @@ pub fn threemf(bytes: &[u8]) -> Result<Scene, String> {
     }
     let mut visits = 0;
     let mut drawn = 0usize;
+    let mut pictures = Pictures { materials: vec![plain(GREY), plain(Vec4::ONE)], images: Vec::new(), read: HashMap::new(), bytes: 0 };
     while let Some((part, id, to, depth)) = stack.pop() {
         visits += 1;
         if depth > NODE_DEPTH || visits > NODE_VISITS {
@@ -936,21 +1027,52 @@ pub fn threemf(bytes: &[u8]) -> Result<Scene, String> {
         let kept: Vec<usize> = (0..object.triangles.len()).filter(|&at| object.triangles[at].iter().all(|&v| v < count)).collect();
         let colour = |group: u32, index: u32| -> Option<[f32; 4]> { parts.colours.get(&(part.clone(), group))?.get(index as usize).copied() };
         let own = colour(object.group, object.index);
+        // The triangles with a picture on them, by its material, each with its corners' places in it.
+        let mut pictured: std::collections::BTreeMap<usize, Vec<(usize, [[f32; 2]; 3])>> = Default::default();
+        let mut rest: Vec<usize> = Vec::new();
+        for (nth, &at) in kept.iter().enumerate() {
+            let (group, places) = object.properties[at];
+            // (One with no places of its own has the object's.)
+            let (group, places) = if places[0] == NONE { (object.group, [object.index; 3]) } else { (if group == NONE { object.group } else { group }, places) };
+            let on = parts.coordinates.get(&(part.clone(), group)).and_then(|(texture, all)| {
+                let [a, b, c] = places.map(|place| all.get(place as usize).copied());
+                let uvs = [a?, b?, c?];
+                Some((pictures.material(&zip, parts.textures.get(&(part.clone(), *texture))?)?, uvs))
+            });
+            match on {
+                Some((material, uvs)) => pictured.entry(material).or_default().push((nth, uvs)),
+                None => rest.push(nth),
+            }
+        }
+        let triangles: Vec<[u32; 3]> = kept.iter().map(|&at| object.triangles[at]).collect();
+        // Smooth over where one picture ends and another begins: the surface goes on.
+        let normals = (pictured.len() + usize::from(!rest.is_empty()) > 1).then(|| creased_normals(&object.positions, &triangles));
+        let normals_of = |some: &mut dyn Iterator<Item = usize>| normals.as_ref().map(|all| some.map(|nth| all[nth]).collect());
+        for (material, on) in pictured {
+            let surface = Surface {
+                triangles: on.iter().map(|&(nth, _)| triangles[nth]).collect(),
+                normals: normals_of(&mut on.iter().map(|&(nth, _)| nth)),
+                uvs: Some(on.iter().map(|&(_, uvs)| uvs).collect()),
+                colours: None,
+            };
+            pieces.extend(piece(&object.positions, &surface, material, bed_up() * to, &mut bounds));
+        }
         let colours = (own.is_some() || object.any_property).then(|| {
-            kept.iter()
-                .map(|&at| {
+            rest.iter()
+                .map(|&nth| kept[nth])
+                .map(|at| {
                     let (group, places) = object.properties[at];
                     let group = if group == NONE { object.group } else { group };
                     places.map(|place| (if place == NONE { None } else { colour(group, place) }).or(own).unwrap_or(GREY.to_array()))
                 })
                 .collect()
         });
-        let surface = Surface { triangles: kept.iter().map(|&at| object.triangles[at]).collect(), normals: None, uvs: None, colours };
+        let surface = Surface { triangles: rest.iter().map(|&nth| triangles[nth]).collect(), normals: normals_of(&mut rest.iter().copied()), uvs: None, colours };
         // A colour is given by the corners; where there is none the material's grey shows.
         let material = if surface.colours.is_some() { 1 } else { 0 };
         pieces.extend(piece(&object.positions, &surface, material, bed_up() * to, &mut bounds));
     }
-    scene(pieces, vec![plain(GREY), plain(Vec4::ONE)], Vec::new(), bounds)
+    scene(pieces, pictures.materials, pictures.images, bounds)
 }
 
 /// How much has been read through it.
@@ -1113,16 +1235,20 @@ mod tests {
 
     /// A zip of these files, deflated or stored.
     fn zipped(files: &[(&str, &str)], deflate: bool) -> Vec<u8> {
+        zipped_bytes(&files.iter().map(|(name, text)| (*name, text.as_bytes())).collect::<Vec<_>>(), deflate)
+    }
+
+    fn zipped_bytes(files: &[(&str, &[u8])], deflate: bool) -> Vec<u8> {
         use std::io::Write;
         let mut out = Vec::new();
         let mut list = Vec::new();
         for (name, text) in files {
             let packed = if deflate {
                 let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-                e.write_all(text.as_bytes()).unwrap();
+                e.write_all(text).unwrap();
                 e.finish().unwrap()
             } else {
-                text.as_bytes().to_vec()
+                text.to_vec()
             };
             let at = out.len() as u32;
             let method: u16 = if deflate { 8 } else { 0 };
@@ -1193,6 +1319,47 @@ mod tests {
             let colours: Vec<[f32; 4]> = scene.pieces[0].vertices.chunks_exact(16).map(|v| [v[12], v[13], v[14], v[15]]).collect();
             assert!(colours.contains(&[0.0, 1.0, 0.0, 1.0]) && colours.contains(&[0.0, 0.0, 1.0, 1.0]) && !colours.contains(&[1.0, 0.0, 0.0, 1.0]), "{colours:?}");
         }
+    }
+
+    #[test]
+    fn a_3mf_s_pictures_are_on_it_where_it_says() {
+        // Red at its head and blue at its foot.
+        let mut png = Vec::new();
+        image::RgbaImage::from_fn(2, 2, |_, y| image::Rgba(if y == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let model = |triangles: &str, object: &str| {
+            format!(
+                r##"<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02"><resources>
+                <m:texture2d id="4" path="/3D/Textures/Skin.png" contenttype="image/png" tilestyleu="clamp"/>
+                <m:texture2d id="5" path="/3D/Textures/gone.png" contenttype="image/png"/>
+                <m:texture2dgroup id="7" texid="4"><m:tex2coord u="0" v="0"/><m:tex2coord u="1" v="0"/><m:tex2coord u="0.5" v="1"/></m:texture2dgroup>
+                <m:texture2dgroup id="8" texid="5"><m:tex2coord u="0" v="0"/></m:texture2dgroup>
+                <m:colorgroup id="6"><m:color color="#00FF00"/></m:colorgroup>
+                <object id="1" type="model"{object}><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/><vertex x="0" y="0" z="10"/></vertices><triangles>{triangles}</triangles></mesh></object>
+                </resources><build><item objectid="1"/></build></model>"##
+            )
+        };
+        let read = |model: &str| threemf(&zipped_bytes(&[("_rels/.rels", RELS.as_bytes()), ("3D/3dmodel.model", model.as_bytes()), ("3D/Textures/Skin.png", &png)], true)).unwrap();
+        // Two with the picture on them, one of a colour, and one whose picture is not in the file.
+        let scene = read(&model(
+            r#"<triangle v1="0" v2="2" v3="1" pid="7" p1="0" p2="1" p3="2"/><triangle v1="0" v2="1" v3="3" pid="7" p1="2" p2="1" p3="0"/><triangle v1="1" v2="2" v3="3" pid="6" p1="0"/><triangle v1="0" v2="3" v3="2" pid="8" p1="0"/>"#,
+            "",
+        ));
+        assert_eq!((scene.triangles, scene.pieces.len(), scene.images.len()), (4, 2, 1));
+        assert_eq!((scene.images[0].width, scene.images[0].height, scene.images[0].repeat), (2, 2, (glow::CLAMP_TO_EDGE, glow::REPEAT)));
+        let on = &scene.pieces[0];
+        assert_eq!((on.indices.len(), scene.materials[on.material].base_texture), (6, Some(0)));
+        // The first triangle's corners: the picture's foot, left and right, and the middle of its head.
+        let corner = |nth: usize| &on.vertices[on.indices[nth] as usize * 16..][..16];
+        assert_eq!([0, 1, 2].map(|nth| [corner(nth)[6], corner(nth)[7]]), [[0.0, 1.0], [1.0, 1.0], [0.5, 0.0]]);
+        let other = &scene.pieces[1];
+        let colours: Vec<[f32; 4]> = other.vertices.chunks_exact(16).map(|v| [v[12], v[13], v[14], v[15]]).collect();
+        assert!(scene.materials[other.material].base_texture.is_none() && colours.contains(&[0.0, 1.0, 0.0, 1.0]) && colours.contains(&GREY.to_array()), "{colours:?}");
+        // A picture the whole object has, and one no triangle does.
+        let bare = r#"<triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>"#;
+        let scene = read(&model(bare, r#" pid="7" pindex="2""#));
+        assert_eq!((scene.pieces.len(), scene.materials[scene.pieces[0].material].base_texture), (1, Some(0)));
+        let scene = read(&model(bare, ""));
+        assert_eq!((scene.pieces.len(), scene.images.len(), scene.materials[scene.pieces[0].material].base), (1, 0, GREY));
     }
 
     #[test]

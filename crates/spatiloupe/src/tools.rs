@@ -191,6 +191,60 @@ struct Overlay {
     key: u64,
     pixels: Vec<u8>,
     tinted: Vec<u8>,
+    /// While one is being drawn, every other mark as it is painted, and what of: only the one being
+    /// drawn is painted again as the hand moves, however many there are.
+    settled: Option<(u64, Vec<u8>, Vec<u8>)>,
+}
+
+/// The marks of one page, for [`Overlay::lay`].
+struct Sheet<'a> {
+    notes: Vec<&'a Note>,
+    /// The one being drawn or typed, over the others.
+    live: Option<&'a Note>,
+    map: Map,
+    clip: Area,
+}
+
+impl Overlay {
+    /// The marks painted into `pixels`, and the highlighters into `tinted` if there are any.
+    /// `settled` is what all but the live ones are painted from, and where, as a number.
+    fn lay(&mut self, (w, h): (u32, u32), sheets: &[Sheet], tinting: bool, settled: u64) {
+        let size = w as usize * h as usize * 4;
+        let drawing = sheets.iter().any(|s| s.live.is_some());
+        let Overlay { pixels, tinted, .. } = self;
+        let paint = |pixels: &mut Vec<u8>, tinted: &mut Vec<u8>, live: bool| {
+            let Some(mut pixmap) = resvg::tiny_skia::PixmapMut::from_bytes(pixels, w, h) else { return };
+            let mut fonts = ink::fonts();
+            for sheet in sheets {
+                let tint = if tinting { Some(&mut tinted[..]) } else { None };
+                match sheet.live {
+                    Some(note) if live => ink::paint(&mut pixmap, tint, &[note], sheet.map, Some(sheet.clip), &mut fonts),
+                    _ if live => {}
+                    _ => ink::paint(&mut pixmap, tint, &sheet.notes, sheet.map, Some(sheet.clip), &mut fonts),
+                }
+            }
+        };
+        match &self.settled {
+            Some((of, over, tint)) if drawing && *of == settled && over.len() == size && tint.is_empty() != tinting => {
+                pixels.clone_from(over);
+                tinted.clone_from(tint);
+            }
+            _ => {
+                pixels.clear();
+                pixels.resize(size, 0);
+                tinted.clear();
+                if tinting {
+                    tinted.resize(size, 255);
+                }
+                paint(pixels, tinted, false);
+                self.settled = drawing.then(|| (settled, pixels.clone(), tinted.clone()));
+            }
+        }
+        if drawing {
+            paint(pixels, tinted, true);
+        }
+        ink::unpremultiply(pixels);
+    }
 }
 
 /// What the tools did with an input.
@@ -507,15 +561,24 @@ impl Desk {
     }
 
     pub fn undo(&mut self) {
-        self.cancel();
-        self.typing = None;
-        self.markup.undo();
+        self.step(Markup::undo);
     }
 
     pub fn redo(&mut self) {
+        self.step(Markup::redo);
+    }
+
+    /// A step back or on again. A crop drawn and not made is let go of if the picture is turned or
+    /// cut by it: it was drawn on the picture as it was, and would cut another part of this one.
+    fn step(&mut self, step: fn(&mut Markup) -> bool) {
         self.cancel();
         self.typing = None;
-        self.markup.redo();
+        let was = (self.markup.marks().turns, self.markup.marks().crops.clone());
+        step(&mut self.markup);
+        let now = self.markup.marks();
+        if was.0 != now.turns || was.1 != now.crops {
+            self.cropping = None;
+        }
     }
 
     /// The crop drawn, made: one step, as every change is.
@@ -914,8 +977,8 @@ impl Desk {
         let reach = self.eraser_reach(&place);
         match &mut self.gesture {
             Some(Gesture::Drawing { now, .. }) => {
+                // (What is being drawn is looked at by itself by what paints it: `live`.)
                 *now = at;
-                self.markup.generation += 1;
             }
             Some(Gesture::Stroking { points, tail, .. }) => {
                 *tail = free;
@@ -925,7 +988,6 @@ impl Desk {
                 if (free.0 - last.0).hypot(free.1 - last.1) * place.scale() >= 2.0 {
                     points.push(free);
                 }
-                self.markup.generation += 1;
             }
             Some(Gesture::Erasing { page, last, .. }) => {
                 // From where it was to where it is, a step at most its reach at a time: a quick
@@ -1483,6 +1545,7 @@ impl Desk {
         for pl in &shown {
             (pl.page, [pl.rect.x, pl.rect.y, pl.rect.w, pl.rect.h, pl.region.x0, pl.region.y0, pl.region.x1, pl.region.y1].map(f32::to_bits)).hash(&mut hasher);
         }
+        let settled = hasher.finish();
         match live.as_ref().map(|n| &n.shape) {
             Some(Shape::Stroke { points, .. }) => (points.len(), points.last().map(|p| (p.0.to_bits(), p.1.to_bits()))).hash(&mut hasher),
             other => format!("{other:?}").hash(&mut hasher),
@@ -1494,30 +1557,18 @@ impl Desk {
         if key != self.overlay.key || !fits || tinting != self.overlay.tinting {
             self.overlay.key = key;
             self.overlay.tinting = tinting;
-            let Overlay { pixels, tinted, .. } = &mut self.overlay;
-            pixels.clear();
-            pixels.resize((w * h * 4) as usize, 0);
-            tinted.clear();
-            if tinting {
-                tinted.resize((w * h * 4) as usize, 255);
-            }
-            if let Some(mut pixmap) = resvg::tiny_skia::PixmapMut::from_bytes(pixels, w, h) {
-                let mut fonts = ink::fonts();
-                for pl in &shown {
-                    let mut notes: Vec<&Note> = marks.notes.iter().enumerate().filter(|(i, n)| n.page == pl.page && Some(*i) != hidden).map(|(_, n)| n).collect();
-                    if let Some(note) = live.as_ref().filter(|n| n.page == pl.page) {
-                        notes.push(note);
-                    }
+            let sheets: Vec<Sheet> = shown
+                .iter()
+                .map(|pl| {
+                    let notes = marks.notes.iter().enumerate().filter(|(i, n)| n.page == pl.page && Some(*i) != hidden).map(|(_, n)| n).collect();
                     let sc = pl.scale() * s;
                     let map = Map { scale: sc, dx: (pl.rect.x - all.x) * s - pl.region.x0 * sc, dy: (pl.rect.y - all.y) * s - pl.region.y0 * sc };
                     let clip = Area { x0: ((pl.rect.x - all.x) * s).max(0.0), y0: ((pl.rect.y - all.y) * s).max(0.0), x1: ((pl.rect.right() - all.x) * s).min(w as f32), y1: ((pl.rect.bottom() - all.y) * s).min(h as f32) };
-                    if clip.w() > 0.0 && clip.h() > 0.0 {
-                        let tint = if tinting { Some(&mut tinted[..]) } else { None };
-                        ink::paint(&mut pixmap, tint, &notes, map, Some(clip), &mut fonts);
-                    }
-                }
-            }
-            ink::unpremultiply(pixels);
+                    Sheet { notes, live: live.as_ref().filter(|n| n.page == pl.page), map, clip }
+                })
+                .filter(|sheet| sheet.clip.w() > 0.0 && sheet.clip.h() > 0.0)
+                .collect();
+            self.overlay.lay((w, h), &sheets, tinting, settled);
             let Some(texture) = upload(p, gl, self.overlay.texture.take(), &self.overlay.pixels, w, h) else { return };
             self.overlay.texture = Some(texture);
             if tinting {
@@ -1782,6 +1833,60 @@ mod tests {
             desk.undo();
             assert_eq!(desk.markup.marks().notes[0].shape.bounds(), Area::new(800.0, 600.0, 1200.0, 800.0), "one step");
         }
+    }
+
+    #[test]
+    fn a_crop_drawn_goes_with_a_turn_taken_back_and_stays_with_a_stroke_taken_back() {
+        let mut desk = picture();
+        desk.markup.turn((1190.0, 2380.0), true);
+        desk.choose(Tool::Pen);
+        drag(&mut desk, &[(200.0, 300.0), (300.0, 350.0), (400.0, 300.0)]);
+        desk.choose(Tool::Crop);
+        drag(&mut desk, &[(300.0, 300.0), (500.0, 500.0)]);
+        let drawn = desk.cropping;
+        assert!(drawn.is_some());
+        // The stroke taken back: the picture is as it was, and so is the crop drawn on it.
+        desk.undo();
+        assert_eq!((desk.cropping, desk.markup.marks().turns), (drawn, 1));
+        // The turn taken back: Enter would cut beside what was drawn round.
+        desk.undo();
+        assert_eq!((desk.cropping, desk.markup.marks().turns), (None, 0));
+        desk.crop();
+        assert!(desk.markup.marks().crops.is_empty());
+        // And on again, the same.
+        drag(&mut desk, &[(300.0, 300.0), (500.0, 500.0)]);
+        assert!(desk.cropping.is_some());
+        desk.redo();
+        assert_eq!((desk.cropping, desk.markup.marks().turns), (None, 1));
+    }
+
+    #[test]
+    fn a_stroke_being_drawn_is_painted_over_the_others_as_all_of_them_are() {
+        let note = |brush: Brush, x: f32, colour: u32| Note { page: 0, shape: Shape::Stroke { brush, points: vec![(x, 10.0), (x + 20.0, 60.0), (x + 50.0, 40.0)] }, colour: Colour::of(colour), size: 12.0, pick: Pick::Chromium(12.0) };
+        let (pen, marker, next) = (note(Brush::Pen, 10.0, 0x1a73e8), note(Brush::Highlighter, 20.0, 0xfdd663), note(Brush::Highlighter, 30.0, 0xf28b82));
+        let (map, clip) = (Map { scale: 1.0, dx: 0.0, dy: 0.0 }, Area::new(0.0, 0.0, 120.0, 80.0));
+        let all_of = |notes: Vec<&Note>| {
+            let mut overlay = Overlay::default();
+            overlay.lay((120, 80), &[Sheet { notes, live: None, map, clip }], true, 1);
+            assert!(overlay.settled.is_none(), "kept only while one is drawn");
+            (overlay.pixels, overlay.tinted)
+        };
+        let mut overlay = Overlay::default();
+        let mut short = next.clone();
+        if let Shape::Stroke { points, .. } = &mut short.shape {
+            points.truncate(2);
+        }
+        // Drawn on, move by move: as if every mark had been painted each time.
+        for live in [&short, &next] {
+            overlay.lay((120, 80), &[Sheet { notes: vec![&pen, &marker], live: Some(live), map, clip }], true, 1);
+            assert!((overlay.pixels.clone(), overlay.tinted.clone()) == all_of(vec![&pen, &marker, live]));
+        }
+        // The others are not painted again meanwhile: what is given for them is not looked at.
+        overlay.lay((120, 80), &[Sheet { notes: vec![], live: Some(&next), map, clip }], true, 1);
+        assert!(overlay.pixels == all_of(vec![&pen, &marker, &next]).0);
+        // Until they are others.
+        overlay.lay((120, 80), &[Sheet { notes: vec![&marker], live: Some(&next), map, clip }], true, 2);
+        assert!(overlay.pixels == all_of(vec![&marker, &next]).0);
     }
 
     #[test]
