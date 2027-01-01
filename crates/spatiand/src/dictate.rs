@@ -277,7 +277,7 @@ impl Dictation {
     }
 
     /// Focus moved: the next phrase is written for the new window.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(any(test, not(target_os = "android")))]
     pub fn focus_changed(&mut self, focus: Description, window: Option<usize>) {
         self.now_at(focus, Here { shell: false, window, ..self.here });
     }
@@ -1022,6 +1022,7 @@ mod heard_tests {
 
     /// The Mac's desktop and the Deck's: switched off as the last of it is still being written, and
     /// another window in front by then.
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn on_a_desktop_too_what_was_said_to_one_window_is_not_typed_into_another() {
         let whisper = Whisper::new(&["see you at nine"], Duration::from_millis(600));
@@ -1047,6 +1048,7 @@ mod heard_tests {
         assert!(said.try_recv().is_err());
     }
 
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn on_a_desktop_too_what_may_be_only_a_noise_is_offered() {
         let whisper = Whisper::new(&["here it is.", "Thank you."], Duration::from_millis(50));
