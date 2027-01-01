@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use super::widgets::{backspaced, boundary_at, settled, step_after, step_before, word_at, Typed, DOUBLE_CLICK, DOUBLE_CLICK_SLOP};
+use super::widgets::{backspaced, boundary_at, caret_bar, settled, step_after, step_before, word_at, Typed, DOUBLE_CLICK, DOUBLE_CLICK_SLOP};
 use super::{theme, Input, Painter, Rect};
 use crate::{Gl, Key};
 
@@ -170,7 +170,7 @@ pub struct Area {
     wheel: f32,
     /// The caret as last drawn: one that has moved is brought into sight.
     seen: Option<usize>,
-    /// How far along its line the caret is to stay while it goes up and down.
+    /// How far across the box the caret is to stay while it goes up and down.
     goal: Option<f32>,
     /// Counted up at every change of the text: what the lines were cut for.
     version: u64,
@@ -345,8 +345,29 @@ impl Area {
         let lines = self.lines(p, text.w, em);
         let shown = ((text.h / line_height + 0.01).floor() as usize).max(1);
         let run = |p: &mut Painter, part: &[char]| -> f32 { p.run(&part.iter().collect::<String>(), em) };
-        // How far along its line the character boundary `at` is.
-        let along = |p: &mut Painter, line: Line, at: usize| -> f32 { run(p, &chars[line.from..at.clamp(line.from, line.to)]) };
+        // How far along its line the character boundary `at` is, as the line is set.
+        let along = |p: &mut Painter, line: Line, at: usize| -> f32 {
+            let at = at.clamp(line.from, line.to);
+            match p.edges(&chars[line.from..line.to].iter().collect::<String>(), em) {
+                Some(edges) => edges[at - line.from],
+                None => run(p, &chars[line.from..at]),
+            }
+        };
+        // A picture of text starts at its ink, a little after the first letter's own start: what is
+        // drawn of a line, the spaces it begins with stepped over, and how far in its ink is.
+        let inked = |p: &mut Painter, line: Line| -> Option<(String, usize, f32)> {
+            let part = &chars[line.from..line.to];
+            let blank = part.iter().take_while(|c| c.is_whitespace()).count();
+            (blank < part.len()).then(|| {
+                let inked = part[blank..].iter().collect::<String>().trim_end().to_string();
+                let ink = p.ink(gl, &inked, em, wide);
+                (inked, blank, ink)
+            })
+        };
+        // The ink of every line begins at the box's margin, as a field's does, so the line itself
+        // starts that much before it: everything along a line is counted from there.
+        let scale = p.scale();
+        let start = |p: &mut Painter, line: Line| -> f32 { (text.x * scale).round() / scale - inked(p, line).map_or(0.0, |(_, _, ink)| ink) };
         // The wheel, before the caret is looked for: turned by hand, it stays turned.
         let most = lines.len().saturating_sub(shown) as f32 * line_height;
         let wheel = std::mem::take(&mut self.wheel);
@@ -358,7 +379,8 @@ impl Area {
                 Aim::Press { x, y, .. } | Aim::Drag { x, y } => {
                     let row = (((y - text.y + self.scroll) / line_height).floor().max(0.0) as usize).min(lines.len() - 1);
                     let line = lines[row];
-                    let at = line.from + boundary_at(x - text.x, line.to - line.from, |n| run(p, &chars[line.from..line.from + n]));
+                    let left = start(p, line);
+                    let at = line.from + boundary_at(x - left, line.to - line.from, |n| along(p, line, line.from + n));
                     // At the end of a wrapped line the boundary is the next line's start, where
                     // the caret would be drawn: one character back keeps it on the line pressed.
                     let at = if !line.hard && at == line.to && at > line.from && row + 1 < lines.len() { step_before(&self.text, at).max(line.from) } else { at };
@@ -369,7 +391,7 @@ impl Area {
                     let row = line_of(&lines, self.caret);
                     let x = match self.goal {
                         Some(x) => x,
-                        None => along(p, lines[row], self.caret),
+                        None => start(p, lines[row]) - text.x + along(p, lines[row], self.caret),
                     };
                     let by = if page { by * shown.max(2) as isize - by.signum() } else { by };
                     let to = row as isize + by;
@@ -379,7 +401,8 @@ impl Area {
                         count
                     } else {
                         let line = lines[to as usize];
-                        let at = line.from + boundary_at(x, line.to - line.from, |n| run(p, &chars[line.from..line.from + n]));
+                        let left = start(p, line);
+                        let at = line.from + boundary_at(text.x + x - left, line.to - line.from, |n| along(p, line, line.from + n));
                         if !line.hard && at == line.to && at > line.from && (to as usize) + 1 < lines.len() { step_before(&self.text, at).max(line.from) } else { at }
                     };
                     if extend {
@@ -414,6 +437,7 @@ impl Area {
         let selection = self.selection();
         for (i, line) in lines.iter().enumerate().skip(first).take(shown + 1) {
             let y = text.y + i as f32 * line_height - scroll;
+            let left = start(p, *line);
             if let Some((from, to)) = selection {
                 // What is chosen of this line; a line break chosen shows as a little more.
                 let (a, b) = (from.max(line.from), to.min(line.to));
@@ -421,24 +445,32 @@ impl Area {
                 if a < b || breaks || (from <= line.from && to >= line.to && to > line.from && line.from == line.to) {
                     let (xa, xb) = (along(p, *line, a.min(line.to)), along(p, *line, b.max(a.min(line.to))));
                     let extra = if breaks { em * 0.4 } else { 0.0 };
-                    let wash = Rect::new(text.x + xa, y + line_height * 0.08, (xb - xa + extra).max(2.0), line_height * 0.84);
+                    let wash = Rect::new(left + xa, y + line_height * 0.08, (xb - xa + extra).max(2.0), line_height * 0.84);
                     p.fill(gl, wash, 2.0, if self.focused { let mut c = theme::selected(); c[3] = 0.42; c } else { theme::selected_away() });
                 }
             }
-            // A picture of text starts at its ink: spaces a line begins with are stepped over.
-            let part = &chars[line.from..line.to];
-            let blank = part.iter().take_while(|c| c.is_whitespace()).count();
-            if blank < part.len() {
-                let inked: String = part[blank..].iter().collect::<String>().trim_end().to_string();
+            if let Some((inked, blank, ink)) = inked(p, *line) {
                 let (_, h) = p.measure(gl, &inked, em, wide);
-                let x = text.x + run(p, &part[..blank]);
+                let x = left + along(p, *line, line.from + blank) + ink;
                 p.text(gl, &inked, x, y + (line_height - h) * 0.5, em, wide, theme::ink());
             }
         }
         if self.focused {
-            let x = along(p, lines[row], self.caret);
+            let line = lines[row];
+            let left = start(p, line);
+            let at = left + along(p, line, self.caret);
+            // The ink about the caret, where the picture of its line was drawn. On a line with
+            // nothing on it, where it will be before the first letter typed (or is before the hint's).
+            let gap = match inked(p, line) {
+                Some((inked, blank, ink)) => {
+                    let x = ((left + along(p, line, line.from + blank) + ink) * scale).round() / scale;
+                    p.gap(gl, &inked, em, wide, at - x).map(|(a, b)| (x + a, x + b))
+                }
+                None if line.from == line.to => Some((f32::NEG_INFINITY, left)),
+                None => None,
+            };
             let y = text.y + row as f32 * line_height - scroll;
-            p.fill(gl, Rect::new(text.x + x + 1.0, y + line_height * 0.1, 2.0, line_height * 0.8), 1.0, theme::mark());
+            p.fill(gl, Rect::new(caret_bar(at, gap, 2.0, scale), y + line_height * 0.1, 2.0, line_height * 0.8), 1.0, theme::mark());
         }
         p.unclip(gl);
         // More than is in sight: a slim mark of where in it this is, at the right.
@@ -752,6 +784,89 @@ mod tests {
         area.draw(&mut p, &gl, Rect::new(20.0, 20.0, 1000.0, 400.0));
         field.draw(&mut p, &gl, Rect::new(20.0, 500.0, 1000.0, 62.0));
         assert!(p.pictures() <= 16, "{} pictures", p.pictures());
+    }
+
+    /// The caret as it is drawn: on neither of the letters it stands between, on every line --
+    /// the first, a wrapped one, an empty one, the last -- and a press there puts it there.
+    #[test]
+    fn a_box_s_caret_is_drawn_between_two_letters_and_on_neither() {
+        let Some((gl, mut p)) = Gl::new().ok().and_then(|gl| Painter::new(&gl).ok().map(|p| (gl, p))) else {
+            eprintln!("no GL on this machine: not tried");
+            return;
+        };
+        use glow::HasContext;
+        let g = gl.api();
+        let (w, h) = (400usize, 400usize);
+        unsafe {
+            let picture = g.create_texture().unwrap();
+            g.bind_texture(glow::TEXTURE_2D, Some(picture));
+            g.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+            let framebuffer = g.create_framebuffer().unwrap();
+            g.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            g.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(picture), 0);
+            g.viewport(0, 0, w as i32, h as i32);
+        }
+        let mut drawn = |area: &mut Area| {
+            p.begin(&gl, (w as u32, h as u32), 1.0, [0.0, 0.0, 0.0, 1.0]);
+            area.draw(&mut p, &gl, Rect::new(0.0, 0.0, w as f32, h as f32));
+            let mut pixels = vec![0u8; w * h * 4];
+            unsafe { g.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels))) };
+            pixels
+        };
+        let line_height = Area::line_height(theme::ROW_EM);
+        let pad = (Area::HEIGHT - line_height) * 0.5;
+        // The columns in which two pictures differ, over the middle of a line.
+        let columns = |a: &[u8], b: &[u8], row: usize| -> Vec<usize> {
+            let top = pad + row as f32 * line_height;
+            let rows = (top + line_height * 0.25) as usize..(top + line_height * 0.75) as usize;
+            (0..w).filter(|x| rows.clone().any(|y| (0..3).any(|c| a[(y * w + x) * 4 + c].abs_diff(b[(y * w + x) * 4 + c]) > 40))).collect()
+        };
+        // Letters with straight sides, which a font gives room on both.
+        let text = "HIN IH  NIH HIHI NIHIN HINI IHN\n\n  IHI NH\nHINIH";
+        let mut area = Area::default();
+        area.set(text);
+        let blank = drawn(&mut Area::default());
+        let mut rows = Vec::new();
+        for caret in 0..=text.chars().count() {
+            area.caret = caret;
+            area.anchor = None;
+            area.focused = false;
+            drawn(&mut area);
+            let plain = drawn(&mut area);
+            area.focused = true;
+            let with = drawn(&mut area);
+            let lines = area.cut.as_ref().unwrap().3.clone();
+            let row = line_of(&lines, caret);
+            rows.push(row);
+            let (ink, bar) = (columns(&plain, &blank, row), columns(&plain, &with, row));
+            assert!(bar.len() == 2 && bar[1] == bar[0] + 1, "at {caret}, line {row}: {bar:?}");
+            assert!(!ink.iter().any(|x| (bar[0] - 1..=bar[1] + 1).contains(x)), "at {caret}, line {row}: the bar at {bar:?} is on a letter: {:?}", ink.iter().filter(|x| x.abs_diff(bar[0]) < 14).collect::<Vec<_>>());
+            // Right after a letter: tight to it, a space or the end following.
+            if caret > lines[row].from && !text[..caret].ends_with(' ') {
+                let end = ink.iter().rev().find(|&&x| x < bar[0]).unwrap();
+                assert!(bar[0] - end <= 5, "at {caret}, line {row}: the bar at {bar:?}, the letter's end at {end}");
+            }
+            // Pressed where the bar is, it stays.
+            area.caret = 0;
+            area.aims.push(Aim::Press { x: bar[1] as f32, y: pad + (row as f32 + 0.5) * line_height, clicks: 1, extend: false });
+            drawn(&mut area);
+            assert_eq!(area.caret, caret, "pressed at {bar:?} on line {row}");
+            area.last_press = None;
+            // Chosen from there to the line's end, the wash begins at the bar.
+            let end = lines[row].to;
+            if caret < end {
+                area.focused = false;
+                (area.anchor, area.caret) = (Some(caret), end);
+                let wash = drawn(&mut area);
+                let from = (0..w).find(|x| {
+                    let y = (pad + row as f32 * line_height + line_height * 0.12) as usize;
+                    (0..3).any(|c| wash[(y * w + x) * 4 + c].abs_diff(plain[(y * w + x) * 4 + c]) > 8)
+                });
+                assert!(from.is_some_and(|from| from.abs_diff(bar[1]) <= 3), "chosen from {caret}: the wash from {from:?}, the bar at {bar:?}");
+            }
+        }
+        rows.dedup();
+        assert!(rows.len() >= 5 && rows.windows(2).all(|r| r[1] == r[0] + 1), "a wrapped line, an empty one and more: {rows:?}");
     }
 
     #[test]
