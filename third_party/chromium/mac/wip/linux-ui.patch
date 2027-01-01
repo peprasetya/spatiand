@@ -1334,6 +1334,28 @@ index f36fd4cbb1..d741d6ced1 100644
    [AppController.sharedController didEndMainMessageLoop];
 +#endif
  }
+diff --git a/chrome/browser/content_settings/sound_content_setting_observer.cc b/chrome/browser/content_settings/sound_content_setting_observer.cc
+index 33fd001f71..ad8d5951e6 100644
+--- a/chrome/browser/content_settings/sound_content_setting_observer.cc
++++ b/chrome/browser/content_settings/sound_content_setting_observer.cc
+@@ -25,7 +25,7 @@
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/mojom/autoplay/autoplay.mojom.h"
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand's, on every platform
+ #include "chrome/browser/spatiand/profiles_sync.h"
+ #endif
+ 
+@@ -128,7 +128,7 @@ void SoundContentSettingObserver::OnContentSettingChanged(
+ void SoundContentSettingObserver::MuteOrUnmuteIfNecessary() {
+   bool mute = GetCurrentContentSetting() == CONTENT_SETTING_BLOCK;
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC_LINUX_UI)  // Spatiand's, on every platform
+   // Spatiand: a page behind its profile's PIN window is not heard until the PIN is given.
+   if (auto* profiles = spatiand::ProfilesSync::Get();
+       !mute && profiles && profiles->KeepHushed(web_contents())) {
 diff --git a/chrome/browser/defaults.cc b/chrome/browser/defaults.cc
 index d7f6b37014..aba1ce560f 100644
 --- a/chrome/browser/defaults.cc
