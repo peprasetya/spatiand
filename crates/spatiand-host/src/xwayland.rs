@@ -31,9 +31,16 @@ pub fn start(
     display_handle: &smithay::reexports::wayland_server::DisplayHandle,
     loop_handle: &smithay::reexports::calloop::LoopHandle<'static, Host>,
 ) -> Option<Running> {
-    crate::x_server::start(display_handle, loop_handle, |host: &mut Host, wm| {
-        if wm.is_some() {
-            host.xwm = wm;
+    crate::x_server::start(display_handle, loop_handle, |host: &mut Host, wm| match wm {
+        Some(wm) => {
+            host.xwm = Some(wm);
+            // What was copied before it was there can be pasted in it.
+            host.clipboard.tell_new_x11(host.xwm.as_mut());
+        }
+        // It never came: a `DISPLAY` that points at nothing is worse than none.
+        None => {
+            host.x_server = None;
+            host.x11_display = None;
         }
     })
 }
@@ -122,9 +129,11 @@ impl XwmHandler for Host {
         );
     }
 
+    /// An X11 client that had copied let go of it, or has gone. The Wayland clients here were offered its copy, in
+    /// `new_selection` above, and no longer are: they pasted nothing, and were not told that there was nothing.
     fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
-        if selection == SelectionTarget::Clipboard {
-            self.clipboard.cleared_here();
+        if selection == SelectionTarget::Clipboard && self.clipboard.let_go_here(true, None) {
+            smithay::wayland::selection::data_device::clear_data_device_selection(&self.display_handle, &self.seat);
         }
     }
 
@@ -216,13 +225,15 @@ impl XwmHandler for Host {
     /// **The X server has ended by itself**, with every application that had a window there. Nobody is left to say
     /// that those have gone, so it is said here -- they stood in the room as they were last drawn, and could not
     /// be closed -- and another server is started, for the next application that speaks only X11.
-    fn disconnected(&mut self, _xwm: XwmId) {
+    fn disconnected(&mut self, xwm: XwmId) {
         let gone: Vec<X11Surface> = self.space.elements().filter_map(|w| w.x11_surface().cloned()).collect();
         log::error!("the X server has ended, and {} window(s) with it", gone.len());
         for window in &gone {
             self.forget_x11(window);
         }
         self.x11_menus.clear();
+        // What was copied in one of them cannot be pasted any more.
+        self.cleared_selection(xwm, SelectionTarget::Clipboard);
         // (The window manager stays until the next is there: what was being pasted asks for it still.)
         self.x_server = crate::x_server::after(self.x_server.take(), || start(&self.display_handle, &self.loop_handle));
         self.x11_display = self.x_server.as_ref().map(|x| x.number);
@@ -390,7 +401,26 @@ mod tests {
         x
     }
 
-    /// **An X server that ends takes its windows out of the room**, and the next application finds another.
+    /// Whether anybody holds the X server's clipboard.
+    fn is_something_copied(x: &mut UnixStream) -> bool {
+        let mut asked = |question: &[&[u8]]| {
+            x.write_all(&question.concat()).unwrap();
+            loop {
+                let mut said = [0u8; 32];
+                x.read_exact(&mut said).unwrap();
+                // Not an event of its window's: the answer, no longer than this.
+                if said[0] == 1 {
+                    break said[8..12].to_vec();
+                }
+            }
+        };
+        // InternAtom, and GetSelectionOwner of it.
+        let clipboard = asked(&[&[16, 0, 5, 0, 9, 0, 0, 0], b"CLIPBOARD\0\0\0"]);
+        asked(&[&[23, 0, 2, 0], &clipboard]) != [0; 4]
+    }
+
+    /// **An X server that ends takes its windows out of the room**, and the next application finds another, which has the
+    /// clipboard too. What was copied in the one that has gone is on offer to nobody.
     #[test]
     fn an_x_server_that_has_ended_is_followed_by_another() {
         if !std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|at| at.join("Xwayland").is_file())) {
@@ -413,17 +443,30 @@ mod tests {
             // SAFETY: the server that this test has started.
             assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
         };
+        // It has copied something.
+        const TEXT: &str = "text/plain;charset=utf-8";
+        let (out, _said) = tokio::sync::mpsc::unbounded_channel();
+        played.host.out = Some(out);
+        let xwm = played.host.xwm.as_ref().map(|wm| wm.id());
+        played.host.new_selection(xwm.unwrap(), SelectionTarget::Clipboard, vec!["image/png".into()]);
+        let offered = |host: &Host| smithay::wayland::selection::data_device::current_data_device_selection_userdata(&host.seat).is_some();
+        assert!(offered(&played.host));
         // It has been here for a while.
         played.host.x_server.as_mut().unwrap().since -= LASTED;
-        let was = played.host.xwm.as_ref().map(|wm| wm.id());
         ends(first);
         played.until("its window has gone", |host| host.windows.is_empty() && host.space.elements().next().is_none());
         drop(program);
-        played.until("another is ready", |host| host.xwm.as_ref().map(|wm| wm.id()) != was);
+        assert_eq!(played.host.clipboard.describe(), "nobody");
+        assert!(!offered(&played.host), "a Wayland application is offered it no more");
+        // What is copied before the next one is there can be pasted there.
+        let held = spatiand_stream::clipboard::Held { mime_types: vec![TEXT.into()], text: Some("hello".into()), bytes: 5 };
+        played.host.clipboard.session_offered(held, &played.host.display_handle, &played.host.seat, None);
+        played.until("another is ready", |host| host.xwm.as_ref().map(|wm| wm.id()) != xwm);
         let second = number_of(&played.host).expect("another");
         assert_eq!(played.host.x11_display, Some(second));
-        let _program = a_program(second);
+        let mut program = a_program(second);
         played.until("the next program's window", |host| host.windows.len() == 1);
+        assert!(is_something_copied(&mut program), "the clipboard is on offer there");
         // And one that did not last is the last.
         ends(second);
         played.until("that has gone too", |host| host.windows.is_empty() && host.x11_display.is_none());
@@ -431,7 +474,7 @@ mod tests {
     }
 
     /// **One that ends before it is ready** -- it finds no `xkbcomp`, or no GPU that it can use -- is said to have
-    /// failed, and then the loop sleeps again.
+    /// failed, and then the loop sleeps again. Nor is it named to any program: nothing is behind that number.
     #[test]
     fn an_x_server_that_never_comes_does_not_keep_the_host_awake() {
         use std::os::unix::fs::PermissionsExt;
@@ -458,6 +501,7 @@ mod tests {
         let mut display = smithay::reexports::wayland_server::Display::<Host>::new().unwrap();
         let mut host = Host::new(&mut display, &event_loop.handle());
         host.x_server = start(&host.display_handle.clone(), &host.loop_handle.clone());
+        host.x11_display = host.x_server.as_ref().map(|x| x.number);
         assert!(host.x_server.is_some(), "it was found");
         let (began, mut woken) = (Instant::now(), 0);
         while began.elapsed() < Duration::from_secs(1) {
@@ -465,5 +509,6 @@ mod tests {
             woken += 1;
         }
         assert!(woken < 10, "woken {woken} times in a second");
+        assert!(host.x11_display.is_none() && host.x_server.is_none(), "it is known to have failed");
     }
 }

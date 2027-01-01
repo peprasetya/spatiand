@@ -408,10 +408,28 @@ impl Clipboard {
         });
     }
 
-    /// An X11 application let go of the selection without another taking it.
-    pub fn cleared_here(&mut self) {
+    /// The application here that had copied let go of it: an X11 one that has ended (`x11`), or a Wayland one that set its
+    /// selection to nothing. True when the clipboard was that kind's, and so is nobody's now: what the other protocol's
+    /// applications were offered on its behalf is withdrawn, by the caller where they are Wayland's. (As the room's.)
+    pub fn let_go_here(&mut self, x11: bool, xwm: Option<&mut X11Wm>) -> bool {
+        match (&self.mine, x11) {
+            (Some(Mine::Wayland(_)), false) => untell_x11(xwm),
+            (Some(Mine::X11(_)), true) => {}
+            _ => return false,
+        }
         self.mine = None;
         self.pending = None;
+        true
+    }
+
+    /// **An X server has come**, the first or one after another that ended: it is told what is on the clipboard already, as it
+    /// is told of every copy from then on.
+    pub fn tell_new_x11(&self, xwm: Option<&mut X11Wm>) {
+        match (&self.mine, &self.theirs) {
+            (Some(Mine::Wayland(forms)), _) => tell_x11(xwm, forms),
+            (None, Some(held)) => tell_x11(xwm, &held.mime_types),
+            (Some(Mine::X11(_)), _) | (None, None) => {}
+        }
     }
 
     /// The session left. What it was holding goes with it; what was copied here stays.
@@ -436,6 +454,14 @@ fn tell_x11(xwm: Option<&mut X11Wm>, mime_types: &[String]) {
     let offered = clipboard::with_text_aliases(mime_types);
     if let Err(e) = xwm.new_selection(SelectionTarget::Clipboard, Some(offered)) {
         log::warn!("X11 was not told about the clipboard: {e}");
+    }
+}
+
+/// Give up the X11 clipboard claimed by [`tell_x11`], when what it stood for is gone.
+fn untell_x11(xwm: Option<&mut X11Wm>) {
+    let Some(xwm) = xwm else { return };
+    if let Err(e) = xwm.new_selection(SelectionTarget::Clipboard, None) {
+        log::warn!("X11 was not told that the clipboard is empty: {e}");
     }
 }
 

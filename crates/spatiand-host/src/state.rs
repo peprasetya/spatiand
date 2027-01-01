@@ -1024,8 +1024,10 @@ impl SelectionHandler for Host {
         }
         let Some(out) = self.out.as_ref() else { return };
         let _ = out;
-        if let Some(source) = source {
-            self.clipboard.copied_here(source, self.xwm.as_mut());
+        match source {
+            Some(source) => self.clipboard.copied_here(source, self.xwm.as_mut()),
+            // It set its selection to nothing: the X11 applications were offered it on its behalf, and are no longer.
+            None => _ = self.clipboard.let_go_here(false, self.xwm.as_mut()),
         }
     }
 
