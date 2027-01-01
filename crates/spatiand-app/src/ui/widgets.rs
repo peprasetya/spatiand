@@ -1854,6 +1854,9 @@ impl Field {
                 let x = ((left + width(p, starts[i] + blank) + ink) * scale).round() / scale;
                 p.gap(gl, &inked, em, wide, left + caret - x).map(|(a, b)| (x + a, x + b))
             });
+            // In a field with nothing in it, where it will be before the first letter typed: off the hint's
+            // first letter, as a text box's is on an empty line.
+            let gap = if count == 0 { Some((f32::NEG_INFINITY, left)) } else { gap };
             let bar = Rect::new(caret_bar(left + caret, gap, 2.0, scale), rect.y + rect.h * 0.22, 2.0, rect.h * 0.56);
             p.fill(gl, bar, 1.0, theme::mark());
         }
