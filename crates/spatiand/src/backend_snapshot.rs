@@ -2800,11 +2800,9 @@ impl Session {
         if let Some(take) = self.shots.due(room.shell, room.scene.is_dismissing()) {
             let pixels = self.picture(room, !take.bare).map_err(|e| e.to_string())?;
             let (w, h) = self.stereo.per_eye;
-            let dir = crate::shot::folder();
-            let path = dir.join(format!("spatiand-{}.png", crate::shot::stamp()));
-            let saved = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| image::save_buffer(&path, &pixels, w, h, image::ColorType::Rgba8).map_err(|e| e.to_string()));
+            let saved = crate::shot::save(&crate::shot::folder(), &format!("spatiand-{}", crate::shot::stamp()), &pixels, (w, h));
             match saved {
-                Ok(()) => {
+                Ok(path) => {
                     log::info!("screenshot saved to {} ({}the pointer; the shell in {:?})", path.display(), if take.bare { "without " } else { "with " }, room.shell.mode());
                     if take.bare {
                         crate::shot::shutter(false);

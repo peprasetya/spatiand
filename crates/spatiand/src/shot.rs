@@ -158,6 +158,36 @@ pub fn stamp() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// **A file of its own for a picture or a recording**: `<name>.<extension>` in `folder`, made
+/// here and empty, or, where there is one of that name -- a second picture in the same second --
+/// `<name>_2.<extension>` and so on, which sorts after it. Made only where none is, so nothing
+/// kept is ever written over, whoever wrote it.
+pub fn claim(folder: &std::path::Path, name: &str, extension: &str) -> Result<(std::path::PathBuf, std::fs::File), String> {
+    std::fs::create_dir_all(folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
+    let mut nth = 1;
+    loop {
+        let path = folder.join(if nth == 1 { format!("{name}.{extension}") } else { format!("{name}_{nth}.{extension}") });
+        match std::fs::File::options().read(true).write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => nth += 1,
+            Err(e) => return Err(format!("could not write {}: {e}", path.display())),
+        }
+    }
+}
+
+/// A picture (RGBA, top row first) written as a PNG of its own ([`claim`]): where it is. One
+/// that could not be written leaves no file.
+pub fn save(folder: &std::path::Path, name: &str, pixels: &[u8], (width, height): (u32, u32)) -> Result<std::path::PathBuf, String> {
+    let (path, _) = claim(folder, name, "png")?;
+    match image::save_buffer(&path, pixels, width, height, image::ColorType::Rgba8) {
+        Ok(()) => Ok(path),
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            Err(format!("{}: {e}", path.display()))
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The shutter.
 
@@ -274,6 +304,24 @@ mod tests {
             shell.handle(Intent::Navigate(spatiand_shell::grid::Direction::Down));
         }
         panic!("the settings have no row for a picture");
+    }
+
+    #[test]
+    fn two_pictures_or_recordings_of_one_second_are_two_files() {
+        let folder = std::env::temp_dir().join(format!("spatiand-shots-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let names = |kept: &[std::path::PathBuf]| kept.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let red = |p: &std::path::Path| image::open(p).unwrap().to_rgba8().get_pixel(0, 0).0[0];
+        let kept: Vec<_> = [10u8, 20, 30].iter().map(|r| save(&folder, "spatiand-1800000000", &[*r, 0, 0, 255], (1, 1)).unwrap()).collect();
+        assert_eq!(names(&kept), ["spatiand-1800000000.png", "spatiand-1800000000_2.png", "spatiand-1800000000_3.png"]);
+        assert_eq!(kept.iter().map(|p| red(p)).collect::<Vec<_>>(), [10, 20, 30], "each is the picture it was");
+        // A recording as well, and a window's has a name apart.
+        let films: Vec<_> = ["spatiand-1800000000", "spatiand-1800000000", "spatiand-window-1800000000"].iter().map(|n| claim(&folder, n, "mkv").unwrap().0).collect();
+        assert_eq!(names(&films), ["spatiand-1800000000.mkv", "spatiand-1800000000_2.mkv", "spatiand-window-1800000000.mkv"]);
+        // One that cannot be written (it has no pixels) leaves nothing behind.
+        assert!(save(&folder, "spatiand-5", &[], (0, 0)).is_err());
+        assert!(!folder.join("spatiand-5.png").exists());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

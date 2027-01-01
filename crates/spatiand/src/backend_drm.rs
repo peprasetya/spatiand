@@ -5728,14 +5728,7 @@ fn capture(
     std::thread::Builder::new()
         .name("screenshot".into())
         .spawn(move || {
-            let save = || -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-                let dir = crate::shot::folder();
-                std::fs::create_dir_all(&dir)?;
-                let path = dir.join(format!("spatiand-{stamp}.png"));
-                image::save_buffer(&path, &pixels, width, height, image::ColorType::Rgba8)?;
-                Ok(path)
-            };
-            match save() {
+            match crate::shot::save(&crate::shot::folder(), &format!("spatiand-{stamp}"), &pixels, (width, height)) {
                 Ok(path) => log::info!("screenshot saved to {}", path.display()),
                 Err(e) => log::warn!("could not save a screenshot: {e}"),
             }

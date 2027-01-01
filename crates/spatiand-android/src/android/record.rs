@@ -197,10 +197,9 @@ impl Recorder {
         };
 
         // --- the file ---
-        let dir = codec::directory();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
-        let path = dir.join(format!("spatiand-{}{}.mkv", if window.is_some() { "window-" } else { "" }, stamp()));
-        let file = std::fs::File::create(&path).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+        // Of its own, whatever else was begun in this second.
+        let name = format!("spatiand-{}{}", if window.is_some() { "window-" } else { "" }, crate::shot::stamp());
+        let (path, file) = crate::shot::claim(&codec::directory(), &name, "mkv")?;
         match window {
             Some(slot) => {
                 if slot.is_none() {
@@ -456,14 +455,6 @@ fn record(
     w.finish(ended_at.as_millis() as i64).map_err(|e| e.to_string())?;
     drop(video);
     Ok(ended_at.as_secs_f64())
-}
-
-fn stamp() -> String {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-        .to_string()
 }
 
 /// `SPATIAND_RECORDINGS`, where a platform or a test says recordings go.

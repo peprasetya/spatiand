@@ -183,9 +183,9 @@ impl Recorder {
             })
             .collect::<Result<Vec<_>, String>>()?;
 
-        let dir = directory();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
-        let path = dir.join(format!("spatiand-{}{}.mkv", if window.is_some() { "window-" } else { "" }, stamp()));
+        // A file of its own, whatever else was begun in this second.
+        let name = format!("spatiand-{}{}", if window.is_some() { "window-" } else { "" }, crate::shot::stamp());
+        let (path, _) = crate::shot::claim(&directory(), &name, "mkv")?;
 
         let rate = crate::audio::RATE;
         let ring = |channels: usize| Arc::new(Ring::of(rate as usize * RING_SECONDS, channels));
@@ -263,6 +263,7 @@ impl Recorder {
             Ok(writer) => writer,
             Err(e) => {
                 audio.record(None);
+                let _ = std::fs::remove_file(&path);
                 return Err(e.to_string());
             }
         };
@@ -479,14 +480,6 @@ fn record(
     // Whatever sound is still waiting, and then the last of each track up to the end.
     sounds_go_on(writer, ended, true)?;
     Ok(ended)
-}
-
-fn stamp() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    secs.to_string()
 }
 
 /// `XDG_VIDEOS_DIR/Spatiand`, or `~/Videos/Spatiand`. `SPATIAND_RECORDINGS` overrides it.

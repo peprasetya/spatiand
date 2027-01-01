@@ -3213,10 +3213,8 @@ fn save_screenshot(pixels: Vec<u8>, width: u32, height: u32, rig: bool) {
         let flipped: Vec<u8> = pixels.chunks(row).rev().flatten().copied().collect();
         // A rig's picture apart from the buddy's: see `shot::rig_folder`.
         let dir = if rig { crate::shot::rig_folder() } else { crate::shot::folder() };
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("spatiand-{stamp}.png"));
-        match image::save_buffer(&path, &flipped, width, height, image::ColorType::Rgba8) {
-            Ok(()) => {
+        match crate::shot::save(&dir, &format!("spatiand-{stamp}"), &flipped, (width, height)) {
+            Ok(path) => {
                 log::info!("screenshot saved to {}", path.display());
                 // To Pictures/Spatiand, where the gallery finds it.
                 super::record::publish(path.display().to_string());
