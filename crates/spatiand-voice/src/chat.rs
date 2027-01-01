@@ -220,10 +220,7 @@ fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piec
     // A model that wrote its tool call as text, `<tool_call>{...}</tool_call>`, as small ones
     // sometimes do, meant it all the same.
     if calls.is_empty() {
-        if let Some((call, rest)) = written_call(&answer.text) {
-            calls.push(call);
-            answer.text = rest;
-        }
+        (calls, answer.text) = written_calls(std::mem::take(&mut answer.text));
     }
     for (i, c) in calls.iter_mut().enumerate() {
         if c.id.is_empty() {
@@ -237,15 +234,44 @@ fn read(reply: Box<dyn std::io::Read + Send + Sync>, mut heard: impl FnMut(&Piec
     Ok(answer)
 }
 
-/// A tool call written into the text as Qwen's template writes it, and the text without it.
-fn written_call(text: &str) -> Option<(ToolCall, String)> {
-    let start = text.find("<tool_call>")?;
-    let end = text[start..].find("</tool_call>").map(|e| start + e)?;
-    let body: Value = serde_json::from_str(text[start + "<tool_call>".len()..end].trim()).ok()?;
+/// The tool calls written into the text as Qwen's template writes them, one after another, in
+/// their order, and the text without them. What cannot be read as a call stays in the text and
+/// hides none after it; past [`MOST_CALLS`] none is taken.
+fn written_calls(text: String) -> (Vec<ToolCall>, String) {
+    const OPEN: &str = "<tool_call>";
+    const CLOSE: &str = "</tool_call>";
+    let mut calls = Vec::new();
+    let mut kept = String::new();
+    let mut left = text.as_str();
+    while let Some(start) = left.find(OPEN).filter(|_| calls.len() < MOST_CALLS) {
+        let inside = &left[start + OPEN.len()..];
+        // A call never closed ends at the next that opens: what comes after it is not its own.
+        let end = inside.find(CLOSE).filter(|end| inside.find(OPEN).is_none_or(|next| *end < next));
+        match end.and_then(|end| Some((written_call(&inside[..end])?, end))) {
+            Some((call, end)) => {
+                calls.push(call);
+                kept.push_str(&left[..start]);
+                left = &inside[end + CLOSE.len()..];
+            }
+            None => {
+                kept.push_str(&left[..start + OPEN.len()]);
+                left = inside;
+            }
+        }
+    }
+    if calls.is_empty() {
+        return (calls, text);
+    }
+    kept.push_str(left);
+    (calls, kept.trim().to_string())
+}
+
+/// What stands between the marks of a written call, as the call it is.
+fn written_call(body: &str) -> Option<ToolCall> {
+    let body: Value = serde_json::from_str(body.trim()).ok()?;
     let name = body.get("name")?.as_str()?.to_string();
     let arguments = body.get("arguments").map(|a| a.to_string()).unwrap_or_else(|| "{}".into());
-    let rest = format!("{}{}", &text[..start], &text[end + "</tool_call>".len()..]).trim().to_string();
-    Some((ToolCall { id: String::new(), name, arguments }, rest))
+    Some(ToolCall { id: String::new(), name, arguments })
 }
 
 /// A tool for the model: a name, what it is for, and its parameters as JSON Schema properties
@@ -267,10 +293,25 @@ mod tests {
 
     #[test]
     fn a_call_written_as_text_is_a_call() {
-        let (call, rest) = written_call("Siap.\n<tool_call>\n{\"name\": \"open_app\", \"arguments\": {\"name\": \"SpatiQuill\"}}\n</tool_call>").unwrap();
-        assert_eq!(call.name, "open_app");
-        assert_eq!(call.arguments, "{\"name\":\"SpatiQuill\"}");
+        let (calls, rest) = written_calls("Siap.\n<tool_call>\n{\"name\": \"open_app\", \"arguments\": {\"name\": \"SpatiQuill\"}}\n</tool_call>".into());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "open_app");
+        assert_eq!(calls[0].arguments, "{\"name\":\"SpatiQuill\"}");
         assert_eq!(rest, "Siap.");
+    }
+
+    #[test]
+    fn several_calls_written_as_text_are_all_calls_in_their_order() {
+        let call = |name: &str| format!("<tool_call>\n{{\"name\": \"{name}\"}}\n</tool_call>\n");
+        let text = format!("Both.\n{}<tool_call>{{half</tool_call>\n<tool_call>{{\"name\": \n{}", call("open_app"), call("recentre"));
+        let answer = read_events(&[json!({"choices": [{"delta": {"content": text}}]})], true).unwrap();
+        assert_eq!(answer.calls.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect::<Vec<_>>(), [("call_0", "open_app"), ("call_1", "recentre")]);
+        // What is no call stays in the text, and hid none after it.
+        assert!(answer.text.starts_with("Both.") && answer.text.contains("{half</tool_call>"), "{}", answer.text);
+        assert!(!answer.text.contains("recentre"), "{}", answer.text);
+        // No call at all: the text as it was written. And never more than an answer may make.
+        assert_eq!(written_calls(" a <tool_call> b ".into()), (Vec::new(), " a <tool_call> b ".to_string()));
+        assert_eq!(written_calls(call("recentre").repeat(MOST_CALLS + 5)).0.len(), MOST_CALLS);
     }
 
     #[test]
