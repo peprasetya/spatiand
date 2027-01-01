@@ -259,18 +259,33 @@ final class BluetoothBridge {
         if (adapter == null || !permitted()) return;
         BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) return;
-        if (isScanning) scanner.stopScan(scanning);
-        // Unfiltered: Chromium filters what it is shown (by services, names and prefixes).
-        scanner.startScan(null, new ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanning);
-        isScanning = true;
+        // Bluetooth may be switched off at any moment, and then either call throws (an
+        // IllegalStateException), on this thread, which ended the app with the room and its windows.
+        try {
+            if (isScanning) scanner.stopScan(scanning);
+            // Unfiltered: Chromium filters what it is shown (by services, names and prefixes).
+            scanner.startScan(null, new ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scanning);
+            isScanning = true;
+        } catch (IllegalStateException off) {
+            Log.w(TAG, "Bluetooth scan: " + off);
+            isScanning = false;
+            if (client != null) client.send(event("scanFailed"));
+        }
     }
 
     private void stopScan() {
-        BluetoothAdapter adapter = adapter();
-        if (!isScanning || adapter == null || adapter.getBluetoothLeScanner() == null) return;
-        adapter.getBluetoothLeScanner().stopScan(scanning);
+        if (!isScanning) return;
+        // With Bluetooth switched off there is no scanner any more, nor a scan: it ended with it.
         isScanning = false;
+        BluetoothAdapter adapter = adapter();
+        BluetoothLeScanner scanner = adapter == null ? null : adapter.getBluetoothLeScanner();
+        if (scanner == null) return;
+        try {
+            scanner.stopScan(scanning);
+        } catch (IllegalStateException off) {
+            Log.w(TAG, "Bluetooth scan: " + off);
+        }
     }
 
     private void sayDevice(ScanResult result) {
