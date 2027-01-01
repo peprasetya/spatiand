@@ -1,0 +1,342 @@
+//! **The world under the sync**: disks that are full, that cannot be written or read for a while, or whose machine loses its power in the middle
+//! of anything.
+//!
+//! What a disk does is played by a library (`testdata/a-disk.c`) that is loaded into this same test program, started once more for each thing
+//! that is done to the disk: that one fails, or is the last. Two ends are linked there, `b` with that disk.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use super::tests::{converse, end, open, text_of, tick, write_at, At, Dir};
+use super::*;
+
+/// What happens while the disk fails, and what both ends have after it.
+struct Case {
+    name: &'static str,
+    /// Before it, with no link.
+    before: fn(&Path),
+    act: fn(&mut Two),
+    /// What the person does once more, where it was not done.
+    again: fn(&mut Two),
+    after: &'static [(&'static str, Option<&'static str>)],
+}
+
+struct Two {
+    dir: PathBuf,
+    a: Sync,
+    b: Sync,
+}
+
+impl Two {
+    fn open(dir: &Path) -> Two {
+        let [a, b] = ["a", "b"].map(|end| Sync::open_with(dir.join(end).join("apps"), dir.join(end).join("local"), false));
+        Two { dir: dir.to_path_buf(), a, b }
+    }
+
+    fn link(&mut self) {
+        open(&mut At { sync: &mut self.a, link: Some(1), old: false }, &mut At { sync: &mut self.b, link: Some(1), old: false });
+    }
+
+    /// What changed, on the link that there is.
+    fn tick(&mut self) -> usize {
+        let (by_a, by_b) = tick(&mut At { sync: &mut self.a, link: Some(1), old: false }, &mut At { sync: &mut self.b, link: Some(1), old: false });
+        by_a.bytes + by_b.bytes
+    }
+
+    /// Both have what they are to have, and nothing else is left. (But where the disk may not be written at all from then on: what was written beside a
+    /// file stays there, and is written over as that file comes again.)
+    fn is(&self, case: &Case, when: &str) {
+        for end in ["a", "b"] {
+            let dir = self.dir.join(end);
+            for (path, text) in case.after {
+                let is = text_of(&dir, path);
+                // (A large one by its length, and by what it begins and ends with.)
+                let short = |text: &str| if text.len() < 50 { text.to_string() } else { format!("{} bytes, {}..{}", text.len(), &text[..9], &text[text.len() - 9..]) };
+                let large = Some(large());
+                let text = if *text == Some(LARGE) { large.as_deref() } else { *text };
+                assert!(is.as_deref() == text, "{}, {when}: {end} has {:?} for {path}, and not {:?}", case.name, is.as_deref().map(short), text.map(short));
+            }
+            let mut beside = Vec::new();
+            let mut folders = vec![dir.join("apps")];
+            while let Some(folder) = folders.pop() {
+                for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                    if entry.path().is_dir() {
+                        folders.push(entry.path());
+                    } else if ignored(&entry.file_name().to_string_lossy()) {
+                        beside.push(entry.path());
+                    }
+                }
+            }
+            assert!(beside.is_empty() || std::env::var("A_DISK_ERROR").is_ok_and(|error| error == "30") || when.contains("\"30\""), "{}, {when}: left at {end}: {beside:?}", case.name);
+        }
+    }
+}
+
+/// Stands for [`large`].
+const LARGE: &str = "(large)";
+
+/// More than one message holds.
+fn large() -> String {
+    "0123456789".repeat(PART as usize / 10 + 77)
+}
+
+const CASES: [Case; 3] = [
+    // `b` is started, finds what went while it was not there, and takes what is new elsewhere.
+    Case {
+        name: "takes",
+        before: |dir| {
+            let ago = now_ms() - 600_000;
+            for path in ["ai.json", "changed.json", "gone.json", "chats/noticed.json", "chats/away.json", "chats/kept.json"] {
+                write_at(&dir.join("a"), path, "first", ago);
+            }
+            let mut two = Two::open(dir);
+            two.link();
+            drop(two);
+            // Of two that went at `b` nobody was told; of the one it knows itself, and has that in its record alone.
+            std::fs::remove_file(dir.join("b/apps/chats/noticed.json")).unwrap();
+            Two::open(dir).b.manifest();
+            std::fs::remove_file(dir.join("b/apps/chats/away.json")).unwrap();
+            write_at(&dir.join("a"), "changed.json", "second", ago + 1_000);
+            write_at(&dir.join("a"), "pals/her/pal.json", "new", ago + 1_000);
+            write_at(&dir.join("a"), "figure.glb", &large(), ago + 1_000);
+            std::fs::remove_file(dir.join("a/apps/gone.json")).unwrap();
+            Two::open(dir).a.manifest();
+        },
+        act: |two| two.link(),
+        again: |_| (),
+        after: &[
+            ("ai.json", Some("first")),
+            ("chats/kept.json", Some("first")),
+            ("chats/noticed.json", None),
+            ("chats/away.json", None),
+            ("changed.json", Some("second")),
+            ("pals/her/pal.json", Some("new")),
+            ("figure.glb", Some(LARGE)),
+            ("gone.json", None),
+        ],
+    },
+    // What was deleted elsewhere is had back at `b`.
+    Case {
+        name: "restores",
+        before: |dir| {
+            for path in ["ai.json", "chats/one.json", "chats/two.json"] {
+                write_at(&dir.join("a"), path, "first", now_ms() - 600_000);
+            }
+            write_at(&dir.join("a"), "figure.glb", &large(), now_ms() - 600_000);
+            Two::open(dir).link();
+            for path in ["chats/one.json", "figure.glb"] {
+                std::fs::remove_file(dir.join("a/apps").join(path)).unwrap();
+            }
+            Two::open(dir).link();
+        },
+        act: |two| {
+            two.b.restore(0, "");
+            two.link();
+        },
+        again: |two| drop(two.b.restore(0, "")),
+        after: &[("ai.json", Some("first")), ("chats/one.json", Some("first")), ("chats/two.json", Some("first")), ("figure.glb", Some(LARGE))],
+    },
+    // Something is deleted at `b`, with no link yet.
+    Case {
+        name: "notices",
+        before: |dir| {
+            for path in ["ai.json", "chats/one.json", "chats/two.json"] {
+                write_at(&dir.join("a"), path, "first", now_ms() - 600_000);
+            }
+            Two::open(dir).link();
+            std::fs::remove_file(dir.join("b/apps/chats/one.json")).unwrap();
+        },
+        act: |two| {
+            two.b.manifest();
+            two.link();
+        },
+        again: |_| (),
+        after: &[("ai.json", Some("first")), ("chats/one.json", None), ("chats/two.json", Some("first"))],
+    },
+];
+
+/// Run by the others.
+#[test]
+#[ignore = "run by the others, with a disk of its own"]
+fn at_that_disk() {
+    let (Some(disk), Ok(name)) = (std::env::var_os("A_DISK"), std::env::var("A_CASE")) else { return };
+    let case = CASES.iter().find(|case| case.name == name).unwrap();
+    let disk = PathBuf::from(disk);
+    let dir = disk.parent().unwrap();
+    // SAFETY: no other thread of this program is at its environment now.
+    unsafe { std::env::set_var("A_DISK_ON", "1") };
+    let mut two = Two::open(dir);
+    (case.act)(&mut two);
+    unsafe { std::env::remove_var("A_DISK_ON") };
+    // The disk is as ever again. What did not arrive does with the next change, at either end.
+    (case.again)(&mut two);
+    for end in ["a", "b"] {
+        write_at(&dir.join(end), "again.json", end, now_ms());
+        two.tick();
+    }
+    two.is(case, "with the next change");
+    assert_eq!(two.tick(), 0, "{}: and then it is quiet", case.name);
+}
+
+/// Each case, and each of these kinds of disks in it, at a time: for that, `test` has what runs it at a step, and the folder that it is in after it.
+fn with_such_disks(name: &str, disks: &[&[(&str, &str)]], test: impl Fn(&Case, &[(&str, &str)], &dyn Fn(usize) -> (Dir, Output)) + std::marker::Sync) {
+    let place = Dir::fresh("spatiand-sync", name);
+    std::fs::create_dir_all(&*place).unwrap();
+    let library = place.join("a-disk.so");
+    let made = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&library).arg(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/a-disk.c")).status();
+    if !made.is_ok_and(|made| made.success()) {
+        return eprintln!("(no C compiler here: not tried)");
+    }
+    std::thread::scope(|threads| {
+        for case in &CASES {
+            for (n, disk) in disks.iter().enumerate() {
+                let (test, library) = (&test, &library);
+                threads.spawn(move || {
+                    test(case, disk, &|step| {
+                        let dir = Dir::fresh("spatiand-sync", &format!("{name}-{}-{n}", case.name));
+                        (case.before)(&dir);
+                        let ran = Command::new(std::env::current_exe().unwrap())
+                            .args(["--exact", "--ignored", "--nocapture", "--test-threads=1", "world::at_that_disk"])
+                            .envs([("LD_PRELOAD", library.as_path()), ("A_DISK", &dir.join("b")), ("A_CASE", Path::new(case.name))])
+                            .env("A_DISK_STEP", step.to_string())
+                            .envs(disk.iter().copied())
+                            .output()
+                            .unwrap();
+                        (dir, ran)
+                    });
+                });
+            }
+        }
+    });
+}
+
+/// **A program that is killed in the middle of anything, or whose machine loses its power there, goes on where it was**: at each thing that it
+/// does to its disk, one after the other, it is the last one. Started again and linked, both ends have what was done last, whole.
+#[test]
+fn killed_at_any_step_nothing_is_lost() {
+    let all = ("A_DISK_KINDS", "owrudst");
+    with_such_disks("killed", &[&[all], &[all, ("A_DISK_HALF", "1")], &[all, ("A_DISK_POWER", "1")]], |case, disk, run| {
+        let mut step = 1;
+        loop {
+            let (dir, ran) = run(step);
+            if ran.status.code() != Some(77) {
+                assert!(ran.status.success(), "{}: {}", case.name, String::from_utf8_lossy(&ran.stderr));
+                break;
+            }
+            let mut two = Two::open(&dir);
+            converse(&mut two.a, &mut two.b);
+            (case.again)(&mut two);
+            converse(&mut two.a, &mut two.b);
+            two.is(case, &format!("killed at step {step} ({disk:?})"));
+            let gone = two.b.in_bin().into_iter().find(|kept| kept.path == "gone.json").map(|kept| std::fs::read(two.b.bin.join(kept.name)).unwrap());
+            assert!(case.name != "takes" || gone.as_deref() == Some(b"first"), "killed at step {step} ({disk:?}): no copy of what was deleted: {gone:?}");
+            step += 1;
+        }
+        assert!(step > 5, "{}: it was not killed", case.name);
+    });
+}
+
+/// **What a disk that is full, or is read-only for a while, or fails once, kept an end from is there with the next change**, and nothing else is lost
+/// or taken for deleted: from each thing on that is done to it, or at that one alone.
+#[test]
+fn what_a_disk_did_not_do_is_done_with_the_next_change() {
+    let (from_there, all) = (("A_DISK_STEPS", "9999"), "owrudst");
+    let disks: [&[(&str, &str)]; 5] = [
+        &[("A_DISK_ERROR", "28"), ("A_DISK_KINDS", "owd"), ("A_DISK_HALF", "1"), from_there],
+        &[("A_DISK_ERROR", "122"), ("A_DISK_KINDS", "w"), ("A_DISK_HALF", "1"), ("A_DISK_STEPS", "3")],
+        &[("A_DISK_ERROR", "30"), ("A_DISK_KINDS", "owrudt"), from_there],
+        &[("A_DISK_ERROR", "5"), ("A_DISK_KINDS", all)],
+        &[("A_DISK_ERROR", "5"), ("A_DISK_KINDS", "l")],
+    ];
+    with_such_disks("fails", &disks, |case, disk, run| {
+        let mut step = 1;
+        loop {
+            let (dir, ran) = run(step);
+            let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+            assert!(ran.status.success(), "{}, failing at {step} ({disk:?}): {said}", case.name);
+            // And so it is after the next start.
+            let mut two = Two::open(&dir);
+            converse(&mut two.a, &mut two.b);
+            two.is(case, &format!("after failing at {step} ({disk:?}), started again"));
+            let steps: usize = said.rsplit_once(" things done").and_then(|(said, _)| said.rsplit('\n').next()?.parse().ok()).expect("how many there were");
+            if steps < step {
+                eprintln!("{}: {steps} steps, {disk:?}", case.name);
+                break;
+            }
+            step += 1;
+        }
+    });
+}
+
+/// **What was deleted here is noted as soon as the disk takes it again**, though nothing else changes: a file that came and went while nothing could
+/// be noted is not given back after the next start.
+#[test]
+fn a_deletion_that_could_not_be_noted_is_noted_later() {
+    let dir = Dir::fresh("spatiand-sync", "noted-later");
+    write_at(&dir.join("a"), "ai.json", "{}", now_ms() - 600_000);
+    let mut two = Two::open(&dir);
+    two.link();
+    let local = dir.join("b/local");
+    let mode = |mode: u32| std::fs::set_permissions(&local, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o500);
+    if std::fs::write(local.join("probe"), b"").is_ok() {
+        return eprintln!("(run as a user who writes where it may not: not tried)");
+    }
+    write_at(&dir.join("a"), "chats/one.json", "first", now_ms() - 60_000);
+    two.tick();
+    std::fs::remove_file(dir.join("b/apps/chats/one.json")).unwrap();
+    assert!(two.b.manifest().iter().any(|f| f.deleted));
+    mode(0o700);
+    // A link looks, as ever, and then the program ends.
+    two.b.manifest();
+    drop(two);
+    Two::open(&dir).link();
+    for end in ["a", "b"] {
+        assert_eq!(text_of(&dir.join(end), "chats/one.json"), None, "{end}: what was deleted is back");
+    }
+}
+
+/// **What another program is writing beside a file is its own**: a host and a room of one machine, with one folder, each take what a third has new.
+#[test]
+fn two_programs_on_one_folder_do_not_write_into_each_others_files() {
+    use std::io::Write;
+    let (mut to, dir) = end("two-programs");
+    for (path, text) in [("ai.json", "{}".to_string()), ("figure.glb", large())] {
+        // The other program is halfway with this very file.
+        let theirs = dir.join("apps").join(format!("{path}.sync.new"));
+        let mut other = std::fs::File::create(&theirs).unwrap();
+        other.try_lock().unwrap();
+        other.write_all(b"half of it").unwrap();
+        let dir_from = Dir::fresh("spatiand-sync", "two-programs-from");
+        write_at(&dir_from, path, &text, now_ms() - 60_000);
+        converse(&mut Sync::open_with(dir_from.join("apps"), dir_from.join("local"), false), &mut to);
+        assert!(text_of(&dir, path).as_ref() == Some(&text), "{path}");
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"half of it", "{path}: what the other writes is written over, or gone");
+        // That one is killed, and the next to come takes its place. (Another test that starts a program just then has the lock with it for a moment.)
+        drop(other);
+        let until = Instant::now() + Duration::from_secs(5);
+        while Beside::of(&dir.join("apps").join(path)).unwrap().at != theirs {
+            assert!(Instant::now() < until, "{path}: what was left is in the way");
+        }
+        assert!(!theirs.exists());
+    }
+}
+
+/// **A copy of what is deleted elsewhere is kept though the settings are on another disk than it is**: a link to a card, or a share.
+#[test]
+fn what_is_deleted_on_another_disk_is_kept_too() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = Dir::fresh("spatiand-sync", "other-disk");
+    std::fs::create_dir_all(&*dir).unwrap();
+    let card = Dir(PathBuf::from(format!("/dev/shm/spatiand-sync-{}-other-disk", std::process::id())));
+    if std::fs::create_dir_all(card.join("apps")).is_err() || std::fs::metadata(&*card).unwrap().dev() == std::fs::metadata(&*dir).unwrap().dev() {
+        return eprintln!("(no second disk here: not tried)");
+    }
+    std::os::unix::fs::symlink(card.join("apps"), dir.join("apps")).unwrap();
+    let mut sync = Sync::open_with(dir.join("apps"), dir.join("local"), false);
+    write_at(&dir, "chats/one.json", "first", now_ms() - 60_000);
+    sync.handle(ConfigSync::File { path: "chats/one.json".into(), modified_ms: now_ms(), bytes: None });
+    assert_eq!((text_of(&dir, "chats/one.json"), sync.in_bin().len()), (None, 1));
+    assert_eq!(sync.restore(0, ""), 1);
+    assert_eq!(text_of(&dir, "chats/one.json").as_deref(), Some("first"));
+}

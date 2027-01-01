@@ -158,6 +158,8 @@ pub struct Sync {
     bin: PathBuf,
     state_path: PathBuf,
     state: State,
+    /// That could not be read yet ([`Sync::remembers`]).
+    unread: bool,
     /// **What each link has been told**, kept apart: one `Sync` serves a host's session and every
     /// side link it has (`spatipal_host`), and a room's side links. The session's link and the
     /// side links' were said one account between them, and a side link opening took a change
@@ -203,8 +205,8 @@ pub struct Sync {
     /// The files that did not arrive in the message being handled, either way: kept with the
     /// link it came on ([`Peer::unsettled`]).
     unsettled: Vec<String>,
-    /// This one's number among this process's ([`Sync::scratch`]).
-    slot: u32,
+    /// What is remembered here is another than is on the disk: that could not be written, or the disk was full ([`Sync::save_state`]).
+    unsaved: bool,
     /// This end stands for one whose disk does not tell `Mira` from `mira`, as a Mac's.
     #[cfg(test)]
     ignores_case: bool,
@@ -267,23 +269,106 @@ impl Drop for Link {
     }
 }
 
-/// The numbers of this process's `Sync`s, each its own while it lives: see [`Sync::scratch`].
-static SLOTS: std::sync::Mutex<BTreeSet<u32>> = std::sync::Mutex::new(BTreeSet::new());
+/// **Where a file is written before it is in its place**: beside it, under a name that the folder's look passes over ([`ignored`]), and that
+/// nobody else writes to meanwhile. Not another link of this program's: a room has a session's link and side links, the same host on both, and takes
+/// what the host has new on both; the pieces arriving on both went into one file, and neither arrived. Nor another program on the same
+/// folder, a host and a room of one machine, both told of what a third has new: so it is locked while it is written. What a killed program left
+/// is locked by nobody, and is written over by the next to come to that name.
+#[derive(Debug)]
+struct Beside {
+    at: PathBuf,
+    file: std::fs::File,
+}
 
-impl Drop for Sync {
-    fn drop(&mut self) {
-        SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.slot);
+/// What is being written by this program, where a disk knows no locks.
+static BESIDE: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+impl Beside {
+    fn of(full: &Path) -> std::io::Result<Beside> {
+        let name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut number = 0;
+        loop {
+            let at = full.with_file_name(if number == 0 { format!("{name}.sync.new") } else { format!("{name}.sync-{number}.new") });
+            if !BESIDE.lock().unwrap_or_else(|e| e.into_inner()).insert(at.clone()) {
+                number += 1;
+                continue;
+            }
+            let mut open = std::fs::OpenOptions::new();
+            open.write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+            let file = open.open(&at).inspect_err(|_| Beside::free(&at))?;
+            if matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+                Beside::free(&at);
+                number += 1;
+                continue;
+            }
+            // (Opened as another was about to put it in its place: it is that file by now.)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let which = |meta: std::io::Result<std::fs::Metadata>| meta.ok().map(|meta| (meta.dev(), meta.ino()));
+                if which(file.metadata()) != which(std::fs::metadata(&at)) {
+                    Beside::free(&at);
+                    continue;
+                }
+            }
+            let beside = Beside { at, file };
+            beside.file.set_len(0)?;
+            return Ok(beside);
+        }
+    }
+
+    fn free(at: &Path) {
+        BESIDE.lock().unwrap_or_else(|e| e.into_inner()).remove(at);
+    }
+
+    /// It is whole: it goes to its place, `dated` so. On the disk before it has its name: with the power gone a moment later, the name and the
+    /// time were there and what is in it was not.
+    fn put(mut self, full: &Path, dated: Option<u64>) -> std::io::Result<()> {
+        #[cfg(unix)]
+        let _ = self.file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        if let Some(ms) = dated {
+            self.file.set_modified(UNIX_EPOCH + Duration::from_millis(ms))?;
+        }
+        self.file.sync_all()?;
+        std::fs::rename(&self.at, full)?;
+        Beside::free(&std::mem::take(&mut self.at));
+        Ok(())
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What did not get to its place is let go of.
+impl Drop for Beside {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.at);
+        Beside::free(&self.at);
+    }
+}
+
+/// A file as it is to be, in its place: whole, or as it was.
+fn write_whole(full: &Path, bytes: &[u8], dated: Option<u64>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut beside = Beside::of(full)?;
+    beside.file.write_all(bytes)?;
+    beside.put(full, dated)
+}
+
+/// A copy of this file there, likewise.
+fn copy_whole(file: &Path, full: &Path) -> std::io::Result<()> {
+    let mut beside = Beside::of(full)?;
+    std::io::copy(&mut std::fs::File::open(file)?, &mut beside.file)?;
+    beside.put(full, None)
+}
+
+#[derive(Debug)]
 struct Arriving {
     modified_ms: u64,
     hash: u64,
     total: u64,
     received: u64,
     /// Where it is kept until it is whole.
-    at: PathBuf,
+    beside: Beside,
 }
 
 fn now_ms() -> u64 {
@@ -307,6 +392,12 @@ fn hash(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+/// Whether there is no such file, or none for this program to read -- and not a disk that fails in this moment, a share that is slow to come back.
+fn is_none(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{IsADirectory, NotADirectory, NotFound, PermissionDenied};
+    [NotFound, PermissionDenied, IsADirectory, NotADirectory].contains(&e.kind())
 }
 
 /// When it last changed, in milliseconds since 1970.
@@ -401,18 +492,33 @@ impl Sync {
         let _ = std::fs::create_dir_all(&shared);
         let _ = std::fs::create_dir_all(&local);
         let state_path = local.join("sync-state.json");
-        let state: State = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let before = state.seen.clone();
         let bin = local.join("sync-bin");
         let watched = if watch { watched::shared(&shared) } else { None };
         let hold = std::env::var_os("SPATIAND_SYNC_HOLD").filter(|h| !h.is_empty()).map(PathBuf::from);
-        let slot = {
-            let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
-            let free = (0..).find(|n| !slots.contains(n)).unwrap_or(0);
-            slots.insert(free);
-            free
-        };
-        Sync { shared, bin, state_path, state, peers: BTreeMap::new(), crossings: Crossings::default(), hashes: BTreeMap::new(), dated: BTreeMap::new(), before, remembered: Instant::now(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), slot, #[cfg(test)] ignores_case: false }
+        let mut sync = Sync { shared, bin, state_path, state: State::default(), unread: true, peers: BTreeMap::new(), crossings: Crossings::default(), hashes: BTreeMap::new(), dated: BTreeMap::new(), before: BTreeMap::new(), remembered: Instant::now(), went: BTreeMap::new(), was: BTreeMap::new(), arriving: BTreeMap::new(), watch, watched, looked: None, looks: 0, hold, was_held: false, agreed: Vec::new(), unsettled: Vec::new(), unsaved: false, #[cfg(test)] ignores_case: false };
+        sync.remembers();
+        sync
+    }
+
+    /// **What is remembered here is read before anything is said or taken** ([`Sync::held`]): a disk that fails for a moment, a share that is
+    /// slow to come back, is no machine that is new. Taken for one, what was deleted here was forgotten, and that noted; and the others
+    /// gave it back. (Where there is no record, or there is one that is not for this program to read, or a damaged one, it is as new.)
+    fn remembers(&mut self) -> bool {
+        if self.unread {
+            match std::fs::read(&self.state_path) {
+                Err(e) if !is_none(&e) => {
+                    if !self.was_held {
+                        log::warn!("settings: {} could not be read, which is tried again: {e}", self.state_path.display());
+                    }
+                }
+                read => {
+                    self.state = read.ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+                    self.before = self.state.seen.clone();
+                    self.unread = false;
+                }
+            }
+        }
+        !self.unread
     }
 
     /// **Whether this end's sync is held** (`SPATIAND_SYNC_HOLD=<file>`, for a rig: while that file
@@ -423,15 +529,14 @@ impl Sync {
     /// name the sync passes over. Once the file has gone, the manifest is said anew at the next look
     /// ([`Sync::changed`]), and the exchange that follows brings both ends to the same files. (Put
     /// it in the shared folder under a name that begins with a dot, which is never carried: its
-    /// going is then a change of the folder, which wakes a sync that waits for one.)
+    /// going is then a change of the folder, which wakes a sync that waits for one.) So it is while what is remembered here cannot be
+    /// read ([`Sync::remembers`]).
     pub fn held(&mut self) -> bool {
-        let held = self.hold.as_ref().is_some_and(|hold| hold.exists());
+        let held = !self.remembers() || self.hold.as_ref().is_some_and(|hold| hold.exists());
         if held != self.was_held {
             self.was_held = held;
             // (What was arriving is let go too: the pieces after it are.)
-            for (_, coming) in std::mem::take(&mut self.arriving) {
-                let _ = std::fs::remove_file(coming.at);
-            }
+            self.arriving.clear();
             log::info!("settings: {}", if held { "held: nothing is said or taken until the hold has gone" } else { "the hold has gone: what is here is said anew" });
             if !held {
                 for peer in self.peers.values_mut() {
@@ -523,13 +628,15 @@ impl Sync {
     }
 
     fn save_state(&mut self) {
-        self.state.seen = self.seen();
-        if let Ok(text) = serde_json::to_string(&self.state) {
-            let scratch = self.state_path.with_extension("json.new");
-            if std::fs::write(&scratch, text).is_ok() {
-                let _ = std::fs::rename(&scratch, &self.state_path);
-            }
+        if !self.remembers() {
+            return;
         }
+        self.state.seen = self.seen();
+        let saved = serde_json::to_string(&self.state).map_err(std::io::Error::from).and_then(|text| write_whole(&self.state_path, text.as_bytes(), None));
+        if let Some(e) = saved.as_ref().err().filter(|_| !self.unsaved) {
+            log::warn!("settings: what was deleted could not be noted in {}, which is tried again: {e}", self.state_path.display());
+        }
+        self.unsaved = saved.is_err();
     }
 
     /// Every file here now, with its time and hash; and what could not be looked at, or is too
@@ -771,7 +878,7 @@ impl Sync {
             let seen = (*at, *h, latest(self.dated.get(path).copied(), *h, *at));
             seen.2 > now && self.state.seen.get(path) != Some(&seen)
         };
-        if changed || self.hashes.iter().any(ahead) {
+        if changed || self.unsaved || self.hashes.iter().any(ahead) {
             self.save_state();
         } else if self.remembered.elapsed() > REMEMBERED {
             self.remember();
@@ -880,7 +987,6 @@ impl Sync {
         self.arriving.retain(|(on, path), coming| {
             if *on == link {
                 log::info!("settings: {path} was cut off after {} of {} bytes, and begins again on the next link", coming.received, coming.total);
-                let _ = std::fs::remove_file(&coming.at);
             }
             *on != link
         });
@@ -951,19 +1057,6 @@ impl Sync {
             .is_some_and(|meta| changed_ms(&meta) >= modified_ms)
     }
 
-    /// **Where a file arriving is written before it is put in its place**: beside it, under a name
-    /// the folder's look passes over, of this `Sync`'s own (a program has one, a test may have more), and
-    /// of no other file's that is arriving: a room has a session's link and side links, the same host on both, and
-    /// takes what the host has new on both. Under one name the pieces arriving on both went into one file, and
-    /// neither file arrived. (And `figure.glb` and `figure.json` were one name.) The first has the name there
-    /// always was, so that one that a program left as it was killed is written over by the next.
-    fn scratch(&self, full: &Path, kind: &str) -> PathBuf {
-        let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let slot = if self.slot == 0 { String::new() } else { self.slot.to_string() };
-        let named = |n: u32| full.with_file_name(if n == 0 { format!("{name}.sync{slot}.{kind}") } else { format!("{name}.sync{slot}-{n}.{kind}") });
-        (0..).map(named).find(|at| self.arriving.values().all(|coming| coming.at != *at)).expect("a number that none has")
-    }
-
     /// What a file holds, from what was found when it last looked as it does now.
     fn hash_of(&mut self, path: &str, full: &Path, len: u64, modified_ms: u64) -> Option<u64> {
         if let Some(&(l, at, h)) = self.hashes.get(path) {
@@ -975,6 +1068,15 @@ impl Sync {
         let h = hash(&bytes);
         self.hashes.insert(path.to_string(), (bytes.len() as u64, modified_ms, h));
         Some(h)
+    }
+
+    /// The piece of this version of a file from `offset` on, where that is what is here.
+    fn next_piece(&mut self, path: &str, modified_ms: u64, hash: u64, offset: u64) -> Option<ConfigSync> {
+        let full = self.place(&safe(path)?);
+        let meta = std::fs::metadata(&full).ok()?;
+        let at = changed_ms(&meta);
+        let same = offset < meta.len() && self.hash_of(path, &full, meta.len(), at) == Some(hash) && self.said_of(path, at, hash) == modified_ms;
+        same.then(|| self.part_message(path, &full, modified_ms, hash, meta.len(), offset)).flatten()
     }
 
     /// One piece of a file, from `offset`.
@@ -1004,7 +1106,7 @@ impl Sync {
         }
         if offset > 0 && self.arriving.get(&its).is_some_and(same) && self.is_here_already(&path, &full, modified_ms, hash) {
             // Another link has brought it meanwhile, or a newer one: no more of it is asked for.
-            self.not_arriving(&its);
+            self.arriving.remove(&its);
             return Vec::new();
         }
         if offset == 0 && !self.arriving.get(&its).is_some_and(same) {
@@ -1015,62 +1117,41 @@ impl Sync {
                 return Vec::new();
             }
             // (Another version that was arriving on this link: its other end has this one now.)
-            self.not_arriving(&its);
-            let full = self.make_place(&rel);
-            let at = self.scratch(&full, "part");
-            if std::fs::write(&at, b"").is_err() {
-                self.unsettled.push(path);
-                return Vec::new();
+            self.arriving.remove(&its);
+            match Beside::of(&self.make_place(&rel)) {
+                Ok(beside) => drop(self.arriving.insert(its.clone(), Arriving { modified_ms, hash, total, received: 0, beside })),
+                Err(e) => {
+                    log::warn!("settings: could not write {path}: {e}");
+                    self.unsettled.push(path);
+                    return Vec::new();
+                }
             }
-            self.arriving.insert(its.clone(), Arriving { modified_ms, hash, total, received: 0, at });
         }
-        let Some(coming) = self.arriving.get(&its).cloned() else { return Vec::new() };
-        if !same(&coming) {
-            // Of a version that this end has let go of for the one that is arriving.
-            return Vec::new();
-        }
+        // (Or it is of a version that this end has let go of for the one that is arriving.)
+        let Some(coming) = self.arriving.get_mut(&its).filter(|coming| same(coming)) else { return Vec::new() };
         if coming.received != offset || bytes.is_empty() {
             // A piece missed: what there is of it is let go, and it is asked for again.
-            self.not_arriving(&its);
+            self.arriving.remove(&its);
             self.unsettled.push(path);
             return Vec::new();
         }
-        let scratch = coming.at.clone();
-        let wrote = std::fs::OpenOptions::new().append(true).open(&scratch).and_then(|mut f| f.write_all(&bytes));
-        if let Err(e) = wrote {
+        if let Err(e) = coming.beside.file.write_all(&bytes) {
             log::warn!("settings: could not keep a piece of {path}: {e}");
-            self.not_arriving(&its);
+            self.arriving.remove(&its);
             self.unsettled.push(path);
             return Vec::new();
         }
-        let received = offset + bytes.len() as u64;
-        if received < total {
-            self.arriving.insert(its, Arriving { received, ..coming });
-            return vec![ConfigSync::More { path, modified_ms, hash, offset: received }];
+        coming.received = offset + bytes.len() as u64;
+        if coming.received < total {
+            return vec![ConfigSync::More { path, modified_ms, hash, offset: coming.received }];
         }
-        self.arriving.remove(&its);
-        let whole = std::fs::read(&scratch).ok().filter(|b| b.len() as u64 == total && hash_matches(b, hash));
-        if whole.is_none() {
+        let Some(Arriving { beside, .. }) = self.arriving.remove(&its) else { return Vec::new() };
+        if std::fs::read(&beside.at).ok().is_none_or(|b| b.len() as u64 != total || !hash_matches(&b, hash)) {
             log::warn!("settings: {path} did not arrive as it was sent; let go");
-            let _ = std::fs::remove_file(&scratch);
             self.unsettled.push(path);
             return Vec::new();
         }
-        let placed = (|| {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o600));
-            }
-            let file = std::fs::OpenOptions::new().write(true).open(&scratch)?;
-            file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(modified_ms))?;
-            // On the disk before it has its name: with the power gone a moment later, the name and the time were there
-            // and what is in it was not.
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&scratch, &full)
-        })();
-        match placed {
+        match beside.put(&full, Some(modified_ms)) {
             Ok(()) => {
                 log::info!("settings: took {path} from the other end ({total} bytes, in pieces)");
                 self.agreed.push(ConfigFile { path: path.clone(), modified_ms, hash, deleted: false });
@@ -1097,13 +1178,6 @@ impl Sync {
         let file = |modified_ms, hash| ConfigFile { path: String::new(), modified_ms, hash, deleted: false };
         // (By the rule that it was asked for by: `newer`.)
         self.version_of(path, full, &meta).is_none_or(|(at, holds)| !newer(&file(modified_ms, hash), &file(self.said_of(path, at, holds), holds)))
-    }
-
-    /// This one is not arriving any more, if it was.
-    fn not_arriving(&mut self, its: &(LinkKey, String)) {
-        if let Some(coming) = self.arriving.remove(its) {
-            let _ = std::fs::remove_file(coming.at);
-        }
     }
 
     /// What the other end said, and what to say back. Decided on the folder as it is now, not on
@@ -1206,14 +1280,12 @@ impl Sync {
             ConfigSync::Part { path, modified_ms, hash, total, offset, bytes } => self.take_part(on, path, modified_ms, hash, total, offset, bytes),
             ConfigSync::More { path, modified_ms, hash, offset } => {
                 // The next piece, of the version asked for, if it is still the one here.
-                let Some(rel) = safe(&path) else { return Vec::new() };
-                let full = self.place(&rel);
-                let Ok(meta) = std::fs::metadata(&full) else { return Vec::new() };
-                let at = changed_ms(&meta);
-                if offset >= meta.len() || self.hash_of(&path, &full, meta.len(), at) != Some(hash) || self.said_of(&path, at, hash) != modified_ms {
-                    return Vec::new();
+                let next = self.next_piece(&path, modified_ms, hash, offset);
+                if next.is_none() {
+                    // (Not read in this moment, or changed: the other end waits for no more of it than it has, and is told of it again.)
+                    self.unsettled.push(path);
                 }
-                self.part_message(&path, &full, modified_ms, hash, meta.len(), offset).into_iter().collect()
+                next.into_iter().collect()
             }
             ConfigSync::File { path, modified_ms, bytes } => self.take_file(path, modified_ms, bytes),
         }
@@ -1272,11 +1344,12 @@ impl Sync {
                 }
                 // Here and newer, but not on the list (too large, not readable): kept.
                 None if safe(&f.path).is_some_and(|rel| self.kept_off_the_list(&rel, f.modified_ms)) => {}
+                // Never had it: the deletion is remembered, so that it is passed on. (Or it is here, and older, and was not seen in this moment:
+                // remembered alone, it was one that somebody put back at the next look, which undid the deletion everywhere.)
                 None if f.deleted => {
-                    // Never had it: the deletion is remembered, so that it is passed on.
-                    self.state.deleted.insert(f.path.clone(), f.modified_ms);
-                    self.agreed.push(f.clone());
-                    self.save_state();
+                    if self.delete(&f.path, f.modified_ms) {
+                        self.agreed.push(f.clone());
+                    }
                 }
                 None => want.push(f.path.clone()),
             }
@@ -1290,6 +1363,13 @@ impl Sync {
                 replies.extend(if m.deleted { Some(ConfigSync::File { path: path.clone(), modified_ms: m.modified_ms, bytes: None }) } else { self.file_message(path) });
             }
         }
+        // (One that is arriving on this link already goes on from where it is: the other end had no more of it for a moment.)
+        want.retain(|path| {
+            let its = theirs[path.as_str()];
+            let here = self.arriving.get(&(on, path.clone())).filter(|coming| (coming.modified_ms, coming.hash) == (its.modified_ms, its.hash));
+            replies.extend(here.map(|coming| ConfigSync::More { path: path.clone(), modified_ms: its.modified_ms, hash: its.hash, offset: coming.received }));
+            here.is_none()
+        });
         if !want.is_empty() {
             replies.insert(0, ConfigSync::Want { paths: want });
         }
@@ -1314,25 +1394,9 @@ impl Sync {
                 if bytes.len() as u64 > LARGEST {
                     return Vec::new();
                 }
-                let full = self.make_place(&rel);
-                let scratch = self.scratch(&full, "new");
-                // (What is said of it here is to be what was said there.)
+                // (What is said of it here is to be what was said there: the other end's time, so that it is the same version here.)
                 let (holds, its) = (incoming.hash, dated_ms(modified_ms, incoming.hash));
-                let written = std::fs::write(&scratch, &bytes).and_then(|_| {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o600));
-                    }
-                    // The other end's time, so that it is the same version here.
-                    let file = std::fs::OpenOptions::new().write(true).open(&scratch)?;
-                    file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(its))?;
-                    // (On the disk before it has its name, as in `take_part`.)
-                    file.sync_all()?;
-                    drop(file);
-                    std::fs::rename(&scratch, &full)
-                });
-                match written {
+                match write_whole(&self.make_place(&rel), &bytes, Some(its)) {
                     Ok(()) => {
                         log::info!("settings: took {path} from the other end");
                         self.agreed.push(incoming);
@@ -1361,7 +1425,11 @@ impl Sync {
             let _ = std::fs::set_permissions(&self.bin, std::fs::Permissions::from_mode(0o700));
         }
         let kept = self.bin.join(format!("{}~{}", now_ms(), path.replace('%', "%25").replace('/', "%2F")));
-        std::fs::rename(file, &kept)?;
+        if std::fs::rename(file, &kept).is_err() {
+            // (The settings may be on another disk than the bin: a link to their folder, or to all of them.)
+            copy_whole(file, &kept)?;
+            std::fs::remove_file(file)?;
+        }
         self.trim_bin();
         Ok(())
     }
@@ -1418,13 +1486,17 @@ impl Sync {
             if let Some(parent) = full.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if std::fs::copy(self.bin.join(&k.name), &full).is_ok() {
-                // A copy may keep the old time, which the deletion would beat; as would one by a clock ahead of this one.
-                let deleted = self.state.deleted.remove(&k.path).unwrap_or(0);
-                let _ = date_after(&full, deleted.max(now_ms()));
-                self.state.known.insert(k.path.clone());
-                back += 1;
+            // (Half of it, where the disk was full or the program ended, was the newest version everywhere, and was there already when it was
+            // asked for again.)
+            if let Err(e) = copy_whole(&self.bin.join(&k.name), &full) {
+                log::warn!("settings: could not put {} back: {e}", k.path);
+                continue;
             }
+            // By the time of the deletion, which may be from a clock ahead of this one, it would be the older.
+            let deleted = self.state.deleted.remove(&k.path).unwrap_or(0);
+            let _ = date_after(&full, deleted.max(now_ms()));
+            self.state.known.insert(k.path.clone());
+            back += 1;
         }
         self.save_state();
         // Looked at anew: what came back is here now, whatever the watch has told yet.
@@ -1437,7 +1509,17 @@ impl Sync {
     fn delete(&mut self, path: &str, at: u64) -> bool {
         if let Some(rel) = safe(path) {
             let file = self.place(&rel);
-            if file.is_file() && self.by_its_name(&rel) {
+            let there = match std::fs::metadata(&file) {
+                Ok(meta) => meta.is_file() && self.by_its_name(&rel),
+                // (Nobody can say in this moment: it is asked for again.)
+                Err(e) if ![std::io::ErrorKind::NotFound, std::io::ErrorKind::NotADirectory].contains(&e.kind()) => {
+                    log::warn!("settings: {path} was deleted at the other end, and could not be looked at here: {e}");
+                    self.unsettled.push(path.to_string());
+                    return false;
+                }
+                Err(_) => false,
+            };
+            if there {
                 match self.to_bin(path, &file) {
                     Ok(()) => log::info!("settings: {path} was deleted at the other end; a copy is in the bin"),
                     Err(e) => {
@@ -1487,6 +1569,8 @@ fn dated_ms(said_ms: u64, holds: u64) -> u64 {
 
 #[cfg(test)]
 mod histories;
+#[cfg(test)]
+mod world;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1524,7 +1608,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn end(name: &str) -> (Sync, Dir) {
+    pub(crate) fn end(name: &str) -> (Sync, Dir) {
         let dir = Dir::fresh("spatiand-sync", name);
         (Sync::open_with(dir.join("apps"), dir.join("local"), false), dir)
     }
@@ -1947,7 +2031,7 @@ pub(crate) mod tests {
         assert!(!dir_device.join("apps/.sync-hold").exists());
     }
 
-    fn converse(a: &mut Sync, b: &mut Sync) {
+    pub(crate) fn converse(a: &mut Sync, b: &mut Sync) {
         let mut to_b = vec![a.hello()];
         let mut to_a = vec![b.hello()];
         // A large file is a piece a round.
@@ -1968,7 +2052,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn write_at(dir: &Path, path: &str, text: &str, ms: u64) {
+    pub(crate) fn write_at(dir: &Path, path: &str, text: &str, ms: u64) {
         let full = dir.join("apps").join(path);
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         std::fs::write(&full, text).unwrap();
@@ -2121,10 +2205,10 @@ pub(crate) mod tests {
 
     /// One end of a link in a test: which of its links it is (`None`, the session's), and whether
     /// it stands for an end built before `Changes`.
-    struct At<'a> {
-        sync: &'a mut Sync,
-        link: Option<u64>,
-        old: bool,
+    pub(crate) struct At<'a> {
+        pub(crate) sync: &'a mut Sync,
+        pub(crate) link: Option<u64>,
+        pub(crate) old: bool,
     }
 
     impl At<'_> {
@@ -2152,18 +2236,18 @@ pub(crate) mod tests {
 
     /// What one side said on a link, by kind, and its bytes on the wire.
     #[derive(Default, Debug)]
-    struct Said {
-        manifests: usize,
+    pub(crate) struct Said {
+        pub(crate) manifests: usize,
         /// With something in them; and empty, which only say that this end reads them.
-        changes: usize,
+        pub(crate) changes: usize,
         told: usize,
-        bytes: usize,
+        pub(crate) bytes: usize,
         passed_over: usize,
     }
 
     /// Let `a` and `b` talk, from what each has to say first, until neither has anything more;
     /// what crosses to or from an older end crosses as it would. What `a` said, and `b`.
-    fn talk(a: &mut At, b: &mut At, mut to_b: Vec<ConfigSync>, mut to_a: Vec<ConfigSync>) -> (Said, Said) {
+    pub(crate) fn talk(a: &mut At, b: &mut At, mut to_b: Vec<ConfigSync>, mut to_a: Vec<ConfigSync>) -> (Said, Said) {
         let (mut by_a, mut by_b) = (Said::default(), Said::default());
         let older = a.old || b.old;
         for _ in 0..400 {
@@ -2202,13 +2286,13 @@ pub(crate) mod tests {
     }
 
     /// The link opened: both ends' hellos.
-    fn open(a: &mut At, b: &mut At) -> (Said, Said) {
+    pub(crate) fn open(a: &mut At, b: &mut At) -> (Said, Said) {
         let (ha, hb) = (a.hello(), b.hello());
         talk(a, b, vec![ha], vec![hb])
     }
 
     /// What changed at either end since, said as each says it every few seconds.
-    fn tick(a: &mut At, b: &mut At) -> (Said, Said) {
+    pub(crate) fn tick(a: &mut At, b: &mut At) -> (Said, Said) {
         let (ca, cb) = (a.changed(), b.changed());
         talk(a, b, ca.into_iter().collect(), cb.into_iter().collect())
     }
@@ -2701,7 +2785,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(mac_dir);
     }
 
-    fn text_of(dir: &Path, path: &str) -> Option<String> {
+    pub(crate) fn text_of(dir: &Path, path: &str) -> Option<String> {
         std::fs::read_to_string(dir.join("apps").join(path)).ok()
     }
 
