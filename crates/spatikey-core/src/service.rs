@@ -17,12 +17,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{json, Value};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::clock::Moment;
 use crate::entry::{Entry, Kind, Summary};
 use crate::hooks::{self, Room, Step};
 use crate::remote::Asker;
@@ -136,7 +137,14 @@ struct Session {
     /// The vault it opened: one made since (on another Mac, synced here) is not this one.
     vault: String,
     key: VaultKey,
-    used: Instant,
+    used: Moment,
+}
+
+impl Session {
+    /// Whether it has been left unused for longer than `idle`, the time the computer slept with it.
+    fn sat_unused(&self, now: Moment, idle: Duration) -> bool {
+        now.since(self.used) > idle
+    }
 }
 
 pub struct Service {
@@ -717,7 +725,7 @@ impl Service {
             }
             _ => String::new(),
         };
-        let open = Session { conn, vault: vault.id().to_string(), key, used: Instant::now() };
+        let open = Session { conn, vault: vault.id().to_string(), key, used: Moment::now() };
         lock(&self.sessions).insert(session.clone(), open);
         answer(OpenAnswer { session, entries, recovery_code })
     }
@@ -1502,7 +1510,8 @@ impl Service {
         if session.conn != conn {
             return Err(refuse(Code::BadSession, "that session is another program's"));
         }
-        if session.used.elapsed() > idle {
+        let now = Moment::now();
+        if session.sat_unused(now, idle) {
             sessions.remove(token);
             return Err(refuse(Code::BadSession, "SpatiKey closed after sitting unused"));
         }
@@ -1510,7 +1519,7 @@ impl Service {
             sessions.remove(token);
             return Err(refuse(Code::BadSession, "the vault changed since SpatiKey was opened"));
         }
-        session.used = Instant::now();
+        session.used = now;
         Ok(session.key.clone())
     }
 
@@ -1532,9 +1541,9 @@ impl Service {
     }
 
     /// Close the sessions left unused past the idle time.
-    fn sweep(&self) {
+    fn sweep(&self, now: Moment) {
         let idle = Duration::from_secs(self.settings().open_secs);
-        lock(&self.sessions).retain(|_, session| session.used.elapsed() <= idle);
+        lock(&self.sessions).retain(|_, session| !session.sat_unused(now, idle));
     }
 
     /// `local/spatikey/settings.json`, or the defaults.
@@ -1768,7 +1777,7 @@ fn sweep_in_background(service: Weak<Service>) {
     let _ = std::thread::Builder::new().name("spatikey-sweep".into()).spawn(move || loop {
         std::thread::sleep(SWEEP);
         let Some(alive) = service.upgrade() else { break };
-        alive.sweep();
+        alive.sweep(Moment::now());
     });
 }
 
@@ -2234,6 +2243,25 @@ mod tests {
 
     fn refused(code: Code, why: &str) -> Result<(), Refusal> {
         Err(Refusal::new(code, why))
+    }
+
+    #[test]
+    fn an_open_spatikey_left_while_the_computer_slept_is_closed() {
+        let service = service();
+        let opened = Moment::now();
+        let open = |token: &str| {
+            let session = Session { conn: 1, vault: "v".into(), key: VaultKey::random(), used: opened };
+            lock(&service.sessions).insert(token.into(), session);
+        };
+        let idle = Duration::from_secs(Settings::default().open_secs);
+        open("evening");
+        service.sweep(opened + idle);
+        assert_eq!(lock(&service.sessions).len(), 1, "within its time it stays");
+        // The lid shut a second after, and opened in the morning.
+        let morning = opened + Duration::from_secs(1 + 8 * 3600);
+        assert!(lock(&service.sessions)["evening"].sat_unused(morning, idle));
+        service.sweep(morning);
+        assert!(lock(&service.sessions).is_empty(), "the vault's key was kept through the night");
     }
 
     #[test]

@@ -29,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use spatiand_app::ui::{look, theme, Confirm, Input, Painter};
 use spatiand_app::{App, Description, Event, WindowId};
+use spatikey_core::clock::Moment;
 use spatikey_core::entry::Summary;
 use spatikey_core::wire::{
     Code, DevicesAnswer, FindAnswer, ForgetAnswer, GetAnswer, IdAnswer, ListAnswer, OpenAnswer, PairAnswer, Refusal, Request, Settings, SettingsAnswer, SetupAnswer,
@@ -95,9 +96,9 @@ struct SpatiKey {
     /// When the buddy last did something to this window. An open SpatiKey that sits unused
     /// shuts itself, rather than leave its list on show until the service's own clock runs out
     /// -- which a code being kept fresh on an entry's page would never let it do.
-    used: Instant,
+    used: Moment,
     /// When the service was last told that this window is in use (`keep_open`).
-    kept: Instant,
+    kept: Moment,
     /// When the paired Macs were last looked for, for the locked screen's line on a device.
     looked: Instant,
     /// Quitting (Command-Q, Control-Q, the window closed) with an entry's changes not saved:
@@ -545,7 +546,7 @@ impl SpatiKey {
                 log::info!("SpatiKey is open: {} entries", answer.entries.len());
                 self.said = None;
                 self.entries = answer.entries;
-                self.used = Instant::now();
+                self.used = Moment::now();
                 self.kept_list = None;
                 self.screen = Screen::List(ListPage::new());
                 then.push((Asked::Settings, Request::Settings { session: answer.session.clone(), set: None }));
@@ -855,9 +856,14 @@ impl SpatiKey {
     /// they are small, and nothing of the vault's.
     fn keep_open(&mut self, session: &str) {
         if self.used > self.kept && self.kept.elapsed() >= KEEP_OPEN {
-            self.kept = Instant::now();
+            self.kept = Moment::now();
             self.ask(Asked::Settings, Request::Settings { session: session.to_string(), set: None });
         }
+    }
+
+    /// Whether nothing was done here for as long as SpatiKey stays open, the computer asleep or not.
+    fn sat_unused(&self) -> bool {
+        self.used.elapsed() >= Duration::from_secs(self.settings.open_secs.max(30))
     }
 
     /// What happens with time alone: an unused SpatiKey shutting, a code running out, a device
@@ -868,7 +874,7 @@ impl SpatiKey {
         // when it was made), and nothing is asked in the session while it is up -- the service
         // closes the session by its own clock, and an answer that it has would take the screen.
         let code_shown = matches!(self.screen, Screen::Code(_));
-        let unused = self.used.elapsed() >= Duration::from_secs(self.settings.open_secs.max(30));
+        let unused = self.sat_unused();
         // An entry kept from a session that ended is kept no longer than an open SpatiKey would
         // be: unused as long, it goes (overwritten as it drops).
         if unused && self.session.is_none() && self.kept_edit.take().is_some() {
@@ -877,7 +883,7 @@ impl SpatiKey {
             self.dirty = true;
         }
         if let Some(session) = self.session.clone().filter(|_| !code_shown) {
-            if self.used.elapsed() >= Duration::from_secs(self.settings.open_secs.max(30)) {
+            if unused {
                 let unused = ui::span(self.settings.open_secs).to_lowercase();
                 log::info!("SpatiKey sat unused for {unused}: shut");
                 self.lock();
@@ -1014,7 +1020,7 @@ impl SpatiKey {
         }
         let Some(input) = Input::of(&event, 1.0) else { return true };
         if matches!(input, Input::Key { .. } | Input::Press { .. } | Input::Scroll { .. }) {
-            self.used = Instant::now();
+            self.used = Moment::now();
         }
         // The question has the input while it is asked.
         if let Some(confirm) = self.asking.as_mut() {
@@ -1051,36 +1057,44 @@ impl SpatiKey {
         let now = Instant::now();
         let open_for = Duration::from_secs(self.settings.open_secs.max(30));
         let code_shown = matches!(self.screen, Screen::Code(_));
-        let mut due: Vec<Instant> = Vec::new();
+        // How long until each, of those there are.
+        let until = |at: Instant| at.saturating_duration_since(now);
+        let mut due: Vec<Duration> = Vec::new();
         if self.session.is_some() && !code_shown || self.session.is_none() && self.kept_edit.is_some() {
-            due.push(self.used + open_for);
+            due.push(open_for.saturating_sub(self.used.elapsed()));
         }
         if self.session.is_some() && !code_shown {
             if self.used > self.kept {
-                due.push(self.kept + KEEP_OPEN);
+                due.push(KEEP_OPEN.saturating_sub(self.kept.elapsed()));
             }
             if matches!(&self.screen, Screen::Settings(page) if !page.confirming()) && self.asker.out == 0 {
-                due.push(self.looked + LOOK_FOR_ASKING);
+                due.push(until(self.looked + LOOK_FOR_ASKING));
             }
         } else if self.session.is_none() && self.asker.out == 0 {
             if matches!(self.screen, Screen::Locked(_)) && !self.on_mac() {
-                due.push(self.looked + LOOK_FOR_MAC);
+                due.push(until(self.looked + LOOK_FOR_MAC));
             } else if matches!(self.screen, Screen::Join(_)) && !self.status.request_code.is_empty() {
-                due.push(self.looked + LOOK_FOR_ADDED);
+                due.push(until(self.looked + LOOK_FOR_ADDED));
             }
         }
-        if let Some((_, until)) = &self.said {
-            due.push(*until);
+        if let Some((_, gone)) = &self.said {
+            due.push(until(*gone));
         }
         // A millisecond over, so that what is due is due when the wait ends.
-        due.into_iter().min().map(|at| at.saturating_duration_since(now) + Duration::from_millis(1))
+        due.into_iter().min().map(|left| left + Duration::from_millis(1))
     }
 
     fn run(&mut self) -> Result<(), String> {
         self.route();
         loop {
             let wait = self.next_wait();
-            for event in self.app.wait(wait)? {
+            let events = self.app.wait(wait)?;
+            // First of all: the computer may have slept meanwhile, and the press that woke it is not
+            // a use of what was open before.
+            if self.sat_unused() {
+                self.tick();
+            }
+            for event in events {
                 if !self.handle(event) {
                     return Ok(());
                 }
@@ -1143,8 +1157,8 @@ fn main() {
             trouble: None,
             said: None,
             fingers_changed: false,
-            used: Instant::now(),
-            kept: Instant::now(),
+            used: Moment::now(),
+            kept: Moment::now(),
             looked: Instant::now(),
             asking: None,
             code_coming: false,

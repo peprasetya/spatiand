@@ -30,6 +30,7 @@ use spatiand_stream::Identity;
 use zeroize::Zeroizing;
 
 use crate::holders;
+use crate::clock::Moment;
 use crate::lan::{self, Arrival, Beacon, Lan, ASK_PORT, DISCOVERY_PORT};
 use crate::service::{ConnId, Service};
 use crate::wire::{self, Approver, Code, Device, Envelope, Found, PairAnswer, PairNonce, Refusal, Reply, Request, Who};
@@ -258,10 +259,11 @@ impl Answers for Service {
 }
 
 /// What the Mac remembers of devices' broadcasts -- which certificate, from which address, come
-/// in by which interface, when -- and the test every request must pass against it.
+/// in by which interface, when, the time it slept counted -- and the test every request must pass
+/// against it.
 #[derive(Default)]
 pub struct Heard {
-    seen: Mutex<HashMap<(IpAddr, u32, Fingerprint), Instant>>,
+    seen: Mutex<HashMap<(IpAddr, u32, Fingerprint), Moment>>,
 }
 
 impl Heard {
@@ -270,9 +272,9 @@ impl Heard {
     }
 
     /// A broadcast from the device `fp` at `ip`, come in by the interface `index`, at `at`.
-    pub fn hear(&self, ip: IpAddr, index: u32, fp: Fingerprint, at: Instant) {
+    pub fn hear(&self, ip: IpAddr, index: u32, fp: Fingerprint, at: Moment) {
         let mut seen = lock(&self.seen);
-        seen.retain(|_, when| at.saturating_duration_since(*when) <= HEARD_FOR);
+        seen.retain(|_, when| at.since(*when) <= HEARD_FOR);
         if seen.len() >= MAX_HEARD {
             if let Some(oldest) = seen.iter().min_by_key(|(_, when)| **when).map(|(key, _)| *key) {
                 seen.remove(&oldest);
@@ -288,7 +290,7 @@ impl Heard {
     /// whose subnet still holds it, and -- when the connection's local address is known -- the
     /// connection came in to that same interface's address rather than, say, the tunnel's. A
     /// refusal says why, for the device to show.
-    pub fn near(&self, lans: &[Lan], peer: IpAddr, local: Option<IpAddr>, fp: &Fingerprint, now: Instant) -> Result<(), String> {
+    pub fn near(&self, lans: &[Lan], peer: IpAddr, local: Option<IpAddr>, fp: &Fingerprint, now: Moment) -> Result<(), String> {
         let peer = lan::canonical(peer);
         if lan::is_tunnel(peer) {
             return Err(format!(
@@ -299,7 +301,7 @@ impl Heard {
         let seen = lock(&self.seen);
         let mut why = None;
         for (&(ip, index, who), &when) in seen.iter() {
-            if ip != peer || who != *fp || now.saturating_duration_since(when) > HEARD_FOR {
+            if ip != peer || who != *fp || now.since(when) > HEARD_FOR {
                 continue;
             }
             if !lans.iter().any(|lan| lan.index == index && lan::in_subnet(peer, lan.addr, lan.prefix)) {
@@ -321,8 +323,8 @@ impl Heard {
         }))
     }
 
-    fn forget_old(&self, now: Instant) {
-        lock(&self.seen).retain(|_, when| now.saturating_duration_since(*when) <= HEARD_FOR);
+    fn forget_old(&self, now: Moment) {
+        lock(&self.seen).retain(|_, when| now.since(*when) <= HEARD_FOR);
     }
 }
 
@@ -457,7 +459,7 @@ struct Mac {
 struct Window {
     fp: Fingerprint,
     ip: IpAddr,
-    opened: Instant,
+    opened: Moment,
 }
 
 /// The pairing under way on one connection, if there is one: begun, shown and answered on that
@@ -561,7 +563,7 @@ impl Mac {
             );
             return;
         };
-        let now = Instant::now();
+        let now = Moment::now();
         self.heard.hear(source, lan.index, fp, now);
         log::debug!("heard {} ({}) broadcasting from {source} on {}", clean_name(&name), fp.short(), lan.name);
         if pair && self.open_window(fp, source, now) {
@@ -577,9 +579,9 @@ impl Mac {
     /// Open the window for `fp` from `ip`, or start its minute again. True when none was open
     /// for them: a device says `PAIR` to every broadcast address, more than once, and the log
     /// need not say so each time.
-    fn open_window(&self, fp: Fingerprint, ip: IpAddr, now: Instant) -> bool {
+    fn open_window(&self, fp: Fingerprint, ip: IpAddr, now: Moment) -> bool {
         let mut windows = lock(&self.windows);
-        windows.retain(|w| now.saturating_duration_since(w.opened) < PAIRING_WINDOW);
+        windows.retain(|w| now.since(w.opened) < PAIRING_WINDOW);
         let new = !windows.iter().any(|w| w.fp == fp && w.ip == ip);
         windows.retain(|w| w.fp != fp);
         if windows.len() >= MAX_WINDOWS {
@@ -592,9 +594,9 @@ impl Mac {
     /// Close the window `fp` broadcast from `ip`, if there is one still open: it lets one pairing
     /// through, not two.
     fn take_window(&self, fp: &Fingerprint, ip: IpAddr) -> bool {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut windows = lock(&self.windows);
-        windows.retain(|w| now.saturating_duration_since(w.opened) < PAIRING_WINDOW);
+        windows.retain(|w| now.since(w.opened) < PAIRING_WINDOW);
         match windows.iter().position(|w| w.fp == *fp && w.ip == ip) {
             Some(at) => {
                 windows.remove(at);
@@ -617,10 +619,10 @@ impl Mac {
             *last = Some(Instant::now());
         }
         let mut admitted: Vec<Fingerprint> = self.answers.allowed().iter().filter_map(|d| d.fp.parse().ok()).collect();
-        let now = Instant::now();
+        let now = Moment::now();
         {
             let mut windows = lock(&self.windows);
-            windows.retain(|w| now.saturating_duration_since(w.opened) < PAIRING_WINDOW);
+            windows.retain(|w| now.since(w.opened) < PAIRING_WINDOW);
             admitted.extend(windows.iter().map(|w| w.fp));
         }
         self.gate.set_paired(admitted);
@@ -637,7 +639,7 @@ impl Mac {
         }
         let peer = connection.remote_address();
         log::debug!("{} connected from {peer} to {:?}", fp.short(), connection.local_ip());
-        if let Err(why) = self.heard.near(&self.network.lans(), peer.ip(), connection.local_ip(), &fp, Instant::now()) {
+        if let Err(why) = self.heard.near(&self.network.lans(), peer.ip(), connection.local_ip(), &fp, Moment::now()) {
             // Still served, request by request, so that the device hears why; nothing gets past it.
             log::info!("{} connected from {peer}, which is not near: {why}", fp.short());
         }
@@ -717,7 +719,7 @@ impl Mac {
         drop(bytes);
         let id = env.id;
         let peer = connection.remote_address();
-        if let Err(why) = self.heard.near(&self.network.lans(), peer.ip(), connection.local_ip(), &fp, Instant::now()) {
+        if let Err(why) = self.heard.near(&self.network.lans(), peer.ip(), connection.local_ip(), &fp, Moment::now()) {
             log::info!("refused a request from {} at {peer}: {why}", fp.short());
             return Reply::err(id, Refusal::new(Code::NotSameLan, why));
         }
@@ -964,7 +966,7 @@ async fn tidy(mac: Arc<Mac>) {
         let mac = mac.clone();
         let _ = tokio::task::spawn_blocking(move || {
             mac.refresh_gate(true);
-            mac.heard.forget_old(Instant::now());
+            mac.heard.forget_old(Moment::now());
         })
         .await;
     }
@@ -1388,7 +1390,7 @@ impl Asker {
             connection.close(1u32.into(), b"not spatikey/1");
             return Err(Refusal::new(Code::NotReachable, format!("what answered at {target} is not SpatiKey")));
         }
-        Ok(Link { endpoint, connection, mac: mac.fp, name: mac.name.clone(), heard: Mutex::new(Instant::now()) })
+        Ok(Link { endpoint, connection, mac: mac.fp, name: mac.name.clone(), heard: Mutex::new(Moment::now()) })
     }
 
     /// While a connection is kept, a broadcast every [`ASK_EVERY`], so that the Mac keeps
@@ -1472,7 +1474,7 @@ struct Link {
     /// What it called itself when it answered.
     name: String,
     /// When the Mac last answered this device's broadcast.
-    heard: Mutex<Instant>,
+    heard: Mutex<Moment>,
 }
 
 /// The holders that answered, in the order to try them: the one asked last first, then in the
@@ -1502,7 +1504,7 @@ impl Link {
     }
 
     fn heard_now(&self) {
-        *lock(&self.heard) = Instant::now();
+        *lock(&self.heard) = Moment::now();
     }
 }
 
