@@ -19,6 +19,9 @@ import android.util.Log;
 public class Plugged extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
+        // Android alone may send this one. Any other message is some app's, which could name the
+        // glasses in it and have Spatiand come up before whatever is on the phone.
+        if (!UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) return;
         UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
         if (device == null || !Headsets.known(device.getVendorId(), device.getProductId())) return;
         Log.i(MainActivity.TAG, "glasses plugged in; opening Spatiand");

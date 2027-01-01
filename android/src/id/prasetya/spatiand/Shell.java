@@ -648,14 +648,23 @@ final class Shell {
      */
     static void listApps(Context context) {
         Context app = context.getApplicationContext();
+        int mine = LISTINGS.incrementAndGet();
         new Thread(() -> {
-            try {
-                Native.apps(appsJson(app));
-            } catch (Exception e) {
-                Log.w(TAG, "could not list the apps: " + e);
+            // One after another, and only the newest asked for: of two at once the older could be
+            // done last, and its list stay -- an app just installed missing from the launcher.
+            synchronized (LISTINGS) {
+                if (mine != LISTINGS.get()) return;
+                try {
+                    Native.apps(appsJson(app));
+                } catch (Exception e) {
+                    Log.w(TAG, "could not list the apps: " + e);
+                }
             }
         }, "apps").start();
     }
+
+    /** How many lists of the phone's apps have been asked for; held while one is made. */
+    private static final java.util.concurrent.atomic.AtomicInteger LISTINGS = new java.util.concurrent.atomic.AtomicInteger();
 
     static String appsJson(Context context) throws Exception {
         PackageManager pm = context.getPackageManager();

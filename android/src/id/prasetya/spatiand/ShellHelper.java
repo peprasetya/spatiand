@@ -421,6 +421,7 @@ public final class ShellHelper extends Binder {
     boolean attach() {
         boolean apkThere = apkThere();
         Binder token = new Binder();
+        boolean held = false;
         try {
             Method get = activityManager.getClass().getMethod("getContentProviderExternal",
                     String.class, int.class, IBinder.class, String.class);
@@ -437,6 +438,7 @@ public final class ShellHelper extends Binder {
                 log("no " + AUTHORITY + ": is Spatiand installed?");
                 return false;
             }
+            held = true;
             android.content.pm.ProviderInfo info =
                     (android.content.pm.ProviderInfo) holder.getClass().getField("info").get(holder);
             Object provider = holder.getClass().getField("provider").get(holder);
@@ -464,8 +466,8 @@ public final class ShellHelper extends Binder {
             // was refused until 2026-12-11, its uid set only after the reply.
             appUid = info.applicationInfo.uid;
             Bundle reply = (Bundle) call.invoke(provider, source, AUTHORITY, "attach", null, extras);
-            activityManager.getClass().getMethod("removeContentProviderExternalAsUser",
-                    String.class, IBinder.class, int.class).invoke(activityManager, AUTHORITY, token, 0);
+            letGo(token);
+            held = false;
             if (reply == null) return false;
             if (reply.getBoolean("go", false)) {
                 log("Spatiand has been updated since this started: going");
@@ -498,6 +500,20 @@ public final class ShellHelper extends Binder {
             Throwable cause = e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e;
             log("could not reach the app: " + cause);
             return false;
+        } finally {
+            // A call that threw left Android holding the app's provider for this, each time one
+            // more, and with it the app's process, until the helper itself ended.
+            if (held) letGo(token);
+        }
+    }
+
+    /** Android's hold on the app's provider, asked for in {@link #attach} under this token, given back. */
+    void letGo(Binder token) {
+        try {
+            activityManager.getClass().getMethod("removeContentProviderExternalAsUser",
+                    String.class, IBinder.class, int.class).invoke(activityManager, AUTHORITY, token, 0);
+        } catch (Exception e) {
+            log("could not let go of " + AUTHORITY + ": " + e);
         }
     }
 
@@ -759,6 +775,11 @@ public final class ShellHelper extends Binder {
                     }
                 });
         int id = makeDisplay(name, width, height, dpi, surface, callback, FLAGS);
+        if (id < 0) {
+            // Kept, it stood in the list for good, and the tasks were watched for a display that is not there.
+            log("Android made no display for " + name + " (" + id + ")");
+            return -1;
+        }
         Display d = new Display();
         d.id = id;
         d.callback = callback;
