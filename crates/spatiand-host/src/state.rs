@@ -24,14 +24,14 @@ use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::ImportDma;
 use smithay::desktop::{PopupManager, Space, Window};
 use smithay::input::{Seat, SeatHandler, SeatState};
-use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel};
+use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
-use smithay::utils::{Point, Serial, Transform};
+use smithay::utils::{Point, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     get_parent, is_sync_subsurface, CompositorClientState, CompositorHandler, CompositorState,
@@ -138,6 +138,8 @@ pub struct Host {
 
     pub space: Space<Window>,
     pub popups: PopupManager,
+    /// Where the X11 windows are on X's screen, and the outputs that the X server is told of there. See `crate::places`.
+    pub x11_places: crate::places::Places,
     /// X11's menus, dropdowns and tooltips, oldest first. See `crate::menus`.
     pub x11_menus: Vec<crate::menus::Menu>,
     /// The window the session's pointer was last in, which is whose a new menu most likely is.
@@ -317,22 +319,10 @@ impl Host {
         // Clients need an output to be told about; frame callbacks reference one. Its refresh
         // is a placeholder until a session says what its display does, because pacing
         // applications to the buddy's own vblank is the point of having it at all.
-        let output = Output::new(
-            "spatiand-host".into(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Spatiand".into(),
-                model: "Remote".into(),
-            },
-        );
-        let mode = OutputMode {
-            size: DEFAULT_WINDOW_SIZE.into(),
-            refresh: 60_000,
-        };
-        output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
-        output.set_preferred(mode);
-        output.create_global::<Self>(&dh);
+        let output = crate::places::a_screen("spatiand-host".into(), (0, 0).into());
+        // (The X server has outputs of its own, and no other client is told of those: `places`.)
+        output.create_global_with_filter::<Self, _>(&dh, |client| !crate::x_server::is_one(client));
+        let x11_places = crate::places::Places::new(&dh);
         crate::xr::create_global(&dh);
 
         let socket_name = Self::init_socket(loop_handle);
@@ -356,6 +346,7 @@ impl Host {
             output,
             space,
             popups: PopupManager::default(),
+            x11_places,
             x11_menus: Vec::new(),
             pointer_window: None,
             _decorations: xdg_decoration_state,
@@ -454,27 +445,15 @@ impl Host {
     ///
     /// **A Wayland window's size counts as an X11 window's does**: Qt keeps its menus on the screen it was told of, and in
     /// a window made larger than that a menu asked for near the corner opened 340 across and 290 up from the pointer.
+    ///
+    /// The Wayland windows share one screen. Each X11 window has one for itself: `crate::places`.
     pub fn fit_screen_to_windows(&mut self) {
-        const STEP: i32 = 256;
-        let up = |n: i32| (n + STEP - 1) / STEP * STEP;
-        let mut size = DEFAULT_WINDOW_SIZE;
-        for window in self.space.elements() {
-            let geometry = window.x11_surface().map_or_else(|| window.geometry(), |x11| x11.geometry()).size;
-            size.0 = size.0.max(up(geometry.w));
-            size.1 = size.1.max(up(geometry.h));
+        let wayland = self.space.elements().filter(|window| !window.is_x11());
+        let size = crate::places::screen_for(wayland.map(|window| window.geometry().size));
+        if crate::places::sized(&self.output, size) {
+            log::info!("the screen applications see is now {}x{}", size.w, size.h);
         }
-        let size: smithay::utils::Size<i32, smithay::utils::Physical> = size.into();
-        let current = self.output.current_mode();
-        if current.map(|m| m.size) == Some(size) {
-            return;
-        }
-        let mode = OutputMode {
-            size,
-            refresh: current.map(|m| m.refresh).unwrap_or(60_000),
-        };
-        log::info!("the screen applications see is now {}x{}", size.w, size.h);
-        self.output.change_current_state(Some(mode), None, None, None);
-        self.output.set_preferred(mode);
+        self.x11_places.fit();
     }
 
     /// The id a window opening now is known by.
@@ -519,6 +498,7 @@ impl Host {
     }
 
     pub fn forget_x11(&mut self, surface: &smithay::xwayland::X11Surface) {
+        self.x11_places.take_back(surface);
         self.forget_x11_menu(surface);
         let gone = self.untrack(|window| window.x11_surface() == Some(surface));
         self.x11_menus.retain(|m| !m.owner.is_some_and(|owner| gone.contains(&owner)));

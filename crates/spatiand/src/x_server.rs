@@ -15,7 +15,7 @@ use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
 use smithay::utils::{IsAlive, Rectangle, Serial};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::xwayland_shell::XWaylandShellHandler;
-use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
+use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandClientData, XWaylandEvent, XwmHandler};
 
 /// How long an X server has to have been there for another to be started when it ends: one that cannot
 /// live here is not started over and over.
@@ -41,6 +41,11 @@ impl<D: 'static> Drop for Running<D> {
     fn drop(&mut self) {
         self.of.remove(self.source);
     }
+}
+
+/// Whether this is an X server of this program's, which is the one client that all its X11 applications are.
+pub fn is_one(client: &Client) -> bool {
+    client.get_data::<XWaylandClientData>().is_some()
 }
 
 /// Start an X server: it is there until what is returned is dropped. Once it is ready `came` is given its
@@ -209,14 +214,15 @@ impl Typed {
 /// corner was seen. It believes a size that is another than the last, so it is told of one a pixel taller, and at once of its
 /// own. A window as large as the screen is told nothing.
 ///
-/// A WORKAROUND: the proper way is an output of its own for each X11 window, of that window's size.
+/// A WORKAROUND, for SDL 2, which is the place to cure it. A screen of its own for the window, of the window's size, is not enough:
+/// the host gives it one (`crates/spatiand-host/src/places.rs`), and SDL goes by the size that the screen had before.
 pub fn tell_size_anew(window: &X11Surface, screen: &Output) {
-    let size = window.geometry().size;
+    let Rectangle { loc, size } = window.geometry();
     if screen.current_mode().is_none_or(|screen| (screen.size.w, screen.size.h) == (size.w, size.h)) {
         return;
     }
     for size in [(size.w, size.h + 1).into(), size] {
-        if let Err(e) = window.configure(Rectangle::new((0, 0).into(), size)) {
+        if let Err(e) = window.configure(Rectangle::new(loc, size)) {
             log::warn!("could not say an X11 window's size anew: {e}");
         }
     }

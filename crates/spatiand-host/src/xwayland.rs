@@ -163,7 +163,7 @@ impl XwmHandler for Host {
         } else {
             DEFAULT_SIZE.into()
         };
-        if let Err(e) = window.configure(Rectangle::new((0, 0).into(), size)) {
+        if let Err(e) = window.configure(Rectangle::new(self.x11_places.give(&window), size)) {
             log::warn!("could not configure an X11 window: {e}");
         }
         if let Err(e) = window.set_mapped(true) {
@@ -185,7 +185,7 @@ impl XwmHandler for Host {
         self.forget_x11(&window);
     }
 
-    /// The size is granted and the position is not: there is no screen for it to be on.
+    /// The size is granted and the position is not: where it is on X's screen is for this host to say (`places`).
     fn configure_request(
         &mut self,
         _xwm: XwmId,
@@ -203,7 +203,7 @@ impl XwmHandler for Host {
         if let Some(h) = h {
             geometry.size.h = h as i32;
         }
-        geometry.loc = (0, 0).into();
+        geometry.loc = crate::places::of(&window);
         if let Err(e) = window.configure(geometry) {
             log::warn!("could not answer an X11 configure request: {e}");
         }
@@ -222,7 +222,7 @@ impl XwmHandler for Host {
 
     /// The window keeps the size that the session gave it, and is told it anew ([`crate::x_server::tell_size_anew`]).
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
-        crate::x_server::tell_size_anew(&window, &self.output);
+        crate::x_server::tell_size_anew(&window, self.x11_places.screen(&window));
         grant(&window, true, X11Surface::set_fullscreen);
     }
 
@@ -275,7 +275,7 @@ fn grant<E: std::fmt::Display>(
     }
     let size = window.geometry().size;
     if size.w > 0 && size.h > 0 {
-        if let Err(e) = window.configure(Rectangle::new((0, 0).into(), size)) {
+        if let Err(e) = window.configure(Rectangle::new(crate::places::of(window), size)) {
             log::warn!("could not confirm an X11 window's size: {e}");
         }
     }
@@ -418,8 +418,90 @@ mod tests {
         assert_eq!(window.geometry().size, (200, 100).into());
     }
 
+    /// **What is pressed in one window is nowhere in another**: a program whose menu is open is told of every press, and goes
+    /// by where on X's screen it was. Each window has a place of its own there, which the next has once it is free, and a
+    /// screen there, for as long as there is a window.
+    #[test]
+    fn a_press_in_one_window_is_not_where_another_is() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        let mut played = played::a_host();
+        played.host.x_server = start(&played.host.display_handle.clone(), &played.host.loop_handle.clone());
+        played.until("the X server is ready", |host| host.xwm.is_some());
+        let number = played.host.x_server.as_ref().expect("a server").number;
+        let drawn = |host: &Host| host.windows.iter().filter(|window| crate::state::surface_of(&window.window).is_some()).count();
+        let (mut menu, window, root) = a_program_of(number);
+        played.until("the one with the menu is here", |host| drawn(host) == 1);
+        let other = a_program(number);
+        played.until("the other is here", |host| drawn(host) == 2);
+        // What it asks for, and the first thing of this kind that it is told after.
+        let mut tells = |asks: &[u8], kind: u8| {
+            menu.write_all(asks).unwrap();
+            loop {
+                let mut said = [0u8; 32];
+                menu.read_exact(&mut said).unwrap();
+                if said[0] & 0x7f == kind {
+                    break move |i: usize| i16::from_le_bytes([said[i], said[i + 1]]);
+                }
+            }
+        };
+        // The X server reads in its own time what this host has said.
+        let moment = |played: &mut played::Played| {
+            let turn = Instant::now();
+            played.until("a moment", |_| turn.elapsed() > Duration::from_millis(10));
+        };
+        // X's screen is as large as it takes for a screen each (GetGeometry of its root).
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let root = tells(&[&[14u8, 0, 2, 0][..], &root.to_le_bytes()].concat(), 1);
+            if (root(16), root(18)) == (4096 + 1280, 800) {
+                break;
+            }
+            assert!(Instant::now() < end, "X's screen is {}x{}", root(16), root(18));
+            moment(&mut played);
+        }
+        assert_eq!(played.host.x11_places.count(), 2);
+        // GrabPointer: it is told of every press.
+        let has_it = tells(&[&[26u8, 1, 6, 0][..], &window.to_le_bytes(), &[4, 0, 1, 1], &[0; 12]].concat(), 1);
+        assert_eq!(has_it(0) >> 8, 0);
+        let pressed = played.host.windows[1].id;
+        crate::input::apply(&mut played.host, pressed, spatiand_stream::Input::Motion { x: 30.0, y: 40.0 }, 0);
+        for down in [true, false] {
+            crate::input::apply(&mut played.host, pressed, spatiand_stream::Input::Button { button: 0x110, pressed: down }, 1);
+        }
+        moment(&mut played);
+        let press = tells(&[], 4);
+        assert_eq!((press(20), press(22)), (4096 + 30, 40), "where in the other window it was, and nowhere in its own");
+        // One that fills the screen has the corner, where a game takes itself to be.
+        let places = |host: &Host| -> Vec<_> { host.windows.iter().filter_map(|window| Some(window.window.x11_surface()?.geometry().loc)).collect() };
+        let full = played.host.windows[1].window.x11_surface().cloned().expect("an X11 window");
+        played.host.fullscreen_request(full.xwm_id().expect("its window manager"), full.clone());
+        played.host.fit_screen_to_windows();
+        assert_eq!(places(&played.host), [(4096, 0).into(), (0, 0).into()]);
+        // And keeps it.
+        played.host.unfullscreen_request(full.xwm_id().expect("its window manager"), full);
+        played.host.fit_screen_to_windows();
+        assert_eq!(places(&played.host), [(4096, 0).into(), (0, 0).into()]);
+        // The first closes, and another has its place; then all do.
+        drop(menu);
+        played.until("the one with the menu is gone", |host| host.windows.len() == 1);
+        let third = a_program(number);
+        played.until("a third is here", |host| host.windows.len() == 2);
+        assert_eq!(places(&played.host), [(0, 0).into(), (4096, 0).into()]);
+        assert_eq!(played.host.x11_places.count(), 2);
+        drop((other, third));
+        played.until("no window is left", |host| host.windows.is_empty());
+        assert_eq!(played.host.x11_places.count(), 1);
+    }
+
     /// An application that speaks X11 alone, with a window: for as long as this is there.
     fn a_program(number: u32) -> UnixStream {
+        a_program_of(number).0
+    }
+
+    /// And its window, and the root of the screen that is on.
+    fn a_program_of(number: u32) -> (UnixStream, u32, u32) {
         let mut x = UnixStream::connect(format!("/tmp/.X11-unix/X{number}")).expect("the X server");
         x.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         x.write_all(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
@@ -444,7 +526,7 @@ mod tests {
         says.extend([8, 0, 2, 0]);
         says.extend(window.to_le_bytes());
         x.write_all(&says).unwrap();
-        x
+        (x, window, root)
     }
 
     /// Whether anybody holds the X server's clipboard.

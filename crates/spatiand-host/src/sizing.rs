@@ -121,7 +121,7 @@ pub fn ask(id: u32, window: &Window, width: u32, height: u32) {
         let size: Size<i32, Logical> = wanted(width, height, wh(is), most()).into();
         if is != size {
             log::info!("window {id} resized: {}x{} -> {}x{}", is.w, is.h, size.w, size.h);
-            if let Err(e) = x11.configure(smithay::utils::Rectangle::new((0, 0).into(), size)) {
+            if let Err(e) = x11.configure(smithay::utils::Rectangle::new(crate::places::of(x11), size)) {
                 log::warn!("could not resize an X11 window: {e}");
             }
         }

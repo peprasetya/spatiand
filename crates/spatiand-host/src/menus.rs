@@ -7,8 +7,9 @@
 //! opened and nothing was seen (SL Support Copilot's model list, 2026-11-30).
 //!
 //! Which window that is, X11 often does not say. Where it names one (`WM_TRANSIENT_FOR`) that
-//! is the answer; otherwise it is the window of the same application the pointer is in, or the
-//! one with the keyboard, or the newest.
+//! is the answer; otherwise it is the window of the same application that is at the menu's place on
+//! X's screen ([`crate::places`]), or the one the pointer is in, or the one with the keyboard, or
+//! the newest.
 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle};
@@ -30,15 +31,15 @@ struct Candidate<'a> {
 }
 
 /// The window a menu of `app` belongs to, where X11 named none. `windows` are the X11 windows
-/// there are, oldest first. An application not recognised may own a menu of any of them.
+/// there are, oldest first; `likely` the ones that it most likely is, the likeliest first. An
+/// application not recognised may own a menu of any of them.
 fn choose(
     windows: &[Candidate],
     app: &str,
-    pointer: Option<WindowId>,
-    keyboard: Option<WindowId>,
+    likely: impl IntoIterator<Item = Option<WindowId>>,
 ) -> Option<WindowId> {
     let may = |c: &&Candidate| app == "unknown" || c.app == app;
-    [pointer, keyboard]
+    likely
         .into_iter()
         .flatten()
         .find(|id| windows.iter().filter(may).any(|c| c.id == *id))
@@ -60,11 +61,11 @@ fn place(
     if menu.size.w <= 1 || menu.size.h <= 1 {
         return None;
     }
-    if menu.loc.x + menu.size.w <= 0 || menu.loc.y + menu.size.h <= 0 {
+    let at = crate::places::seen_from(menu, window.loc).loc;
+    if at.x + menu.size.w <= 0 || at.y + menu.size.h <= 0 {
         return None;
     }
     let along = |at: i32, menu: i32, window: i32| if beside && menu > window { at } else { at.min(window - menu) }.max(0);
-    let at = menu.loc - window.loc;
     Some(Rectangle::new((along(at.x, menu.size.w, window.size.w), along(at.y, menu.size.h, window.size.h)).into(), menu.size))
 }
 
@@ -96,7 +97,9 @@ impl Host {
                 .filter(|t| t.window.x11_surface().is_some())
                 .map(|t| Candidate { id: t.id, app: &t.app })
                 .collect();
-            let owner = choose(&windows, &app, host.pointer_window, host.session_focus);
+            let place = crate::places::under(surface.geometry());
+            let there = host.windows.iter().find(|t| t.window.x11_surface().is_some_and(|x11| Some(x11.geometry().loc) == place));
+            let owner = choose(&windows, &app, [there.map(|t| t.id), host.pointer_window, host.session_focus]);
             host.place_x11_menu(&surface, owner);
         });
     }
@@ -225,12 +228,12 @@ mod tests {
             Candidate { id: WindowId(3), app: "support" },
         ];
         let id = |n| Some(WindowId(n));
-        assert_eq!(choose(&windows, "support", id(2), id(3)), id(2));
-        // The pointer in another application's window: the keyboard's.
-        assert_eq!(choose(&windows, "support", id(1), id(2)), id(2));
-        // Neither: the newest.
-        assert_eq!(choose(&windows, "support", id(1), None), id(3));
-        assert_eq!(choose(&windows, "unknown", id(1), None), id(1));
-        assert_eq!(choose(&windows, "other", id(1), id(2)), None);
+        assert_eq!(choose(&windows, "support", [id(2), id(3)]), id(2));
+        // The likeliest is another application's window: the next.
+        assert_eq!(choose(&windows, "support", [id(1), id(2)]), id(2));
+        // None of them: the newest.
+        assert_eq!(choose(&windows, "support", [id(1), None]), id(3));
+        assert_eq!(choose(&windows, "unknown", [id(1), None]), id(1));
+        assert_eq!(choose(&windows, "other", [id(1), id(2)]), None);
     }
 }
