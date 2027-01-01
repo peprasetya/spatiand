@@ -130,8 +130,8 @@ pub(crate) fn machine_name() -> String {
 // MARK: JSON, with the bytes as base64
 
 /// What the app writes, as serde reads it: the byte fields arrive as base64 and go on as arrays.
-fn from_app_json(text: &str) -> Result<HostMessage, String> {
-    let mut value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+pub(crate) fn from_app_json(text: &str) -> Result<HostMessage, String> {
+    let mut value = crate::json(text)?;
     fn bytes(value: &mut Value) {
         match value {
             Value::Object(map) => {
@@ -152,7 +152,7 @@ fn from_app_json(text: &str) -> Result<HostMessage, String> {
         }
     }
     bytes(&mut value);
-    serde_json::from_value(value).map_err(|e| e.to_string())
+    crate::message(value, text.len())
 }
 
 /// What a session said, as JSON for the app, with the byte fields as base64.

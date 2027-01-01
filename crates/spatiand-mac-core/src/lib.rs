@@ -93,16 +93,32 @@ pub fn host_json(message: &HostMessage) -> Value {
 /// What the Swift side writes, put back as serde reads it: the one place a message carries bytes
 /// from this end -- the answer to a paste -- arrives as base64 and goes on as an array.
 pub fn client_json(text: &str) -> Result<ClientMessage, String> {
-    let mut value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut value = json(text)?;
     if let Some(data) = value.pointer_mut("/Clipboard/Data/bytes") {
         if let Value::String(encoded) = data {
             let raw = base64::engine::general_purpose::STANDARD
                 .decode(encoded.as_bytes())
-                .map_err(|e| e.to_string())?;
+                .map_err(|_| NOT_BASE64.to_string())?;
             *data = Value::Array(raw.into_iter().map(|b| Value::from(b)).collect());
         }
     }
-    serde_json::from_value(value).map_err(|e| e.to_string())
+    message(value, text.len())
+}
+
+// **Why what the app said is no message, in words that may be logged**: of which kind it was and how long, and nothing
+// that was in it, as that may be what was copied. Serde's own words quote what they stumbled over.
+
+pub(crate) const NOT_BASE64: &str = "its bytes are not base64";
+
+pub(crate) fn json(text: &str) -> Result<Value, String> {
+    serde_json::from_str(text).map_err(|e| format!("{} bytes that are no JSON from line {}, column {} on", text.len(), e.line(), e.column()))
+}
+
+pub(crate) fn message<T: serde::de::DeserializeOwned>(value: Value, length: usize) -> Result<T, String> {
+    let a_name = |name: &&String| name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric());
+    let kind = value.as_object().and_then(|fields| fields.keys().next().filter(a_name).cloned());
+    let kind = kind.unwrap_or_else(|| "one without a name".into());
+    serde_json::from_value(value).map_err(|_| format!("{kind}, {length} bytes, is not as this program knows it"))
 }
 
 fn codec_number(codec: Codec) -> i32 {
@@ -394,7 +410,7 @@ pub unsafe extern "C" fn sp_say(core: *mut Core, message: *const c_char) {
                 let _ = tx.send(message);
             }
         }
-        Err(e) => log::warn!("spatiand core: not a client message ({e}): {text}"),
+        Err(e) => log::warn!("the app said something that is not a client message: {e}"),
     }
 }
 
@@ -458,6 +474,28 @@ mod tests {
         // And as we say it to the host.
         let text = r#"{"Clipboard":{"Data":{"mime_type":"image/png","bytes":"iVBORw0K"}}}"#;
         assert_eq!(client_json(text).unwrap(), data);
+    }
+
+    /// **What cannot be read is not written down**: it goes to the log, and may be what the owner has just copied.
+    #[test]
+    fn what_is_said_of_a_message_that_cannot_be_read_has_nothing_that_was_in_it() {
+        for text in [
+            r#"{"Clipboard":{"Data":{"mime_type":"text/plain","bytes":"hunter2!"}}}"#,
+            r#"{"Clipboard":{"Data":{"mime_type":"text/plain","bytes":{"hunter2":1}}}}"#,
+            r#"{"Clipboard":{"hunter2":1}}"#,
+            r#"{"Launch":{"app":["hunter2"]}}"#,
+            r#"{"my password is hunter2":1}"#,
+            r#""hunter2""#,
+            r#"{"Launch":{"app":"hunter2"#,
+        ] {
+            let mut whys = vec![client_json(text).expect_err(text)];
+            // (Bytes that are not base64 stay a word there, which is no message either.)
+            whys.push(crate::host::from_app_json(text).expect_err(text));
+            for why in whys {
+                assert!(!why.contains("hunter"), "{text}: {why}");
+            }
+        }
+        assert_eq!(client_json(r#"{"Launch":{"app":["hunter2"]}}"#).unwrap_err(), "Launch, 30 bytes, is not as this program knows it");
     }
 
     #[test]
