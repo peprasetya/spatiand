@@ -4964,6 +4964,20 @@ mod client_tests {
         assert_eq!(HEARD.take(), vec![Wire::Offer { mime_types: vec![TEXT.into()], text: Some(COPIED.into()), bytes: COPIED.len() as u32 }]);
     }
 
+    /// **A picture copied on a host after one copied here is the one that is pasted here**: both are told of as `image/png`, and the
+    /// second was taken for the first come back.
+    #[test]
+    fn a_picture_copied_on_a_host_is_not_taken_for_the_one_copied_here() {
+        let mut room = room();
+        let (mut client, _window, _held) = typed_into(&mut room);
+        let _copied = copies(&mut room, &mut client, &["image/png"]);
+        let picture = Wire::Offer { mime_types: vec!["image/png".into()], text: None, bytes: 0 };
+        assert_eq!(HEARD.take(), vec![picture.clone()]);
+        TO_SAY.set(vec![picture]);
+        frame(&mut room);
+        assert!(room.state.clipboard.describe().starts_with("host a host"), "{}", room.state.clipboard.describe());
+    }
+
     #[test]
     fn a_password_copied_goes_with_its_application() {
         let mut room = room();

@@ -213,8 +213,7 @@ impl Clipboard {
         self.mine = None;
         // What this end announced is no longer on the clipboard, so hearing it again is a new
         // copy of the same thing, not an echo. Remembering it past here dropped the second copy
-        // of, say, an address copied twice with something else in between -- and every image
-        // after the first, since two images with no text compare equal by their forms alone.
+        // of, say, an address copied twice with something else in between.
         self.announced = None;
         let held_types = mime_types.clone();
         smithay::wayland::selection::data_device::set_data_device_selection(
@@ -732,5 +731,19 @@ mod tests {
         };
         board.announced = Some(held.clone());
         assert!(board.announced.as_ref().is_some_and(|a| a.same_as(&held)));
+    }
+
+    /// **A picture copied at the device after one copied here is the one that is pasted here**: both are told of as `image/png`,
+    /// and the second was taken for the first come back.
+    #[test]
+    fn a_picture_copied_at_the_device_is_not_taken_for_the_one_copied_here() {
+        let mut played = crate::input::played::a_host();
+        let host = &mut played.host;
+        let picture = Held { mime_types: vec!["image/png".into()], text: None, bytes: 0 };
+        host.clipboard.mine = Some(Mine::X11(picture.mime_types.clone()));
+        host.clipboard.announced = Some(picture.clone());
+        host.clipboard.session_offered(picture.clone(), &host.display_handle, &host.seat, None);
+        assert!(host.clipboard.mine.is_none());
+        assert_eq!(host.clipboard.theirs, Some(picture));
     }
 }

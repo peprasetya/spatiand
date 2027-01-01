@@ -362,10 +362,11 @@ impl Held {
     /// B's compositor announces it, B tells the session, and so on for as long as anyone is
     /// watching.
     ///
-    /// A password announced without its text is never the same: every password of one password
-    /// manager is announced alike, and the second one taken for the first would not be pasted.
+    /// What is announced without its text is never the same: a picture, a text too long to go along and a password are
+    /// announced in the words of the one before, and the second taken for the first was not pasted. (None comes back either:
+    /// a session tells nobody of their own copy.)
     pub fn same_as(&self, other: &Held) -> bool {
-        self == other && (self.text.is_some() || !is_password(&self.mime_types))
+        self == other && self.text.is_some()
     }
 }
 
@@ -497,6 +498,11 @@ mod tests {
         };
         assert!(one.same_as(&again));
         assert!(!one.same_as(&later));
+        // Two pictures, or two long texts, are told of in the same words.
+        for form in ["image/png", "text/plain;charset=utf-8"] {
+            let told = Held { mime_types: strings(&[form]), text: None, bytes: 0 };
+            assert!(!told.same_as(&told.clone()), "{form}");
+        }
     }
 
     #[test]
