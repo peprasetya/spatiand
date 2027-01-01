@@ -270,7 +270,7 @@ pub fn client_environment(display_number: Option<u32>) -> Vec<(String, String)> 
 mod tests {
     use super::*;
     use crate::input::played;
-    use crate::x_server::LASTED;
+    use crate::x_server::{ends, LASTED};
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
@@ -404,15 +404,6 @@ mod tests {
         let first = number_of(&played.host).expect("a server");
         let program = a_program(first);
         played.until("its window is here", |host| host.windows.len() == 1);
-        let ends = |number: u32| {
-            // The one on the number that this test has the lock of.
-            let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).expect("its lock");
-            assert_eq!(lock.trim(), std::process::id().to_string());
-            let runs = |pid: &i32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.starts_with(format!("Xwayland\0:{number}\0").as_bytes()));
-            let pid = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|at| at.file_name().to_str()?.parse().ok()).find(runs).expect("the server");
-            // SAFETY: the server that this test has started.
-            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
-        };
         // It has been here for a while.
         played.host.x_server.as_mut().unwrap().since -= LASTED;
         let was = played.host.xwm.as_ref().map(|wm| wm.id());

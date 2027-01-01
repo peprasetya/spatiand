@@ -684,7 +684,7 @@ mod tests {
 
     // --- a room of this process's own, with an X server ---
 
-    use crate::x_server::LASTED;
+    use crate::x_server::{ends, LASTED};
     use smithay::reexports::calloop::EventLoop;
     use smithay::reexports::wayland_server::Display;
     use std::time::{Duration, Instant};
@@ -740,16 +740,6 @@ mod tests {
         x.map_window(window).unwrap();
         x.flush().unwrap();
         x
-    }
-
-    /// The X server on this number, which is this process's, is ended.
-    fn ends(number: u32) {
-        let lock = std::fs::read_to_string(format!("/tmp/.X{number}-lock")).expect("its lock");
-        assert_eq!(lock.trim(), std::process::id().to_string(), "this test's own");
-        let runs = |pid: &i32| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line.starts_with(format!("Xwayland\0:{number}\0").as_bytes()));
-        let pid = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|at| at.file_name().to_str()?.parse().ok()).find(runs).expect("the server");
-        // SAFETY: the server that this test has started.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     }
 
     /// **An X server that ends takes its windows out of the room**, with all the room had of them, and the
