@@ -2441,10 +2441,10 @@ index a290fd02e6..159fa1117d 100644
    std::unique_ptr<BookmarkSync> bookmarks_;
    std::unique_ptr<HistorySync> history_;
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index a6ed71a659..cd15418b60 100644
+index 0f3c028c36..d4eef3c4b1 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
-@@ -26,6 +26,7 @@
+@@ -27,6 +27,7 @@
  #include "chrome/browser/profiles/profile_attributes_init_params.h"
  #include "chrome/browser/profiles/profile_manager.h"
  #include "chrome/browser/profiles/profile_metrics.h"
@@ -2452,7 +2452,7 @@ index a6ed71a659..cd15418b60 100644
  #include "chrome/browser/spatiand/profile_lock_dialog.h"
  #include "content/public/browser/web_contents.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
-@@ -654,7 +655,10 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
+@@ -655,7 +656,10 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
    const std::string id = KnownIdOf(profile->GetOriginalProfile()->GetPath());
    const auto it = records_.find(id);
    if (it == records_.end() || it->second.lock_hash.empty() || unlocked_.contains(id)) {
@@ -2463,7 +2463,7 @@ index a6ed71a659..cd15418b60 100644
 +    return hold && hold->DeferShow(profile, std::move(show));
    }
    waiting_[id].push_back(std::move(show));
-   if (!asking_.contains(id)) {
+   // Its pages run on meanwhile: out of hearing too, as LockAll has them.
 diff --git a/chrome/browser/spatiand/shared_folder.cc b/chrome/browser/spatiand/shared_folder.cc
 index e9309f81cc..7aa54141c7 100644
 --- a/chrome/browser/spatiand/shared_folder.cc

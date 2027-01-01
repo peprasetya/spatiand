@@ -4,18 +4,23 @@ Date: Tue, 1 Dec 2026 22:52:06 +0700
 Subject: [PATCH] Spatiand: a profile lock set, changed and locked from the
  profile menu, and opened by a finger; nothing of Google in Settings
 
+While a profile's PIN is asked its tabs are kept muted, also in a window first opened while it is locked and at
+each page arrived at meanwhile (2027-01-02): Chromium sets a tab's sound by its site's setting at every page. The
+PIN given, what was muted here is heard again and each tab set as its site is.
 ---
  chrome/app/settings_strings.grdp              |   2 +-
  chrome/browser/BUILD.gn                       |   1 +
+ .../sound_content_setting_observer.cc         |  12 +
+ .../sound_content_setting_observer.h          |   4 +-
  chrome/browser/profiles/profile_manager.cc    |  21 +-
  .../settings/people_page/people_page.html.ts  |  79 +---
  .../settings/people_page/people_page.ts       |   4 +
  .../browser/spatiand/profile_lock_dialog.cc   | 408 ++++++++++++++++--
  chrome/browser/spatiand/profile_lock_dialog.h |  18 +-
- chrome/browser/spatiand/profiles_sync.cc      | 240 ++++++++++-
- chrome/browser/spatiand/profiles_sync.h       |  34 ++
+ chrome/browser/spatiand/profiles_sync.cc      | 281 +++++++++++-
+ chrome/browser/spatiand/profiles_sync.h       |  40 ++
  .../ui/views/profiles/profile_menu_view.cc    |  30 ++
- 10 files changed, 729 insertions(+), 108 deletions(-)
+ 12 files changed, 791 insertions(+), 109 deletions(-)
 
 diff --git a/chrome/app/settings_strings.grdp b/chrome/app/settings_strings.grdp
 index 8fb3d6b35f..74726a53a1 100644
@@ -42,6 +47,52 @@ index 516200210e..ac9b207c93 100644
      "//components/spellcheck:buildflags",
      "//components/spellcheck/browser",
      "//components/spellcheck/common",
+diff --git a/chrome/browser/content_settings/sound_content_setting_observer.cc b/chrome/browser/content_settings/sound_content_setting_observer.cc
+index 5d0f0f28ec..33fd001f71 100644
+--- a/chrome/browser/content_settings/sound_content_setting_observer.cc
++++ b/chrome/browser/content_settings/sound_content_setting_observer.cc
+@@ -25,6 +25,10 @@
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/mojom/autoplay/autoplay.mojom.h"
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "chrome/browser/spatiand/profiles_sync.h"
++#endif
++
+ using content_settings::SettingSource;
+ 
+ DEFINE_USER_DATA(SoundContentSettingObserver);
+@@ -124,6 +128,14 @@ void SoundContentSettingObserver::OnContentSettingChanged(
+ void SoundContentSettingObserver::MuteOrUnmuteIfNecessary() {
+   bool mute = GetCurrentContentSetting() == CONTENT_SETTING_BLOCK;
+ 
++#if BUILDFLAG(IS_LINUX)
++  // Spatiand: a page behind its profile's PIN window is not heard until the PIN is given.
++  if (auto* profiles = spatiand::ProfilesSync::Get();
++      !mute && profiles && profiles->KeepHushed(web_contents())) {
++    return;
++  }
++#endif
++
+   // We don't want to overwrite TabMutedReason with no change.
+   if (mute == web_contents()->IsAudioMuted())
+     return;
+diff --git a/chrome/browser/content_settings/sound_content_setting_observer.h b/chrome/browser/content_settings/sound_content_setting_observer.h
+index 2400325a4d..d12972dbbc 100644
+--- a/chrome/browser/content_settings/sound_content_setting_observer.h
++++ b/chrome/browser/content_settings/sound_content_setting_observer.h
+@@ -60,8 +60,10 @@ class SoundContentSettingObserver : public content::WebContentsObserver,
+ 
+   bool HasLoggedSiteMutedUkmForTesting() { return logged_site_muted_ukm_; }
+ 
+- private:
++  // Public for Spatiand: asked too as a locked profile opens.
+   void MuteOrUnmuteIfNecessary();
++
++ private:
+   ContentSetting GetCurrentContentSetting();
+ 
+   // Records SiteMuted UKM event if site is muted and sound is playing.
 diff --git a/chrome/browser/profiles/profile_manager.cc b/chrome/browser/profiles/profile_manager.cc
 index 4f9f7ea5b0..a5cc6a14ec 100644
 --- a/chrome/browser/profiles/profile_manager.cc
@@ -761,7 +812,7 @@ index 2350d3f843..3c8938fd50 100644
  
  #endif  // CHROME_BROWSER_SPATIAND_PROFILE_LOCK_DIALOG_H_
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index b90c819ccb..3505657b9e 100644
+index b90c819ccb..bde1d85cdd 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
 @@ -7,6 +7,7 @@
@@ -772,15 +823,16 @@ index b90c819ccb..3505657b9e 100644
  #include "base/files/file_enumerator.h"
  #include "base/files/file_util.h"
  #include "base/functional/bind.h"
-@@ -18,6 +19,7 @@
+@@ -18,6 +19,8 @@
  #include "base/task/thread_pool.h"
  #include "base/threading/thread_restrictions.h"
  #include "chrome/browser/browser_process.h"
++#include "chrome/browser/content_settings/sound_content_setting_observer.h"
 +#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
  #include "chrome/browser/profiles/delete_profile_helper.h"
  #include "chrome/browser/profiles/profile.h"
  #include "chrome/browser/profiles/profile_attributes_entry.h"
-@@ -25,6 +27,9 @@
+@@ -25,6 +28,9 @@
  #include "chrome/browser/profiles/profile_manager.h"
  #include "chrome/browser/profiles/profile_metrics.h"
  #include "chrome/browser/spatiand/profile_lock_dialog.h"
@@ -790,7 +842,7 @@ index b90c819ccb..3505657b9e 100644
  #include "chrome/browser/spatiand/shared_folder.h"
  #include "chrome/browser/themes/theme_service.h"
  #include "chrome/browser/themes/theme_service_factory.h"
-@@ -32,6 +37,7 @@
+@@ -32,6 +38,7 @@
  #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
  #include "chrome/browser/ui/profiles/profile_colors_util.h"
@@ -798,7 +850,7 @@ index b90c819ccb..3505657b9e 100644
  #include "chrome/common/pref_names.h"
  #include "components/prefs/pref_service.h"
  #include "crypto/hash.h"
-@@ -160,6 +166,28 @@ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
+@@ -160,6 +167,28 @@ void UpdateRecordFile(const std::string& id, const ProfileRecord& record) {
    WriteJson(RecordFile(id), base::Value(std::move(dict)));
  }
  
@@ -827,7 +879,7 @@ index b90c819ccb..3505657b9e 100644
  void WriteFirstRecord(const std::string& name, SkColor colour) {
    base::DictValue dict;
    dict.Set("name", name);
-@@ -213,8 +241,9 @@ ProfilesSync::ProfilesSync()
+@@ -213,8 +242,9 @@ ProfilesSync::ProfilesSync()
      known_ = ReadStringSet(KnownFile());
      OnRead(ReadRecords());
    }
@@ -838,7 +890,7 @@ index b90c819ccb..3505657b9e 100644
    browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
    // Opens the last profile used, as SpatiMesh does, rather than asking whose each time; the
    // picker's own checkbox still turns that on.
-@@ -225,6 +254,77 @@ ProfilesSync::ProfilesSync()
+@@ -225,6 +255,77 @@ ProfilesSync::ProfilesSync()
  
  ProfilesSync::~ProfilesSync() = default;
  
@@ -916,7 +968,7 @@ index b90c819ccb..3505657b9e 100644
  void ProfilesSync::Poll() {
    if (reading_) {
      return;
-@@ -517,6 +617,16 @@ void ProfilesSync::OnProfileNameChanged(const base::FilePath& profile_path,
+@@ -517,6 +618,16 @@ void ProfilesSync::OnProfileNameChanged(const base::FilePath& profile_path,
    }
  }
  
@@ -933,7 +985,7 @@ index b90c819ccb..3505657b9e 100644
  void ProfilesSync::OnProfileAdded(Profile* profile) {
    // A profile's colour is its theme once it is open.
    if (!profile->IsRegularProfile()) {
-@@ -535,29 +645,151 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
+@@ -535,29 +646,191 @@ bool ProfilesSync::DeferShow(Profile* profile, base::OnceClosure show) {
    if (it == records_.end() || it->second.lock_hash.empty() || unlocked_.contains(id)) {
      return false;
    }
@@ -941,6 +993,14 @@ index b90c819ccb..3505657b9e 100644
 -  waiting.push_back(std::move(show));
 -  if (waiting.size() == 1) {
 +  waiting_[id].push_back(std::move(show));
++  // Its pages run on meanwhile: out of hearing too, as LockAll has them.
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [this, &id](BrowserWindowInterface* browser) {
++        if (KnownIdOf(browser->GetProfile()->GetOriginalProfile()->GetPath()) == id) {
++          Hush(id, browser);
++        }
++        return true;
++      });
 +  if (!asking_.contains(id)) {
      AskToUnlock(id, base::UTF8ToUTF16(it->second.name), it->second);
    }
@@ -956,6 +1016,31 @@ index b90c819ccb..3505657b9e 100644
 +  const std::string id = KnownIdOf(profile->GetOriginalProfile()->GetPath());
 +  const auto it = records_.find(id);
 +  return it != records_.end() && !it->second.lock_hash.empty() && !unlocked_.contains(id);
++}
++
++bool ProfilesSync::KeepHushed(content::WebContents* contents) {
++  const std::string id = KnownIdOf(Profile::FromBrowserContext(contents->GetBrowserContext())
++                                       ->GetOriginalProfile()
++                                       ->GetPath());
++  if (!asking_.contains(id)) {
++    return false;
++  }
++  Hush(id, contents);
++  return true;
++}
++
++void ProfilesSync::Hush(const std::string& id, BrowserWindowInterface* browser) {
++  TabStripModel* tabs = browser->GetTabStripModel();
++  for (int i = 0; tabs && i < tabs->count(); ++i) {
++    Hush(id, tabs->GetWebContentsAt(i));
++  }
++}
++
++void ProfilesSync::Hush(const std::string& id, content::WebContents* contents) {
++  if (!contents->IsAudioMuted()) {
++    contents->SetAudioMuted(true);
++    hushed_[id].push_back(contents->GetWeakPtr());
++  }
 +}
 +
 +bool ProfilesSync::AnyLock() const {
@@ -1015,14 +1100,7 @@ index b90c819ccb..3505657b9e 100644
 +  }
 +  for (BrowserWindowInterface* browser : windows) {
 +    const std::string id = KnownIdOf(browser->GetProfile()->GetOriginalProfile()->GetPath());
-+    TabStripModel* tabs = browser->GetTabStripModel();
-+    for (int i = 0; tabs && i < tabs->count(); ++i) {
-+      content::WebContents* contents = tabs->GetWebContentsAt(i);
-+      if (!contents->IsAudioMuted()) {
-+        contents->SetAudioMuted(true);
-+        hushed_[id].push_back(contents->GetWeakPtr());
-+      }
-+    }
++    Hush(id, browser);
 +    browser->GetWindow()->Hide();
 +  }
 +  // A video of one of them in a window of its own (picture in picture) goes too.
@@ -1085,11 +1163,25 @@ index b90c819ccb..3505657b9e 100644
 +        contents->SetAudioMuted(false);
 +      }
 +    }
++    // And each as its site is set to be: one may have come to a muted site, or left it, meanwhile.
++    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++        [this, &id](BrowserWindowInterface* browser) {
++          TabStripModel* tabs = browser->GetTabStripModel();
++          if (!tabs || KnownIdOf(browser->GetProfile()->GetOriginalProfile()->GetPath()) != id) {
++            return true;
++          }
++          for (int i = 0; i < tabs->count(); ++i) {
++            if (auto* sound = SoundContentSettingObserver::From(tabs->GetTabAtIndex(i))) {
++              sound->MuteOrUnmuteIfNecessary();
++            }
++          }
++          return true;
++        });
      return;
    }
    // Not opened: its waiting windows go, never having been seen.
 diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
-index 464c9166ca..4b3fb11383 100644
+index 464c9166ca..93494558c2 100644
 --- a/chrome/browser/spatiand/profiles_sync.h
 +++ b/chrome/browser/spatiand/profiles_sync.h
 @@ -17,6 +17,7 @@
@@ -1111,7 +1203,7 @@ index 464c9166ca..4b3fb11383 100644
  namespace spatiand {
  
  // A profile as `apps/spatimesh/profiles/<id>/profile.json` has it.
-@@ -75,12 +80,27 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -75,12 +80,30 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    // opens it for the next, until the last of them closes.
    bool DeferShow(Profile* profile, base::OnceClosure show);
  
@@ -1120,6 +1212,9 @@ index 464c9166ca..4b3fb11383 100644
 +  bool AnyLock() const;
 +  // Whether this profile has a lock that has not been opened: its windows are out of sight.
 +  bool LockedNow(Profile* profile) const;
++  // While a profile's PIN or password is asked, none of its tabs is heard: true where that is so
++  // for this one, now muted. Chromium asks as a page is arrived at, which would unmute it.
++  bool KeepHushed(content::WebContents* contents);
 +  // What this profile's windows ask for, in a window of its own, for every machine.
 +  void EditLock(const base::FilePath& profile_path);
 +  // Every profile with a PIN or password locked: its windows out of sight and out of hearing until
@@ -1139,7 +1234,7 @@ index 464c9166ca..4b3fb11383 100644
    void Apply(const std::string& id, const ProfileRecord& record, bool changed);
    void Remove(const std::string& id);
    void ApplyOrder(const std::map<std::string, ProfileRecord>& records);
-@@ -93,6 +113,11 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -93,6 +116,14 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
  
    void AskToUnlock(const std::string& id, const std::u16string& name, const ProfileRecord& record);
    void Unlocked(const std::string& id, bool opened);
@@ -1148,10 +1243,13 @@ index 464c9166ca..4b3fb11383 100644
 +                   const std::string& salt,
 +                   const std::string& hash);
 +  void LockAll();
++  // A window's tabs muted until Unlocked, but for those muted already.
++  void Hush(const std::string& id, BrowserWindowInterface* browser);
++  void Hush(const std::string& id, content::WebContents* contents);
  
    // ProfileAttributesStorage::Observer:
    void OnProfileAdded(const base::FilePath& profile_path) override;
-@@ -103,6 +128,10 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -103,6 +134,10 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
  
    // ProfileManagerObserver:
    void OnProfileAdded(Profile* profile) override;
@@ -1162,13 +1260,13 @@ index 464c9166ca..4b3fb11383 100644
  
    // BrowserCollectionObserver:
    void OnBrowserClosed(BrowserWindowInterface* browser) override;
-@@ -122,10 +151,15 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+@@ -122,10 +157,15 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
    std::set<std::string> removing_;
  
    std::set<std::string> unlocked_;
 +  // Being asked for their PIN or password now.
 +  std::set<std::string> asking_;
-+  // Tabs hushed by LockNow, to be heard again when their profile opens.
++  // Tabs hushed while their profile is locked, to be heard again when it opens.
 +  std::map<std::string, std::vector<base::WeakPtr<content::WebContents>>> hushed_;
    std::map<std::string, std::vector<base::OnceClosure>> waiting_;
  

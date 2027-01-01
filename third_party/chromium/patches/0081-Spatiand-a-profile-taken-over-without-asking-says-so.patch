@@ -1332,10 +1332,10 @@ index acf3fe146c..6a8ce8c59e 100644
  
  #endif  // CHROME_BROWSER_SPATIAND_PROFILE_LOCK_DIALOG_H_
 diff --git a/chrome/browser/spatiand/profiles_sync.cc b/chrome/browser/spatiand/profiles_sync.cc
-index 4920b1c994..438260d395 100644
+index 55b9e10b6b..f0837f4220 100644
 --- a/chrome/browser/spatiand/profiles_sync.cc
 +++ b/chrome/browser/spatiand/profiles_sync.cc
-@@ -964,6 +964,11 @@ bool ProfilesSync::AnyLock() const {
+@@ -998,6 +998,11 @@ bool ProfilesSync::AnyLock() const {
                               [](const auto& record) { return !record.second.lock_hash.empty(); });
  }
  
@@ -1348,13 +1348,13 @@ index 4920b1c994..438260d395 100644
    const std::string id = IdOf(profile_path);
    const auto it = records_.find(id);
 diff --git a/chrome/browser/spatiand/profiles_sync.h b/chrome/browser/spatiand/profiles_sync.h
-index 1f1bebba74..7de4841604 100644
+index 08b9bef28c..5be1e3f16b 100644
 --- a/chrome/browser/spatiand/profiles_sync.h
 +++ b/chrome/browser/spatiand/profiles_sync.h
-@@ -85,6 +85,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
-   bool AnyLock() const;
-   // Whether this profile has a lock that has not been opened: its windows are out of sight.
-   bool LockedNow(Profile* profile) const;
+@@ -88,6 +88,9 @@ class ProfilesSync : public ProfileAttributesStorage::Observer,
+   // While a profile's PIN or password is asked, none of its tabs is heard: true where that is so
+   // for this one, now muted. Chromium asks as a page is arrived at, which would unmute it.
+   bool KeepHushed(content::WebContents* contents);
 +  // What the profile menu says when no other machine has been heard from for a while
 +  // (ProfileHold::QuietNote), or nothing.
 +  std::u16string QuietNote() const;
