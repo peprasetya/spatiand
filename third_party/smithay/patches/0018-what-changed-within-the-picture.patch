@@ -1,0 +1,13 @@
+--- a/src/backend/renderer/utils/wayland.rs
++++ b/src/backend/renderer/utils/wayland.rs
+@@ -502,6 +502,10 @@ where
+ 
+         let last_commit = data.renderer_seen.get(&context_id);
+         let buffer_damage = data.damage_since(last_commit.copied());
++        // spatiand: what changed in earlier buffers, which may have been larger, as far as it is in this one: the GPU refuses
++        // an area that goes past the edge, all of it, and the texture kept what it had there.
++        let whole = Rectangle::from_size(data.buffer_dimensions.unwrap_or_default());
++        let buffer_damage: Vec<_> = buffer_damage.iter().filter_map(|area| area.intersection(whole)).collect();
+         if let Entry::Vacant(e) = data.textures.entry(context_id.clone()) {
+             if let Some(buffer) = data.buffer.as_ref() {
+                 // There is no point in importing a single pixel buffer

@@ -1,0 +1,23 @@
+--- a/src/desktop/wayland/popup/manager.rs
++++ b/src/desktop/wayland/popup/manager.rs
+@@ -286,10 +286,12 @@ struct PopupNode {
+ 
+ impl PopupTree {
+     fn iter_popups(&self) -> impl Iterator<Item = (PopupKind, Point<i32, Logical>)> {
++        // spatiand: the later one first, as it is over the earlier: each after all that hangs from it, so front to back.
+         self.0
+             .lock()
+             .unwrap()
+             .iter()
++            .rev()
+             .filter(|node| node.surface.alive())
+             .flat_map(|n| n.iter_popups_relative_to((0, 0)).map(|(p, l)| (p.clone(), l)))
+             .collect::<Vec<_>>()
+@@ -351,6 +353,7 @@ impl PopupNode {
+         let relative_to = loc.into() + self.surface.location();
+         self.children
+             .iter()
++            .rev()
+             .filter(|node| node.surface.alive())
+             .flat_map(move |x| {
+                 Box::new(x.iter_popups_relative_to(relative_to))

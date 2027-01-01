@@ -111,7 +111,7 @@ pub fn focus(host: &mut Host, window: Option<WindowId>) {
 
 /// The surface at a point of a window, and where that surface's corner is: an X11 menu on it
 /// first, then the window's own surfaces and Wayland popups.
-fn under(
+pub(crate) fn under(
     host: &Host,
     window: WindowId,
     target: &smithay::desktop::Window,
@@ -657,6 +657,11 @@ pub(crate) mod played {
         /// A menu of the window's, asked for to the right of and below this place, which may be moved and made smaller as is
         /// needed: where it was told to be, with a picture in it that is so large. It is there for as long as it is kept.
         pub fn menu(&mut self, client: &mut Client, shown: &Shown, at: (i32, i32), size: (i32, i32)) -> ((i32, i32, i32, i32), Menu) {
+            self.menu_of(client, &shown.xdg, at, size, 0)
+        }
+
+        /// The same of what may be a menu itself, and all of it this colour.
+        pub fn menu_of(&mut self, client: &mut Client, parent: &xdg_surface::XdgSurface, at: (i32, i32), size: (i32, i32), colour: u32) -> ((i32, i32, i32, i32), Menu) {
             let qh = client.queue.handle();
             let compositor: wl_compositor::WlCompositor = client.bind("wl_compositor", 4);
             let wm: xdg_wm_base::XdgWmBase = client.bind("xdg_wm_base", 3);
@@ -668,11 +673,11 @@ pub(crate) mod played {
             positioner.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::all());
             let surface = compositor.create_surface(&qh, ());
             let xdg = wm.get_xdg_surface(&surface, &qh, ());
-            let menu = Menu { popup: xdg.get_popup(Some(&shown.xdg), &positioner, &qh, ()), xdg, surface };
+            let menu = Menu { popup: xdg.get_popup(Some(parent), &positioner, &qh, ()), xdg, surface };
             menu.surface.commit();
             self.turn(client);
             let told = client.seen.placed.pop().expect("told where to be");
-            self.drawn_in(client, &menu.surface, told.2, told.3);
+            self.painted(client, &menu.surface, (told.2, told.3), None, |_, _| colour);
             (told, menu)
         }
 
@@ -699,14 +704,23 @@ pub(crate) mod played {
         }
 
         fn drawn_in(&mut self, client: &mut Client, surface: &wl_surface::WlSurface, width: i32, height: i32) {
+            self.painted(client, surface, (width, height), None, |_, _| 0);
+        }
+
+        /// A picture of this size in it, `0xRRGGBB` each of its pixels, and which part of it is said to be another than before.
+        pub fn painted(&mut self, client: &mut Client, surface: &wl_surface::WlSurface, (width, height): (i32, i32), changed: Option<[i32; 4]>, colour: impl Fn(i32, i32) -> u32) {
             let qh = client.queue.handle();
             let shm: wl_shm::WlShm = client.bind("wl_shm", 1);
             // SAFETY: a new descriptor, owned from here.
-            let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"played".as_ptr(), libc::MFD_CLOEXEC)) });
-            file.set_len((width * height * 4) as u64).expect("the picture's memory");
+            let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(libc::memfd_create(c"played".as_ptr(), libc::MFD_CLOEXEC)) });
+            let pixels: Vec<u8> = (0..width * height).flat_map(|i| colour(i % width, i / width).to_le_bytes()).collect();
+            std::io::Write::write_all(&mut file, &pixels).expect("the picture's memory");
             let pool = shm.create_pool(file.as_fd(), width * height * 4, &qh, ());
             let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Xrgb8888, &qh, ());
             surface.attach(Some(&buffer), 0, 0);
+            if let Some([x, y, across, down]) = changed {
+                surface.damage_buffer(x, y, across, down);
+            }
             surface.commit();
             self.turn(client);
         }
@@ -714,13 +728,13 @@ pub(crate) mod played {
 
     pub struct Shown {
         pub surface: wl_surface::WlSurface,
-        xdg: xdg_surface::XdgSurface,
+        pub xdg: xdg_surface::XdgSurface,
         pub toplevel: xdg_toplevel::XdgToplevel,
     }
 
     pub struct Menu {
         popup: xdg_popup::XdgPopup,
-        xdg: xdg_surface::XdgSurface,
+        pub xdg: xdg_surface::XdgSurface,
         surface: wl_surface::WlSurface,
     }
 
