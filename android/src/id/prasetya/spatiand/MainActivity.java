@@ -124,6 +124,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         File movies = getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES);
         if (movies != null) Native.recordingsDir(movies.getPath());
         Native.deviceName(deviceName());
+        // What was said of a room that stopped is over with the next one.
+        getSystemService(android.app.NotificationManager.class).cancel(AdbStarter.ROOM_NOTIFICATION);
         Native.begin();
         Battery.watch(this);
         Volume.watch(this);
@@ -275,6 +277,19 @@ public class MainActivity extends Activity implements SensorEventListener {
                 android.os.Process.killProcess(android.os.Process.myPid());
             }, "leaving").start();
         }, 600);
+    }
+
+    /**
+     * The room has ended by itself: the graphics driver would show nothing any more, or a fault.
+     * Said where it stays to be read -- a notification that opens Spatiand again -- or, where the
+     * buddy lets Spatiand send none, on the phone's screen for a moment; and the app closes as on
+     * leaving, rather than stand there with no room in it and black glasses.
+     */
+    void roomStopped() {
+        if (leaving) return;
+        Log.e(TAG, "the room has stopped; closing Spatiand");
+        AdbStarter.roomStopped(this);
+        leave();
     }
 
     // ------------------------------------------------------------------ recordings

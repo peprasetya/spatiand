@@ -89,6 +89,24 @@ fn pad_state(report: &spatiand_input::virtual_pad::Report) -> spatiand_stream::P
     }
 }
 
+/// **How often in a row the glasses' window is begun anew when the graphics driver will not have a
+/// picture on it**, each time [`ANEW_AFTER`] later: five seconds. An error that passes costs the
+/// frames until then; one that stays -- the driver has lost the whole context -- is the room's end,
+/// and the app says so, where it ended at the first and the glasses stayed black with nobody told.
+/// Tries are counted, not the time: glasses that go end their window before the app has said so, and
+/// Android may stop the whole process in between for as long as it likes.
+const ANEW_TRIES: u32 = 50;
+const ANEW_AFTER: Duration = Duration::from_millis(100);
+
+/// A window of the glasses the driver would not have a picture on.
+struct Refused {
+    /// Which, as its slot counts them.
+    window: u64,
+    /// How often since the last picture it took, and when last.
+    tries: u32,
+    last: Instant,
+}
+
 /// An `EGLSurface` on one of the app's windows, and which of its windows it is.
 struct Output {
     surface: EGLSurface,
@@ -356,6 +374,10 @@ pub fn run(
 
     let mut glasses: Option<Output> = None;
     let mut phone: Option<Output> = None;
+    // The glasses' window while the driver will not have a picture on it, and what it said once that
+    // has been too often (`ANEW_TRIES`).
+    let mut refused: Option<Refused> = None;
+    let mut given_up: Option<String> = None;
     // Whether the last pass had no glasses to draw into; and the assistant's setting, watched from
     // the first such pass on (`SettingWatch`).
     let mut away = false;
@@ -429,6 +451,17 @@ pub fn run(
         }
 
         glasses = output_for(&shared.glasses, &egl_display, renderer.egl_context(), glasses.take());
+        // Another window, or none: what the one before it did is no matter. A try that did not even
+        // give a surface is counted here; one that gave no picture, where the frame is drawn.
+        refused = refused.filter(|r| r.window == shared.glasses.generation.load(std::sync::atomic::Ordering::SeqCst));
+        if let Some(r) = refused.as_mut().filter(|r| glasses.is_none() && r.last.elapsed() >= ANEW_AFTER) {
+            r.tries += 1;
+            r.last = Instant::now();
+            if r.tries > ANEW_TRIES {
+                given_up = Some("no surface could be made on it".into());
+                break;
+            }
+        }
         phone = output_for(&shared.phone, &egl_display, renderer.egl_context(), phone.take());
         // The stand-in for the glasses (tools/beam-stand-in): a display with no glasses behind
         // it, for testing the room on the phone alone. A headset that is not there stands in
@@ -558,7 +591,9 @@ pub fn run(
             // (`super::desk_due`), the assistant's start given its time, and what is owed to it --
             // a close, a window opening, typing waiting for its field, a look at the view -- at each
             // one's own deadline (`assist::due_with_no_room`), where it came round every 50 ms.
-            let due = [super::desk_due(), crate::assist::due_with_no_room(), crate::audio::window_sounds_due(&awaiting_app_id)]
+            // And the glasses' window that is there and could not be begun anew: tried again.
+            let anew = refused.as_ref().map(|_| ANEW_AFTER);
+            let due = [super::desk_due(), crate::assist::due_with_no_room(), crate::audio::window_sounds_due(&awaiting_app_id), anew]
                 .into_iter()
                 .flatten()
                 .min();
@@ -2547,7 +2582,7 @@ pub fn run(
 
             // --- draw, straight into the glasses' window ---
             let Some(output) = glasses.as_mut() else { break };
-            {
+            let drawn: Result<(), String> = 'frame: {
                 let scene = &scene;
                 let shell = &shell;
                 let windows = &windows;
@@ -2585,9 +2620,15 @@ pub fn run(
                 let want_view = crate::assist::view_wanted() && crate::assist::view_allowed(&runtime.state, Some(shell), windows, Some(&crate::assist::Sight { orientation, stereo }));
                 let eye_w = if on_glasses { w / 2 } else { w };
                 let mut view: Option<Vec<u8>> = None;
-                let mut target = renderer.bind(&mut output.surface)?;
-                let mut frame = renderer.render(&mut target, (w, h).into(), Transform::Normal)?;
-                frame.with_context(|gl| unsafe {
+                let mut target = match renderer.bind(&mut output.surface) {
+                    Ok(target) => target,
+                    Err(e) => break 'frame Err(e.to_string()),
+                };
+                let mut frame = match renderer.render(&mut target, (w, h).into(), Transform::Normal) {
+                    Ok(frame) => frame,
+                    Err(e) => break 'frame Err(e.to_string()),
+                };
+                let painted = frame.with_context(|gl| unsafe {
                     gl.BindFramebuffer(ffi::FRAMEBUFFER, 0);
                     gl.Disable(ffi::SCISSOR_TEST);
                     gl.ClearColor(0.02, 0.02, 0.05, 1.0);
@@ -2700,12 +2741,17 @@ pub fn run(
                         gl.ReadPixels(0, 0, eye_w, h, ffi::RGBA, ffi::UNSIGNED_BYTE, pixels.as_mut_ptr() as *mut _);
                         view = Some(pixels);
                     }
-                })?;
+                });
+                if let Err(e) = painted {
+                    break 'frame Err(e.to_string());
+                }
                 if let Some(pixels) = view {
                     crate::assist::view_read(pixels, eye_w as u32, h as u32, true);
                 }
                 // The swap below flushes; nothing here waits on the GPU.
-                let _ = frame.finish()?;
+                if let Err(e) = frame.finish() {
+                    break 'frame Err(e.to_string());
+                }
                 if let Some(pixels) = shot {
                     save_screenshot(pixels, w as u32, h as u32, !no_pointer);
                     // Heard as the picture is taken, and not in a recording; a rig's is silent.
@@ -2713,12 +2759,26 @@ pub fn run(
                         crate::shot::shutter(recording);
                     }
                 }
-            }
+                Ok(())
+            };
             // The swap waits for the display's next refresh: this is the frame clock.
-            if let Err(e) = output.surface.swap_buffers(None) {
-                log::warn!("the glasses' window would not present ({e:?}); rebuilding");
+            let presented = drawn.and_then(|()| output.surface.swap_buffers(None).map_err(|e| format!("{e:?}")));
+            // **Whatever the driver would not do of it, the window is begun anew** (`ANEW_TRIES`), as
+            // only a swap refused was: an error a step earlier ended the room.
+            if let Err(e) = presented {
+                let tries = refused.as_ref().map_or(0, |r| r.tries) + 1;
+                if tries == 1 {
+                    log::warn!("the glasses' window would not take a picture ({e}); beginning it anew");
+                }
+                refused = Some(Refused { window: generation, tries, last: Instant::now() });
+                if tries > ANEW_TRIES {
+                    given_up = Some(e);
+                }
                 glasses = None;
                 break;
+            }
+            if let Some(r) = refused.take() {
+                log::info!("the glasses' window takes pictures again, begun anew {} times", r.tries);
             }
             // The recording's frame, after the glasses have theirs.
             if let Some(r) = recorder.as_mut() {
@@ -2816,12 +2876,22 @@ pub fn run(
             r.stop(&mut renderer);
             let _ = renderer.with_context(|gl| unsafe { canvas.destroy(gl) });
         }
+        if given_up.is_some() {
+            break;
+        }
+        // Not at once again: what ails the driver may be over in a moment.
+        if refused.is_some() {
+            std::thread::sleep(ANEW_AFTER);
+        }
     }
 
     if let Some(x) = hmd.as_mut() {
         let _ = x.set_display_mode(DisplayMode::Mono);
     }
-    Ok(())
+    match given_up {
+        Some(e) => Err(format!("the glasses' window was begun anew {ANEW_TRIES} times and took no picture: {e}").into()),
+        None => Ok(()),
+    }
 }
 
 /// **The assistant's turn with no room on show** (`assist::serve_with_no_room`), on the pass the

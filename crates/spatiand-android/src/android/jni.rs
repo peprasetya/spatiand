@@ -115,6 +115,10 @@ pub extern "system" fn Java_id_prasetya_spatiand_Native_begin(_env: *mut JNIEnv,
         // No game's stop comes any more: the pads' motors run until told.
         super::pads::set_rumble(0, 0);
         shared.running.store(false, Ordering::SeqCst);
+        // **Ended by itself, always**: "Leave Spatiand" ends the whole process. The app stayed up
+        // with no room in it, before glasses that were black; now it says so and closes, and is
+        // opened anew, as the Mac's says "choose Restart Spatiand" and the Deck's starts again.
+        super::room_stopped();
     });
     if let Err(e) = started {
         log::error!("could not start the session: {e}");

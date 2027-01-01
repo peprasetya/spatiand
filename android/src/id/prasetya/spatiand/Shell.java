@@ -355,6 +355,12 @@ final class Shell {
         if (main != null) main.runOnUiThread(main::leave);
     }
 
+    /** The room's session has ended by itself (jni.rs): MainActivity.roomStopped. */
+    static void roomStopped() {
+        MainActivity main = MainActivity.running;
+        if (main != null) main.runOnUiThread(main::roomStopped);
+    }
+
     /** The room's settings want the sound devices' list: the app says it again. */
     static void audioDevicesWanted() {
         MainActivity main = MainActivity.running;

@@ -247,6 +247,15 @@ pub fn return_to_desktop() {
     });
 }
 
+/// The room's session has ended by itself: the app says so on the phone and closes
+/// (`Shell.roomStopped`), for the next start to be a new session in a new process.
+pub fn room_stopped() {
+    jni::with_shell(|env, class| unsafe {
+        let Some(method) = jni::shell_method(env, class, c"roomStopped", c"()V") else { return };
+        ((**env).v1_1.CallStaticVoidMethodA)(env, class, method, std::ptr::null());
+    });
+}
+
 /// Whether there is a screen of the device's own to show a window on: the phone's touch area,
 /// which is the second window.
 pub fn screen_there(second_window: bool) -> bool {

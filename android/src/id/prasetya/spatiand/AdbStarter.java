@@ -52,6 +52,9 @@ final class AdbStarter {
     static final String TAG = "spatiand";
     static final String CHANNEL = "shell-helper";
     static final int NOTIFICATION = 70;
+    /** What is said of the room itself, apart from the helper's notification and its channel. */
+    static final String ROOM_CHANNEL = "room";
+    static final int ROOM_NOTIFICATION = 71;
     static final String ACTION_CODE = "id.prasetya.spatiand.PAIRING_CODE";
     static final String ACTION_AUTO = "id.prasetya.spatiand.HELPER_AUTO";
     static final String KEY_CODE = "code";
@@ -283,6 +286,22 @@ final class AdbStarter {
                 .addAction(enter)
                 .setOngoing(true)
                 .build());
+    }
+
+    /** The room has stopped by itself (MainActivity.roomStopped); pressed, it is opened again. */
+    static void roomStopped(Context c) {
+        String title = "Spatiand has stopped", text = "Open it again to start a new room.";
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (!nm.areNotificationsEnabled()) {
+            android.widget.Toast.makeText(c.getApplicationContext(), title + ". " + text, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        nm.createNotificationChannel(new NotificationChannel(ROOM_CHANNEL, "The room",
+                NotificationManager.IMPORTANCE_HIGH));
+        PendingIntent open = PendingIntent.getActivity(c, 0,
+                new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE);
+        nm.notify(ROOM_NOTIFICATION, note(c, title, text).setChannelId(ROOM_CHANNEL)
+                .setContentIntent(open).setAutoCancel(true).build());
     }
 
     static void tell(Context c, String title, String text, Notification.Action action) {
