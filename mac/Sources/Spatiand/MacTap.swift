@@ -220,8 +220,10 @@ final class MacTap {
 
     /// Whether more of the application's processes are playing now than when the tap was made: a browser opening a
     /// tab's helper. The tap is then made again, with them in it. **And when the Mac's output is another device**:
-    /// the tap is read through the one there was, and with that one gone (headphones unplugged) nothing came.
+    /// the tap is read through the one there was, and with that one gone (headphones unplugged) nothing came. Nor is
+    /// one that could not be made again left at that, if there is anything to take.
     func needsRefresh() -> Bool {
+        if !running { return isEverything || !processObjects().isEmpty }
         if Self.defaultOutputUID() != through { return true }
         return excluding == nil ? !Set(processObjects()).isSubset(of: processes) : Set(processObjects()) != processes
     }

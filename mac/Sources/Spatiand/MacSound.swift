@@ -26,6 +26,8 @@ final class MacSound {
     /// Applications let go of for want of sound, and until when; and which have been told of.
     private var restUntil: [String: Date] = [:]
     private var told: Set<String> = []
+    /// Taps that could not be made again, and when each is tried next.
+    private var failed: [String: (next: Date, wait: TimeInterval)] = [:]
     /// The applications left out of the screen's sound when its tap was made.
     private var screenApart: [pid_t] = []
     /// Over `heard` and `carried`, which each tap writes from a queue of its own as its sound comes.
@@ -54,7 +56,7 @@ final class MacSound {
         let apart = wanted.values.sorted()
         if screen {
             if let existing = taps[MacScreens.bundle] as? MacTap {
-                if apart != screenApart { existing.stop(); taps[MacScreens.bundle] = nil } else if existing.needsRefresh() { existing.start() }
+                if apart != screenApart { existing.stop(); taps[MacScreens.bundle] = nil } else if existing.needsRefresh() { remake(existing) }
             }
             if taps[MacScreens.bundle] == nil {
                 let tap = MacTap(everythingBut: apart)
@@ -69,10 +71,11 @@ final class MacSound {
             if let until = restUntil[bundle], until > Date() { lookBy(until); continue }
             if let existing = taps[bundle] as? MacTap {
                 // More of its processes are playing than when the tap was made: made again with them in it.
-                if existing.needsRefresh() { existing.start() }
+                if existing.needsRefresh() { remake(existing) }
                 // One muted or turned down in the room has been heard through its tap, so there is no permission to
-                // doubt; let go of in a quiet moment, it would be on the speakers with its next sound.
-                if sp_app_sound_kept(bundle) { playingSince[bundle] = nil } else { check(bundle, existing) }
+                // doubt; let go of in a quiet moment, it would be on the speakers with its next sound. Nor is there
+                // any of one that could not be made again: that nothing comes through it is no wonder.
+                if sp_app_sound_kept(bundle) || !existing.running { playingSince[bundle] = nil } else { check(bundle, existing) }
                 continue
             }
             let tap = MacTap(bundle: bundle, pid: pid)
@@ -90,6 +93,20 @@ final class MacSound {
     private var nextLook: Date?
     private func lookBy(_ when: Date) {
         if nextLook.map({ when < $0 }) ?? true { nextLook = when }
+    }
+
+    /// A tap made again. **Where that fails -- the output it is to be read through has only just come, say --
+    /// its application is on the speakers** until it is made, so it is tried again: after a second, then after
+    /// twice as long each time, a minute at most, and not sooner for the changes that trying itself makes.
+    @available(macOS 14.2, *)
+    private func remake(_ tap: MacTap) {
+        let now = Date(), before = failed[tap.bundle]
+        if let before, before.next > now { lookBy(before.next); return }
+        if tap.start() { failed[tap.bundle] = nil; return }
+        let wait = before.map { min(60, $0.wait * 2) } ?? 1
+        if before == nil { print("sound: \(tap.bundle) is on the speakers for now: \(tap.lastError)") }
+        failed[tap.bundle] = (now.addingTimeInterval(wait), wait)
+        lookBy(now.addingTimeInterval(wait))
     }
 
     @available(macOS 14.2, *)
@@ -163,6 +180,7 @@ final class MacSound {
         sp_app_sound_ended(bundle)
         lock.lock(); heard[bundle] = nil; lock.unlock()
         playingSince[bundle] = nil
+        failed[bundle] = nil
     }
 
     /// Every application's sound back on the Mac's own speakers.
