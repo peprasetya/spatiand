@@ -284,7 +284,8 @@ impl XwmHandler for Spatiand {
         self.clipboard.copied_here(mime_types, true, None);
     }
 
-    /// The X11 application that held the clipboard is gone, or gave it up. The Wayland windows
+    /// The X11 application that held the clipboard is gone, or gave it up. Of one that is gone the
+    /// text is kept, as of a Wayland one (`Board::keep_of_x11`). Otherwise the Wayland windows
     /// here were offered its copy in `new_selection` above, and stop being offered it: the
     /// default does nothing, which left them a paste that gave nothing.
     fn cleared_selection(
@@ -295,7 +296,10 @@ impl XwmHandler for Spatiand {
         if selection != smithay::wayland::selection::SelectionTarget::Clipboard {
             return;
         }
-        if self.clipboard.let_go_here(true, None) {
+        let gone = self.xwm.as_ref().is_some_and(|xwm| xwm.selection_went_with_its_owner(selection));
+        if let Some(kept) = gone.then(|| self.clipboard.keep_of_x11()).flatten() {
+            crate::clipboard::offer_kept(self, kept, true);
+        } else if self.clipboard.let_go_here(true, None) {
             smithay::wayland::selection::data_device::clear_data_device_selection(
                 &self.display_handle,
                 &self.seat,
@@ -466,8 +470,11 @@ impl XwmHandler for Spatiand {
         self.x11_popups.clear();
         self.x11_sizing.borrow_mut().clear();
         self.x11_pids.clear();
-        // What was copied in one of them cannot be pasted any more.
-        self.cleared_selection(xwm, smithay::wayland::selection::SelectionTarget::Clipboard);
+        // What was copied in one of them is kept if it is text, and cannot be pasted any more if not.
+        match self.clipboard.keep_of_x11() {
+            Some(kept) => crate::clipboard::offer_kept(self, kept, false),
+            None => self.cleared_selection(xwm, smithay::wayland::selection::SelectionTarget::Clipboard),
+        }
         // (The window manager stays until the next is there: what was being pasted asks for it still.)
         self.x_server_tried = Some(std::time::Instant::now());
         self.x_server = crate::x_server::after(self.x_server.take(), || run(self));
@@ -835,6 +842,153 @@ mod tests {
         ends(second);
         room.until("that has gone too", |state| state.space.elements().next().is_none() && state.x11_display.is_none());
         assert!(room.runtime.state.x_server.is_none());
+    }
+
+    /// A program that has copied something: it owns the clipboard, and hands over what it is asked for.
+    struct Copier {
+        x: RustConnection,
+        window: u32,
+        clipboard: u32,
+        forms: Vec<(u32, &'static str)>,
+    }
+
+    impl Copier {
+        fn new(number: u32, forms: &[(&'static str, &'static str)]) -> Copier {
+            let (x, _) = RustConnection::connect(Some(&format!(":{number}"))).expect("the X server");
+            let (window, root) = (x.generate_id().unwrap(), x.setup().roots[0].root);
+            x.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+            let atom = |name: &str| x.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
+            let (clipboard, forms) = (atom("CLIPBOARD"), forms.iter().map(|(form, what)| (atom(form), *what)).collect());
+            x.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME).unwrap();
+            x.flush().unwrap();
+            Copier { x, window, clipboard, forms }
+        }
+
+        fn answers(&self) {
+            use x11rb::protocol::xproto::{AtomEnum, PropMode, SelectionNotifyEvent};
+            use x11rb::wrapper::ConnectionExt as _;
+            while let Ok(Some(event)) = self.x.poll_for_event() {
+                let Event::SelectionRequest(asked) = event else { continue };
+                let given = self.forms.iter().find(|(form, _)| *form == asked.target);
+                match given {
+                    Some((form, what)) => self.x.change_property8(PropMode::REPLACE, asked.requestor, asked.property, *form, what.as_bytes()).unwrap(),
+                    None => {
+                        let forms: Vec<u32> = self.forms.iter().map(|(form, _)| *form).collect();
+                        self.x.change_property32(PropMode::REPLACE, asked.requestor, asked.property, AtomEnum::ATOM, &forms).unwrap()
+                    }
+                };
+                let told = SelectionNotifyEvent { response_type: 31, sequence: 0, time: asked.time, requestor: asked.requestor, selection: asked.selection, target: asked.target, property: asked.property };
+                self.x.send_event(false, asked.requestor, EventMask::NO_EVENT, told).unwrap();
+                self.x.flush().unwrap();
+            }
+        }
+    }
+
+    use spatiand_stream::control::Clipboard as Wire;
+
+    thread_local! {
+        /// What a host has been told of the clipboard.
+        static HEARD: std::cell::RefCell<Vec<Wire>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    impl Turned {
+        /// The same, with what a frame does about the clipboard, joined as a host's is ([`HEARD`]).
+        fn exchanges(&mut self, what: &str, copier: Option<&Copier>, is: impl Fn(&Spatiand) -> bool) {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !is(&self.runtime.state) {
+                assert!(Instant::now() < end, "waited for in vain: {what}: {}, told {:?}", self.runtime.state.clipboard.describe(), HEARD.take());
+                let mut remotes = crate::remote::Remotes::default();
+                let say = |what| HEARD.with_borrow_mut(|heard| heard.push(what));
+                remotes.local_clipboard = Some(crate::remote::LocalClipboard { name: "a host", take: Vec::new, say });
+                crate::clipboard::exchange(&mut remotes, &mut self.runtime.state);
+                let turn = Instant::now();
+                self.until("a moment", |_| {
+                    copier.iter().for_each(|copier| copier.answers());
+                    turn.elapsed() > Duration::from_millis(5)
+                });
+            }
+        }
+
+        fn pastes(&mut self, form: &str) -> String {
+            use std::io::Read;
+            let (mut read, write) = std::io::pipe().unwrap();
+            let state = &mut self.runtime.state;
+            let _ = state.clipboard.paste_here(form.into(), write.into(), &state.seat, state.xwm.as_mut(), &state.loop_handle);
+            let mut text = String::new();
+            read.read_to_string(&mut text).unwrap();
+            text
+        }
+    }
+
+    /// **The text an X11 application copied outlives it**, as a Wayland one's does: on this computer and for the hosts. Not one
+    /// it takes back, nor a password.
+    #[test]
+    fn what_an_x11_application_copied_is_pasted_after_it_has_gone() {
+        if !there_is_an_xwayland() {
+            return;
+        }
+        const TEXT: &str = "text/plain;charset=utf-8";
+        const COPIED: (&str, &str) = ("UTF8_STRING", "a path worth keeping");
+        const PICTURE: (&str, &str) = ("image/png", "not one");
+        let mut room = Turned::new();
+        let number = start(&mut room.runtime.state).expect("a server");
+        room.until("the X server is ready", |state| state.xwm.is_some());
+        let told = |is: &dyn Fn(&Wire) -> bool| HEARD.with_borrow(|heard| heard.iter().any(is));
+        let with_text = |said: &Wire| matches!(said, Wire::Offer { text: Some(text), .. } if text == COPIED.1);
+        let (asks, _) = RustConnection::connect(Some(&format!(":{number}"))).unwrap();
+        let owner = |clipboard| asks.get_selection_owner(clipboard).unwrap().reply().unwrap().owner;
+
+        // It closes its window and goes on; or it is ended as it stands.
+        for closes in [true, false] {
+            HEARD.take();
+        let copier = Copier::new(number, &[COPIED, PICTURE]);
+            room.exchanges("the hosts are told of it", Some(&copier), |_| told(&with_text));
+            assert!(room.runtime.state.clipboard.describe().starts_with("x11"));
+            HEARD.take();
+            let clipboard = copier.clipboard;
+            let _stays = if closes {
+                copier.x.destroy_window(copier.window).unwrap();
+                copier.x.flush().unwrap();
+                Some(copier)
+            } else {
+                drop(copier);
+                None
+            };
+            room.exchanges("it has gone", None, |state| !state.clipboard.describe().starts_with("x11"));
+            assert_eq!(room.runtime.state.clipboard.describe(), "kept text", "it closes its window: {closes}");
+            assert_eq!(room.pastes(TEXT), COPIED.1);
+            assert_eq!(room.pastes("UTF8_STRING"), COPIED.1, "under every name text has");
+            // The hosts hear what is left of it, and another X11 application is offered it.
+            room.exchanges("the hosts are told what is left", None, |_| told(&with_text));
+            assert!(!told(&|said| matches!(said, Wire::Offer { mime_types, .. } if mime_types.contains(&PICTURE.0.to_string()))));
+            room.exchanges("X11 is offered it", None, |_| owner(clipboard) != x11rb::NONE);
+        }
+
+        // One that takes its copy back has meant to.
+        HEARD.take();
+        let copier = Copier::new(number, &[COPIED]);
+        room.exchanges("the hosts are told of it", Some(&copier), |_| told(&with_text));
+        copier.x.set_selection_owner(x11rb::NONE, copier.clipboard, x11rb::CURRENT_TIME).unwrap();
+        copier.x.flush().unwrap();
+        room.exchanges("it has let go of it", Some(&copier), |state| !state.clipboard.describe().starts_with("x11"));
+        assert_eq!(room.runtime.state.clipboard.describe(), "nobody");
+
+        // And a password goes with its application.
+        HEARD.take();
+        let copier = Copier::new(number, &[COPIED, (spatiand_stream::clipboard::PASSWORD_HINT, "secret")]);
+        room.exchanges("the hosts are told of it", Some(&copier), |_| told(&|said| matches!(said, Wire::Offer { text: None, .. })));
+        drop(copier);
+        room.exchanges("it has gone", None, |state| !state.clipboard.describe().starts_with("x11"));
+        assert_eq!(room.runtime.state.clipboard.describe(), "nobody");
+
+        // The server ends, and its applications with it.
+        HEARD.take();
+        let copier = Copier::new(number, &[COPIED]);
+        room.exchanges("the hosts are told of it", Some(&copier), |_| told(&with_text));
+        ends(number);
+        room.exchanges("they have gone", None, |state| !state.clipboard.describe().starts_with("x11"));
+        assert_eq!(room.runtime.state.clipboard.describe(), "kept text");
+        assert_eq!(room.pastes(TEXT), COPIED.1);
     }
 
     /// **A paste that waits for an application of a server that has ended is over**: who pastes reads the

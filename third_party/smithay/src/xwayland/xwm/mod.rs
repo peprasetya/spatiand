@@ -123,7 +123,7 @@ use x11rb::{
         composite::{ConnectionExt as _, Redirect},
         randr::{ConnectionExt, Notify, NotifyMask},
         render::{ConnectionExt as _, CreatePictureAux, PictureWrapper},
-        xfixes::{ConnectionExt as _, SelectionEventMask},
+        xfixes::{ConnectionExt as _, SelectionEvent, SelectionEventMask},
         xproto::{
             Atom, AtomEnum, ChangeWindowAttributesAux, ConfigWindow, ConfigureNotifyEvent,
             ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, CursorWrapper, EventMask,
@@ -441,6 +441,8 @@ struct XWmSelection {
     conn: Arc<RustConnection>,
     window: X11Window,
     owner: X11Window,
+    // Spatiand: whether the last owner lost it by its window or its connection going.
+    went_with_owner: bool,
     mime_types: Vec<String>,
     timestamp: u32,
 
@@ -631,6 +633,7 @@ impl XWmSelection {
             conn: conn.clone(),
             window,
             owner: window,
+            went_with_owner: false,
             mime_types: Vec::new(),
             timestamp: x11rb::CURRENT_TIME,
             incoming: Vec::new(),
@@ -1186,6 +1189,15 @@ impl X11Wm {
         self.conn.flush()?;
 
         Ok(())
+    }
+
+    /// Spatiand: whether the selection that was last cleared (`XwmHandler::cleared_selection`) went
+    /// with the window or the connection of the client that owned it, which did not give it up.
+    pub fn selection_went_with_its_owner(&self, selection: SelectionTarget) -> bool {
+        match selection {
+            SelectionTarget::Clipboard => self.clipboard.went_with_owner,
+            SelectionTarget::Primary => self.primary.went_with_owner,
+        }
     }
 
     /// Request to transfer the active `selection` for the provided `mime_type` to the provided file descriptor.
@@ -1786,6 +1798,7 @@ where
             };
 
             selection.owner = n.owner;
+            selection.went_with_owner = n.subtype != SelectionEvent::SET_SELECTION_OWNER;
             if selection.owner == selection.window {
                 selection.timestamp = n.timestamp;
                 return Ok(());
@@ -1853,7 +1866,8 @@ where
                                                 };
                                                 if let Some(reply) = reply {
                                                     if let Ok(name) = std::str::from_utf8(&reply.name) {
-                                                        if name.contains('/') {
+                                                        // Spatiand: or what a password manager marks a password with.
+                                                        if name.contains('/') || name == "x-kde-passwordManagerHint" {
                                                             // hopefully a mime-type
                                                             Some(Ok(String::from(name)))
                                                         } else {

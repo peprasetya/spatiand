@@ -61,7 +61,7 @@ enum Owner {
     HereX11(Vec<String>),
     /// A host, by name.
     Host(String),
-    /// The session itself: the text of a window here whose application has gone ([`Board::keep`]).
+    /// The session itself: the text of a window here whose application has gone ([`Board::keep_text`]).
     Kept,
 }
 
@@ -223,7 +223,23 @@ impl Board {
             return None;
         }
         self.copier = None;
-        let was = self.announced_now().filter(|_| matches!(self.owner, Some(Owner::Here(_))))?;
+        if !matches!(self.owner, Some(Owner::Here(_))) {
+            return None;
+        }
+        self.keep_text()
+    }
+
+    /// The same for an X11 application that held the clipboard and has gone, which the X server
+    /// says as it happens: to be asked before [`Board::let_go_here`].
+    pub fn keep_of_x11(&mut self) -> Option<Held> {
+        if !matches!(self.owner, Some(Owner::HereX11(_))) {
+            return None;
+        }
+        self.keep_text()
+    }
+
+    fn keep_text(&mut self) -> Option<Held> {
+        let was = self.announced_now()?;
         if clipboard::is_password(&was.mime_types) {
             return None;
         }
@@ -768,14 +784,7 @@ pub fn exchange(remotes: &mut crate::remote::Remotes, state: &mut Spatiand) {
     }
     let display = state.display_handle.backend_handle();
     if let Some(kept) = state.clipboard.keep(|client| display.get_client_data(client.clone()).is_err()) {
-        smithay::wayland::selection::data_device::set_data_device_selection(
-            &state.display_handle,
-            &state.seat,
-            clipboard::with_text_aliases(&kept.mime_types),
-            (),
-        );
-        tell_x11(state.xwm.as_mut(), &kept.mime_types);
-        state.clipboard_out.push(Say::Everyone { except: None, what: kept.offer() });
+        offer_kept(state, kept, true);
     }
     let offline = remotes.offline();
     let came = state.clipboard.came(&offline);
@@ -798,6 +807,22 @@ pub fn exchange(remotes: &mut crate::remote::Remotes, state: &mut Spatiand) {
     for say in said {
         remotes.clipboard_say(say);
     }
+}
+
+/// The text of an application that has gone ([`Board::keep_text`]) is offered by the session from
+/// now on: to the windows here, those of X11 if its server is there (the next is told as it
+/// comes, [`Board::tell_new_x11`]), and to the hosts.
+pub fn offer_kept(state: &mut Spatiand, kept: Held, x11: bool) {
+    if x11 {
+        tell_x11(state.xwm.as_mut(), &kept.mime_types);
+    }
+    smithay::wayland::selection::data_device::set_data_device_selection(
+        &state.display_handle,
+        &state.seat,
+        clipboard::with_text_aliases(&kept.mime_types),
+        (),
+    );
+    state.clipboard_out.push(Say::Everyone { except: None, what: kept.offer() });
 }
 
 /// Claim the X11 clipboard on a window's behalf, so X11 windows can paste what a Wayland one —
