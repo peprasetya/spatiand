@@ -1716,6 +1716,10 @@ fn dated_ms(said_ms: u64, holds: u64) -> u64 {
 #[cfg(test)]
 mod histories;
 #[cfg(test)]
+mod release;
+#[cfg(test)]
+mod versions;
+#[cfg(test)]
 mod world;
 
 #[cfg(test)]
@@ -3359,7 +3363,8 @@ pub(crate) mod tests {
             assert!(a.changed_on(1).is_some());
             a.handle_on(1, ConfigSync::File { path: "theirs.json".into(), modified_ms: then + n, bytes: Some(vec![n as u8; 2]) });
         }
-        assert_eq!(saved(), Some(then + 1), "saved for a change, or not as another file came");
+        // (Another file came with the first of them, and that is noted with the next look: one more of many, as it may be.)
+        assert_eq!(saved(), Some(then + 2), "saved for a change, or not as another file came");
         a.unlinked(1);
         assert_eq!(saved(), Some(then + 4));
         write_at(&dir, "beat.json", "ahead", now_ms() + 3_600_000);

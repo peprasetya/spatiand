@@ -12,7 +12,8 @@
 //! notes of a file -- changed, noted, made -- is read as what the clock of that end said then. No file's time is set for that:
 //! which times the system gave and which were given on purpose is told apart by the sync as ever.
 //!
-//! All the ends are this version's.
+//! All the ends are this version's, and in as many more some have the release before ([`release`]), or have one and then the other: then they are to agree, to
+//! be quiet, and to have lost nothing that nobody deleted. (Which is the last is not asked: that release goes wrong there by itself.)
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use std::sync::Arc;
 use spatiand_stream::ConfigSync;
 
 use super::tests::Dir;
+use super::versions::Program;
 use super::*;
 
 pub(crate) mod clock {
@@ -126,6 +128,8 @@ struct History {
     in_turn: bool,
     /// All that happens is a millisecond apart: what is last is not asked then, as with wrong clocks.
     at_once: bool,
+    /// The ends that have the release before ([`release`]), one bit for each; and the highest: each that is started again has the other build then.
+    before: u8,
     steps: Vec<Step>,
 }
 
@@ -141,7 +145,10 @@ fn say(what: impl FnOnce() -> String) {
 
 struct End {
     dir: Dir,
-    sync: Option<Sync>,
+    sync: Option<Program>,
+    /// It has the release before; and another build each time that it is started.
+    before: bool,
+    updated: bool,
     clock: clock::Clock,
     off: i64,
     watched: Option<Arc<watched::Watched>>,
@@ -189,6 +196,10 @@ struct World {
     apart: u64,
     /// More was said on a link than a few files can want.
     endless: Option<String>,
+    /// So many files, and words that ask for one, have arrived.
+    sent: usize,
+    /// The release before was at some of the ends.
+    before: bool,
 }
 
 /// When histories begin.
@@ -235,11 +246,11 @@ impl World {
             }
             std::fs::create_dir_all(dir.join("trash")).unwrap();
             let clock = clock::Clock { said: Default::default(), says_when_made: history.says_when_made };
-            ends.push(End { dir, sync: None, clock, off: 0, watched: None, shut: BTreeSet::new(), killed: false, seen: BTreeMap::new() });
+            ends.push(End { dir, sync: None, before: history.before & 1 << n != 0, updated: history.before & 128 != 0, clock, off: 0, watched: None, shut: BTreeSet::new(), killed: false, seen: BTreeMap::new() });
         }
         let wires = history.links.iter().map(|&(a, b, session)| Wire { ends: [a, b], session, up: false, number: 0, unanswered: false, to: Default::default() }).collect();
         let probe = ends[0].dir.join("probe");
-        let mut world = World { ends, wires, now: BEGINS, real: 0, probe, numbers: 0, written: 0, last: BTreeMap::new(), gone_once: BTreeSet::new(), by: BTreeMap::new(), unsaid: BTreeSet::new(), unseen: Vec::new(), wrong_clock: history.at_once || history.steps.iter().any(|step| matches!(step, Clock { off, .. } if *off != 0)), stops: history.steps.iter().any(|step| matches!(step, Stop { .. } | Kill { .. })), apart: if history.at_once { 1 } else { 20 }, endless: None };
+        let mut world = World { ends, wires, now: BEGINS, real: 0, probe, numbers: 0, written: 0, last: BTreeMap::new(), gone_once: BTreeSet::new(), by: BTreeMap::new(), unsaid: BTreeSet::new(), unseen: Vec::new(), wrong_clock: history.at_once || history.steps.iter().any(|step| matches!(step, Clock { off, .. } if *off != 0)), stops: history.steps.iter().any(|step| matches!(step, Stop { .. } | Kill { .. })), apart: if history.at_once { 1 } else { 20 }, endless: None, sent: 0, before: history.before != 0 };
         world.pass(1);
         for at in 0..count {
             world.start(at);
@@ -302,12 +313,16 @@ impl World {
         }
         self.enter(at);
         let end = &mut self.ends[at];
-        let mut sync = Sync::open_with(end.dir.join("apps"), end.dir.join("local"), false);
         end.seen = files_in(&end.dir.join("apps"));
+        if end.before {
+            end.sync = Some(Program::Before(release::Sync::open(end.dir.join("apps"), end.dir.join("local"))));
+            return;
+        }
+        let mut sync = Sync::open_with(end.dir.join("apps"), end.dir.join("local"), false);
         let watched = Arc::new(watched::Watched::told_by_hand());
         (sync.watch, sync.watched) = (true, Some(watched.clone()));
         end.watched = Some(watched);
-        end.sync = Some(sync);
+        end.sync = Some(Program::Now(Box::new(sync)));
     }
 
     fn stop(&mut self, at: usize) {
@@ -318,6 +333,7 @@ impl World {
         }
         self.ends[at].sync = None;
         self.ends[at].watched = None;
+        self.ends[at].before ^= self.ends[at].updated;
     }
 
     fn cut(&mut self, link: usize) {
@@ -345,6 +361,12 @@ impl World {
         let ends = self.wires[link].ends;
         if self.wires[link].up || ends.iter().any(|at| self.ends[*at].sync.is_none()) {
             return;
+        }
+        // (The release before has one session at a time.)
+        for other in 0..self.wires.len() {
+            if self.wires[other].ends.iter().any(|at| self.ends[*at].before && ends.contains(at)) {
+                self.cut(other);
+            }
         }
         self.numbers += 1;
         self.wires[link].up = true;
@@ -389,6 +411,7 @@ impl World {
             _ => 0,
         };
         self.enter(at);
+        self.sent += usize::from(asked > 0 || matches!(message, ConfigSync::File { .. } | ConfigSync::Part { .. }));
         let sync = self.ends[at].sync.as_mut().unwrap();
         let replies = if host { sync.handle(message) } else { sync.handle_on(number, message) };
         self.told(at);
@@ -436,16 +459,24 @@ impl World {
             self.open(link);
         }
         let mut last = String::new();
-        for _ in 0..12 {
+        let mut rounds = 0;
+        for _ in 0..if self.before { 16 } else { 12 } {
             self.pass(1_000);
             let mut quiet = true;
+            let (sent, one_at_a_time) = (self.sent, self.ends.iter().enumerate().any(|(at, end)| end.before && self.wires.iter().filter(|wire| wire.ends.contains(&at)).count() > 1));
             for link in 0..self.wires.len() {
+                self.open(link);
                 quiet &= self.carry(link, 300) == 0;
                 (0..2).for_each(|side| self.look(link, side));
                 if self.wires[link].to.iter().any(|to| !to.is_empty()) {
                     last = format!("{:?}", self.wires[link].to);
                 }
                 quiet &= self.carry(link, 300) == 0;
+            }
+            // (A session says all there is each time that one begins.)
+            if one_at_a_time {
+                rounds = if sent == self.sent { rounds + 1 } else { 0 };
+                quiet = rounds > 1;
             }
             if let Some(mut wrong) = self.endless.take() {
                 wrong.truncate(600);
@@ -704,7 +735,10 @@ impl World {
                 }
             }
         }
-        let deleted = |world: &World, at: usize| world.ends[at].sync.as_ref().unwrap().state.deleted.keys().cloned().collect::<BTreeSet<_>>();
+        let deleted = |world: &World, at: usize| match world.ends[at].sync.as_ref().unwrap() {
+            Program::Now(sync) => sync.state.deleted.keys().cloned().collect::<BTreeSet<_>>(),
+            Program::Before(_) => serde_json::from_slice::<State>(&std::fs::read(world.ends[at].dir.join("local/sync-state.json")).unwrap()).unwrap().deleted.into_keys().collect(),
+        };
         for at in 1..self.ends.len() {
             let (zero, here) = (deleted(self, 0), deleted(self, at));
             if zero != here {
@@ -717,7 +751,7 @@ impl World {
             }
         }
         for (path, last) in &self.last {
-            if !self.unsaid.contains(path) && (in_turn || !self.wrong_clock) && first.get(path) != last.as_ref() {
+            if !self.before && !self.unsaid.contains(path) && (in_turn || !self.wrong_clock) && first.get(path) != last.as_ref() {
                 return Err(format!("not the last: {path} is {} and was last {}", short(first.get(path)), short(last.as_ref())));
             }
             if !self.gone_once.contains(path) && !first.contains_key(path) {
@@ -789,8 +823,9 @@ impl Dice {
     }
 }
 
-/// The history of this seed: by turns with all clocks right, with wrong ones, and in step all the while with wrong ones.
-fn of_seed(seed: u64) -> History {
+/// The history of this seed: by turns with all clocks right, with wrong ones, and in step all the while with wrong ones. `mixed`: and with the release before
+/// at some of the ends.
+fn of_seed(seed: u64, mixed: bool) -> History {
     let mut dice = Dice(seed.wrapping_mul(0x5851_f42d_4c95_7f2d));
     let (wrong_clocks, in_turn) = [(false, false), (true, false), (true, true)][(seed % 3) as usize];
     let at_once = !in_turn && dice.one_in(8);
@@ -835,7 +870,15 @@ fn of_seed(seed: u64) -> History {
             _ => Talk { link },
         });
     }
-    History { links, says_when_made: !dice.one_in(6), in_turn, at_once, steps }
+    let says_when_made = !dice.one_in(6);
+    if !mixed {
+        return History { links, says_when_made, in_turn, at_once, before: 0, steps };
+    }
+    let before = (1 + dice.below((1 << ends) - 1) as u8) | if dice.one_in(2) { 128 } else { 0 };
+    // (More than one of its messages holds it never took: see `versions`. And it has no side links.)
+    steps.iter_mut().for_each(|step| if let Write { what, .. } = step { if *what == Large { *what = New } });
+    let links = links.into_iter().enumerate().map(|(n, (a, b, _))| (a, b, n == 0)).collect();
+    History { links, says_when_made, in_turn, at_once, before, steps }
 }
 
 /// What kind of wrong it is: a shorter history is to go wrong in the same way.
@@ -909,7 +952,7 @@ fn replay(links: &[(usize, usize, bool)], in_turn: bool, steps: &[Step]) {
         return;
     };
     for says_when_made in [true, false] {
-        let history = History { links: links.to_vec(), says_when_made, in_turn, at_once: false, steps: steps.to_vec() };
+        let history = History { links: links.to_vec(), says_when_made, in_turn, at_once: false, before: 0, steps: steps.to_vec() };
         if let Err(wrong) = make(&history, "kept", &root) {
             panic!("{wrong} (a disk that says when a file was made: {says_when_made})");
         }
@@ -1037,8 +1080,19 @@ fn a_clock_a_year_off_and_put_right_makes_nothing_older() {
 /// **After any history the ends agree, are quiet, and have what was made last.** (See the top of this file.)
 #[test]
 fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
+    try_them(300, false);
+}
+
+/// **So do they with the release before at some of the ends, or there and then updated, and then put back**, but for which was the last: nobody goes on
+/// asking for ever, and nothing is lost that nobody deleted.
+#[test]
+fn after_any_history_with_the_release_before_all_agree_and_are_quiet() {
+    try_them(200, true);
+}
+
+fn try_them(usual: u64, mixed: bool) {
     let number = |name: &str, usual: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
-    let (many, first, threads) = (number("SPATIAND_SYNC_HISTORIES", 300), number("SPATIAND_SYNC_SEED", 1), number("SPATIAND_SYNC_THREADS", 4));
+    let (many, first, threads) = (number("SPATIAND_SYNC_HISTORIES", usual), number("SPATIAND_SYNC_SEED", 1), number("SPATIAND_SYNC_THREADS", 4));
     let Some(root) = root() else {
         eprintln!("(no disk here that keeps a file's time to the millisecond: not tried)");
         return;
@@ -1052,8 +1106,8 @@ fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
                 if seed >= first + many {
                     return;
                 }
-                let history = of_seed(seed);
-                let name = format!("h{seed}");
+                let history = of_seed(seed, mixed);
+                let name = format!("h{seed}-{mixed}");
                 if let Err(e) = make(&history, &name, &root) {
                     // (Shortened: the first few.)
                     let few = wrong.lock().unwrap().len() < number("SPATIAND_SYNC_SHORTEN", 12) as usize;
@@ -1066,7 +1120,7 @@ fn after_any_history_all_agree_are_quiet_and_have_what_was_made_last() {
     let mut wrong = wrong.into_inner().unwrap();
     wrong.sort_by_key(|(seed, ..)| *seed);
     for (seed, history, e) in &wrong {
-        eprintln!("seed {seed}: {e}\n    links {:?}, says when made {}, in turn {}, at once {}\n    {:?}", history.links, history.says_when_made, history.in_turn, history.at_once, history.steps);
+        eprintln!("seed {seed}: {e}\n    links {:?}, says when made {}, in turn {}, at once {}, with the release before {:#b}\n    {:?}", history.links, history.says_when_made, history.in_turn, history.at_once, history.before, history.steps);
     }
     assert!(wrong.is_empty(), "{} of {many} histories went wrong", wrong.len());
 }
