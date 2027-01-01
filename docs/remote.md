@@ -1657,6 +1657,14 @@ the files it is about. The thread that draws the room tends the side links once 
 all links it waited for the session's work at it: with a 64 MiB file arriving there, 187 to 227 ms at the
 longest in three tries on deepmagpie, and 0.15 ms since (a debug build, its files in memory).
 
+What of the folder is not sent (2027-01-01): a link and what it leads to, left alone both ways; a name with a
+backslash; a file over 64 MiB; half-written files. Of two names that a Mac's disk takes for one ("Spati" and "spati",
+or the same letters composed otherwise) a Mac has the one that came first, and the other machines keep both. The
+crate's own tests hold what a disk, a name, a clock and another version can do to it: `world.rs` has a disk that
+fills, is read-only, fails once or ends the program at each step (`testdata/a-disk.c`, which wants a C compiler),
+`versions.rs` and 200 of the made-up histories pair it with the release before, whose sync `release.rs` is word for
+word: at the next release that file is made anew from its tag.
+
 `spatiand-host` now ends its loop on SIGTERM and SIGINT rather than being killed by them, so that
 its side links are ended and the other hosts know at once.
 
