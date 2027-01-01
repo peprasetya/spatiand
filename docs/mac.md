@@ -713,9 +713,18 @@ day:
 * 2: `--selftest-host` with the display put to sleep six seconds in: **348 pictures** in the eight seconds
   (106 before the curtain, 399 with the display awake throughout); the host said that the screens were asleep
   and woken under the curtain, and took the window anew; `pmset -g log` has the display off and on in the same
-  second. With `SPATIAND_TEST_TYPE`: **not run** -- it sends a press and two keys through macOS, which is not
-  done on that Mac without the owner's word; that a session's own presses are no hand is so far the rule's
-  cases alone.
+  second. With `SPATIAND_TEST_TYPE`: **run on 2027-01-01**, on the owner's word for that day, once
+  (it sends a press and two keys through macOS, which is not done on that Mac without his word), into a
+  Calculator that the test started, the display put to sleep a second and a half in: the host said that the
+  screens were asleep and woken under the curtain, the press arrived (the key under it showed in the picture of
+  the window) and **no hand was said**; the two keys were sent the same way and no hand was said of them either,
+  though their arrival is not seen, as Calculator shows nothing for letters. **It is to be started as the app is
+  started**, with the room stopped: `open -n -W Spatiand.app --env SPATIAND_TEST_TYPE=Calculator --stdout <file>
+  --stderr <file> --args --selftest-host com.apple.calculator`. Started straight from a shell over ssh, as the
+  first try that day was, it can see a hand (Accessibility) but may not record the screen ("the session is told
+  what is not allowed here: Screen Recording"): no window comes to it and nothing is pressed. And what it starts
+  brings the owner's last state back -- TextEdit his unsaved documents, Calculator its last number -- so it is
+  looked at first which of them may be started at all.
 * 3 and 4: not run.
 
 ## 2026-11-18: what the Mac does now, and what has not run
