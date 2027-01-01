@@ -550,6 +550,32 @@ fn no_link_and_no_path_leads_out_of_the_folder() {
     assert!(sync.files_since(0, "out").is_empty());
 }
 
+/// **The settings' folder may itself be a link**, and the one that it is in: some keep all of theirs elsewhere. All comes and goes there as in any.
+#[test]
+fn a_settings_folder_that_is_a_link_is_one_like_any_other() {
+    let dir = Dir::fresh("spatiand-sync", "linked");
+    std::fs::create_dir_all(dir.join("elsewhere/apps")).unwrap();
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("config/spatiand")).unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere/apps"), dir.join("config/apps")).unwrap();
+    for (n, apps) in ["config/spatiand/apps", "config/apps"].into_iter().enumerate() {
+        let mut here = Sync::open_with(dir.join(apps), dir.join("config/spatiand/local"), false);
+        let (mut other, dir_other) = end(&format!("linked-{n}"));
+        write_at(&dir_other, &format!("theirs-{n}.json"), "theirs", now_ms() - 60_000);
+        write_at(&dir.join("elsewhere"), &format!("ours/{n}.json"), "ours", now_ms() - 60_000);
+        meet(&mut here, &mut other);
+        assert!(all_in(&dir_other.join("apps")) == all_in(&dir.join("elsewhere/apps")) && all_in(&dir_other.join("apps")).len() == 2, "{apps}");
+        std::fs::remove_file(dir_other.join(format!("apps/ours/{n}.json"))).unwrap();
+        std::fs::remove_file(dir.join(format!("elsewhere/apps/theirs-{n}.json"))).unwrap();
+        write_at(&dir_other, "kept.json", "kept", now_ms());
+        meet(&mut here, &mut other);
+        for dir in [dir_other.join("apps"), dir.join("elsewhere/apps")] {
+            assert_eq!(all_in(&dir).into_keys().collect::<Vec<_>>(), ["kept.json"], "{apps}");
+        }
+        std::fs::remove_file(dir.join("elsewhere/apps/kept.json")).unwrap();
+    }
+}
+
 /// Both ends linked, and then what changed said twice: what they say last.
 fn meet(a: &mut Sync, b: &mut Sync) -> usize {
     let (mut a, mut b) = (At { sync: a, link: Some(1), old: false }, At { sync: b, link: Some(1), old: false });
