@@ -1734,7 +1734,7 @@ fn describe(state: &Spatiand, id: usize, asked: Asked) {
     // (One of this Mac's own is asked through its application, whatever its surface has of
     // the protocol: see `dictate`.)
     #[cfg(target_os = "macos")]
-    let own = crate::mac::describe_window(&app).or(own);
+    let own = crate::mac::describe_window(window.as_ref(), &app).or(own);
     let basic = json!({ "app": app, "title": title });
     match own {
         Some(answer) => {

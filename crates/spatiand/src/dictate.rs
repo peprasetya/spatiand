@@ -708,7 +708,7 @@ fn focus_of(state: &crate::state::Spatiand, ask: bool) -> (Description, Option<u
         // object of the protocol's, `set_beside`, through which it would be asked and say
         // nothing.)
         #[cfg(target_os = "macos")]
-        let own = crate::mac::describe_window(&app).or(own);
+        let own = crate::mac::describe_window(window.as_ref(), &app).or(own);
         own
     } else {
         None

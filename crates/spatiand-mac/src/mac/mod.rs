@@ -799,9 +799,9 @@ pub fn drag_let_go() {
 }
 
 /// What one of this Mac's windows in the room shows (`app_id` is its room id): its application,
-/// asked through Accessibility by the app's side, answers on the receiver. `None` for a window
+/// asked about that window through Accessibility by the app's side, answers on the receiver. `None` for a window
 /// that is not one of this Mac's.
-pub fn describe_window(app_id: &str) -> Option<std::sync::mpsc::Receiver<String>> {
+pub fn describe_window(window: Option<&smithay::desktop::Window>, app_id: &str) -> Option<std::sync::mpsc::Receiver<String>> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let bundle = app_id.strip_prefix(&format!("remote.{}.", local::HOST))?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -814,7 +814,7 @@ pub fn describe_window(app_id: &str) -> Option<std::sync::mpsc::Receiver<String>
         }
         waiting.push((n, tx));
     }
-    ffi::call_text(ffi::Asked::Describe, n, 0.0, 0.0, 0.0, bundle);
+    ffi::call_text(ffi::Asked::Describe, n, window.and_then(app_menu_window).unwrap_or(0) as f64, 0.0, 0.0, bundle);
     Some(rx)
 }
 

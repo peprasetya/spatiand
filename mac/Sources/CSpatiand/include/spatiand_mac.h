@@ -50,7 +50,7 @@ enum {
     SP_DESK_SIZE = 33,        // window id is a by b pixels now
     SP_DESK_CLOSE = 34,       // window id has closed, or the glasses have it now
     SP_CLIPBOARD = 35,        // the session's clipboard to the pasteboard; text is {"host": {"Clipboard": ...}}
-    SP_DESCRIBE = 36,         // say what the application with bundle id text shows, with sp_described(id, json)
+    SP_DESCRIBE = 36,         // say what window a of the application with bundle id text shows, with sp_described(id, json)
     SP_TYPE_TEXT = 37,        // SpatiKey: type {"window", "steps"} into that window (its number as in SP_WINDOW_*) as Unicode; answer sp_typed(id, error)
     SP_FORCE_QUIT = 38,       // force the application with bundle id text to quit
     SP_BLUETOOTH_LIST = 39,   // say the paired Bluetooth devices (sp_bluetooth_begin...)
@@ -226,7 +226,7 @@ void sp_menu_row(const char *label, const char *detail);
 void sp_menu_end(void);
 void sp_menu_close(void);
 void sp_window_title(uint32_t id, const char *title);
-/// The answer to SP_DESCRIBE number id: what the application's focused window shows, as the JSON
+/// The answer to SP_DESCRIBE number id: what that window shows, as the JSON
 /// of spatiand_xr_surface_v1.describe ("kind", "app", "title", "text", "vocabulary", ...).
 void sp_described(uint32_t id, const char *json);
 /// SP_TYPE_TEXT number id done: error NULL, or why not.

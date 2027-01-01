@@ -1123,6 +1123,13 @@ final class RoomWindows {
         }
     }
 
+    /// What one of these windows is on the Mac (`MacDescribe`). Nil for one that has gone. Waits for
+    /// this queue, so not to be called from it.
+    func info(_ id: UInt32) -> MacWindowInfo? { queue.sync { entries[id]?.info } }
+
+    /// Whether this window of the Mac's is in the room's list, shown or not. The same.
+    func lists(_ window: CGWindowID) -> Bool { queue.sync { entries.values.contains { $0.info.windowID == window } } }
+
     /// The window on top at this point of the Mac's screen, and whose it is.
     /// Among ordinary windows and whatever `pid` has up: the system's own see-through sheets
     /// (the one notifications come down on covers the whole screen) are over everything, always.
